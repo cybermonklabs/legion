@@ -1,0 +1,579 @@
+#!/usr/bin/env bash
+# plugin-resend-single-node.sh: the v-silence-sweep check of the Legion plugin's ask for its agent's
+# task (dispatch://INFRA-3570, plan task p-plugin-resend) on one machine: Postgres, NATS and the
+# Envoy listener of packages/envoy/deploy/compose/single-node.compose.yml, a scratch Dispatch, a
+# GitHub stand-in (githubtest/cmd/standin), and two `legion start` builds in turn on one store and
+# state directory, under the tmux runtime, whose panes are real Oh My Pi agents on a real model.
+#
+#   plugin-resend-single-node.sh --b0 TREE --b2 TREE --models FILE --model ID --envoy-image-tag TAG
+#       --older VERSION_LEGION:VERSION_ENVOY [--work-root DIR] [--evidence-copy DIR]
+#       [--wait-minutes N] [--bin-cache DIR] [--keep]
+#
+# --b0 is the build without PR 2 (PR 1's head with the staging fault seam), --b2 the build with it
+# (PR 2's head with the seam); both `legion` builds carry the tag legion_stagefault. FILE is an Oh
+# My Pi models.yml whose providers the agents call, ID the model every role of theirs runs. TAG is
+# the listener image's tag (a commit). --older names the released pi-legion and pi-envoy pair (npm)
+# one agent runs on: a pair whose contract is below the claim-task entry's number. Every value that
+# names a host, an account or a model comes from these arguments, never from this file.
+#
+# The cases, in order (controls first), are in scripts/e2e/docs/plugin-resend-single-node.md;
+# verdicts.txt in the evidence holds one line per case and control.
+set -euo pipefail
+# shellcheck disable=SC2154 # start_held, start_kept and start_process assign <name>_pid and the ports
+
+me=plugin-resend-single-node
+usage() {
+  sed -n '8,10p' "$0" | sed 's/^# \{0,1\}//' >&2
+  exit 2
+}
+
+b0_tree='' b2_tree='' models_file='' model='' envoy_image_tag='' older='' work_root=${TMPDIR:-/tmp} evidence_copy=''
+wait_minutes=120 bin_cache='' keep=''
+while [ $# -gt 0 ]; do
+  case "$1" in
+  --b0) b0_tree=$2 && shift 2 ;;
+  --b2) b2_tree=$2 && shift 2 ;;
+  --models) models_file=$2 && shift 2 ;;
+  --model) model=$2 && shift 2 ;;
+  --envoy-image-tag) envoy_image_tag=$2 && shift 2 ;;
+  --older) older=$2 && shift 2 ;;
+  --work-root) work_root=$2 && shift 2 ;;
+  --evidence-copy) evidence_copy=$2 && shift 2 ;;
+  --wait-minutes) wait_minutes=$2 && shift 2 ;;
+  --bin-cache) bin_cache=$2 && shift 2 ;;
+  --keep) keep=1 && shift ;;
+  *) usage ;;
+  esac
+done
+[ -n "$b0_tree" ] && [ -n "$b2_tree" ] && [ -n "$models_file" ] && [ -n "$model" ] && [ -n "$envoy_image_tag" ] && [[ $older == *:* ]] || usage
+for dir in "$b0_tree" "$b2_tree"; do [ -d "$dir" ] || { echo "$me: no directory $dir" >&2; exit 2; }; done
+[ -r "$models_file" ] || { echo "$me: cannot read $models_file" >&2; exit 2; }
+b0_tree=$(cd "$b0_tree" && pwd) b2_tree=$(cd "$b2_tree" && pwd)
+older_legion_version=${older%%:*} older_envoy_version=${older#*:}
+
+# The run's own directory; every service, profile, pane and log of the run lives under it.
+work=$(mktemp -d -p "$work_root" prs-single-node.XXXXXX)
+run_id=$(basename "$work")
+evidence=$work/evidence
+mkdir -p "$evidence/logs" "$evidence/captures"
+export LEGION_E2E_RUN=$work
+root=$b0_tree
+timeout_hook=
+check=setup
+begin() {
+  check=$1
+  printf '== %s (%s)\n' "$check" "$(date -u +%FT%TZ)" | tee -a "$evidence/progress.log"
+}
+note() { printf '   %s\n' "$*" | tee -a "$evidence/progress.log"; }
+fail() {
+  printf 'FAIL %s: %s\n' "${check:-setup}" "$*" | tee -a "$evidence/progress.log" >&2
+  exit 1
+}
+# shellcheck source-path=SCRIPTDIR source=lib/rig.sh
+. "$root/scripts/e2e/lib/rig.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/omp-home.sh
+. "$root/scripts/e2e/lib/omp-home.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/dispatch-broker.sh
+. "$root/scripts/e2e/lib/dispatch-broker.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/nats-image.sh
+. "$root/scripts/e2e/lib/nats-image.sh"
+
+# No process of the run reads an Envoy, a Dispatch or a GitHub credential of the caller's: every
+# such name is unset in each process the run starts (scrubbed).
+scrubbed=(env)
+while IFS= read -r name; do scrubbed+=(-u "$name"); done < <(compgen -e | grep -E '^(ENVOY|DISPATCH|AGENT_SECRETS)_' || true)
+scrubbed+=(-u NATS_NKEY_SEED -u NATS_NKEY_SEED_FILE -u GH_TOKEN -u GITHUB_TOKEN -u GH_PUBLIC_REPO_PAT -u ANTHROPIC_API_KEY)
+
+random_hex() { head -c "$1" /dev/urandom | od -An -tx1 | tr -d ' \n'; }
+free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()'; }
+
+project=PRS$(random_hex 2 | tr '[:lower:]' '[:upper:]')
+ptoken=${project,,}
+owner=scratch
+repo_name=prs-single-node
+repo=$owner/$repo_name
+state=$work/state
+omp_home=$work/omp-home
+pg_container=$run_id-pg
+compose_project=$run_id
+compose_file=$root/packages/envoy/deploy/compose/single-node.compose.yml
+mkdir -p "$state" "$work/tmux" "$work/xdg" "$work/bin" "$work/github"
+chmod 0700 "$state" "$work/tmux" "$work/xdg"
+export TMUX_TMPDIR=$work/tmux XDG_STATE_HOME=$work/xdg
+
+# ---- teardown -----------------------------------------------------------------------------------
+down() {
+  local status=$? spid
+  set +e
+  begin teardown
+  [ -z "${daemon_pid:-}" ] || stop_pid "$daemon_pid"
+  capture_github final
+  if [ -S "$work/tmux/tmux-$(id -u)/legion-$ptoken" ]; then
+    cp -a "$omp_home/.omp/profiles" "$evidence/profiles-sessions" 2>/dev/null
+    spid=$("$realbin/tmux" -L "legion-$ptoken" display-message -p '#{pid}' 2>/dev/null)
+    [ -z "$spid" ] || { kill -TERM "$spid" 2>/dev/null; note "ended the daemons' tmux server pid $spid"; }
+  fi
+  for p in dispatch_pid dispatch_broker_pid dispatch_identity_issuer_pid standin_pid daemon_keeper_pid; do
+    [ -z "${!p:-}" ] || stop_pid "${!p}"
+  done
+  docker compose -p "$compose_project" -f "$compose_file" --env-file "$work/compose.env" down -v >>"$evidence/logs/compose-down.log" 2>&1
+  docker rm -f -v "$pg_container" >/dev/null 2>&1
+  stop_marked_processes "$work" >/dev/null 2>&1
+  rm -f "$work/postgres.env"
+  if [ -n "$evidence_copy" ]; then
+    mkdir -p "$evidence_copy/$run_id" && cp -a "$evidence/." "$evidence_copy/$run_id/"
+  fi
+  printf '%s: run %s ended with status %d; evidence %s\n' "$me" "$run_id" "$status" "$evidence" >&2
+  [ -n "$keep" ] || rm -rf "$state/workspaces"
+  return "$status"
+}
+trap down EXIT
+
+# ---- builds -------------------------------------------------------------------------------------
+# build TREE TAGS PACKAGE_DIR PROGRAM OUT: a go build of PROGRAM in TREE's PACKAGE_DIR, kept in the
+# bin cache under TREE's commit so a second run of the same commits builds nothing.
+build() {
+  local tree=$1 tags=$2 dir=$3 program=$4 out=$5 commit cache
+  commit=$(git -C "$tree" rev-parse HEAD)
+  cache=${bin_cache:-$work/bin-cache}/$commit${tags:+-$tags}
+  mkdir -p "$cache"
+  [ -x "$cache/$out" ] || go -C "$tree/$dir" build ${tags:+-tags "$tags"} -o "$cache/$out" "$program" ||
+    fail "go build of $program in $tree ($commit) failed"
+  printf '%s\n' "$cache/$out"
+}
+
+# ---- services -----------------------------------------------------------------------------------
+start_postgres() {
+  local image=ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
+  (umask 077 && printf 'POSTGRES_USER=legion\nPOSTGRES_PASSWORD=%s\nPOSTGRES_DB=dispatch\n' "$(cat "$work/postgres-password")" >"$work/postgres.env")
+  docker run -d --name "$pg_container" --cpus 2 --memory 3g --mount type=tmpfs,destination=/var/lib/postgresql \
+    --env-file "$work/postgres.env" -p "127.0.0.1::5432" "$image" -c pg_textsearch.compress_segments=off -c max_connections=400 >/dev/null ||
+    fail "the Postgres container did not start"
+  port_pg=$(docker port "$pg_container" 5432/tcp | sed -n '1s/.*://p')
+  [ -n "$port_pg" ] || fail "docker assigned Postgres no host port"
+  until_true 180 "Postgres to accept TCP connections" docker exec "$pg_container" pg_isready -h 127.0.0.1 -p 5432 -U legion -d dispatch
+  until_true 60 "the legion database to be made" docker exec "$pg_container" createdb -U legion legion
+  pg_url="postgres://legion:$(cat "$work/postgres-password")@127.0.0.1:$port_pg"
+  note "Postgres: container $pg_container on 127.0.0.1:$port_pg"
+}
+db() { docker exec "$pg_container" psql -X -U legion -d legion -tA -F $'\t' -c "$1"; }
+
+start_issuer() {
+  local token_file=$work/dispatch-listener-token
+  start_process dispatch_identity_issuer "${scrubbed[@]}" "$svc/dev-oidc-issuer" \
+    --token "envoy-listener-e2e=system:serviceaccount:e2e:dispatch=$token_file"
+  await_start dispatch_identity_issuer "$dispatch_identity_issuer_pid" 60 "dev-oidc-issuer to report its URL" \
+    grep -q 'issuer listening url=' "$evidence/logs/dispatch_identity_issuer.log"
+  issuer_url=$(sed -n 's/.*issuer listening url=\([^ ]*\).*/\1/p' "$evidence/logs/dispatch_identity_issuer.log" | head -n1)
+  until_true 30 "dev-oidc-issuer to write Dispatch's token" test -s "$token_file"
+}
+
+# NATS, its buckets and the Envoy listener from the single-node compose file, as its own compose
+# project on ports of the run, the listener at the image tag the run names.
+start_envoy_compose() {
+  port_nats=$(free_port) port_nats_monitor=$(free_port) port_listener=$(free_port)
+  (umask 077 && {
+    printf 'ENVOY_IMAGE_TAG=%s\nENVOY_MACHINE_ID=%s\n' "$envoy_image_tag" "$run_id"
+    printf 'NATS_PORT=%s\nNATS_MONITOR_PORT=%s\nENVOY_LISTENER_PORT=%s\n' "$port_nats" "$port_nats_monitor" "$port_listener"
+    printf 'ENVOY_API_TOKEN=%s\n' "$(cat "$work/envoy-token")"
+    printf 'ENVOY_OIDC_ISSUER=%s\nENVOY_OIDC_AUDIENCE=envoy-listener-e2e\nENVOY_DISPATCH_PRINCIPAL=system:serviceaccount:e2e:dispatch\n' "$issuer_url"
+  } >"$work/compose.env")
+  "${scrubbed[@]}" docker compose -p "$compose_project" -f "$compose_file" --env-file "$work/compose.env" up -d --wait \
+    >"$evidence/logs/compose-up.log" 2>&1 || fail "docker compose up of the single-node Envoy failed; see $evidence/logs/compose-up.log"
+  until_true 120 "the Envoy listener to answer /v1/sessions" \
+    curl -fsS -H "@$work/envoy-auth-header" "http://127.0.0.1:$port_listener/v1/sessions"
+  note "NATS and Envoy: compose project $compose_project (listener image tag $envoy_image_tag), NATS 127.0.0.1:$port_nats, listener 127.0.0.1:$port_listener"
+}
+
+start_dispatch() {
+  mkdir -p "$work/dispatch-home" && chmod 0700 "$work/dispatch-home"
+  DATABASE_URL="$pg_url/dispatch?sslmode=disable" \
+    DISPATCH_AGENT_TOKEN="$(cat "$work/dispatch-token")" ENVOY_TOKEN="$(cat "$work/envoy-token")" \
+    DISPATCH_IDENTITY=header:X-Dispatch-User DISPATCH_IDENTITY_HEADER_TRUSTED=1 \
+    DISPATCH_LISTEN_HOST=127.0.0.1 NATS_URLS="nats://127.0.0.1:$port_nats" \
+    ENVOY_URL="http://127.0.0.1:$port_listener" \
+    start_held dispatch port_dispatch DISPATCH_LISTEN_FD \
+    --env 'DISPATCH_PORT={port}' --env 'DISPATCH_SERVER_URL=http://127.0.0.1:{port}' -- \
+    env HOME="$work/dispatch-home" XDG_CONFIG_HOME="$work/dispatch-home/.config" \
+    ENVOY_ACCOUNT_TOKEN_FILE="$work/dispatch-listener-token" "${dispatch_broker_dispatch_env[@]}" "$svc/envoy-dispatch"
+  await_start dispatch "$dispatch_pid" 180 "the scratch Dispatch server" curl -fsS "http://127.0.0.1:$port_dispatch/api/v1"
+  dispatch_base=http://127.0.0.1:$port_dispatch
+  note "Dispatch: $svc/envoy-dispatch on $dispatch_base"
+}
+# person METHOD PATH [BODY]: the run's person's own Dispatch call (header identity).
+person() {
+  curl -sS --fail-with-body --max-time 30 -X "$1" -H "@$work/dispatch-human-header" -H 'Content-Type: application/json' \
+    ${3:+--data "$3"} "$dispatch_base/api/v1/$2"
+}
+
+# The GitHub stand-in (githubtest/cmd/standin) in a process of its own, which outlives each daemon.
+start_standin() {
+  "${scrubbed[@]}" TMPDIR="$work/github" STANDIN_DIR="$work/github" STANDIN_OWNER="$owner" STANDIN_REPO="$repo_name" \
+    PATH="$realbin:/usr/bin:/bin" bash -c 'exec "$0" -test.v' "$svc/standin" </dev/null >>"$evidence/logs/standin.log" 2>&1 &
+  standin_pid=$!
+  record_start "$standin_pid" || true
+  await_start standin "$standin_pid" 60 "the GitHub stand-in to serve" test -s "$work/github/ready.json"
+  github_api=$(jq -r .url "$work/github/ready.json")
+  github_bare=$(jq -r .bare "$work/github/ready.json")
+  # Every git of the run (the daemon's workspace clones, each pane's pushes) reads the repository's
+  # GitHub addresses as the bare repository; each pane's gh reaches the stand-in's socket (ghshim).
+  git config --file "$omp_home/.gitconfig" user.name "Scratch agent"
+  git config --file "$omp_home/.gitconfig" user.email agent@scratch.invalid
+  for from in "https://github.com/$repo.git" "https://github.com/$repo" "git@github.com:$repo.git"; do
+    git config --file "$omp_home/.gitconfig" --add "url.file://$github_bare.insteadOf" "$from"
+  done
+  cp "$svc/ghshim" "$work/bin/ghshim"
+  jq -n --arg gh "$realbin/gh" --arg socket "$(jq -r .socket "$work/github/ready.json")" '{gh: $gh, socket: $socket}' >"$work/bin/ghshim.json"
+  note "GitHub stand-in: $github_api and $(jq -r .socket "$work/github/ready.json"), repository $repo at $github_bare"
+}
+# capture_github LABEL: the stand-in's request log and the bare repository's branches.
+capture_github() {
+  [ -n "${github_bare:-}" ] && [ -d "$github_bare" ] || return 0
+  cp "$work/github/requests.jsonl" "$evidence/captures/github-requests-$1.jsonl" 2>/dev/null
+  git --git-dir "$github_bare" log --all --format='%H %D %s' >"$evidence/captures/github-branches-$1.txt" 2>&1
+}
+
+# ---- the daemon -----------------------------------------------------------------------------------
+# legion.yaml of both builds: one store, one state directory, one port. worker_silence_minutes is
+# the floor (6), so the former silence deadline falls inside the run; B2 still reads the key for
+# the controller's silent list. The design gate is off; the issue's plan is registered by the run.
+write_legion_config() {
+  cat >"$work/legion.yaml" <<EOF
+project: $project
+port: $port_daemon
+postgres_dsn: $pg_url/legion?sslmode=disable
+state_dir: $state
+operator_token_file: $work/operator-token
+envoy_url: http://127.0.0.1:$port_listener
+envoy_token_file: $work/envoy-token
+nats_urls:
+  - nats://127.0.0.1:$port_nats
+dispatch_url: $dispatch_base
+dispatch_token_broker: true
+dispatch_token_file: $work/dispatch-token
+projects:
+  $project: {}
+gates:
+  design: off
+admission_cap: 4
+worker_wakes_per_minute: 0
+worker_silence_minutes: $silence_minutes
+instructions: $work/instructions.md
+github_apps:
+  implement:
+    app_id: "1"
+    private_key: stand-in-implement-key
+  review:
+    app_id: "2"
+    private_key: stand-in-review-key
+runtime:
+  tmux:
+    pane_env:
+      LEGION_E2E_RUN: "$work"
+      XDG_CONFIG_HOME: "$state/home/.config"
+      XDG_CACHE_HOME: "$state/home/.cache"
+      XDG_DATA_HOME: "$state/home/.local/share"
+      XDG_STATE_HOME: "$state/home/.local/state"
+EOF
+  cat >"$work/instructions.md" <<'EOF'
+# This deployment
+
+A scratch deployment of one test repository. Push your branch with `git push origin <branch>`.
+Do only the task you are given.
+EOF
+}
+
+# daemon_start NAME LEGION PROFILE: `legion start` of the build LEGION, its boot gate and its
+# launches on the Oh My Pi profile PROFILE, on the run's config, store, state directory and kept port.
+daemon_start() {
+  local name=$1 legion=$2 profile=$3 pidvar
+  [ -n "${daemon_keeper_pid:-}" ] || keep_port daemon_keeper port_daemon
+  write_legion_config
+  start_kept "$name" daemon_keeper LEGION_LISTEN_FD -- \
+    "${scrubbed[@]}" "${dispatch_broker_daemon_env[@]}" HOME="$omp_home" OMP_PROFILE="$profile" \
+    PATH="$(legion_path "$state" "$realbin:/usr/bin:/bin")" LEGION_OMP_PATH="$omp_bin" LEGION_TMUX_PATH="$realbin/tmux" \
+    LEGION_GH_PATH="$work/bin/ghshim" LEGION_STAGE_FAULTS_FILE="$work/faults.json" \
+    LEGION_STAGE_GITHUB_API="$github_api" LEGION_STAGE_GITHUB_OWNER="$owner" \
+    "$legion" start --config "$work/legion.yaml"
+  pidvar=${name}_pid
+  daemon_pid=${!pidvar}
+  daemon_log=$evidence/logs/$name.log
+  await_start "$name" "$daemon_pid" 600 "the daemon $name to answer /healthz" \
+    curl -fsS --max-time 5 "http://127.0.0.1:$port_daemon/healthz"
+  note "daemon $name: $legion (profile $profile), pid $daemon_pid, port $port_daemon, log $daemon_log"
+}
+daemon_stop() {
+  note "stopping daemon pid $daemon_pid (TERM); the panes keep running"
+  stop_pid "$daemon_pid"
+  daemon_pid=
+}
+legion_cli() { "${scrubbed[@]}" HOME="$omp_home" "$legion_b0" "$@" --config "$work/legion.yaml"; }
+claims_json() { legion_cli claims list --json --operator-token-file "$work/operator-token"; }
+
+# ---- Oh My Pi profiles ----------------------------------------------------------------------------
+# b0 and b2: each build's own pi-envoy and pi-legion, packed as the release packs them, the profile
+# each daemon's boot gate reads and its launches run. noask: b0's pair with the plugin's ask for its
+# task suppressed (the PR 1 control), pinned on the control agents. older: the released pair named by
+# --older, pinned on the older-plugin agent. Each tree is exported and its dependencies installed
+# outside the checkout, so the run writes nothing into it.
+export_tree() {
+  local name=$1 tree=$2
+  mkdir -p "$work/src-$name"
+  git -C "$tree" archive --format=tar HEAD | tar -x -C "$work/src-$name"
+  (cd "$work/src-$name" && "${scrubbed[@]}" PATH="$realbin:/usr/bin:/bin" TMPDIR="$work/tmp" bun install --frozen-lockfile \
+    >"$evidence/logs/bun-install-$name.log" 2>&1) || fail "bun install in the export of $tree failed; see $evidence/logs/bun-install-$name.log"
+}
+install_pair() {
+  local profile=$1 src=$2 pkg
+  for pkg in pi-envoy pi-legion; do
+    "${scrubbed[@]}" PATH="$realbin:/usr/bin:/bin" TMPDIR="$work/tmp" XDG_CONFIG_HOME="$work/xdg/config" \
+      XDG_DATA_HOME="$work/xdg/data" XDG_CACHE_HOME="$work/xdg/cache" \
+      bash "$src/scripts/e2e/lib/install-plugin-profile.sh" --package "$pkg" --profile "$profile" --home "$omp_home" \
+      --dest "$work/plugins/$profile/$pkg" --omp-path "$omp_bin" >>"$evidence/logs/install-$profile.log" 2>&1 ||
+      fail "the install of $pkg into profile $profile failed; see $evidence/logs/install-$profile.log"
+  done
+}
+omp_in() {
+  local profile=$1
+  shift
+  (cd "$work/tmp" && "${scrubbed[@]}" HOME="$omp_home" PATH="$realbin:/usr/bin:/bin" OMP_PROFILE="$profile" TMPDIR="$work/tmp" \
+    XDG_CONFIG_HOME="$work/xdg/config" XDG_DATA_HOME="$work/xdg/data" XDG_CACHE_HOME="$work/xdg/cache" "$omp_bin" "$@")
+}
+profile_models() {
+  local agent=$omp_home/.omp/profiles/$1/agent role
+  mkdir -p "$agent"
+  yq '... comments="" | {"providers": .providers}' "$models_file" >"$agent/models.yml"
+  {
+    printf 'enabledModels:\n  - %s/*\nmodelRoles:\n' "${model%%/*}"
+    for role in default smol slow vision plan commit tiny task advisor review oracle deep designer; do printf '  %s: %s\n' "$role" "$model"; done
+  } >"$agent/config.yml"
+  omp_setup_wizard_off "$agent/config.yml"
+}
+contract_of() { jq -r '.legion.daemonApiVersion' "$omp_home/.omp/profiles/$1/plugins/node_modules/@sjawhar/pi-legion/package.json"; }
+make_profiles() {
+  local profile pkg version answer
+  mkdir -p "$work/tmp" "$work/npm" "$work/xdg/config" "$work/xdg/data" "$work/xdg/cache"
+  HOME_REAL=$HOME make_omp_home "$omp_home" >>"$evidence/logs/omp-home.log" 2>&1 || fail "make_omp_home failed"
+  for profile in b0 b2 noask older; do profile_models "$profile"; done
+  export_tree b0 "$b0_tree"
+  install_pair b0 "$work/src-b0"
+  export_tree b2 "$b2_tree"
+  install_pair b2 "$work/src-b2"
+  # The PR 1 control: the due timer reads no task, so the plugin never asks claims/task.
+  cp -a "$work/src-b0" "$work/src-noask"
+  python3 - "$work/src-noask/packages/pi-shared/src/phase-reminder.ts" <<'EOF' || fail "the no-ask control could not be planted"
+import sys
+path = sys.argv[1]
+text = open(path).read()
+old = "const task = claim === undefined ? undefined : await readTaskOf(claim);"
+if text.count(old) != 1:
+    sys.exit("phase-reminder.ts holds the task read %d times, not once" % text.count(old))
+open(path, "w").write(text.replace(old, "const task: string | undefined = undefined;"))
+EOF
+  install_pair noask "$work/src-noask"
+  for pkg in pi-envoy pi-legion; do
+    [ "$pkg" = pi-envoy ] && version=$older_envoy_version || version=$older_legion_version
+    (cd "$work/npm" && "${scrubbed[@]}" HOME="$work/npm" PATH="$realbin:/usr/bin:/bin" npm pack -q "@sjawhar/$pkg@$version" >/dev/null) ||
+      fail "npm pack @sjawhar/$pkg@$version failed"
+    mkdir -p "$work/plugins/older/$pkg"
+    tar xzf "$work/npm/sjawhar-$pkg-$version.tgz" -C "$work/plugins/older/$pkg" --strip-components=1
+    omp_in older plugin install "$work/plugins/older/$pkg" >>"$evidence/logs/install-older.log" 2>&1 ||
+      fail "omp plugin install of $pkg@$version into profile older failed"
+  done
+  for profile in b0 b2 noask older; do
+    note "profile $profile: pi-legion $(jq -r .version "$omp_home/.omp/profiles/$profile/plugins/node_modules/@sjawhar/pi-legion/package.json") contract $(contract_of "$profile")"
+  done
+  [ "$(contract_of older)" -lt "$(contract_of b0)" ] ||
+    fail "the older pair's contract $(contract_of older) is not below b0's $(contract_of b0): PR 2 would not read it as an older plugin"
+  answer=$(omp_in b0 -p 'Reply with the single word ok' 2>>"$evidence/logs/omp-check.log") || fail "one omp turn under profile b0 failed; see $evidence/logs/omp-check.log"
+  note "one omp turn under profile b0 answered: $answer"
+}
+
+# ---- the scenario's reads ---------------------------------------------------------------------------
+# marker TASK: the line of a task's prompt that names its task, whatever its phase word.
+marker() { printf 'Task: %s. Step 1 of 1: implementer.' "$1"; }
+# claim_of ISSUE TASK: the newest claim that works TASK.
+claim_of() {
+  db "select token from claims where issue='$1' and (session_agent like 'step:%:$2' or start_plan_task='$2') order by updated_at desc nulls last, token desc limit 1" 2>/dev/null ||
+    db "select token from claims where issue='$1' and (session_agent like 'step:%:$2' or start_plan_task='$2') order by token desc limit 1"
+}
+session_of() { db "select coalesce(session,'') from claims where token='$1'"; }
+# prompts_of TASK: the user entries of every session file of the run that hold TASK's prompt.
+prompts_of() {
+  grep -rh --include='*.jsonl' -F "$(marker "$1")" "$omp_home/.omp/profiles" 2>/dev/null | grep -c '"role":"user"' || true
+}
+files_of() { grep -rl --include='*.jsonl' -F "$(marker "$1")" "$omp_home/.omp/profiles" 2>/dev/null || true; }
+snapshot() {
+  local label=$1 dir=$evidence/captures/$1
+  mkdir -p "$dir"
+  date -u +%FT%TZ >"$dir/at"
+  db "select c.token, c.state, c.session, c.session_agent, c.start_plan_task, c.plugin_contract, d.delivery_id, d.plan_task, d.queued_at, d.delivered_at, d.confirmed_at, d.wait_id from claims c left join pending_task_deliveries d on d.claim_token=c.token where c.issue in ('${issue_x:-}','${issue_y:-}') order by c.token" \
+    >"$dir/claims.tsv" 2>&1
+  claims_json >"$dir/claims.json" 2>&1 || true
+  for task in x-noask x-wrong y-wait y-drop y-old y-noask; do printf '%s\t%s\t%s\n' "$task" "$(prompts_of "$task")" "$(files_of "$task" | tr '\n' ' ')"; done >"$dir/prompts.tsv"
+  cp "$work/faults.json" "$dir/faults.json"
+  note "snapshot $label: $dir"
+}
+log_lines() { grep -hF "$1" "$evidence"/logs/daemon-*.log 2>/dev/null || true; }
+
+# ---- the issue and its plan -----------------------------------------------------------------------
+# create_issue TITLE PLAN: the issue with its spec and its plan document, admitted (todo); it sets
+# opened_key, opened_plan and opened_spec. register_plan_and_gate then has its architect register
+# the plan and the spec's gate on the run's word (no other party may register a plan); the gate
+# opens at once under the design gate off, and the plan's tasks start.
+create_issue() {
+  local title=$1 plan=$2
+  opened_key=$(person POST issues "$(jq -cn --arg p "$project" --arg t "$title" --arg s "# $title"$'\n\nA single-node check. The plan names the work.' \
+    '{project:$p,title:$t,labels:["legion"],spec:$s,force:true}')" | jq -er .key) || fail "Dispatch made no issue"
+  opened_plan=$(person POST "issues/$opened_key/artifacts" "$(jq -cn --arg c "$plan" '{name:"plan.md",content:$c}')" | jq -er '.artifact.id') ||
+    fail "Dispatch took no plan of $opened_key"
+  opened_spec=$(person GET "issues/$opened_key" | jq -er .primary_artifact_id) || fail "$opened_key has no primary document"
+  person PATCH "issues/$opened_key" '{"status":"todo"}' >/dev/null
+}
+register_plan_and_gate() {
+  local key=$opened_key session
+  until_true 900 "the architect of $key to be live" sh -c "'$legion_b0' state --json --config '$work/legion.yaml' 2>/dev/null | jq -e --arg i '$key' '.issues[\$i].architect.session // empty' >/dev/null"
+  session=$(legion_cli state --json | jq -er --arg i "$key" '.issues[$i].architect.session')
+  person POST "issues/$key/messages" "$(jq -cn --arg s "$session" --arg body "Call the legion tool twice, in this order, and nothing else: first {\"op\":\"register_plan\",\"issue\":\"$key\",\"artifactId\":\"$opened_plan\",\"version\":1}, then {\"op\":\"register_gate\",\"issue\":\"$key\",\"artifactId\":\"$opened_spec\",\"version\":1}. Then end your turn." \
+    '{body:$body,target:("session:"+$s),delivery:"steer"}')" >/dev/null || fail "Dispatch did not take the message to $key's architect"
+  note "issue $key: plan $opened_plan, spec $opened_spec, architect session $session"
+}
+task_block() { printf ':::plan_task{#%s steps="implementer"%s}\n%s\n:::\n\n' "$1" "${3:+ needs=\"$3\"}" "$2"; }
+launched() { [ -n "$(claim_of "$1" "$2")" ] && [ -n "$(session_of "$(claim_of "$1" "$2")")" ]; }
+write_faults() { jq -n "$1" >"$work/faults.json.tmp" && mv "$work/faults.json.tmp" "$work/faults.json"; note "faults: $(jq -c . "$work/faults.json")"; }
+
+verdict() {
+  printf '%-10s %-6s %s\n' "$1" "$2" "$3" | tee -a "$evidence/verdicts.txt"
+}
+
+# ---- the run ---------------------------------------------------------------------------------------
+begin setup
+(umask 077 && random_hex 24 >"$work/envoy-token" && printf 'Authorization: Bearer %s\n' "$(cat "$work/envoy-token")" >"$work/envoy-auth-header" &&
+  random_hex 24 >"$work/dispatch-token" && printf 'X-Dispatch-User: person\n' >"$work/dispatch-human-header" &&
+  random_hex 24 >"$work/operator-token" && random_hex 24 >"$work/postgres-password")
+realbin=$(real_bin_path "$work/realbin" gh jj tmux bun git npm yq)
+omp_bin=$(realpath -e "$(mise where "$(<"$b0_tree/.omp-pin")")/bin/omp") || fail "mise has no Oh My Pi $(<"$b0_tree/.omp-pin")"
+svc=$work/svc
+mkdir -p "$svc"
+cp "$(build "$b0_tree" testhooks packages/envoy ./cmd/dispatch envoy-dispatch)" "$svc/envoy-dispatch"
+cp "$(build "$b0_tree" "" packages/envoy ./cmd/dev-oidc-issuer dev-oidc-issuer)" "$svc/dev-oidc-issuer"
+cp "$(build "$b0_tree" "" packages/daemon ./internal/githubtest/cmd/standin standin)" "$svc/standin"
+cp "$(build "$b0_tree" "" packages/daemon ./internal/githubtest/cmd/ghshim ghshim)" "$svc/ghshim"
+legion_b0=$(build "$b0_tree" legion_stagefault packages/daemon ./cmd/legion legion)
+legion_b2=$(build "$b2_tree" legion_stagefault packages/daemon ./cmd/legion legion)
+b0_commit=$(git -C "$b0_tree" rev-parse HEAD) b2_commit=$(git -C "$b2_tree" rev-parse HEAD)
+note "B0 $b0_commit ($legion_b0), B2 $b2_commit ($legion_b2), Oh My Pi $omp_bin, run $run_id, project $project"
+silence_minutes=6
+write_faults '{}'
+start_postgres
+start_issuer
+start_envoy_compose
+(cd "$b0_tree" && bun install --frozen-lockfile --ignore-scripts >"$evidence/logs/bun-install-broker.log" 2>&1) || true
+dispatch_broker_start
+start_dispatch
+person POST projects "$(jq -cn --arg k "$project" '{key:$k,name:("single-node "+$k)}')" >/dev/null
+person PUT "projects/$project/default-repository" "$(jq -cn --arg r "$repo" '{repo:$r}')" >/dev/null
+make_profiles
+start_standin
+
+# Controls first. Issue X on B0, whose silence sweep runs at worker_silence_minutes (6):
+#   x-wrong   the faults file drops x-ghost's first task, a task no plan has: x-wrong's first task
+#             reaches its agent (the wrong-target control of the seam).
+#   x-noask   first task dropped, on the noask profile (the plugin never asks): B0's sweep sends it
+#             its task unsolicited, so case B's no-unsolicited-delivery assertion fails on B0.
+begin control-b0
+daemon_start daemon-b0 "$legion_b0" b0
+plan_x="# Plan"$'\n\n'"$(task_block x-wrong 'Reply with one line that says TASK-RECEIVED x-wrong, and call no tool.')$(task_block x-noask 'Reply with one line that says TASK-RECEIVED x-noask, and call no tool.')$(task_block x-join 'Join.' 'x-wrong x-noask')"
+create_issue "single-node controls" "$plan_x"
+issue_x=$opened_key
+write_faults "{drop_first_task:[{issue:\"$issue_x\",plan_task:\"x-ghost\"},{issue:\"$issue_x\",plan_task:\"x-noask\"}],
+  plugin_pins:[{issue:\"$issue_x\",plan_task:\"x-noask\",pi_legion:\"noask\",pi_envoy:\"noask\",contract:$(contract_of noask),omp_profile:\"noask\"}]}"
+register_plan_and_gate
+for task in x-wrong x-noask; do until_true 1200 "$task's claim to have a session" launched "$issue_x" "$task"; done
+snapshot x-launched
+x_launch=$SECONDS
+until [ "$(prompts_of x-noask)" -ge 1 ] || [ $((SECONDS - x_launch)) -ge $(((silence_minutes + 10) * 60)) ]; do sleep 15; done
+snapshot x-after-silence
+
+# Issue Y, opened on B0 with the plugin's first timer far off (LEGION_STALL_RESUME_MS is the
+# daemon's, which it passes to each pane it launches), so no y agent asks before B2 serves:
+#   y-wait    declares a wait of --wait-minutes, then ends its turn
+#   y-drop    first task dropped; its plugin asks claims/task (case A)
+#   y-old     first task dropped, pinned to the older pair (case C)
+#   y-noask   first task dropped, pinned to noask (control A on B2)
+begin open-y
+daemon_stop
+silence_minutes=30
+export LEGION_STALL_RESUME_MS=1200000
+daemon_start daemon-b0-y "$legion_b0" b0
+plan_y="# Plan"$'\n\n'"$(task_block y-wait "Call the legion tool with {\"op\":\"declare_wait\",\"waiting_on\":\"single-node wait check\",\"wake_at\":\"<the output of: date -u -d '+$wait_minutes minutes' +%Y-%m-%dT%H:%M:%SZ>\"}. Then end your turn.")$(task_block y-drop 'Reply with one line that says TASK-RECEIVED y-drop, and call no tool.')$(task_block y-old 'Reply with one line that says TASK-RECEIVED y-old, and call no tool.')$(task_block y-noask 'Reply with one line that says TASK-RECEIVED y-noask, and call no tool.')$(task_block y-join 'Join.' 'y-wait y-drop y-old y-noask')"
+create_issue "single-node plugin ask" "$plan_y"
+issue_y=$opened_key
+write_faults "{drop_first_task:[{issue:\"$issue_x\",plan_task:\"x-noask\"},{issue:\"$issue_y\",plan_task:\"y-drop\"},{issue:\"$issue_y\",plan_task:\"y-old\"},{issue:\"$issue_y\",plan_task:\"y-noask\"}],
+  plugin_pins:[{issue:\"$issue_x\",plan_task:\"x-noask\",pi_legion:\"noask\",pi_envoy:\"noask\",contract:$(contract_of noask),omp_profile:\"noask\"},
+  {issue:\"$issue_y\",plan_task:\"y-noask\",pi_legion:\"noask\",pi_envoy:\"noask\",contract:$(contract_of noask),omp_profile:\"noask\"},
+  {issue:\"$issue_y\",plan_task:\"y-old\",pi_legion:\"@sjawhar/pi-legion@$older_legion_version\",pi_envoy:\"@sjawhar/pi-envoy@$older_envoy_version\",contract:$(contract_of older),omp_profile:\"older\"}]}"
+register_plan_and_gate
+for task in y-wait y-drop y-old y-noask; do until_true 1200 "$task's claim to have a session" launched "$issue_y" "$task"; done
+y_launch_at=$(date -u +%s)
+until_true 900 "y-wait to declare its wait" sh -c "grep -hF '\"wait: declared\"' '$evidence'/logs/daemon-*.log | grep -qF '$(claim_of "$issue_y" y-wait)'"
+snapshot y-declared
+
+# Case C's control: B0 again, with no boot step for an older plugin's session.
+begin control-c
+daemon_stop
+daemon_start daemon-b0-restart "$legion_b0" b0
+sleep 120
+snapshot c-control-b0-restart
+
+# The swap: B2 on the same store, state directory and port; the panes keep running. y-old is no
+# longer pinned or dropped, so B2's boot step may give it its task.
+begin swap-b2
+old_claim=$(claim_of "$issue_y" y-old) old_session=$(session_of "$old_claim") drop_claim=$(claim_of "$issue_y" y-drop) drop_session=$(session_of "$drop_claim")
+write_faults "{drop_first_task:[{issue:\"$issue_x\",plan_task:\"x-noask\"},{issue:\"$issue_y\",plan_task:\"y-drop\"},{issue:\"$issue_y\",plan_task:\"y-noask\"}],
+  plugin_pins:[{issue:\"$issue_y\",plan_task:\"y-noask\",pi_legion:\"noask\",pi_envoy:\"noask\",contract:$(contract_of noask),omp_profile:\"noask\"}]}"
+daemon_stop
+unset LEGION_STALL_RESUME_MS
+daemon_start daemon-b2 "$legion_b2" b2
+snapshot b2-booted
+until [ "$(prompts_of y-drop)" -ge 1 ] && [ "$(prompts_of y-old)" -ge 1 ] || [ $(($(date -u +%s) - y_launch_at)) -ge 1800 ]; do sleep 20; done
+snapshot b2-asked
+wake_at=$((y_launch_at + wait_minutes * 60))
+until [ "$(date -u +%s)" -ge $((wake_at > y_launch_at + 1860 ? wake_at : y_launch_at + 1860)) ]; do sleep 60; done
+snapshot wait-end
+
+# ---- verdicts ---------------------------------------------------------------------------------------
+begin verdicts
+: >"$evidence/verdicts.txt"
+grep -hF 'api: answered a claim' "$evidence"/logs/daemon-*.log >"$evidence/captures/receipts.jsonl" || true
+grep -hF 'stagefault:' "$evidence"/logs/daemon-*.log >"$evidence/captures/stagefault.jsonl" || true
+grep -hiF 'silent' "$evidence"/logs/daemon-*.log >"$evidence/captures/silence-lines.jsonl" || true
+receipts_of() { grep -F "\"$1\"" "$evidence/captures/receipts.jsonl" | grep -c '"delivery"' || true; }
+x_noask=$(claim_of "$issue_x" x-noask)
+[ "$(prompts_of x-wrong)" -ge 1 ] && ! grep -qF '"x-wrong"' "$evidence/captures/stagefault.jsonl" &&
+  verdict wrong-tgt PASS "a drop of x-ghost hit no other task: x-wrong's first task reached its agent ($(files_of x-wrong | head -n1))" ||
+  verdict wrong-tgt FAIL "x-wrong's prompt count $(prompts_of x-wrong); seam lines naming x-wrong: $(grep -cF '"x-wrong"' "$evidence/captures/stagefault.jsonl")"
+if [ "$(prompts_of x-noask)" -ge 1 ] && [ "$(receipts_of "$x_noask")" -eq 0 ]; then
+  verdict control-B FAILS "as required: on B0 the agent that never asks ($x_noask) got its task unsolicited (sweep), so no-unsolicited-delivery fails"
+else
+  verdict control-B HOLDS "B0 sent x-noask no task in the window (prompts $(prompts_of x-noask), receipts $(receipts_of "$x_noask")): the control did not fail"
+fi
+drop_now=$(session_of "$(claim_of "$issue_y" y-drop)")
+if [ "$(prompts_of y-drop)" -ge 1 ] && [ "$drop_now" = "$drop_session" ] && grep -qF "$drop_claim" "$evidence/captures/receipts.jsonl"; then
+  verdict case-A PASS "y-drop asked, B2 answered ($(grep -F "$drop_claim" "$evidence/captures/receipts.jsonl" | head -n1)), its session $drop_session took the task with no restart"
+else
+  verdict case-A FAIL "y-drop prompts $(prompts_of y-drop), session $drop_session -> $drop_now, receipts for $drop_claim: $(grep -cF "$drop_claim" "$evidence/captures/receipts.jsonl")"
+fi
+[ "$(prompts_of y-noask)" -eq 0 ] && verdict control-A FAILS "as required: y-noask never asked and had no task $(( ($(date -u +%s) - y_launch_at) / 60 )) minutes after launch, past the former silence deadline" ||
+  verdict control-A HOLDS "y-noask got its task ($(prompts_of y-noask) prompts) though it never asked"
+b2_silence=$(grep -hiF 'silent' "$evidence"/logs/daemon-b2.log | grep -ciE 'found silent|worker-silent' || true)
+[ "$(prompts_of y-wait)" -eq 1 ] && [ "$b2_silence" -eq 0 ] && [ "$(prompts_of y-noask)" -eq 0 ] &&
+  verdict case-B PASS "B2 sent no task because of silence; y-wait has 1 prompt of its task through its wake time" ||
+  verdict case-B FAIL "y-wait prompts $(prompts_of y-wait), B2 silence lines $b2_silence, y-noask prompts $(prompts_of y-noask)"
+[ "$(awk -F'\t' '$1=="y-old"{print $2}' "$evidence/captures/c-control-b0-restart/prompts.tsv")" = 0 ] &&
+  verdict control-C FAILS "as required: after B0's restart y-old (older plugin, contract $(contract_of older)) still had no task" ||
+  verdict control-C HOLDS "y-old had its task before B2"
+[ "$(prompts_of y-old)" -ge 1 ] &&
+  verdict case-C PASS "after the swap B2 gave y-old its task: claim $old_claim session $old_session -> $(session_of "$(claim_of "$issue_y" y-old)"), files $(files_of y-old | tr '\n' ' ')" ||
+  verdict case-C FAIL "y-old has no task after the swap"
+note "verdicts: $evidence/verdicts.txt"
