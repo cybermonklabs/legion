@@ -438,8 +438,8 @@ func TestAnOwnMergeAtTheWaitsTimeIsReadOnlyByOneCommit(t *testing.T) {
 //     merge and closes: its wait is newer than that merge, which cannot carry it, so no read is
 //     queued and the wait stands on b's branch.
 //
-// The fault it catches is a wait written on a needed task's branch after the merge of the task that
-// merges, which waits for a merge of that branch that never comes.
+// The fault it catches is a close after the merge of the task that merges that queues no read of
+// that merge, so no check opens on #45 though head-45 holds merge-43.
 func TestAChildClosedAfterTheMergeOfTheTaskThatMergesIsStillRead(t *testing.T) {
 	t.Parallel()
 	const root, child, repo, task = "ACME-0", "ACME-1", "acme/widgets", "legion/ACME-0.b"
@@ -533,8 +533,8 @@ func TestAChildClosedAfterTheMergeOfTheTaskThatMergesIsStillRead(t *testing.T) {
 //     merge-50 against head-45, and the answer ahead opens the check on #45.
 //   - control_in_merge_order: #50's event first: #45's merge queues the same one read.
 //
-// The fault it catches is a wait moved onto a needed branch after the merge that may carry it,
-// which waits for a merge of that branch that never comes.
+// The fault it catches is a hop applied after the merge that may carry the wait that queues no read
+// of that merge, so no check opens on #45 though head-45 holds merge-50.
 func TestAHopOntoANeededBranchAfterTheMergeIsStillRead(t *testing.T) {
 	t.Parallel()
 	const root, child, middle, repo, task = "ACME-0", "ACME-1", "ACME-2", "acme/widgets", "legion/ACME-0.b"
@@ -590,8 +590,9 @@ func TestAHopOntoANeededBranchAfterTheMergeIsStillRead(t *testing.T) {
 // head-45, which holds it, and opens the check on #45. The cases cross #43's merge commit, merge-43
 // or none recorded, with the route: live, where ACME-1 stays done, or during_todo_then_keep, where
 // it holds a person's todo across the three merges and a person's triage keeps it closed. The
-// faults it catches are a keep whose walk comes back to the wait's branch and leaves the wait there
-// unread (carryWait), and a read of the child's own merge, older than the wait, in place of #50's.
+// faults it catches are a keep whose walk comes back to the wait's branch and keeps the wait's old
+// time with no read (carryWait), and a read of the child's own merge, older than the wait, in place
+// of #50's; either way no check opens on #45.
 func TestAKeepReadsAWaitThatReturnedToItsNeededBranch(t *testing.T) {
 	t.Parallel()
 	const root, child, middle, repo = "ACME-0", "ACME-1", "ACME-2", "acme/widgets"
@@ -676,8 +677,8 @@ func TestAKeepReadsAWaitThatReturnedToItsNeededBranch(t *testing.T) {
 // TestTheMergeOfTheTaskThatMergesCarriesAWaitOnANeededTasksBranch.
 //
 // The fault it catches is an own-head join that moves the wait's time to its own merge, so a pending
-// read finds its wait moved and does nothing, or a close reads the wait as later than the merge of
-// the task that merges, and the wait stands for good.
+// read finds its wait moved and opens no check, or a close reads the wait as later than #45's merge
+// and queues no read.
 func TestAJoinMadeOfTheWaitedBranchLeavesTheWaitAsItWas(t *testing.T) {
 	t.Parallel()
 	const root, child, repo, task = "ACME-0", "ACME-1", "acme/widgets", "legion/ACME-0.b"
@@ -1025,8 +1026,8 @@ func TestAKeptChildIsCarriedThroughAHopUnderItsTodo(t *testing.T) {
 //     and a person's triage keeps it closed after them.
 //   - join_before_todo_then_triage: as above, with the todo after #42 and before #45.
 //
-// The fault it catches is a wait whose walk stops at the parent's own join (stackedMergePath) and
-// that then waits for a merge of its branch that already came, so no check opens.
+// The fault it catches is a walk that stops at the parent's own join (stackedMergePath), so no
+// check opens on #45 though #45 merged the branch the change is on.
 func TestAWaitThroughItsParentsOwnJoinIsCarriedByTheLaterMergeIntoMain(t *testing.T) {
 	t.Parallel()
 	const root, child, repo, base = "ACME-0", "ACME-1", "acme/widgets", "legion/ACME-0"
@@ -1200,9 +1201,8 @@ func TestAKeptChildIsCarriedOnlyByAMergeInItsRepository(t *testing.T) {
 //   - todo_across_both_then_triage: ACME-1 closes, holds a person's todo across #44 and #46, and a
 //     person's triage keeps it closed.
 //
-// The fault it catches is a walk that stops at #44's own join (stackedMergePath) and waits for a
-// merge of legion/ACME-0.b that already came, so #46, which carried the change into main, is never
-// read.
+// The fault it catches is a walk that stops at #44's own join (stackedMergePath), so no check opens
+// on #46, which carried the change into main.
 func TestAMergeOfANeededBranchAfterItsOwnJoinCarriesALaterReturnToDone(t *testing.T) {
 	t.Parallel()
 	const root, child, repo, task = "ACME-0", "ACME-1", "acme/widgets", "legion/ACME-0.b"
