@@ -46,7 +46,9 @@ func TestPolicyGateUsage(t *testing.T) {
 		t.Errorf("gate help = %d, stdout %q, stderr %q", code, out, errs)
 	}
 }
+
 func TestPolicyGateRejectsNonlocalGitHubTestBases(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		store, url string
 	}{
