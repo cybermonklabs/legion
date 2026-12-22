@@ -15,7 +15,8 @@ The architect receives the answer to its ask and the comment on the controller-c
 A later deliberate message must start a turn in the same controller session.
 
 The agent-contact scenario sends both role and session messages through the listener's HTTP API.
-It verifies that the controller receives a valid board request, not the refused messages.
+The architect pane exchanges its own worker credential and calls `envoy_publish`.
+The proof matches that request's event to the controller's turn, which contains none of the refused messages.
 The daemon queues a quiet-tree notice and sends it with `keep: false`. The controller reads that
 exact notice. After a controller replacement, an older kept daemon notice becomes a dead letter
 on the daemon's report subject. A later human message reaches the new holder.

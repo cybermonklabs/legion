@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"testing"
 	"time"
 
 	"github.com/go-jose/go-jose/v4"
@@ -104,9 +105,9 @@ func (b *scratchBroker) serve(w http.ResponseWriter, r *http.Request) {
 // type and a positive expires_in. A trade with no proof of a key, or naming no session, is refused
 // 400, as the broker refuses it.
 func (b *scratchBroker) trade(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "application/json")
 	jkt, session := proofThumbprint(r.Header.Get("DPoP")), r.PostForm.Get("session")
 	if jkt == "" || session == "" {
+		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusBadRequest)
 		_ = json.NewEncoder(w).Encode(map[string]string{"error": "invalid_request", "error_description": "the trade needs a DPoP proof of a key and a session"})
 		return
@@ -115,8 +116,73 @@ func (b *scratchBroker) trade(w http.ResponseWriter, r *http.Request) {
 	if !daemon {
 		project = ""
 	}
+	writeScratchAccessToken(w, b.mint(session, project, daemon, jkt))
+}
+
+// The subject file is given to one worker pane. Its first exchange binds the fixture
+// to that pane's generated session, which the proof checks independently in Envoy's list.
+type scratchWorkerExchange struct {
+	broker                      *scratchBroker
+	subject, tokenFile, project string
+	mu                          sync.Mutex
+	session                     string
+	issued                      map[string]bool
+}
+
+func (b *scratchBroker) workerExchange(t *testing.T, project string) *scratchWorkerExchange {
+	t.Helper()
+	subject := "scratch-worker-subject-" + rand.Text()
+	path := filepath.Join(t.TempDir(), "worker-token")
+	if err := os.WriteFile(path, []byte(subject+"\n"), 0o600); err != nil {
+		t.Fatalf("write the scratch worker's subject file: %v", err)
+	}
+	return &scratchWorkerExchange{broker: b, subject: subject, tokenFile: path, project: project, issued: make(map[string]bool)}
+}
+
+func (x *scratchWorkerExchange) serve(w http.ResponseWriter, r *http.Request) {
+	const exchange = "urn:ietf:params:oauth:grant-type:token-exchange"
+	const kubernetes = "urn:envoy:params:oauth:token-type:kubernetes-service-account"
+	if r.Method != http.MethodPost || r.ParseForm() != nil || r.PostForm.Get("grant_type") != exchange ||
+		r.PostForm.Get("subject_token_type") != kubernetes || r.PostForm.Get("subject_token") != x.subject {
+		http.Error(w, "not the scratch worker's token exchange", http.StatusBadRequest)
+		return
+	}
+	session, jkt := r.PostForm.Get("session"), proofThumbprint(r.Header.Get("DPoP"))
+	if session == "" || strings.HasPrefix(session, dispatch.DaemonSession("")) || jkt == "" {
+		http.Error(w, "the worker exchange needs its session and proof key", http.StatusBadRequest)
+		return
+	}
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if x.session != "" && x.session != session {
+		http.Error(w, "the worker exchange is bound to another session", http.StatusBadRequest)
+		return
+	}
+	x.session = session
+	token := x.broker.mint(session, x.project, false, jkt)
+	x.issued[token] = true
+	writeScratchAccessToken(w, token)
+}
+
+// Read only tokens this exchange issued, not the daemon's token or an HTTP probe's token.
+func (x *scratchWorkerExchange) presented(r *http.Request) ciphertest.Introspection {
+	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "DPoP ")
+	if !ok || r.Header.Get("DPoP") == "" {
+		return ciphertest.Introspection{}
+	}
+	x.mu.Lock()
+	issued := x.issued[token]
+	x.mu.Unlock()
+	if !issued {
+		return ciphertest.Introspection{}
+	}
+	return x.broker.answer(token)
+}
+
+func writeScratchAccessToken(w http.ResponseWriter, token string) {
+	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{
-		"access_token": b.mint(session, project, daemon, jkt), "token_type": "DPoP", "expires_in": 3600,
+		"access_token": token, "token_type": "DPoP", "expires_in": 3600,
 		"issued_token_type": "urn:ietf:params:oauth:token-type:access_token",
 	})
 }

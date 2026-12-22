@@ -114,6 +114,8 @@ type rigOptions struct {
 	// must each do what it names, rigModelGateway for one that needs a real model's turns, and
 	// rigModelEither for one that passes on either.
 	model rigModel
+	// scriptTools lets a proof answer marked turns with calls of real pane tools.
+	scriptTools bool
 	// dispatch starts a scratch Dispatch that publishes its events on the rig's NATS, which every
 	// pane is told (DISPATCH_URL, DISPATCH_TOKEN_FILE). The daemon's own Dispatch stays the
 	// stand-in unless the proof points it there before it boots.
@@ -157,6 +159,7 @@ type rig struct {
 	front                      *rigFront
 	scratch                    *scratchDispatch
 	standin                    *paneStandin
+	scripted                   *scriptedStandin
 	// githubAPI is an optional GitHub server for proofs that complete a phase.
 	githubAPI string
 	// choice is the model the run takes (rigModelFor), and model the selector every pane's turns
@@ -452,7 +455,12 @@ func (r *rig) writeProfile(in rigModelInputs) {
 	var provider string
 	switch in.choice {
 	case rigModelStandin:
-		r.standin = newPaneStandin(t, rigModelProvider)
+		if r.opts.scriptTools {
+			r.scripted = newScriptedStandin(t, rigModelProvider, deepWorkerSystemLine(t, proofCheckoutRoot(t)))
+			r.standin = r.scripted.paneStandin
+		} else {
+			r.standin = newPaneStandin(t, rigModelProvider)
+		}
 		r.model = standinModel(rigModelProvider)
 		provider = fmt.Sprintf("  %s:\n    baseUrl: %s\n    api: anthropic-messages\n    apiKey: a-literal-key-no-endpoint-checks\n"+
 			"    models:\n      - id: %s\n        name: %s\n        input: [text]\n        contextWindow: 200000\n        maxTokens: 8192\n",

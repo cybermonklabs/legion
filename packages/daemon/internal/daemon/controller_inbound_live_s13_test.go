@@ -22,7 +22,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/ciphertest"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -38,8 +40,8 @@ import (
 
 func init() {
 	controllerInboundScenarios["retire-agent-contact"] = func(t *testing.T) {
-		r, quiet := startControllerIngressRig(t)
-		r.step("agent-http-ingress", func() { checkControllerAgentIngress(r) })
+		r, quiet, board := startControllerIngressRig(t)
+		r.step("agent-http-ingress", func() { checkControllerAgentIngress(r, board) })
 		r.step("fresh-quiet-tree", func() { quiet.check(r) })
 		r.step("historical-kept-notice", func() { checkHistoricalControllerNotice(r) })
 	}
@@ -82,7 +84,44 @@ type quietTreePublish struct {
 	broker  bool
 }
 
-func startControllerIngressRig(t *testing.T) (*controllerInboundRig, *quietTreeIngress) {
+type controllerBoardIngress struct {
+	message string
+	posts   chan controllerBoardPublish
+}
+
+type controllerBoardPublish struct {
+	request listenerwire.PublishRequest
+	caller  ciphertest.Introspection
+	status  int
+	reply   string
+}
+
+const controllerBoardTitle = "Add a board report"
+
+func (b *controllerBoardIngress) observe(req *http.Request, post listenerwire.PublishRequest, worker *scratchWorkerExchange) (*http.Response, error) {
+	seen := controllerBoardPublish{request: post, caller: worker.presented(req)}
+	res, err := http.DefaultTransport.RoundTrip(req)
+	if err == nil {
+		var body []byte
+		body, err = io.ReadAll(res.Body)
+		res.Body.Close()
+		res.Body = io.NopCloser(bytes.NewReader(body))
+		seen.status, seen.reply = res.StatusCode, string(body)
+	}
+	if err != nil {
+		seen.reply = err.Error()
+	}
+	select {
+	case b.posts <- seen:
+	default:
+	}
+	if err != nil {
+		return nil, err
+	}
+	return res, nil
+}
+
+func startControllerIngressRig(t *testing.T) (*controllerInboundRig, *quietTreeIngress, *controllerBoardIngress) {
 	t.Helper()
 	const project = "INBOUNDS"
 	quiet := &quietTreeIngress{
@@ -91,13 +130,18 @@ func startControllerIngressRig(t *testing.T) (*controllerInboundRig, *quietTreeI
 		posts: make(chan quietTreePublish, 1),
 	}
 	quiet.hold.Store(true)
+	board := &controllerBoardIngress{
+		message: "inbound-agent-" + randomSuffix(t) + "-valid-board-request",
+		posts:   make(chan controllerBoardPublish, 1),
+	}
 	broker := sharedScratchBroker()
+	worker := broker.workerExchange(t, project)
 	issuer, identity := firstMessageIdentity(t)
 	front := httptest.NewUnstartedServer(nil)
 	t.Cleanup(front.Close)
 	origin := "http://" + front.Listener.Addr().String()
 	r := &controllerInboundRig{rig: startRig(t, rigOptions{
-		script: controllerInboundScript, model: rigModelStandin, project: project, dispatch: true,
+		script: controllerInboundScript, model: rigModelStandin, scriptTools: true, project: project, dispatch: true,
 		dispatchTokenFile: identity,
 		dispatchEnv:       []string{"DISPATCH_IDENTITY=cookie", "DISPATCH_DEV_SIGNIN=1", "DISPATCH_INSECURE_COOKIE=1"},
 		listenerEnv: []string{
@@ -112,25 +156,35 @@ func startControllerIngressRig(t *testing.T) (*controllerInboundRig, *quietTreeI
 		t.Fatal(err)
 	}
 	proxy := httputil.NewSingleHostReverseProxy(target)
-	front.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if req.URL.Path == "/v1/messages/publish" {
-			body, err := io.ReadAll(req.Body)
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusBadRequest)
-				return
-			}
-			req.Body.Close()
-			req.Body = io.NopCloser(bytes.NewReader(body))
-			var post listenerwire.PublishRequest
-			if json.Unmarshal(body, &post) == nil && post.Message == "tree-stalled on "+quiet.issue {
+	// Both origins reach the real listener. Only this front also serves the worker's exchange.
+	proxy.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.Method != http.MethodPost || req.URL.Path != "/v1/messages/publish" {
+			return http.DefaultTransport.RoundTrip(req)
+		}
+		body, err := io.ReadAll(req.Body)
+		req.Body.Close()
+		if err != nil {
+			return nil, err
+		}
+		req.Body = io.NopCloser(bytes.NewReader(body))
+		var post listenerwire.PublishRequest
+		if json.Unmarshal(body, &post) == nil {
+			switch post.Message {
+			case "tree-stalled on " + quiet.issue:
 				select {
 				case quiet.posts <- quietTreePublish{post, strings.HasPrefix(req.Header.Get("Authorization"), "DPoP ")}:
 				default:
 				}
+			case board.message:
+				return board.observe(req, post, worker)
 			}
 		}
-		proxy.ServeHTTP(w, req)
+		return http.DefaultTransport.RoundTrip(req)
 	})
+	mux := http.NewServeMux()
+	mux.HandleFunc("/v1/oauth/token", worker.serve)
+	mux.Handle("/", proxy)
+	front.Config.Handler = mux
 	front.Start()
 
 	r.person = controllerInboundSignIn(t, r.scratch.base)
@@ -148,8 +202,20 @@ func startControllerIngressRig(t *testing.T) (*controllerInboundRig, *quietTreeI
 	r.seed(rigSeed{issue: r.rootIssue, phase: phase.Admitted, role: claim.RoleArchitect, task: "Acknowledge this root architect assignment."})
 	serveFirstMessageGitHub(t, r.rig, r.rootIssue, firstMessageLiveRepository)
 
-	// Give the daemon its broker identity while the local panes keep the rig's bearer.
-	r.rt.environment = append(r.rt.environment, "ENVOY_TOKEN_FILE="+r.cfg.EnvoyTokenFile)
+	// Only the architect receives the worker subject token. The controller keeps the
+	// scratch bearer so that the replacement scenario can use the same launch path.
+	bearerFile := r.cfg.EnvoyTokenFile
+	r.rt.claimEnvironment = func(token claim.Token) []string {
+		if token != r.architect {
+			return []string{"ENVOY_TOKEN_FILE=" + bearerFile}
+		}
+		return []string{
+			"AGENT_SECRETS_URL=" + origin,
+			"AGENT_SECRETS_MACHINE_IDENTITY=kubernetes",
+			"AGENT_SECRETS_MACHINE_TOKEN_FILE=" + worker.tokenFile,
+		}
+	}
+	r.rt.envoyURL = origin
 	r.cfg.EnvoyURL, r.cfg.EnvoyTokenFile = origin, ""
 	r.cfg.Runtime.Kubernetes = &config.Kubernetes{AgentSecrets: &config.AgentSecretsConfig{URL: broker.url, ExchangeAudience: "controller-ingress"}}
 	r.cfg.DispatchURL, r.cfg.DispatchTokenFile, r.cfg.DispatchTokenBroker = r.scratch.base, r.rt.dispatchTokenFile, true
@@ -169,10 +235,10 @@ func startControllerIngressRig(t *testing.T) (*controllerInboundRig, *quietTreeI
 	r.inboundRoleSession(r.controller)
 	r.awaitInboundIdle(r.architect)
 	r.awaitInboundIdle(r.controller)
-	return r, quiet
+	return r, quiet, board
 }
 
-func checkControllerAgentIngress(r *controllerInboundRig) {
+func checkControllerAgentIngress(r *controllerInboundRig, accepted *controllerBoardIngress) {
 	t := r.t
 	session := r.controllerSession()
 	observer := r.observe(r.controller)
@@ -181,7 +247,7 @@ func checkControllerAgentIngress(r *controllerInboundRig) {
 	topic := notify.RoleTopicPrefix + string(r.controller)
 	const publish = "/v1/messages/publish"
 	const send = "/v1/messages/send"
-	board := fmt.Sprintf(`{"board_request":"file","title":"Add a board report","parent":%q}`, r.rootIssue)
+	board := fmt.Sprintf(`{"board_request":"file","title":%q,"parent":%q}`, controllerBoardTitle, r.rootIssue)
 	wrongProject := `{"board_request":"triage","issue":"OTHER-1"}`
 	missingTitle := fmt.Sprintf(`{"board_request":"file","parent":%q}`, r.rootIssue)
 	prefix := "inbound-agent-" + randomSuffix(t) + "-"
@@ -212,19 +278,55 @@ func checkControllerAgentIngress(r *controllerInboundRig) {
 			t.Logf("%s to %s with body %q: HTTP %d %s", tc.path, tc.target, body, status, reply)
 		}
 	}
-	body := prefix + "valid-board-request"
-	status, raw := dispatchAnswerWith(t, r.cfg.EnvoyURL, http.MethodPost, publish, listenerwire.PublishRequest{
-		MessageBody: listenerwire.MessageBody{Source: "agent", SourceSession: agent, Message: body, Payload: &board},
-		Topic:       topic, Keep: new(false),
-	}, present)
-	var answer listenerwire.PublishResponse
-	if err := json.Unmarshal(raw, &answer); err != nil || status != http.StatusOK || answer.Holder != session || answer.Kept ||
-		answer.EventID == "" || answer.Topic != topic || answer.PayloadSummary != body || answer.Payload != board {
-		t.Errorf("fresh board publish to %s for %s: HTTP %d %s, decode error %v", topic, session, status, raw, err)
-	} else {
-		awaitControllerIngressCard(r, observer, answer.EventID, body)
+	defer assertNoControllerIngress(r, observer, refused...)
+	r.awaitInboundIdle(r.controller)
+	task := "File the scratch board request for " + r.rootIssue + ". " + randomSuffix(t)
+	r.scripted.callTool(promptCarrying(task), "envoy_publish", map[string]any{
+		"topic": topic, "message": accepted.message, "payload": board, "expects_reply": false,
+	})
+	status, reply := r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(r.architect)+"/deliver", api.DeliverRequest{Task: task}, true)
+	if status != http.StatusOK {
+		t.Fatalf("deliver the scratch task to architect session %s: HTTP %d %s", agent, status, reply)
 	}
-	assertNoControllerIngress(r, observer, refused...)
+	var seen controllerBoardPublish
+	select {
+	case seen = <-accepted.posts:
+	case <-time.After(time.Minute):
+		t.Fatalf("no envoy_publish for %q from architect session %s", accepted.message, agent)
+	}
+	architect := r.observe(r.architect)
+	if architect.session != agent {
+		t.Fatalf("the listed architect session changed from %s to %s during the publish", agent, architect.session)
+	}
+	architect.await(t, controllerInboundTurnWith(task))
+	post, caller := seen.request, seen.caller
+	if !caller.Active || caller.Session != agent || caller.ProjectScope != "named" ||
+		!slices.Equal(caller.Projects, []string{r.cfg.Project}) || caller.Scope != "" {
+		t.Fatalf("publish did not use the listed architect %s's exchange: active=%t session=%q project_scope=%q projects=%v scope=%q",
+			agent, caller.Active, caller.Session, caller.ProjectScope, caller.Projects, caller.Scope)
+	}
+	if post.Source != "agent" || post.SourceSession != agent || post.Topic != topic || post.Payload == nil || *post.Payload != board {
+		t.Fatalf("architect's actual publish did not carry its session and board request: %+v", post)
+	}
+	var answer listenerwire.PublishResponse
+	if err := json.Unmarshal([]byte(seen.reply), &answer); err != nil || seen.status != http.StatusOK ||
+		answer.Holder != session || answer.Kept || answer.SourceSession != agent || answer.EventID == "" ||
+		answer.Topic != topic || answer.PayloadSummary != accepted.message || answer.Payload != board {
+		t.Fatalf("architect session %s's board publish to %s for %s: HTTP %d %s, decode error %v",
+			agent, topic, session, seen.status, seen.reply, err)
+	}
+	t.Logf("architect session %s traded for project %s and published event %s: HTTP %d holder=%s message=%q payload=%s",
+		agent, r.cfg.Project, answer.EventID, seen.status, answer.Holder, answer.PayloadSummary, answer.Payload)
+	observer.await(t, func(input controllerInboundInput) bool {
+		if !input.Card || !input.StartedTurn || input.EventID != answer.EventID {
+			return false
+		}
+		lines := strings.Split(input.Text, "\n")
+		return slices.Contains(lines, "  summary: "+accepted.message) &&
+			slices.Contains(lines, "    board_request: file") &&
+			slices.Contains(lines, "    title: "+controllerBoardTitle) &&
+			slices.Contains(lines, "    parent: "+r.rootIssue)
+	})
 }
 
 func (q *quietTreeIngress) check(r *controllerInboundRig) {
