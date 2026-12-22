@@ -270,7 +270,7 @@ func (a *Admission) readArchitectStalls(ctx context.Context, tx pgx.Tx, root str
 	}
 	if root != "" {
 		at := slices.IndexFunc(issues, func(issue record.Issue) bool { return issue.Key == root })
-		if at < 0 || !claim.IsTreeRoot(root, issues[at].Tree) {
+		if at < 0 || !claim.IsTreeRoot(root, issues[at].LifecycleTree()) {
 			return nil, nil
 		}
 	}

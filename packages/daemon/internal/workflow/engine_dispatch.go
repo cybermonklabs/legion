@@ -303,10 +303,10 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	// root that lingers or stands done is re-admitted there at a new generation, and a root held
 	// from a phase stands at neither, which keeps the park and un-park of a lingering root on
 	// its new generation. A held child is untouched, and comes back through ReenterChild below.
-	if fact.Status == "todo" && claim.IsTreeRoot(issue.Key, issue.Tree) && issue.Phase == phase.Held && issue.Hold != nil && !issue.Readmittable() {
+	if fact.Status == "todo" && claim.IsTreeRoot(issue.Key, issue.LifecycleTree()) && issue.Phase == phase.Held && issue.Hold != nil && !issue.Readmittable() {
 		return intake.Result{}, e.releaseHeldRoot(ctx, tx, *issue, fact)
 	}
-	if fact.Status == "todo" && !claim.IsTreeRoot(issue.Key, issue.Tree) {
+	if fact.Status == "todo" && !claim.IsTreeRoot(issue.Key, issue.LifecycleTree()) {
 		return intake.Result{}, e.ReenterChild(ctx, tx, *issue, fact)
 	}
 	return intake.Result{}, nil
@@ -416,7 +416,7 @@ func (e *Engine) sessionStatusWrite(ctx context.Context, tx pgx.Tx, issue record
 		// inside its own linger among them, whose readmit cleared the linger while the ended run's
 		// lifecycle still stands open: where no tree runs, an outside session's write is a person's
 		// move, which is the whole of the question.
-		waiting := claim.IsTreeRoot(issue.Key, issue.Tree) && issue.AwaitingPerson() && !issue.Lingers()
+		waiting := claim.IsTreeRoot(issue.Key, issue.LifecycleTree()) && issue.AwaitingPerson() && !issue.Lingers()
 		if admitted, err := record.TreeRunning(ctx, e.store, tx, issue, e.cfg.Steps); err != nil || !admitted && !waiting {
 			return false, err
 		}

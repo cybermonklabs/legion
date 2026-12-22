@@ -1447,7 +1447,7 @@ func AtWork(issue Issue, gate TreeGate) bool {
 		// it: there is no armed READY to wait for here any more.
 		return true
 	case phase.Admitted:
-		return claim.IsTreeRoot(issue.Key, issue.Tree) && !gate.EverOpened()
+		return claim.IsTreeRoot(issue.Key, issue.LifecycleTree()) && !gate.EverOpened()
 	default:
 		return false
 	}
@@ -1589,7 +1589,7 @@ func CanWaitOnPerson(root Issue, gate TreeGate, slotted bool) bool {
 // before the catch-up has applied anything. The daemon's boot holds every root this names out of
 // its admission pass until its catch-up has applied it.
 func CatchesUp(issue Issue, gate TreeGate, slotted bool) bool {
-	if !claim.IsTreeRoot(issue.Key, issue.Tree) || issue.Lingers() {
+	if !claim.IsTreeRoot(issue.Key, issue.LifecycleTree()) || issue.Lingers() {
 		return false
 	}
 	if issue.Phase == phase.AwaitingPerson {
