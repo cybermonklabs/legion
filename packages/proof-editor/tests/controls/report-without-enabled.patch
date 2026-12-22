@@ -1,0 +1,11 @@
+--- a/packages/proof-editor/src/structural-carry-plugin.ts
++++ b/packages/proof-editor/src/structural-carry-plugin.ts
+@@ -421,7 +421,7 @@
+   private enabledReporter(what: string): DeliberateDeleteReporter | undefined {
+     const { reporter } = this;
+     if (reporter === undefined) return undefined;
+-    return dropOnFailure(what, () => reporter.enabled()) === true ? reporter : undefined;
++    return reporter;
+   }
+ 
+   /**

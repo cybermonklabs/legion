@@ -1,0 +1,11 @@
+--- a/packages/proof-editor/src/structural-carry.ts
++++ b/packages/proof-editor/src/structural-carry.ts
+@@ -491,7 +491,7 @@
+             (client) => this.boundary(replacer, copyClock, client),
+             carryWork.refused
+           );
+-    if (explained.length > 0 && this.withholds(input)) {
++    if (this.withholds(input)) {
+       this.withheld = true;
+       carryWork.withheld?.push(
+         ...explained.map(({ logged: { id } }) => ({ ...id, kind: "letter" as const }))

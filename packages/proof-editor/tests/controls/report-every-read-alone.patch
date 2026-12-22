@@ -1,0 +1,11 @@
+--- a/packages/proof-editor/src/answer-fallback-reports.ts
++++ b/packages/proof-editor/src/answer-fallback-reports.ts
+@@ -23,7 +23,7 @@
+   deletesPlanned: () => boolean
+ ): AnswerFallback | undefined {
+   const { fallback } = alone;
+-  if (fallback === undefined || reported.has(alone) || !deletesPlanned()) return undefined;
++  if (fallback === undefined || reported.has(alone)) return undefined;
+   reported.add(alone);
+   return fallback;
+ }

@@ -1,6 +1,6 @@
-# Controls of the structural-carry collab rows
+# Controls of the structural-carry rows
 
-Each patch takes one mechanism away from the judge in `../structural-carry-collab.test.ts`, or, for `control-carry-v0n`, takes the frame's delete set away from the carry's plan in `src/structural-carry-plugin.ts` (the plugin passes no `frameDeleted` to `planCarry`).
+Each patch takes one mechanism away from the judge in `../structural-carry-collab.test.ts`, or, for `control-carry-v0n` and the controls of the last two tables, from the package's `src` (`control-carry-v0n`: the plugin passes no `frameDeleted` to `planCarry`).
 A control holds where every row its pattern names fails with the patch applied.
 From the repository root:
 
@@ -117,3 +117,21 @@ git apply -R packages/proof-editor/tests/controls/<id>.patch
 | fix-carolsame | `a letter Carol typed vouches for no letter of the same edit\|seed 1023 reads` |
 | fix-pairs | `seed 235 reads Carol` |
 | control-carry-v0n | `seed 37, with a third writer, carries\|in dcc Alice types b.*gets Alice.s writes (on her reconnect\|in one merged frame, through the room relay)` |
+
+## Rows of `tests/no-carry-reports.test.ts`
+
+Each patch here changes the package's `src`; run its rows with `bun test --timeout 47000 --preload @legion/test-fixtures/row-deadline tests/no-carry-reports.test.ts -t '<pattern>'` from `packages/proof-editor`.
+
+| Control | Rows it names (the `-t` pattern) |
+|---|---|
+| report-every-read-alone | `SyncStep1 and Alice.s frame only types a letter\|writes no marker and Alice.s frame only types a letter` |
+| report-without-enabled | `at the bound, and at the SyncStep2 of an answer with no marker` |
+| withheld-for-nothing | `so the guard has nothing to withhold` |
+
+## Rows of `tests/answer-series.test.ts`
+
+Each patch here changes the package's `src`; run its rows with `bun test --timeout 47000 --preload @legion/test-fixtures/row-deadline tests/answer-series.test.ts -t '<pattern>'` from `packages/proof-editor`.
+
+| Control | Rows it names (the `-t` pattern) |
+|---|---|
+| fallback-each-frame | `answers a window.s fallback once` |
