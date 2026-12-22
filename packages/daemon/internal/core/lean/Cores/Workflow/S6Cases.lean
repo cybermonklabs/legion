@@ -459,25 +459,22 @@ def mergeLine : List LineStep :=
   [stepOf Implementing Implementer "i" true, stepOf Reviewing Reviewer "v", stepOf Retro Implementer "i",
    stepOf Merging Merger "m"]
 
-/-- Task `a` at its merge, place 4, each place before it entered once, `L-9` beneath it in the workflow. -/
 def mergingParent : State :=
   { at_ 4 with
     tasks := [{ (default : Task) with id := "a", line := mergeLine, «at» := 4, state := TaskRunning }],
     runs := [run 1 Implementer "i" 1, run 2 Reviewer "v" 1, run 3 Implementer "i" 2, run 4 Merger "m" 1],
-    beneath := ["L-9"] }
+    resting := [{ (default : RestingRoot) with key := "L-9", phase := Implementing }] }
 
 /-- The merger's move back into the retro. -/
 def mergerBack : Backward :=
   { (default : Backward) with role := Merger, to := Retro, reason := "the retro missed a finding" }
 
-/-- The move back, which holds the parent before its retro for `L-9`. -/
 def movedBackHeld : State × List Effect := step mergingParent (NewBackward 200 mergerBack)
 
-/-- `L-9` left, and `L-11`, a Dispatch child never released, holds the parent. -/
+/-- An existing retro hold can outlast its first cause; a new reason must not change the recorded direction. -/
 def childLeft : State :=
-  { movedBackHeld.1 with beneath := [], openChildren := [{ key := "L-11", status := "backlog", cycle := "" }] }
+  { movedBackHeld.1 with resting := [], openChildren := [{ key := "L-11", status := "backlog", cycle := "" }] }
 
-/-- The settle after the child's leave, which tells the hold of `L-11` again for the same run. -/
 def retold : State × List Effect := step childLeft (NewSettle 300)
 
 /-- The settle once no child holds the parent: the release. -/
@@ -487,11 +484,11 @@ def releasedAfterMove : State × List Effect := step { retold.1 with openChildre
 def heldNoticeWords (effs : List Effect) : List String :=
   (effs.filter (·.notice.kind == NoticeRetroHeld)).map (·.notice.why)
 
-/-- The engine's first notice of `TestAParentMovedBackOutOfMergingIsToldTheMoveThatHeldIt`, on `L-7` and `L-9`. -/
-def movedBackBeneathWords : String :=
-  "L-7 moved back from merging, and Legion holds it before its retro while these issues beneath it are still in the " ++
-    "workflow: L-9. A parent is accepted only once no issue beneath it is still in the workflow and not in verifying. " ++
-    "Run each one to done, or end it. " ++ heldParentRetroStarts ++ " " ++ endChildWords
+def movedBackRestingWords : String :=
+  "L-7 moved back from merging, and Legion holds it before its retro while these roots that rest on its approval " ++
+    "are still in the workflow: L-9 (in implementing). The design-gate step of each rests on an approval of L-7, " ++
+    "so L-7 is accepted after them. Each is a tree of its own: its own architect, or a person, moves it. " ++
+    heldParentRetroStarts
 
 /-- Its second notice, of the open Dispatch child `L-11`. -/
 def movedBackOpenWords : String :=
@@ -502,13 +499,9 @@ def movedBackOpenWords : String :=
     "architect or a person moves it. A child that runs as a tree of its own is moved by its own architect or a person. " ++
     heldParentRetroStarts ++ " " ++ endChildWords
 
-/-- `retro_hold_test.go:325` `TestAParentMovedBackOutOfMergingIsToldTheMoveThatHeldIt`: the merger's move back holds
-the parent before its retro, the task carrying the move (`retroHeldMovedBack`), and its owner's notice names the move
-back out of merging; the settle after the child's leave tells the hold of the open child for the same run in the words
-of the same move; the release, once nothing holds the parent, clears the move. -/
 theorem moved_back_hold_told :
     movedBackHeld.1.tasks.map (fun t => (t.«at», t.state, t.retroHeldMovedBack)) = [(3, TaskHeldForChildren, true)] ∧
-    heldNoticeWords movedBackHeld.2 = [movedBackBeneathWords] ∧
+    heldNoticeWords movedBackHeld.2 = [movedBackRestingWords] ∧
     retold.1.tasks.map (fun t => (t.state, t.retroHeldMovedBack)) = [(TaskHeldForChildren, true)] ∧
     heldNoticeWords retold.2 = [movedBackOpenWords] ∧
     releasedAfterMove.1.tasks.map (fun t => (t.«at», t.state, t.retroHeldMovedBack)) = [(3, TaskRunning, false)] := by

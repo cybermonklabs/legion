@@ -277,7 +277,10 @@ theorem entry_outcome {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Hand
         exact SettleAttest.by_bool j6 j7 (fun ho => by rw [hout ho]; exact hw _ hwait)
           (fun ho => by rw [hout ho]; exact hw _ hwait)
     · rw [hout (h2 hh hc)]; exact hw _ ⟨rfl, rfl, rfl, Or.inr (Or.inr (Or.inr (Or.inr ⟨rfl, rfl⟩)))⟩
-  · rw [hout (h1 hh)]; exact hw _ ⟨rfl, rfl, rfl, Or.inr (Or.inr (Or.inr (Or.inl ⟨rfl, rfl⟩)))⟩
+  · rw [hout (h1 hh)]
+    split
+    · exact hw _ ⟨rfl, rfl, rfl, Or.inr (Or.inr (Or.inr (Or.inl ⟨rfl, rfl⟩)))⟩
+    · exact hw _ ⟨rfl, rfl, rfl, Or.inr (Or.inr (Or.inr (Or.inr ⟨rfl, rfl⟩)))⟩
 
 /-- A stepping whose task at `i` is put there again is the stepping. -/
 theorem set_self_stepping (B : Stepping) {i : Nat} (hi : i < B.s.tasks.length) :
@@ -454,9 +457,11 @@ theorem entry_reaches {B : Stepping} {i : Nat} {T' : Task} {reason : String} {s'
     · right; right; left
       rw [(hout (h2 hh hc)).1]
       exact (congrArg Task.state (hw _)).trans rfl
-  · right; left
+  · right
     rw [(hout (h1 hh)).1]
-    exact (congrArg Task.state (hw _)).trans rfl
+    split
+    · exact Or.inl ((congrArg Task.state (hw _)).trans rfl)
+    · exact Or.inr (Or.inl ((congrArg Task.state (hw _)).trans rfl))
 
 /-- G3: the copy meets `FreshRetryReachesStart`. -/
 theorem fresh_retry_reaches_start : FreshRetryReachesStart step := by
