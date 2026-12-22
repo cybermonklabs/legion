@@ -14,17 +14,15 @@
 # servetest/serve_test.go reads the representations through that proxy; it fails against the
 # unpatched tailscaled.
 #
-# Rebuild it at each Tailscale upgrade until a Tailscale release carries the fix: move both FROMs
-# of upstream's image (and its .github/ci-images.yaml row), the servetest module's tailscale.com
-# requirement, the Tailscale Go archive and its ARG to the new go.toolchain.rev, and the stamps
-# below together.
+# Rebuild it at each Tailscale upgrade until a Tailscale release carries the fix: update the
+# upstream stage, the servetest module's tailscale.com requirement, the Tailscale Go archive
+# and its ARG to the new go.toolchain.rev, and the stamps below together.
 
 # docker.io/tailscale/tailscale:v1.104.7's index: the tailscaled whose version the patched one
 # must report.
-FROM ghcr.io/cybermonklabs/legion/ci@sha256:72c1e19e0aedca96b8533bbb0b4368564410ff20b17e53b804eb6c1f04a31be4 AS upstream
+FROM docker.io/tailscale/tailscale:v1.104.7@sha256:72c1e19e0aedca96b8533bbb0b4368564410ff20b17e53b804eb6c1f04a31be4 AS upstream
 
-# docker.io/library/alpine:3.24.4's index.
-FROM ghcr.io/cybermonklabs/legion/ci@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS build
+FROM docker.io/library/alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS build
 
 # Upstream builds tailscaled with Tailscale's own Go (build_docker.sh runs tool/go), at the
 # revision tailscale.com v1.104.7's go.toolchain.rev names. The sum is the one GitHub lists for the
@@ -71,7 +69,6 @@ RUN /upstream/tailscaled --version > /tmp/upstream-version \
  && cat /tmp/patched-version \
  && diff /tmp/upstream-version /tmp/patched-version
 
-# docker.io/tailscale/tailscale:v1.104.7's index.
-FROM ghcr.io/cybermonklabs/legion/ci@sha256:72c1e19e0aedca96b8533bbb0b4368564410ff20b17e53b804eb6c1f04a31be4
+FROM upstream
 LABEL org.opencontainers.image.source=https://github.com/cybermonklabs/legion
 COPY --from=build /out/tailscaled /usr/local/bin/tailscaled
