@@ -27,7 +27,8 @@ func TestLoadIgnoresRolePromptFilesWithOneWarningAndOpensNoneOfItsFiles(t *testi
 	if err := os.Mkdir(unreadable, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	// Every load reads the one path, since Config records the file it read (Config.ConfigFile).
+	// Each load reads one path: Config records the file it read (Config.ConfigFile), so two paths
+	// would settle two configurations.
 	path := filepath.Join(dir, "legion.yaml")
 	load := func(body string) (Config, error) {
 		t.Helper()
