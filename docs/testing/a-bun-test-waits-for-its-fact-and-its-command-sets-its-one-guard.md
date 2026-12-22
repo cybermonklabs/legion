@@ -13,8 +13,8 @@
 
   Move a timer of the code under test to Bun's fake clock.
   Wait for a fact with `until` or `settled`, or with `turnsUntil` under fake timers.
-  A file that keeps a reported sleep needs an entry in `.github/biome/bun-sleep-allowlist.json`: an outside process or server, or a span of time that is the test's subject, and a reason of at least eight words.
-  Only a path of the fixed boundary in `.github/scripts/check-biome-sleeps.ts` can have one, so a new test file converts its sleeps, and a removed entry cannot come back once the list at the base leaves it out.
+  An exception requires a recorded reason of at least eight words: an outside process or server, or elapsed time that is itself under test.
+  New test files must replace reported sleeps; a removed exception cannot come back once the base no longer lists it.
 
 - Under `jest.useFakeTimers()`, wait for a fact in real time while fake time stays still.
   For one fact, use `turnsUntil(what, done, { state, each, turn })` (`@legion/test-fixtures/fake-clock`), which takes no duration.
