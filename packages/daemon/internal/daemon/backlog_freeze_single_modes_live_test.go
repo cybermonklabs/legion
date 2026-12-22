@@ -463,6 +463,9 @@ func (g *freezeGitHub) openPullRequest(origin *upgradeOrigin, seed, run, issue s
 	base := origin.must(seed, "rev-parse", "refs/remotes/test/"+g.defaultBranch)
 	origin.must(seed, "push", "--quiet", "--force", origin.bare, base+":refs/heads/"+g.defaultBranch)
 	origin.must(seed, "checkout", "--quiet", "-B", g.branch, base)
+	if err := os.MkdirAll(filepath.Join(seed, "bfreeze-single"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	writeProofFile(t, filepath.Join(seed, "bfreeze-single", strings.ToLower(issue)+".md"), "The backlog freeze proof's change on "+issue+": a test pull request its run closes, never merged.\n")
 	origin.must(seed, "add", "bfreeze-single")
 	origin.must(seed, "commit", "--quiet", "-m", "The backlog freeze proof's change on "+issue)
