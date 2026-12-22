@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -70,6 +72,7 @@ func TestAParallelRetroWaitsOnItsOwnRun(t *testing.T) {
 		}
 
 		w.timeComes(wait)
+		w.startComesDue(wait)
 		want := "The time of your wait " + wait.ID + " came."
 		var told []string
 		if !testwait.Holds(stepRecordsWait, 50*time.Millisecond, func() bool {
@@ -81,12 +84,11 @@ func TestAParallelRetroWaitsOnItsOwnRun(t *testing.T) {
 				return false
 			}
 		}) {
-			t.Fatalf("the retro's agent was told %q within %s of its wait's time, want a task holding %q; the stored wait is %+v; the daemon's wait lines:\n%s",
-				told, stepRecordsWait, want, w.storedWait(wait.ID), w.waitLines(wait.ID))
+			t.Fatalf("the retro's agent was told %q within %s of its wait's time, want a task holding %q; the stored wait is %+v; the starts written for it: %s; the daemon's wait lines:\n%s",
+				told, stepRecordsWait, want, w.storedWait(wait.ID), w.writtenStarts(wait.ID), w.waitLines(wait.ID))
 		}
-		ended := w.storedWait(wait.ID)
-		if !ended.ended || ended.cause != "its time came" || ended.mark != string(record.RunOpen) {
-			t.Fatalf("the retro's wait %s after its time = %+v, want ended by its time on the retro's run, still open", wait.ID, ended)
+		if ended := w.storedWait(wait.ID); ended.mark != string(record.RunOpen) {
+			t.Fatalf("the retro's run of wait %s at its time = %+v, want it still open", wait.ID, ended)
 		}
 	})
 	t.Run("its retro's report before its time ends it and nothing is delivered", func(t *testing.T) {
@@ -117,13 +119,8 @@ func TestAParallelRetroWaitsOnItsOwnRun(t *testing.T) {
 			}
 			return queued == 0
 		})
-		var starts int
-		if err := pool.QueryRow(context.Background(), `select count(*) from outbox_written where issue = $1 and kind = $2 and payload->>'waitId' = $3`,
-			w.r.key, string(record.OutboxKindSupervise), wait.ID).Scan(&starts); err != nil {
-			t.Fatalf("read the starts written for wait %s: %v", wait.ID, err)
-		}
-		if starts != 0 {
-			t.Fatalf("%d starts naming wait %s were written after its retro reported, want none", starts, wait.ID)
+		if starts := w.writtenStarts(wait.ID); len(starts) != 0 {
+			t.Fatalf("the starts naming wait %s written after its retro reported = %v, want none", wait.ID, starts)
 		}
 		for {
 			select {
@@ -223,6 +220,46 @@ func (w *retroWaitWalk) timeComes(wait api.WaitView) {
 	if err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("bring the wait_due row of wait %s due now: %d rows, %v", wait.ID, tag.RowsAffected(), err)
 	}
+}
+
+// startComesDue waits for the wait's time to end it ("its time came") and makes the one start that
+// time queued due on the wall clock too: the engine stamps the row due at its own clock, the test
+// clock timeComes moved on, and the outbox lists rows by the wall clock, as pauseDaemonRig.makeDue
+// reads the two. The end and the start are written in one fact.
+func (w *retroWaitWalk) startComesDue(wait api.WaitView) {
+	t := w.r.t
+	t.Helper()
+	var ended storedRetroWait
+	if !testwait.Holds(stepRecordsWait, 50*time.Millisecond, func() bool {
+		ended = w.storedWait(wait.ID)
+		return ended.ended
+	}) || ended.cause != "its time came" {
+		t.Fatalf("the retro's wait %s at its time = %+v, want ended by its time; the daemon's wait lines:\n%s", wait.ID, ended, w.waitLines(wait.ID))
+	}
+	if starts := w.writtenStarts(wait.ID); len(starts) != 1 {
+		t.Fatalf("the starts written for wait %s at its time = %v, want one", wait.ID, starts)
+	}
+	if _, err := w.r.st.Pool().Exec(context.Background(), `update outbox set next_at = least(next_at, now()) where issue = $1 and kind = $2 and payload->>'waitId' = $3`,
+		w.r.key, string(record.OutboxKindSupervise), wait.ID); err != nil {
+		t.Fatalf("bring the start of wait %s due now: %v", wait.ID, err)
+	}
+}
+
+// writtenStarts is the payload of each supervise row naming the wait id that the database wrote
+// since the walk began (recordOutboxWrites), run or still queued.
+func (w *retroWaitWalk) writtenStarts(id string) []string {
+	t := w.r.t
+	t.Helper()
+	rows, err := w.r.st.Pool().Query(context.Background(), `select payload::text from outbox_written where issue = $1 and kind = $2 and payload->>'waitId' = $3 order by id`,
+		w.r.key, string(record.OutboxKindSupervise), id)
+	if err != nil {
+		t.Fatalf("read the starts written for wait %s: %v", id, err)
+	}
+	starts, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the starts written for wait %s: %v", id, err)
+	}
+	return starts
 }
 
 // storedRetroWait is the run that holds a declared wait, as step_starts holds it.
