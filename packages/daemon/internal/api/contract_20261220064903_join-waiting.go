@@ -5,14 +5,14 @@ package api
 // for the join of its task's needs. Such a step has no run until the join ends, so the completion
 // is of a run from before the join: a run a rejoin ended, or the run of a task that was stopped,
 // removed by one version of the plan and given again by the next. Its words name the task and the
-// issue and end "Nothing was recorded; end this turn without completing". The refusal moves
-// nothing and counts no pass; the daemon writes no handoff record to Dispatch for such a
-// completion, and applies no fact of GitHub for it while the wait holds. Each of those writes asks
-// the workflow core's own condition of the completion (rule 9b's, on the completion's own task and
-// entry) in its own transaction, under the fact lock, on the state the core then judges, so a join
-// wait that begins or ends while the call is under way is seen by the write and the core alike. A
-// pull request the route recorded from GitHub before the wait began stands, as GitHub's own
-// delivery of it would: it is keyed by the read, not by the completion, whose key stays unspent.
+// issue and end "Nothing was recorded; end this turn without completing". The refusal advances no
+// task and counts no pass; the daemon writes no handoff record to Dispatch for such a completion,
+// the completion's key stays unspent, and the daemon applies no fact of GitHub for it while the
+// wait holds. Each of those writes asks the workflow core's own condition of the completion (rule
+// 9b's, on the completion's own task and entry) in its own transaction, under the fact lock, on the
+// state the core then judges, so a join wait that begins or ends while the call is under way is
+// seen by the write and the core alike. A pull request the route recorded from GitHub before the
+// wait began stands, under the read's own key, not the completion's.
 // Where the condition holds before the route reads GitHub, the route reads nothing of GitHub; a
 // refusal its read of GitHub would answer is given only where the condition still does not hold.
 // Against the answers before this entry:

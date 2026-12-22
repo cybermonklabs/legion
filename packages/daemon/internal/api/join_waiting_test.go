@@ -811,8 +811,8 @@ func TestAJoinWaitThatBeginsDuringTheImplementersGitHubReadWritesNothing(t *test
 // completion is sent again, under a fresh grant; its key was left unspent, so it is judged again.
 // On the plan that does not attest it is taken (200), its key spent (a core_events row), Dispatch
 // takes exactly one handoff write, and #42 is still the one recorded pull request, open at head-c:
-// the route's second read finds #42 recorded, and the workflow ignores an opened of a pull request
-// it already records. On the plan that attests, the join gives c the base of its join branch
+// the retry's read finds #42 already open and submits no other opened fact. On the plan that
+// attests, the join gives c the base of its join branch
 // (legion/LEGION-208.a), so the retry is first refused HANDOFF_PULL_REQUEST_BASE, naming that base,
 // with no Dispatch request: the instruction a worker gets after a rejoin, not a stall. Once #42's
 // base is set to it (GitHub moves updated_at for the edit), the same completion sent again is taken
