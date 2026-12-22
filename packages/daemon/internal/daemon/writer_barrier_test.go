@@ -256,8 +256,8 @@ func duplicateThroughTheConsumer(t *testing.T) (*store.Pool, func(context.Contex
 func listenerOK() outboxNotices { return &outboxPublisher{} }
 
 // refusedNoReaderNotice is the row of the architect's notice of a pod no path can read whose
-// message the listener refused for the message itself: its run finishes it with the end of the
-// store's record of that read (endRefusedNoReader).
+// message the listener refused for the message itself: its run ends it as the local end of its
+// telling, with the end of the store's record of that read in the same transaction (endNotice).
 func refusedNoReaderNotice(t *testing.T) (*store.Pool, func(context.Context) error) {
 	t.Helper()
 	runner, id, _ := queueNoReaderNotice(t, newListenerStandIn(t, 413, listenerTooLarge))
@@ -427,7 +427,7 @@ var writerRows = []writerRow{
 		report := rig.report(t, "evt-failed", 0)
 		return rig.pool, func(ctx context.Context) error { return rig.runner.rehold(ctx, report) }
 	}},
-	{name: "outbox lane: the finish of a refused no-reader notice (endRefusedNoReader)", prepare: refusedNoReaderNotice},
+	{name: "outbox lane: the end of a refused no-reader notice (endNotice)", prepare: refusedNoReaderNotice},
 	onOwner("outbox lane: checkLeftPodWorkspace", leftPodCloseOwner),
 	{name: "outbox lane: declineRelease", prepare: declinedRelease},
 	onOwner("outbox lane: cancelRelease", releaseCancelOwner),
