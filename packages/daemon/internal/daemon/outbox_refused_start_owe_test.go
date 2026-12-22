@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -18,7 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
-	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -147,39 +147,54 @@ func (r *refusedStartRig) setTaskState(ctx context.Context, state record.TaskSta
 	return err
 }
 
-// handAgain hands the core the start of the same task at the same place again, as the workflow's
-// start of the task does (workflow.CoreEvents.Start), and answers what the core made of it. A core
-// that still owes the start answers record.StartNothing ("already owed"); one whose owe was closed
-// owes the start again, and its carrier queues the start's row.
-func (r *refusedStartRig) handAgain(t *testing.T) record.StartAnswer {
+// startAgain has the engine start the same task's step at the same place again, in a fact of its
+// own, as a move's start does (workflow.Engine.StartStep, with no owed obligation): the engine holds
+// the start for the fact's settle, which hands it to the workflow core with the start whole on its
+// carrier (giveStarts, CoreEvents.Start). A core that still owes the refused start makes nothing of
+// it ("already owed"), and nothing is queued; one whose owe was closed owes the start again, and its
+// carrier queues the start's row.
+func (r *refusedStartRig) startAgain(t *testing.T) {
 	t.Helper()
-	events := workflowtest.Core(record.NewStore(), r.engine)
-	var answer record.StartAnswer
+	records := record.NewStore()
 	if err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		answer, err = events.Start(ctx, tx, r.issue.Key, "start-again:"+r.task, r.task, r.place, false, "", record.WaitedStart{})
-		return err
+		ctx = r.engine.OpenFact(ctx)
+		issue, err := records.Issue(ctx, tx, r.issue.Key)
+		if err != nil || issue == nil {
+			return fmt.Errorf("read %s: found %t, error %v", r.issue.Key, issue != nil, err)
+		}
+		started, err := r.engine.StartStep(ctx, tx, *issue, r.task, claim.RoleImplementer, record.PhaseRow{}, issue.Phase, false,
+			"the task starts again", record.ObligationRef{}, 0, time.Time{})
+		if err != nil {
+			return err
+		}
+		if !started {
+			return fmt.Errorf("the engine started no step of task %s", r.task)
+		}
+		return r.engine.SettleFact(ctx, tx)
 	}); err != nil {
-		t.Fatalf("hand the start of task %s to the core again: %v", r.task, err)
+		t.Fatalf("start the step of task %s again: %v", r.task, err)
 	}
-	return answer
 }
 
-// newerStart is the start row the core's second owe queued: a start of the issue that carries an
-// owed effect other than the first one's.
-func (r *refusedStartRig) newerStart(t *testing.T) (record.OutboxRow, core.EffectID) {
+// newerStart is the start row the core's second owe queued, found false where it queued none: a
+// start of the issue that carries an owed effect other than the first one's.
+func (r *refusedStartRig) newerStart(t *testing.T) (record.OutboxRow, core.EffectID, bool) {
 	t.Helper()
 	var row record.OutboxRow
 	var payload []byte
 	var owed int64
-	if err := r.pool.QueryRow(t.Context(), `select id, payload, coalesce((payload->>'owedEffect')::bigint, 0) from outbox
+	err := r.pool.QueryRow(t.Context(), `select id, payload, coalesce((payload->>'owedEffect')::bigint, 0) from outbox
 		where issue = $1 and kind = 'supervise' and payload->>'op' = 'start'
 			and coalesce((payload->>'owedEffect')::bigint, 0) not in (0, $2)
-		order by id desc limit 1`, r.issue.Key, int64(r.owed)).Scan(&row.ID, &payload, &owed); err != nil {
+		order by id desc limit 1`, r.issue.Key, int64(r.owed)).Scan(&row.ID, &payload, &owed)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return record.OutboxRow{}, 0, false
+	}
+	if err != nil {
 		t.Fatalf("read the start row of the core's second owe of task %s: %v", r.task, err)
 	}
 	row.Issue, row.Kind, row.Payload, row.NextAt = r.issue.Key, record.OutboxKindSupervise, json.RawMessage(payload), time.Now()
-	return row, core.EffectID(owed)
+	return row, core.EffectID(owed), true
 }
 
 // A start of a task the workflow core owed reaches its claim, and the claim refuses it before it is
@@ -191,7 +206,8 @@ func (r *refusedStartRig) newerStart(t *testing.T) (record.OutboxRow, core.Effec
 // owed", which loses it; closed, that start is decided again and launches.
 //
 // The negative control is the three refused returns put back to `return nil`: the core keeps
-// owing the start, the reports stay at zero and the start again is answered record.StartNothing.
+// owing the start, the reports stay at zero and the start made again queues nothing (the core's
+// record.StartNothing).
 // The positive control is the live start, which launches once and is reported once, as before.
 func TestAStartRefusedAtItsLaunchBoundarySettlesTheCoresOwe(t *testing.T) {
 	t.Parallel()
@@ -280,11 +296,12 @@ func TestAStartRefusedAtItsLaunchBoundarySettlesTheCoresOwe(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if answer := r.handAgain(t); answer != record.StartOwed {
-				t.Fatalf("the start of task %s handed again is answered %d, want record.StartOwed (%d): the core still holds the refused start's owe",
-					r.task, answer, record.StartOwed)
+			r.startAgain(t)
+			again, owed, found := r.newerStart(t)
+			if !found {
+				t.Fatalf("the start of task %s made again queued no start the core owes: the core made nothing of it, so it still holds the refused start's owe",
+					r.task)
 			}
-			again, owed := r.newerStart(t)
 			r.run(t, again)
 			if n := r.launches(); n != 1 {
 				t.Fatalf("the start the core owed again asked the runtime for %d processes, want one", n)
