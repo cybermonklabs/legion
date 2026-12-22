@@ -325,6 +325,7 @@ func TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShipped
 // The seed counts display trees through their parent, not through tables retention can drop.
 // Its required tables still have to grow, regardless of what happened to the display trees.
 func TestLaneSeedCensusCountsLogicalTablesAcrossPartitionRetirement(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	conn, err := pgx.Connect(ctx, storetest.Empty(t))
 	if err != nil {
