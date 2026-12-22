@@ -28,8 +28,10 @@
 --                                     serves the rule term's merged rows: `attribution_rule < $3`
 --                                     in the shipped statement above, `attribution_rule < $1` in
 --                                     ListStalePullRequestHeads' second select now. Those are the
---                                     rows a raised rule re-judges, of which there are none
---                                     between two deploys that raise it.
+--                                     rows a raised rule re-judges: after a deploy raises the
+--                                     rule, each reconcile pass offers at most
+--                                     RejudgedHeadsPerPass of them, and once all are re-judged
+--                                     none is left until a later deploy raises the rule again.
 --
 -- Measured on 16,000 rows (12,000 merged, 640 of them credited to nobody and 160 of those
 -- unread), on PostgreSQL 18: the batch read is a BitmapOr of the three partial indexes, 4.3 ms

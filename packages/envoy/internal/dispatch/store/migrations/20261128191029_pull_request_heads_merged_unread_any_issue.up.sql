@@ -15,10 +15,12 @@
 -- (pull_request_heads_merged_rule holds every merged row, keyed by rule); this one leaves it
 -- partial on `state = 'merged' and checked_at is null`.
 --
--- Replacing an index leaves the release before this one working, which is what the expand-then-
--- contract rule asks of a drop (`internal/dispatch/store/README.md`).
--- That release's unread term is `state = 'merged' and issue_key is null and checked_at is null`,
--- which implies this predicate, so every row it wants is in the new index, with the test on
+-- Replacing an index leaves the release before this one working, as the README asks of each
+-- migration (`internal/dispatch/store/README.md`). The README now also asks that an index the
+-- release before reads be dropped no earlier than the release after the one that stops reading
+-- it, and by the store rather than by a migration.
+-- The earlier release's unread term is `state = 'merged' and issue_key is null and checked_at is
+-- null`, which implies this predicate, so every row it wants is in the new index, with the test on
 -- issue_key left to the recheck. And an index decides a plan, never an answer: that release would
 -- answer the same rows from a sequential scan if the planner chose one.
 --

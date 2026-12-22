@@ -32,9 +32,12 @@
 -- either, on purpose: the key's check takes a share lock on the project row inside the event step
 -- of every session's write, which the store's lock order (api's
 -- TestEveryApiStoreWriterTakesTheStoreLockOrder) puts last, after the issue or document the write
--- owns. A project's delete sweeps its rows instead (projects_session_projects_swept, below), and a
--- reader of the table only ever matches a row against a project it read from projects, so a row
--- of a project gone matches nothing.
+-- owns. A project's delete sweeps its rows instead (projects_session_projects_swept, below). The
+-- readers (session_clause_visible, session_content_visible) test a row's project_key against the
+-- projects the viewer sees. Only one arm of session_clause_visible joins a row to projects, and it
+-- counts only a private project's row against the session. Every other arm that looks for a row
+-- of a project the viewer does not see finds a gone project's row too, and some arms count any row
+-- the session has.
 --
 -- **Every project's owner.** The fill gives each project its default assignee as owner where a
 -- `people` row holds that email (the join 20261111210103 reads its defaults through): a person
@@ -48,7 +51,7 @@
 --   - projects_owner_from_default, before insert: a project created with no owner takes its
 --     default assignee, which is never null (20261111210103). So every insert stores an owner,
 --     the seed's, the tests' and the release before this one's included, and no insert site of
---     the 93 files that write projects changes.
+--     the 93 files that wrote projects when this migration shipped had to change.
 --   - projects_owner_kept, before update of owner: a write that would clear a stored owner is
 --     refused with check_violation (23514).
 --

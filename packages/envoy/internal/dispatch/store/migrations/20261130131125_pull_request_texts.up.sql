@@ -40,8 +40,10 @@
 -- of issue_key; an update of the head, its branch, the base, the state, the title, the URL or the
 -- time still does both. pull_request_heads_older_read does not name the issue and stays as it is.
 -- delivery_pull_requests_changed, as 0100 wrote it, is replaced with facts_refused_at beside the
--- two columns it already ignores, so a stamp of facts_refused_at logs no change; a write of any
--- other column still does.
+-- two columns it already ignores, so a stamp of facts_refused_at logs no change. A write of any
+-- other column logged one until 20261203200310 and 20261215043907 added attribution_tried_at,
+-- attribution_gone_since and attribution_retry_after to the columns it ignores; a write of a
+-- column outside those six still does.
 --
 -- The indexes: pull_request_texts_keys (GIN over the branch, title and commit keys and the cited
 -- issues) and pull_request_texts_reading on the new table; pull_request_heads_number and

@@ -9,11 +9,11 @@
 -- artifacts and projects, a comment's and an ask's through coalesce(issues.project_key,
 -- projects.key), a message's through its issue - and the comment arm's ran above its candidate
 -- limit, because the join below the ordering cost that arm the index entirely (INFRA-988, the
--- measurement searchMeaningCommentArm holds). A filter above the limit is a filter of the
--- wrong 1,000 rows: a project-scoped search reads the 1,000 nearest comment windows of every
--- project and keeps the in-project ones, so a project holding 800 windows can be answered with
+-- measurement searchMeaningCommentArm holds). A filter above the limit was a filter of the
+-- wrong 1,000 rows: a project-scoped search read the 1,000 nearest comment windows of every
+-- project and kept the in-project ones, so a project holding 800 windows was answered with
 -- 2 of them. This column is that filter moved onto the row the index orders, so the predicate
--- rides inside each candidate CTE and the arm's limit is spent on the project that asked.
+-- rides inside each candidate CTE and each arm's limit is spent on the project that asked.
 -- Meaning search now ranks issues, asks and messages, each on its own arm; documents and comments
 -- have no meaning arm (searchMeaningUnindexedKinds).
 --
@@ -96,9 +96,11 @@
 -- replaces: 20261109120000_embeddings_project_key.up.sql sha256:3ec6a872c553d3dae69881519081c5931517b11fe142ee0d5f49653bdc7e1bae
 --
 -- The backfill of the rows already stored is store.FillEmbeddingProjectKeys, which the boot runs
--- in the background in committed batches. It is not part of this migration because it is the
--- only part of this change whose cost grows with the deployment: one to two hours on the
--- load-test deployment. 20261109120100 holds its cursor, and its header holds the measurements.
+-- in the background in committed batches. The fill is not part of this migration because its
+-- cost grows with the deployment: one to two hours on the load-test deployment. No statement of
+-- this migration reads the table's rows; the build of embeddings_kind_project, whose cost also
+-- grows with the table, is 20261110155257's, run concurrently. 20261109120100 holds the fill's
+-- cursor, and its header holds the measurements.
 alter table embeddings add column project_key text;
 
 -- embeddings_owner_project_key is the project of the item an embeddings row stands for, read

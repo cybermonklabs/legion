@@ -9,9 +9,13 @@
 -- and documents; ?since= compares with it. refs.Stamp sets it on each edge of a source that has
 -- none, after the source's event is appended, and refs.Replacement keeps a surviving edge's
 -- created_at and source_seq. An edge that refs.RebuildAll introduces has no event, so its
--- source_seq stays null until a later write of its source stamps it. An edge stored before this
+-- source_seq stays null until a later write of its source stamps it. RebuildAll also marks every
+-- document owed a block index, and that pass can stamp a document's mention before a write does,
+-- with the id of the references.published event the pass appends. An edge stored before this
 -- migration took this migration's time as created_at and a null source_seq, which it keeps until
--- a later write of its source stamps it with that write's events.id.
+-- a later write of its source stamps it with that write's events.id or, for a document's mention,
+-- until a late block index of the document stamps it with the id of the references.published
+-- event that pass appends.
 alter table refs
   add column kind text not null default 'mentions',
   add column created_at timestamptz not null default now(),

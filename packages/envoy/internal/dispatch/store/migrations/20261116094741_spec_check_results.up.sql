@@ -23,7 +23,9 @@
 --                     Dispatch's read of the run.
 --   verdict           'pass', 'fail' or 'could_not_run'.
 --   attestation       the in-toto statement the read answers, whole.
---   session           the session of the token, its workflow's own.
+--   session           the recorder's session: a results token's, its workflow's own, or
+--                     `dispatch:ci-results-read` for a result Dispatch wrote from its own read
+--                     of the run (specresults.ReadSession).
 --   recorded_at       when the row was written.
 -- Nothing updates or deletes a row: a result is a record of one run, and another run, another
 -- attempt or another leg is another row. One writer inserts them (specresults.Insert). The
@@ -37,9 +39,9 @@
 -- replaces: 20261116094741_spec_check_results.up.sql sha256:6bb2fcff539d7fd6b5e074acb2f627a8474b1a56871db8841df4b60670f044d4
 -- replaces: 20261116094741_spec_check_results.up.sql sha256:fa427f49df9006db033d29cfc666e0f0e8dede3d230d8655338bfdc834b13848
 --
--- From a later release's `20261201131239_spec_check_run_reads` on, Dispatch could also write
--- results from its own CI run read. Such a result had session `dispatch:ci-results-read` rather
--- than the token's workflow session.
+-- From a later release's `20261201131239_spec_check_run_reads` on, Dispatch also writes results
+-- from its own read of a CI run, each with session `dispatch:ci-results-read` rather than a
+-- token's workflow session.
 --
 -- `spec_check_results_commit` on `(project_key, commit_sha, check_id)` serves the read of one
 -- project's results at one commit.

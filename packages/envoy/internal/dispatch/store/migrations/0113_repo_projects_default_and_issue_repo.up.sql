@@ -10,9 +10,11 @@
 -- issues_repo_mapped_to_project, so a mapping an issue named could be neither deleted nor moved to
 -- another project (23503, which the API answered REPO_PROJECT_IN_USE). 20261112004945 dropped that
 -- key, and an issue may now name a repository its project does not map. Resolution through the
--- parent chain follows one rule (refs.IssueRepoTerms), as component attachments do (0038): the
--- issue page walks the chain on read, and the listing, once issue_resolved (20261205103100) is
--- filled, reads each issue's resolution stored there, which that rule wrote.
+-- parent chain follows one rule (refs.IssueRepoTerms), as component attachments do (0038). The
+-- issue page walks the chain on read. A listing of the present that names an `advances` key, once
+-- the fills of priority_members and issue_resolved (20261205103100) are done, reads each issue's
+-- resolution through the chain from issue_resolved, which issue_resolved_recompute wrote by that
+-- rule; every other listing walks the chain.
 --
 -- An issue sits at most 32 links below its root (parentDepthCap, api/issue_parent.go). A release
 -- before this one let a create build a chain of any depth; this one refuses to build one
@@ -65,7 +67,9 @@
 -- An acyclic chain can be repaired on the release still running: `PATCH /api/v1/issues/<ancestor>`
 -- with `{"parent": null}`. Pick an ancestor that still reads (its `GET` answers `200`). The patch
 -- reads the issue it changes first (`api/issue_patch.go`), so a parent loop none of whose members
--- reads, which only direct SQL can write, needs a database repair:
+-- reads needs a database repair. Direct SQL can write such a loop. So can two reparents that race
+-- when at least one is by a server of a build that does not take the deployment-wide dependency
+-- lock (lockDeploymentIssueDependencies in `api/issue_parent.go`). The repair:
 --
 --     update issues set parent_key = null where key = '<a member>';
 --

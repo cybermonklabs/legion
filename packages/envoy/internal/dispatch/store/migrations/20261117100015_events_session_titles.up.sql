@@ -3,8 +3,9 @@
 --
 -- Keeps 20261117100008's session_titles in step with events (dispatch://INFRA-2916, R13): every
 -- event a session writes stamping a title records that title as the session's own, unless the
--- row already holds a title the session stamped later. delivery.ResolveSessionTitles reads that
--- row by primary key where it used to resolve the title out of events on every page read.
+-- row already holds a title the session stamped at the same instant or later.
+-- delivery.ResolveSessionTitles reads that row by primary key where it used to resolve the title
+-- out of events on every page read.
 --
 -- A trigger rather than a write in events.Broker.Append or QueueAppend, which queue the server's
 -- one insert of an event: the eventinsert analyzer (internal/lint/eventinsert), which replaced

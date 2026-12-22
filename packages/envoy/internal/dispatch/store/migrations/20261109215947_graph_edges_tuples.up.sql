@@ -10,13 +10,13 @@
 -- One arm answers the store's tuples of the kinds the stated list below names: for each
 -- (from_kind, from_id, kind, to_kind, to_id) the newest tuple, which is an edge only while that
 -- newest one asserts. `to_kind <> 'value'` keeps an attribute's value out, since a value is no
--- node and is the far end of no edge, and it is also the predicate that graph_tuples_current and
--- graph_tuples_as_of_in, the store's read indexes at this release that carry the far end, are
--- partial on; graph_tuples_current_in (20261220000107) carries the far end too, under a list of
--- node kinds that implies it. The `distinct on` names those five columns far end
--- first - the far end, the kind, then the near end - and the `order by` repeats that order and
--- ends at `seq desc`. The set of columns is what the newest tuple of a relation is picked by. At
--- this release a read keyed on the far end - the edges into one node - walked
+-- node and is the far end of no edge. The store's two read indexes at this release that carry
+-- the far end are partial on it: graph_tuples_as_of_in on it alone, and graph_tuples_current on
+-- it and `kind <> 'delivered_to'`. graph_tuples_current_in (20261220000107) carries the far end
+-- too, under a predicate whose list of node kinds implies it. The `distinct on` names those five
+-- columns far end first - the far end, the kind, then the near end - and the `order by` repeats
+-- that order and ends at `seq desc`. The set of columns is what the newest tuple of a relation
+-- is picked by. At this release a read keyed on the far end - the edges into one node - walked
 -- `graph_tuples_as_of_in`, which leads with the far end and the kind, and sorted that node's
 -- inbound tuples; a read keyed on the near end walked `graph_tuples_as_of_out` and sorted what
 -- that left. Since 20261220000107_graph_tuples_current_in, a read into one node walks
@@ -49,18 +49,23 @@
 -- transaction writes both sides of a row: the writer that states a block's or a comment's tuples
 -- names that node on the row in the same transaction (`refs.IndexBlocks`, api's comment write,
 -- and the backfill), and a row this release writes with no node has no tuple behind it. So a row
--- this release wrote goes to the tuple arm; a row the release before it wrote, during a roll or
--- after a rollback, goes to its old arm; and a row either release deleted goes to neither. The
+-- that names its node goes to the tuple arm, and a row that names none goes to its old arm. Rows
+-- that name none include each row the release before this one wrote, during a roll or after a
+-- rollback, and each row this release wrote with no node because an end of one of its relations
+-- has an address past the store's bound. A row either release deleted goes to neither. The
 -- five `comments` arms that thread a reply or an answer (`replies_to` and `answers`) are
 -- untouched: a later child writes those relations, and `comments.node_kind` is no marker of
 -- theirs, since this release names a comment's node before those relations are tuples.
 --
 -- Per row and not per kind, because a row that names no node outlives the backfill of its kind
--- in three ways, and a test over one row per kind would hide every one of them while it read
--- true: a pod of the release before this one, writing while a roll is half done; a build rolled
--- back to that release, which writes rows and no nodes; and a block whose address is past
--- `refs.MaxBlockNodeBytes`, which is no node of this store by design and whose row therefore
--- keeps its null columns for good. Each of those rows keeps its answer from the old arm.
+-- in several ways, and a test over one row per kind would hide every one of them while it read
+-- true. Among them: a pod of the release before this one, writing while a roll is half done; a
+-- build rolled back to that release, which writes rows and no nodes; a block whose address is
+-- past `refs.MaxBlockNodeBytes`; a block reference whose far end is past the store's address
+-- bound (`graphstore.MaxAddressBytes`, which `refs.MaxBlockNodeBytes` equals); and a comment
+-- whose anchor's or owner's address is past that bound. By design none of the last three is a
+-- node or a tuple of this store, so the row of each keeps its null columns for good. Each of
+-- those rows keeps its answer from the old arm.
 --
 -- The join is what keeps a rollback whole. A build of the release before this one deletes a row
 -- and appends no retraction; at this release the store retracted only what this release's own

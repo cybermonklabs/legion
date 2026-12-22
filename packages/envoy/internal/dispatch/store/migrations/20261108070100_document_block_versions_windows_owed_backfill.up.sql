@@ -27,12 +27,13 @@
 -- A migration of its own, because it is the only statement of the pair whose cost grows with
 -- the deployment and a migration is one transaction. Run beside the column it would hold
 -- document_block_versions' ACCESS EXCLUSIVE - taken by that migration's ALTER and held to its
--- commit - for its whole read and update, and every version write upserts into that table
--- through 0122's trigger. Alone, an UPDATE takes ROW EXCLUSIVE: a writer of another
--- document's row does not wait at all, and one whose row this statement has already marked
--- waits for the commit.
+-- commit - for its whole read and update. Every version write that carries markdown upserts
+-- into that table through 0122's trigger, so no such version could be written until that
+-- commit. Alone, an UPDATE takes ROW EXCLUSIVE: a writer of another document's row does not
+-- wait at all, and one whose row this statement has already marked waits for the commit.
 --
--- It is written as the anti-joins and the semi-join rather than as correlated `exists` and `not
+-- It is written as left joins - the anti-joins on the window stamp and the window rows, and a
+-- left join to the documents holding a block - rather than as correlated `exists` and `not
 -- exists` probes under an `or`, as the items' backfill is and for the same reason: that is the
 -- cheaper of the two readings of one predicate (INFRA-988). The table is small - 9,881 rows on
 -- the load-test deployment, fewer in production - so this is one pass of it with three hash
@@ -45,11 +46,12 @@
 --
 -- It rewrites no value any reader had before it, and `windows_owed_at is null` is what holds it
 -- to that: a document already marked - by a write since the column arrived, or by a run of this
--- statement - keeps the moment it carries, so running this twice marks no row a second time, and
--- a marker is read as a time, so re-stamping it would be a rewrite. The rows it does mark carry
--- null and are new work owed rather than a rewrite. Its own lock waits are
--- bounded as every migration's are (pgmigrate.LockTimeout): a writer holding a row it wants for
--- longer than that fails that attempt, which the runner then makes again.
+-- statement - keeps the moment it carries, so running this twice marks no row a second time.
+-- The arm reads a marker only as set or not set (`windows_owed_at is not null`), so a second
+-- write of a marked row would change nothing the arm reads; the guard spares those rows the
+-- write. The rows it does mark carry null and are new work owed rather than a rewrite. Its own
+-- lock waits are bounded as every migration's are (pgmigrate.LockTimeout): a writer holding a
+-- row it wants for longer than that fails that attempt, which the runner then makes again.
 -- replaces: 20261108070100_document_block_versions_windows_owed_backfill.up.sql sha256:9062e77a827597bfd645104bd9d3794823936c75360786cf31adc6344d7b280d
 -- replaces: 20261108070100_document_block_versions_windows_owed_backfill.up.sql sha256:3b1f906e361542bd1db0b1e69d3d5e71c8d9d2db4430301a9ef4c9b02300b991
 -- replaces: 20261108070100_document_block_versions_windows_owed_backfill.up.sql sha256:f8b6f30abb95c0150117558b4be77e157894f4b3b56c5c13dcc1675ef919077b

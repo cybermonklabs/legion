@@ -30,10 +30,13 @@
 --   event_at         GitHub's updated_at of the newest pull_request event or read applied: an
 --                    older one, delivered late or again, writes none of the head, draft, fork and
 --                    stack facts it carries.
---   updated_at       the time of the last event or reconcile read written to the row, a failed
---                    read's unread mark included; a queue read, the approval check's unread marks
---                    and an approval check ask leave it as it was. A reconcile read that began
---                    before it writes nothing over it.
+--   updated_at       when the newest of these was written: the row's insert, a pull_request
+--                    event that applied, a review the window keeps (an approval, a request for
+--                    changes or a dismissal), a reconcile read of the pull request written to the
+--                    row, or the mark markUnread writes where such a read failed or found no pull
+--                    request. No other write moves it: not a queue read, a mergeability repair,
+--                    an approval check ask, nor any other unread mark. A reconcile read of the
+--                    pull request that began before it writes none of what it read over it.
 --
 -- The failed checks of a head are no column here: pull_request_window_checks keeps them by head.
 --

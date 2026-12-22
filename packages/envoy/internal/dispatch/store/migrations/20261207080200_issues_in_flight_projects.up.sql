@@ -32,8 +32,10 @@
 --
 -- Postgres uses a partial index only where the query's conditions imply its predicate, so the
 -- predicate is written as the reads write theirs, the statuses in model.IssueStatusesInFlight's
--- order, and TestTheInFlightIndexHoldsTheStatusesInFlight holds the two equal: a change to that
--- list needs a new index whose predicate holds the new list.
+-- order. TestTheInFlightIndexHoldsTheStatusesInFlight fails when a read of the open issues in
+-- flight under the conditions the priorities read writes from that list does not use this index,
+-- as when those conditions no longer imply its predicate: a status added to that list needs a new
+-- index whose predicate holds the new list.
 --
 -- An issue enters the index and leaves it as its status or its close changes, and its entry is
 -- written again when it moves to another project while in flight. An event append's update of

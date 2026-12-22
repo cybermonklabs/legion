@@ -16,7 +16,8 @@
 -- the day it merged.
 --
 -- No column names a project. That is what makes a priority cross-project: an issue of any board
--- states `advances` on one, and neither table holds a row that could be narrowed to one project.
+-- states `advances` on one, and the priority's node belongs to no project. An `advances` tuple
+-- names the issue that states it, and that issue belongs to one project.
 --
 -- Nothing updates a tuple and nothing deletes one: a relation that ends is a second tuple with
 -- `asserted` false, and an attribute that changes is a second tuple carrying the new value. The

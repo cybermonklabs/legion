@@ -3,12 +3,13 @@
 -- replaces: 20261105014808_comments_answers.up.sql sha256:bff5249d01bf07bfbc7d3ea88c632916a14595e70761e3135850ddb0804ac5af
 -- replaces: 20261105014808_comments_answers.up.sql sha256:246da1ab642d1db48d3ec0f38e3b67d967ec84fee3def75b4f7cdf08410d20da
 --
--- A reply keeps the comment it answers. A comment write climbs the reply chain to the head of
--- the thread before it stores (`threadHeadOf`, `api/comment_create.go`), so `comments.reply_to`
--- holds the head and the comment the writer answered was lost, except where the reply also
--- named a block of it (`replies_to_block`). `answers` holds the comment the request named, and
--- `graph_edges` takes an `answers` arm from the reply to that comment, so a conversation can
--- nest a reply under the comment it answers.
+-- A reply keeps the comment it answers. The write of a reply that names a comment climbs the
+-- reply chain to the head of the thread before it stores (`threadHeadOf`, `api/comment_create.go`).
+-- So `comments.reply_to` holds the thread's root comment, or is null in an ask's thread, where
+-- `ask_id` holds the ask. Before this migration the comment the writer answered was lost, except
+-- where the reply also named a block of it (`replies_to_block`). `answers` holds the comment the
+-- request named, and `graph_edges` takes an `answers` arm from the reply to that comment, so a
+-- conversation can nest a reply under the comment it answers.
 --
 -- `reply_to` keeps exactly the value it stored before, so each thread read that selects on
 -- `reply_to` alone keeps its result; the focused read of a reply (`focusedReplyChainQuery`,

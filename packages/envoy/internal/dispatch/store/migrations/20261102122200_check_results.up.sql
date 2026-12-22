@@ -12,9 +12,12 @@
 --   check_block_id     the check block's id within it.
 --   check_version      document_blocks.changed_version of that block when the result was
 --                      recorded: the document version whose words the result proves.
---   check_sha256       document_blocks.text_sha256 of that block at the same moment. A read
---                      compares it with the block's digest now: a check whose words changed
---                      since makes every result recorded against the older words older too.
+--   check_sha256       document_blocks.text_sha256 of that block at the same moment. A read of
+--                      the results compares it and check_version with the block's digest and
+--                      changed version now: where both differ, the check's words moved since,
+--                      and the read answers check_words_moved true on each result recorded
+--                      against the older words (api/results_comparison.go checkWordsMoved). A
+--                      read at a cut leaves check_words_moved out.
 --   role               who recorded it (implementer, tester, reviewer). This migration's check
 --                      takes at most 32 characters of [a-z-]; later migrations changed the check
 --                      (below). The pull-request body line prints a stored role as written.
@@ -29,8 +32,10 @@
 --   verdict            'pass' or 'fail'.
 --   screenshots        dispatch:// references to image documents of the recording issue or of
 --                      the check's issue.
---   session, actor     the session that recorded it ('' for a person) and the actor as stored
---                      everywhere else.
+--   session, actor     the session that recorded it ('' for a person) and the actor as jsonb
+--                      (model.Actor), the shape events.actor holds. Some tables, such as
+--                      write_suggestions and related_checks, store an actor as actor_kind and
+--                      actor_id text instead.
 --   event_seq          the seq of the result.recorded event on the check's issue, so a reader
 --                      can find the event a row was written by.
 -- Nothing updates a row: a result is a record of one run, and another run is another row.
@@ -51,9 +56,7 @@
 -- `20261202192055_check_results_role_grammar` then held each row written from then on to `''` or
 -- a role legionclaim.IsRole takes.
 --
--- The read also compares the changed version: the check's words moved only where both it and the
--- digest differ. The table's own check refuses a `pass` that counts a failed, skipped or excluded
--- case.
+-- The table's own check refuses a `pass` that counts a failed, skipped or excluded case.
 --
 -- `check_results_check` serves the read of one Verification document's results that the
 -- Verification tab draws (GET /api/v1/issues/{key}/results), by check_artifact_id and ordered by

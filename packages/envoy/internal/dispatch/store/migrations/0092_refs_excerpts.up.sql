@@ -8,8 +8,11 @@
 -- reconciliation's recorder.
 -- One that cannot cut them owes the document's excerpts whole, in one row of reference_excerpt_owed
 -- (refs.OweExcerpts). It also sets each mention's excerpt_version null (refs.ClearExcerpts), but
--- only while a server process of a build older than that table lives. Until
--- 20261205112557_reference_excerpt_owed added the table, it cleared excerpt_version alone. The
+-- only while a live server process registers no row in server_process_excerpts_owed_by_document
+-- (processes.ExcerptsOwedByRow): one of a build before migration 20261205112557, or of a build
+-- that marked itself in the column server_processes.excerpts_owed_by_document instead, as the text
+-- 20261205112557 first shipped with did. Until 20261205112557_reference_excerpt_owed added
+-- reference_excerpt_owed, it cleared excerpt_version alone. The
 -- server's reconciliation (docs.Service.RunReferenceExcerptReconciliation) records the excerpt of
 -- each mention of a document owed whole, and of each mention whose excerpt_version is null, in a
 -- document that is not retired: every row this migration finds, each one rebuild-refs inserts,
