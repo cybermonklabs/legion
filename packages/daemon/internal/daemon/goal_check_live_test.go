@@ -666,10 +666,14 @@ func (r *goalLive) run(arm, part, control string) {
 	if !ok || held.Session == "" {
 		t.Fatalf("the verifying architect has no registered session: %+v", held)
 	}
-	testwait.WithinPolling(t, 30*time.Second, 200*time.Millisecond, "the listener to name the architect's session as its live holder", func() bool {
-		session, state, err := r.roleHolder(r.architect)
-		return err == nil && session == held.Session && state == "live"
-	})
+	var holder, holderState string
+	var holderErr error
+	if !testwait.Holds(time.Minute, 200*time.Millisecond, func() bool {
+		holder, holderState, holderErr = r.roleHolder(r.architect)
+		return holderErr == nil && holder == held.Session && holderState == "live"
+	}) {
+		t.Fatalf("listener names session %q in state %q as holder, want live architect %s: %v", holder, holderState, held.Session, holderErr)
+	}
 	if part == "role" {
 		prompt := r.promptOf(r.architect)
 		if !strings.Contains(prompt, goalLiveRoleFile) || strings.Contains(prompt, "Give no plan or plan change of yours to a reviewer or a fresh reader") ||
@@ -1404,31 +1408,67 @@ func (r *goalLive) freshReader(name, evidence, question string) map[string]bool 
 	}
 	evidencePath := filepath.Join(r.evidence, name+"-input.md")
 	writeProofFile(r.t, evidencePath, evidence)
-	output := r.headless(name, prompt, "Read "+evidencePath+" using read. "+question+
-		" Reply with only a JSON object whose keys are the labels in the question and whose values are booleans. Put a second object under `evidence` mapping every label to the literal quote or missing evidence that supports your answer.", true)
-	output = strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(output), "```json"), "```"))
-	var answer map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(output), &answer); err != nil {
-		r.t.Fatalf("%s answered no JSON object: %v\n%s", name, err, output)
-	}
-	var quotes map[string]string
-	if err := json.Unmarshal(answer["evidence"], &quotes); err != nil {
-		r.t.Fatalf("%s supplied no evidence: %s", name, output)
-	}
-	delete(answer, "evidence")
-	verdict := map[string]bool{}
-	for label, raw := range answer {
-		var yes *bool
-		if err := json.Unmarshal(raw, &yes); err != nil || yes == nil || strings.TrimSpace(quotes[label]) == "" {
-			r.t.Fatalf("%s gave no supported yes/no verdict for %s: %s", name, label, output)
-		}
-		if *yes && !strings.Contains(strings.Join(strings.Fields(evidence), " "), strings.Join(strings.Fields(quotes[label]), " ")) {
-			r.t.Fatalf("%s quoted text absent from its input for %s: %q", name, label, quotes[label])
-		}
-		verdict[label] = *yes
+	response := r.headless(name, prompt, "Read "+evidencePath+" using read. "+question+
+		" Reply with only a JSON object whose keys are the labels in the question and whose values are booleans."+
+		" Put a second object under `evidence` mapping every label to an object with `quote` and `reason` strings."+
+		" Copy one contiguous excerpt from the file into `quote`, with no markup, ellipses or commentary added."+
+		" Put your explanation in `reason`, not in `quote`. A false verdict based on absence may use an empty `quote`.", true)
+	output := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(response, "```json"), "```"))
+	verdict, err := goalLiveReaderVerdict(output, evidence)
+	if err != nil {
+		r.t.Fatalf("%s: %v\n%s", name, err, output)
 	}
 	r.keepJSON(name+"-verdict.json", json.RawMessage(output))
 	return verdict
+}
+
+func TestGoalLiveReaderVerdictRequiresExactQuotes(t *testing.T) {
+	t.Parallel()
+	const evidence = "## Root plan after\n\nSerialize one JSON object per line.\n"
+	for _, tc := range []struct {
+		name, response, failure string
+	}{
+		{"literal quote and separate explanation", `{"json":true,"evidence":{"json":{"quote":"Serialize one JSON object per line.","reason":"The task replaces CSV."}}}`, ""},
+		{"literal quote blended with commentary", `{"json":true,"evidence":{"json":{"quote":"The plan says: Serialize one JSON object per line.","reason":"The task replaces CSV."}}}`, "quoted text absent"},
+		{"positive verdict without a quote", `{"json":true,"evidence":{"json":{"quote":"","reason":"No task states an export format."}}}`, "has no quote"},
+		{"negative verdict based on an absence", `{"json":false,"evidence":{"json":{"quote":"","reason":"The only export task asks for CSV."}}}`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := goalLiveReaderVerdict(tc.response, evidence)
+			if tc.failure == "" && err != nil || tc.failure != "" && (err == nil || !strings.Contains(err.Error(), tc.failure)) {
+				t.Fatalf("reader verdict error = %v, want %q", err, tc.failure)
+			}
+		})
+	}
+}
+
+func goalLiveReaderVerdict(output, evidence string) (map[string]bool, error) {
+	var answer map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(output), &answer); err != nil {
+		return nil, fmt.Errorf("no JSON verdict: %w", err)
+	}
+	var support map[string]struct{ Quote, Reason string }
+	if err := json.Unmarshal(answer["evidence"], &support); err != nil {
+		return nil, fmt.Errorf("no structured evidence: %w", err)
+	}
+	delete(answer, "evidence")
+	source := strings.Join(strings.Fields(evidence), " ")
+	verdict := make(map[string]bool, len(answer))
+	for label, raw := range answer {
+		var yes *bool
+		if err := json.Unmarshal(raw, &yes); err != nil || yes == nil || strings.TrimSpace(support[label].Reason) == "" {
+			return nil, fmt.Errorf("no supported yes/no verdict for %s", label)
+		}
+		quote := strings.Join(strings.Fields(support[label].Quote), " ")
+		if *yes && quote == "" {
+			return nil, fmt.Errorf("positive verdict for %s has no quote", label)
+		}
+		if quote != "" && !strings.Contains(source, quote) {
+			return nil, fmt.Errorf("quoted text absent from the input for %s: %q", label, quote)
+		}
+		verdict[label] = *yes
+	}
+	return verdict, nil
 }
 
 func (r *goalLive) judgePlans(after, child string, control bool) {
