@@ -982,7 +982,7 @@ const releasedForDeclaredWaitVersion = 20261222134103
 // taskWasOnMainVersion names the migration that adds plan_tasks.was_on_main, which record's reads
 // of a plan name (planTaskColumns), so a fixture below it that reads a plan through record applies
 // it first (applyVersion).
-const taskWasOnMainVersion = 20261222144901
+const taskWasOnMainVersion = 20261222171059
 
 // phaseRowOf is the phases row of role on issue, read through st as the record reads a role's row
 // now where no run raised an entry (record.RoleRowNowRun over no runs: the row with the highest entry,

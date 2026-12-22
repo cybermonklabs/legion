@@ -1,4 +1,4 @@
--- 20261222144901_task_was_on_main.up.sql — a task whose work was on main keeps that observation.
+-- 20261222171059_task_was_on_main.up.sql — a task whose work was on main keeps that observation.
 --
 -- The workflow core reads a task's work as on main (its onMain) from facts, and one of them can
 -- fall: the fact that its passed head is on main holds only at that head, so a write of the task's
@@ -19,6 +19,6 @@
 --
 -- begin;
 -- alter table if exists plan_tasks drop column if exists was_on_main;
--- delete from schema_version where version = 20261222144901;
+-- delete from schema_version where version = 20261222171059;
 -- commit;
 alter table plan_tasks add column was_on_main boolean not null default false;

@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// 20261222144901_task_was_on_main adds plan_tasks.was_on_main, false on every row it meets, and
+// 20261222171059_task_was_on_main adds plan_tasks.was_on_main, false on every row it meets, and
 // changes nothing the release before reads: that release's read of plan_tasks, by the columns it
 // names, reads each row as it did before the migration, and its insert, which names no was_on_main,
 // leaves the column false. The way back drops the column, and the release before still reads every
