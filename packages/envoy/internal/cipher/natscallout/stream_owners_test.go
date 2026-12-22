@@ -77,8 +77,7 @@ func TestOnlyTheStreamOwnersTheServiceAdmitsMayCreateUpdateOrRestoreAStream(t *t
 // The auth service admits no client (serviceAnswers) with a grant that may subscribe any subject
 // of the CI lane (testnats.LaneSubscriptions over notifications.ci.>, less the grant's subscribe
 // deny). nats-server delivers a push consumer's messages only while a client subscribes its deliver
-// subject itself, so no client can give a consumer aimed at the lane a subscriber. testnats's own
-// test holds the reader (TestLaneSubscriptionsCountsEachEntryTheDenyLeavesOnTheLane).
+// subject itself, so no client can give a consumer aimed at the lane a subscriber.
 func TestTheServiceAdmitsNoClientThatMaySubscribeTheCILane(t *testing.T) {
 	t.Parallel()
 	const lane = "notifications.ci.>"
