@@ -1552,8 +1552,8 @@ func SessionConsumerReduction(subjects []string) []ReducedSessionFilter {
 	return filters
 }
 
-// sessionConsumerForms is every form of each of subjects (contracts.TopicForms), in order, and,
-// when track is set, beside each form the index in subjects of the subject it is a form of.
+// sessionConsumerForms is the physical filters for each subject, in order, and, when track is
+// set, beside each filter the index in subjects of the subject it came from.
 func sessionConsumerForms(subjects []string, track bool) ([]string, []int) {
 	forms := make([]string, 0, 2*len(subjects))
 	var fedBy []int
@@ -1561,6 +1561,23 @@ func sessionConsumerForms(subjects []string, track bool) ([]string, []int) {
 		fedBy = make([]int, 0, 2*len(subjects))
 	}
 	for index, subject := range subjects {
+		if IsTaskSubagentAgentTopic(subject) {
+			if strings.ContainsAny(subject, "*>") {
+				continue
+			}
+			if _, ok := contracts.TaskSubagentTopicOwner(subject); !ok {
+				continue
+			}
+			// Direct sends to task subagents are stored only in the legacy form.
+			if legacy, ok := contracts.LegacyTwin(subject); ok {
+				subject = legacy
+			}
+			forms = append(forms, subject)
+			if track {
+				fedBy = append(fedBy, index)
+			}
+			continue
+		}
 		for _, form := range contracts.TopicForms(subject) {
 			forms = append(forms, form)
 			if track {
