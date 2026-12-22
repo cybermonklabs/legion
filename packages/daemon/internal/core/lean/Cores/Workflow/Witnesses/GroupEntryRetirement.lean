@@ -52,4 +52,59 @@ theorem control :
 /-- info: 'Workflow.Witnesses.GroupEntryRetirement.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms control
 
+namespace Cause
+
+private def task : Task := { (default : Task) with
+  id := "a", «at» := 1, state := TaskRunning
+  line := [{ (default : LineStep) with role := Planner, phase := Planning, claim := "p" },
+           { (default : LineStep) with role := Implementer, phase := Implementing, claim := "i", implements := true },
+           { (default : LineStep) with role := Tester, phase := Testing, claim := "t", together := true }] }
+
+private def oldRun : OpenRun := { (default : OpenRun) with
+  task := "a", place := 2, role := Implementer, claim := "i", entry := 1, generation := 3 }
+
+private def owed : Owed := { (default : Owed) with
+  effect := 4, task := "a", place := 2, role := Implementer, claim := "i", entry := 1 }
+
+private def input (withOld : Bool) : State := { (default : State) with
+  issue := "L-7", tree := "L-1", generation := 3, lastEffect := 10, tasks := [task], owed := [owed]
+  openRuns := if withOld then [oldRun] else []
+  runs := [{ (default : Run) with task := "a", place := 1, role := Planner, claim := "p", entry := 1, given := true }] }
+
+private def event : Event := NewReport 200 { (default : Report) with
+  key := "planner-1", task := "a", role := Planner, claim := "p", generation := 3, serving := 3, entry := 1
+  verdict := VerdictPass, commit := "head", body := "{}" }
+
+private def output (withOld : Bool) : State × List Effect := step (input withOld) event
+
+private def mootsOld (f : Effect) : Bool :=
+  f.kind == EffectMoot && f.moot.by_ == Core.RunEnd && f.moot.episode == owed.effect
+
+private def endsOld (f : Effect) : Bool :=
+  f.kind == EffectEndStep && f.step.result == ResultStopped && namesRun f.step oldRun
+
+/-- The move from a serial step ends the old run at the joined destination, not at an input group member. -/
+theorem destination_run_witness :
+    groupOf task = [1] ∧ event.kind = EventReport ∧ ((output true).1.tasks.getD 0 default).«at» = 2 ∧
+      (output true).2.any mootsOld = true ∧ (output true).2.any endsOld = true ∧
+      ((output true).2.filter fun f => f.kind == EffectEndStep && f.step.role == Implementer).map (·.step.place) = [2] := by
+  decide +kernel
+
+/-- Without the old open run, the same move enters the destination without a run-end withdrawal. -/
+theorem no_old_run_control :
+    ((output false).1.tasks.getD 0 default).«at» = 2 ∧
+      (output false).2.any mootsOld = false ∧ (output false).2.any endsOld = false := by
+  decide +kernel
+
+/-- info: 'Workflow.Witnesses.GroupEntryRetirement.Cause.destination_run_witness' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in #print axioms destination_run_witness
+/-- info: 'Workflow.Witnesses.GroupEntryRetirement.Cause.no_old_run_control' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in #print axioms no_old_run_control
+
+end Cause
+
 end Workflow.Witnesses.GroupEntryRetirement

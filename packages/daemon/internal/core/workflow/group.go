@@ -305,6 +305,7 @@ func (st *stepping) startMemberWait(ti, i int) {
 // work the group reads, as a member started in the group's entry does, where the record holds that
 // step's completion (completedWork); a start after a group carries that group's reports instead.
 func (st *stepping) handGroup(ti int, start Owe) {
+	from := len(st.effects)
 	st.carry = start.GroupReports
 	report := start.Report
 	if report == (Handoff{}) && len(start.GroupReports) == 0 {
@@ -318,6 +319,7 @@ func (st *stepping) handGroup(ti int, start Owe) {
 		st.enterMember(t, p, start.MovedBack, report, start.Reason, Notice{}, true, start.Failed)
 	}
 	st.carry = nil
+	st.clearOwedHandOffWait(ti, from)
 }
 
 // completedWork is the work t's group reads (workFromHandoff) where the record holds that step's

@@ -491,17 +491,25 @@ def handMembers (ti : Nat) (start : Owe) : List Int64 → Stepping → Stepping
     else handMembers ti start ps
       (enterMember st t p start.movedBack start.report start.reason default true start.failed)
 
+/-- Only a worker start owed by this hand-off ends the task's wait. -/
+def clearOwedHandOffWait (st : Stepping) (ti from_ : Nat) : Stepping :=
+  let t := st.s.tasks.getD ti default
+  if t.wait != "" && (st.effects.drop from_).any (fun f => f.kind == EffectOweTask && f.owe.task == t.id) then
+    { st with s.tasks := putTask st.s.tasks ti { t with wait := "" } }
+  else st
+
 /-- Go's `handGroup` (`group.go`): `start`, a start of the first active member of the group the task at `ti` stands at
 that the engine handed the core (`awaitAgent`), is the start of each active member the group has not started this
 round, carrying the reports `start` carries. A hand-off names no report: where `start` carries no report of its own and
 no group's reports, every member reads the work the group reads where the record holds its completion
 (`completedWork`), as a member started in the group's entry does. -/
 def handGroup (st : Stepping) (ti : Nat) (start : Owe) : Stepping :=
+  let from_ := st.effects.length
   let start := if start.report == default && start.groupReports.isEmpty then
       { start with report := completedWork st.s (st.s.tasks.getD ti default) }
     else start
   let st := handMembers ti start (groupOf (st.s.tasks.getD ti default)) { st with carry := start.groupReports }
-  { st with carry := [] }
+  clearOwedHandOffWait { st with carry := [] } ti from_
 
 /-- Go's `startMemberWait` (`group.go`): the member whose wait is the agent queue's at `i`, a member of the group of
 the task at `ti`, starts: its wait ends as started, and its task is owed from the wait at its own place, carrying the
@@ -1814,7 +1822,7 @@ def awaitAgent (s : State) (at_ : Core.Time) (start : Owe) : State × List Effec
       return (s, [])
     st := enterReady { st with carry := start.groupReports } t step start.claim start.movedBack start.report
       start.reason default true start.failed
-    st := { st with carry := [] }
+    st := clearOwedHandOffWait { st with carry := [] } ti 0
     return (st.s, st.effects)
   st := mootOwed st (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role) Core.EntrySuperseded
   st := forgetRunningAgent st t.id

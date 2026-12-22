@@ -5320,7 +5320,7 @@ func TestAgentWaitAgreesWithLean(t *testing.T) {
 	}
 }
 
-func TestWaitJoinAdmissionAgreesWithLean(t *testing.T) {
+func TestAwaitAgentOwedStartAgreesWithLean(t *testing.T) {
 	t.Parallel()
 	requireLean(t)
 	tester, reviewer := genClaim(workflow.Tester), genClaim(workflow.Reviewer)
@@ -5328,20 +5328,26 @@ func TestWaitJoinAdmissionAgreesWithLean(t *testing.T) {
 		Task: "a", Place: 1, Phase: workflow.Testing, Role: workflow.Tester, Claim: tester,
 	})}
 	for _, tc := range []struct {
-		name string
-		wait string
-		owes int
+		name  string
+		wait  string
+		owes  int
+		group bool
 	}{
-		{name: "idle", owes: 2},
-		{name: "waiting_for_join", wait: workflow.WaitJoin},
+		{name: "idle", owes: 1},
+		{name: "idle_group", owes: 2, group: true},
+		{name: "serial_attestation_wait", wait: workflow.WaitAttestation, owes: 1},
+		{name: "grouped_attestation_wait", wait: workflow.WaitAttestation, owes: 2, group: true},
+		{name: "serial_agent_wait", wait: workflow.WaitAgent, owes: 1},
+		{name: "waiting_for_join", wait: workflow.WaitJoin, group: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			line := []workflow.LineStep{{Phase: workflow.Testing, Role: workflow.Tester, Claim: tester, Agent: "tester"}}
+			if tc.group {
+				line = append(line, workflow.LineStep{Phase: workflow.Reviewing, Role: workflow.Reviewer, Claim: reviewer, Agent: "reviewer", Together: true})
+			}
 			s := workflow.State{Issue: genIssue, Tree: genTree, Generation: 3, Owner: genOwner, RunningAgentsKnown: true,
-				Tasks: []workflow.Task{{ID: "a", At: 1, State: workflow.TaskRunning, Wait: tc.wait, Line: []workflow.LineStep{
-					{Phase: workflow.Testing, Role: workflow.Tester, Claim: tester, Agent: "tester"},
-					{Phase: workflow.Reviewing, Role: workflow.Reviewer, Claim: reviewer, Agent: "reviewer", Together: true},
-				}}}}
+				Tasks: []workflow.Task{{ID: "a", At: 1, State: workflow.TaskRunning, Wait: tc.wait, JoinAttempt: 1, Line: line}}}
 			d, err := compareWithLean(leancopy.Copy, goWorkflow, s, events,
 				func(before workflow.State, _ workflow.Event, next workflow.State, effects []workflow.Effect) {
 					owes := 0
@@ -5353,8 +5359,11 @@ func TestWaitJoinAdmissionAgreesWithLean(t *testing.T) {
 					if owes != tc.owes {
 						t.Fatalf("handoff owes %d starts, want %d", owes, tc.owes)
 					}
-					if tc.wait != "" && (len(effects) != 0 || !reflect.DeepEqual(before, next)) {
+					if tc.owes == 0 && (len(effects) != 0 || !reflect.DeepEqual(before, next)) {
 						t.Fatal("handoff changed the task or emitted effects while its join was pending")
+					}
+					if tc.owes != 0 && next.Tasks[0].Wait != "" {
+						t.Fatalf("handoff owed %d starts but the task still waits for %q", owes, next.Tasks[0].Wait)
 					}
 				})
 			if err != nil {

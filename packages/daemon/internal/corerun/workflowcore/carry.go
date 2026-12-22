@@ -1067,6 +1067,7 @@ type starts struct {
 	report          *applied
 	effects         []composed.WorkflowEffect
 	identities      map[core.EffectID]owedIdentity
+	obsoleteOwes    []core.EffectID
 	requireIdentity bool
 }
 
