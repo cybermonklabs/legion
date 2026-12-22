@@ -489,13 +489,18 @@ func rewindRequested(s State, e RewindRequested) (State, []Effect) {
 	s.Rewinds = rewinds
 	switch s.Phase {
 	case Starting:
-		// The rewind prevents turn_started from committing. Keep Turn so its cancel
-		// cannot be mistaken for a cancel of the next turn.
+		// A rewind fences turn_started. Keep the number and a standing cancel
+		// until the next turn starts, but do not re-emit a cancel for this idle turn.
 		s.Phase = Idle
-		s.Cancel = CancelNone
+		s.Cancel = Cancelled
 		s.Calling = false
 		s.Waiting = slices.Concat(s.Started, s.Taken, s.Joined, s.Waiting)
 		s.Started, s.Taken, s.Joined = nil, nil, nil
+		var effects []Effect
+		for _, id := range killList(s.Calls) {
+			effects = append(effects, KillTool{Call: id})
+		}
+		return appendRewind(s, effects)
 	case Running:
 		return stopTurn(s, CodeCancelled)
 	}

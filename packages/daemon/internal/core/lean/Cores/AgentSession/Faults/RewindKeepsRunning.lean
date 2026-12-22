@@ -14,7 +14,7 @@ private def running : State :=
 theorem breaks_rewindStopsTurn : ¬ RewindStopsTurn fault := by
   intro h
   have bad := h.1 running 2 1 (by decide) (by decide) (by decide) (by decide) (by decide)
-    rfl (by decide)
+    (Or.inr rfl) (by decide)
   exact bad.2.2 rfl
 
 theorem valid : (step running (.rewindRequested 2 1)).2 =

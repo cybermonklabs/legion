@@ -205,15 +205,19 @@ def cancelRequested (s : State) : State × List Effect := stopTurn s .cancelled
 
 def withdrawStarting (s : State) : State :=
   { s with
-    phase := .idle, cancel := .none, calling := false,
+    phase := .idle, cancel := .cancelled, calling := false,
     waiting := s.started ++ (s.taken ++ (s.joined ++ s.waiting)),
     started := [], taken := [], joined := [] }
+
+def rewindStarting (s : State) : State × List Effect :=
+  let next := maybeRewind (withdrawStarting s)
+  (next.1, (killList s.calls).map .killTool ++ next.2)
 
 def rewindRequested (s : State) (q to : Int64) : State × List Effect :=
   if s.session != .active || s.parent != "" || s.oneTurn then (s, [])
   else
     let s := { s with rewinds := s.rewinds ++ [⟨q, to⟩] }
-    if s.phase == .starting then maybeRewind (withdrawStarting s)
+    if s.phase == .starting then rewindStarting s
     else if s.phase == .running then stopTurn s .cancelled
     else maybeRewind s
 

@@ -116,8 +116,11 @@ func TestRewindConsumesCancelledStartingTurn(t *testing.T) {
 	feed(t, &s, CancelRequested{Seq: 11}, ApplyCancel{Turn: 3, Code: CodeCancelled})
 	want := Rewind{Request: 12, To: 9, Cleared: []int64{10}}
 	feed(t, &s, RewindRequested{Seq: 12, To: 9}, want)
-	if s.Phase != Idle || s.Turn != 3 || s.Cancel != CancelNone || s.Calling || len(s.Started) != 0 {
+	if s.Phase != Idle || s.Turn != 3 || s.Calling || len(s.Started) != 0 {
 		t.Fatalf("rewind did not withdraw the starting turn without reusing it: %+v", s)
+	}
+	if s.Cancel == CancelNone {
+		t.Fatal("withdrawing a starting turn cleared its standing cancel")
 	}
 	feed(t, &s, CancelApplied{Seq: 13, Turn: 3, Code: CodeCancelled})
 	feed(t, &s, Recovered{}, want)
@@ -125,6 +128,9 @@ func TestRewindConsumesCancelledStartingTurn(t *testing.T) {
 	t.Run("checkpoint", func(t *testing.T) {
 		s := s
 		feed(t, &s, Rewound{Seq: 14, Request: 12, CoversTo: 13, Cleared: []int64{10}, Reappended: []int64{15}})
+		if s.Cancel == CancelNone {
+			t.Fatal("rewind checkpoint cleared the cancel before the next turn")
+		}
 		feed(t, &s, Input{Seq: 15, Wake: true}, StartTurn{Turn: 4, Inputs: []int64{15}})
 		feed(t, &s, TurnStarted{Seq: 16, Turn: 4}, CallModel{Turn: 4, Step: 1})
 		feed(t, &s, Reply{Seq: 17, Turn: 4, Step: 1, Calls: []ToolCall{{ID: "t4s1_note"}}}, PlanTool{Call: "t4s1_note"})
