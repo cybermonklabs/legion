@@ -894,9 +894,9 @@ func TestALegacyHeldTodoSettlesWithoutFiringItsHeldTimer(t *testing.T) {
 
 	const issue = "LEGION-208"
 	heldWait := record.TodoHeldAt.Sub(clock.Now())
-	testwait.Eventually(t, "the todo lane armed its held-row timer", func() bool {
+	testwait.Eventually(t, "both local todo lanes armed their held-row timers", func() bool {
 		live, total := clock.armed(heldWait)
-		return liveLanes(runner) == 1 && live == 1 && total == 1
+		return liveLanes(runner) == 2 && live == 2 && total == 2
 	})
 	var heldID int64
 	var next time.Time
@@ -927,6 +927,10 @@ func TestALegacyHeldTodoSettlesWithoutFiringItsHeldTimer(t *testing.T) {
 		record.TodoHeldAt).Scan(&stillHeld); err != nil || stillHeld != 2 {
 		t.Fatalf("rollback left %d held todos, %v; want both at their original due time", stillHeld, err)
 	}
+	if live, total := clock.armed(heldWait); liveLanes(runner) != 2 || live != 2 || total != 2 {
+		t.Fatalf("rollback left %d lanes and %d live held timers of %d armed; want both original lanes and timers",
+			liveLanes(runner), live, total)
+	}
 	if _, err := pool.Exec(ctx, `drop trigger refuse_second_legacy_todo on outbox`); err != nil {
 		t.Fatal(err)
 	}
@@ -934,15 +938,15 @@ func TestALegacyHeldTodoSettlesWithoutFiringItsHeldTimer(t *testing.T) {
 	if err := runner.settleHeldControllerTodos(ctx); err != nil {
 		t.Fatal(err)
 	}
-	testwait.Eventually(t, "the consumed todo's lane retired and stopped its held timer", func() bool {
+	testwait.Eventually(t, "both local todo lanes retired and stopped their held timers", func() bool {
 		live, _ := clock.armed(heldWait)
 		return liveLanes(runner) == 0 && live == 0 && outboxRowsOf(t, pool, issue) == 0 && outboxRowsOf(t, pool, "LEGION-209") == 0
 	})
 	if got := outboxRowsOf(t, pool, "OTHER-1"); got != 1 {
 		t.Fatalf("another project's held todo rows = %d, want its original row", got)
 	}
-	if _, total := clock.armed(heldWait); total != 1 {
-		t.Fatalf("the held timer was armed %d times, want once and stopped without firing", total)
+	if _, total := clock.armed(heldWait); total != 2 {
+		t.Fatalf("held timers were armed %d times, want once per local issue and stopped without firing", total)
 	}
 	if live, total := clock.armed(runner.sweepInterval()); live != 1 || total != 1 {
 		t.Fatalf("sweep timers: %d live of %d armed, want the original unfired sweep", live, total)

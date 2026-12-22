@@ -1782,8 +1782,8 @@ func (s *paneStandin) holdTurnWithPrompt(marker string) <-chan struct{} {
 	return s.promptHeld
 }
 
-// Match the current prompt, not the conversation: a later turn can carry
-// the marker in its history without being the turn the proof meant to stop.
+// Envoy can append another user message to the same request. Look at the
+// unanswered group only, so a marker from a finished turn cannot hold a new one.
 func panePromptContains(body, marker string) bool {
 	var request struct {
 		Messages []struct {
@@ -1796,11 +1796,13 @@ func panePromptContains(body, marker string) bool {
 	}
 	for i := len(request.Messages) - 1; i >= 0; i-- {
 		message := request.Messages[i]
-		if isDateCwdReminder(message.Content) {
-			continue
+		if message.Role != "user" {
+			break
 		}
 		text, prompt := contentText(message.Content)
-		return message.Role == "user" && prompt && strings.Contains(text, marker)
+		if prompt && strings.Contains(text, marker) {
+			return true
+		}
 	}
 	return false
 }

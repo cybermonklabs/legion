@@ -35,6 +35,7 @@ func controllerInboundS7(t *testing.T) {
 	controller, architect := r.observe(r.controller), r.observe(r.architect)
 	marker := "s7-" + randomSuffix(t)
 	r.s7Barrier(controller, marker+"-before-death")
+	r.s7SettleArchitectBoot(architect)
 	old, replacement := r.s7KillArchitect(architect, marker+"-architect-turn")
 	t.Logf("root %s: architect session %s resumed in shim %d after shim %d exited", r.rootIssue, architect.session, replacement.pid, old.pid)
 	const died = "worker-died"
@@ -122,6 +123,26 @@ func (r *controllerInboundRig) s7Publish(token claim.Token, marker string) {
 	}
 }
 
+func (r *controllerInboundRig) s7SettleArchitectBoot(observer controllerInboundObserver) {
+	r.t.Helper()
+	// A registered, idle architect can still be waiting for its boot notices.
+	// Wait for both actual cards before treating an empty outbox as settled.
+	for _, kind := range []string{"catch-up", "owner-step"} {
+		var notices []rigNotice
+		r.await("the listener to store the architect's boot "+kind, paneReady, func() bool {
+			notices = r.noticesFor(observer.session, kind)
+			return len(notices) > 0
+		})
+		event := s7NoticeEvent(r.t, notices[0])
+		observer.await(r.t, func(input controllerInboundInput) bool {
+			return input.EventID == event && input.Card
+		})
+		r.s7DrainNotices(r.rootIssue, kind)
+	}
+	r.awaitInboundIdle(r.architect)
+	r.t.Logf("s7: architect session %s received catch-up and owner-step; boot notice rows settled", observer.session)
+}
+
 func (r *controllerInboundRig) s7KillArchitect(observer controllerInboundObserver, marker string) (*localPane, *localPane) {
 	r.t.Helper()
 	old := r.rt.current(r.architect)
@@ -135,15 +156,26 @@ func (r *controllerInboundRig) s7KillArchitect(observer controllerInboundObserve
 	entered := r.standin.holdTurnWithPrompt(marker)
 	r.t.Cleanup(r.standin.releaseTurn)
 	r.s7Publish(r.architect, marker)
+	card := observer.await(r.t, func(input controllerInboundInput) bool {
+		return input.Card && strings.Contains(input.Text, marker)
+	})
 	r.await("the architect's real turn to be in flight", paneReady, func() bool {
 		select {
 		case <-entered:
 			held, found := r.heldClaim(r.architect)
 			return found && held.Session == observer.session && held.State == string(supervise.StateWorking)
 		default:
+			inputs, err := observer.read()
+			if err == nil && slices.ContainsFunc(inputs, func(input controllerInboundInput) bool {
+				return input.Card && input.EventID == card.EventID && input.StartedTurn
+			}) {
+				r.t.Fatalf("architect session %s answered marker event %s without the model request entering the hold (%d requests containing %q)",
+					observer.session, card.EventID, r.standin.turnsHolding(marker), marker)
+			}
 			return false
 		}
 	})
+	r.t.Logf("s7: held the marked architect model request: session=%s event=%s", observer.session, card.EventID)
 	proc, err := os.FindProcess(pid)
 	if err != nil {
 		r.t.Fatalf("find Oh My Pi process %d: %v", pid, err)
