@@ -91,6 +91,7 @@ func TestReviewHistoryFollowsTheAgentWithinItsTask(t *testing.T) {
 					firstStep(t, pool, engine, root.Key)
 				}
 				if task == "a" {
+					ownPullRequestAt(t, pool, root.Key, commit)
 					reportsAtEntry(t, pool, engine, fmt.Sprintf("implement-%d", version), root.Key, root.Generation,
 						claim.RoleImplementer, "", commit, 0)
 				} else {
@@ -283,6 +284,7 @@ func TestLegacyReviewHistoryWithoutHistoricalProvenanceIsUncredited(t *testing.T
 		}
 		give(1)
 		move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+		ownPullRequestAt(t, pool, root.Key, stepCommitW)
 		reportsAtEntry(t, pool, engine, "implement-first", root.Key, root.Generation, claim.RoleImplementer, "", stepCommitW, 0)
 		first := roleEntryOf(t, pool, engine, root.Key, "critic")
 		if _, err := pool.Exec(t.Context(), `update phases set reviewed_head = $2, reviewed_heads = '{}'::jsonb,
@@ -307,6 +309,7 @@ func TestLegacyReviewHistoryWithoutHistoricalProvenanceIsUncredited(t *testing.T
 		mustTake(t, "stop before a new entry", applyFacts(t, pool, engine)("stop-unknown", ownersStop(t, root, "a")))
 		give(2)
 		assertWalksAt(t, pool, engine, root.Key, phase.Implementing, stepPlace(1))
+		ownPullRequestAt(t, pool, root.Key, stepCommitY)
 		reportsAtEntry(t, pool, engine, "implement-second", root.Key, root.Generation, claim.RoleImplementer, "", stepCommitY, 0)
 		next := roleEntryRowOf(t, pool, engine, root.Key, "critic")
 		if next.Entry <= first.Entry.Entry || len(next.Reviews) != 0 || next.ReviewedHead != stepCommitX ||

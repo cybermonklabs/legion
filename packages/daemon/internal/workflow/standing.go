@@ -48,8 +48,9 @@ type Standing struct {
 	// pull is the line that names the pull requests of the worker's task, its own and, for the task
 	// that works the issue's links, each it links (pullRequestPart), which a resume names. own is
 	// that line of its own pull request alone, pullNotes what a start is told of that pull request
-	// after it (pullRequestNotes) and links the linked pull requests alone (linkedPart): a start
-	// names the three in that order (taskReported). Each is "" where the task has none.
+	// after it (pullRequestNotes, and pushesOntoOwnPullRequest for a step of the type implementation
+	// where it is open) and links the linked pull requests alone (linkedPart): a start names the
+	// three in that order (taskReported). Each is "" where the task has none.
 	pull, own, pullNotes, links string
 	// where is the directory the working copy line names, "" where it names none (workingCopyOf):
 	// the working copy the repair of a join that standingText tells is made in (joinToRepair), and
@@ -779,7 +780,9 @@ func (e *Engine) acceptancePart(ctx context.Context, tx pgx.Tx, issue record.Iss
 // phase it works there (Walk.workPhase), from the directory dir gives each working copy, its
 // phases rows, which only a step's text reads, told, what the issue's plan tells the task of its
 // join and of its pull request's base (planTold), and pr, the task's own pull request, nil for
-// none: the line that names it (Standing.own) and what a start is told of it (pullRequestNotes).
+// none: the line that names it (Standing.own) and what a start is told of it (pullRequestNotes). A
+// step of the type implementation whose task's own pull request is open is told to push onto it
+// (pushesOntoOwnPullRequest) and no base to open one against (pullRequestBase).
 // The pull requests the issue links are a read of the store, which standingPart adds
 // (pullRequestText); here the line of the task's pull requests names its own alone (Standing.pull).
 func standingText(issue record.Issue, dir WorkspaceDir, w Walk, rows []record.PhaseRow, told planTold, pr *record.PullRequest) (Standing, error) {
@@ -815,11 +818,16 @@ func standingText(issue record.Issue, dir WorkspaceDir, w Walk, rows []record.Ph
 	if place.Position == 1 {
 		lines += startsFrom(told) + joinToRepair(issue.Key, w.Branch, at.where, w.Needs, told)
 	}
-	if w.Steps[place.Position-1].Type == plan.TypeImplementation {
+	if step := w.Steps[place.Position-1]; step.Type == plan.TypeImplementation {
 		if told.skipsMerge {
 			lines += " This task does not merge. Push your work to its branch and report the commit without opening a pull request."
 		} else {
-			lines += pullRequestBase(told.base)
+			lines += opensOwnPullRequest(step, w.Branch)
+			if pr != nil && pr.Number != 0 && pr.State == record.PullRequestOpen {
+				at.pullNotes += pushesOntoOwnPullRequest
+			} else {
+				lines += pullRequestBase(told.base)
+			}
 		}
 	}
 	lines += reportsBefore(rows, w, words, place.Position)
@@ -905,14 +913,33 @@ func joinToRepair(key, branch, where string, needs []string, told planTold) stri
 
 // pullRequestBase is what a step of the type implementation is told of the base of its task's
 // pull request, base, where the plan gives one other than the issue's default branch
-// (planTold.base): the branch to open it against, and the command that does, so the review of the
-// task reads its own work alone. Nothing where base is "", the issue's default branch.
+// (planTold.base) and that pull request is not open: the branch to open it against, and the command
+// that does, so the review of the task reads its own work alone. Nothing where base is "", the
+// issue's default branch.
 func pullRequestBase(base string) string {
 	if base == "" {
 		return ""
 	}
 	return fmt.Sprintf(" Open the pull request of this task against %s: gh pr create --base %s.", base, base)
 }
+
+// opensOwnPullRequest is what a step of the type implementation that a role of the plan runs is told of
+// its task's pull request: its pass moves the task on only once that pull request, open from
+// branch, stands at the commit the pass reports, so the first step of the type opens it, whatever
+// its role. The built-in implementer's role prompt tells it so, and nothing else tells a role the
+// plan defines. A later step, whose task's pull request is open, is also told to push onto it
+// (pushesOntoOwnPullRequest).
+func opensOwnPullRequest(step record.PlanStep, branch string) string {
+	if claim.Role(step.Role) == claim.RoleImplementer {
+		return ""
+	}
+	return fmt.Sprintf(" Your pass moves this task on only once its own pull request, open from %s, stands at the commit you report: if none is open, open it, then pass.", branch)
+}
+
+// pushesOntoOwnPullRequest is what a step of the type implementation is told right after the line
+// that names its task's own pull request where that pull request is open (Standing.pullNotes): an
+// earlier step opened it, so this step pushes onto it and opens none.
+const pushesOntoOwnPullRequest = " Push your work onto it and open no other pull request."
 
 // pullRequestPart is what the worker of a task at phase at is told of its pull requests
 // (Standing.pull), pr being its task's own and pulls the linked ones beside it

@@ -390,7 +390,7 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 	}
 	if decide {
 		green := classify.GreenContexts(*pr)
-		why := classify.ConflictNeedsMerge(at, hold, s.reviewerRunsAt(at), w.Line, pr, &reviewer, fact.Rules, green)
+		why := classify.ConflictNeedsMerge(at, hold, s.reviewerRunsAt(at), w.Line, s.linePlace(), pr, &reviewer, fact.Rules, green)
 		if why != "" {
 			var checks []string
 			if why == record.ConflictCheckNotGreen {
@@ -1243,6 +1243,15 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 // not decide the round through another member's shared head.
 // Each pull request gets a decision of its own, so a told mark written on one later is no other's.
 func (e *Engine) decideEach(ctx context.Context, tx pgx.Tx, pulls *roundPulls, pr record.PullRequest, decision record.ReviewDecision) (bool, error) {
+	if pr.Linked {
+		named, planned, err := e.store.PlanRunPullRequests(ctx, tx, pr.Issue)
+		if err != nil {
+			return false, err
+		}
+		if planned && !runNamesPullRequest(named, e.cfg.RepositoryRenames, pr.Repo, pr.Number) {
+			return false, nil
+		}
+	}
 	inRound := mergesInRound(pr, e.roundsOwn(pulls.own, pr))
 	shares := func(other record.PullRequest) bool {
 		return e.samePullRequest(other, pr) || inRound && decision.Head != "" && other.HeadSHA == decision.Head
@@ -2223,7 +2232,7 @@ func settlementRedecidesConflict(s TaskScope, reviewer *record.PhaseRow, pr reco
 	if _, owed := record.OwedMergeForward(pr, s.issue, nil, record.StandsAtOf(at, hold)); owed {
 		return false
 	}
-	return classify.ConflictReadsHeadChecks(at, hold, s.reviewerRunsAt(at), s.walk.Line, reviewer, pr)
+	return classify.ConflictReadsHeadChecks(at, hold, s.reviewerRunsAt(at), s.walk.Line, s.linePlace(), reviewer, pr)
 }
 
 // recordPass counts s's task one more pass through its steps from the one a move back goes to, which

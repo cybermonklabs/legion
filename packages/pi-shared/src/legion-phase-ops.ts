@@ -511,7 +511,7 @@ export const PHASE_OP_SENTENCES = {
     "request_backward_move returns an issue to an earlier phase (`to`, `reason`, `return_to`, `task`). A phase worker moves its own issue. " +
     "The architect that owns an issue in accepting moves it, named by `issue`, back to the phase of an earlier step of its task; `task` names the task, and an architect's move that names none is refused TASK_REQUIRED, naming the tasks, where two or more tasks of the issue each have a step that started and has not ended, or two or more stand at accepting. " +
     "A move back counts no review round: only a review's request for changes or the fail of a step of the type review counts one. " +
-    "A move to `step` goes to the one earlier step that runs as `step`. Where two do, `return_to` names the one, by its place in the task. ",
+    "If more than one earlier step runs in the phase named by `to`, use `return_to` to select the step by its number in the task. ",
   reportDefect:
     "report_defect (`issue`, `defect`, `head`, and `check` where the defect is about a check) records a defect of the change of `issue`, found once its task's last step passed: " +
     "`defect` says what is wrong, with its evidence, `head` is the whole commit id the pull request's head stood at when you saw it (" +

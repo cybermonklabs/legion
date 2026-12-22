@@ -147,7 +147,7 @@ def mergedIntoIssue : PullRequest := pullB PullRequestMerged "b1" true
 def mergedToMainPr : PullRequest := pullB PullRequestMerged "b1" false
 
 /-- Go's `pullRequestEvent` in core/workflow's held.go on main, with the place of its on-main guard given to `held`:
-the copy's `pullRequestEvent` but for that guard, after the standing read, and the end of a hold, guarded by
+the copy's `pullRequestEvent` but for that guard and the end of a hold, guarded by
 `!stepsPassed t`. -/
 def pullRequestGuarded (held : Task → Bool) (s : State) («at» : Core.Time) (p : PullRequestEvent) :
     State × List Effect := Id.run do
@@ -156,36 +156,39 @@ def pullRequestGuarded (held : Task → Bool) (s : State) («at» : Core.Time) (
   let mut st : Stepping := { s, effects := [], «at» }
   st := { st with s.pullRequest := p.pullRequest }
   let (ti, found) := taskIndex s.tasks p.task
-  if !found || standing (s.tasks.getD ti default) != Implementing then
+  if !found then
     return (st.s, [])
   let t := s.tasks.getD ti default
   if held t then
     return (st.s, [])
-  let row := rowAt s.rows t.id (rolePlace t Implementer) Implementer
-  if row.commit == "" && row.record == "" then
+  let stands := standing t
+  if stands != Implementing && stands != StepPhase then
+    return (st.s, [])
+  let row := stepRow s t
+  if !implementationCompletion t stands row.verdict || (row.commit == "" && row.record == "") then
     return (st.s, [])
   let pr := p.pullRequest
   if pr.state == PullRequestClosed || pr.state == PullRequestMerged && row.commit != pr.head then
     if !s.lingers && !stepsPassed t then
       if onMain t || mergedToMain pr then
-        let (word, _) := handoffOf Implementing
-        let (ended, worked) := endingOf s t Implementing row (entryRun s.runs t.id row.place Implementer).1
+        let (word, _) := handoffOf stands
+        let (ended, worked) := endingOf s t stands row (entryRun s.runs t.id t.«at» (stepAt t t.«at»).1.role).1
         st := applyOnMain st «at» ti { word, version := row.version, role := row.role, session := row.session,
                                        head := row.commit, verdict := row.verdict, summary := row.summary,
                                        body := row.report, record := row.record } ended worked (mainHead t pr)
       else
         st := endHold st ti (settledPullRequestWords t.id row.commit pr)
-          (endingOf s t Implementing row (entryRun s.runs t.id row.place Implementer).1).2
+          (endingOf s t stands row (entryRun s.runs t.id t.«at» (stepAt t t.«at»).1.role).1).2
   else if row.commit == pr.head then
     if !s.lingers && appliesImplementation pr then
-      let (word, _) := handoffOf Implementing
+      let (word, _) := handoffOf stands
       st := { st with s.movedAt := «at» }
-      let (entry, _) := entryRun s.runs t.id row.place Implementer
-      let (ended, worked) := endingOf s t Implementing row entry
+      let (entry, _) := entryRun s.runs t.id t.«at» (stepAt t t.«at»).1.role
+      let (ended, worked) := endingOf s t stands row entry
       st := moveOn st ti { word, version := row.version, role := row.role, session := row.session, head := row.commit,
                            verdict := row.verdict, summary := row.summary, body := row.report, record := row.record } ended worked
   else if p.tells && pr.state == PullRequestOpen then
-    st := tellPullRequestAtAnotherHead st t row.commit pr
+    st := tellPullRequestAtAnotherHead st t row pr
   return (st.s, st.effects)
 
 /-- The copy's step with `pullRequestGuarded held`. -/

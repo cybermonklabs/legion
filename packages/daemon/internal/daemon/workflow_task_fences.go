@@ -93,7 +93,8 @@ func (w *workflowRuntime) stepStands(ctx context.Context, c supervise.Claim, d s
 		// read as the fence reads it (startEntry, record.Store.RunOfClaim). It closes the window
 		// between that fence's read and the delivery: a move that raises the entry between them
 		// leaves the task dropped.
-		if (d.Entry > 0 || d.PlanTask != "") && d.Phase != "" {
+		markedMerge := c.Role == claim.RoleMerger && d.Phase == phase.Merging && c.SignOffMarked()
+		if markedMerge || (d.Entry > 0 || d.PlanTask != "") && d.Phase != "" {
 			run, found, err := w.records.RunOfClaim(ctx, tx, c.Issue, generation, c.Token)
 			if err != nil {
 				return err
@@ -110,9 +111,9 @@ func (w *workflowRuntime) stepStands(ctx context.Context, c supervise.Claim, d s
 					stands = run.Mark == record.RunOpen && d.Entry == run.Entry.Entry
 				}
 			}
-		}
-		if stands && c.Role == claim.RoleMerger && d.Phase == phase.Merging && c.SignOffMarked() {
-			stands, err = signOffEntryHolds(ctx, w.records, tx, *issue, c.SignOffMarkEntry)
+			if markedMerge {
+				stands = stands && signOffEntryHolds(run, c.SignOffMarkEntry)
+			}
 		}
 		return err
 	}); err != nil {
@@ -201,16 +202,10 @@ func stepStandsIn(ctx context.Context, tx pgx.Tx, records record.Store, issue st
 	return found && run.Ref.Task().String() == task, err
 }
 
-// signOffEntryHolds is whether the merger of issue, read in tx, still stands on entry, given in the
-// issue's generation: the entry of the merger's start a sign-off mark was written for
-// (supervise.Claim.SignOffMarkEntry). A move back out of merging and each later entry into it
-// leave it.
-func signOffEntryHolds(ctx context.Context, records record.Store, tx pgx.Tx, issue record.Issue, entry int64) (bool, error) {
-	now, merger, err := roleEntryTx(ctx, tx, records, issue.Key, claim.RoleMerger)
-	if err != nil {
-		return false, err
-	}
-	return entry != 0 && now == entry && merger.Entry.Given != "" && merger.Ref.Generation() == issue.Generation, nil
+// A retry of the same merge must not inherit the sign-off mark of an earlier start.
+func signOffEntryHolds(merger record.Run, entry int64) bool {
+	return entry != 0 && merger.Entry.Entry == entry && merger.Entry.Given != "" &&
+		merger.Mark == record.RunOpen && merger.Role == claim.RoleMerger && merger.Ref.Kind() == record.PlaceMerge
 }
 
 // lookHolds answers supervise's Deps.LookHolds from the issue and production check records in one

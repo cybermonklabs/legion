@@ -10,15 +10,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// readForwardMerge follows mergeForwardLanded on a synchronize or changed-head reopen. It keeps
-// that handler's ask, messages and ordering intact, and queues only the new record-only read.
 // A later observation replaces the pending identity, so an in-flight old answer cannot apply.
 func (e *Engine) readForwardMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest) error {
-	if !record.StandsIn(s.issue, phase.Merging) || pr.State != record.PullRequestOpen || pr.HeadSHA == "" {
+	if !s.awaitsMerge() || pr.State != record.PullRequestOpen || pr.HeadSHA == "" {
 		return nil
 	}
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, s.issue.Tree); err != nil || lingers {
@@ -154,7 +151,7 @@ func forwardMergeReadAt(ctx context.Context, store record.Store, tx pgx.Tx,
 		return nil, nil
 	}
 	s, err := pullRequestScope(ctx, store, tx, *issue, *pr)
-	if err != nil || !row.Carry && !record.StandsIn(s.issue, phase.Merging) {
+	if err != nil || !row.Carry && !s.awaitsMerge() {
 		return nil, err
 	}
 	if lingers, err := record.TreeLingers(ctx, store, tx, issue.Tree); err != nil || lingers {

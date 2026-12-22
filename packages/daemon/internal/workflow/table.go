@@ -183,7 +183,7 @@ func TableOf(line []phase.Phase) []Row {
 // fail, a review's request for changes, the fail of a step that runs as step), one row of that
 // return to each step before it that TableOf's return to implementing does not reach, in the
 // order of the line. So the work of a failed step goes back to whichever earlier step its report
-// or its plan names (returnTarget, returnStep), the step before an implementer included.
+// or its plan names, the step before an implementer included.
 func StoredTableOf(line []phase.Phase) []Row {
 	table := TableOf(line)
 	type move struct {

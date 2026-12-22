@@ -92,15 +92,17 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   `merges="false"` skips the task's merge and retro, even when no other task needs it.
   Legion refuses a task that names an owner or is a part of another task, so it starts no sub-owner.
   A task can name the same role at several positions: steps with no key each start their own agent, and steps of the same role with one key reuse one agent and session.
-  An implementation step can be the built-in `implementer` or a role of type implementation.
-  An implementation step of a task with `merges="false"` can hand off its branch without opening a pull request.
-  All testing and review steps follow its last implementation step.
-  The owner's acceptance, `acceptance:owner`, may stand anywhere and more than once; each sign-off completes the acceptance its task stands at.
-  A task without implementation work of its own can need other tasks and work from their joined branches.
-  A task with no implementation work of its own or through its needs starts without a task branch and merges nothing.
-  A review step of such a task records its own verdict without a pull request.
+  The first implementation step opens the task's pull request, whether it runs as `implementer` or a custom implementation role.
+  A task marked `merges="false"` hands off its branch without opening a pull request.
+  Its reviewer attests the pushed commit named at launch. A failed review returns work as usual.
+  All testing and review steps follow the last implementation step.
+  The owner's acceptance, `acceptance:owner`, may stand anywhere and more than once.
+  If a task has more than one acceptance, the sign-off must name the place where the task stands.
+  A task without implementation work of its own can work from its dependencies' joined branches.
+  A task without implementation or input work starts without a task branch and merges nothing.
+  A reviewer of such a task reports a verdict without attesting a commit.
   An issue with no merge enters verifying once all its tasks finish and none calls for a merge.
-  It waits on its goal's checks without opening a production check for a merge it did not make.
+  It waits for its goal's checks without opening a production check for a merge it did not make.
   An unnamed return from a test or review of its own task goes to the last implementation step before it.
   An unnamed return from a non-attesting step goes to the first.
   For a task that merges, the agent of its last implementation step does the retro, or the owner if no step implements.

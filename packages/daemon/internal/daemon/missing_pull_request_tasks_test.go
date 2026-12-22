@@ -124,7 +124,7 @@ func seedTasksWithImplementationRole(t *testing.T, pool *store.Pool, ids []strin
 			}
 		}
 		return records.PutPhase(ctx, tx, record.PhaseRow{Issue: "CAPTURE-1", Role: implementation, Claim: completed.Claim,
-			HandoffCommit: "handoff-" + implementing, Summary: "implemented", StepTask: implementing, StepPlace: 1,
+			HandoffCommit: "handoff-" + implementing, Summary: "implemented", Verdict: "pass", StepTask: implementing, StepPlace: 1,
 			CompletedAt: time.Now().UTC()})
 	}); err != nil {
 		t.Fatalf("seed CAPTURE-1 and its tasks %v: %v", ids, err)
@@ -236,7 +236,7 @@ func TestAMissingPullRequestNamesTheCustomImplementationWorker(t *testing.T) {
 	}
 	got := notices[0]
 	if got.Role != claim.RoleArchitect || !strings.Contains(got.Reason, branch) ||
-		!strings.Contains(got.Reason, "coder completed at handoff-a") ||
+		!strings.Contains(got.Reason, "coder passed at handoff-a") ||
 		!strings.Contains(got.Reason, notify.RoleTopicPrefix+string(coder)+"`") {
 		t.Fatalf("missing-pull-request notice = %+v, want the architect told about the coder at handoff-a on %s and how to reach it", got, branch)
 	}

@@ -679,9 +679,7 @@ func MoveBackRefusal(from, to phase.Phase) string {
 	return "retro and merging end every line, and testing and review steps follow the last implementation"
 }
 
-// movesBack is CanMoveBack's set, each pair written "<from>-<to>" (phase.Pair), built at its
-// first read. Two roles the plan defines, of the type testing, stand for every role beside
-// Legion's that a plan's block or a repository's role file defines: no phase of Legion's is theirs.
+// One design role stands for any plan-defined role: all run as step.
 var movesBack = sync.OnceValue(func() map[string]bool {
 	words := make([]Step, 0, len(builtinRoles)+1)
 	for _, role := range builtinRoles {

@@ -350,7 +350,7 @@ func ownOnMainFailure(t Task, row Row, r Report) bool {
 // only at its final head, since it cannot change head again.
 func implementsOnSettledPullRequest(s State, t Task, r Report) bool {
 	pr := s.PullRequest
-	return implementationCompletion(t, standing(t), r.Verdict) &&
+	return !t.SkipsMerge && implementationCompletion(t, standing(t), r.Verdict) &&
 		(pr.State == PullRequestClosed || pr.State == PullRequestMerged && pr.Head != r.Commit)
 }
 

@@ -251,8 +251,9 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		switch {
 		case t.SkipsMerge:
 			st.moveOn(ti, carried, ended, worked)
-		case r.GitHubUnread && pr.State == PullRequestOpen && pr.Head != r.Commit:
-			st.tellPullRequestAtAnotherHead(t, stands, row, pr)
+		case pr.State == PullRequestOpen && pr.Head != r.Commit:
+			// A newer recorded head may produce no new event after this read, so notify the owner now.
+			st.tellPullRequestAtAnotherHead(t, stands, row, pr, r.GitHubUnread)
 		case appliesImplementation(pr):
 			st.moveOn(ti, carried, ended, worked)
 		}
@@ -845,10 +846,9 @@ func ImplementationBefore(n int, attests bool, implements func(place int) bool) 
 }
 
 // returnRefusal is why a fail that names step n to return to from site is refused, "" where it may.
-// The one task of an issue with no plan rows (ID "") has no step to name, as the engine's
-// returnStep reads an unstored walk. Each step is named as returnStep named it: by its plan's word
-// (stepWord) in "step N (word)", and in the list of the task's steps as its plan writes it, with its
-// key (stepListWord, plan.Words).
+// The one task of an issue with no plan rows (ID "") has no step to name. Each step is named by its
+// plan's word (stepWord) in "step N (word)", and in the list of the task's steps as its plan writes
+// it, with its key (stepListWord, plan.Words).
 func returnRefusal(issue string, t Task, site int64, reported Phase, n int64) string {
 	if t.ID == "" {
 		return returnNoPlanWords(n, issue)

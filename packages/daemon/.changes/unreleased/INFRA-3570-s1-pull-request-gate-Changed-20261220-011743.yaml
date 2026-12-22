@@ -1,10 +1,10 @@
 kind: Changed
 body: |-
     The workflow core alone judges a pull request event's task. The engine raises the core's
-    `pull_request` event in every phase and no longer decides whether the task stands in
-    implementing or whether the pull request is the task's own: the core moves a held completion
-    on only where the task stands in implementing and the event's pull request is the one the
-    task's state holds. The loader names the task's own pull request under the configured
+    `pull_request` event in every phase. The core moves a held completion on only when the
+    task stands at an implementation step and its own pull request reaches the reported commit.
+    This includes custom implementation roles. An open pull request at a different stored
+    head holds the step. The loader names the task's own pull request under the configured
     repository renames, so a pull request opened or moved under a renamed repository moves the
     held completion on as it does under the repository's own name.
 time: 2026-12-20T01:17:43Z

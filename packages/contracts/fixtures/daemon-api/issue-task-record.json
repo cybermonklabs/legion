@@ -30,6 +30,7 @@
       "head": "head-b",
       "state": "open",
       "mergeState": "behind",
+      "reviewDecision": "approved",
       "task": "b",
       "linked": false
     }

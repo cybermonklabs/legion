@@ -102,7 +102,7 @@ func lingeringWords(tree, role string, reported Phase, issue string) string {
 }
 
 // stepWord is the engine's record.PlanStep.Role of step, the word a refusal names it by in
-// "step N (word)" (returnStep): the role the plan names it with. The line's role of the owner's
+// "step N (word)": the role the plan names it with. The line's role of the owner's
 // acceptance is its architect (record.PlaceRole), and the plan names it acceptance, the one role the
 // key owner goes with (plan/validate_steps.go:79); every other step's line role is its plan's.
 func stepWord(step LineStep) string {

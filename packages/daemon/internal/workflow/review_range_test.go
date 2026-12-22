@@ -62,13 +62,13 @@ func reviewAt(t *testing.T, pool *pgxpool.Pool, id int64, state, head string, at
 		Author: testReviewApp, Body: "the review", Submitted: roundSubmitted(t, pool, reviewClaim, head), SubmittedAt: at}
 }
 
-// backToReviewing takes LEGION-208 from implementing through testing into reviewing again, as the
-// implementer's and the tester's completions of round n do.
+// backToReviewing completes round n at the pull request's recorded head, which callers can move
+// before starting the round.
 func backToReviewing(t *testing.T, pool *pgxpool.Pool, engine *Engine, round int) {
 	t.Helper()
 	n := strconv.Itoa(round)
 	complete(t, pool, engine, "implementer-"+n, intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: wakeTokenOf(t, "LEGION-208", claim.RoleImplementer),
-		Summary: "fixed", Commit: "round-" + n, HandoffRecord: "implement-" + n, HandoffVersion: round})
+		Summary: "fixed", Commit: recordedPR(t, pool, "LEGION-208").HeadSHA, HandoffRecord: "implement-" + n, HandoffVersion: round})
 	complete(t, pool, engine, "tester-"+n, intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: wakeTokenOf(t, "LEGION-208", claim.RoleTester),
 		Summary: "tested", Verdict: "pass", HandoffRecord: "test-" + n, HandoffVersion: round})
 }
@@ -409,8 +409,8 @@ func TestALaterReviewRoundIsToldTheCommitTheReviewBeforeItRead(t *testing.T) {
 		t.Fatalf("round 1's task = %q, want it to end naming no reviewed commit, `none`, then its entry: no review came before it", first.Entry.Task)
 	}
 
-	// The reviewer requests changes at headOne; the implementer completes at a new commit and the
-	// tester passes it.
+	// The reviewer requests changes at headOne; the implementer completes at the head its pull
+	// request stands at and the tester passes it.
 	reviewedTwice(t, pool, engine)
 	second := reviewerEntry(t, pool)
 	if second.Entry.Entry <= first.Entry.Entry {

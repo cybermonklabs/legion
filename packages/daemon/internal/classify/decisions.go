@@ -1522,9 +1522,9 @@ func FirstConflictReadWaits(pr record.PullRequest) bool {
 // awaiting_person, or out of the workflow. Neither such an issue nor one at a step before the
 // implementation step is asked to merge forward, even if the task started that step before a move
 // back. Where the merge comes next before merging - retro, or accepting where no step of the task
-// follows the acceptance (MergeComesNext) - nothing is asked (ConflictNeedsMerge): the merger merges
-// the base forward once the issue reaches merging, and an ask made before stands there until it
-// lands.
+// follows the acceptance it stands at (MergeComesNext) - nothing is asked (ConflictNeedsMerge):
+// the merger merges the base forward once the issue reaches merging, and an ask made before
+// stands there until it lands.
 func MergeForwardStands(implementation, place record.TaskPlace) bool {
 	return implementation.Started() && place.Started() && place.Rank() >= implementation.Rank()
 }
@@ -1542,35 +1542,44 @@ func ConflictDefersForRound(current phase.Phase, hold *record.Hold) bool {
 	return at == phase.Testing || at == phase.Reviewing
 }
 
-// MergeStateReadOnce reports whether an issue's pull request needs one read rather than a ladder
-// of reads (daemon's mergeStateLadder). It holds when the issue stands in merging or is held
-// from it, but not for its children (record.StandsAt): the head sits in GitHub's merge queue,
-// where GitHub answers `unknown`. A single read still gets an answer when GitHub has computed the
-// state. The workflow applies it like any other answer, and `unknown` moves nothing.
-//
-// A push to the base queues the one read in its batch (workflow's basePush). At daemon start,
-// the start read itself counts (readIssuesAtStart, ladderAtStart). If it fails, the base's batch
-// takes its place (startReadFailed).
-func MergeStateReadOnce(issue record.Issue) bool {
-	return record.StandsIn(issue, phase.Merging)
+// MergeStateReadOnce avoids polling GitHub for a head in its merge queue, where GitHub can
+// answer unknown while the head is queued. If the start read failed, the base batch reads once.
+func MergeStateReadOnce(issue record.Issue, stored *record.StoredPlan, pr record.PullRequest) bool {
+	if stored == nil {
+		return record.StandsIn(issue, phase.Merging)
+	}
+	id := pr.Task
+	if id == "" && pr.Linked {
+		merging := stored.MergingTasks()
+		if len(merging) == 1 {
+			id = merging[0]
+		}
+	}
+	task, ok := stored.TaskOf(id)
+	if !ok {
+		return false
+	}
+	line := record.Line(stored.Steps[id], stored.TaskMerges(task))
+	return record.StandsAtOf(record.StandingOfTask(issue, task, line)) == phase.Merging
 }
 
 // ConflictNeedsMerge gives the reason to merge a confirmed conflict forward now, or an empty
 // reason to leave it on record. current and hold are the selected task's explicit standing, not
 // the issue's aggregate phase copy. reviewerRuns is whether the reviewer's step of that task runs
 // at the join where it stands, as the reviewer of tester+reviewer runs at testing. line is the
-// phases that task walks (the workflow's Walk.Line), reviewer is the reviewer's phase row (nil
-// reads as no technical handoff), and green is the contexts green on the head, sorted
-// (GreenContexts). The first case that holds is the answer:
+// phases that task walks (the workflow's Walk.Line), place where it stands on line (the
+// workflow's Walk.placeIn of record.PlacedAtOf, the zero place where it stands at none), reviewer
+// is the reviewer's phase row (nil reads as no technical handoff), and green is the contexts green
+// on the head, sorted (GreenContexts). The first case that holds is the answer:
 //
 //   - Merging, or held from it but not for its children (record.StandsAtOf):
 //     record.ConflictMergeNext. The merger merges the base forward.
 //   - An open review round (reviewOpen: reviewing, or a join whose reviewer's step runs), not held,
 //     after a technical handoff at the conflicting head (ReviewedConflictingHead):
 //     technicalReviewNeedsMerge gives the answer.
-//   - Testing and reviewing otherwise (ConflictDefersForRound), retro, and an acceptance that no
-//     step of the task follows (MergeComesNext): empty. The round goes on at this head, or the
-//     merger merges the base forward once the issue reaches merging.
+//   - Testing and reviewing otherwise (ConflictDefersForRound), retro, and an acceptance at place
+//     that no step of the task follows (MergeComesNext): empty. The round goes on at this head,
+//     or the merger merges the base forward once the issue reaches merging.
 //   - Every other phase (conflictDecidedByBaseRules) needs a head that merges:
 //     record.ConflictRulesUnread when the base's rules are unread, record.ConflictRequiresCurrent
 //     when a rule requires the head to be current with the base, whatever the head's checks;
@@ -1585,13 +1594,15 @@ func MergeStateReadOnce(issue record.Issue) bool {
 // checks end: the merge-state read owed then decides it again, on the rollup that read gives
 // (ConflictReadsHeadChecks). A read that gave no rollup
 // (record.HeadChecksUnread) decides as one that showed the checks ended.
-func ConflictNeedsMerge(current phase.Phase, hold *record.Hold, reviewerRuns bool, line []phase.Phase, pr *record.PullRequest, reviewer *record.PhaseRow, rules *record.BaseRules, green []string) record.ConflictWhy {
+func ConflictNeedsMerge(current phase.Phase, hold *record.Hold, reviewerRuns bool, line []phase.Phase, place record.TaskPlace, pr *record.PullRequest,
+	reviewer *record.PhaseRow, rules *record.BaseRules, green []string,
+) record.ConflictWhy {
 	switch {
 	case record.StandsAtOf(current, hold) == phase.Merging:
 		return record.ConflictMergeNext
 	case reviewOpen(current, hold, reviewerRuns) && ReviewedConflictingHead(reviewer, pr):
 		return technicalReviewNeedsMerge(pr, rules)
-	case !conflictDecidedByBaseRules(current, hold, line):
+	case !conflictDecidedByBaseRules(current, hold, line, place):
 		return ""
 	case rules == nil || rules.Unread != "":
 		return record.ConflictRulesUnread
@@ -1617,24 +1628,25 @@ func reviewOpen(current phase.Phase, hold *record.Hold, reviewerRuns bool) bool 
 	return current == phase.Reviewing || hold == nil && reviewerRuns
 }
 
-// conflictDecidedByBaseRules says whether the explicit task standing is where ConflictNeedsMerge
-// decides a confirmed conflict by the base's rules: not in the tester's or the reviewer's round
-// (ConflictDefersForRound), and not where the merge comes next (MergeComesNext), which covers
-// merging (record.ConflictMergeNext), a hold counting as the phase it is held from
+// conflictDecidedByBaseRules says whether the explicit task standing, at place on line, is where
+// ConflictNeedsMerge decides a confirmed conflict by the base's rules: not in the tester's or the
+// reviewer's round (ConflictDefersForRound), and not where the merge comes next (MergeComesNext),
+// which covers merging (record.ConflictMergeNext), a hold counting as the phase it is held from
 // (record.StandsAtOf). On the default steps that is implementing; a planner's step after the
 // implementer, a step of a role the issue's plan defines, and an acceptance a step of the task
 // follows are others. ConflictReadsHeadChecks answers true wherever it holds, so the read that
 // confirms a conflict there gives the rollup the decision waits on.
-func conflictDecidedByBaseRules(current phase.Phase, hold *record.Hold, line []phase.Phase) bool {
-	return !ConflictDefersForRound(current, hold) && !MergeComesNext(current, hold, line)
+func conflictDecidedByBaseRules(current phase.Phase, hold *record.Hold, line []phase.Phase, place record.TaskPlace) bool {
+	return !ConflictDefersForRound(current, hold) && !MergeComesNext(current, hold, line, place)
 }
 
 // ConflictReadsHeadChecks says whether a merge-state read that finds pr's head conflicting with
 // its base reads that head's checks too (GitHub's statusCheckRollup, which the read records as
 // record.PullRequest.HeadChecks), for the task standing given by current and hold, whose line is
-// line, with reviewerRuns whether the reviewer's step of the task runs at the join where it stands
-// and reviewer the reviewer's phase row (nil reads as no technical handoff). It never reads the
-// issue's aggregate phase copy. It holds where ConflictNeedsMerge decides on those checks:
+// line and which stands at place on it, with reviewerRuns whether the reviewer's step of the task
+// runs at the join where it stands and reviewer the reviewer's phase row (nil reads as no
+// technical handoff). It never reads the issue's aggregate phase copy. It holds where
+// ConflictNeedsMerge decides on those checks:
 // in phases decided by the base's rules (conflictDecidedByBaseRules: implementing, a planner's
 // step after the implementer, a step of a role the issue's plan defines, an acceptance a step of
 // the task follows, and held from each),
@@ -1643,15 +1655,17 @@ func conflictDecidedByBaseRules(current phase.Phase, hold *record.Hold, line []p
 // testing), not held, after a technical handoff at the head (ReviewedConflictingHead), where
 // technicalReviewNeedsMerge decides on concluded checks alone. Everywhere else - testing and
 // reviewing otherwise, retro, merging, and an acceptance no step of the task follows - the
-// decision reads no check of the head, so the read asks GitHub for none. It reads no place of the
-// task, as ConflictNeedsMerge reads none: where no merge forward stands (MergeForwardStands), the
-// rollup is read and the act asks for nothing.
+// decision reads no check of the head, so the read asks GitHub for none. It reads the place only to
+// tell the acceptances of one line apart (MergeComesNext), as ConflictNeedsMerge does: where no
+// merge forward stands (MergeForwardStands), the rollup is read and the act asks for nothing.
 //
 // It is asked at the read that confirms the conflict too, before the record names the head as
 // conflicting (record.PullRequest.ConflictingHead), so it takes pr's head as the conflicting head,
 // on its own copy of pr.
-func ConflictReadsHeadChecks(current phase.Phase, hold *record.Hold, reviewerRuns bool, line []phase.Phase, reviewer *record.PhaseRow, pr record.PullRequest) bool {
-	if conflictDecidedByBaseRules(current, hold, line) {
+func ConflictReadsHeadChecks(current phase.Phase, hold *record.Hold, reviewerRuns bool, line []phase.Phase, place record.TaskPlace, reviewer *record.PhaseRow,
+	pr record.PullRequest,
+) bool {
+	if conflictDecidedByBaseRules(current, hold, line, place) {
 		return true
 	}
 	pr.ConflictingHead = pr.HeadSHA
@@ -1733,22 +1747,15 @@ func hasCheckResultAtHead(pr *record.PullRequest, required string) bool {
 	return false
 }
 
-// MergeComesNext says whether the merge is the next step for the explicit task standing current
-// and hold, whose task walks line (one phase for each step, then retro and merging, or merging
-// alone on the line of the retro beside the merge): the task stands in its retro or its merge, or
-// in accepting where no step follows the acceptance, or is held from one. In the default steps
-// these are accepting, retro and merging. In merging the merger merges the base forward itself,
-// and before it the conflict waits for merging (ConflictNeedsMerge). Where a step of the task
-// follows the acceptance, that step runs at the head before the merge, as a tester or
-// a reviewer does after the implementer. A line that holds no acceptance has no acceptance a step
-// follows, so it answers false in accepting.
-func MergeComesNext(current phase.Phase, hold *record.Hold, line []phase.Phase) bool {
+// At an earlier acceptance, the next worker still needs a head that merges.
+// The phase alone cannot distinguish that acceptance from the last step of the task.
+func MergeComesNext(current phase.Phase, hold *record.Hold, line []phase.Phase, place record.TaskPlace) bool {
 	switch record.StandsAtOf(current, hold) {
 	case phase.Retro, phase.Merging:
 		return true
 	case phase.Accepting:
-		steps := record.LineSteps(line)
-		return len(steps) > 0 && steps[len(steps)-1] == phase.Accepting
+		return place.Kind == record.PlaceStep && place.Position == len(record.LineSteps(line)) &&
+			record.PhaseAt(line, place, record.TaskRunning) == phase.Accepting
 	}
 	return false
 }

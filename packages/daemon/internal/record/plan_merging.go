@@ -51,8 +51,8 @@ func (p *StoredPlan) MergingTasks() []string {
 // WorksLinks says whether task of p works the pull requests its issue links that no task holds:
 // the one task of a run with no plan rows (p nil), and the one task of p that merges by itself. Of a
 // plan of several tasks that merge, no task works them by this rule, so no round of one task waits
-// on a link that may be another's; each such link still holds the issue's close (workflow's
-// setHolds).
+// on a link that may be another's. Such a link holds the issue's close only when a run of the plan
+// names it (R30, workflow's setHolds).
 func (p *StoredPlan) WorksLinks(task string) bool {
 	if p == nil {
 		return true

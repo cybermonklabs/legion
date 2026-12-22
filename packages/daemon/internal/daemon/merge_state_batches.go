@@ -49,9 +49,10 @@ type baseRead struct {
 // attempt, the reads on that ladder so far, wait, the wait before the
 // next one, and due, when that one is due. A pull request is read on its ladder no sooner than it
 // is due, and a climb of other pull requests leaves its ladder as it is. once is a place owed one
-// read and no more: a push to the base of an issue in merging (classify.MergeStateReadOnce), whose
-// head sits in GitHub's merge queue, where GitHub answers `unknown` while it is queued, or the
-// start read of such an issue, which failed and so read nothing (startReadFailed). It is in a
+// read and no more: a push to the base of a pull request whose own task stands at merging
+// (classify.MergeStateReadOnce), whose head sits in GitHub's merge queue, where GitHub answers
+// `unknown` while it is queued, or the start read of such a pull request, which failed and so read
+// nothing (startReadFailed). It is in a
 // climb, so the batch reads it at its next read, and it leaves the batch after that read whatever
 // it came to: a state, an `unknown`, a `blocked` answer missing part of what the round decides it
 // on (answerIncomplete), an answer the record did not take, or an answer that left it out
@@ -84,8 +85,9 @@ func baseReadKey(repo ghrepo.Repository, base string) string {
 // pull requests of one issue on the base are two reads, whichever repository they are of. They are
 // read in one batch, a climb of the base's reads (queueBaseReads): GraphQL queries of baseReadChunk
 // pull requests each, asked for by number, rather than one GET /pulls/{number} of each. A read
-// marked Once, an issue in merging, is owed one read rather than a climb (baseOwed.once,
-// classify.MergeStateReadOnce). It only records the pull requests and wakes the reader, so the
+// marked Once, a pull request whose own task stands at merging, is owed one read rather than a
+// climb (baseOwed.once, classify.MergeStateReadOnce). It only records the pull requests and wakes
+// the reader, so the
 // push's own transaction waits for no GitHub call, and a runtime with no reader queues nothing. A
 // pull request the record holds no row of by the time the batch reads it leaves the batch unread
 // (readBase).
