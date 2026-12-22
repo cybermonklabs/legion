@@ -2319,7 +2319,8 @@ it, in a call of its own.
 When Dispatch took the call but the session's state (a picture, the ledger, the memory) could not
 be written, the result still prints, with one line saying so. `dispatch proxy` is the exception to
 this paragraph's output and exit statuses. It leaves standard output to its command, and it writes
-each line of its own on standard error. It exits with its command's status: 127 for a command that
+each line of its own on standard error; `--help` and `--dry-run`, which start no command, print
+their answer on standard output. It exits with its command's status: 127 for a command that
 does not exist, 126 for a command that cannot run, 128 plus the signal's number for a command that
 a signal ended, and 2 when it refuses its own arguments or cannot start.
 
@@ -2850,9 +2851,11 @@ command's refusal says the reason landed.
 The status-change endpoint accepts `include_parent` from older HTTP clients but ignores it.
 Reopening an issue moves its closed ancestors in listed projects to `in_progress` without that field.
 `--include-children` with `--status done` closes the open issues under the issue together with
-it, from any credential that may write the project. A Dispatch from before that refuses it to a
-token (`403 BROWSER_SIGN_IN_REQUIRED`) and refuses its dry run the same way, so the command exits
-1 and posts no reason. The answer names each issue
+it where the caller may close each of them. In a listed project, a child that Legion runs is closed
+only by a person's own credential, the project's proven controller, or the project's Legion daemon
+for a child in `todo` or in flight. Where the caller may not close one of the issues, Dispatch
+refuses the call and its dry run with `403 STATUS_WRITE_NOT_PERMITTED`, so the command posts no
+reason and sends no close. The answer names each issue
 the call changed with its status after the call, so the command reads before it writes: the
 issue's own read names its children, and with `--include-children` it reads the project's issues
 too. It prints one line for each changed issue, in the order the steps ran: `KEY: status a -> b`, or

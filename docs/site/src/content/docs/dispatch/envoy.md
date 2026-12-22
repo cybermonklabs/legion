@@ -312,7 +312,8 @@ It carries `id`, `issue_key` and `project` (the issue the record is about), `typ
 So a reader learns each run's plan, when each run of a step started and ended, its result, and the step a failed or stopped run returned its task to (`returned_to`).
 A run's `attempt` is its place among the issue's runs of its task, step and kind as that write left them: a later write of another run of the same step can move it with no event of its own, so a reader that needs it current orders those runs by `generation`, then `started_at` (a run with none first), then `id`.
 The records wake no session, and a session's Envoy plugin shows them only to a Legion controller; a controller that wants them subscribes to `notifications.dispatch.record.<PROJECT>.<KEY>.>`.
-A session receives the records of a project it holds and no other, as it receives an issue's events.
+At an edge listener a session receives the records of the projects its token lists and no other, as it receives an issue's events.
+A shared listener withholds no project's records from a session that subscribes to them.
 A record can reach a reader twice, since the outbox sends a failed send again, and the records of one run can arrive out of order, since each write's record is sent on its own: keep one copy per event `id`, and take a run's newest write by event `id`, which rises with the order the run's writes committed in.
 An event past the largest message the bus takes, as a plan of thousands of tasks can be, goes out as Dispatch's stand-in: its payload holds only the payload's short fields (the record's `id`, `issue` and `changed` among them) and `payload_omitted: true`, and the event keeps its `id`.
 A reader that needs the rest reads it from `GET /api/v1/events/log?after=<id - 1>&limit=1`, which serves every row of the log whatever owns it, with `issue_key` null and the issue in `payload.issue`.
@@ -607,9 +608,9 @@ it read the message is handed it in turn, with the same keep time. When the time
 session taking it, the listener stores an expiry notice for Dispatch with the send's own dedupe
 key and the keep time (below), and sends no dead letter. A daemon's message is the daemon's own:
 when its time ends untaken, Dispatch hears nothing, and the listener stores a dead letter for the
-daemon. The letter of a role publish goes on the daemon's report subject,
-`notifications.legion.<project>.reports`, and the letter of a marked send on the agent subject of
-the daemon's session. A repeat of the send's key while its
+daemon. The letter goes on the daemon's report subject, `notifications.legion.<project>.reports`,
+since the daemon's message is a role publish: only Dispatch's principal may mark a send with a
+role. A repeat of the send's key while its
 message is kept stores nothing new and names the first `kept_until`. A request with no `keep_for`
 keeps the message for one hour on the role's default lane.
 A role publish can also set `connected_only: true`, as a send can: when no live session takes the

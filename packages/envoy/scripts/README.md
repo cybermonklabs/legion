@@ -1169,7 +1169,7 @@ The Legion package's three regressions hold `stream.signal` to check that the in
 They run on the linked server alone and need `DISPATCH_TEST_DATABASE_URL`, which the target's own Postgres service gives them (`services = ["postgres"]`).
 The topology rows, each `TestForcedOrder` test of `internal/topology`, run on the linked server alone, and each holds `meta.apply`.
 They need no Postgres service.
-The linked target's listener row holds `dedupe.reset`.
+One listener row of the linked target, `TestForcedOrderARepeatIsStoredThoughThePurgeRanAtTheCut`, holds `dedupe.reset`.
 Each row of `internal/bus` and `consumernames` runs either on each of `forcedorder.Topologies` (one copy, an R1 cluster and R3) or on one of them; most rows of `internal/bus` run on all three.
 The `consumernames` row whose held candidate reads absent holds `vote.request` on each copy of the
 candidate's group but the candidate's, so the candidate answers its info with no leader, and it

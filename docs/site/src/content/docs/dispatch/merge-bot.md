@@ -74,18 +74,21 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   [configuration reference](/legion/dispatch/reference/configuration/) says when to turn it on.
 - `DISPATCH_BROKER_URL`, `DISPATCH_BROKER_PROXY_URL` and `DISPATCH_BROKER_CA_FILE` name the secrets
   broker the bot writes to GitHub through, its airlock proxy and the proxy's authority, all three
-  or none. Dispatch trades its purpose account's identity token for a session the broker serves as
-  `dispatch-writer`, and takes each write's token from a profile of App 5341240: a staging push and
-  the forward-merge fetch take `GITHUB_MERGE_BOT_STAGE`, the `merge-bot` check
+  or none. For the bot's writes, Dispatch trades its purpose account's identity token for a
+  session the broker serves as `dispatch-writer`, and takes each write's grant from a profile of
+  App 5341240: a staging build or push takes `GITHUB_MERGE_BOT_STAGE`, the `merge-bot` check
   `GITHUB_DISPATCH_CHECKS`, and a squash merge or a stack merge `GITHUB_MERGE_BOT_LAND`. A staging
-  push or a merge whose unit has a member that changes a file under `.github/workflows/` takes the
-  `_WORKFLOWS` profile of the same write, read from the members' changed files. So does one whose
-  member's list GitHub cut short or answered for another head: no read decides those. A read of a
-  change list that fails holds the write until a later step reads it. A ref delete takes
-  `GITHUB_MERGE_BOT_STAGE`: GitHub needs no workflows permission to delete a ref. Each call and
-  push carries the grant's placeholder through the proxy, which swaps in the token, and the
-  conflict worker's pushes and fetches for the bot go through the proxy too; the bot reads the
-  push runs and `merge-bot` runs of App 5341240 as its own. While a repository is in
+  build or push, or a merge, whose unit has a member that changes a file under `.github/workflows/`
+  takes the `_WORKFLOWS` profile of the same write, read from the members' changed files. So does
+  one whose member's list GitHub cut short or answered for another head: no read decides those. A
+  read of a change list that fails holds the write until a later step reads it. A ref delete takes
+  `GITHUB_MERGE_BOT_STAGE`: GitHub needs no workflows permission to delete a ref. Each GitHub call
+  made with a grant carries its placeholder through the proxy, which swaps in the profile's token.
+  The conflict worker's staging builds, pushes and ref deletes for the bot go through the proxy the
+  same way. The worker's fetch for the proof of an owner's acceptance (below) takes no profile: it
+  carries a token of Dispatch's own GitHub App that can only read that repository's contents, and
+  goes through no proxy. A bot that writes through the broker reads the push runs and `merge-bot`
+  runs of App 5341240 as its own. While a repository is in
   stage, drain or land mode, startup asks for each of the broker's profiles and reads each such
   repository through each, one repository at a time, logs `merge bot profile served` or `merge
   bot profile refused` for each repository and profile, and refuses to start when a profile a

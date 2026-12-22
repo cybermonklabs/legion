@@ -93,7 +93,7 @@ same step before and after its change, and compares the two rows.
 | `replay_pack.go` | `loadgen replay-pack` and `replay-unpack`: a bundle (not `raw/`) as deterministic zstd tar parts, and back |
 | `replay_get.go` | `loadgen replay-verify-bundle`: `readBundle` on an unpacked bundle (every file against `bundle.meta.json`'s sha256), then one line of counts; `stack.sh replay-get`'s last check |
 | `replay-2026-10-26.json` | The replay manifest (The replay, below): the bundle's and the seed dump's parts, each a file artifact of the replay's issue (`LOADTEST_REPLAY_ISSUE`; the manifest names no issue) with its slug, version, bytes and sha256 |
-| `replay_seed_plan.go` | What the replay seed sends, decided from the bundle alone: issue numbers and placeholders (`-keys-file`), which comments are recreated and in what order, the sentences an anchor may fall back to, approval and issue-field mappings |
+| `replay_seed_plan.go` | The seed's pure decisions of what to send, from the bundle, the keys file (`-keys-file`) and the rng seed (`-rng-seed`): issue numbers and placeholders, which comments are recreated and in what order, the sentences an anchor may fall back to and the order it tries them in, approval and issue-field mappings |
 | `replay_anchor.go` | The rest of the seed's pure decisions: `chooseAnchor`, where an anchor lands (its logged quote, else a sentence of its logged block or of the nearest surviving one), which the replay source calls as `substituteAnchor`; and `planHistory`, the size of every synthetic version so each changes as many bytes as production's, built from a padding paragraph and a removed run of sections |
 | `replay_seed.go` | `loadgen replay-seed`: recreates a bundle's state through Dispatch's API, mapping every logged id to its local one in `public.loadtest_replay_ids` and each anchor's rule in `public.loadtest_replay_anchors` as it goes, so a killed seed resumes; `-ops-log` writes one CSV row per write with Dispatch's CPU ticks around it |
 | `replay_seed_asks.go` | The seed's step 4 and step 5: an issue's asks (each one's thread, its answer and the version the answer landed at) and then its fields and claim |
@@ -1773,11 +1773,12 @@ document websocket, as the dashboard's editor does
   `lge<n>x`, with n in 12 digits: 16 bytes, unique in the step, inserted as one string, so the
   update's bytes hold it whole.
 - The room answers every sync step 2 and update an editor sends with one SyncStatus frame, in
-  order. It answers an update 1 once it has applied the update and its persistence has reported
-  stored every commit the room had made by then. It answers 0 otherwise: an update from a
-  read-only connection, an update it could not fully apply, or any update once a commit of the
-  room was reported not stored. `acknowledged` and `refused` count these answers for the updates
-  scheduled in the window.
+  order. It answers an update 1 once its persistence has reported stored every commit the room
+  had made by then. It answers 0 to an update from a read-only connection, to an update the room
+  refuses, and to any update once a commit of the room was reported not stored. Bytes of an
+  update that park, waiting for an earlier update the room lacks, change no answer: the room
+  answers such an update on the commits it made. `acknowledged` and `refused` count these answers
+  for the updates scheduled in the window.
 
 The two latencies:
 
