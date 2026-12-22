@@ -96,11 +96,17 @@ func run(args []string, stdout, stderr io.Writer) (code int) {
 			code = exitUnmeasured
 		}
 	}()
+	var walBefore string
+	if err := adminRow(ctx, *serverURL, `select pg_current_wal_lsn()::text`, nil, &walBefore); err != nil {
+		_, _ = fmt.Fprintf(stderr, "cold migration: experiment: wal before: %v\n", err)
+	}
 	took, err := cpuMigrate(ctx, testdb.DatabaseURL(server, name))
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "cold migration: no measurement: %v\n", err)
 		return exitUnmeasured
 	}
+	blocks, wal, countErr := workCounts(ctx, *serverURL, name, walBefore)
+	_, _ = fmt.Fprintf(stdout, "cold migration: experiment: %d blocks hit or read, %d WAL bytes, error %v\n", blocks, wal, countErr)
 	within, lines := verdict(migrations, took, *bound)
 	for _, line := range lines {
 		_, _ = fmt.Fprintln(stdout, line)
@@ -202,6 +208,41 @@ func cpuMigrate(ctx context.Context, databaseURL string) (time.Duration, error) 
 		return 0, err
 	}
 	return after - before, nil
+}
+
+// workCounts (experiment) waits until no backend is attached to the database name, so each one's
+// counts reached pg_stat_database when it exited, and answers its blocks hit or read and the WAL
+// written since walBefore.
+func workCounts(ctx context.Context, serverURL, name, walBefore string) (blocks, wal int64, err error) {
+	for range 100 {
+		var attached int
+		if err := adminRow(ctx, serverURL, `select count(*) from pg_stat_activity where datname = $1`, []any{name}, &attached); err != nil {
+			return 0, 0, err
+		}
+		if attached == 0 {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if err := adminRow(ctx, serverURL, `select coalesce(blks_hit + blks_read, 0) from pg_stat_database where datname = $1`, []any{name}, &blocks); err != nil {
+		return 0, 0, err
+	}
+	if err := adminRow(ctx, serverURL, `select pg_wal_lsn_diff(pg_current_wal_lsn(), $1::pg_lsn)::bigint`, []any{walBefore}, &wal); err != nil {
+		return blocks, 0, err
+	}
+	return blocks, wal, nil
+}
+
+// adminRow scans one row of query over a connection of its own to the server serverURL names.
+func adminRow(ctx context.Context, serverURL, query string, args []any, dest ...any) error {
+	connectCtx, cancel := context.WithTimeout(ctx, testdb.NoDeadlineConnectTimeout)
+	defer cancel()
+	conn, err := pgx.Connect(connectCtx, serverURL)
+	if err != nil {
+		return pgdsn.ConnectError(urlFlag, serverURL, err)
+	}
+	defer func() { _ = conn.Close(ctx) }()
+	return conn.QueryRow(ctx, query, args...).Scan(dest...)
 }
 
 // admin runs one statement over a connection of its own to the server serverURL names: create
