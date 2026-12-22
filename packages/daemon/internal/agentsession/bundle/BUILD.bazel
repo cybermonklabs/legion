@@ -20,8 +20,10 @@ go_library(
 
 go_test(
     name = "bundle_test",
+    size = "small",  # keep
     srcs = ["bundle_test.go"],
     data = glob(["testdata/**"]),
+    deadline = 50,  # keep
     embed = [":bundle"],
     deps = [
         "//packages/daemon/internal/agentsession/agentdef",

@@ -19,11 +19,13 @@ go_library(
 
 go_test(
     name = "bashintercept_test",
+    size = "small",  # keep
     srcs = [
         "bashintercept_test.go",
         "hook_test.go",
     ],
     data = glob(["testdata/**"]),
+    deadline = 50,  # keep
     embed = [":bashintercept"],
     deps = ["//packages/daemon/internal/agentsession/hooks"],
 )

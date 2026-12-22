@@ -62,7 +62,10 @@ go_test(
     },
     images = CREDENTIAL_IMAGES,
     services = ["postgres"],
-    tags = ["requires-docker"],
+    tags = [
+        "no-remote-exec",
+        "requires-docker",
+    ],
     visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],
 )
 

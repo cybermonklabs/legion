@@ -26,6 +26,7 @@ SWEEP_TESTS = ["sweep"]
 # toolwrap is this test binary itself, which the linux-sandbox lets it start.
 go_test(
     name = "sim_test",
+    size = "small",  # keep
     srcs = [
         "check_test.go",
         "extensions_test.go",
@@ -39,7 +40,7 @@ go_test(
         "-test.skip",
         SIM_RUN + anchored(MODEL_TESTS + SWEEP_TESTS),
     ],  # keep
-    deadline = 240,  # keep
+    deadline = 59,  # keep
     embed = [":sim"],
     services = ["postgres"],
     shared_inner = True,  # keep
@@ -80,7 +81,7 @@ go_test(
 # keep
 go_test_part(
     name = "sim_model_replay_test",
-    size = "enormous",
+    size = "medium",
     of = "sim_test",
     args = [
         "-test.run",
@@ -90,7 +91,7 @@ go_test_part(
         "//tests/models:agentsession/agentsession.qnt",
         "//tests/models:agentsession/protocol.qnt",
     ],
-    deadline = 600,
+    deadline = 295,
     shared = True,
     tools = ["quint"],
 )
@@ -99,6 +100,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "sim_sweep_test",
+    size = "medium",
     of = "sim_test",
     args = [
         "-test.run",

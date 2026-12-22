@@ -20,9 +20,9 @@ _E2E_ENV = {
 _TESTS = {
     "agentdef": struct(label = _HARNESS + "agentdef:agentdef_test", attrs = {}),
     "driver": struct(label = _HARNESS + "driver:driver_test", attrs = {"services": ["postgres"], "env": _TOOLWRAP_ENV}),
-    "e2e": struct(label = _HARNESS + "e2e:e2e_test", attrs = {"deadline": 900, "services": ["postgres"], "tags": ["x86_64"], "env": _E2E_ENV}),
+    "e2e": struct(label = _HARNESS + "e2e:e2e_test", attrs = {"deadline": 290, "services": ["postgres"], "tags": ["x86_64"], "env": _E2E_ENV}),
     "e2e_memory": struct(label = _HARNESS + "e2e:e2e_memory_test", attrs = {"deadline": 2400, "services": ["postgres"], "tags": ["exclusive", "x86_64"], "env": _E2E_ENV}),
-    "e2e_steps": struct(label = _HARNESS + "e2e:e2e_steps_test", attrs = {"deadline": 2700, "services": ["postgres"], "tags": ["x86_64"], "env": _E2E_ENV}),
+    "e2e_steps": struct(label = _HARNESS + "e2e:e2e_steps_test", attrs = {"deadline": 240, "services": ["postgres"], "tags": ["x86_64"], "env": _E2E_ENV}),
     "e2e_tooluser": struct(
         label = _HARNESS + "e2e:e2e_tooluser_test",
         attrs = {
@@ -33,7 +33,7 @@ _TESTS = {
                 "LEGION_TEST_CREDENTIAL_GUEST": "$(rlocationpath :e2e_credential_guest)",
             },
             "services": ["postgres"],
-            "tags": ["requires-docker", "x86_64"],
+            "tags": ["no-remote-exec", "requires-docker", "x86_64"],
         },
         images = CREDENTIAL_IMAGES,
     ),
@@ -43,7 +43,7 @@ _TESTS = {
     "leancopy": struct(label = "//packages/daemon/internal/core/agentsession/leancopy:leancopy_test", attrs = {}),
     "legion": struct(label = _LEGION + ":legion_test", attrs = {"deadline": 900, "services": ["postgres"], "tags": ["cpu:2", "no-sandbox", "requires-network", "resources:memory:3000", "x86_64"], "env": _TOOLWRAP_ENV}),
     "sessionlog": struct(label = _HARNESS + "sessionlog:sessionlog_test", attrs = {"deadline": 900, "services": ["postgres"], "tags": ["x86_64"]}),
-    "sim": struct(label = _HARNESS + "sim:sim_test", attrs = {"deadline": 240, "services": ["postgres"], "tags": ["block-network", "x86_64"]}),
+    "sim": struct(label = _HARNESS + "sim:sim_test", attrs = {"deadline": 59, "services": ["postgres"], "tags": ["block-network", "x86_64"]}),
 }
 
 def audit_control(name, library, test, filter, message, patch = None, **kwargs):

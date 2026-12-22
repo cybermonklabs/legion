@@ -1,3 +1,5 @@
+//go:build devboxguards
+
 package e2e
 
 import (
@@ -25,7 +27,7 @@ import (
 func TestDevboxGuards(t *testing.T) {
 	guards := os.Getenv("LEGION_DEVBOX_GUARDS")
 	if guards == "" {
-		t.Skip("LEGION_DEVBOX_GUARDS is unset; point it at the dev-box dotfiles' omp/extensions directory")
+		t.Fatal("LEGION_DEVBOX_GUARDS is unset; point it at the dev-box dotfiles' omp/extensions directory")
 	}
 	guards, err := filepath.Abs(guards)
 	if err != nil {
@@ -34,11 +36,11 @@ func TestDevboxGuards(t *testing.T) {
 	for _, name := range []string{"path-guard-core.ts", "running-script-guard.ts", "experiments/bash-gate-core.ts"} {
 		path := filepath.Join(guards, name)
 		if st, err := os.Stat(path); err != nil || !st.Mode().IsRegular() {
-			t.Skipf("LEGION_DEVBOX_GUARDS does not provide the guard file %s (stat: %v)", path, err)
+			t.Fatalf("LEGION_DEVBOX_GUARDS does not provide the guard file %s (stat: %v)", path, err)
 		}
 	}
 	if _, err := exec.LookPath("bun"); err != nil {
-		t.Skipf("dev-box guards need Bun on PATH: %v", err)
+		t.Fatalf("dev-box guards need Bun on PATH: %v", err)
 	}
 
 	forEachMode(t, func(t *testing.T, m mode) {
@@ -183,7 +185,7 @@ func TestDevboxGuards(t *testing.T) {
 
 		t.Run("running_script_tool_user", func(t *testing.T) {
 			if os.Geteuid() != 0 {
-				t.Skip("separate tool user needs a root test process")
+				t.Fatal("the separate tool-user case needs a root test process")
 			}
 			toolUser, err := user.Lookup("nobody")
 			if err != nil {

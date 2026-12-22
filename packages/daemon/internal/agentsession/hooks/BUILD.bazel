@@ -22,12 +22,14 @@ go_library(
 
 go_test(
     name = "hooks_test",
+    size = "small",  # keep
     srcs = [
         "hooks_test.go",
         "registry_test.go",
     ],
     # The hook fixture the tests run, named to them by its runfile path (hooks_test.go's fixture).
     data = ["//packages/daemon/internal/agentsession/e2e/hookfixture"],  # keep
+    deadline = 50,  # keep
     embed = [":hooks"],
     env = {
         "LEGION_HOOKFIXTURE": "$(rlocationpath //packages/daemon/internal/agentsession/e2e/hookfixture)",

@@ -44,6 +44,7 @@ STDIO_CREDENTIAL_TEST = anchored(["TestStdioCredential"])
 
 go_test(
     name = "mcpclient_test",
+    size = "small",  # keep
     srcs = ["mcpclient_test.go"],
     args = [
         "-test.skip",
@@ -52,6 +53,7 @@ go_test(
     # The MCP test server the tests start, named to them by its runfile path (mcpclient_test.go's
     # serverBinary).
     data = [MCP_TEST_SERVER],  # keep
+    deadline = 50,  # keep
     embed = [":mcpclient"],
     env = MCP_TEST_SERVER_ENV,  # keep
     # Its OAuth tests use a Postgres server of the target's own (services) and reach no server a job
@@ -103,6 +105,7 @@ go_test(
     },
     images = CREDENTIAL_IMAGES,
     tags = [
+        "no-remote-exec",
         "requires-docker",
         "x86_64",
     ],

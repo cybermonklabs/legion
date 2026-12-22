@@ -63,7 +63,7 @@ metadata_mismatch_test(
 
 go_control_run_test(
     name = "control_e2e_rebuild",
-    deadline = 900,
+    deadline = 290,
     env = {
         "LEGION_HARNESS_E2E_HISTORYFIXTURE": "$(rlocationpath //packages/daemon/internal/agentsession/e2e/historyfixture)",
         "LEGION_HARNESS_E2E_HOOKFIXTURE": "$(rlocationpath //packages/daemon/internal/agentsession/e2e/hookfixture)",
