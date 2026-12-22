@@ -354,6 +354,9 @@ func configureKindPodModel(t *testing.T, r *rig, client *kubernetes.Clientset, e
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = client.CoreV1().ConfigMaps(ns).Delete(context.Background(), name, metav1.DeleteOptions{}) })
+	// The pod block already trusts the broker's CA and runs as the account the broker lets trade
+	// (firstMessagePodBroker); the model's files join it, and each of files joins them at its own
+	// mount path.
 	pod := &r.cfg.Runtime.Kubernetes.Pod
 	pod.Env["PI_CONFIG_FILES"] = overlay
 	pod.Volumes = append(pod.Volumes, corev1.Volume{Name: volume, VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: name}}}})

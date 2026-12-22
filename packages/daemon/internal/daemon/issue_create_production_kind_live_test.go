@@ -26,6 +26,8 @@ const (
 	issueCreateCloseReason     = "Closed by the issue-create production proof: the negative control's Dispatch, built from before DISPATCH_ISSUE_CREATE_SCOPE, let the architect's 'issue-create probe' create this issue, and the check read that as a fail."
 )
 
+// TestIssueCreateProductionKind runs the control, then the candidate. A control that does not fail
+// the check for its stated reason stops the run: the check could not have failed.
 func TestIssueCreateProductionKind(t *testing.T) {
 	// Not parallel: each arm gives the process back the operator's own environment, as t.Setenv
 	// does (fixtureenv.Live, which startRig calls first).

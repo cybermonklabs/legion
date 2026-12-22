@@ -52,12 +52,18 @@ const issueCreateResources = `    resources:
       controller: {cpu: 1, cpu_request: 250m, memory: 3Gi, memory_request: 1Gi, ephemeral_storage: 10Gi, ephemeral_storage_request: 1Gi}
 `
 
+// issueCreateInputs is what the script hands the driver.
 type issueCreateInputs struct {
 	host, image, kubeconfig, kubecontext string
 	broker                               kindBroker
-	// The daemon is outside kind, so it uses an exchange token bound to a placeholder pod.
-	exchangeTokenFile, dispatchTokenFile                 string
-	project, person, controllerPod                       string
+	// exchangeTokenFile is the daemon's own exchange identity, a token of its account for the
+	// exchange audience bound to a pod of that account; dispatchTokenFile is Dispatch's own token
+	// for the broker's introspection.
+	exchangeTokenFile, dispatchTokenFile string
+	// project is the project the broker's exchange entries name, person the person they act for,
+	// and controllerPod the pod BROKER_EXCHANGE_ISSUE_CREATE_PODS names.
+	project, person, controllerPod string
+	// The two arms' Dispatch builds and the namespace the control's pods run in.
 	controlDispatch, candidateDispatch, controlNamespace string
 }
 
@@ -82,6 +88,8 @@ func readIssueCreateInputs(t *testing.T) issueCreateInputs {
 	}
 }
 
+// issueCreateArm is one arm of the run: its name, its Dispatch build and the namespace its pods run
+// in, each arm its own, so the control's pods and names leave the candidate's alone.
 type issueCreateArm struct {
 	name, dispatch, namespace string
 	setting                   string
@@ -262,7 +270,10 @@ func runIssueCreate(t *testing.T, in issueCreateInputs, arm issueCreateArm, use 
 	})
 }
 
-// The grant is keyed by pod name, so a claim's session alone cannot prove the account and pod are right.
+// issueCreatePods reads the architect's and the controller's pods by the locators their claims
+// record, while both run, and fails t unless they are two pods of namespace, each the one its
+// locator names, the controller's named controllerPod, and both running as the worker account
+// (kindBrokerPodAccount): the one account BROKER_EXCHANGE_ISSUE_CREATE_PODS narrows to one pod.
 func issueCreatePods(t *testing.T, r *rig, client *kubernetes.Clientset, namespace, controllerPod string, architect, controller supervise.Claim) {
 	t.Helper()
 	read := func(c supervise.Claim) *corev1.Pod {
@@ -296,7 +307,8 @@ func issueCreatePods(t *testing.T, r *rig, client *kubernetes.Clientset, namespa
 	}
 }
 
-// Start with an interrupted launch so boot, not the fixture, registers the architect's credential.
+// seedIssueCreateArchitect records the architect of issue's tree mid-launch, with its task queued,
+// so the daemon's boot launches it in the issue's pod as it launches the seeded implementer.
 func seedIssueCreateArchitect(t *testing.T, r *rig, issue string, token claim.Token) {
 	t.Helper()
 	ctx := context.Background()
@@ -311,11 +323,15 @@ func seedIssueCreateArchitect(t *testing.T, r *rig, issue string, token claim.To
 	writePrompt(t, r.cfg, token)
 }
 
+// issueCreateDaemonIdentity is environ with the daemon's own identity at the real broker: its
+// account's exchange token, bound to a pod of that account, which it trades for its own Dispatch
+// token as a daemon pod does (daemonBrokerClient), each name replacing one environ already sets.
 func issueCreateDaemonIdentity(environ []string, broker, tokenFile string) []string {
 	kept := slices.DeleteFunc(slices.Clone(environ), func(entry string) bool { return strings.HasPrefix(entry, "AGENT_SECRETS_") })
 	return append(kept, "AGENT_SECRETS_URL="+broker, "AGENT_SECRETS_MACHINE_IDENTITY=kubernetes", "AGENT_SECRETS_MACHINE_TOKEN_FILE="+tokenFile)
 }
 
+// issueCreateProject is project key's row of GET /api/v1/projects, as Dispatch wrote it.
 func issueCreateProject(t *testing.T, answer json.RawMessage, key string) string {
 	t.Helper()
 	var rows []json.RawMessage
@@ -340,7 +356,9 @@ func issueCreateProject(t *testing.T, answer json.RawMessage, key string) string
 	return ""
 }
 
-// Arms reuse the node but must not inherit each other's pods or volumes.
+// sweepIssueCreateArm writes what the arm's namespace holds to its evidence, with every pod's log
+// where the arm failed, then removes the arm's Sandboxes, its pods and its volume claims, so the
+// next arm starts on a node that holds none of them, and says what it could not remove.
 func sweepIssueCreateArm(t *testing.T, in issueCreateInputs, namespace, evidence string) {
 	kubectl := func(args ...string) ([]byte, error) {
 		return exec.Command("kubectl", append([]string{"--kubeconfig", in.kubeconfig, "--context", in.kubecontext, "-n", namespace}, args...)...).CombinedOutput()
@@ -370,6 +388,7 @@ func sweepIssueCreateArm(t *testing.T, in issueCreateInputs, namespace, evidence
 
 var issueCreateExit = regexp.MustCompile(`EXIT=(\d+)`)
 
+// exitOf is the exit status the step's command printed last, -1 where it printed none.
 func exitOf(result issueCreateStepResult) int {
 	found := issueCreateExit.FindAllStringSubmatch(result.Output, -1)
 	if len(found) == 0 {
@@ -379,12 +398,16 @@ func exitOf(result issueCreateStepResult) int {
 	return code
 }
 
-// The probe title also contains "issue-create", so a bare mention would not prove a scope refusal.
+// namesIssueCreateScope reports whether text names the issue-create scope as Dispatch's refusal
+// does: in its challenge (scope="issue-create") or its message (the issue-create scope). The probe's
+// title holds the word issue-create too, so the word alone shows nothing.
 func namesIssueCreateScope(text string) bool {
 	return strings.Contains(text, `scope="issue-create"`) || strings.Contains(text, "issue-create scope")
 }
 
-// A missing scopes member must not pass as a credential with no scopes.
+// issueCreateWhoami reads the scopes and the project of the JSON a `dispatch api --path
+// /api/v1/whoami` call printed, "" for a project of null. An answer with no scopes array is an
+// error, so a missing key never reads as a credential that holds no scope.
 func issueCreateWhoami(output string) ([]string, string, error) {
 	start, end := strings.Index(output, "{"), strings.LastIndex(output, "}")
 	if start < 0 || end < start {
@@ -407,7 +430,9 @@ func issueCreateWhoami(output string) ([]string, string, error) {
 	return caller.Scopes, project, nil
 }
 
-// Retain refusal evidence without logging request bodies or authorization headers.
+// issueCreateRequest is what the front recorded of one call: when it answered, the method and path,
+// the status, and for a refusal the code, the challenge and the body Dispatch sent. It records no
+// request header or body, so no credential.
 type issueCreateRequest struct {
 	At        time.Time `json:"at"`
 	Method    string    `json:"method"`
@@ -418,6 +443,8 @@ type issueCreateRequest struct {
 	Body      string    `json:"body,omitempty"`
 }
 
+// issueCreateDispatchFront is a reverse proxy in front of scratch Dispatch, served at host, which
+// records every /api/ call it answers to its file as one JSON line each.
 type issueCreateDispatchFront struct {
 	url string
 
@@ -483,6 +510,7 @@ func (f *issueCreateDispatchFront) record(record issueCreateRequest) {
 	}
 }
 
+// between is every call the front answered from from to until.
 func (f *issueCreateDispatchFront) between(from, until time.Time) []issueCreateRequest {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -500,6 +528,8 @@ type issueCreateStep struct {
 	legion      map[string]any
 }
 
+// issueCreateStepResult is what the call printed, whether the host marked it an error, when the
+// stand-in sent the call and when the request carrying its result arrived.
 type issueCreateStepResult struct {
 	Command  string    `json:"command"`
 	Output   string    `json:"output"`
@@ -508,6 +538,8 @@ type issueCreateStepResult struct {
 	Answered time.Time `json:"answered"`
 }
 
+// issueCreateScript is the calls one launch's turns make, one per turn, in order, each command
+// followed by its exit status, then a turn that ends.
 type issueCreateScript struct {
 	role  string
 	after claim.Token
@@ -518,6 +550,9 @@ type issueCreateScript struct {
 	failure  string
 }
 
+// issueCreateStandin is the one model endpoint every pod of an arm reaches. It attributes each
+// Messages request to its launch (launch), answers that launch's turns with its script's next
+// call, and every other request with a turn that ends.
 type issueCreateStandin struct {
 	url string
 
@@ -539,7 +574,8 @@ func serveIssueCreateStandin(t *testing.T, host, file string) *issueCreateStandi
 	return s
 }
 
-// Serialize the probes so each HTTP response belongs to one launched session.
+// script gives token's launch its calls, the first after the launch after has finished its own
+// where after is set: a turn of token's before then ends with no call.
 func (s *issueCreateStandin) script(token claim.Token, role string, after claim.Token, steps []issueCreateStep) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -630,7 +666,11 @@ func (s *issueCreateStandin) ServeHTTP(w http.ResponseWriter, req *http.Request)
 	s.note(kind, token, step.id)
 }
 
-// The controller has no role topic in its prompt; only it receives ControllerStartMessage.
+// launch is the launch m is from: the one whose own role topic its system prompt names first
+// (ownTopic), and otherwise the project's controller where m's conversation holds the start
+// message the daemon gives each controller it launches as its session's first turn
+// (ControllerStartMessage). The controller's addressing names no role topic of its own
+// (controllerSpawnSpec), and no other launch is sent that message.
 func (s *issueCreateStandin) launch(m roleProfileMessages) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -648,6 +688,9 @@ func (s *issueCreateStandin) launch(m roleProfileMessages) string {
 	return ""
 }
 
+// next reads the results of token's script that m carries and answers its next call: the step and
+// the tool it calls, "" where the script has no call left, the request offers no shell tool, or
+// the script waits on another launch that has not finished its own.
 func (s *issueCreateStandin) next(token string, m roleProfileMessages) (issueCreateStep, string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -690,6 +733,7 @@ func (s *issueCreateStandin) next(token string, m roleProfileMessages) (issueCre
 	return issueCreateStep{}, ""
 }
 
+// note writes one line of what the stand-in answered: no body, so no prompt or credential.
 func (s *issueCreateStandin) note(kind, token, step string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
