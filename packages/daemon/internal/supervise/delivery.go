@@ -152,8 +152,7 @@ type Delivery struct {
 	ID   string
 	Task string
 	// Branch names the task's working copy. Empty means the issue's own working copy.
-	Branch  string
-	NoAdopt bool `json:",omitempty"`
+	Branch string
 	// WaitID identifies the declaration whose time produced this task.
 	WaitID string
 	// Generation is the issue generation this task belongs to, from the start row that queued it.
@@ -1025,7 +1024,7 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 		Resume: request.Resume, News: request.News, NewsOnly: request.NewsOnly, Entry: request.Entry, Role: role,
 		PhaseAssignment: request.PhaseAssignment, PhaseAssignmentEntry: request.PhaseAssignmentEntry,
 		CheckLook: request.CheckLook, LookID: request.LookID, RetroRun: request.RetroRun, PlanTask: request.PlanTask, WaitID: request.WaitID,
-		QueuedAt: m.deps.Clock.Now(), RoundNamed: request.RoundNamed, Branch: request.Branch, NoAdopt: request.NoAdopt,
+		QueuedAt: m.deps.Clock.Now(), RoundNamed: request.RoundNamed, Branch: request.Branch,
 		Agent: request.Agent, StartAt: request.StartAt}
 	if request.Row > 0 || request.Entry > 0 || request.PhaseAssignment {
 		// The claim records the row, the entry and its handshake only once the store has them

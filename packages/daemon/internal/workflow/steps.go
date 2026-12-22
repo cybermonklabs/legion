@@ -312,6 +312,7 @@ type StepEnd struct {
 	before      uint64
 	Commit      string
 	PullRequest *record.StepPullRequest
+	FixChecks   []string
 }
 
 // stepStopped is the end of a step that no completion and no move of the table ended: the issue
@@ -471,6 +472,9 @@ func (e *Engine) endRun(ctx context.Context, tx pgx.Tx, run record.Run, end Step
 	}
 	if endCommit != "" {
 		write.EndCommit = new(endCommit)
+	}
+	if len(end.FixChecks) > 1 {
+		write.FixChecks = end.FixChecks
 	}
 	read := e.readAgent(ctx, tx, ended.Claim)
 	if read.Session != "" {

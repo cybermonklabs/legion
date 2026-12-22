@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -52,12 +53,13 @@ func TestVFixEndChecksBeforeDone(t *testing.T) {
 		r.runNoCommitFix(implementer, step, head, number)
 		r.settleCI(number, head, "not_completed")
 		r.settleCI(number, head, "failure")
+		r.assertFixStarts("a", head, 1)
 		r.awaitOwnerNotice("ci-failed", endCICheck)
 		r.assertBeforeMerge("second run failed", "a")
 		r.assertPass("a", 0)
 		r.assertFixRecords(implementer, head)
 		r.drainMessages()
-		r.assertNoPendingFix(implementer)
+		r.assertNoFixPrompt(implementer)
 	})
 	t.Run("B_success_releases_done_without_a_return", func(t *testing.T) {
 		r := newCIFixEndRig(t)
@@ -100,7 +102,8 @@ func TestCIFixReturnsToAdmissionWhenTheCapIsFull(t *testing.T) {
 		return state.Admission.Cap == 1 && state.Issues[holder.Key].Slot != nil && got.Slot == nil &&
 			line != nil && line.Kind == "returning" && strings.Contains(line.Reason, "The CI fix needs an admission slot.") && line.Since != nil
 	})
-	r.assertNoPendingFix(implementer)
+	r.assertFixStarts("a", head, 1)
+	r.assertNoFixPrompt(implementer)
 
 	r.person(http.MethodPatch, "/api/v1/issues/"+holder.Key, map[string]string{"status": "backlog"}, http.StatusOK, nil)
 	fixer, fix := r.takeStep("a", phase.Implementing)
@@ -115,6 +118,118 @@ func TestCIFixReturnsToAdmissionWhenTheCapIsFull(t *testing.T) {
 	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the completed repair to release its slot", func() bool {
 		return r.d.state().Issues[r.key].Slot == nil
 	})
+}
+
+func TestCIFixFollowsARealTaskBranchWithoutAPullRequest(t *testing.T) {
+	r := newCIFixEndRigWith(t, endCIOnly)
+	r.giveExplicitCIFixPlan(fmt.Sprintf(`:::plan_task{#a steps="implementer" merges="false"}
+Prepare the work of A.
+:::
+
+:::plan_task{#c steps="tester" merges="true" needs="dispatch://%[1]s/artifact/plan-md#b-a" attests="dispatch://%[1]s/artifact/plan-md#b-a"}
+Test A and merge the issue's work.
+:::
+`, r.key), false, "c", "a")
+	r.openGate(phase.Implementing)
+	original, step := r.takeStep("a", phase.Implementing)
+	commit := func(description string) string {
+		r.inPod(step.dir, "commit", "--quiet", "--allow-empty", "-m", description)
+		r.inPod(step.dir, "push", "--quiet", "origin", "HEAD:refs/heads/"+step.branch)
+		return r.inPod(step.dir, "rev-parse", "HEAD")
+	}
+	base, err := r.repo.TryHead(step.branch)
+	if err != nil {
+		base = strings.Repeat("0", 40)
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	first := commit("A's first branch commit")
+	r.publishTaskBranchPush(step, base, first, now)
+	r.settleCI(0, first, "not_completed")
+	r.finishStep(original, "implement", api.HandoffCompleteRequest{Summary: "A is ready to test", Commit: first})
+	r.awaitTaskState("a", record.TaskPassed)
+
+	middle := commit("A's second branch commit")
+	current := commit("A's third branch commit")
+	r.publishTaskBranchPush(step, middle, current, now.Add(2*time.Second))
+	r.publishTaskBranchPush(step, first, middle, now.Add(time.Second))
+	page := r.settleCI(0, current, "failure")
+	fixer, fix := r.takeStep("a", phase.Implementing)
+	if fixer.token != original.token || fix.branch != step.branch || fix.dir != step.dir ||
+		r.repo.Head(t, step.branch) != current || r.openPullOf(step.branch) != 0 {
+		t.Fatalf("the repair left its original agent or branch: original %s at %+v; fix %s at %+v", original.token, step, fixer.token, fix)
+	}
+	for _, word := range []string{endCICheck, endCIJob, current, page} {
+		if !strings.Contains(fix.text, word) {
+			t.Fatalf("the repair at the new branch head omits %q: %s", word, fix.text)
+		}
+	}
+	r.assertFixStarts("a", current, 1)
+	r.finishStep(fixer, "implement", api.HandoffCompleteRequest{Summary: "The failure is outside this change; no commit.", Commit: current})
+	r.awaitOwnerNotice("ci-failed", endCICheck)
+	r.assertFixStarts("a", "", 1)
+}
+
+func (r *ciFixEndRig) publishTaskBranchPush(step taskStep, before, after string, at time.Time) {
+	r.t.Helper()
+	subject := intake.GitHubRepositoryPrefix(r.issueRepo()) + ".push.branch." + strings.ReplaceAll(step.branch, ".", "_")
+	id := r.publish(subject, "github", "ci-fix-head-"+after, string(r.encode(map[string]string{
+		"kind": "push", "repo": liveRepo, "ref": "refs/heads/" + step.branch,
+		"before": before, "after": after, "pushed_at": at.Format(time.RFC3339),
+		"pusher": "legion-implement[bot]", "sender": "legion-implement[bot]",
+	})))
+	testwait.WithinPolling(r.t, stepRecordsWait, 50*time.Millisecond, "the daemon to apply "+id, func() bool {
+		var known bool
+		if err := r.st.Pool().QueryRow(r.t.Context(), `select exists (select 1 from processed_events where source = 'github' and event_id = $1)`, id).Scan(&known); err != nil {
+			r.t.Fatal(err)
+		}
+		return known
+	})
+}
+
+func TestCIMergingTaskStillRequiresAPullRequest(t *testing.T) {
+	r := newCIFixEndRigWith(t, endCIOnly)
+	r.givePlan("implementer", "tester")
+	r.openGate(phase.Implementing)
+	implementer, step := r.takeStep("a", phase.Implementing)
+	r.inPod(step.dir, "commit", "--quiet", "--allow-empty", "-m", "A is ready to merge")
+	r.inPod(step.dir, "push", "--quiet", "origin", "HEAD:refs/heads/"+step.branch)
+	head := r.inPod(step.dir, "rev-parse", "HEAD")
+	if r.openPullOf(step.branch) != 0 || r.repo.Head(t, step.branch) != head {
+		t.Fatalf("the test needs a live branch at %s without an open pull request", head)
+	}
+	req := api.HandoffCompleteRequest{Summary: "A is ready to merge", Commit: head, Report: r.report(implementer.session, "implement")}
+	status, body := r.complete(implementer, req)
+	if status != http.StatusConflict || !strings.Contains(body, "HANDOFF_NO_PULL_REQUEST") {
+		t.Fatalf("a merging implementation without a pull request answered %d %s; want 409 HANDOFF_NO_PULL_REQUEST", status, body)
+	}
+}
+
+func TestCIFixReportNamesTheCurrentWholeCommit(t *testing.T) {
+	const second = "k-ci-second"
+	r := newCIFixEndRigWith(t, endVerification+`
+:::check{#k-ci-second when="before_merge" ci_check="acme-unit" negative_control="A broken assertion fails the second check."}
+The job also checks the second behavior.
+:::
+`)
+	_, _, head, n := r.passTesterWhileCIRuns()
+	r.settleCI(n, head, "failure")
+	r.awaitCheck(head, second, "no", "failure", 0)
+	fixer, _ := r.takeStep("a", phase.Implementing)
+	for _, wrong := range []string{r.repo.Head(t, "main"), head[:12]} {
+		req := api.HandoffCompleteRequest{Summary: "The job failed outside this change.", Commit: wrong,
+			Report: r.report(fixer.session, "implement")}
+		if status, body := r.complete(fixer, req); status != http.StatusConflict || !strings.Contains(body, "HANDOFF_CI_HEAD_CHANGED") {
+			t.Fatalf("repair completion for %s at current head %s answered %d %s; want 409 HANDOFF_CI_HEAD_CHANGED", wrong, head, status, body)
+		}
+	}
+	r.finishStep(fixer, "implement", api.HandoffCompleteRequest{Summary: "No commit.", Commit: head})
+	r.assertFixRecords(fixer, head)
+	for _, step := range r.readStepHistory() {
+		if step.Step == 1 && step.Attempt == 2 && slices.Equal(step.FixChecks, []string{endCICheck, second}) {
+			return
+		}
+	}
+	t.Fatalf("the completed fix did not keep both %s and %s in one Dispatch step record", endCICheck, second)
 }
 
 type ciFixEndRig struct {
@@ -349,6 +464,10 @@ func (r *ciFixEndRig) settleCI(number int, head, ciCase string) string {
 		r.t.Fatalf("unsupported fixture CI case %q", ciCase)
 	}
 	owner, repository, _ := strings.Cut(liveRepo, "/")
+	scope, keySegment := fmt.Sprint(number), fmt.Sprintf("pr%d", number)
+	if number == 0 {
+		scope, keySegment = "branch", "branch"
+	}
 	r.mu.Lock()
 	r.runs[head] = map[string]any{"id": id, "name": endCIJob, "status": status, "conclusion": conclusion,
 		"html_url": page, "started_at": at, "app": map[string]any{"id": 1, "slug": "github-actions"},
@@ -358,14 +477,19 @@ func (r *ciFixEndRig) settleCI(number int, head, ciCase string) string {
 	}
 	r.mu.Unlock()
 	encoded := r.encode(map[string]any{
-		"owner": owner, "repo": repository, "number": fmt.Sprint(number), "sha": head,
+		"owner": owner, "repo": repository, "number": scope, "sha": head,
 		"checks": map[string]any{endCIJob: map[string]any{"name": endCIJob, "check_run_id": id,
 			"url": page, "status": status, "conclusion": conclusion, "observed_at": at, "started_at": at, "app_id": "1"}},
 		"suites": map[string]any{}, "last_event_at": now.UnixMilli(), "generation": 1, "schema": 1, "webhook": true, "webhook_at": now.UnixMilli(),
 	})
-	key := fmt.Sprintf("%s.%s.pr%d.%s", owner, repository, number, head)
+	key := fmt.Sprintf("%s.%s.%s.%s", owner, repository, keySegment, head)
 	if _, err := r.ci.Put(r.t.Context(), key, encoded); err != nil {
 		r.t.Fatalf("write CI record %s: %v", key, err)
+	}
+	if number == 0 {
+		// Dispatch watches the branch record itself; there is no PR settlement.
+		r.awaitCheck(head, endCICheck, wantState, ciCase, before)
+		return page
 	}
 	payload := map[string]any{
 		"kind": "checks", "repo": liveRepo, "number": fmt.Sprint(number), "sha": head,
@@ -506,11 +630,28 @@ func (r *ciFixEndRig) drainMessages() {
 	})
 }
 
-func (r *ciFixEndRig) assertNoPendingFix(c *stepClaimant) {
+// Count both queued and recorded starts. Delivering a start removes its
+// outbox row, and a resend of the same entry is not a second attempt.
+func (r *ciFixEndRig) assertFixStarts(task, head string, want int) {
 	r.t.Helper()
-	if pending := r.unfinishedRows("fix_job_read"); pending != 0 {
-		r.t.Fatalf("the outbox still holds %d fix job reads after the second result", pending)
+	var got int
+	if err := r.st.Pool().QueryRow(r.t.Context(), `select count(*) from (
+		select payload->>'entry' as entry from outbox where issue = $1 and kind = 'supervise'
+			and payload->>'planTask' = $2 and payload ? 'ciFix'
+			and ($3 = '' or payload->'ciFix'->>'head' = $3)
+		union
+		select entry::text from step_starts where issue = $1 and task = $2 and generation = 1
+			and record ? 'fixCheck' and ($3 = '' or start_commit = $3)
+	) attempts`, r.key, task, head).Scan(&got); err != nil {
+		r.t.Fatalf("read fix attempts of %s at %s: %v", task, head, err)
 	}
+	if got != want {
+		r.t.Fatalf("attempts of the CI fix for %s at %s = %d, want %d", task, head, got, want)
+	}
+}
+
+func (r *ciFixEndRig) assertNoFixPrompt(c *stepClaimant) {
+	r.t.Helper()
 	select {
 	case extra := <-c.prompts:
 		r.t.Fatalf("the same check at the same head prompted another implementation attempt: %s", extra.Message)
@@ -553,7 +694,8 @@ func (r *ciFixEndRig) assertPass(task string, want int) {
 
 type ciFixEndStep struct {
 	stepRecordRead
-	FixCheck string `json:"fix_check"`
+	FixCheck  string   `json:"fix_check"`
+	FixChecks []string `json:"fix_checks"`
 }
 
 func (r *ciFixEndRig) readStepHistory() []ciFixEndStep {

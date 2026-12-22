@@ -1,7 +1,6 @@
 package workflow
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -19,15 +18,16 @@ func (e *Engine) taskCIStates(ctx context.Context, tx pgx.Tx, s TaskScope, pr *r
 	if !ok {
 		return coreworkflow.TestedStates{}, nil
 	}
-	head, _, err := record.TaskCI(ctx, tx, task.ID)
+	branch, known, _, err := record.TaskCI(ctx, tx, task.ID)
 	if err != nil {
 		return coreworkflow.TestedStates{}, err
 	}
 	repo := s.issue.GitHubRepo
-	if pr != nil {
-		head, repo = cmp.Or(headOf(pr), head), pr.Repo
+	t := coreworkflow.Task{BranchHead: branch, BranchHeadKnown: known}
+	if pr != nil && pr.State == record.PullRequestOpen {
+		t.PullHead, t.PullState, repo = pr.HeadSHA, string(pr.State), pr.Repo
 	}
-	head = cmp.Or(head, task.JoinedHead, task.PassedHead)
+	head := coreworkflow.CIHead(t)
 	if head == "" {
 		return coreworkflow.TestedStates{}, nil
 	}
@@ -53,7 +53,7 @@ func (e *Engine) stepCIBrief(ctx context.Context, tx pgx.Tx, s TaskScope, pr *re
 	if !ok {
 		return "", nil
 	}
-	_, rawFix, err := record.TaskCI(ctx, tx, s.taskID)
+	_, _, rawFix, err := record.TaskCI(ctx, tx, s.taskID)
 	if err != nil {
 		return "", err
 	}

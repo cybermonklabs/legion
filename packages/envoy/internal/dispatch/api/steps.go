@@ -200,9 +200,10 @@ type stepExperimentInput struct {
 // leaves out, or sends null or "", states nothing.
 type stepCommitsInput struct {
 	stepIdentityInput
-	StartCommit *string `json:"start_commit"`
-	EndCommit   *string `json:"end_commit"`
-	FixCheck    *string `json:"fix_check"`
+	StartCommit *string  `json:"start_commit"`
+	EndCommit   *string  `json:"end_commit"`
+	FixCheck    *string  `json:"fix_check"`
+	FixChecks   []string `json:"fix_checks,omitempty"`
 }
 
 // putIssueStep writes one run of one step of an issue and answers its record as it stands after
@@ -338,8 +339,11 @@ func (s *server) putIssueStepCommits(w http.ResponseWriter, r *http.Request) {
 	if input.FixCheck != nil {
 		warnOfALoneCR(r, "fix_check", *input.FixCheck)
 	}
+	for _, check := range input.FixChecks {
+		warnOfALoneCR(r, "fix_checks", check)
+	}
 	write := input.identityWrite()
-	write.StartCommit, write.EndCommit, write.FixCheck = input.StartCommit, input.EndCommit, input.FixCheck
+	write.StartCommit, write.EndCommit, write.FixCheck, write.FixChecks = input.StartCommit, input.EndCommit, input.FixCheck, input.FixChecks
 	unchanged := func(stored workflowstore.StepRead) bool {
 		return putChangesNothing(input, commitsHeld(input, stored), noSetterRecorded, "")
 	}

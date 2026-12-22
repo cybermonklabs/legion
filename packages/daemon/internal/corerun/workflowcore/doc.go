@@ -59,9 +59,9 @@
 //     step obligation of the issue in the project's obligation table (core_obligation_tables, the
 //     one store of an obligation), in episode order, its claim read from the owe_task or owe_entry
 //     effect kept as the owed task's detail (owedOn). LastEffect: core_subjects.minted.
-//   - LeavesCI (Engine.TestingLeavesCI) and Tested: for each task whose tester's report waits on the
-//     check states, the states, the set and the fence the record holds at the head it tested, under
-//     the repository key Dispatch publishes (Engine.RepositoryRenames).
+//   - LeavesCI (Engine.TestingLeavesCI) and Tested: the states at each waiting testing report's
+//     tested head and at each active task's current CI head. The record holds the states, set
+//     and report fence under the repository key Dispatch publishes (Engine.RepositoryRenames).
 //
 // # How each effect is carried
 //

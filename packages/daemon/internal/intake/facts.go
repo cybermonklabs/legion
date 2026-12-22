@@ -2062,11 +2062,11 @@ type Push struct {
 	// pull requests on that branch are recorded under the name GitHub sends, so the push's base push
 	// runs under it (workflow's push). Empty where it is Repo.
 	BaseRepo string
-	// Before is the head the push replaced, After the head it left. A push that deleted the branch
-	// leaves no head: its After is GitHub's zero commit (commitid.Zero), which decodePush makes no
-	// fact.
-	Before string
-	After  string
+	// Before is the head the push replaced, After the head it left. A
+	// branch deletion leaves the zero commit, not a head.
+	Before   string
+	After    string
+	PushedAt time.Time // GitHub's push time, or zero if the listener supplied none.
 	// Pusher is the push's pusher login (the listener's `pusher`, GitHub's pusher.name).
 	Pusher string
 	// Sender is the login of the account that pushed (the webhook's sender), which a synchronize's

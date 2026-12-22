@@ -405,6 +405,9 @@ func testingEvent(s State, at core.Time, e TestingEvent) (State, []Effect) {
 		st.settleAttestations()
 	}
 	if e.Cause == CauseWaitBound {
+		if e.Wait.FixCheck != "" {
+			st.ciFixBound(e.Wait)
+		}
 		st.s.WaitBounds = slices.DeleteFunc(slices.Clone(st.s.WaitBounds), func(w TestingWait) bool { return w == e.Wait })
 	}
 	return st.s, st.effects

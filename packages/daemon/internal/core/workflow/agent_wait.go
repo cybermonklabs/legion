@@ -44,10 +44,12 @@ func startIdentity(s State, t Task, step LineStep, claim string) agentIdentity {
 	return a
 }
 
-func agentRunning(s State, except string, identity agentIdentity) bool {
+// agentRunning ignores the primary reservation of the start being handed back,
+// not another occupied place on the same task.
+func agentRunning(s State, exceptTask string, exceptPlace int64, identity agentIdentity) bool {
 	if s.RunningAgentsKnown {
 		for _, running := range s.RunningAgents {
-			if running.Task != except && !running.ChildrenHeld &&
+			if (running.Task != exceptTask || running.Place != exceptPlace) && !running.ChildrenHeld &&
 				agentsMatch(identity, agentIdentity{planned: running.Agent, claim: running.ClaimAgent}) {
 				return true
 			}
@@ -55,13 +57,18 @@ func agentRunning(s State, except string, identity agentIdentity) bool {
 		return false
 	}
 	for _, task := range s.Tasks {
+		if f := task.CIFix; f != nil && f.runsAt(f.Place, 0) {
+			if step, ok := stepAt(task, f.Place); ok && agentsMatch(identity, agentOfStep(step, f.Claim)) {
+				return true
+			}
+		}
 		place := task.At
 		step, ok := stepAt(task, place)
 		if ok && task.State == TaskHeldForChildren && step.Phase == Merging && !task.OwnersRetro {
 			place = lastImplementation(task)
 			step, ok = stepAt(task, place)
 		}
-		if !ok || task.ID == except || (task.State != TaskRunning && task.State != TaskHeld && task.State != TaskHeldForChildren) ||
+		if !ok || (task.ID == exceptTask && task.At == exceptPlace) || (task.State != TaskRunning && task.State != TaskHeld && task.State != TaskHeldForChildren) ||
 			task.Wait != "" || task.AgentHeldByChildren || step.Owner || step.Phase == Merging {
 			continue
 		}
@@ -298,7 +305,7 @@ func agentWaitReady(s State, index int) bool {
 	if step, found := stepAt(s.Tasks[ti], w.Place); found {
 		identity = startIdentity(s, s.Tasks[ti], step, w.Claim)
 	}
-	if agentRunning(s, w.Task, identity) {
+	if s.Tasks[ti].CIFix.runsAt(w.Place, 0) || agentRunning(s, w.Task, w.Place, identity) {
 		return false
 	}
 	for _, earlier := range s.AgentWaiters[:index] {

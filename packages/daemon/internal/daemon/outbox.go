@@ -5195,7 +5195,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				LookID:   payload.LookID,
 				RetroRun: supervise.RetroRun(payload.RetroRun), Agent: agent,
 				ID: id, Row: row.ID, Kept: kept, Resume: resume, News: news.news, NewsOnly: payload.News, PlanTask: payload.PlanTask, Branch: payload.Branch, WaitID: payload.WaitID,
-				StartAt: startAt, NoAdopt: payload.NoAdopt || payload.CIFix != nil}
+				StartAt: startAt}
 			if payload.CheckLook > 0 {
 				task.CheckLook = supervise.CheckLook{Look: payload.CheckLook, OpenedAt: payload.CheckOpenedAt}
 			}

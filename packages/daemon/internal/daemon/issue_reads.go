@@ -201,6 +201,9 @@ func (w *workflowRuntime) issuePullRequest(ctx context.Context, key, task string
 		return nil, fmt.Errorf("list the open pull requests of %s on %s: %w", issue.GitHubRepo, branch, err)
 	}
 	if len(pulls) == 0 {
+		if err := w.recoverTaskCIRef(ctx, recorded); err != nil {
+			return nil, err
+		}
 		w.tellMissing(ctx, recorded, pr)
 		return nil, nil
 	}
@@ -811,13 +814,13 @@ func (w *workflowRuntime) unlinkedRowIssues(ctx context.Context, tx pgx.Tx, prs 
 }
 
 // taskBranchesUnrecorded is each task of each issue of the project in the workflow that has begun
-// (running or done) and whose branch the record holds no open or merged pull request on, in the
+// (running, done, or passed and waiting for CI) and whose branch the record holds no open or merged pull request on, in the
 // issue's repository: the tasks whose pull request a webhook lost leaves the record without, and
 // which the start reads by their branch (issuePullRequest). Each is named by its stored task, as
 // the hand-offs the start lists name it by the task of their run
 // (record.Store.HandedOffWithoutOpenOrMergedPullRequest), so one read reads it.
-// A task that has begun and opened no pull request yet costs one list of its branch and tells
-// nobody (tellMissing tells only an implementing task whose implementer completed).
+// A task that has begun and opened no pull request is also checked for a live CI
+// branch when that check is enabled. It tells nobody while its implementer has not completed.
 func (w *workflowRuntime) taskBranchesUnrecorded(ctx context.Context, tx pgx.Tx) ([]taskRead, error) {
 	issues, err := w.records.LiveIssues(ctx, tx, w.dispatchProject)
 	if err != nil {
@@ -845,7 +848,8 @@ func (w *workflowRuntime) taskBranchesUnrecorded(ctx context.Context, tx pgx.Tx)
 			continue
 		}
 		for _, task := range stored.Tasks {
-			if task.State != record.TaskRunning && task.State != record.TaskDone {
+			if task.State != record.TaskRunning && task.State != record.TaskDone &&
+				!(w.engine.TestingLeavesCI() && task.State == record.TaskPassed) {
 				continue
 			}
 			branch := task.BranchOf(issue.Key)

@@ -318,9 +318,10 @@ type StepPullRequest struct {
 // body then, which Dispatch takes as stating nothing. It mirrors the record's own StepRecord's two
 // fields of the same names, because this package imports no record of the daemon's.
 type StepCommits struct {
-	StartCommit string `json:"start_commit,omitempty"`
-	EndCommit   string `json:"end_commit,omitempty"`
-	FixCheck    string `json:"fix_check,omitempty"`
+	StartCommit string   `json:"start_commit,omitempty"`
+	EndCommit   string   `json:"end_commit,omitempty"`
+	FixCheck    string   `json:"fix_check,omitempty"`
+	FixChecks   []string `json:"fix_checks,omitempty"`
 }
 
 // PlanWrite is the body of a plan's write, as Dispatch's route takes it, the actor aside: the run
@@ -586,12 +587,12 @@ type CheckJobRead struct {
 	Commit string `json:"commit"`
 	Repo   string `json:"repo"`
 	Result string `json:"result"`
+	URL    string `json:"url,omitempty"`
 }
 
 type CheckJobResult struct {
-	ID       string `json:"id"`
-	Commit   string `json:"commit_sha"`
-	Observed string `json:"observed"`
+	ID     string `json:"id"`
+	Commit string `json:"commit_sha"`
 }
 
 // CheckBasis is one commit or branch a check's results are compared with. Kind is CheckBasisNamed

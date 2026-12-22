@@ -143,6 +143,7 @@ const (
 	AttributeStartCommit  = "start_commit"
 	AttributeEndCommit    = "end_commit"
 	AttributeFixCheck     = "fix_check"
+	AttributeFixChecks    = "fix_checks"
 	AttributeRepo         = "repo"
 	AttributePullRequest  = "pull_request"
 )
@@ -205,6 +206,7 @@ var (
 type Step struct {
 	ID, Issue, Project, Task, Kind, Role, Type, Agent, Session, Model, SetModel, Profile, Result, Report string
 	StartCommit, EndCommit, FixCheck                                                                     string
+	FixChecks                                                                                            []string
 	Generation                                                                                           int64
 	Place                                                                                                int
 	ReturnedTo                                                                                           *int
@@ -270,6 +272,7 @@ type StepWrite struct {
 	ID, Issue                                                                                 string
 	Project, Task, Kind, Role, Type, Agent, Session, Model, SetModel, Profile, Result, Report *string
 	StartCommit, EndCommit, FixCheck                                                          *string
+	FixChecks                                                                                 []string
 	Generation                                                                                *int64
 	Place, ReturnedTo                                                                         *int
 	Rating                                                                                    *StepRating

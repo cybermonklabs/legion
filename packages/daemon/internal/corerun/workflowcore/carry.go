@@ -149,12 +149,12 @@ func (c Core) awaitAgent(ctx context.Context, tx pgx.Tx, subject string, f workf
 // convert the report's time between runner time and the moment, to the millisecond either way.
 func testingWaitOf(w workflow.TestingWait) record.TestingWait {
 	return record.TestingWait{Task: w.Task, Entry: w.Entry, CompletedAt: clockOf(w.Completed), Record: w.Record, Serial: w.Serial, Tested: w.Tested,
-		Repo: w.Repo, Number: int(w.Number)}
+		Repo: w.Repo, Number: int(w.Number), FixCheck: w.FixCheck, Generation: w.Generation}
 }
 
 func testingWait(w record.TestingWait) workflow.TestingWait {
 	return workflow.TestingWait{Task: w.Task, Entry: w.Entry, Completed: TimeOf(w.CompletedAt), Record: w.Record, Serial: w.Serial, Tested: w.Tested,
-		Repo: w.Repo, Number: int64(w.Number), Reason: w.Reason}
+		Repo: w.Repo, Number: int64(w.Number), Reason: w.Reason, FixCheck: w.FixCheck, Generation: w.Generation}
 }
 
 // queueMessage carries a notice, a post, a role message or a tell: behind the apply's queued
@@ -796,7 +796,7 @@ func (c Core) endStep(ctx context.Context, tx pgx.Tx, subject string, s workflow
 		row, _ := record.StepRowOf(q.phaseRows, claim.Role(s.Role), task, place)
 		pull = row.Decision.PullRequestAt(s.Commit)
 	}
-	if err := c.flow.NameStepEnd(ctx, on.issue, on.place.StepPlace(on.line.runTask()), s.Result, returnedTo, s.Record, s.Commit, pull); err != nil {
+	if err := c.flow.NameStepEnd(ctx, on.issue, on.place.StepPlace(on.line.runTask()), s.Result, returnedTo, s.Record, s.Commit, pull, s.FixChecks); err != nil {
 		return err
 	}
 	_, err = c.runStarts(ctx, tx)

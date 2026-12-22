@@ -48,8 +48,16 @@ func (c Core) tested(ctx context.Context, tx pgx.Tx, issue record.Issue, s workf
 	}
 	if s.LeavesCI {
 		for _, t := range s.Tasks {
+			openPull := t.PullState == workflow.PullRequestOpen && t.PullHead != ""
+			if !openPull && !t.BranchHeadKnown {
+				continue
+			}
 			if head := workflow.CIHead(t); head != "" && (t.State == workflow.TaskRunning || t.State == workflow.TaskPassed) {
-				wants = append(wants, testedAt{task: t.ID, repo: repoOfTask(issue, t), head: head})
+				repo := issue.Repo
+				if openPull {
+					repo = repoOfTask(issue, t)
+				}
+				wants = append(wants, testedAt{task: t.ID, repo: repo, head: head})
 			}
 		}
 	}

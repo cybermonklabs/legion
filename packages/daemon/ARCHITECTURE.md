@@ -112,7 +112,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 
 - A GitHub check-run settlement can wake a worker but cannot start a fix.
   Dispatch publishes the state of each check by repository and commit, and the workflow core decides whether a completed job at the task's head starts a fix.
-  Dispatch gets the current commit of a task branch without a pull request from the branch's GitHub push events.
+  For a task without an open pull request, Dispatch and the daemon track GitHub's branch pushes, and recover a missing or stale head by confirming the current ref against GitHub's newest activity for that branch.
   The fix uses the task's existing working copy, and its brief names the failed check and the commit.
   If the issue released its admission slot after review, the fix takes a free slot or waits in the returning-work queue.
   The task waits for its continuous integration (CI) checks before it finishes, without requiring its tester to decide those checks.

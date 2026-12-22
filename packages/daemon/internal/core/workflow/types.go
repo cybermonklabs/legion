@@ -105,8 +105,8 @@ type State struct {
 	TreeWaits       bool
 	MergeCannotLand bool
 
-	// LeavesCI is the engine's Config.TestingLeavesCI: the testing move judges only the checks that
-	// no CI job runs. The daemon wires it off.
+	// LeavesCI separates check states from the tester's report. The testing move judges
+	// checks that no CI job runs; CI failures and the task's final wait are settled apart.
 	LeavesCI bool
 	// Tested is what the issue holds at the head a tester's report tested, for each task whose report
 	// stands (StandingTester) and for the event's report where it carries a serial, sorted by Task.
@@ -251,9 +251,10 @@ type Task struct {
 	PullNumber int64
 	// PullReadAt is when GitHub last answered a read at the pull request's
 	// recorded head. A move of that head clears it.
-	PullReadAt core.Time
-	BranchHead string
-	CIFix      *CIFix
+	PullReadAt      core.Time
+	BranchHead      string
+	BranchHeadKnown bool // a timed deletion also gives a known, empty head
+	CIFix           *CIFix
 	// Forward holds GitHub's answer to the read of whether only merges of
 	// main lead between the two heads, or an empty From if it gave no answer.
 	Forward            Forward
@@ -444,17 +445,19 @@ type TestingEvent struct {
 // TestingWait names one tester's report a testing move waits on: the Task, the Entry of the
 // tester's run, the time the report was taken (Completed), its handoff Record, the serial it
 // carries, the head it tested (Tested), and the pull request (Repo, Number) a read of it is asked
-// of.
+// of. FixCheck and Generation instead fence a bound on one CI fix's check at Tested.
 type TestingWait struct {
-	Task      string
-	Entry     int64
-	Completed core.Time
-	Record    string
-	Serial    int64
-	Tested    string
-	Repo      string
-	Number    int64
-	Reason    string
+	Task       string
+	Entry      int64
+	Completed  core.Time
+	Record     string
+	Serial     int64
+	Tested     string
+	Repo       string
+	Number     int64
+	Reason     string
+	FixCheck   string
+	Generation int64
 }
 
 // NewTesting decides again each testing move that waits on the check states, for cause, and for
@@ -669,6 +672,7 @@ type StepRecord struct {
 	Rating     int64
 	Reason     string
 	Generation int64
+	FixChecks  []string
 }
 
 type Owe struct {

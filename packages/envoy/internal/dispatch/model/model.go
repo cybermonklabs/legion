@@ -2247,7 +2247,7 @@ const (
 // there. Result is the id of the
 // result the read derived from the run (displaymodel.CheckResult.ID, `ci-run:` and the check run's id), set
 // where the run passed or failed and only there: a reader picks the derived result of a head by
-// this id, never by the words of Line.
+// this id, never by the words of Line. URL is the job's page, when GitHub supplied one.
 type CheckCI struct {
 	Run    string `json:"run"`
 	State  string `json:"state" enum:"pass,fail,no_result,unread"`
@@ -2257,6 +2257,7 @@ type CheckCI struct {
 	Commit string `json:"commit,omitempty"`
 	Repo   string `json:"repo,omitempty"`
 	Result string `json:"result,omitempty"`
+	URL    string `json:"url,omitempty"`
 }
 
 // CheckResultEventPayload is the payload of result.recorded, appended on the check's issue: the
@@ -4792,6 +4793,7 @@ type StepRecord struct {
 	StartCommit  *string           `json:"start_commit"`
 	EndCommit    *string           `json:"end_commit"`
 	FixCheck     *string           `json:"fix_check"`
+	FixChecks    []string          `json:"fix_checks,omitempty"`
 	Repo         *string           `json:"repo"`
 	PullRequest  *int              `json:"pull_request"`
 }

@@ -64,6 +64,7 @@ func stepCommitsOf(payload record.StepRecord) (dispatch.StepCommits, bool) {
 		}
 		return *value
 	}
-	commits := dispatch.StepCommits{StartCommit: text(payload.StartCommit), EndCommit: text(payload.EndCommit), FixCheck: text(payload.FixCheck)}
-	return commits, commits != dispatch.StepCommits{}
+	commits := dispatch.StepCommits{StartCommit: text(payload.StartCommit), EndCommit: text(payload.EndCommit),
+		FixCheck: text(payload.FixCheck), FixChecks: payload.FixChecks}
+	return commits, commits.StartCommit != "" || commits.EndCommit != "" || commits.FixCheck != "" || len(commits.FixChecks) != 0
 }

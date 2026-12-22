@@ -235,11 +235,11 @@
 //
 // What the testing decision reads beside these (The testing decision, below):
 //
-//   - LeavesCI: the engine's Config.TestingLeavesCI, which the daemon wires off: the decision
-//     judges only the checks no CI job runs.
-//   - Tested, by Task: for each task whose tester's report waits on the check states, what the
-//     record holds at the head that report tested: its Repo, spelled as Dispatch keys its states,
-//     and Head; FenceReached, the record holds every check.state_changed event of the issue from
+//   - LeavesCI: the engine's Config.TestingLeavesCI. The testing decision judges only checks no
+//     CI job runs. The fix and the task's final wait read the CI checks separately.
+//   - Tested, by Task: for each task whose tester's report waits on the check states, the record
+//     at the head that report tested and, with LeavesCI, at the task's current head: the Repo,
+//     spelled as Dispatch keys its states, and Head; FenceReached, the record holds every check.state_changed event of the issue from
 //     serial 1 through the report's serial (record.Store.StatesFenceReached); SetKnown and Checks,
 //     whether a set of checks is held at the head, and that set in its order; and States, by Check,
 //     each state held there: State yes, no or unknown, its Reason, CICase, the case of the CI job
@@ -1087,6 +1087,28 @@
 // bound is pending no more, and the bound of any other report stays; no decision at a wait-bound
 // asks a bound, so the drop is the event's last change. Otherwise the event changes nothing more,
 // and an event while no report waits changes nothing else.
+//
+// # Repairing a failed CI job
+//
+// With LeavesCI, a task waits for the states at its current head before it can finish. Its open
+// pull request names the head, else its observed branch does. A deleted branch has no head;
+// it does not fall back to a pass from before deletion. Only the conclusion of a failed CI job
+// in the check set at that head calls for a fix.
+//
+// A fix is an additional attempt of the first implementation step, with its own entry. A
+// review can keep its own active place and reads the head it started on. No two agents occupy
+// one place of a task. A fix waits while its agent does another step. A head change drops an
+// unstarted fix, but not a return that a test or a review already asked for.
+//
+// Only the fix's own entry and worker can complete it. A named return must be to a step before
+// the fix. New commits start the later steps again at the new head, or replace the pass of a
+// single-step input so dependents join the repaired commit. The earliest outstanding return
+// wins; without new commits or a return, the original pass still stands. A failure at the same
+// head at the end of a fix tells the owner once per check and head. Where the rerun is still
+// pending, the bound tells the owner if no passing result has arrived. No second fix starts for
+// that check and head. A failed job on a task with no implementation wakes only a step that
+// attests. Without one, the failure tells the owner and moves no step.
+//
 // # Placed
 //
 // Rule 9a refuses, unspent, a report of the phase its task T stands at that is not Placed: of an

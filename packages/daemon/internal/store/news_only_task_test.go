@@ -82,10 +82,10 @@ func TestATaskOfNewsAloneIsReadBackMarkedSoByBothReadersOfAClaimsTask(t *testing
 	}
 }
 
-func TestAnAgentManagedWorkingCopyStaysSoAfterRestore(t *testing.T) {
+func TestATaskKeepsItsBranchAfterRestore(t *testing.T) {
 	r := newToldRig(t)
 	d := r.newsTask("outbox:7")
-	d.Branch, d.NoAdopt = "legion/LEGION-208.follow-up", true
+	d.Branch = "legion/LEGION-208.follow-up"
 	if err := r.store.PutClaimAndDelivery(r.ctx, r.reviewer, d); err != nil {
 		t.Fatalf("queue delivery: %v", err)
 	}
@@ -97,8 +97,8 @@ func TestAnAgentManagedWorkingCopyStaysSoAfterRestore(t *testing.T) {
 		if claim.Token != r.reviewer.Token {
 			continue
 		}
-		if p := claim.Pending; p == nil || p.Branch != d.Branch || !p.NoAdopt {
-			t.Fatalf("restore %s: got %+v, want branch %q, with no daemon adoption", claim.Token, p, d.Branch)
+		if p := claim.Pending; p == nil || p.Branch != d.Branch {
+			t.Fatalf("restore %s: got %+v, want branch %q", claim.Token, p, d.Branch)
 		}
 		return
 	}

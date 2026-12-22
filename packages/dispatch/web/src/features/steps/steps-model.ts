@@ -127,7 +127,7 @@ function stepRow(record: StepRecord): StepRow {
     attempt: record.attempt,
     commits: start === null && end === null ? null : { end, start },
     ended: record.ended_at,
-    fixOf: record.fix_check || null,
+    fixOf: record.fix_checks?.length ? record.fix_checks.join(", ") : record.fix_check || null,
     id: record.id,
     // A kind only a newer Dispatch sends, which this build's contract does not name, keeps its
     // own word rather than a step number it lacks.

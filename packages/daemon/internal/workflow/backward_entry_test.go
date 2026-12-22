@@ -1,7 +1,11 @@
 package workflow
 
 import (
+	"context"
+	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -143,6 +147,108 @@ func TestOnlyTheStepsWorkerMovesItsIssueBack(t *testing.T) {
 				t.Fatalf("the move back by %s: refusal %+v, unspent %t; want BACKWARD_REFUSED, unspent", by, result.Refusal, result.Unspent)
 			}
 			assertWalksAt(t, pool, engine, root.Key, phase.Testing, stepPlace(2))
+		})
+	}
+}
+
+func TestMergerBackwardMoveRequiresCurrentAttester(t *testing.T) {
+	t.Parallel()
+	const integration = "integration"
+	const reason = "The merge queue found a defect in the joined work."
+	for _, tc := range []struct {
+		name       string
+		change     string
+		noAttester bool
+		wantReturn bool
+	}{
+		{name: "current attester and head", wantReturn: true},
+		{name: "no pull request", change: "missing"},
+		{name: "closed pull request", change: "closed"},
+		{name: "no attesting step", noAttester: true},
+		{name: "merger is on a former pull request", change: "former"},
+		{name: "merger entry has ended", change: "entry"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			task := planTask{id: integration, steps: []string{"tester"}, agents: []claim.Agent{"tester"},
+				needs: []string{"source"}, state: record.TaskRunning, place: record.TaskPlace{Kind: record.PlaceMerge}}
+			if tc.noAttester {
+				task.steps, task.agents = []string{"acceptance:owner"}, []claim.Agent{"architect"}
+			}
+			f := newAttestationFixture(t, planTask{id: "source", steps: []string{"implementer", "reviewer"},
+				agents: []claim.Agent{"source-impl", "source-review"}, state: record.TaskDone, place: stepPlace(2)}, task)
+			f.engine.cfg.TestingLeavesCI = true
+			seedAt(t, f.pool, f.issue, phase.Merging)
+			key, pr := f.issue.Key, f.pulls[integration]
+			merger := taskRoleRun(t, f.pool, f.engine, key, integration, claim.RoleMerger)
+			if merger.Mark != record.RunOpen || merger.Entry.Entry <= 0 || merger.Claim == "" {
+				t.Fatalf("the fixture needs an open merger entry, got %+v", merger)
+			}
+			switch tc.change {
+			case "missing":
+				seedRecord(t, f.pool, func(tx pgx.Tx) error {
+					return f.engine.store.DeletePullRequest(t.Context(), tx, pr.Repo, pr.Number)
+				})
+			case "closed":
+				pr.State = record.PullRequestClosed
+				seedPR(t, f.pool, pr)
+			case "entry":
+				// A promoted run can start without raising a worker entry. The request
+				// still carries the entry that the old run served.
+				replacement := seedRunAt(t, f.pool, key, merger.Ref.Generation(), merger.Ref.Place(), merger.Claim,
+					record.RunEntry{}, stepClock, true)
+				if replacement.Mark != record.RunOpen || replacement.Ref == merger.Ref || replacement.Entry.Entry != 0 {
+					t.Fatalf("the fixture needs a replacement run without an entry, got %+v", replacement)
+				}
+			case "former":
+				// Changing the default branch changes which pull request belongs to the task.
+				// The open merger run still names the pull request that it started on.
+				current := record.PullRequest{Issue: key, Repo: pr.Repo, Number: pr.Number + 1,
+					Branch: pr.Branch, Base: "new-default", HeadSHA: "new-integration-head", State: record.PullRequestOpen}
+				seedPR(t, f.pool, current)
+				if _, err := f.pool.Exec(t.Context(), `update issues set default_branch = $2 where key = $1`, key, current.Base); err != nil {
+					t.Fatal(err)
+				}
+				onTask(t, f.pool, f.engine, key, integration, func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+					runPull, err := f.engine.scopePullRequestRow(ctx, tx, s)
+					if err != nil {
+						return err
+					}
+					taskPull, err := f.engine.store.PullRequestRowOfTask(ctx, tx, s.taskID)
+					if err == nil && (runPull == nil || runPull.HeadSHA != pr.HeadSHA ||
+						taskPull == nil || taskPull.HeadSHA != current.HeadSHA) {
+						t.Fatalf("the merger must name the former head while the task names the current head: run %+v, task %+v", runPull, taskPull)
+					}
+					return err
+				})
+			}
+
+			apply := applyFactsRaw(t, f.pool, f.engine)
+			sourceBefore := tasksOf(t, f.pool, f.engine, key)["source"]
+			result := apply("phase/backward", intake.BackwardMove{Issue: key, Task: integration, Requester: claim.RoleMerger,
+				By: merger.Claim, PhaseEntry: merger.Entry.Entry, To: phase.Implementing, Reason: reason})
+			starts := startsOfTask(t, f.pool, key, claim.RoleTester, integration)
+			tasks := tasksOf(t, f.pool, f.engine, key)
+			if source := tasks["source"]; source.State != sourceBefore.State || source.Place != sourceBefore.Place || source.Counts.Pass != sourceBefore.Counts.Pass {
+				t.Fatalf("the merger changed an input before the attester named it: before %+v, after %+v", sourceBefore, source)
+			}
+			got := tasks[integration]
+			if !tc.wantReturn {
+				refusedWith(t, result, "BACKWARD_REFUSED")
+				if got.State != record.TaskRunning || got.Place != task.place || len(starts) != 0 {
+					t.Fatalf("the refused move changed the integration task or started its tester: task %+v, starts %+v", got, starts)
+				}
+				return
+			}
+			mustTake(t, "the current merger's move back", result)
+			if got.State != record.TaskRunning || got.Place != stepPlace(1) || len(starts) != 1 {
+				t.Fatalf("the accepted move did not return the integration task to its tester: task %+v, starts %+v", got, starts)
+			}
+			for _, notice := range attestationMessages(t, f.pool, key) {
+				if notice.Claim == agentClaim(t, key, "tester") && strings.Contains(notice.Body, pr.HeadSHA) && strings.Contains(notice.Body, reason) {
+					return
+				}
+			}
+			t.Fatalf("the tester did not receive the rejected head %s and the merger's reason", pr.HeadSHA)
 		})
 	}
 }

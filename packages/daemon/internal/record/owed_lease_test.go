@@ -18,15 +18,8 @@ import (
 // writes one (workflow.StartOrOwe): the row the waiting line orders on and the repair finishes.
 func owedStartRow(t *testing.T, issue string, task string) OutboxRow {
 	t.Helper()
-	return owedStartRowAt(t, issue, task, 1, nil)
-}
-
-// owedStartRowAt is owedStartRow at generation, naming where its working copy starts
-// (SuperviseRequest.StartAt), nil for nowhere.
-func owedStartRowAt(t *testing.T, issue string, task string, generation uint64, at *StartAt) OutboxRow {
-	t.Helper()
 	row, err := NewOutboxRow(issue, SuperviseRequest{Op: "start", Tree: issue, Role: claim.RoleImplementer,
-		Phase: phase.Implementing, Generation: generation, Task: task, NeedsSlot: true, StartAt: at}, time.Now().UTC())
+		Phase: phase.Implementing, Generation: 1, Task: task, NeedsSlot: true}, time.Now().UTC())
 	if err != nil {
 		t.Fatalf("build the owed start of %s: %v", issue, err)
 	}
@@ -195,23 +188,24 @@ func TestEnqueueStartTakesTheOlderOfTwoOwedRows(t *testing.T) {
 }
 
 // A start written in place of an owed start keeps where the owed start's working copy starts
-// (SuperviseRequest.StartAt) when it names no place of its own and serves the same generation. The
-// owed row is a next change's first start, waiting in the outbox behind the issue's branch row,
-// and the start written over it before it runs, which names no place of its own, is the one that
-// reaches the worker. Written with its own payload alone, that start left the worker on whatever
-// working copy it held, and no other start of the generation moves it to the branch. A start
-// that names its own place keeps it, an owed row of another generation gives nothing, and an
-// owed row that names no place gives none; each case leaves the issue one start.
+// (SuperviseRequest.StartAt) when it names no place of its own, serves the same generation and
+// does not need to keep its existing working copy. The owed row is a next change's first start,
+// waiting behind the issue's branch row. The replacement must still start on that branch unless
+// it names a place of its own or must leave the existing working copy alone. An owed row of
+// another generation or one that names no place gives none.
 func TestAStartThatReplacesAnOwedStartKeepsItsStartAtTheBranch(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
 	const generation = 4
+	ciFix := &CIFixStart{Repo: "acme/widgets", Head: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Checks: []string{"test"}}
 	for _, tc := range []struct {
 		name           string
 		issue          string
 		owedGeneration uint64
 		owed, start    *StartAt
+		ciFix          *CIFixStart
+		noAdopt        bool
 		want           *StartAt
 	}{
 		{name: "the start of the same generation names no place", issue: "LEGION-301", owedGeneration: generation,
@@ -222,12 +216,30 @@ func TestAStartThatReplacesAnOwedStartKeepsItsStartAtTheBranch(t *testing.T) {
 		{name: "the owed start is of another generation", issue: "LEGION-303", owedGeneration: generation - 1,
 			owed: &StartAt{Bookmark: "legion/LEGION-303", Base: "main"}},
 		{name: "the owed start names no place", issue: "LEGION-304", owedGeneration: generation},
+		// Both rows of the fix have ciFix so the replacement reaches the inheritance decision.
+		{name: "a CI fix keeps its existing working copy", issue: "LEGION-305", owedGeneration: generation,
+			owed: &StartAt{Bookmark: "legion/LEGION-305", Base: "main"}, ciFix: ciFix, noAdopt: true},
+		{name: "a CI recheck keeps its existing working copy", issue: "LEGION-306", owedGeneration: generation,
+			owed: &StartAt{Bookmark: "legion/LEGION-306", Base: "main"}, noAdopt: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			inTx(t, st, func(tx pgx.Tx) {
-				seedAt(t, tx, issueFixture(tc.issue), phase.Implementing)
-				must(t, records.Enqueue(ctx, tx, owedStartRowAt(t, tc.issue, "Implement the change.", tc.owedGeneration, tc.owed)))
-				must(t, records.EnqueueStart(ctx, tx, owedStartRowAt(t, tc.issue, "Implement the change again.", generation, tc.start)))
+				issue := issueFixture(tc.issue)
+				issue.Generation = generation
+				seedAt(t, tx, issue, phase.Implementing)
+				now := time.Now().UTC()
+				start := SuperviseRequest{Op: "start", Tree: tc.issue, Role: claim.RoleImplementer,
+					Phase: phase.Implementing, PlanTask: "default", Generation: tc.owedGeneration,
+					NeedsSlot: true, Task: "Implement the change.", StartAt: tc.owed, CIFix: tc.ciFix}
+				owed, err := NewOutboxRow(tc.issue, start, now)
+				must(t, err)
+				owedID, err := records.EnqueueID(ctx, tx, owed)
+				must(t, err)
+
+				start.Task, start.Generation, start.StartAt, start.NoAdopt = "Implement the change again.", generation, tc.start, tc.noAdopt
+				replacement, err := NewOutboxRow(tc.issue, start, now)
+				must(t, err)
+				must(t, records.EnqueueStart(ctx, tx, replacement))
 
 				rows, err := tx.Query(ctx, `select id, payload from outbox where issue = $1 and kind = 'supervise' order by id`, tc.issue)
 				if err != nil {
@@ -239,6 +251,9 @@ func TestAStartThatReplacesAnOwedStartKeepsItsStartAtTheBranch(t *testing.T) {
 					row := OutboxRow{Kind: OutboxKindSupervise, Issue: tc.issue}
 					if err := rows.Scan(&row.ID, &row.Payload); err != nil {
 						t.Fatalf("read the starts of %s: %v", tc.issue, err)
+					}
+					if row.ID == owedID {
+						t.Fatalf("the owed start %d of %s was not replaced", owedID, tc.issue)
 					}
 					payload, err := DecodeOutboxPayload(row)
 					if err != nil {

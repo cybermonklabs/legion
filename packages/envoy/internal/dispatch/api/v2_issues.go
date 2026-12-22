@@ -1546,6 +1546,9 @@ func commitsHeld(sent stepCommitsInput, stored workflowstore.StepRead) stepCommi
 	held.StartCommit = heldText(sent.StartCommit, stored.StartCommit)
 	held.EndCommit = heldText(sent.EndCommit, stored.EndCommit)
 	held.FixCheck = heldText(sent.FixCheck, stored.FixCheck)
+	if sent.FixChecks != nil {
+		held.FixChecks = stored.FixChecks
+	}
 	return held
 }
 

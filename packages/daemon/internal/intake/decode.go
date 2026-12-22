@@ -1822,12 +1822,9 @@ func decodeReview(repository ghrepo.Repository, links *linkIndex, raw map[string
 // A push to anything but a branch - a tag - is no fact, and neither is one that names no branch or
 // no commit it left.
 //
-// A push to an issue's branch whose after is GitHub's zero commit (commitid.Zero: 40 zeros, or 64 in
-// a SHA-256 repository) is no fact either. It is GitHub
-// deleting the branch, which a repository that deletes a merged pull request's branch
-// (delete_branch_on_merge) does right after every merge. The deletion names no head, so it is no
-// Push. Workflow's push refuses a deletion from any other source too, and says why. A push to a
-// base with that after is still a BasePush: the commit it records (record.PullRequest.BaseMoved) is
+// A timed deletion of an issue branch is a Push for the CI branch clock only.
+// Untimed deletions are not facts. Neither changes a pull request's head. A
+// push to a base with a zero after is still a BasePush: the commit it records (PullRequest.BaseMoved) is
 // only a mark that the merge state on record may be stale. It is compared for equality and cleared
 // by the next read, and nothing reads it as a commit. So is the deletion of a linked pull request's
 // head branch, which names no head either and may be another pull request's base.
@@ -1843,6 +1840,7 @@ func decodePush(repository ghrepo.Repository, links *linkIndex, raw map[string]j
 	}
 	named := repository.String()
 	before, _ := rawString(raw, "before")
+	pushedAt, _ := rawTimestamp(raw, "pushed_at")
 	if _, isIssueBranch := claim.BranchIssue(branch); !isIssueBranch {
 		linked := false
 		if !commitid.Zero(after) {
@@ -1852,12 +1850,12 @@ func decodePush(repository ghrepo.Repository, links *linkIndex, raw map[string]j
 			return BasePush{Repo: repository.String(), Branch: branch, Before: before, After: after}, nil
 		}
 	}
-	if commitid.Zero(after) {
+	if commitid.Zero(after) && pushedAt.IsZero() {
 		return nil, nil
 	}
 	pusher, _ := rawString(raw, "pusher")
 	sender, _ := rawString(raw, "sender")
-	push := Push{Repo: named, Branch: branch, Before: before, After: after, Pusher: pusher, Sender: sender}
+	push := Push{Repo: named, Branch: branch, Before: before, After: after, Pusher: pusher, Sender: sender, PushedAt: pushedAt}
 	if named != repository.String() {
 		push.BaseRepo = repository.String()
 	}

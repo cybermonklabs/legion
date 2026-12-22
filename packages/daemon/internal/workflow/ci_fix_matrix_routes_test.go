@@ -136,6 +136,56 @@ func TestVFixFailedAttemptsReturnToImplementation(t *testing.T) {
 	r.assertOrdinaryFailureReturn(impl, 5, withCommit, 2)
 }
 
+func TestVFixTellsOwnerWithoutASecondFailureEvent(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		rerun bool
+		pass  bool
+	}{
+		{name: "the completed fix leaves the original failure standing"},
+		{name: "the rerun supplies no state before its bound", rerun: true},
+		{name: "a passing rerun silences the bound", rerun: true, pass: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newCIFixFixture(t, ciFixSteps())
+			r.toReview()
+			r.failCI(ciFixHead, ciFixCheck)
+			fix := r.takeFix()
+			if tc.rerun {
+				r.states(ciFixHead, inCI(stateOf(ciFixCheck, "no", "no_result"), "not_completed"))
+			}
+			r.endFix(fix, ciFixHead, "pass", "The job failed outside this change, with no code to change.")
+			notices := func() []record.Notice { return noticesOfKind(t, r.pool, r.issue.Key, "ci-failed") }
+			if tc.rerun {
+				if got := notices(); len(got) != 0 {
+					t.Fatalf("the owner was told before the rerun's bound: %+v", got)
+				}
+				bounds := testingRows[record.TestingWaitBound](t, r.pool, record.OutboxKindTestingWaitBound)
+				if len(bounds) != 1 || bounds[0].payload.Tested != ciFixHead || bounds[0].payload.Entry != fix.Entry {
+					t.Fatalf("the fix's rerun has no bound at %s: %+v", ciFixHead, bounds)
+				}
+				if tc.pass {
+					r.states(ciFixHead, ciFixPassed(ciFixCheck))
+				}
+				bound := bounds[0]
+				fact := intake.TestingWaitBound{Issue: r.issue.Key, Row: bound.id, Wait: bound.payload.TestingWait}
+				for range 2 {
+					applyFactOf(t, r.pool, r.engine, "outbox", record.TestingWaitBoundEventID(r.issue.Key, bound.id), fact)
+				}
+			}
+			got := notices()
+			if tc.pass {
+				if len(got) != 0 {
+					t.Fatalf("a passing check notified the owner: %+v", got)
+				}
+			} else if len(got) != 1 || !strings.Contains(got[0].Reason, ciFixCheck) || !strings.Contains(got[0].Reason, ciFixHead) {
+				t.Fatalf("owner notices = %+v, want one for %s at %s without a second failed event", got, ciFixCheck, ciFixHead)
+			}
+			r.assertReviewOpen()
+		})
+	}
+}
+
 func TestVFixIgnoresStaleAndNonCIFailures(t *testing.T) {
 	for _, row := range []struct {
 		name  string

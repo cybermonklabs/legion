@@ -151,7 +151,8 @@ func (e *Engine) backward(ctx context.Context, tx pgx.Tx, fact intake.BackwardMo
 		_, served = w.row(at, TriggerBackward, target, Snapshot{Phase: at})
 	}
 	mergeReturn := e.cfg.TestingLeavesCI && at == phase.Merging && fact.Requester == claim.RoleMerger &&
-		fact.To == phase.Implementing && fact.ReturnTo == 0 && s.plan != nil && !s.plan.Implements(w.Task)
+		fact.To == phase.Implementing && fact.ReturnTo == 0 && s.plan != nil && s.plan.TaskAttestations &&
+		!s.plan.Implements(w.Task) && slices.ContainsFunc(w.Steps, record.AttestingStep)
 	served = served || mergeReturn
 	if why := backwardRefusal(*issue, at, w, fact, served, two); why != "" {
 		return refused("BACKWARD_REFUSED", why), nil
@@ -217,7 +218,26 @@ func (e *Engine) backward(ctx context.Context, tx pgx.Tx, fact intake.BackwardMo
 				fact.By, fact.Requester, issue.Key, worker)).Refusal, Unspent: true}, nil
 		}
 	}
-	if mergeReturn && pr != nil && pr.State == record.PullRequestOpen {
+	if mergeReturn {
+		if pr == nil || pr.State != record.PullRequestOpen || pr.HeadSHA == "" {
+			return refused("BACKWARD_REFUSED", fmt.Sprintf("task %s of %s has no open pull request with a head for its attester to check; the move changed nothing",
+				w.Task, issue.Key)), nil
+		}
+		if !record.InWorkflow(*issue) || entry.Mark != record.RunOpen || entry.Entry.Entry <= 0 || entry.Ref != s.run ||
+			fact.PhaseEntry != 0 && fact.PhaseEntry != entry.Entry.Entry {
+			return refused("BACKWARD_REFUSED", fmt.Sprintf("the request is not of a current merger entry of task %s of %s; the move changed nothing",
+				w.Task, issue.Key)), nil
+		}
+		// The run names the pull request the merger works. The core loads the task's own
+		// pull request, which can change independently of the run's.
+		current, err := e.store.PullRequestRowOfTask(ctx, tx, s.taskID)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		if current == nil || current.State != record.PullRequestOpen || !e.samePullRequest(*current, *pr) || current.HeadSHA != pr.HeadSHA {
+			return refused("BACKWARD_REFUSED", fmt.Sprintf("the merger's pull request for task %s of %s is not the task's current open pull request at that head; the move changed nothing",
+				w.Task, issue.Key)), nil
+		}
 		key := fmt.Sprintf("ci-merge-return:%s:%s:%d", issue.Key, w.Task, entry.Entry.Entry)
 		return intake.Result{}, e.coreEvents.Testing(ctx, tx, issue.Key, key, coreworkflow.CauseMergeReturn,
 			record.TestingWait{Task: w.Task, Entry: entry.Entry.Entry, Tested: pr.HeadSHA, Reason: fact.Reason})

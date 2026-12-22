@@ -16,7 +16,7 @@ func (r *outbox) ciFixBrief(ctx context.Context, issue string, fix *record.CIFix
 	results, err := r.dispatch.IssueResultsAt(ctx, issue, fix.Head)
 	if err != nil {
 		r.log.Warn("outbox: failed to read the CI job for a fix", "issue", issue, "head", fix.Head, "error", err)
-		return ""
+		return "\n\nDispatch could not read the CI job at this commit. Use the check names and commit above to find the job logs."
 	}
 	var text strings.Builder
 	for _, check := range fix.Checks {
@@ -33,12 +33,8 @@ func (r *outbox) ciFixBrief(ctx context.Context, issue string, fix *record.CIFix
 				if result.ID != ci.Result || result.Commit != fix.Head {
 					continue
 				}
-				observed := strings.TrimSpace(result.Observed)
-				if i := strings.LastIndexByte(observed, '\n'); i >= 0 {
-					page := strings.TrimSpace(observed[i+1:])
-					if u, err := url.Parse(page); err == nil && u.Scheme == "https" && u.Host != "" {
-						fmt.Fprintf(&text, " Job page: %s", page)
-					}
+				if u, err := url.Parse(ci.URL); err == nil && u.Scheme == "https" && u.Host != "" {
+					fmt.Fprintf(&text, " Job page: %s", ci.URL)
 				}
 				break
 			}

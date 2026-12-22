@@ -44,10 +44,19 @@ function commitsAndFix(record: StepRecord): string[] {
     const start = record.start_commit?.slice(0, 10) || "-";
     words.push("at", `${start}..${record.end_commit?.slice(0, 10) || "-"}`);
   }
-  const check = record.fix_check;
-  if (check) {
-    const quoted = quotedCheck(check);
-    words.push("fix of", /\s/u.test(check) || quoted !== `"${check}"` ? quoted : check);
+  const checks = record.fix_checks?.length
+    ? record.fix_checks
+    : record.fix_check
+      ? [record.fix_check]
+      : [];
+  if (checks.length > 0) {
+    words.push(
+      "fix of",
+      ...checks.map((check) => {
+        const quoted = quotedCheck(check);
+        return /\s/u.test(check) || quoted !== `"${check}"` ? quoted : check;
+      })
+    );
   }
   return words;
 }

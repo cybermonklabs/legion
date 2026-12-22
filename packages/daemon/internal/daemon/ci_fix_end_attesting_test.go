@@ -542,9 +542,7 @@ func (r *ciFixEndRig) assertAttestation(input, attester, want string) {
 func (r *ciFixEndRig) assertNoFix(task string) {
 	r.t.Helper()
 	r.drainMessages()
-	if r.unfinishedRows("fix_job_read") > 0 {
-		r.t.Fatalf("a CI failure for %s queued a fix job read", task)
-	}
+	r.assertFixStarts(task, "", 0)
 	found := false
 	for _, s := range r.readStepHistory() {
 		if s.Task != task || s.Kind != "step" {

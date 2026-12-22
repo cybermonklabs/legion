@@ -96,6 +96,11 @@ type completionPosition struct {
 	plan            *record.StoredPlan
 	refused         []workflowcore.RefusedStart
 	ciFix           bool
+	taskHead        string
+}
+
+func (p completionPosition) usesTaskBranchCompletion() bool {
+	return p.plan != nil && p.plan.TaskAttestations && p.task != "" && !p.merges && p.pullRequest == nil
 }
 
 // roleRow is the report row where role's task stands. Entries and workers come from runs.
@@ -261,6 +266,21 @@ func (s *server) handoffPosition(ctx context.Context, key string, role claim.Rol
 			// judges the task as naming none.
 			if pr := pos.pullRequest; pr != nil && record.LeftBehind(issue, pr, s.renames.Same) {
 				pos.pullRequest = nil
+			}
+			if pos.ciFix || pos.phase == phase.Implementing && pos.usesTaskBranchCompletion() {
+				var live *record.PullRequest
+				if pos.ciFix {
+					// The run can still name a pull request the task no longer uses.
+					live, err = s.records.PullRequestRowOfTask(ctx, tx, pos.taskID)
+					if err != nil {
+						return err
+					}
+				}
+				if live != nil && live.State == record.PullRequestOpen && !record.LeftBehind(issue, live, s.renames.Same) {
+					pos.taskHead = live.HeadSHA
+				} else if pos.taskHead, _, _, err = record.TaskCI(ctx, tx, pos.taskID); err != nil {
+					return err
+				}
 			}
 			if pr := pos.pullRequest; pr != nil {
 				// The task's worker is needed to judge an ask made at its implementation step.

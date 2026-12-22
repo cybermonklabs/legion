@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/cievidence"
+
 	"github.com/sjawhar/legion/daemon/internal/core"
 )
 
@@ -40,10 +42,13 @@ func (f *CIFix) runsAt(place, entry int64) bool {
 }
 
 func CIHead(t Task) string {
-	if t.PullState == PullRequestOpen {
-		return cmp.Or(t.PullHead, t.BranchHead, t.JoinedHead, t.PassedHead)
+	if t.PullState == PullRequestOpen && t.PullHead != "" {
+		return t.PullHead
 	}
-	return cmp.Or(t.BranchHead, t.JoinedHead, t.PassedHead, t.PullHead)
+	if t.BranchHeadKnown || t.BranchHead != "" {
+		return t.BranchHead
+	}
+	return cmp.Or(t.JoinedHead, t.PassedHead, t.PullHead)
 }
 
 func firstImplementation(t Task) int64 {
@@ -94,11 +99,16 @@ func CIFailedChecks(ts TestedStates) []string {
 	}
 	var failed []string
 	for _, check := range ts.Checks {
-		if state, ok := checkStateOf(ts.States, check); ok && state.CICase != "" && state.Ended && state.State != stateYes {
+		if state, ok := checkStateOf(ts.States, check); ok && ciJobFailed(state) {
 			failed = append(failed, check)
 		}
 	}
 	return failed
+}
+
+func ciJobFailed(state CheckState) bool {
+	conclusion := cievidence.Conclusion(state.CICase)
+	return state.State != stateYes && state.Ended && conclusion.Ended() && conclusion.Class() == cievidence.ClassFail
 }
 
 func ciFailureSequence(s State, t Task, check string) int64 {
@@ -128,13 +138,57 @@ func ciBrief(t Task, head string, checks []string) string {
 }
 
 func (st *stepping) ciOwner(t Task, head, check string) {
+	st.ciOwnerNotice(t, head, check, "")
+}
+
+func (st *stepping) ciOwnerNotice(t Task, head, check, detail string) {
 	mark := st.ciMark(t, ToldCIFailure, head, check)
 	if slices.Contains(st.s.Told, mark) {
 		return
 	}
 	st.s.Told = putTold(st.s.Told, mark)
 	st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: st.s.Owner, Kind: NoticeCIFailed, Task: t.ID, Place: t.At,
-		Why: ciBrief(t, head, []string{check})}})
+		Why: ciBrief(t, head, []string{check}) + detail}})
+}
+
+func (st *stepping) checkUnchangedFix(t Task, f CIFix) {
+	if f.EndHead != f.Head || CIHead(t) != f.Head {
+		return
+	}
+	ts, _ := testedStatesOf(st.s.Tested, t.ID, f.Head)
+	for _, check := range f.Checks {
+		if slices.Contains(st.s.Told, st.ciMark(t, ToldCIFailure, f.Head, check)) {
+			continue
+		}
+		state, _ := checkStateOf(ts.States, check)
+		switch {
+		case state.State == stateYes:
+			continue
+		case ciJobFailed(state):
+			st.ciOwner(t, f.Head, check)
+		default:
+			st.askTestingBound(TestingWait{Task: t.ID, Entry: f.Entry, Completed: st.at, Tested: f.Head,
+				FixCheck: check, Generation: st.s.Generation})
+		}
+	}
+}
+
+func (st *stepping) ciFixBound(w TestingWait) {
+	if !st.s.LeavesCI || st.s.OutOfWorkflow || st.s.Lingers || st.s.Generation != w.Generation {
+		return
+	}
+	t, ok := taskOf(st.s.Tasks, w.Task)
+	if !ok || t.State != TaskRunning && t.State != TaskPassed || onMain(t) || CIHead(t) != w.Tested {
+		return
+	}
+	ts, _ := testedStatesOf(st.s.Tested, t.ID, w.Tested)
+	if !ts.SetKnown || !slices.Contains(ts.Checks, w.FixCheck) {
+		return
+	}
+	state, _ := checkStateOf(ts.States, w.FixCheck)
+	if state.State != stateYes {
+		st.ciOwnerNotice(t, w.Tested, w.FixCheck, " Dispatch still has no passing result after the fix.")
+	}
 }
 
 func (st *stepping) settleCI() {
@@ -159,6 +213,14 @@ func (st *stepping) settleTaskCI(ti int, t Task) {
 		}
 		if f.Entry == 0 && f.Head != head {
 			t.CIFix = nil
+			target := f.ReturnTo
+			if f.Received {
+				target = earlierCIPlace(target, f.Place)
+			}
+			if target != 0 {
+				st.returnAfterCI(ti, t, target, "The task head changed before its CI fix started."+ciReportText(f.StepReport))
+				return
+			}
 			st.s.Tasks = putTask(st.s.Tasks, ti, t)
 		} else if f.Head == head {
 			st.addFixChecks(ti, f, t, failed)
@@ -242,7 +304,7 @@ func (st *stepping) addFixChecks(ti int, f *CIFix, t Task, failed []string) {
 		return
 	}
 	step := t.Line[f.Place-1]
-	if agentRunning(st.s, "", agentOfStep(step, f.Claim)) {
+	if agentRunning(st.s, "", 0, agentOfStep(step, f.Claim)) {
 		return
 	}
 	next.Entry = max(highestEntry(st.s.Runs, step.Role), roleEntry(st.s.Entries, step.Role)) + 1
@@ -269,7 +331,7 @@ func (st *stepping) ciMergeReturn(w TestingWait) {
 		return
 	}
 	entry, found := entryRun(st.s.Runs, t.ID, t.At, Merger)
-	place := firstAttesting(t)
+	place := ciAttestingPlace(t)
 	if !found || entry.Entry != w.Entry || place == 0 {
 		return
 	}
@@ -355,19 +417,27 @@ func ciReportText(report Handoff) string {
 	return fmt.Sprintf("\n\nThe %s reported:\n%s", report.Role, strings.TrimSpace(report.Summary+"\n"+report.Body))
 }
 
+func ciAttestingPlace(t Task) int64 {
+	place := firstAttesting(t)
+	if step, ok := stepAt(t, place); ok && step.Attests {
+		return place
+	}
+	return 0
+}
+
 func (st *stepping) ciAttester(ti int, t Task, head string, failed []string, finished bool) {
+	place := ciAttestingPlace(t)
 	var fresh []string
 	for _, check := range failed {
-		if finished {
+		if finished || place == 0 {
 			st.ciOwner(t, head, check)
 		}
 		mark := st.ciMark(t, ToldCIAttester, head, check)
-		if !slices.Contains(st.s.Told, mark) {
+		if place != 0 && !slices.Contains(st.s.Told, mark) {
 			fresh = append(fresh, check)
 		}
 	}
-	place := firstAttesting(t)
-	if len(fresh) == 0 || place == 0 || t.Wait == WaitJoin || t.Wait == WaitVerifying {
+	if len(fresh) == 0 || t.Wait == WaitJoin || t.Wait == WaitVerifying {
 		return
 	}
 	if !finished && (t.At != place || t.Wait != "") {
@@ -446,8 +516,19 @@ func (st *stepping) reportCIFix(ti int, t Task, r Report) bool {
 	if f == nil || !f.runsAt(f.Place, r.Entry) || r.Entry != f.Entry || r.Claim != f.Claim || t.Line[f.Place-1].Role != r.Role {
 		return false
 	}
+	if current := CIHead(t); current == "" || r.Commit != current {
+		st.refuseSpent(r, "HANDOFF_CI_HEAD_CHANGED",
+			fmt.Sprintf("Task %s no longer holds repair commit %s. Complete again at its current head.", t.ID, r.Commit))
+		return true
+	}
+	if r.ReturnTo > 0 {
+		if words := returnRefusal(st.s.Issue, t, f.Place, t.Line[f.Place-1].Phase, r.ReturnTo); words != "" {
+			st.refuseSpent(r, "RETURN_REFUSED", words)
+			return true
+		}
+	}
 	next := *f
-	next.EndHead = cmp.Or(r.Commit, CIHead(t), f.Head)
+	next.EndHead = r.Commit
 	next.Report = Handoff{Role: r.Role, Summary: r.Summary, Body: r.Body, Head: next.EndHead, Verdict: r.Verdict,
 		Version: r.Version, Session: r.Session}
 	result := ResultPassed
@@ -458,7 +539,7 @@ func (st *stepping) reportCIFix(ti int, t Task, r Report) bool {
 	st.spend(r)
 	st.closeOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == f.Place && o.Entry == f.Entry }, core.Advanced)
 	st.emit(Effect{Kind: EffectEndStep, Step: StepRecord{Task: t.ID, Place: f.Place, Role: r.Role, Claim: r.Claim, Entry: f.Entry,
-		Result: result, Record: r.Record, Commit: next.EndHead}})
+		Result: result, Record: r.Record, Commit: next.EndHead, FixChecks: next.Checks}})
 	t.CIFix = &next
 	if st.s.RunningAgentsKnown {
 		if i := slices.IndexFunc(st.s.RunningAgents, func(a AgentOccupant) bool { return a.Task == t.ID && a.Place == f.Place }); i >= 0 {
@@ -466,7 +547,10 @@ func (st *stepping) reportCIFix(ti int, t Task, r Report) bool {
 		}
 	}
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
+	st.checkUnchangedFix(t, next)
 	st.afterCIFix(ti)
+	st.settleCI()
+	st.settleAttestations()
 	return true
 }
 
@@ -524,10 +608,11 @@ func (st *stepping) afterCIFix(ti int) {
 		if target > f.Place && f.Head != f.EndHead && f.Report.Verdict != VerdictFail {
 			t.PassedHead, t.PassedHeadOnMain = f.EndHead, false
 		}
-		t.At, t.Wait, t.State, t.Pass = target, "", TaskRunning, t.Pass+1
-		st.s.Tasks = putTask(st.s.Tasks, ti, t)
-		st.enterCI(t, true, "Continue the task at "+f.EndHead+" after its CI fix."+ciReportText(f.Report)+ciReportText(f.StepReport))
+		st.returnAfterCI(ti, t, target, "Continue the task at "+f.EndHead+" after its CI fix."+ciReportText(f.Report)+ciReportText(f.StepReport))
 		return
+	}
+	if f.Head != f.EndHead && f.Report.Verdict != VerdictFail && (t.State == TaskPassed || WaitsAtMergeGate(t)) {
+		t.PassedHead, t.JoinedHead, t.PassedHeadOnMain = f.EndHead, f.EndHead, false
 	}
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
 	// Attesting tasks can ask for their ancestry read as soon as the last
@@ -535,4 +620,10 @@ func (st *stepping) afterCIFix(ti int) {
 	if f.Deferred && (st.s.Attests || isStepPlace(t, t.At+1) || !ciBlocked(st.s, t)) {
 		st.resumeCIPass(ti, f.StepReport)
 	}
+}
+
+func (st *stepping) returnAfterCI(ti int, t Task, target int64, reason string) {
+	t.At, t.Wait, t.State, t.Pass = target, "", TaskRunning, t.Pass+1
+	st.s.Tasks = putTask(st.s.Tasks, ti, t)
+	st.enterCI(t, true, reason)
 }

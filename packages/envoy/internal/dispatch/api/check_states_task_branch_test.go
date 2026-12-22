@@ -14,6 +14,7 @@ import (
 )
 
 func TestCheckStatesFollowATaskBranchWithoutAPullRequest(t *testing.T) {
+	const jobPage = "https://github.com/acme/widgets/actions/runs/71/job/92"
 	r := newCISettlementRigWith(t, checkStatesWithCI, checkStatesRigOptions{noSummaryLoop: true})
 	r.runIntake(t)
 	// The intake's durable starts at new deliveries. Its initial ack floor
@@ -45,7 +46,7 @@ func TestCheckStatesFollowATaskBranchWithoutAPullRequest(t *testing.T) {
 			"owner": map[string]any{"login": ciSettlementOwner}},
 			"check_run": map[string]any{"id": strconv.Itoa(id), "name": checkStatesJob, "status": "completed",
 				"conclusion": conclusion, "completed_at": ciRunCompletedAt, "head_sha": head, "pull_requests": []any{},
-				"html_url":    "https://github.com/acme/widgets/actions/runs/71/job/92",
+				"html_url":    jobPage,
 				"check_suite": map[string]any{"id": "9001", "head_branch": branch}}}
 		observations := contracts.GithubCIObservations("check_run", body, "")
 		if len(observations) != 1 || observations[0].Number != contracts.BranchCIRecord {
@@ -83,7 +84,10 @@ func TestCheckStatesFollowATaskBranchWithoutAPullRequest(t *testing.T) {
 	if check.CI == nil || check.CI.Run != checkStatesJob || check.CI.Commit != eachHeadH1 || check.CI.State != "fail" {
 		t.Fatalf("read the branch job at %s: %+v", eachHeadH1, check.CI)
 	}
-	if result := resultRead(t, results, "k3", "ci-run:701"); !strings.Contains(result.Observed, "https://github.com/acme/widgets/actions/runs/71/job/92") {
+	if check.CI.URL != jobPage {
+		t.Fatalf("job page at %s = %q, want %q", eachHeadH1, check.CI.URL, jobPage)
+	}
+	if result := resultRead(t, results, "k3", "ci-run:701"); !strings.Contains(result.Observed, jobPage) {
 		t.Fatalf("the derived branch result omits the job page: %+v", result)
 	}
 	checkRun(eachHeadH1, 702, "success")

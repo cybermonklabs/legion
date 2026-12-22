@@ -48,12 +48,12 @@ import (
 // branch at origin (legion/<issue>@origin for the task that holds the issue's own branch); the
 // commit the implementer stands on for retro; and the commit the merger's own completion stands
 // on. The workflow core's entry rule reads it against the head the record holds. The
-// implementer's completion of implementing is also held to an open pull request on its branch at
-// its commit, or a merged one recorded (implementationPullRequest: HANDOFF_NO_PULL_REQUEST). If
-// the task's base is a need's branch or its join branch, the open pull request must be against
-// that base (HANDOFF_PULL_REQUEST_BASE). A check report carries no commit and no report (nothing
-// was pushed or written) and a Verdict of pass, pending or fail; a tester's completion a Verdict
-// of pass or fail, which the workflow core judges as sent. Where Dispatch's answer to the write
+// implementer's completion is held to an open pull request on its branch at its commit, or a
+// merged one recorded (implementationPullRequest: HANDOFF_NO_PULL_REQUEST). An input task that
+// does not merge can instead complete at the exact head of its branch. If the task needs a pull
+// request against a particular base, that base must match (HANDOFF_PULL_REQUEST_BASE).
+// A check report carries no commit and no report and a Verdict of pass, pending or fail. The
+// workflow core judges a tester's Verdict, pass or fail, as sent. Where Dispatch's answer to the write
 // of the tester's test record carries a check states serial, the check states decide the testing
 // move rather than that verdict, and the answer says the verdict was not taken (verdictNotTaken).
 // WakeAt is the check report's alone: on a pending it is when the checking agent asks to be woken
@@ -660,7 +660,11 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		// (intake.HandoffComplete.GitHubUnread), which the workflow core holds to the record. The
 		// implementer's completion of implementing that carries no report is one the core refuses
 		// whatever GitHub shows (HANDOFF_REPORT_REQUIRED), so it reads nothing.
-		if role == claim.RoleImplementer && stands == phase.Implementing && !position.lingers && !position.ciFix && req.Report != "" {
+		if !position.lingers && position.ciFix {
+			if !s.requireTaskCompletionHead(w, r, position, req.Commit, "HANDOFF_CI_HEAD_CHANGED") {
+				return
+			}
+		} else if role == claim.RoleImplementer && stands == phase.Implementing && !position.lingers && req.Report != "" {
 			if goesOn, githubUnread = s.implementationPullRequest(w, r, position, req.Commit, eventID); !goesOn {
 				return
 			}
@@ -1092,6 +1096,9 @@ func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Reques
 		return goesOnUnread(err)
 	}
 	if len(pulls) == 0 {
+		if position.usesTaskBranchCompletion() {
+			return s.requireTaskCompletionHead(w, r, position, commit, "HANDOFF_BRANCH_HEAD_CHANGED"), false
+		}
 		// This read is GitHub's own answer on an open pull request, so of the states that let the
 		// implementation move on (record.LetsImplementationMove) only merged still does here: a
 		// record holding the pull request open is one GitHub closed or merged since the daemon last
@@ -1163,6 +1170,20 @@ func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Reques
 		return false, false
 	}
 	return s.recordOtherPullRequests(ctx, w, r, issue, branch, pulls, pull.Number, at), false
+}
+
+func (s *server) requireTaskCompletionHead(w http.ResponseWriter, r *http.Request, position completionPosition, commit, code string) bool {
+	if commitid.Valid(commit) && !commitid.Zero(commit) && commit == position.taskHead {
+		return true
+	}
+	current := position.taskHead
+	if current == "" {
+		current = "not yet recorded"
+	}
+	s.writeFailure(w, r, http.StatusConflict, code, fmt.Sprintf(
+		"task %s on branch %s has head %s, not %s. Nothing was recorded. Push the branch if needed and send the completion again with the whole commit id of its current head.",
+		position.task, position.branch, current, commit))
+	return false
 }
 
 // taskPullRequest is the task's own pull request among pulls, the open pull requests GitHub lists

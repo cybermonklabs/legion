@@ -145,6 +145,34 @@ func TestTheCommitsRouteWritesEachFieldOnce(t *testing.T) {
 	}
 }
 
+func TestStepCommitsReadsAllChecksFromOneCompletedFix(t *testing.T) {
+	t.Parallel()
+	daemon := daemonSessionOf("LEG")
+	for _, version := range commitSetVersions {
+		t.Run(version, func(t *testing.T) {
+			handler := newTestHandler(t)
+			issue := createTestIssue(t, handler, "LEG", "A fix takes two failed jobs")
+			fix := uuid.NewString()
+			putStepOK(t, handler, issue, fix, implementerStart(daemon))
+			putCommitsOK(t, handler, version, issue, fix, withFields(stepIdentity(daemon), map[string]any{
+				"start_commit": headX, "fix_check": "k-first",
+			}))
+			putStepOK(t, handler, issue, fix, implementerEnd(daemon, "passed", stepEnd))
+			answer := putCommits(t, handler, version, issue, fix, withFields(stepIdentity(daemon), map[string]any{
+				"end_commit": headY, "fix_checks": []string{"k-first", "k-second"},
+			}))
+			const all = `"fix_checks":["k-first","k-second"]`
+			if answer.Code != http.StatusOK || !strings.Contains(answer.Body.String(), all) {
+				t.Fatalf("write the completed fix's checks: %d %s, want 200 and %s", answer.Code, answer.Body.String(), all)
+			}
+			stored := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue+"/steps", nil, "alice").Body.String()
+			if !strings.Contains(stored, all) || !strings.Contains(stored, `"fix_check":"k-first"`) {
+				t.Fatalf("the stored step lost its checks: %s", stored)
+			}
+		})
+	}
+}
+
 // A commit is 40 lowercase hexadecimal digits, and only a run of kind step names a fix_check, by
 // the kind the body names and by the kind the record holds: each other value is 400 STEP_INPUT
 // naming the field, with nothing written. A fix_check holding U+0000 is refused by the body's

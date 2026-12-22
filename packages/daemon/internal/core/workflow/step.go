@@ -93,8 +93,6 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	ti := site.Task
 	t := s.Tasks[ti]
 	if !s.Lingers && !s.OutOfWorkflow && (t.State == TaskRunning || t.State == TaskPassed) && st.reportCIFix(ti, t, r) {
-		st.settleCI()
-		st.settleAttestations()
 		return st.s, st.effects
 	}
 	if t.State == TaskPassed {
@@ -147,6 +145,12 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	current := reported == stands
 	if !current && !leftItsPhase(s, t, row, entry, r) {
 		return st.refuseSpent(r, "HANDOFF_NOT_CURRENT_PHASE", notCurrentPhaseWords(r.Role, stands, s.Issue))
+	}
+	branchOnly := s.LeavesCI && s.Attests && t.ID != "" && !Merges(t) &&
+		s.PullRequest.State == "" && t.PullState == "" && (t.BranchHeadKnown || t.BranchHead != "")
+	if current && stands == Implementing && branchOnly && (t.BranchHead == "" || t.BranchHead != r.Commit) {
+		return st.refuseSpent(r, "HANDOFF_BRANCH_HEAD_CHANGED",
+			fmt.Sprintf("Task %s no longer holds completion commit %s. Complete again at its current branch head.", t.ID, r.Commit))
 	}
 	if s.Lingers {
 		return st.refuseSpent(r, "TREE_LINGERING", lingeringWords(s.Tree, r.Role, reported, s.Issue))
@@ -252,7 +256,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		switch {
 		case r.GitHubUnread && pr.State == PullRequestOpen && pr.Head != r.Commit:
 			st.tellPullRequestAtAnotherHead(t, r.Commit, pr)
-		case appliesImplementation(pr):
+		case branchOnly || appliesImplementation(pr):
 			st.moveOn(ti, carried, ended, worked)
 		}
 	case Testing, StepPhase:
@@ -496,16 +500,13 @@ const EffectTellCloseHolds EffectKind = "tell_close_holds"
 const EffectAwaitAgent EffectKind = "await_agent"
 
 // agentBusyUnder says whether the step of t at its place waits for the agent identity rather than
-// starts (the engine's waitForAgent): a claim of it works the step of another task, running there
-// with no wait, or another task already waits for it. A task with no plan rows, a merge and a step
-// its owner works reserve no agent (stepAgentsAt). It reads the one step at the task's place: no
-// plan the daemon registers runs two steps together (plan.Refusals refuses every join), and the
-// pull request that turns joins back on gives this read the join's steps first.
+// starts: that agent works another place, or another task already waits for it. A task with no
+// plan rows, a merge and a step its owner works reserve no agent.
 func agentBusyUnder(s State, t Task, step LineStep, claim string, identity agentIdentity) bool {
 	if t.ID == "" || claim == "" || step.Phase == Merging || step.Owner {
 		return false
 	}
-	if agentRunning(s, t.ID, identity) {
+	if t.CIFix.runsAt(t.At, 0) || agentRunning(s, t.ID, t.At, identity) {
 		return true
 	}
 	if s.RunningAgentsKnown {

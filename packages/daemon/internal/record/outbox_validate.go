@@ -576,7 +576,11 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			return err
 		}
 	case TestingWaitBound:
-		if err := validateTestingWait("testing wait bound", value.TestingWait); err != nil {
+		if value.FixCheck != "" {
+			if value.Entry <= 0 || value.Generation <= 0 || value.CompletedAt.IsZero() || value.Tested == "" {
+				return fmt.Errorf("a CI fix wait bound names its generation, entry, check, head, and completion")
+			}
+		} else if err := validateTestingWait("testing wait bound", value.TestingWait); err != nil {
 			return err
 		}
 	case ForwardMergeRead:

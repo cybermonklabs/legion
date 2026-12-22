@@ -210,7 +210,7 @@ func putStep(ctx context.Context, tx pgx.Tx, write StepWrite, actor model.Actor,
 					return err
 				}
 			}
-			fixes := write.FixCheck != nil && *write.FixCheck != ""
+			fixes := write.FixCheck != nil && *write.FixCheck != "" || len(write.FixChecks) != 0
 			if write.Type == nil && write.Rating == nil && !fixes {
 				return nil
 			}
@@ -599,6 +599,26 @@ func (write StepWrite) attributes() (string, []attribute, error) {
 			return "", nil, err
 		}
 	}
+	if len(write.FixChecks) != 0 {
+		if err := fixCheckOfKind(id, kind); err != nil {
+			return "", nil, err
+		}
+		seen := make(map[string]struct{}, len(write.FixChecks))
+		for _, check := range write.FixChecks {
+			if check == "" {
+				return "", nil, refusal(ErrStepInput, "fix_checks names an empty check")
+			}
+			if err := fixCheckForm(check); err != nil {
+				return "", nil, err
+			}
+			if _, exists := seen[check]; exists {
+				return "", nil, refusal(ErrStepInput, "fix_checks names %q twice", check)
+			}
+			seen[check] = struct{}{}
+		}
+		encoded, _ := json.Marshal(write.FixChecks)
+		stated = append(stated, attribute{AttributeFixChecks, json.RawMessage(encoded), string(encoded)})
+	}
 	rated, err := write.rating(id, kind)
 	if err != nil {
 		return "", nil, err
@@ -865,6 +885,7 @@ type stepAttributes struct {
 	StartCommit  string        `json:"start_commit"`
 	EndCommit    string        `json:"end_commit"`
 	FixCheck     string        `json:"fix_check"`
+	FixChecks    []string      `json:"fix_checks"`
 	Repo         string        `json:"repo"`
 	PullRequest  int           `json:"pull_request"`
 }
@@ -889,7 +910,7 @@ func stepFrom(id string, attributes, madeBy []byte) (Step, error) {
 		SetModel: held.SetModel, Profile: held.Profile, Answers: held.Answers, Result: held.Result, Report: held.Report,
 		Generation: held.Generation, Place: held.Step, ReturnedTo: held.ReturnedTo,
 		StartedAt: held.StartedAt, EndedAt: held.EndedAt,
-		StartCommit: held.StartCommit, EndCommit: held.EndCommit, FixCheck: held.FixCheck, MadeBy: maker,
+		StartCommit: held.StartCommit, EndCommit: held.EndCommit, FixCheck: held.FixCheck, FixChecks: held.FixChecks, MadeBy: maker,
 	}
 	if held.Rating != 0 {
 		step.Rating = &StepRating{Rating: held.Rating, Reason: held.RatingReason}

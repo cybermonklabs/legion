@@ -55,9 +55,9 @@ func (e *Engine) QueueTestingWait(ctx context.Context, tx pgx.Tx, issue string, 
 // each repository, head and check a state was told of, and one check_state_serials row for each
 // serial of its log. Nothing prunes any of these rows.
 //
-// The workflow core decides the tester's move on what the record then holds: the event is the
-// core's testing event (workflow.CauseState) of a recorded issue with a task in testing, under a
-// key of its own Dispatch sequence and serial. Nothing here judges a state.
+// The workflow core decides on the held states. Without TestingLeavesCI only a task in testing
+// can use a state event. With it, the current-head failure and final wait can also change. The
+// event key names its Dispatch sequence and serial.
 func (e *Engine) checkState(ctx context.Context, tx pgx.Tx, fact intake.DispatchCheckState) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Key)
 	if err != nil {

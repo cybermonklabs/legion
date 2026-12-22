@@ -722,6 +722,87 @@ func TestMoveTaskAndStopTaskWriteWhereATaskStands(t *testing.T) {
 	}
 }
 
+func TestStoppingATaskClearsItsCIFixAcrossRestart(t *testing.T) {
+	st := migratedStore(t)
+	ctx := t.Context()
+	records := NewStore()
+	issue := issueFixture(planIssue)
+	issue.Parent = nil
+	generation := issue.Generation
+	v, tasks, steps := ownersPlan(issue.Key, generation, 1, planOwner, planGivenAt)
+	tasks[0].Needs = nil
+	first := TaskPlace{Kind: PlaceStep, Position: 1}
+	review := TaskPlace{Kind: PlaceStep, Position: 2}
+	const (
+		fixHead = "1111111111111111111111111111111111111111"
+		check   = "unit"
+		entry   = 2
+		worker  = "legion-legion-legion-208-fast"
+	)
+	receipt := fmt.Sprintf("%s:%d:a:%s:%s", issue.Key, generation, fixHead, check)
+	var run Run
+	var task TaskID
+	// The primary task is in review while a second implementation run repairs the failed check.
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, recordtest.WriteIssue(ctx, tx, records, issue))
+		putPlan(t, tx, v, tasks, steps)
+		task = tasks[0].ID
+		_, err := records.AssignTaskBranch(ctx, tx, task)
+		must(t, err)
+		must(t, records.MoveTask(ctx, tx, task, review, TaskRunning))
+		run, err = records.StartRun(ctx, tx, task, first, RunStart{
+			Claim: worker, StartedAt: planGivenAt, Entry: RunEntry{Entry: entry}, PullRequestRead: true,
+			Record: func(ref StepRef) StepRecord {
+				return StepRecord{ID: "fix", Task: task.String(), Step: first.Position, Kind: first.Kind,
+					Generation: ref.Generation(), StartCommit: new(fixHead), FixCheck: new(check)}
+			},
+		})
+		must(t, err)
+		must(t, PutTaskCIFix(ctx, tx, task, fmt.Appendf(nil, `{"place":1,"entry":%d,"claim":%q,"head":%q,"checks":[%q]}`, entry, worker, fixHead, check)))
+		fresh, err := records.MarkProcessed(ctx, tx, "ci-fix", receipt)
+		must(t, err)
+		open, err := CIFixRuns(ctx, tx, task, first.Position, entry)
+		must(t, err)
+		head, _, err := CIFixHeads(ctx, tx, task)
+		must(t, err)
+		if !fresh || !open || head != fixHead {
+			t.Fatalf("fixture: new receipt = %t, open CI fix = %t, review pin = %q; want true, true, %q", fresh, open, head, fixHead)
+		}
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.StopTask(ctx, tx, task, "stopped by its owner"))
+		// Workflow settlement ends the run separately from the task state write.
+		if _, ended, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil || !ended {
+			t.Fatalf("settle the stopped fix: ended = %t, err = %v", ended, err)
+		}
+	})
+	assertNoFix := func(tx pgx.Tx, task TaskID, stage string) {
+		t.Helper()
+		var cleared bool
+		must(t, tx.QueryRow(ctx, `select ci_fix is null from plan_tasks where issue = $1 and generation = $2 and task = $3`,
+			task.Issue(), task.Generation(), task.String()).Scan(&cleared))
+		head, endHead, err := CIFixHeads(ctx, tx, task)
+		must(t, err)
+		if !cleared || head != "" || endHead != "" {
+			t.Errorf("%s: CI fix cleared = %t, review pin = %q, fix end head = %q; want true and no heads", stage, cleared, head, endHead)
+		}
+	}
+	inTx(t, st, func(tx pgx.Tx) {
+		assertNoFix(tx, task, "stopped")
+		// CarryPlan preserves the orphan's stop, not its old-generation fix.
+		must(t, records.CarryPlan(ctx, tx, issue.Key, generation, generation+1, true))
+		assertNoFix(tx, taskOf(t, tx, issue.Key, generation+1, "a").ID, "carried")
+		// A later plan or a person's todo can restart the same row at its first step.
+		must(t, records.MoveTask(ctx, tx, task, first, TaskRunning))
+		assertNoFix(tx, task, "restarted")
+		kept, err := records.Processed(ctx, tx, "ci-fix", receipt)
+		must(t, err)
+		if !kept {
+			t.Error("the once-per-head/check receipt was lost on stop or restart")
+		}
+	})
+}
+
 // A task whose issue leaves the workflow before the task is done is left where it stands: MoveTask
 // writes the state left at its place, and nothing starts it again, neither a stop (StopTask) nor a
 // move to any other state, since a todo opens a new run with rows of its own. The same stop and the

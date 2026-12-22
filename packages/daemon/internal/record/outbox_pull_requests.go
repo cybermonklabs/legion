@@ -148,6 +148,7 @@ func (p ConflictConfirm) RepoOf(issueRepo string) string { return repoOrIssues(p
 // core acts on the end of a wait only while that report still stands, so a row of an earlier report
 // moves nothing. CompletedAt is the core's time of the report, to the millisecond, which the jsonb of
 // a payload keeps whole.
+// A bound on a CI fix uses FixCheck and Generation instead of a test record and serial.
 type TestingWait struct {
 	Task        string    `json:"task,omitempty"`
 	Entry       int64     `json:"entry"`
@@ -158,6 +159,8 @@ type TestingWait struct {
 	Repo        string    `json:"repo,omitempty"`
 	Number      int       `json:"number,omitempty"`
 	Reason      string    `json:"-"`
+	FixCheck    string    `json:"fix_check,omitempty"`
+	Generation  int64     `json:"generation,omitempty"`
 }
 
 // TestingHeadRead is the daemon's read from GitHub of the pull request a testing move waits on: the
