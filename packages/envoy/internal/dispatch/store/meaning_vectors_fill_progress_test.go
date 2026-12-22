@@ -71,7 +71,7 @@ func TestMeaningVectorFillProgressAtMovesWithEveryChangeOfTheFill(t *testing.T) 
 	}
 	batch := func() MeaningVectorsFillBatchResult {
 		t.Helper()
-		result, err := db.FillMeaningVectorsBatch(ctx)
+		result, err := db.FillMeaningVectorsBatch(ctx, 200)
 		if err != nil {
 			t.Fatalf("fill batch: %v", err)
 		}
@@ -95,7 +95,7 @@ func TestMeaningVectorFillProgressAtMovesWithEveryChangeOfTheFill(t *testing.T) 
 	// nothing to copy; the batches after the resume, the control, copy it and move progress_at.
 	stays("batches of the paused fill, through the store and by the function itself", func() {
 		for range 3 {
-			if _, err := db.FillMeaningVectorsBatch(ctx); !errors.Is(err, ErrMeaningVectorsFillPaused) {
+			if _, err := db.FillMeaningVectorsBatch(ctx, 200); !errors.Is(err, ErrMeaningVectorsFillPaused) {
 				t.Fatalf("batch of the paused fill: %v, want %v", err, ErrMeaningVectorsFillPaused)
 			}
 		}

@@ -799,7 +799,7 @@ func (s *Store) indexSearchWhole(ctx context.Context, invalid bool) error {
 	if err != nil {
 		return err
 	}
-	defer s.closeAndDrop(ctx, conn)
+	defer closeAndDrop(ctx, conn, s.lockTimeout())
 	var locked bool
 	if err := conn.QueryRow(ctx, `select pg_try_advisory_lock(`+issueSearchWidenIndexLock+`)`).Scan(&locked); err != nil {
 		return err

@@ -329,7 +329,7 @@ func (s *Store) indexDocumentSearchRebuild(ctx context.Context, invalidVector, i
 	if err != nil {
 		return err
 	}
-	defer s.closeAndDrop(ctx, conn)
+	defer closeAndDrop(ctx, conn, s.lockTimeout())
 	var locked bool
 	if err := conn.QueryRow(ctx, `select pg_try_advisory_lock(`+documentSearchRebuildIndexLock+`)`).Scan(&locked); err != nil {
 		return err
