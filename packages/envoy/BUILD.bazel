@@ -2,6 +2,7 @@ load("@bazel_skylib//rules:build_test.bzl", "build_test")  # keep
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")  # keep
 load("@rules_shell//shell:sh_library.bzl", "sh_library")  # keep
 load("//bazel:tree_files.bzl", "tree_files")  # keep
+load("//bazel:tree_names.bzl", "tree_names")  # keep
 load("//bazel/go:defs.bzl", "all_files", "go_code_rules_vet", "go_vet_darwin")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/go:static_binaries.bzl", "static_binaries")  # keep
@@ -82,6 +83,7 @@ exports_files(
         "//:__pkg__",
         "//.github/scripts:__pkg__",
         "//packages/envoy/internal/bus:__pkg__",
+        "//packages/envoy/internal/dispatch/store:__pkg__",
         "//tools/models/internal/manifest:__pkg__",
     ],
 )
@@ -521,7 +523,7 @@ with_tools_test(
 # Job test-x86_64: "Vet envoy for darwin, its tagged tests included", as the step runs it
 # (bazel/go/defs.bzl, go_vet_darwin). Its GOCACHE is LEGION_DARWIN_VET_GOCACHE, which the leg sets
 # after restoring go-envoy-darwin-vet, else the unit's own (--test_env=GOCACHE).
-# exclusive: its go vet compiles the module's packages for darwin several at once, the dispatch
+# exclusive-if-local: its go vet compiles the module's packages for darwin several at once, the dispatch
 # API's among them, and held 11.5 GB in two compiles in a test-x86_64 leg, so it runs alone, as
 # //packages/envoy/infra:go_vet_darwin does.
 # deadline: over a line below internal/dispatch/api, the two tag sets took 243.3 s and 251.5 s on
@@ -537,7 +539,8 @@ go_vet_darwin(
     name = "go_vet_darwin",
     deadline = 1800,
     tags = [
-        "exclusive",
+        "cpu:16",
+        "exclusive-if-local",
         "x86_64",
     ],
 )
@@ -561,8 +564,8 @@ sh_binary(
 
 # resources and cpu, as go_vet_modellive_agentloop's: its go vet's compiles held 6,421 MB at once
 # (run 50592398535's test-arm64 (2), 06:54:48Z; 5,506 MB in one compile in run 50601219288's
-# test-arm64 (11), where the leg's load reached 30 on 4 CPUs), with margin. Not exclusive: Bazel
-# runs exclusive tests after all the others, so its 9.5 minutes would be its leg's serial tail.
+# test-arm64 (11), where the leg's load reached 30 on 4 CPUs), with margin. Not exclusive-if-local:
+# Bazel runs those tests after all the others, so its 9.5 minutes would be its leg's serial tail.
 # keep
 with_tools_test(
     name = "go_vet_linux",
@@ -591,14 +594,17 @@ with_tools_test(
 # linux, once for each tag set .github/scripts/go_build_tags.py prints, in one test that loops over
 # them with one build cache, so the packages the sets share compile once. bazel/go/defs.bzl
 # (go_code_rules_vet) says how it runs and why from an empty build cache.
-# exclusive: its go vet compiles the module's packages several at once, the dispatch API's among
+# exclusive-if-local: its go vet compiles the module's packages several at once, the dispatch API's among
 # them, as go_vet_darwin's does, whose compiles held 11.5 GB at once in a leg (its comment above),
 # so it runs alone.
 # keep
 go_code_rules_vet(
     name = "code_rules_vet",
     command = ":go_vet_command",
-    tags = ["exclusive"],
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+    ],
 )
 
 # The module's Go files for gofmt: every *.go file of :tree, test files and testdata among them,
@@ -666,6 +672,25 @@ step_test(
         "no-sandbox",
         "requires-network",
         "x86_64",
+    ],
+)
+
+# keep
+harness_test(
+    name = "github_verdict_probe_test",
+    timeout = "moderate",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "packages/envoy/testdata/merge-verdict",
+        "github-probe_test",
+    ],
+    data = [
+        "testdata/merge-verdict/github-probe.py",
+        "testdata/merge-verdict/github-probe.sh",
+        "testdata/merge-verdict/github-probe_test.py",
+        "testdata/merge-verdict/github_probe_fixture.py",
+        "testdata/merge-verdict/github_probe_http_fixture.py",
+        "testdata/merge-verdict/github_probe_live.py",
     ],
 )
 
@@ -866,12 +891,16 @@ filegroup(
 )
 
 # The compose files of the deploy, which the harnesses of deploy/scripts copy and resolve
-# (//packages/envoy/deploy/scripts:autodeploy_test, :up_dispatch_test).
+# (//packages/envoy/deploy/scripts:autodeploy_test, :up_dispatch_test), and the listener's tests
+# read the single-node file of (cmd/listener's single_node_compose_test.go).
 # keep
 filegroup(
     name = "deploy_compose",
     srcs = glob(["deploy/compose/**"]),
-    visibility = ["//packages/envoy/deploy/scripts:__pkg__"],
+    visibility = [
+        "//packages/envoy/cmd/listener:__pkg__",
+        "//packages/envoy/deploy/scripts:__pkg__",
+    ],
 )
 
 # The Go sources a test of another package builds with the host go in this module
@@ -930,6 +959,17 @@ go_srcs(
     deps = [
         "//packages/envoy/cmd/dispatch",
     ],
+)
+
+# The paths of go_tree's files, each the same empty file (bazel/tree_names.bzl), for the census
+# tests of the code-rule analyzers, which stat each file or package directory a rule names and read
+# none of them: an edit to a file of the module leaves their keys as they were, and a file added,
+# moved or deleted changes each key.
+# keep
+tree_names(
+    name = "go_tree_names",
+    srcs = [":go_tree"],
+    visibility = ["//packages/envoy/internal/lint:__subpackages__"],
 )
 
 # The guides' layout target reads this package's architecture.

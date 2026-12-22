@@ -42,7 +42,8 @@
 # and two_builds_identity, each inside a check of its own, and start_server for each build. The
 # names a proof's own body reads — call, json_field, start_server and cleanup — are the ones
 # those parts already had. A proof that starts a third server through start_server, on a port
-# variable of its own left empty, holds that port first with two_builds_hold.
+# variable of its own left empty, holds that port first with two_builds_hold and stops that
+# keeper in its cleanup_hook: cleanup stops only the base's and the head's keepers.
 
 # shellcheck source-path=SCRIPTDIR source=rig.sh
 . "$root/scripts/e2e/lib/rig.sh"
@@ -100,8 +101,8 @@ two_builds_setup() {
   agent_token=''
   # A proof sets this to its own teardown function before anything can fail; cleanup runs it first.
   cleanup_hook=${cleanup_hook:-}
-  # The keeper of each held port by the port it holds (two_builds_hold), and the keepers' pids,
-  # which cleanup stops after the servers.
+  # The keeper of each held port by the port it holds (two_builds_hold), and the base's and the
+  # head's keepers' pids, which cleanup stops after the servers.
   declare -gA two_builds_kept=()
   base_port_keeper_pid=''
   head_port_keeper_pid=''
@@ -305,7 +306,8 @@ two_builds_fake_envoy() {
 # for the whole run, and start_server hands each server NAME starts on that port a copy of it, so
 # no client socket can take the port and a restart serves the same one. Between two servers the
 # port still listens and nothing answers: every poll of it carries a timeout (curl --max-time), as
-# await_start's do. Its keeper's pid is NAME_port_keeper_pid (keep_port), which cleanup stops.
+# await_start's do. Its keeper's pid is NAME_port_keeper_pid (keep_port); cleanup stops
+# base_port_keeper_pid and head_port_keeper_pid, and any other NAME's keeper is the caller's to stop.
 two_builds_hold() {
   keep_port "${1}_port_keeper" "$2"
   two_builds_kept[${!2}]=${1}_port_keeper
