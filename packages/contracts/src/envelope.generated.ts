@@ -29,7 +29,23 @@ roles: z.array(z.string()).optional()}).optional(),
 in_reply_to: z.string().min(1).optional(),
 supersedes: z.string().min(1).optional(),
 urgency: z.enum(["low","med","high","blocking"]).optional(),
-expects_reply: z.literal([false,"optional","required"]).optional()});
+expects_reply: z.literal([false,"optional","required"]).optional(),
+github_event: z.string().min(1).optional(),
+github_body: z.string().min(2).optional(),
+github_body_omitted: z.object({body_omitted: z.string().min(1),
+body_bytes: z.number().int().min(0),
+event: z.string().min(1),
+action: z.string().optional(),
+delivery: z.string().min(1),
+repository: z.string().min(1),
+object_id: z.string().optional(),
+object_name: z.string().optional(),
+number: z.string().optional(),
+head_sha: z.string().optional(),
+before: z.string().optional(),
+pusher: z.string().optional(),
+sender: z.string().optional(),
+head_subject: z.string().optional()}).optional()});
 export type Envelope = z.infer<typeof EnvelopeSchema>;
 
 export class UnsupportedEnvelopeFormatError extends Error {

@@ -804,7 +804,8 @@ type SubscribeResponse struct {
 	// RoleRefusals names each role of the request's HolderEpochs whose claim carries a later
 	// holder epoch than the one stated, and which this registration therefore did not renew.
 	// Absent where it refused none.
-	RoleRefusals []RoleEffectRefusal `json:"role_refusals,omitempty"`
+	RoleRefusals   []RoleEffectRefusal `json:"role_refusals,omitempty"`
+	SubagentDirect bool                `json:"subagent_direct,omitempty"`
 }
 
 // RoleEffectRefusal is one role an effect of a holder's request was refused on, in the
