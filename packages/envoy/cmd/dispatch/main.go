@@ -47,6 +47,8 @@ func runDispatch(startup *startupState) {
 	startup.startStoreLoops()
 	startup.startGitHubLoops()
 	waitIntakes := startup.startDelivery()
+	// An early return or panic before serving can bypass shutdown, so stop the delivery workers
+	// here too. If shutdown already waited for them, this returns at once.
 	defer stopIntakesOnExit(startup.cancel, waitIntakes)
 	startup.prepareServer()
 	startup.startLateBackgroundLoops()

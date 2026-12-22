@@ -14,7 +14,7 @@ func TestDefaultRepositoryIDsFillMakesOneBoundedBootPass(t *testing.T) {
 	seedExec(t, rig.db, "known repository ID", `insert into github_repository_visibility
 		(repository, repository_id, visibility, generation, validated_at) values ('Acme/Widgets', 44, 'PUBLIC', 0, now())`)
 	rig.github.run.Store(&testReportRunFixture{repositoryUnreadable: true})
-	RunDefaultRepositoryIDsFill(t.Context(), rig.deps)
+	rig.refreshDefaultRepositoryIDs(t)
 	if got := rig.github.repositoryReads.Load(); got != 3 {
 		t.Fatalf("boot pass read the unavailable repository %d times, want three attempts", got)
 	}
@@ -23,7 +23,7 @@ func TestDefaultRepositoryIDsFillMakesOneBoundedBootPass(t *testing.T) {
 		t.Fatalf("the unreadable repository left %d identity rows, err %v; want none", count, err)
 	}
 	rig.github.run.Store(&testReportRunFixture{})
-	RunDefaultRepositoryIDsFill(t.Context(), rig.deps)
+	rig.refreshDefaultRepositoryIDs(t)
 	var repo, owner int64
 	err := rig.db.Pool.QueryRow(t.Context(), `select repo_id, owner_id from project_default_repo_ids where project = 'ACME'`).Scan(&repo, &owner)
 	if err != nil || repo != 44 || owner != 11 {
@@ -37,7 +37,7 @@ func TestDefaultRepositoryIDsFillRefusesANameWithAKnownDifferentID(t *testing.T)
 	seedExec(t, rig.db, "legacy default repository", `update projects set default_repo = 'acme/widgets' where key = 'ACME'`)
 	seedExec(t, rig.db, "known repository ID", `insert into github_repository_visibility
 		(repository, repository_id, visibility, generation, validated_at) values ('Acme/Widgets', 45, 'PUBLIC', 0, now())`)
-	rig.served.fillDefaultRepositoryIDs(t.Context())
+	rig.refreshDefaultRepositoryIDs(t)
 	var refusal string
 	if err := rig.db.Pool.QueryRow(t.Context(), `select refusal from project_default_repo_ids where project = 'ACME' and repo_id is null and owner_id is null`).Scan(&refusal); err != nil {
 		t.Fatalf("the conflicting identity did not leave a refusal without IDs: %v", err)
@@ -65,7 +65,7 @@ func TestDefaultRepositoryIDsFillRefusesAKnownDifferentOwner(t *testing.T) {
 		update projects set default_repo = 'acme/widgets' where key = 'ACME';
 		insert into project_default_repo_ids (project, repo, repo_id, owner_id)
 			values ('OLDER', 'acme/widgets', 44, 12)`)
-	rig.served.fillDefaultRepositoryIDs(t.Context())
+	rig.refreshDefaultRepositoryIDs(t)
 	var refusal string
 	err := rig.db.Pool.QueryRow(t.Context(), `select refusal from project_default_repo_ids
 		where project = 'ACME' and repo_id is null and owner_id is null`).Scan(&refusal)

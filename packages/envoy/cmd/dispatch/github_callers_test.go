@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -454,9 +455,10 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		{"default_repository_ids_fill", "the boot pass that confirms default repository IDs", "default_repository_ids_fill", func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			done := make(chan struct{})
+			fill := specresults.NewDefaultRepositoryIDsFill(database.Pool, appCtx.GitHub(), slog.Default())
 			go func() {
 				defer close(done)
-				api.RunDefaultRepositoryIDsFill(ctx, appCtx.APIDeps())
+				fill.Run(ctx)
 			}()
 			defer func() {
 				cancel()

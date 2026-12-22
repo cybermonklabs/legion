@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
@@ -61,6 +62,12 @@ type testReportRig struct {
 	tokens uint64
 }
 
+func (rig *testReportRig) refreshDefaultRepositoryIDs(t *testing.T) {
+	t.Helper()
+	specresults.RefreshDefaultRepositoryIDs(t.Context(), rig.db.Pool, rig.deps.GitHub, rig.served.log(),
+		store.GitHubAuthorityChange{EveryRepository: true})
+}
+
 func newTestReportRig(t *testing.T) *testReportRig {
 	t.Helper()
 	return newTestReportRigWithDefault(t, true)
@@ -105,7 +112,7 @@ func TestADefaultRepositoryPinRequiresConfirmationToFollowNameReuse(t *testing.T
 			reused := run
 			reused.repositoryID, reused.attemptRepository, reused.headRepository = 45, 45, 45
 			rig.github.run.Store(&reused)
-			rig.served.fillDefaultRepositoryIDs(t.Context())
+			rig.refreshDefaultRepositoryIDs(t)
 			response = rig.post(t, reused, nil)
 			if response.Code != http.StatusForbidden || gateRefusalOf(response).Code != "REPOSITORY_NOT_THE_PROJECTS" {
 				t.Fatalf("intake after the background fill = %d %s, want 403 REPOSITORY_NOT_THE_PROJECTS", response.Code, response.Body.String())
