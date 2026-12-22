@@ -183,7 +183,6 @@ docker run --rm --name "$kind_cluster-driver" --network "container:$pg" --user "
   -e LEGION_E2E_BROKER_EXCHANGE_TOKEN_FILE="$kind_broker_exchange_token_file" -e LEGION_E2E_BROKER_DISPATCH_TOKEN_FILE="$kind_broker_dispatch_token_file" \
   -e LEGION_E2E_ISSUE_CREATE_PROJECT="$project" -e LEGION_E2E_ISSUE_CREATE_PERSON="$person" \
   -e LEGION_E2E_ISSUE_CREATE_CONTROLLER_POD="$controller_pod" -e LEGION_E2E_ISSUE_CREATE_CONTROL_NAMESPACE="$control_namespace" \
-  -e LEGION_E2E_ISSUE_CREATE_CONTROL_COMMIT="$control_commit" \
   -e LEGION_E2E_ISSUE_CREATE_CONTROL_DISPATCH="$work/bin/dispatch-control" -e LEGION_E2E_ISSUE_CREATE_CANDIDATE_DISPATCH="$work/bin/dispatch-candidate" \
   -e LEGION_E2E_SCOPE_OTHER_DAEMON_TOKEN_FILE="$other_daemon_token" -e LEGION_E2E_ISSUE_CREATE_SCOPE_BUNDLE="$scope_bundle" \
   -e LEGION_E2E_ISSUE_CREATE_SCOPE_CONTROL="$scope_control" \

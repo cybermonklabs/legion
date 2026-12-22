@@ -47,6 +47,10 @@ BASE_BIN=/path/to/bin/dispatch-base DISPATCH_BIN=/path/to/bin/dispatch-head BROK
 
 `--baseline-only` runs the matrix without source controls and explicitly does not report the whole approved check.
 
+`--scope` runs the receiver part of the [issue-create scope proof](issue-create-scope.md).
+It builds one Go driver, runs the source controls, then uses that driver for the clean person, agent-token and unnamed-pod cases.
+It uses the loopback PostgreSQL service and does not start kind or build a pre-migration producer.
+
 ## Credentials and operations
 
 `TestIssueCreateReceiverLive` uses `storetest.Empty` and `startDispatchProcessWith`, the same socket-holding process helper the two-build suite uses.

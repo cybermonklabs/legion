@@ -7,8 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"os/exec"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -22,7 +20,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-const scopeOtherProject = "ICOTHER"
+const (
+	scopeOtherProject = "ICOTHER"
+	scopePodClient    = "/etc/legion-issue-create/scope.js"
+)
 
 func TestIssueCreateScopeKind(t *testing.T) {
 	in := readIssueCreateInputs(t)
@@ -30,6 +31,11 @@ func TestIssueCreateScopeKind(t *testing.T) {
 	if bundle == "" {
 		t.Fatal("the scope proof requires its in-pod client bundle")
 	}
+	clientCode, err := os.ReadFile(bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	modelFiles := []kindPodModelFile{{name: "scope.js", mountPath: scopePodClient, contents: string(clientCode)}}
 	control := os.Getenv("LEGION_E2E_ISSUE_CREATE_SCOPE_CONTROL")
 	if control != "" {
 		if !t.Run("apply-caller-create-scope", func(t *testing.T) {
@@ -42,21 +48,8 @@ func TestIssueCreateScopeKind(t *testing.T) {
 	} else {
 		fmt.Println("SCOPE CONTROL apply-caller-create-scope: not run (the sub-workflow binding change is absent)")
 	}
-	t.Run("receiver-person-token-unnamed-pod", func(t *testing.T) {
-		root := proofCheckoutRoot(t)
-		command := exec.CommandContext(t.Context(), "bash", filepath.Join(root, "scripts/e2e/issue-create-receiver.sh"), "--scope-candidate")
-		command.Dir = root
-		command.Env = append(os.Environ(),
-			"DISPATCH_BIN="+in.candidateDispatch,
-			"BROKER_BIN="+filepath.Join(filepath.Dir(in.candidateDispatch), "cipherd"),
-			"ISSUE_CREATE_EVIDENCE_DIR="+filepath.Join(os.Getenv("ISSUE_CREATE_PRODUCTION_EVIDENCE_DIR"), "receiver"))
-		command.Stdout, command.Stderr = os.Stdout, os.Stderr
-		if err := command.Run(); err != nil {
-			t.Fatal(err)
-		}
-	})
 	t.Run("setting-on", func(t *testing.T) {
-		runIssueCreate(t, in, issueCreateArm{name: "scope-a", dispatch: in.candidateDispatch, namespace: "legion", bundle: bundle}, func(a *issueCreateLive) {
+		runIssueCreate(t, in, issueCreateArm{name: "scope-a", dispatch: in.candidateDispatch, namespace: "legion", modelFiles: modelFiles}, func(a *issueCreateLive) {
 			base := a.r.scratch.base
 			dispatchCall(t, base, http.MethodPost, "/api/v1/projects", map[string]string{"key": scopeOtherProject, "name": "Second scope proof project"}, nil)
 			a.scopeProjects(t, in.project, scopeOtherProject)
@@ -81,7 +74,7 @@ func TestIssueCreateScopeKind(t *testing.T) {
 				if other.exchangeTokenFile == "" {
 					t.Fatal("missing project B's daemon exchange identity")
 				}
-				runIssueCreate(t, other, issueCreateArm{name: "scope-b", namespace: "legion-other", bundle: bundle, board: a.r.scratch, front: a.front, controllerOnly: true}, func(b *issueCreateLive) {
+				runIssueCreate(t, other, issueCreateArm{name: "scope-b", namespace: "legion-other", modelFiles: modelFiles, board: a.r.scratch, front: a.front, controllerOnly: true}, func(b *issueCreateLive) {
 					b.scopeCredential(t, b.controller, scopeOtherProject, "issue-create")
 					b.scopeCreates(t, "6", b.controller, scopeOtherProject, "", http.StatusCreated)
 				})
@@ -101,7 +94,7 @@ func TestIssueCreateScopeKind(t *testing.T) {
 		})
 	}
 	t.Run("setting-off", func(t *testing.T) {
-		runIssueCreate(t, in, issueCreateArm{name: "scope-off", setting: "off", dispatch: in.candidateDispatch, namespace: "legion", bundle: bundle}, func(f *issueCreateLive) {
+		runIssueCreate(t, in, issueCreateArm{name: "scope-off", setting: "off", dispatch: in.candidateDispatch, namespace: "legion", modelFiles: modelFiles}, func(f *issueCreateLive) {
 			dispatchCall(t, f.r.scratch.base, http.MethodPost, "/api/v1/projects", map[string]string{"key": scopeOtherProject, "name": "Second scope proof project"}, nil)
 			f.scopeCredential(t, f.architect, in.project, "")
 			f.scopeCreates(t, "off-1", f.architect, in.project, "", http.StatusCreated)
@@ -221,7 +214,7 @@ func (f *issueCreateLive) scopeCreates(t *testing.T, number string, token claim.
 		path := "/api/" + version + "/issues"
 		title := "Scope proof " + number + " " + version
 		before, otherBefore := f.scopeList(t, project), f.scopeList(t, other)
-		command := fmt.Sprintf("bun /etc/legion-issue-create/scope.js %s %s '%s' %s", path, project, title, parent)
+		command := fmt.Sprintf("bun %s %s %s '%s' %s", scopePodClient, path, project, title, parent)
 		claim, result := f.scopeTurn(t, token, issueCreateStep{id: id, command: command})
 		after, otherAfter := f.scopeList(t, project), f.scopeList(t, other)
 		var calls []issueCreateRequest

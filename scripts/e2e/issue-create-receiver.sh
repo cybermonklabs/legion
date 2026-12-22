@@ -12,12 +12,12 @@ stage=prerequisites
 work=''
 started=$SECONDS
 baseline_only=false
-scope=''
+scope=false
 case "${1:-}" in
   '') ;;
   --baseline-only) baseline_only=true; shift ;;
-  --scope-controls|--scope-candidate) scope=${1#--scope-}; shift ;;
-  *) printf 'usage: bash scripts/e2e/issue-create-receiver.sh [--baseline-only|--scope-controls|--scope-candidate]\n' >&2; exit 2 ;;
+  --scope) scope=true; shift ;;
+  *) printf 'usage: bash scripts/e2e/issue-create-receiver.sh [--baseline-only|--scope]\n' >&2; exit 2 ;;
 esac
 [ "$#" -eq 0 ] || exit 2
 # shellcheck source-path=SCRIPTDIR source=lib/loopback-dsn.sh
@@ -84,7 +84,7 @@ absolute_binary() {
   printf '%s/%s\n' "$(cd "$(dirname "$1")" && pwd)" "$(basename "$1")"
 }
 stage=build
-if [ -n "$scope" ]; then
+if [ "$scope" = true ]; then
   base_bin=''
 elif [ -z "$base_bin" ]; then
   # A fetch with a depth only into a shallow checkout (lib/merge-base.sh): one into a developer's
@@ -117,7 +117,7 @@ run_case() {
     }
     export_databases
     export ISSUE_CREATE_BASE_BIN="$base_bin" ISSUE_CREATE_DISPATCH_BIN="$binary" ISSUE_CREATE_BROKER_BIN="$broker"
-    if [ -n "$scope" ]; then export ISSUE_CREATE_SCOPE_CASE="$label"; fi
+    if [ "$scope" = true ]; then export ISSUE_CREATE_SCOPE_CASE="$label"; fi
     export ISSUE_CREATE_EVIDENCE_DIR="$evidence/$label" TMPDIR="$work/tmp"
     cd "$root/packages/envoy/cmd/dispatch"
     "$work/bin/receiver.test" -test.v -test.run '^TestIssueCreateReceiverLive$' -test.timeout 12m
@@ -141,17 +141,7 @@ copy_control_sources() {
   mkdir "$work/source"
   (set -o pipefail; tar -C "$root" --exclude=.git --exclude=.jj --exclude=node_modules --exclude=.codegraph -cf - . | tar -x -C "$work/source") || fail 'copy receiver build inputs'
 }
-if [ "$scope" = candidate ]; then
-  stage='scope-candidate'
-  status=0
-  run_case candidate "$dispatch_bin" || status=$?
-  print_log "$evidence/candidate.log"
-  [ "$status" -eq 0 ] || fail "real-process scope candidate exited $status"
-  missing=$(go_tests_passed "$evidence/candidate.log" TestIssueCreateReceiverLive) || fail "$missing printed no PASS line"
-  run_end
-  exit 0
-fi
-if [ "$scope" = controls ]; then
+if [ "$scope" = true ]; then
   stage='scope-control-sources'
   copy_control_sources
   for control in no-refusal skip-v1 v1-only other-project pod-name fixed-session; do
@@ -191,6 +181,12 @@ if [ "$scope" = controls ]; then
     esac
     printf 'SCOPE CONTROL %s: PASS (%s)\n' "$control" "$probes"
   done
+  stage='scope-candidate'
+  status=0
+  run_case candidate "$dispatch_bin" || status=$?
+  print_log "$evidence/candidate.log"
+  [ "$status" -eq 0 ] || fail "real-process scope candidate exited $status"
+  missing=$(go_tests_passed "$evidence/candidate.log" TestIssueCreateReceiverLive) || fail "$missing printed no PASS line"
   run_end
   exit 0
 fi

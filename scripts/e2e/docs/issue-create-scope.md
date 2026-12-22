@@ -17,7 +17,7 @@ The first relaunch must keep the session; the second must have a different one.
 For writes from the pods, a client using the same broker library as `dispatch` sends the exact v1 and v2 requests, rather than letting the CLI select the API version.
 Each create event for these sessions must record a proven actor.
 
-The [receiver launcher](issue-create-receiver.md) drives (7), (8) and (10) on real Dispatch and broker processes.
+The [receiver launcher](issue-create-receiver.md) drives (7), (8) and (10) in `--scope` mode on real Dispatch and broker processes backed by the hosted runner's loopback PostgreSQL service.
 For (7) the person signs in through the fixture's OpenID Connect provider and the real `dispatch login --device` flow.
 For (8) the browser session mints the agent token through Dispatch's agent-token route and the token must hold `issue-create` without `person`.
 For (10) the fixture registers a fresh session for a synthetic pod of the controller's service account, but the cluster credential names a different pod.
@@ -31,9 +31,10 @@ The kind launcher also boots a fresh Dispatch with the setting off and repeats (
 ## Controls
 
 A control changes only the process it mutates, in a private source copy.
-The receiver runs controls (a)–(e) before the kind launcher and requires actual request and list evidence, not just a nonzero test exit.
+The receiver compiles one driver, runs controls (a)–(e), then runs its candidate with the same driver before the kind launcher starts.
+The controls require actual request and list evidence, not just a nonzero test exit.
 The single-route controls also require the unaffected route to keep refusing.
-Control (f) runs before the clean arms and reuses the child-view patch from the composed workflow proof.
+Control (f) runs before the clean kind arms and reuses the child-view patch from the composed workflow proof.
 It must fail `inline-view-created` with a scope refusal from the binding route and no new issue.
 On a tree without the sub-workflow binding route (no `scripts/e2e/controls/composed-workflows/apply-caller-create-scope.patch`), the job runs every other part and control (a)–(e), and prints `SCOPE inline-view NOT RUN` in place of the child-view assertion and control (f).
 Such a run shows those parts and never records `v-issue-create-scope`: the check is recorded only from a run of a tree that has the binding route, where the child-view assertion and control (f) ran.
@@ -66,5 +67,5 @@ gh workflow run e2e.yaml --repo cybermonklabs/legion --ref <branch> \
 ```
 
 The hosted runner builds the named head's worker image and runs all arms in one proof job.
-The evidence directory, `ISSUE_CREATE_SCOPE_EVIDENCE_DIR`, keeps the receiver controls' logs and the kind proof's trace, including the receiver's clean cases.
+The evidence directory, `ISSUE_CREATE_SCOPE_EVIDENCE_DIR`, keeps the receiver controls and candidate under `receiver/` and the kind proof's trace under `kind/`.
 It must not contain credentials or private keys.

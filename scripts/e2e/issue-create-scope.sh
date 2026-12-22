@@ -8,6 +8,6 @@ fi
 evidence=${ISSUE_CREATE_SCOPE_EVIDENCE_DIR:-$(mktemp -d "${TMPDIR:-${RUNNER_TEMP:-/tmp}}/issue-create-scope-evidence.XXXXXXXX")}
 mkdir -p "$evidence"
 status=0
-ISSUE_CREATE_EVIDENCE_DIR="$evidence/receiver" bash "$root/scripts/e2e/issue-create-receiver.sh" --scope-controls || status=$?
+ISSUE_CREATE_EVIDENCE_DIR="$evidence/receiver" bash "$root/scripts/e2e/issue-create-receiver.sh" --scope || status=$?
 ISSUE_CREATE_PRODUCTION_EVIDENCE_DIR="$evidence/kind" bash "$root/scripts/e2e/issue-create-production-kind.sh" --scope || status=$?
 exit "$status"
