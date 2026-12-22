@@ -96,8 +96,14 @@ if [ -z "$dispatch_bin" ]; then
   go -C "$root/packages/envoy" build -buildvcs=false -tags testhooks -o "$dispatch_bin" ./cmd/dispatch
 else dispatch_bin=$(absolute_binary "$dispatch_bin"); fi
 if [ -z "$broker_bin" ]; then
+  # Evidence run only: the broker at the parent of the commit that added BROKER_EXCHANGE_ISSUE_CREATE_PODS.
+  red_broker=240355f5bf3b278464bbf0792cc6660f561a8d37
+  fetch_base_commit "$root" "$red_broker" || fail 'cannot fetch the red broker commit'
+  mkdir "$work/red-broker"
+  (set -o pipefail; git -C "$root" archive "$red_broker" | tar -x -C "$work/red-broker") || fail 'cannot archive the red broker'
   broker_bin=$work/bin/broker
-  go -C "$root/packages/envoy" build -buildvcs=false -o "$broker_bin" ./cmd/cipherd
+  go -C "$work/red-broker/packages/envoy" build -buildvcs=false -o "$broker_bin" ./cmd/cipherd
+  printf 'red broker: %s, sha256 %s\n' "$red_broker" "$(sha256sum "$broker_bin" | cut -d' ' -f1)"
 else broker_bin=$(absolute_binary "$broker_bin"); fi
 # Compile the driver once. Controls replace only the real binary their patch mutates.
 go -C "$root/packages/envoy" test -c -tags e2e,testhooks -o "$work/bin/receiver.test" ./cmd/dispatch
