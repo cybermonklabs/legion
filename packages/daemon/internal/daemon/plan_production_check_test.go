@@ -728,8 +728,9 @@ func productionRecoveryRig(t *testing.T, configure ...func(*ownerStepsRig)) (*ow
 }
 
 // A look and a testing step can use the same tester claim, but only one task owns its failure.
-// After a delivered assessment pends, failing the later phase must hold that phase, not charge
-// the retired look. A due assessment wake must not retry the held phase worker.
+// After a delivered assessment pends, a later testing claim failure neither holds the testing
+// work nor charges the retired assessment. With launch_failure_limit set to 1, the first loss
+// stops automatic restarts of that entry. A due assessment wake must not retry the claim either.
 func TestAReassessmentDoesNotOwnItsTestersLaterPhaseFailure(t *testing.T) {
 	t.Parallel()
 	r, checks, tester, opening, id := productionRecoveryRig(t)
@@ -762,9 +763,9 @@ func TestAReassessmentDoesNotOwnItsTestersLaterPhaseFailure(t *testing.T) {
 	tester.closeConn()
 	tester.waitState(supervise.StateFailed)
 	checks.awaitProcessed(terminalSource, fmt.Sprintf("supervise:%s:%d:failed", tester.token, r.d.claim(tester.token).Generation))
-	held := checks.issueRow(r.key)
-	if held.Phase != phase.Held || held.Hold == nil || held.Hold.From != phase.Testing || held.NextChange != held.Generation {
-		t.Fatalf("same-role phase failure held the wrong work: %+v", held)
+	stands := checks.issueRow(r.key)
+	if stands.Phase != phase.Testing || stands.Hold != nil || stands.NextChange != stands.Generation {
+		t.Fatalf("same-role phase failure moved the wrong work: %+v", stands)
 	}
 	if after := readProductionCheck(t, r.st.Pool(), r.records, r.key); !reflect.DeepEqual(after, before) {
 		t.Fatalf("same-role phase failure was charged to the retired assessment: before %+v, after %+v", before, after)
@@ -796,10 +797,11 @@ func TestAReassessmentDoesNotOwnItsTestersLaterPhaseFailure(t *testing.T) {
 	})
 	if c := r.d.claim(tester.token); c.State != string(supervise.StateFailed) || c.Pending == nil ||
 		c.Pending.Phase != phase.Testing || c.Pending.ID != phaseWork.ID || !reflect.DeepEqual(c.Pending, phaseWork) {
-		t.Fatalf("an assessment wake retried the held phase worker: claim %+v, pending %+v, want %+v", c, c.Pending, phaseWork)
+		t.Fatalf("an assessment wake retried the failed phase worker: claim %+v, pending %+v, want %+v", c, c.Pending, phaseWork)
 	}
-	if now := checks.issueRow(r.key); now.Phase != phase.Held || now.Generation != held.Generation || now.NextChange != held.NextChange {
-		t.Fatalf("an assessment wake changed held phase work: %+v", now)
+	if now := checks.issueRow(r.key); now.Phase != phase.Testing || now.Hold != nil || now.Generation != stands.Generation ||
+		now.NextChange != stands.NextChange {
+		t.Fatalf("an assessment wake changed the failed phase work: %+v", now)
 	}
 }
 

@@ -145,6 +145,7 @@ runtime:
     context: legion-daemon@fixture-cluster
     session_store: postgres
     session_dsn_secret: SESSION_DSN_FIXTURE
+    capture_session_evidence: true
     scheduling:
       node_selector: {node.kubernetes.io/instance-type: m7i.xlarge}
       tolerations:

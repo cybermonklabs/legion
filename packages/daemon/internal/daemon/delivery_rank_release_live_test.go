@@ -279,7 +279,7 @@ func (p *deliveryRankProof) releaseRead(mode string) {
 func (p *deliveryRankProof) rankReaders(base, token string, since time.Time, wantCode int, verdict, counts string, keys ...string) {
 	p.t.Helper()
 	file := writeSecret(p.t, "release-token", token)
-	cmd := exec.CommandContext(p.t.Context(), p.legion, "rank-readers", "--dispatch-url", base, "--dispatch-token-file", file, "--since", since.Format(time.RFC3339Nano))
+	cmd := exec.CommandContext(testwait.Context(p.t), p.legion, "rank-readers", "--dispatch-url", base, "--dispatch-token-file", file, "--since", since.Format(time.RFC3339Nano))
 	out, err := cmd.CombinedOutput()
 	code := 0
 	var exit *exec.ExitError

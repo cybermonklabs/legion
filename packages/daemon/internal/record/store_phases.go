@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // phaseColumns is the columns of a phases row as scanPhase reads them, in its order.
@@ -83,6 +84,9 @@ const listedPhaseColumns = `issue, role, claim, handoff_commit, pass, handoff_re
 // rows whose issue is a record of project, as Assignments does, and reads no row of another
 // project's issue.
 func (s *Postgres) AllPhases(ctx context.Context, tx pgx.Tx, project string) (map[string][]PhaseRow, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(ctx, `select `+listedPhaseColumns+` from phases
 		where issue in (select key from issues where project = $1) order by issue, role, step_task, step_place`, project)
 	if err != nil {

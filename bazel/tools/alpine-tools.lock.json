@@ -22,6 +22,11 @@
       "x86_64": "42f4573799ffce0c7dd4954d2247eb882eb87360dc18637930624484ecfd1c90",
       "aarch64": "9d27f0e5e57b234e6d6a8a2b635ba82286e1dd441ea26c280aba4c8e416b4f60"
     },
+    "git-daemon": {
+      "version": "2.49.1-r0",
+      "x86_64": "1b5af30a6a7b0488aa151714aa6744f366403e21422501787658dc6da3dbd3f8",
+      "aarch64": "5aae845095d4d1ee29466684b9538d4a45a2271e4ace5b1b631253d43a00fd9c"
+    },
     "git-init-template": {
       "version": "2.49.1-r0",
       "x86_64": "b8d9dc864aa8c68e93d1cc80d069d56f1ebbed9e8bd90a5fd9a6f2d183258fcc",

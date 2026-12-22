@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // A provider error's take-back whose write the store does not take, where the store goes on taking
@@ -196,7 +197,7 @@ func TestABusyRefusalsTakeBackTheStoreRefusedSurvivesARestart(t *testing.T) {
 	h.store.fail("PutDelivery", errBoom)
 	gated.FailPrompt(busyRefusal())
 	gated.release <- struct{}{}
-	h.m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 	wantTakeBackPending(h, task)
 	// No connection takes the send the turn's end makes, so the task waits for the next one.
 	h.conns.Remove(h.token)

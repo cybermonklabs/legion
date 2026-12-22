@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-const noAttributionReason = "no source names an issue Dispatch holds"
+const noAttributionReason = "no source names an issue of the pull request's repository"
 
 // attributedTo is the verdict both judges of a pull request's issue give from what they read: the
 // head write (headAttribution) and the walk of the stored rows (AttributePullRequests). It credits

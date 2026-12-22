@@ -634,13 +634,14 @@ theorem KeepsDone.holdRetro {a x : Stepping} {ti : Nat} {t : Task} {hold : Retro
     | (split <;> exact TaskOK.notDone ht rfl (by dsimp only; decide))
 
 theorem KeepsDone.awaitChildren {a x : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : KeepsDone a x) (ht : TaskOK a.s ti t) : KeepsDone a (awaitChildren x ti t mb c n) := by
+    {reason : String} (h : KeepsDone a x) (ht : TaskOK a.s ti t) :
+    KeepsDone a (awaitChildren x ti t mb c n reason) := by
   ok_unfold [Workflow.awaitChildren]
   repeat' kd_step
   all_goals exact TaskOK.notDone ht rfl (by dsimp only; decide)
 
-theorem KeepsDone.holdsStart {a x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : KeepsDone a x) (ht : EnterOK a t) : KeepsDoneP a (holdsStart x t mb c n) := by
+theorem KeepsDone.holdsStart {a x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice} {reason : String}
+    (h : KeepsDone a x) (ht : EnterOK a t) : KeepsDoneP a (holdsStart x t mb c n reason) := by
   have hti : TaskOK a.s (taskIndex x.s.tasks t.id).1 t := by rw [h.index]; exact ht
   show KeepsDoneP a _
   ok_unfold [Workflow.holdsStart]
@@ -664,14 +665,15 @@ theorem KeepsDone.waitAgent {a x : Stepping} {t : Task} {step : LineStep} {start
 
 theorem KeepsDone.enterReady {a x : Stepping} {t : Task} {step : LineStep} {claim reason : String}
     {movedBack fromAgent : Bool} {carried : Handoff} {ended : Notice} {failed : FailedInput} (h : KeepsDone a x)
-    (ht : EnterOK a t) : KeepsDone a (enterReady x t step claim movedBack carried reason ended fromAgent failed) := by
+    (ht : EnterOK a t) : KeepsDone a (enterReady x t step claim movedBack carried reason ended fromAgent failed fresh) := by
   ok_unfold [Workflow.enterReady]
   dsimp only
   repeat' kd_step
   all_goals exact ht
 
 theorem KeepsDone.enter {a x : Stepping} {t : Task} {movedBack : Bool} {carried : Handoff} {reason : String}
-    {ended : Notice} (h : KeepsDone a x) (ht : EnterOK a t) : KeepsDone a (enter x t movedBack carried reason ended) := by
+    {ended : Notice} {fresh : Bool} (h : KeepsDone a x) (ht : EnterOK a t) :
+    KeepsDone a (enter x t movedBack carried reason ended fresh) := by
   ok_unfold [Workflow.enter]
   repeat' kd_step
   all_goals first

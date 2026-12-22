@@ -405,12 +405,17 @@ func tickRuntime(t *testing.T, pool *store.Pool, client dispatch.Client) *workfl
 // tickRuntimeIn is tickRuntime for the daemon of project.
 func tickRuntimeIn(t *testing.T, pool *store.Pool, client dispatch.Client, project string) *workflowRuntime {
 	t.Helper()
+	return tickRuntimeWithStore(t, pool, client, project, record.NewStore())
+}
+
+func tickRuntimeWithStore(t *testing.T, pool *store.Pool, client dispatch.Client, project string, postgres *record.Postgres) *workflowRuntime {
+	t.Helper()
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	records := record.Store(projectRecords{Store: record.NewStore(), project: project})
+	records := record.Store(projectRecords{Store: postgres, project: project})
 	engine := workflow.New(records, workflow.Config{Project: project, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
 	admission := admit.New(records, engine, 1, project, log)
 	return &workflowRuntime{
-		pool: pool, records: records, admission: admission,
+		pool: pool, records: records, recordStore: postgres, admission: admission,
 		handlers:        []intake.Handler{blockers.NewMirror(records, project), engine, admission},
 		dispatch:        client,
 		dispatchProject: project, bootID: "test-boot", log: log,

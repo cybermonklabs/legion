@@ -395,8 +395,8 @@ def tree_checks_targets():
     # None of the tree's lint checks carries a class tag, so each runs in test-arm64. The two checks
     # that ask Bazel about the tree (the image trigger check and the test inventory) are no target,
     # since a Bazel test cannot run Bazel: they are steps of ci.yaml's targets job. The Gazelle diff
-    # is //:gazelle_test, the gofmt check is one target a Go module (gofmt-check.sh says which), and
-    # the names census and the editor import check are targets of //packages/dispatch.
+    # is //:gazelle_test, Go formatting targets run bazel/go/gofmt-check.sh, and the names census
+    # and the editor import check are targets of //packages/dispatch.
 
     for name, command in _TREE_CHECKS.items():
         tool_harness_test(

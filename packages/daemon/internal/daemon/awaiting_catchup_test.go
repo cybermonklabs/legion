@@ -198,7 +198,7 @@ func bootCatchUp(t *testing.T, w *workflowRuntime) error {
 	if err := store.Transact(context.Background(), w.pool, func(ctx context.Context, tx pgx.Tx) error { return w.holdForCatchUp(context.Background(), tx) }); err != nil {
 		t.Fatalf("hold the roots to catch up: %v", err)
 	}
-	if err := w.catchUpAwaiting(context.Background()); err != nil {
+	if err := w.catchUpAwaiting(testwait.Context(t)); err != nil {
 		return err
 	}
 	drainFixtureRank(t, w.pool, w.admission, w.dispatch, w.engine, w.admission)

@@ -10,6 +10,15 @@ on:
         description: Main commit admitted by the production release gate
         type: string
         required: true
+    # required: GitHub refuses a call that does not pass them, at startup.
+    # why: .github/ci-notes/release.md#why-the-jobs-that-read-a-secret-run-on-the-release-environment
+    secrets:
+      DEPLOY_KEY:
+        description: The release Environment's deploy key, which release_publish's tag push uses
+        required: true
+      PRIVATE_NAME_TERMS:
+        description: The release Environment's private-name list, which release_names checks the notes against
+        required: true
   workflow_dispatch:
     inputs:
       request_id:

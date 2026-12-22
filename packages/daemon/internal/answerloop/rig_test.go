@@ -490,9 +490,16 @@ func (r *rig) receive(h intake.Handoff) {
 // drain works every question the loop can work now, each conversation's in order.
 func (r *rig) drain() {
 	for range 3 {
-		r.loop.schedule(r.ctx)
-		r.loop.workers.Wait()
+		r.scheduleOnce()
 	}
+}
+
+// scheduleOnce runs one schedule of the loop and waits, within testwait's span, for the workers
+// it started to end.
+func (r *rig) scheduleOnce() {
+	r.t.Helper()
+	r.loop.schedule(r.ctx)
+	testwait.Returns(r.t, "the loop's workers of one schedule to end", r.loop.workers.Wait)
 }
 
 // questions is every question the store holds, by id.

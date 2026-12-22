@@ -1,0 +1,5 @@
+kind: Changed
+body: The Dispatch OpenAPI descriptions of role-holder publication, result recording, issue creation, and proven sessions explain that, with proven sessions on, a role holder grants authority only after the daemon publishes it with its own credential.
+time: 2026-12-22T15:19:18Z
+custom:
+  Issue: INFRA-3570
