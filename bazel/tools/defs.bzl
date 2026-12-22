@@ -50,6 +50,15 @@ TOOLS = {
         },
         data = ["//:bun_install_inputs"],
     ),
+    # A test's Go subprocess runs cgo with this compiler and its own headers and runtime.
+    "cc": struct(
+        files = {
+            "CC": "//bazel/tools:zig-cc.sh",
+            "LEGION_ZIG": "//bazel/tools:zig",
+        },
+        data = ["//bazel/tools:zig_lib"],
+        env = {"CGO_ENABLED": "1"},
+    ),
     "changie": struct(path = ["//bazel/tools:changie"]),
     "claude": struct(path = ["//bazel/tools:claude"], files = {"LEGION_TEST_CLAUDE": "//bazel/tools:claude"}),
     "codex": struct(path = ["//bazel/tools:codex"], files = {"LEGION_TEST_CODEX": "//bazel/tools:codex"}),
@@ -62,6 +71,10 @@ TOOLS = {
     # (.github/ci-tools.yaml's gh row), which the stand-in GitHub's tests and the answer proof run:
     # on PATH and in LEGION_TEST_GH, the variable those tests read it from (testbin.GH).
     "gh": struct(path = ["//bazel/tools:gh"], files = {"LEGION_TEST_GH": "//bazel/tools:gh"}),
+    "git": struct(
+        path = ["//bazel/tools:git"],
+        files = {"LEGION_TEST_GIT": "//bazel/tools:git"},
+    ),
     "go": struct(
         path = ["//bazel/tools:go"],
         files = {"LEGION_GO_PROXY": "@go_module_proxy//:proxy"},
@@ -107,6 +120,7 @@ TOOLS = {
         dirs = {"PGBIN": "//bazel/postgres:bin_postgres"},
         data = ["//bazel/postgres:postgres"],
     ),
+    "prepush_strace": struct(files = {"LEGION_PREPUSH_STRACE": "//bazel/tools:prepush_strace"}),
     "pulumi": struct(path = ["//bazel/tools:pulumi"]),
     # PyYAML for the runner's python3: PYTHONPATH names the repository's root, which holds the
     # yaml package, so `import yaml` reads the release its row pins and no host copy.
@@ -138,10 +152,8 @@ TOOLS = {
     "source_tree_git": struct(env = {"LEGION_SOURCE_TREE": "git"}),
     "sqruff": struct(path = ["//bazel/tools:sqruff"]),
     "squawk": struct(path = ["//bazel/tools:squawk"]),
-    # Ubuntu 24.04's tmux with the libevent and libutempter it links (bazel/deb, the tmux package):
-    # its wrapper's directory first on PATH, so `tmux` answers with the pinned build, whose host
-    # libraries the repository's host-runtime.json keys, and in LEGION_TEST_TMUX, the variable
-    # pi-envoy's tmux place test reads the tmux it runs from.
+    # Ubuntu 24.04's tmux and the pinned libraries its wrapper loads (bazel/deb).
+    # The wrapper comes first on PATH and LEGION_TEST_TMUX names that same runfile.
     "tmux": struct(path = ["@tmux//:tmux"], files = {"LEGION_TEST_TMUX": "@tmux//:tmux"}),
     # The uv the worker image ships, pinned by its Dockerfile's ARG UV_VERSION and ARG UV_SHA256
     # (.github/ci-tools.yaml's uv row), which the cache-inode proof of internal/runtime/sandbox

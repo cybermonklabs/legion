@@ -38,7 +38,10 @@
 # `--- PASS: TEST (` line, which go_tests_passed (lib/go-tests-passed.sh) reads, since a driver
 # that skipped, or whose -test.run matched no test, exits 0 too. It runs under the test binary's
 # own deadline TIMEOUT (a Go duration; 20m when the caller gives none, or gives it empty):
-# approved-version-news.sh's part two runs real model sessions for longer than that. The driver
+# approved-version-news.sh's part two runs real model sessions for longer than that. A caller that
+# sets driver_timeout_flag before the call has the driver check ask the driver instead, once it is
+# built or handed over: the check runs DRIVER with that one flag and takes what it prints as
+# TIMEOUT, and fails when the driver exits non-zero (check-states.sh's -states.bound). The driver
 # check builds with STAMP when the caller gives one
 # (build_daemon_driver's second argument); a handed DRIVER uses its caller's stamp.
 #
@@ -302,6 +305,13 @@ live_daemon_proof() {
     fi
   else
     note "the caller built $driver with -tags e2e and handed it over; this check builds nothing"
+  fi
+  if [ -n "${driver_timeout_flag:-}" ]; then
+    # -test.count=1 comes first, as in the proof's own start below, so the word after the driver's
+    # name is no file a `source` could read (lib/source-scan.ts); the driver parses it and then
+    # exits at the caller's flag, before any test runs.
+    timeout=$("$driver" -test.count=1 "$driver_timeout_flag") || fail "the driver did not print its deadline ($driver_timeout_flag)"
+    note "the driver's $driver_timeout_flag gives the deadline $timeout"
   fi
   pass
 
