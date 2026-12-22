@@ -533,7 +533,7 @@ theorem stepAt_attests {X : Task} {p : Int64} (hok : (stepAt X p).2 = true) (ha 
 /-- An id an attester's step reads: the attester has an attesting step, and the id is one `attestedPass` reads. -/
 theorem attests_of_mem {s : State} {X : Task} {p : Int64} {id : String} (h : id ∈ attestedInputs s X p) :
     X.line.any (fun step => step.attests) = true ∧ id ∈ readsOf s X := by
-  unfold attestedInputs at h
+  simp only [attestedInputs_eq] at h
   split at h
   · simp at h
   · generalize hst : stepAt X p = st at h

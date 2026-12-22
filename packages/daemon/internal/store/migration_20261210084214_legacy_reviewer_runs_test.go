@@ -361,6 +361,7 @@ func TestTheLegacyReviewerRunsMigrationServesTheEarlierReviewDecision(t *testing
 	store.ApplyVersion(t, st, store.SavedStartPullVersion)
 	store.ApplyVersion(t, st, store.PullRequestDraftVersion)
 	store.ApplyVersion(t, st, store.CoreAgentWaitVersion)
+	store.ApplyVersion(t, st, store.StartFreshVersion)
 	store.ApplyVersion(t, st, store.EndedUnmergedVersion)
 	store.ApplyVersion(t, st, store.VerifyingOverVersion)
 	store.ApplyVersion(t, st, store.CarriedTaskAttestationsVersion)

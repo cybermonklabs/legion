@@ -100,7 +100,9 @@ func poolBeforeTheLegacyWaitConversion(t *testing.T) (*pgxpool.Pool, *store.Stor
 	}
 	widened := false
 	for _, migration := range all {
-		if migration.Version >= legacyWaitConversionStamp && !seedReadColumns[migration.Version] {
+		// The current record writer also needs start_fresh to seed the pre-conversion rows.
+		if migration.Version >= legacyWaitConversionStamp && !seedReadColumns[migration.Version] &&
+			!strings.HasSuffix(migration.Name, "_start_fresh.up.sql") {
 			continue
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
