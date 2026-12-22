@@ -336,10 +336,26 @@ sandbox, worker, out-of-memory, timeout or lost-input failure, an internal error
 adds later. A member's own compile
 error still names that member, and the comment on its issue prints the failing action's log line.
 One rule marks the whole file infrastructure, so it names no member and the cause is unknown: the
-leg's Bazel exit was other than 0, 1 or 3, so not every target ran to a result, or a target of the
-leg's verdict failed to build with an infrastructure class, no class or no log line. The writer
-reads every target of the verdict for it, before it leaves out a target whose inputs did not read
-whole and before it cuts the file to the reader's limit, so neither can drop the mark. In GitHub's
+leg's Bazel exit was other than 0, 1 or 3, so not every target ran to a result; a target of the
+leg's verdict failed to build, and the kernel's out-of-memory killer ended a process while the
+leg's Bazel run lasted, by the machine's count (`/proc/vmstat` `oom_kill`) or the job cgroup's
+(`memory.events` `oom_kill`), or neither count read; or a target of the leg's verdict failed to
+build with an infrastructure class, a spawn a signal ended (exit 128 or more), no class or no log
+line. The out-of-memory killer can end the compiler or linker that rules_go's builder runs, and
+the builder then exits 1, as it does for a compile error, so only the kernel's count tells the two
+apart. `ci-leg.sh` reads both counts before and after the run. Before the first reading it plants
+one kill, `tail /dev/zero` in a 32 MiB systemd scope. Where the kill ran, a count it does not raise
+by 1 reads as unread. Where it cannot run, as in test-browser's job container, which has no
+systemd, the counts are used as read, and the file records `oom_control: not_run (exit N)` beside
+them: that count is the same kernel counter that the other legs prove each run. The scope lies
+outside the job cgroup, so on a hosted runner the job cgroup's count reads as unread, and the
+machine's count is the one that decides. The step logs whether
+systemd-oomd or earlyoom runs, since their kills raise neither count. The out-of-memory counts
+mark no file whose failures are all failed tests: R5 names the member a failed test reaches. A
+test that the out-of-memory killer ends directly still names the member whose change reaches it.
+The file records each count's rise as `oom_kills`, null where it could not be read. The writer
+reads every target of the verdict for the rule, before it leaves out a target whose inputs did not
+read whole and before it cuts the file to the reader's limit, so neither can drop the mark. In GitHub's
 merge queue, ci-ok reads the same file, so an infrastructure failure that no member reaches fails
 ci-ok, and GitHub removes the group's pull request from the queue rather than merge it on a run
 that did not test it.
@@ -661,14 +677,17 @@ UTC date in `YYYY-MM-DD` form. The [HTTP API reference](/legion/dispatch/referen
 from the operation descriptions and response schemas:
 
 - `GET /api/v2/merge-bot/groups` reads proposals on that day, oldest first, including N and fixed
-  left-out reasons. Issue rank and check details require access to the linked project.
+  reasons for omitted pull requests. For `stack_not_proven`, `own_readiness` gives `ready` or a
+  readiness reason such as `ci_ok_not_passed`. Older rows omit the field. Issue rank and check
+  details require access to the linked project.
 - `GET /api/v2/merge-bot/shadow` compares proposals with actual merge-group runs and queue reads.
   A run's cause comes from its run-cause record. Agreement needs the same base and ordered member
   heads. Missing membership, entry evidence or tests does not imply agreement.
 - `GET /api/v2/merge-bot/staging` reads stagings started on that day, including later pushes and
-  terminal updates. It returns an empty list when none started. Departure test details and issue
-  comment links require visibility of the linked project; this is not a blanket redaction of
-  retry target/key fields. The operator's
+  terminal updates; with `by=ended` it reads instead the stagings that ended on that day, whatever
+  day they started. It returns an empty list when none started (or ended). Departure test details
+  and issue comment links require visibility of the linked project; this is not a blanket
+  redaction of retry target/key fields. The operator's
   `dispatch merge-bot-staging --repo acme/widgets --day 2026-12-07 --json` prints the wire answer.
 - `GET /api/v2/merge-bot/tree-checks` reads stored tested-tree check intents created on that day,
   including later phase updates. The bot creates no tree check; the route returns an empty list
@@ -715,24 +734,29 @@ and the time it decided, and every Dispatch process deletes the rows older than 
 `GET /api/v2/merge-window/decisions?repo=owner/name&day=YYYY-MM-DD` reads that UTC day's rows,
 oldest first. A change of an issue's design gates appends no Dispatch event, so
 `design_gate_changes` records it, and `GET /api/v2/design-gate-changes?day=YYYY-MM-DD` reads that
-UTC day's changes of the issues the caller may see, oldest first. Both routes write nothing.
+UTC day's changes of the issues the caller may see, oldest first. A write of a plan or of an
+acceptance run appends none either: `GET /api/v2/workflow-changes?day=YYYY-MM-DD` reads each such
+write of that UTC day, its node, `plan` or `acceptance`, its issue and the time Dispatch stamped
+it with, for the issues the caller may see, oldest first. These routes write nothing.
 
 ## Operator checks
 
-`merge-bot-check --help` lists its seven subcommands. Each subcommand's `--help` describes its
+`merge-bot-check --help` lists its subcommands. Each subcommand's `--help` describes its
 inputs, evidence and refusal rules. Exit statuses are 0 PASS, 1 FAIL, 2 invalid arguments and
 3 UNKNOWN for unreadable or empty evidence. `--from-file` reads recorded JSON and `--record`
 retains the collected evidence, including an unsuccessful check.
 
-- `required-set` checks the exact required-check set in the repository ruleset (`ci-ok`,
-  `pr-title` and `merge-bot`, with `Legion verification` once it is required),
-  each check pinned to the App that posts it, a bypass list that lets only the repository Admin
-  role bypass, through a pull request, that the ruleset has no merge queue, no strict
-  up-to-date policy, a linear-history rule, squash as its one merge method and an approving
-  review until `Legion verification` is required, that no `merge_queue` or `workflows` rule or
-  classic branch protection applies to `main` beside it, and
-  that `ci.yaml` on `main`, bound to its git blob hash, keeps the `merge_group` trigger that the
-  rollback needs.
+- `required-set` checks that ruleset 12331919 requires `ci-ok` and `pr-title`
+  from App 15368 and `merge-bot` from App 5341240. It accepts `Dispatch verification`
+  from App 5341305. The ruleset must require one approving review with or without
+  `Dispatch verification`, or zero approving reviews with `Dispatch verification`.
+  With zero approving reviews, both the ruleset and the rules GitHub applies to `main`
+  must require the check from App 5341305.
+  The check also requires that only the repository Admin role can bypass the ruleset, through a
+  pull request. It checks for linear history and squash-only merges, no strict up-to-date policy,
+  no `merge_queue` or `workflows` rule, and no required status checks from classic branch
+  protection. It verifies `ci.yaml` on `main` by its git blob hash and checks that it still has
+  the `merge_group` trigger for rollback.
 - `staging` checks the bound ref/SHA, attempt-1 jobs, required work and shared-cache evidence.
 - `writer` checks that every commit that landed on `main` on a UTC day (by its pull request's
   `merged_at`, not its committer date) is the squash commit of a layer of a journal row the bot
@@ -743,6 +767,8 @@ retains the collected evidence, including an unsuccessful check.
   day, which GitHub's `main` must hold.
 - `goal` checks group timing, cancellations and new failures on exact landed trees.
 - `private-names` checks recorded groups for incorrect omissions caused by the private-name scan.
+- `verdict-time` checks that Dispatch decides each event that can change a verdict within 30
+  seconds at the 95th percentile, reading each event from GitHub or Dispatch, not the journal.
 
 `dispatch merge-bot-shadow` and `dispatch merge-bot-staging` read one repository and UTC day.
 Their `--json` option prints the complete wire record. These commands write nothing to GitHub.

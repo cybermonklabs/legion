@@ -17,8 +17,8 @@
               "integration_id": 15368
             },
             {
-              "context": "Legion verification",
-              "integration_id": 5341240
+              "context": "Dispatch verification",
+              "integration_id": 5341305
             },
             {
               "context": "merge-bot",
@@ -62,8 +62,8 @@
             "integration_id": 15368
           },
           {
-            "context": "Legion verification",
-            "integration_id": 5341240
+            "context": "Dispatch verification",
+            "integration_id": 5341305
           },
           {
             "context": "merge-bot",
