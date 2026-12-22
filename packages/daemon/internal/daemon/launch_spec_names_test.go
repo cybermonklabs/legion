@@ -37,8 +37,9 @@ const launchSpecNamesList = "../runtime/tmux/testdata/launch_spec_names.txt"
 // GIT_CONFIG_VALUE_<n> a builder carried would be read as its class. The secrets are the launch
 // secrets (launchSecrets) with each of them configured. A builder adding or dropping a name changes
 // this inventory and the runtime.tmux table.
+//
+//nolint:paralleltest // it sets the stall limits in the whole process's environment (t.Setenv).
 func TestTheTmuxRuntimesListOfLaunchSpecNamesIsWhatTheBuildersCarry(t *testing.T) {
-	// Not parallel: it sets the stall limits in the whole process's environment (t.Setenv).
 	for _, name := range stallLimitVariables {
 		t.Setenv(name, "1")
 	}
