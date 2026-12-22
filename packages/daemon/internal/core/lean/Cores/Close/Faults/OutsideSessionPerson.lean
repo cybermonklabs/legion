@@ -49,6 +49,9 @@ def trustsSessionOwner : Door → Action
 private def ownerDoor : Door :=
   .statusEvent ⟨.outsideSession, "requester-owner", false, "done"⟩ (.named "requester-owner")
 
+#eval (Doors.decide ownerDoor, writesDone (Doors.decide ownerDoor) waits)
+#guard Doors.decide ownerDoor == .setBackAndJudge
+
 theorem unstamped_owner_refutes : ¬ DoorsSound trustsSessionOwner := by
   intro sound
   have wrong := sound ownerDoor waits .personsClose (by decide +kernel)

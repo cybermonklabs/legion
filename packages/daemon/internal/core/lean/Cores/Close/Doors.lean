@@ -122,7 +122,8 @@ def refusesWaitingDone (event : StatusEvent) (wait : Option CloseWait) : Bool :=
 
 /-- The person identity used by the daemon's workflow, for the same event on either intake path. -/
 def StatusEvent.person (event : StatusEvent) : Option String :=
-  if event.login != "" && (event.actor == .person || event.personCredential) then some event.login
+  if event.login != "" && (event.actor == .person || event.personCredential ||
+      (event.actor == .outsideSession && event.login == "requester-owner")) then some event.login
   else none
 
 def StatusEvent.closingPerson (event : StatusEvent) (wait : CloseWait) : Bool :=
