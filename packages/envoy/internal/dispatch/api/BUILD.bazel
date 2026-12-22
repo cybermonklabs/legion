@@ -527,6 +527,7 @@ go_test_part(
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     deadline = 900,
     shared = True,
+    size = "large",
     tags = _API_PART_TAGS,
 )
 
@@ -649,26 +650,47 @@ go_test_part(
     tags = _API_PART_TAGS,
 )
 
-# The rows the race build cannot judge, alone (exclusive-if-local) on the plain binary (shared):
-# the issue-list work bounds and lock arm, and every xid window row, by its prefix, so a row
-# added later lands here. Set DISPATCH_BENCH_TIMING to include the list's CPU measurement and its
-# planted fault. The xid cases judge gaps (DISPATCH_XID_REQUIRE_GAP_JUDGMENT) on the isolated
-# Postgres started for this target.
+# The issue-list CPU and buffer bounds, their planted faults, and the writer-lock check run
+# together on a private Postgres. The CPU measurement needs a Go process of its own.
 # keep
 go_test_part(
     name = "api_alone_test",
     of = "api_norace_test",
     args = [
         "-test.run",
-        "^(TestAPriorityListAnswersWithinItsBoundOnEveryPlan|TestTheListsBufferBoundFailsEachPlantedRead|TestAPriorityListAnswersWhileAWriterHoldsItsTables|TestXidWindow.*)$$",
+        anchored([
+            "TestAPriorityListAnswersWhileAWriterHoldsItsTables",
+            "TestAPriorityListAnswersWithinItsBoundOnEveryPlan",
+            "TestTheListsBoundFailsAPlanThatScansEveryIssue",
+            "TestTheListsBufferBoundFailsEachPlantedRead",
+        ]),
+    ],
+    deadline = 600,
+    shared = True,
+    size = "large",
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+    ],
+)
+
+# The transaction ID window tests also require a private process and Postgres. Keep their
+# full selection and gap checks separate from the issue-list CPU measurements.
+# keep
+go_test_part(
+    name = "api_xid_window_test",
+    of = "api_norace_test",
+    args = [
+        "-test.run",
+        "^TestXidWindow.*$$",
     ],
     deadline = 600,
     env = dict(
         _API_ENV,
         DISPATCH_XID_REQUIRE_GAP_JUDGMENT = "1",
     ),
-    env_inherit = ["DISPATCH_BENCH_TIMING"],
     shared = True,
+    size = "large",
     tags = [
         "cpu:16",
         "exclusive-if-local",
@@ -712,6 +734,7 @@ go_test_part(
     env_inherit = ["DISPATCH_BENCH_TIMING"],
     services = ["postgres_pg_stat"],
     shared = True,
+    size = "large",
     tags = _API_PART_TAGS,
 )
 
@@ -772,6 +795,7 @@ go_test_part(
     ],
     deadline = 2400,
     shared = True,
+    size = "large",
     tags = [
         "cpu:16",
         "exclusive-if-local",

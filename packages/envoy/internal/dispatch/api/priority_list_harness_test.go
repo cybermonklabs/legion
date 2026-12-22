@@ -22,6 +22,7 @@ import (
 // sent, a server whose one connection runs every statement under a forced plan, and that
 // statement's plan and counts on that connection. Its readers are
 // TestAPriorityListAnswersWithinItsBoundOnEveryPlan,
+// TestTheListsBoundFailsAPlanThatScansEveryIssue,
 // TestTheListsBufferBoundFailsEachPlantedRead,
 // TestAPriorityListAnswersWhileAWriterHoldsItsTables,
 // TestAPriorityListAnswersAsTheMergeBaseAnswers,

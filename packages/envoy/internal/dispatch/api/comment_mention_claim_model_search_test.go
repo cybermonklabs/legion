@@ -134,7 +134,8 @@ func (r *cmRun) key() []byte {
 	// Each attempt's lost count is keyed as how many re-reads in flight named it under another
 	// count, which is all claimKnown and rereadUnsure compare. The sender holds only the two
 	// comments' attempts, so each is keyed in the comments' order.
-	reads := r.readsInFlight()
+	var readBuffer [8]*cmRead
+	reads := r.readsInFlight(readBuffer[:0])
 	k.int(len(r.sender.held))
 	written := 0
 	for c := range cmComments {

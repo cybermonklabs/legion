@@ -35,8 +35,7 @@ func newCmRun(v cmVariant, periods int, tracing bool) *cmRun {
 	// already end the run.
 	r := &cmRun{
 		v: v, slots: periods * cmSlots, stop: stop, done: make(chan struct{}), tracing: tracing,
-		arrivals: make(chan cmArrival, 2), locks: make(chan cmLockArrival, 2), tries: map[int]*cmTry{},
-		sweeps: map[int]*cmSweep{},
+		arrivals: make(chan cmArrival, 2), locks: make(chan cmLockArrival, 2),
 	}
 	arrive := func(a cmArrival) bool {
 		select {
