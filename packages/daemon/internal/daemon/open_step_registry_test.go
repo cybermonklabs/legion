@@ -23,7 +23,9 @@ import (
 
 // Both registered plans name a role that only the second step of task a needs.
 // The first case drops a deployment role; the second drops a listed model of a
-// plan role. In neither case should a task fail before that step is due.
+// plan role. In neither case should a task fail before that step is due. Task c,
+// `tester`, needs a and b, so the plan has the one last task this release takes
+// (plan.Supported's single sink).
 func TestTheDaemonKeepsOpenStepsWhenADeploymentDropsARoleOrModel(t *testing.T) {
 	t.Parallel()
 	logs := &syncBuffer{}
@@ -55,8 +57,8 @@ func checkOpenStepRegistry(t *testing.T, logs *syncBuffer, missing string) {
 	r := newTasksRigWith(t, tasksRigOptions{dispatchEvents: true, roles: roles, models: models, logs: logs})
 	defer func() { r.d.stop() }()
 	(&planRolesRig{ownerStepsRig: r.ownerStepsRig}).requirePlanRoleCreatable()
-	plan := tasksPlan{order: []string{"a", "b"}, steps: map[string]string{
-		"a": "implementer prober", "b": "implementer reviewer",
+	plan := tasksPlan{order: []string{"a", "b", "c"}, needs: map[string][]string{"c": {"a", "b"}}, steps: map[string]string{
+		"a": "implementer prober", "b": "implementer reviewer", "c": "tester",
 	}}
 	steps := r.planText(plan)
 	withRole := func(model string) string {
