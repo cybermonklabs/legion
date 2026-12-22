@@ -24,6 +24,7 @@ import {
   type MermaidReply,
   type MermaidRequest,
 } from "./mermaid-render.worker";
+import { ReferenceReadsHeld } from "./reference-reads-held";
 import { WHOLE_TEXT } from "./task-comments";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -510,6 +511,37 @@ describe("Mermaid diagrams", () => {
       expect(repainted).toBe(first);
       expect(repainted?.open).toBe(true);
       expect(view.container).toHaveTextContent("Lead, and more of it:");
+    } finally {
+      view.unmount();
+    }
+  });
+
+  test("releasing a read hold keeps an open Mermaid disclosure and its focused control", async () => {
+    const user = userEvent.setup();
+    const markdown = fence("sequenceDiagram\n  Alice->>Bob: Viewport entry");
+    const draw = (held: boolean) => (
+      <ReferenceReadsHeld.Provider value={held}>
+        <MarkdownBody taskComments={WHOLE_TEXT} markdown={markdown} />
+      </ReferenceReadsHeld.Provider>
+    );
+    const view = render(draw(false));
+    try {
+      await waitFor(() => expect(figuresIn(view.container)).toHaveLength(1));
+      const figure = figuresIn(view.container)[0];
+      const details = disclosureIn(figure);
+      if (details === null) throw new Error("missing Mermaid source disclosure");
+      await clickTheSummary(user, figure);
+      const control = document.createElement("button");
+      control.textContent = "Inspect source";
+      details.append(control);
+      control.focus();
+      expect(details.open).toBe(true);
+      expect(control).toHaveFocus();
+      view.rerender(draw(true));
+      view.rerender(draw(false));
+      expect(disclosureIn(figuresIn(view.container)[0]) === details).toBe(true);
+      expect(details.open).toBe(true);
+      expect(control).toHaveFocus();
     } finally {
       view.unmount();
     }

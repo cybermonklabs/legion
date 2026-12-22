@@ -12,7 +12,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -146,8 +145,8 @@ var mergeBotShadowAnswers = []routeAnswer{
 
 // getMergeBotShadow answers GET /api/v2/merge-bot/shadow: the bot's print-only day of a
 // repository beside GitHub's merge-group runs of it (mergeBotShadow), its groups answered to the
-// projects the caller sees, resolved once from its credential (access.Resolve, as the search
-// records' read resolves them). A Dispatch whose Deps hold no merge bot records is 404
+// projects the caller sees, the request's one read of them (viewerAt, as the search records' read
+// takes it). A Dispatch whose Deps hold no merge bot records is 404
 // FEATURE_OFF, as a credential route on a Dispatch with no broker is; one with no GitHub App key
 // 503 GITHUB_APP_UNCONFIGURED; and a GitHub read that fails, or a window GitHub lists short, 502
 // GITHUB_UNREADABLE naming the read.
@@ -169,12 +168,11 @@ func (s *server) getMergeBotShadow(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.NotFound, repo+" is not a repository the merge window serves in this process")
 		return
 	}
-	pool, err := s.readyPool()
-	if err != nil {
+	if _, err := s.readyPool(); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	viewer, err := access.Resolve(r.Context(), pool, caller)
+	viewer, err := s.viewerAt(r.Context(), caller)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
