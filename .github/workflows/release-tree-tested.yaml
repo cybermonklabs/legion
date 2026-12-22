@@ -1,0 +1,52 @@
+name: Release tree check
+# A reusable workflow that decides whether the commit's tree was tested by a passing CI run.
+# Called by release.yaml, release-envoy-listener.yaml and release-envoy-infra.yaml.
+# why: .github/scripts/release-tree-check.sh
+
+on:
+  workflow_call:
+    outputs:
+      tested:
+        description: "'true' when tested, empty off main or when the check step fails, and 'false' on main when untested"
+        value: ${{ jobs.check.outputs.tested }}
+
+permissions: {}
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      checks: read
+    env:
+      JOB_TIMEOUT_MINUTES: 5 # this job's timeout-minutes, which gh-read.sh's wait for a spent API budget stays within
+    outputs:
+      tested: ${{ steps.check.outputs.tested }}
+    steps:
+      # Case-sensitive ref check: github.ref == 'refs/heads/main' in an expression ignores case.
+      # Off main the remaining steps skip and the output is empty; production jobs that read
+      # tested == 'true' then skip, and off-main candidate builds proceed.
+      # why: .github/scripts/release-tree-check.sh
+      - id: ref
+        run: |
+          if [ "$GITHUB_REF" = refs/heads/main ]; then echo "main=true"; else echo "main=false"; fi >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.ref.outputs.main == 'true'
+        with:
+          sparse-checkout: .github
+          persist-credentials: false
+      - name: Check whether this commit's tree was tested by a passing CI run
+        id: check
+        if: steps.ref.outputs.main == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/release-tree-check.sh >> "$GITHUB_OUTPUT"
+      - name: A dispatch on an untested tree must fail
+        if: >-
+          steps.ref.outputs.main == 'true' && github.event_name == 'workflow_dispatch' &&
+          steps.check.outputs.tested != 'true' &&
+          (github.event.inputs.lost_races == '' || github.event.inputs.lost_races == '0')
+        run: |
+          echo "::error::this commit's tree was not tested by any passing CI run; a release cannot be cut from it"
+          exit 1

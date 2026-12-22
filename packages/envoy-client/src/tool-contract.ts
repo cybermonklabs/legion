@@ -5,6 +5,7 @@ import {
   type ExpectsReply,
   type SchemaApi,
   type SchemaNode,
+  SHORT_TOPIC_NAMESPACES,
   SLACK_POST_TEXT_MAX,
   type ToolArgumentsShape,
   zodSchemaApi,
@@ -90,7 +91,8 @@ export const NOT_SENT_GUIDE =
   "be sent again later.";
 
 const TOPIC_GUIDE =
-  "Topic guide (all are under notifications.): agent.<session_id> (subscribe: own inbox); role.<role> " +
+  `Topic guide: envoy_subscribe and envoy_unsubscribe add notifications. before a literal namespace (${SHORT_TOPIC_NAMESPACES.join(", ")}) when it is omitted; the listener registers the full name. A wildcard first token is not accepted. ` +
+  "agent.<session_id> (subscribe: own inbox); notifications.role.<role> " +
   "(publish-to; holders claim via envoy_role_set). > matches one or more trailing tokens and does not " +
   "match the base subject. Envoy registers the concrete base when you subscribe to <subject>.>, so " +
   "the recommended default remains github.<owner>.<repo>.pr.<n>.>. <owner> and <repo> are one token " +
@@ -117,7 +119,13 @@ const TOPIC_GUIDE =
   "publishes CI copies; only a topic that names ci receives one: github.<owner>.<repo>.> does not, " +
   "github.<owner>.<repo>.ci.> does); slack.<team>.<channel>.message|mention and " +
   "slack.<team>.<channel>.thread.<ts>.message|mention; ghostwispr.<session>.<kind>; " +
-  "whatsapp.<phone>.<jid>.<kind>; envoy.exceptions.<original-topic>.";
+  "whatsapp.<phone>.<jid>.<kind>; envoy.exceptions.<original-topic>. Dispatch: " +
+  "dispatch.issue.<PROJECT>.<KEY>.> (every event of one issue, each leaf its type: comments, asks, " +
+  "documents, claims, status); dispatch.record.<PROJECT>.<KEY>.> (a Legion run's plan.recorded and " +
+  "step.recorded, one per write of its plan or a step's run, with its result and returned_to; no " +
+  "event of the issue, and quiet, so an agent's plugin shows them only to a Legion controller: read " +
+  "a run's state at GET /api/v2/issues/<KEY>/steps); dispatch.document.<PROJECT>.<slug>.>; " +
+  "dispatch.project.<PROJECT>.>.";
 
 export type { SchemaApi, ToolArgumentsShape } from "@legion/contracts";
 
@@ -262,7 +270,7 @@ export const envoyToolSpecs = [
   {
     name: "envoy_unsubscribe",
     description:
-      "Unsubscribe this session from Envoy topics, or remove all current subscriptions if topics are omitted. A subscription another plugin holds for this session's role stays, and the result lists it as kept.",
+      "Unsubscribe this session from Envoy topics, or remove all current subscriptions if topics are omitted. The same short and notifications.-prefixed forms accepted by envoy_subscribe are accepted here. A subscription another plugin holds for this session's role stays, and the result lists it as kept.",
     arguments: (schema) => ({ topics: schema.array(schema.string()).optional() }),
     operation: EnvoyToolOperation.unsubscribe,
   },

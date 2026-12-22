@@ -54,9 +54,8 @@ interface Inventory {
 
 /** What the scan of one package found, each file relative to `packages/`. */
 export interface DeployedApprovalReaders {
-  /** Each file whose text names a contract parser of the three shapes. */
-  readonly readers: readonly string[];
-  /** Each of those files that no entry of the inventory anchors. */
+  /** Each file whose text names a contract parser of the three shapes and that no entry of the
+   *  inventory anchors. */
   readonly unregistered: readonly string[];
   /** Each anchor of a file under the package's trees whose text is empty or not in that file, or
    *  whose file is gone, as `<entry id>: <file>: <text as JSON>`. */
@@ -110,5 +109,5 @@ export function deployedApprovalReaders(packageDir: string): DeployedApprovalRea
       })
       .map(([file, text]) => `${reader.id}: ${file}: ${JSON.stringify(text)}`)
   );
-  return { readers, unregistered: readers.filter((file) => !anchored.has(file)), deadAnchors };
+  return { unregistered: readers.filter((file) => !anchored.has(file)), deadAnchors };
 }
