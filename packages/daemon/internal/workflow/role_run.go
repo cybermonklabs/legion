@@ -36,7 +36,7 @@ func StopActs(id int64, stop record.SuperviseRequest, lastStart int64, root *rec
 	}
 }
 
-// actingStop is the newest queued stop of run that will still act when the outbox runs it
+// ActingStop is the newest queued stop of run that will still act when the outbox runs it
 // (StopActs), by row id, and 0 when no queued stop will. root is the issue's tree root as
 // recorded, which StopActs reads for a tree close, and the last start the outbox ran against the
 // claim (record.RoleClaim.LastStartRow, 0 for a role the daemon holds no claim row of) is what
@@ -46,10 +46,11 @@ func StopActs(id int64, stop record.SuperviseRequest, lastStart int64, root *rec
 // reads it counts only a queued start newer than it: StartFor, asking what a re-admitted tree's
 // promotion must start, OwedEntry, asking whether a role is owed its entry's work,
 // unpromptedPhaseWorker, asking whether nothing will prompt a live claim, ArchitectRelaunchOf,
-// asking whether a start is a root architect's next move, and catch_up.go's queuedRowCovers,
-// asking whether a queued row covers a ready claim. One body is what keeps them from reading the
-// same rows differently.
-func actingStop(run record.RoleRun, root record.Issue) int64 {
+// asking whether a start is a root architect's next move, catch_up.go's queuedRowCovers, asking
+// whether a queued row covers a ready claim, and admit's entryCovered, asking whether a queued
+// start covers a phase worker's entry. One body is what keeps them from reading the same rows
+// differently.
+func ActingStop(run record.RoleRun, root record.Issue) int64 {
 	lastStart := lastStartRow(run)
 	var stop int64
 	for _, queued := range run.Queued {
@@ -73,7 +74,7 @@ func lastStartRow(run record.RoleRun) int64 {
 // rows of that claim on the child, the role and generation (rows that name it, or name none where
 // it is the role's own claim), with the child in phase current and root its re-admitted tree root.
 // It does not when the role is already started for this run: the newest of its operations that will
-// still act is a start. A stop that still acts (actingStop) undoes any older start, which may run
+// still act is a start. A stop that still acts (ActingStop) undoes any older start, which may run
 // first, so past one only a newer queued start for current counts. With none, a queued start for
 // current counts, and so does a claim of root's tree that may have a process: a live one, or one
 // whose launch is uncertain holding current's task for generation undelivered or unconfirmed (the
@@ -95,7 +96,7 @@ func lastStartRow(run record.RoleRun) int64 {
 // Its reading of run.Queued is queuedStartActs, which unpromptedPhaseWorker and catch_up.go's
 // queuedRowCovers share.
 func StartFor(run record.RoleRun, root record.Issue, generation uint64, current phase.Phase) bool {
-	stop := actingStop(run, root)
+	stop := ActingStop(run, root)
 	if queuedStartActs(run, stop, current) {
 		return false
 	}
@@ -107,25 +108,25 @@ func StartFor(run record.RoleRun, root record.Issue, generation uint64, current 
 	return !slices.Contains(supervise.LiveStates(), held.State) && !(holds && held.State == supervise.StateLaunchUncertain)
 }
 
-// queuedStartActs is whether a queued start of run acts on the claim (startActs). StartFor,
+// queuedStartActs is whether a queued start of run acts on the claim (StartActs). StartFor,
 // unpromptedPhaseWorker and catch_up.go's queuedRowCovers all read it, so they answer that term
 // alike, and effects_starts.go's architectStartQueued reads it with a stop of 0, which every row's
 // id is above (the outbox's ids start at one), so any queued start for current counts.
 func queuedStartActs(run record.RoleRun, stop int64, current phase.Phase) bool {
 	for _, queued := range run.Queued {
-		if startActs(queued, stop, current) {
+		if StartActs(queued, stop, current) {
 			return true
 		}
 	}
 	return false
 }
 
-// startActs is whether queued is a start for current with an id above stop, the newest stop that
-// still acts (actingStop), which is a start that will reach the claim. queuedStartActs and
-// ArchitectRelaunchOf both read it, so they count the same starts. A start queued for news alone
-// is no such start (startsWork): it finishes without acting at a claim that failed or retired, so
-// it is no relaunch of an architect's claim either.
-func startActs(queued record.QueuedSupervise, stop int64, current phase.Phase) bool {
+// StartActs is whether queued is a start for current with an id above stop, the newest stop that
+// still acts (ActingStop), which is a start that will reach the claim. queuedStartActs,
+// ArchitectRelaunchOf and admit's entryCovered read it, so they count the same starts. A start
+// queued for news alone is no such start (startsWork): it finishes without acting at a claim that
+// failed or retired, so it is no relaunch of an architect's claim either.
+func StartActs(queued record.QueuedSupervise, stop int64, current phase.Phase) bool {
 	return startsWork(queued.Request) && queued.Request.Phase == current && queued.ID > stop
 }
 
@@ -166,7 +167,7 @@ func startsWork(request record.SuperviseRequest) bool {
 // come between the two — an admission pass on each fact that writes a record, the tick's and a
 // hold release's (the pass rule on admit's Admission.Apply), and the entry sweep's every minute —
 // so without it each of them would write another start for the same entry. A stop that still
-// acts (actingStop) undoes the start it outlives, which may run first, so past one only a queued
+// acts (ActingStop) undoes the start it outlives, which may run first, so past one only a queued
 // start newer than the stop counts, which is the body StartFor reads the same rows with.
 //
 // Two tests the caller holds are deliberately not here, because each is about the issue rather
@@ -184,7 +185,7 @@ func OwedEntry(run record.RoleRun, root record.Issue, role claim.Role, entry int
 	if GivenEntry(run, role) >= entry {
 		return false
 	}
-	stop := actingStop(run, root)
+	stop := ActingStop(run, root)
 	for _, queued := range run.Queued {
 		if queued.Request.Op == "start" && queued.Request.Role == role && queued.Request.Entry >= entry && queued.ID > stop {
 			return false

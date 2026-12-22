@@ -5278,20 +5278,11 @@ func (held *phaseWorker) entryCovered(run record.RoleRun) bool {
 			return true
 		}
 	}
-	var lastStart, stop int64
-	if c != nil {
-		lastStart = c.LastStartRow
-	}
-	for _, queued := range run.Queued {
-		if workflow.StopActs(queued.ID, queued.Request, lastStart, &held.root) {
-			stop = max(stop, queued.ID)
-		}
-	}
+	stop := workflow.ActingStop(run, held.root)
 	for _, queued := range run.Queued {
 		q := queued.Request
-		if q.Op == "start" && q.Role == held.role && q.Tree == held.root.Key && q.Generation == generation &&
-			q.Entry == entry && q.Phase == held.deliveryPhase && q.Task != "" && matchesWork(q.PlanTask, q.Branch) &&
-			queued.ID > stop && !q.News && (queued.Running ||
+		if workflow.StartActs(queued, stop, held.deliveryPhase) && q.Role == held.role && q.Tree == held.root.Key &&
+			q.Generation == generation && q.Entry == entry && q.Task != "" && matchesWork(q.PlanTask, q.Branch) && (queued.Running ||
 			(given < entry || q.ResendEntry) && (c == nil || c.State != supervise.StateFailed || !q.RuleResume)) {
 			return true
 		}

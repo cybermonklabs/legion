@@ -267,12 +267,12 @@ func CatchUpReason(relaunch, tree string) string {
 // queuedRowCovers is whether a row the outbox already holds for this role covers its phase: a
 // start of the phase that will still act, which carries the phase's task itself, or a stop that
 // will still act, which is about to end the claim this ready came from. Both are StartFor's rule
-// about queued rows (actingStop, queuedStartActs), read without its question about the claim's own
+// about queued rows (ActingStop, queuedStartActs), read without its question about the claim's own
 // liveness: this claim is live, which is precisely why it is being given its task. A start queued
 // for news alone carries no task of the phase (startsWork), so it covers nothing, and the worker is
 // given its task beside it.
 func queuedRowCovers(run record.RoleRun, root record.Issue, current phase.Phase) bool {
-	stop := actingStop(run, root)
+	stop := ActingStop(run, root)
 	return stop != 0 || queuedStartActs(run, stop, current)
 }
 
