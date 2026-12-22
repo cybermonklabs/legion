@@ -1151,13 +1151,11 @@ func Next(scope Scope, err error, attempt int) (Scope, Fallback, bool) {
 	if errors.As(err, &hookErr) {
 		return Scope{}, "", false
 	}
-	var pgerr *pgconn.PgError
-	isPG := errors.As(err, &pgerr)
-	if isPG && pgerr.Code == "LGT04" {
-		if scope.Kind != KindExclusive || pgerr.Detail == "" || slices.Contains(scope.Projects, pgerr.Detail) {
+	if project, missing := fault.TreeLockMissingProject(err); missing {
+		if scope.Kind != KindExclusive || project == "" || slices.Contains(scope.Projects, project) {
 			return Scope{}, "", false
 		}
-		return ExclusiveOf(append(slices.Clone(scope.Projects), pgerr.Detail)...), "fence", true
+		return ExclusiveOf(append(slices.Clone(scope.Projects), project)...), "fence", true
 	}
 	if scope.Kind == KindExclusive || attempt >= MaxAttempts {
 		return Scope{}, "", false
