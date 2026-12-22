@@ -541,3 +541,25 @@ func TestLean_Faults_RerunRunMarked_control(t *testing.T) {
 func TestLean_Faults_RerunRunMarked_control_here(t *testing.T) {
 	c2101RerunRunMarked.Check(t, "Workflow.Faults.RerunRunMarked.control_here")
 }
+
+// The planted fault of S3's Go head 08819779 for the round, (B): the expiry of the wait for GitHub's merge state ends
+// the wait the reviewer's row holds.
+
+var c0881ExpiryKeepsWait = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.ExpiryKeepsWait",
+	"Workflow.Faults.ExpiryKeepsWait.fires",
+	"Workflow.Faults.ExpiryKeepsWait.refutes",
+	"Workflow.Faults.ExpiryKeepsWait.control",
+	"Workflow.Faults.ExpiryKeepsWait.control_here")
+
+func TestLean_Faults_ExpiryKeepsWait_fires(t *testing.T) {
+	c0881ExpiryKeepsWait.Check(t, "Workflow.Faults.ExpiryKeepsWait.fires")
+}
+func TestLean_Faults_ExpiryKeepsWait_refutes(t *testing.T) {
+	c0881ExpiryKeepsWait.Check(t, "Workflow.Faults.ExpiryKeepsWait.refutes")
+}
+func TestLean_Faults_ExpiryKeepsWait_control(t *testing.T) {
+	c0881ExpiryKeepsWait.Check(t, "Workflow.Faults.ExpiryKeepsWait.control")
+}
+func TestLean_Faults_ExpiryKeepsWait_control_here(t *testing.T) {
+	c0881ExpiryKeepsWait.Check(t, "Workflow.Faults.ExpiryKeepsWait.control_here")
+}

@@ -23,17 +23,15 @@ namespace Workflow.Faults.ReviewOutsideRoundDecides
 
 open Workflow Workflow.Witnesses.Round
 
-/-- The copy's `roundEvent` with the gate before c2101c3a: only a change the round alone reads stops outside a round. -/
+/-- The copy's `roundEvent` with the gate before c2101c3a: only a change the round alone reads stops outside a round.
+Its expiry branch is the copy's since 08819779 (`deferredReviewExpired`), so the gate alone differs. -/
 def roundEventOld (s : State) («at» : Core.Time) (p : PullRequestEvent) : State × List Effect := Id.run do
   let (ti, found) := taskIndex s.tasks p.task
   if !found then return (s, [])
   let t := s.tasks.getD ti default
   if p.cause == CauseDeferredReviewExpired then
-    if !s.lingers && roundStands t then
-      let st := tellDeferredReviewExpired { s, effects := [], «at» } t
-        (rowAt s.rows t.id (rolePlace t Reviewer) Reviewer) «at»
-      return (st.s, st.effects)
-    return (s, [])
+    let st := deferredReviewExpired { s, effects := [], «at» } t p.pullRequest «at»
+    return (st.s, st.effects)
   if roundOnly p.cause && !roundStands t && !roundHeld t then return (s, [])
   if standing t == Implementing && p.cause != CauseReview then
     return pullRequestEvent s «at» p

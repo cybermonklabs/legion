@@ -29,7 +29,8 @@ namespace Workflow.Faults.LastRerunIdles
 open Workflow Workflow.Faults.ResetReruns
 open Workflow.Rows.Fixtures (run)
 
-/-- The copy's `rerunPassed` before bc1627a4: the next stale step is owed and the merger told, at every pass. -/
+/-- The copy's `rerunPassed` before bc1627a4: the next stale step is owed and the merger told, at every pass (the start
+told why the task's reruns are owed, `Task.rerunWhy`, as `oweRerun` tells it since 08819779). -/
 def rerunPassedOld (st : Stepping) (ti : Nat) (place : Int64) (worked : StepRecord) : Stepping := Id.run do
   let t := st.s.tasks.getD ti default
   if t.reruns.head? != some place then return st
@@ -37,7 +38,7 @@ def rerunPassedOld (st : Stepping) (ti : Nat) (place : Int64) (worked : StepReco
   let st := { st with s.tasks := putTask st.s.tasks ti t }
   let st := forgetRunningAgent st t.id
   let st := (emit st { (default : Effect) with kind := EffectEndStep, step := { worked with result := ResultPassed } }).2
-  return tellMerger (oweRerun st ti st.s.pullRequest.resetWhy) ti
+  return tellMerger (oweRerun st ti) ti
 
 /-- bc1627a4: after the last rerun's pass of a task whose own pull request merged to main, with no close held, at a step
 of its line, a `take_merge` is emitted and the task, verifying, leaves its merge. -/

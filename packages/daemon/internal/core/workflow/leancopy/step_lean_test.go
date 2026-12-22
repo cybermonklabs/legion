@@ -4420,7 +4420,7 @@ func stepCases() []stepCase {
 			events: []workflow.Event{settleFixpointPasses(), workflow.NewSettle(5)},
 			check:  settleFixpointLeft(1, 1, workflow.TaskRunning, workflow.WaitJoin),
 		},
-	}, c2101Cases()...)
+	}, append(c2101Cases(), c0881Cases()...)...)
 }
 
 // c2101Pull is task a's own pull request o/r#7 at head, open, GitHub's merge state clean.
@@ -4691,6 +4691,306 @@ func c2101Cases() []stepCase {
 				if got := c2101Binds(effects[0]); !slices.Equal(got, want) {
 					t.Fatalf("the settle bound %+v, want %+v", got, want)
 				}
+			},
+		},
+	}
+}
+
+// c0881NewWork is resetBy's words for new work (core/workflow/approval.go:252 at S3's Go head 08819779).
+const c0881NewWork = "the head changed without a forward merge of main"
+
+// c0881Dismissed is resetBy's words for a dismissal.
+const c0881Dismissed = "a review was dismissed"
+
+// c0881ReplacedWhy is replacedWhy's words for task a, whose own pull request o/r#8 replaced o/r#7 at its merge
+// (core/workflow/words_review.go:37-43 at 08819779).
+const c0881ReplacedWhy = "pull request o/r#8 replaced pull request o/r#7 and holds no approval of its own"
+
+// c0881Pull is o/r#number open at head, GitHub's merge state clean.
+func c0881Pull(number int64, head string) workflow.PullRequest {
+	pr := c2101Pull(head)
+	pr.Number = number
+	return pr
+}
+
+// c0881RerunAt is task a idle at its merge (place 6), its stale steps reruns owed for new work, its own pull request
+// o/r#7 open at h2, the approval reading no for new work and the merger told to hold at h2; change then alters it.
+func c0881RerunAt(reruns []int64, change func(*workflow.State)) workflow.State {
+	s := caseAt(6, false)
+	s.PullRequest = c2101Pull("h2")
+	s.PullRequest.ResetWhy, s.PullRequest.MergerTold = c0881NewWork, "hold@h2"
+	s.Tasks[0].Reruns, s.Tasks[0].RerunWhy = reruns, c0881NewWork
+	s.LastEffect = 9
+	if change != nil {
+		change(&s)
+	}
+	return s
+}
+
+// c0881Replaced is task a idle at its merge (place 6), its merge bound to o/r#bound whose row last stood at boundHead,
+// its own pull request o/r#8 open at h3; the state holds held; change then alters it.
+func c0881Replaced(bound int64, boundHead string, held workflow.PullRequest, change func(*workflow.State)) workflow.State {
+	s := caseAt(6, false)
+	s.PullRequest = held
+	a := &s.Tasks[0]
+	a.PullState, a.PullHead, a.PullRepo, a.PullNumber = workflow.PullRequestOpen, "h3", "o/r", 8
+	a.MergePull, a.MergePullHead = bound, boundHead
+	if change != nil {
+		change(&s)
+	}
+	return s
+}
+
+// c0881Waiting is task a at its review step (4), the reviewer's row completed at h2 with no decision, holding the wait
+// for GitHub's merge state of o/r#7 at head.
+func c0881Waiting(head string) workflow.State {
+	s := caseAt(4, false)
+	s.PullRequest = c2101Pull("h2")
+	s.Rows = append(s.Rows, c2101ReviewerRow(workflow.ReviewDecision{Deferred: workflow.DeferredStuck{Repo: "o/r", Number: 7,
+		Head: head, Record: "rec-review", Version: 1}}))
+	return s
+}
+
+// c0881AppReview is the event of an App review approving h2 of o/r#7 for the reviewer's claim, submitted at 400,
+// naming entry.
+func c0881AppReview(entry int64) workflow.Event {
+	return workflow.NewPullRequest(400, workflow.PullRequestEvent{Task: "a", PullRequest: c2101Pull("h2"),
+		Cause: workflow.CauseReview, Review: workflow.Review{Repo: "o/r", Number: 7, ID: 23, State: workflow.DecisionApproved,
+			Head: "h2", ByApp: true, Claim: genClaim(workflow.Reviewer), Entry: entry, Submitted: 400}})
+}
+
+// c0881Push is the event of a push to pr, task a's.
+func c0881Push(pr workflow.PullRequest) workflow.Event {
+	return workflow.NewPullRequest(300, workflow.PullRequestEvent{Task: "a", PullRequest: pr, Cause: "a push"})
+}
+
+// c0881Owed says whether the start of a's step at place for role is owed among effects, told that a's reruns are owed
+// for why.
+func c0881Owed(effects []workflow.Effect, role string, place int64, why string) bool {
+	return slices.ContainsFunc(effects, func(f workflow.Effect) bool {
+		return f.Kind == workflow.EffectOweTask && f.Owe.Task == "a" && f.Owe.Role == role && f.Owe.Place == place &&
+			strings.Contains(f.Owe.Reason, "Task a waits at its merge: "+why+".")
+	})
+}
+
+// c0881ReviewDecides checks whether the App review decided the reviewer's rerun: the approval set, or else read no and
+// the rerun at 4 still owed.
+func c0881ReviewDecides(decides bool) func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+	return func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+		s := states[0]
+		if s.PullRequest.Approval.Yes != decides || !decides && !slices.Equal(s.Tasks[0].Reruns, []int64{4}) {
+			t.Fatalf("after the App review the approval reads %+v and the reruns are %v; want it set %v and, where not, the rerun [4] owed: %v",
+				s.PullRequest.Approval, s.Tasks[0].Reruns, decides, kinds(effects[0]))
+		}
+	}
+}
+
+// c0881Reset checks the state a reset leaves: the approval reading no for why, the reruns, and the merge bound to
+// mergePull.
+func c0881Reset(why string, reruns []int64, mergePull int64) func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+	return func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+		s := states[0]
+		if a := s.Tasks[0]; s.PullRequest.Approval.Yes || s.PullRequest.ResetWhy != why || !slices.Equal(a.Reruns, reruns) ||
+			a.MergePull != mergePull {
+			t.Fatalf("approval yes %v for %q, reruns %v, merge on #%d; want no for %q, reruns %v, merge on #%d: %v",
+				s.PullRequest.Approval.Yes, s.PullRequest.ResetWhy, a.Reruns, a.MergePull, why, reruns, mergePull, kinds(effects[0]))
+		}
+	}
+}
+
+// c0881Cases are the comparisons the behaviour tests of S3's Go head 08819779 imply: (A) an App review of the
+// reviewer's rerun names the rerun's own entry, (B) the expiry of the wait for GitHub's merge state ends that wait, and
+// f1's replacement pull request at the merge, the reruns' own reason and the merge's bound pull request.
+func c0881Cases() []stepCase {
+	waiter := workflow.AgentWaiter{Generation: 3, Task: "a", Place: 4, Role: workflow.Reviewer, Claim: genClaim(workflow.Reviewer),
+		Since: 280, Episode: 9, Start: workflow.Owe{Claim: genClaim(workflow.Reviewer), Task: "a", Place: 4, Role: workflow.Reviewer,
+			Phase: workflow.Reviewing}}
+	owedTwo := workflow.Owed{Effect: 9, Claim: genClaim(workflow.Reviewer), Task: "a", Place: 4, Role: workflow.Reviewer, Entry: 2}
+	held := func(s *workflow.State) { s.AgentWaiters = []workflow.AgentWaiter{waiter} }
+	owesTwo := func(s *workflow.State) { s.Owed = []workflow.Owed{owedTwo} }
+	raised := func(s *workflow.State) { s.Runs = append(s.Runs, caseRun("a", 4, workflow.Reviewer, 2)) }
+	raisedOwed := func(s *workflow.State) {
+		raised(s)
+		owesTwo(s)
+	}
+	expiry := workflow.NewPullRequest(300, workflow.PullRequestEvent{Task: "a", PullRequest: c2101Pull("h2"),
+		Cause: workflow.CauseDeferredReviewExpired})
+	elsewhere := c0881Waiting("h1")
+	settleOwn := func(bound int64) workflow.State {
+		return c0881Replaced(bound, "h3", c0881Pull(8, "h3"), func(s *workflow.State) {
+			s.Tasks[0].Reruns, s.Tasks[0].RerunWhy = []int64{3}, c0881NewWork
+			s.Runs = nil
+		})
+	}
+	ownReason := c0881RerunAt([]int64{3, 4}, func(s *workflow.State) {
+		s.PullRequest = c0881Pull(8, "h2")
+		s.PullRequest.MergerTold = "hold@h2"
+		a := &s.Tasks[0]
+		a.PullState, a.PullHead, a.PullRepo, a.PullNumber, a.MergePull = workflow.PullRequestOpen, "h2", "o/r", 8, 8
+		s.Runs = append(s.Runs, caseRun("a", 3, workflow.Tester, 2))
+	})
+	afterDismissal := c0881RerunAt([]int64{4}, func(s *workflow.State) {
+		s.Tasks[0].RerunWhy, s.PullRequest.ResetWhy = c0881Dismissed, c0881Dismissed
+	})
+	testerPass := caseReport("tester-rerun", workflow.Tester, 2, workflow.VerdictPass, "tests pass", caseTestBody)
+	return []stepCase{
+		{
+			// TestAnAppReviewOfAHeldOrLaterOwedRerunNamesTheRerunsOwnEntry: the rerun's start held for its agent, the review
+			// names entry 1, the run before the rerun.
+			name:   "c0881_app_review_of_held_rerun_decides_nothing",
+			start:  c0881RerunAt([]int64{4}, held),
+			events: []workflow.Event{c0881AppReview(1)},
+			check:  c0881ReviewDecides(false),
+		},
+		{
+			// Its case of entry 2 owed and not raised, the review naming entry 1.
+			name:   "c0881_app_review_under_later_owe_decides_nothing",
+			start:  c0881RerunAt([]int64{4}, owesTwo),
+			events: []workflow.Event{c0881AppReview(1)},
+			check:  c0881ReviewDecides(false),
+		},
+		{
+			// abCases' i3: an App review of the reviewer's rerun that names no entry decides nothing.
+			name:   "c0881_app_review_of_no_entry_decides_nothing",
+			start:  c0881RerunAt([]int64{4}, raised),
+			events: []workflow.Event{c0881AppReview(0)},
+			check:  c0881ReviewDecides(false),
+		},
+		{
+			// Its control: entry 2 raised, its start not yet told delivered, the review naming it decides.
+			name:   "c0881_app_review_of_raised_rerun_decides",
+			start:  c0881RerunAt([]int64{4}, raisedOwed),
+			events: []workflow.Event{c0881AppReview(2)},
+			check:  c0881ReviewDecides(true),
+		},
+		{
+			// step_techread_test.go's expiry sequence: the expiry of the wait the reviewer's row holds ends it and tells the
+			// owner the round is stuck.
+			name:   "c0881_expiry_ends_wait_and_tells_stuck",
+			start:  c0881Waiting("h2"),
+			events: []workflow.Event{expiry},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if d := states[0].Rows[3].Decision.Deferred; d != (workflow.DeferredStuck{}) ||
+					!slices.ContainsFunc(effects[0], func(f workflow.Effect) bool { return f.Kind == workflow.EffectNotice }) {
+					t.Fatalf("the expiry left the wait %+v and emitted %v; want it ended and the owner told", d, kinds(effects[0]))
+				}
+			},
+		},
+		{
+			// Its case of a wait the row holds at another head: the expiry decides nothing.
+			name:   "c0881_expiry_of_wait_elsewhere_decides_nothing",
+			start:  elsewhere,
+			events: []workflow.Event{expiry},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if len(effects[0]) != 0 || !reflect.DeepEqual(states[0], elsewhere) {
+					t.Fatalf("the expiry of a wait it does not name changed the state or emitted %v", kinds(effects[0]))
+				}
+			},
+		},
+		{
+			// TestAReplacementPullRequestAtTheMergeIsAResetOfItsOwn, at the replaced one's head: the review round alone is
+			// owed, told why, the merger told to hold, and the merge bound to #8.
+			name:   "c0881_replacement_at_same_head_resets",
+			start:  c0881Replaced(7, "h3", c0881Pull(8, "h3"), nil),
+			events: []workflow.Event{c0881Push(c0881Pull(8, "h3"))},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				c0881Reset(c0881ReplacedWhy, []int64{4}, 8)(t, states, effects)
+				if !c0881Owed(effects[0], workflow.Reviewer, 4, c0881ReplacedWhy) || states[0].PullRequest.MergerTold != "hold@h3" {
+					t.Fatalf("the reviewer's start is not owed told why, or the merger was told %q: %v",
+						states[0].PullRequest.MergerTold, kinds(effects[0]))
+				}
+			},
+		},
+		{
+			// Its case at another head: what a new commit owes, the tester's step first.
+			name:   "c0881_replacement_at_other_head_owes_testing",
+			start:  c0881Replaced(7, "h2", c0881Pull(8, "h3"), nil),
+			events: []workflow.Event{c0881Push(c0881Pull(8, "h3"))},
+			check:  c0881Reset(c0881ReplacedWhy, []int64{3, 4}, 8),
+		},
+		{
+			// Its control: the merge bound to #8 already, no reason recorded: nothing is owed.
+			name:   "c0881_replacement_bound_already_changes_nothing",
+			start:  c0881Replaced(8, "h3", c0881Pull(8, "h3"), nil),
+			events: []workflow.Event{c0881Push(c0881Pull(8, "h3"))},
+			check:  c0881Reset("", nil, 8),
+		},
+		{
+			// TestASettleResetsATaskWhoseMergeAReplacementTook: the settle resets the task for #8, its review round joined
+			// with the tester's carried step, the tester's start told why.
+			name:   "c0881_settle_resets_replaced_task",
+			start:  settleOwn(7),
+			events: []workflow.Event{workflow.NewSettle(300)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				c0881Reset(c0881ReplacedWhy, []int64{3, 4}, 8)(t, states, effects)
+				if !c0881Owed(effects[0], workflow.Tester, 3, c0881ReplacedWhy) {
+					t.Fatalf("the tester's start is not owed told why: %v", kinds(effects[0]))
+				}
+			},
+		},
+		{
+			// Its control: the merge bound to #8, the settle starts the carried rerun told the task's own reason.
+			name:   "c0881_settle_bound_task_starts_carried_rerun",
+			start:  settleOwn(8),
+			events: []workflow.Event{workflow.NewSettle(300)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				c0881Reset("", []int64{3}, 8)(t, states, effects)
+				if !c0881Owed(effects[0], workflow.Tester, 3, c0881NewWork) {
+					t.Fatalf("the tester's start is not owed told the task's own reason: %v", kinds(effects[0]))
+				}
+			},
+		},
+		{
+			// TestAStaleStepIsToldWhyItsOwnTasksRerunsAreOwed: the loaded pull request records no reason, and the reviewer's
+			// start after the tester's rerun passes is told the task's own.
+			name:   "c0881_stale_step_told_own_reason",
+			start:  ownReason,
+			events: []workflow.Event{workflow.NewReport(400, testerPass)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if !c0881Owed(effects[0], workflow.Reviewer, 4, c0881NewWork) {
+					t.Fatalf("the reviewer's start is not owed told the task's own reason: %v", kinds(effects[0]))
+				}
+			},
+		},
+		{
+			// TestEachResetTellsItsOwnCause: a push of new work after a dismissal resets for the new work, the tester's start
+			// told so.
+			name:   "c0881_reset_names_own_cause",
+			start:  afterDismissal,
+			events: []workflow.Event{c2101Change(300, "h3", true)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if states[0].PullRequest.ResetWhy != c0881NewWork || !c0881Owed(effects[0], workflow.Tester, 3, c0881NewWork) {
+					t.Fatalf("the reset names %q, the tester's start owed told it %v; want both the new work's: %v",
+						states[0].PullRequest.ResetWhy, c0881Owed(effects[0], workflow.Tester, 3, c0881NewWork), kinds(effects[0]))
+				}
+			},
+		},
+		{
+			// TestTheLastRerunsPassTakesAMergeAlreadyMade, the merge bound to the pull request merged by hand: it is taken.
+			name: "c0881_last_rerun_takes_bound_merge",
+			start: rerunAtMerge(func(s *workflow.State) {
+				rerunMergedByHand(s)
+				s.Tasks[0].MergePull = 7
+			}),
+			events: []workflow.Event{workflow.NewReport(400, testerPass)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if !slices.ContainsFunc(effects[0], func(f workflow.Effect) bool { return f.Kind == workflow.EffectTakeMerge }) ||
+					states[0].Tasks[0].State != workflow.TaskVerifying {
+					t.Fatalf("the last rerun's pass left a %s and emitted %v; want the merge taken", states[0].Tasks[0].State,
+						kinds(effects[0]))
+				}
+			},
+		},
+		{
+			// Its control: a merged replacement the merge is not bound to is taken by nothing.
+			name: "c0881_last_rerun_takes_no_replacement",
+			start: rerunAtMerge(func(s *workflow.State) {
+				rerunMergedByHand(s)
+				s.Tasks[0].MergePull = 6
+			}),
+			events: []workflow.Event{workflow.NewReport(400, testerPass)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				rerunTakeCheck(t, states[0], effects[0], false, 0)
 			},
 		},
 	}
