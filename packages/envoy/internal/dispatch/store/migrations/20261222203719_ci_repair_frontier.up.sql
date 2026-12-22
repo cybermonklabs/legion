@@ -178,6 +178,21 @@ create table ci_repair_dirty (
 );
 create index ci_repair_dirty_head on ci_repair_dirty (repo_lower, head_sha);
 
+-- A refreshed head can have no reasons. Record its refresh independently of its
+-- rows, and let only the refreshing transaction use this proof.
+create table ci_repair_frontier_refreshed (
+    repo_lower text not null,
+    head_sha text not null,
+    xact xid8 not null,
+    primary key (repo_lower, head_sha)
+);
+
+create function ci_repair_frontier_head_ready(p_repo text, p_sha text) returns boolean language sql stable as $$
+    select not exists (select 1 from ci_repair_dirty d where (d.repo_lower, d.head_sha) = (p_repo, p_sha))
+        or exists (select 1 from ci_repair_frontier_refreshed r
+            where (r.repo_lower, r.head_sha) = (p_repo, p_sha) and r.xact = pg_current_xact_id_if_assigned())
+$$;
+
 -- Each statement marks the old as well as the new head. A pull request's row changes
 -- the membership of its former heads, even when none of their rows were written.
 create function ci_repair_frontier_mark() returns trigger language plpgsql as $$
@@ -294,7 +309,7 @@ create function ci_repair_frontier_eligible(n ci_repair_frontier, p_cutoff times
     p_now timestamptz, p_receipt_cutoff timestamptz) returns boolean language sql stable as $$
     select n.live and n.ready_at <= p_cutoff and (n.gave_up_at is null or n.gave_up_at > p_now)
         and ci_repair_frontier_member(n.need, n.repo_lower, n.head_sha)
-        and not exists (select 1 from ci_repair_dirty d where d.repo_lower = n.repo_lower and d.head_sha = n.head_sha)
+        and ci_repair_frontier_head_ready(n.repo_lower, n.head_sha)
         and not exists (select 1 from ci_receipt_debts r
             where r.repo = n.repo_lower and r.head_sha = n.head_sha and r.kind = n.kind
                 and r.object_id = n.object_id and r.context = n.object_name and r.attempt = n.attempt
@@ -377,6 +392,9 @@ begin
         n.gave_up_at is null or n.gave_up_at > p_now
     from ci_repair_frontier_project(repos, heads) n cross join ci_repair_frontier_waits c
     cross join lateral (select ci_repair_frontier_due(n.need, n.origin, n.read_at, c.w, c.g, c.g_job, c.longest) as due) d;
+    insert into ci_repair_frontier_refreshed (repo_lower, head_sha, xact)
+        select k.repo, k.sha, pg_current_xact_id() from unnest(repos, heads) as k(repo, sha)
+        on conflict (repo_lower, head_sha) do update set xact = excluded.xact;
     return marks;
 end
 $$;

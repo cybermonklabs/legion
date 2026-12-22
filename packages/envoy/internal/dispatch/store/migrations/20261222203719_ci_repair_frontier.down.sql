@@ -17,9 +17,11 @@ drop function ci_repair_frontier_configure(bigint, bigint, bigint, bigint, times
 drop function ci_repair_frontier_counts(timestamptz, timestamptz, timestamptz);
 drop function ci_repair_frontier_object_wins(ci_repair_frontier, timestamptz, timestamptz, timestamptz);
 drop function ci_repair_frontier_eligible(ci_repair_frontier, timestamptz, timestamptz, timestamptz);
+drop function ci_repair_frontier_head_ready(text, text);
 drop function ci_repair_frontier_member(integer, text, text);
 drop function ci_repair_frontier_due(integer, timestamptz, timestamptz, bigint, bigint, bigint, bigint);
 drop function ci_repair_frontier_project(text[], text[]);
 drop table ci_repair_frontier_waits;
 drop table ci_repair_frontier;
+drop table ci_repair_frontier_refreshed;
 drop table ci_repair_dirty;

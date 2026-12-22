@@ -324,70 +324,112 @@ type givenUp struct {
 	canHold, headOpen bool
 }
 
-// noteGaveUp sets the gave-up gauge from the objects whose need gave up by now, by can_hold and
-// head_open, and logs each new give-up once: an object at a head that the previous successful pass
-// of this process did not find given up. The first pass of a process takes as new those whose
-// give-up or newest read falls in the 24 hours before it, so a need first read more than a day
-// after its origin, which gives up the moment it is read, is new too. A give-up writes nothing to
-// the record, yet its head now reads the repair_gave_up gap, so for each new one it owes the check
-// states of every pull request whose head or former head that is (oweHead). The set of give-ups
-// seen moves only when the query and every owe succeed: a failed pass leaves its give-ups new for
-// the next. The set is the process's own: another process that takes the reconcile lease, and a
-// restart, logs and owes the last 24 hours' give-ups again.
-func (s *RepairStep) noteGaveUpFrom(ctx context.Context, now time.Time, query string) error {
-	rows, err := s.Pool.Query(ctx, query, now)
+type giveUpHead struct{ repo, sha string }
+
+type giveUpReport struct {
+	complete bool
+	counts   map[[2]bool]int64
+	current  map[giveUpKey]bool
+	fresh    []givenUp
+}
+
+// Read all verified history from the pass snapshot before a GitHub answer can change
+// the facts. Only a complete report can replace the gauge. A partial report keeps
+// the previous identities at heads this snapshot could not refresh.
+func (s *RepairStep) collectGiveUps(ctx context.Context, q store.Queryer, now time.Time, query string, complete bool) (giveUpReport, error) {
+	report := giveUpReport{complete: complete, counts: map[[2]bool]int64{}, current: map[giveUpKey]bool{}}
+	rows, err := q.Query(ctx, query, now)
 	if err != nil {
-		return err
+		return report, err
 	}
 	defer rows.Close()
 	s.mu.Lock()
 	seen, primed := s.seen, s.primed
 	s.mu.Unlock()
-	counts := map[[2]bool]int64{}
-	current := map[giveUpKey]bool{}
-	var fresh []givenUp
 	for rows.Next() {
 		var g givenUp
 		var readAt time.Time
 		if err := rows.Scan(&g.key.kind, &g.repo, &g.key.sha, &g.key.id, &g.key.name, &g.key.attempt, &g.need, &g.origin,
 			&g.gaveUp, &readAt, &g.canHold, &g.headOpen); err != nil {
-			return err
+			return report, err
 		}
 		g.key.repo = strings.ToLower(g.repo)
-		counts[[2]bool{g.canHold, g.headOpen}]++
-		current[g.key] = true
-		isNew := !seen[g.key]
-		if !primed {
-			isNew = now.Sub(maxTime(g.gaveUp, readAt)) < giveUpAfter
-		}
-		if isNew {
-			fresh = append(fresh, g)
+		report.counts[[2]bool{g.canHold, g.headOpen}]++
+		report.current[g.key] = true
+		if !seen[g.key] && (primed || now.Sub(maxTime(g.gaveUp, readAt)) < giveUpAfter) {
+			report.fresh = append(report.fresh, g)
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return err
+		return report, err
 	}
 	rows.Close()
-	s.setGaveUp(counts)
-	type head struct{ repo, sha string }
-	var owed []head
-	for _, g := range fresh {
-		if h := (head{g.key.repo, g.key.sha}); !slices.Contains(owed, h) {
-			owed = append(owed, h)
+	if complete || len(seen) == 0 {
+		return report, nil
+	}
+	var repos, heads []string
+	missing := map[giveUpHead]bool{}
+	for key := range seen {
+		head := giveUpHead{key.repo, key.sha}
+		if !report.current[key] && !missing[head] {
+			missing[head] = true
+			repos, heads = append(repos, head.repo), append(heads, head.sha)
 		}
 	}
-	for _, h := range owed {
+	if len(repos) == 0 {
+		return report, nil
+	}
+	unknown, err := collect(ctx, q, `select h.repo, h.sha from unnest($1::text[], $2::text[]) h(repo, sha)
+		where not ci_repair_frontier_head_ready(h.repo, h.sha)`,
+		func(h *giveUpHead) []any { return []any{&h.repo, &h.sha} }, repos, heads)
+	if err != nil {
+		return report, err
+	}
+	clear(missing)
+	for _, head := range unknown {
+		missing[head] = true
+	}
+	for key := range seen {
+		if missing[giveUpHead{key.repo, key.sha}] {
+			report.current[key] = true
+		}
+	}
+	return report, nil
+}
+
+func (s *RepairStep) noteGaveUpFrom(ctx context.Context, now time.Time, query string) error {
+	report, err := s.collectGiveUps(ctx, s.Pool, now, query, true)
+	if err != nil {
+		return err
+	}
+	return s.applyGiveUps(ctx, report)
+}
+
+// Publish the gauge, owe affected heads and log each new give-up, in that order.
+// A failed owe leaves the new give-ups unacknowledged for the next pass.
+func (s *RepairStep) applyGiveUps(ctx context.Context, report giveUpReport) error {
+	if report.complete {
+		s.setGaveUp(report.counts)
+	}
+	owed := make(map[giveUpHead]bool)
+	for _, g := range report.fresh {
+		h := giveUpHead{g.key.repo, g.key.sha}
+		if owed[h] {
+			continue
+		}
+		owed[h] = true
 		if err := oweHead(ctx, s.Pool, h.repo, h.sha); err != nil {
 			return err
 		}
 	}
-	for _, g := range fresh {
+	for _, g := range report.fresh {
 		s.log().Warn("dispatch ci repair: gave up", "kind", g.key.kind, "repo", g.repo, "head_sha", g.key.sha,
 			"object_id", g.key.id, "object_name", g.key.name, "attempt", g.key.attempt, "need", g.need, "origin", g.origin,
 			"gave_up_at", g.gaveUp, "can_hold", g.canHold, "head_open", g.headOpen)
 	}
 	s.mu.Lock()
-	s.seen, s.primed = current, true
+	s.seen = report.current
+	s.primed = s.primed || report.complete
 	s.mu.Unlock()
 	return nil
 }

@@ -109,7 +109,7 @@ func TestFrontierSQLMembershipCanExpireWithoutAWrite(t *testing.T) {
 }
 
 func TestFrontierSQLConsumesOnlySnapshotIDs(t *testing.T) {
-	for _, mode := range []string{"split-snapshot", "watermark", "delete-head"} {
+	for _, mode := range []string{"split-snapshot", "watermark", "delete-head", "same-snapshot"} {
 		t.Run(mode, func(t *testing.T) {
 			w := newWorld(t)
 			sha := headSHA(1)
@@ -175,12 +175,19 @@ func TestFrontierSQLConsumesOnlySnapshotIDs(t *testing.T) {
 				if err != nil || n != 1 {
 					t.Fatalf("bounded refresh consumed %d marks, want 1 (error %v)", n, err)
 				}
+				if mode == "same-snapshot" && frontierSQLRed(mode) {
+					frontierSQLExec(t, pass, `delete from ci_repair_frontier_refreshed where head_sha = $1`, sha)
+				}
 				if got := frontierSQLRows[string](t, pass, cachedOrigins, mins(0)); !slices.Equal(got, reference) {
 					t.Errorf("refresh sees the selected-ID snapshot: got %v, want %v", got, reference)
 				}
 				f := frontierSnapshot{pass, mins(40), mins(40)}
-				if page, err := f.page(t.Context(), nil, 10, false); err != nil || len(page) != 0 {
-					t.Errorf("unconsumed visible mark withholds the cached head: got %v (error %v)", page, err)
+				page, err := f.page(t.Context(), nil, 10, false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(page) != 3 || page[0].object.Name != "low" || !page[0].origin.Equal(mins(0)) {
+					t.Errorf("partial prefix admits the head refreshed in this snapshot: got %v; want all three reasons with low at minute zero", page)
 				}
 				frontierSQLCommit(t, pass)
 			}
@@ -190,6 +197,20 @@ func TestFrontierSQLConsumesOnlySnapshotIDs(t *testing.T) {
 			if got, want := frontierSQLRows[string](t, w.pool, origins, mins(0)), []string{"high:1200", "low:600", "unselected:1800"}; !slices.Equal(got, want) {
 				t.Errorf("next snapshot sees the committed fact: got %v, want %v", got, want)
 			}
+			later := frontierSQLBegin(t, w, pgx.RepeatableRead)
+			f := frontierSnapshot{later, mins(40), mins(40)}
+			if page, err := f.page(t.Context(), nil, 10, false); err != nil || len(page) != 0 {
+				t.Errorf("the refresh exemption does not cross snapshots: got %v (error %v)", page, err)
+			}
+			frontierSQLRefresh(t, later, DefaultWaits, mins(40))
+			page, err := f.page(t.Context(), nil, 10, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(page) != 3 || page[0].object.Name != "low" || !page[0].origin.Equal(mins(10)) {
+				t.Errorf("next refresh admits the late committed fact: got %v; want all three reasons with low at minute ten", page)
+			}
+			frontierSQLCommit(t, later)
 		})
 	}
 }
@@ -216,5 +237,49 @@ func TestFrontierSQLMarksOldNewAndFormerHeadsInWriter(t *testing.T) {
 	}
 	if got := frontierSQLRows[string](t, w.pool, heads); len(got) != 0 {
 		t.Errorf("rolled-back writer left marks: %v", got)
+	}
+}
+
+func TestFrontierSQLPartialGiveUpsKeepSeenAndWithholdGauge(t *testing.T) {
+	w := newWorld(t)
+	first, second := headSHA(1), headSHA(2)
+	w.openHead(testRepo, 1, first)
+	w.openHead(testRepo, 2, second)
+	for _, head := range []string{first, second} {
+		w.statusMarker(head, "expired", mins(0))
+		w.readStatus(head, "expired", mins(1), 502)
+	}
+	s := w.step()
+	now := mins(1440)
+	pass := func(limit int, complete bool) giveUpReport {
+		t.Helper()
+		tx := frontierSQLBegin(t, w, pgx.RepeatableRead)
+		if err := configureFrontier(t.Context(), tx, DefaultWaits, now); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := refreshFrontier(t.Context(), tx, limit, now); err != nil {
+			t.Fatal(err)
+		}
+		report, err := s.frontierGiveUpReport(t.Context(), tx, now, complete)
+		if err != nil {
+			t.Fatal(err)
+		}
+		frontierSQLCommit(t, tx)
+		if err := s.applyGiveUps(t.Context(), report); err != nil {
+			t.Fatal(err)
+		}
+		return report
+	}
+	before := pass(1, false)
+	if len(before.fresh) != 1 || before.fresh[0].key.sha != first || len(s.gaveUp) != 0 {
+		t.Fatalf("first partial snapshot owes only the refreshed head with no gauge: new=%v gauge=%v", before.fresh, s.gaveUp)
+	}
+	partial := pass(1, false)
+	if len(partial.fresh) != 1 || partial.fresh[0].key.sha != second || len(s.seen) != 2 || len(s.gaveUp) != 0 {
+		t.Fatalf("partial snapshot keeps the stale seen head and adds only the second: new=%v seen=%v gauge=%v", partial.fresh, s.seen, s.gaveUp)
+	}
+	full := pass(frontierMarkLimit, true)
+	if len(full.fresh) != 0 || len(s.seen) != 2 || len(s.gaveUp) != 4 || s.gaveUp[1].Value != 2 {
+		t.Errorf("complete snapshot publishes both give-ups without re-owing: new=%v seen=%v gauge=%v", full.fresh, s.seen, s.gaveUp)
 	}
 }

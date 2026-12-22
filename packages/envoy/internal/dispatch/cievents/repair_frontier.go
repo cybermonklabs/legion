@@ -41,32 +41,17 @@ const frontierAfter = ` and (n.retry, n.due, n.need, n.sort_key, n.id) >
 
 const frontierOrder = ` order by n.retry, n.due, n.need, n.sort_key, n.id limit $4`
 
-// The active indexes are independent of retained history. Read the history after the
-// send path. A bounded pass may leave dirty heads; project those heads from current
-// facts for this report instead of counting stale history or hiding today's give-ups.
-const frontierGiveUps = `with pending as materialized (
-		select array_agg(repo_lower order by repo_lower, head_sha) as repos,
-			array_agg(head_sha order by repo_lower, head_sha) as heads
-		from (select distinct repo_lower, head_sha from ci_repair_dirty) dirty
-	), history as (
-		select n.kind, n.repo, n.head_sha, n.object_id, n.object_name, n.attempt,
-			n.need, n.origin, n.gave_up_at, n.read_at, n.can_hold
-		from ci_repair_frontier n
-		where not n.live and n.gave_up_at <= $1
-			and not exists (select 1 from ci_repair_dirty d where d.repo_lower = n.repo_lower and d.head_sha = n.head_sha)
-		union all
-		select n.kind, n.repo, n.head_sha, n.object_id, n.object_name, n.attempt,
-			n.need, n.origin, n.gave_up_at, n.read_at, n.can_hold
-		from pending p cross join lateral ci_repair_frontier_project(p.repos, p.heads) n
-		where p.repos is not null and n.gave_up_at <= $1
-	)
-	select distinct on (n.kind, lower(n.repo), n.head_sha, n.object_id, n.object_name, n.attempt)
+// Give-up housekeeping can walk retained history, but never projects unselected
+// dirty heads. Only current reasons in this snapshot can generate a new give-up.
+const frontierGiveUps = `select distinct on (n.kind, n.repo_lower, n.head_sha, n.object_id, n.object_name, n.attempt)
 		n.kind, n.repo, n.head_sha, n.object_id, n.object_name, n.attempt, n.need, n.origin, n.gave_up_at,
 		coalesce(n.read_at, n.gave_up_at), n.can_hold,
 		exists (select 1 from pull_request_heads h
-			where lower(h.repo) = lower(n.repo) and h.head_sha = n.head_sha and h.state = 'open')
-	from history n where ci_repair_frontier_member(n.need, lower(n.repo), n.head_sha)
-	order by n.kind, lower(n.repo), n.head_sha, n.object_id, n.object_name, n.attempt, n.gave_up_at`
+			where lower(h.repo) = n.repo_lower and h.head_sha = n.head_sha and h.state = 'open')
+	from ci_repair_frontier n where not n.live and n.gave_up_at <= $1
+		and ci_repair_frontier_head_ready(n.repo_lower, n.head_sha)
+		and ci_repair_frontier_member(n.need, n.repo_lower, n.head_sha)
+	order by n.kind, n.repo_lower, n.head_sha, n.object_id, n.object_name, n.attempt, n.gave_up_at`
 
 type frontierRow struct {
 	owed
@@ -140,13 +125,27 @@ func beginFrontier(ctx context.Context, pool *store.Pool) (pgx.Tx, error) {
 	return pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
 }
 
-func (s *RepairStep) noteFrontierGiveUps(ctx context.Context, now time.Time) {
-	if err := s.noteGaveUpFrom(ctx, now, frontierGiveUps); err != nil {
-		s.log().Error("dispatch ci repair: read the needs that gave up", "error", err)
+func (s *RepairStep) frontierGiveUpReport(ctx context.Context, tx pgx.Tx, now time.Time, complete bool) (giveUpReport, error) {
+	// A history query failure must not abort otherwise valid repair selection.
+	history, err := tx.Begin(ctx)
+	if err != nil {
+		return giveUpReport{}, err
 	}
+	defer history.Rollback(context.WithoutCancel(ctx))
+	report, err := s.collectGiveUps(ctx, history, now, frontierGiveUps, complete)
+	if err != nil {
+		return giveUpReport{}, err
+	}
+	return report, history.Commit(ctx)
 }
 
-func (s *RepairStep) runFrontier(ctx, reads context.Context, began, now time.Time) error {
+func (s *RepairStep) runFrontier(ctx, reads context.Context, began, now time.Time) (runErr error) {
+	passID := strconv.FormatInt(began.UnixNano(), 10)
+	defer func() {
+		finished := time.Now().UTC()
+		s.log().Info("dispatch ci repair: frontier finished", "pass_id", passID, "finished_at", finished.Format(time.RFC3339Nano),
+			"elapsed_ms", float64(finished.Sub(began))/float64(time.Millisecond), "error", runErr)
+	}()
 	// Read broker pending before acquiring the database snapshot. Reading it after
 	// refresh could report zero pending against an older intake position.
 	pending, exists, cutoffErr := s.Publisher.Pending(ctx)
@@ -169,43 +168,60 @@ func (s *RepairStep) runFrontier(ctx, reads context.Context, began, now time.Tim
 	if cutoffErr == nil && exists {
 		cutoff, valid, cutoffErr = repairCutoff(ctx, tx, now, pending)
 	}
-	if cutoffErr != nil || !valid {
-		// A blocked intake stops GitHub reads, not refresh or give-up reporting.
-		if err := tx.Commit(ctx); err != nil {
-			return fmt.Errorf("commit repair refresh: %w", err)
+	var (
+		debts                        map[lanerepair.Object]receiptDebt
+		through                      int64
+		chosen                       []owed
+		pages                        int
+		selectionStarted, selectedAt time.Time
+	)
+	if valid {
+		debts, through, err = s.expiredReceiptNeeds(ctx, tx, cutoff, now)
+		if err != nil {
+			s.log().Error("dispatch ci repair: prove the receipt's copy left the stream", "error", err)
 		}
-		s.noteFrontierGiveUps(ctx, now)
-		if cutoffErr != nil {
-			return fmt.Errorf("read the intake's position: %w", cutoffErr)
+		selectionStarted = time.Now().UTC()
+		f := frontierSnapshot{tx, cutoff, now}
+		chosen, pages, err = f.prefix(ctx, s.readsPerPass()-len(debts), frontierPageSize)
+		if err != nil {
+			return fmt.Errorf("select repair frontier: %w", err)
 		}
-		s.log().Warn("dispatch ci repair: the intake is stuck or holds no position; nothing is read this pass")
-		return nil
+		selectedAt = time.Now().UTC()
 	}
-	debts, through, err := s.expiredReceiptNeeds(ctx, tx, cutoff, now)
-	if err != nil {
-		s.log().Error("dispatch ci repair: prove the receipt's copy left the stream", "error", err)
+	var pendingMarks bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from ci_repair_dirty)`).Scan(&pendingMarks); err != nil {
+		return fmt.Errorf("test for pending repair marks: %w", err)
 	}
-	selectionStarted := time.Now().UTC()
-	f := frontierSnapshot{tx, cutoff, now}
-	chosen, pages, err := f.prefix(ctx, s.readsPerPass()-len(debts), frontierPageSize)
-	if err != nil {
-		return fmt.Errorf("select repair frontier: %w", err)
-	}
-	selectedAt := time.Now().UTC()
-	var pendingMarks int64
-	if err := tx.QueryRow(ctx, `select count(*) from ci_repair_dirty`).Scan(&pendingMarks); err != nil {
-		return fmt.Errorf("count pending repair marks: %w", err)
-	}
+	giveUpStarted := time.Now().UTC()
+	report, historyErr := s.frontierGiveUpReport(ctx, tx, now, !pendingMarks)
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit repair selection: %w", err)
 	}
-	passID := strconv.FormatInt(began.UnixNano(), 10)
+	if historyErr == nil {
+		historyErr = s.applyGiveUps(ctx, report)
+	}
+	if historyErr != nil {
+		s.log().Error("dispatch ci repair: record the needs that gave up", "error", historyErr)
+	}
+	preSend := time.Now().UTC()
+	s.log().Info("dispatch ci repair: give-up snapshot", "pass_id", passID, "complete", historyErr == nil && report.complete,
+		"pending_marks_present", pendingMarks, "started_at", giveUpStarted.Format(time.RFC3339Nano),
+		"finished_at", preSend.Format(time.RFC3339Nano))
+	if cutoffErr != nil {
+		return fmt.Errorf("read the intake's position: %w", cutoffErr)
+	}
+	if !valid {
+		s.log().Warn("dispatch ci repair: the intake is stuck or holds no position; nothing is read this pass")
+		return nil
+	}
 	s.log().Info("dispatch ci repair: frontier selected", "pass_id", passID,
 		"started_at", began.Format(time.RFC3339Nano), "refresh_started_at", refreshStarted.Format(time.RFC3339Nano),
 		"refreshed_at", refreshed.Format(time.RFC3339Nano), "selection_started_at", selectionStarted.Format(time.RFC3339Nano),
 		"selected_at", selectedAt.Format(time.RFC3339Nano), "cutoff", cutoff.Format(time.RFC3339Nano),
 		"now", now.Format(time.RFC3339Nano), "selected", len(chosen), "pages", pages,
-		"marks", marks, "pending_marks", pendingMarks, "receipt_debts", len(debts))
+		"marks", marks, "pending_marks_present", pendingMarks, "receipt_debts", len(debts),
+		"pre_send_at", preSend.Format(time.RFC3339Nano),
+		"pre_send_ms", float64(preSend.Sub(began))/float64(time.Millisecond))
 	for object, debt := range debts {
 		if ctx.Err() != nil {
 			break
@@ -231,7 +247,6 @@ func (s *RepairStep) runFrontier(ctx, reads context.Context, began, now time.Tim
 	}
 	s.log().Info("dispatch ci repair: pass", "pass_id", passID, "cutoff", cutoff, "selected", len(chosen),
 		"read", sent, "requests", spent)
-	s.noteFrontierGiveUps(ctx, now)
 	return nil
 }
 
