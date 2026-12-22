@@ -685,7 +685,7 @@ func TestKeyedIssueGETsHidePrivateIssueLikeMissing(t *testing.T) {
 		}, http.StatusCreated))
 	}
 	related := newRelated("Visible child of the private issue", private, []string{})
-	newRelated("Visible dependent of the private issue", public.Key, []string{private})
+	dependent := newRelated("Visible dependent of the private issue", public.Key, []string{private})
 	// Resolve the actor's access against the project's present policy, even for historical rows.
 	seedExec(t, world.raw, "hide census project from nonmembers", `update projects set owner='alice', visibility='private' where key=$1`, driveProject)
 	cut := databaseCut(t, world.raw)
@@ -756,7 +756,7 @@ func TestKeyedIssueGETsHidePrivateIssueLikeMissing(t *testing.T) {
 						t.Errorf("%s GET %s: hidden %d %.200s; missing %d %.200s",
 							caller.name, pair[0], hidden.Code, hidden.Body.String(), absentAnswer.Code, absentAnswer.Body.String())
 					}
-					for _, key := range []string{public.Key, related.Key} {
+					for _, key := range []string{public.Key, related.Key, dependent.Key} {
 						relatedPath := strings.Replace(pair[0], "/issues/"+private, "/issues/"+key, 1)
 						if !sendsItsRow(route.Pattern, relatedPath) {
 							t.Errorf("related target %s does not match %s", relatedPath, route.Pattern)
