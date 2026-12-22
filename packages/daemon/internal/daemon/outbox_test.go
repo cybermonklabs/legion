@@ -1872,6 +1872,7 @@ func TestOutboxRoleMessageToARunningRoleWaitsUntilItsSessionHoldsItsTopic(t *tes
 		})
 	}
 }
+
 // Role messages reach one role in the order they were made: a role message waits while an older
 // role message to the same role is still in the outbox. A role message to another role waits for
 // none of them. A delivered message's row waits for Envoy's receipt.

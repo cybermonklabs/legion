@@ -3240,6 +3240,7 @@ const (
 	NoticeReportExpired = "dead_letter"
 	NoticeReportTaken   = "receipt"
 )
+
 // WorkerSilent is one claim the daemon's minute sweep read as a silent phase worker: up and
 // between turns, in no update round, its last step older than Bound (config.Config.WorkerSilence),
 // and its session's report explaining none of that quiet. The sweep applies it from the live

@@ -149,12 +149,12 @@ func liveNoticeAlertKey(project string, id int64, createdAt time.Time) string {
 
 type noticeCoreLive struct {
 	*rig
-	pub                                       *rigPublishes
-	alerts                                    *pubsubStandin
-	alertRoute                                *alertline.Route
+	pub                                    *rigPublishes
+	alerts                                 *pubsubStandin
+	alertRoute                             *alertline.Route
 	absentIssue, failedIssue, runningIssue string
-	architect, controller                     claim.Token
-	rows                                      []liveNotice
+	architect, controller                  claim.Token
+	rows                                   []liveNotice
 }
 
 func startNoticeCoreLive(t *testing.T) *noticeCoreLive {

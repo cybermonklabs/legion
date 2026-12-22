@@ -211,9 +211,6 @@ func (r *closeWaitRig) attempt(row record.OutboxRow) time.Time {
 	return at
 }
 
-
-}
-
 // stands is whether outbox row id is still queued.
 func (r *closeWaitRig) stands(id int64) bool {
 	r.t.Helper()

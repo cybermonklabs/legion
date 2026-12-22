@@ -110,9 +110,6 @@ func TestAHookPromptAListenerKeepsEndsTheRow(t *testing.T) {
 	}
 }
 
-
-}
-
 // storingListener is the listener's publish route as a stream that stores a message once per
 // dedupe key meets it: the first key it stores is answered 503 maybe_stored with Retry-After, as
 // the route answers a forward whose acknowledgement it did not read, and any later new key is

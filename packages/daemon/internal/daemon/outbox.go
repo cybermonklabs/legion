@@ -378,7 +378,6 @@ type outboxTrees interface {
 	ClaimStatesIn(ctx context.Context, project, issue string) (store.ClaimStates, error)
 	PauseByID(ctx context.Context, id int64) (store.Pause, error)
 	EndPauseStop(ctx context.Context, pause int64, token claim.Token, end store.PauseStopEnd, at time.Time) (bool, error)
-
 }
 
 // newOutbox builds the outbox. controllerLaunched is `controller: daemon` (config.ControllerLaunch),
