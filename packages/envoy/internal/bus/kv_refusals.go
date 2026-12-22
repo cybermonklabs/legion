@@ -55,12 +55,11 @@ func (kv KeyValue) watchRefused(ctx context.Context, create watchCreate, watch f
 
 // refusedAfterOn is call, a read or a write of one key, which the bus makes on every request it
 // serves, made on the caller's goroutine (refusedAfter). A refusal names the request after its
-// own wait, but for a read from the stream's leader, as a handle that reads by stream message gets
-// sends, which ends as its refusal arrives (leaderGet); an answer clears any logged refusal for
-// that bucket and request kind. A call the loss of its connection cut off is unanswered too
-// (watched, which every KeyValue call hands its call through), so it names a refusal the record
-// holds as well. Only the subjects the call sends are listed, so a refusal of another kind is
-// another call's to clear.
+// own wait, but a read from the stream's leader ends as its refusal arrives (leaderGet); an answer
+// clears any logged refusal for that bucket and request kind. A call the loss of its connection cut
+// off is unanswered too (watched, which every KeyValue call hands its call through), so it names a
+// refusal the record holds as well. Only the subjects the call sends are listed, so a refusal of
+// another kind is another call's to clear.
 func refusedAfterOn[T any](kv KeyValue, subjects func() []string, call func() (T, error)) (T, error) {
 	return refusedAfter(kv.owner, subjects, call)
 }

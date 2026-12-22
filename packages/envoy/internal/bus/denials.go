@@ -161,6 +161,15 @@ func (c *Client) deniedPublish(subject string, sentAt time.Time) error {
 
 // deniedPublishLocked is deniedPublish with c.mu held.
 func (c *Client) deniedPublishLocked(subject string, sentAt time.Time) error {
+	if taken, ok := c.takeDeniedPublishLocked(subject, sentAt); ok {
+		return deniedPublishError(subject, taken.violation)
+	}
+	return nil
+}
+
+// takeDeniedPublishLocked takes the record entry deniedPublishLocked names out of the subject's
+// queue, and reports whether there was one.
+func (c *Client) takeDeniedPublishLocked(subject string, sentAt time.Time) (publishViolation, bool) {
 	queue := c.deniedPublishes[subject]
 	for index, denial := range queue {
 		if denial.at.Before(sentAt) {
@@ -171,9 +180,52 @@ func (c *Client) deniedPublishLocked(subject string, sentAt time.Time) error {
 		} else {
 			c.deniedPublishes[subject] = slices.Delete(queue, index, index+1)
 		}
-		return deniedPublishError(subject, denial.violation)
+		return denial, true
 	}
-	return nil
+	return publishViolation{}, false
+}
+
+// takenDenial is a refusal taken out of a client's record for a send that may give it back: the
+// subject it refuses and its record entry (takeDeniedPublishOf, putBackDeniedPublish).
+type takenDenial struct {
+	subject string
+	publishViolation
+}
+
+// err names the refusal as deniedPublish names it.
+func (taken takenDenial) err() error {
+	return deniedPublishError(taken.subject, taken.violation)
+}
+
+// takeDeniedPublishOf is deniedPublishOf with the record entry it takes, and false where none is
+// recorded, for a send that is still waiting when it takes the refusal and gives it back if the
+// server answers it after all (refusalWatch).
+func (c *Client) takeDeniedPublishOf(subjects []string, sentAt time.Time) (takenDenial, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, subject := range subjects {
+		if taken, ok := c.takeDeniedPublishLocked(subject, sentAt); ok {
+			return takenDenial{subject: subject, publishViolation: taken}, true
+		}
+	}
+	return takenDenial{}, false
+}
+
+// putBackDeniedPublish returns taken to its subject's queue at its place by the time it was
+// recorded, and wakes every waiting send as recording it did (signalRefusal): the send that took
+// it was answered, so it is owed to another send of the subject, which may be waiting on it.
+func (c *Client) putBackDeniedPublish(taken takenDenial) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.deniedPublishes == nil {
+		c.deniedPublishes = make(map[string][]publishViolation)
+	}
+	queue := c.deniedPublishes[taken.subject]
+	index, _ := slices.BinarySearchFunc(queue, taken.at, func(recorded publishViolation, at time.Time) int {
+		return recorded.at.Compare(at)
+	})
+	c.deniedPublishes[taken.subject] = slices.Insert(queue, index, taken.publishViolation)
+	c.signalRefusal()
 }
 
 // deniedPublishOf is the server's refusal of the caller's own publish to the first of subjects that
@@ -398,11 +450,7 @@ func clockOwning(conn *nats.Conn) clock.Clock {
 // of a start and the other requests made once in a while (readsRefusals, the KeyValue handle's
 // Status and stream reads, and a watch's create through refusedByRecord, watchRefused); the reads
 // and writes of a key made on every request the bus serves take refusedAfter, and the reads from a
-// stream's leader, which hand nats.go a context, take refusedByContext, which adds no goroutine.
-// Such a read runs on a goroutine all the same: namedRequests sends a read whose options carry a
-// context that can end through Bounded, which runs it on one. So every read from the leader pays
-// one goroutine, an edge listener's key reads included, since a handle that reads by stream
-// message gets reads each key from the leader. The signal and time are read before send so
+// stream's leader take refusedByContext (leaderGet). The signal and time are read before send so
 // deniedPublish can find only violations recorded at or after this caller began sending.
 //
 // The caller names owner, found once for the many requests it makes (readsRefusals and the
@@ -475,11 +523,9 @@ func refusedByRecord[T any](owner *Client, denied func(sentAt time.Time) error, 
 // subjects in place of its answer when the server left it unanswered and owner's record holds that
 // refusal (deniedPublishOf): the reads and writes of a key the bus makes on every request it
 // serves (KeyValue's Get, Put and the rest). A refused one waits out its own wait and names the
-// refusal where it named only the silence; a read from a stream's leader inside it, as a Get of a
-// handle that reads by stream message gets makes, ends at its refusal itself (leaderGet), and runs
-// on a goroutine of its own for that, as every read from the leader does (refusedByContext). An
-// answered send builds no subject unless a bucket refusal has been logged. owner nil sends as send
-// does.
+// refusal where it named only the silence; a read from a stream's leader inside it ends at its
+// refusal itself (leaderGet). An answered send builds no subject unless a bucket refusal has been
+// logged. owner nil sends as send does.
 func refusedAfter[T any](owner *Client, subjects func() []string, send func() (T, error)) (T, error) {
 	if owner == nil {
 		return send()
@@ -492,48 +538,51 @@ func refusedAfter[T any](owner *Client, subjects func() []string, send func() (T
 // refusedByContext is send under ctx, made on the caller's goroutine as refusedAfter makes it, with
 // ctx cancelled for send when owner records the server's refusal of one of the subjects
 // (refusalWatch), so a refused send ends as its refusal arrives rather than at the end of its own
-// wait: every read from a stream's leader (leaderGet), which kvwatch makes at the end of every
-// scan under a ctx with no deadline and an edge listener makes for every key it reads, each with a
-// wait of RequestTimeout by default. A refusal of another subject leaves the send waiting, as it
-// leaves a send that waits on refusalSignal; a send that ends unanswered reads the record as
-// refusedAfter does. Tying ctx to the refusal costs an answered send one cancellable context and a
-// watch registered on refusalContext, and no goroutine of its own: the goroutine a read from the
-// leader runs on is namedRequests' (refusedBy). An answered send builds no subject unless a bucket
-// refusal has been logged. owner nil sends as send does.
+// wait: the reads from a stream's leader (leaderGet). A refusal of another subject leaves the send
+// waiting, as it leaves a send that waits on refusalSignal. The watch takes the refusal out of the
+// record as it cancels the send, so the send answers that refusal whenever it then ends without
+// the server's answer, whatever ended its wait, and gives it back to the record where the server
+// answered it all the same, since the refusal is then another send's. A send the watch did not
+// cancel that ends unanswered reads the record as refusedAfter does. Tying ctx to the refusal costs
+// an answered send one cancellable context and a watch registered on refusalContext, and no
+// goroutine of its own. An answered send builds no subject unless a bucket refusal has been
+// logged. owner nil sends as send does.
 func refusedByContext[T any](owner *Client, ctx context.Context, subjects func() []string, send func(ctx context.Context) (T, error)) (T, error) {
 	if owner == nil {
 		return send(ctx)
 	}
 	sentAt := time.Now()
-	sendCtx, cancel := context.WithCancelCause(ctx)
-	defer cancel(nil)
+	sendCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	watch := &refusalWatch{owner: owner, subjects: subjects, sentAt: sentAt, cancel: cancel}
 	watch.arm()
 	value, err := send(sendCtx)
-	watch.stop()
-	if err != nil && ctx.Err() == nil {
-		if denial := context.Cause(sendCtx); errors.Is(denial, ErrPublishDenied) {
-			return value, denial
+	if taken, ok := watch.stop(); ok {
+		if err != nil && !serverAnswered(err) {
+			return value, taken.err()
 		}
+		owner.putBackDeniedPublish(taken)
 	}
 	return value, owner.sentAnswer(subjects, sentAt, err)
 }
 
-// refusalWatch cancels a send's context, with the refusal as its cause, once owner records the
-// server's refusal of one of the send's subjects at or after sentAt (deniedPublishOf). It is
-// registered on owner's refusalContext, so each refusal owner records wakes it in a goroutine of
-// its own (context.AfterFunc). A woken watch registers again on the context that refusal put in
-// place before it reads the record, so a refusal recorded between the two is in the record it
-// reads and one recorded after wakes it again. A refusal of another subject leaves the send to
-// wait on.
+// refusalWatch cancels a send's context once owner records the server's refusal of one of the
+// send's subjects at or after sentAt, and holds that refusal, which it takes out of the record
+// (takeDeniedPublishOf) for the send to answer or give back (refusedByContext). It is registered
+// on owner's refusalContext, so each refusal owner records wakes it in a goroutine of its own
+// (context.AfterFunc). A woken watch registers again on the context that refusal put in place
+// before it reads the record, so a refusal recorded between the two is in the record it reads and
+// one recorded after wakes it again. A refusal of another subject leaves the send to wait on.
 type refusalWatch struct {
 	owner    *Client
 	subjects func() []string
 	sentAt   time.Time
-	cancel   context.CancelCauseFunc
+	cancel   context.CancelFunc
 	mu       sync.Mutex
 	stopped  bool
 	stopWake func() bool
+	taken    takenDenial
+	took     bool
 }
 
 func (w *refusalWatch) arm() {
@@ -549,19 +598,22 @@ func (w *refusalWatch) wake() {
 		return
 	}
 	w.stopWake = context.AfterFunc(w.owner.refusalContext(), w.wake)
-	if denial := w.owner.deniedPublishOf(w.subjects(), w.sentAt); denial != nil {
+	if taken, ok := w.owner.takeDeniedPublishOf(w.subjects(), w.sentAt); ok {
 		w.stopWake()
 		w.stopped = true
-		w.cancel(denial)
+		w.taken, w.took = taken, true
+		w.cancel()
 	}
 }
 
-// stop ends the watch: no refusal recorded after it cancels the send.
-func (w *refusalWatch) stop() {
+// stop ends the watch, so no refusal recorded after it cancels the send, and answers the refusal
+// the watch took and whether it took one.
+func (w *refusalWatch) stop() (takenDenial, bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.stopped = true
 	w.stopWake()
+	return w.taken, w.took
 }
 
 // sentAnswer is what a send through refusedAfter or refusedByContext answers once it ended with

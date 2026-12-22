@@ -476,10 +476,10 @@ func (kv KeyValue) leaderMessage(ctx context.Context, key string, revision uint6
 // client that owns the connection, where ctx carries no deadline, and cancelled when owner records
 // the server's refusal of a publish (refusedByContext). A get the grant refuses draws no answer,
 // so it ends as its refusal arrives, with an error that names it, rather than at that bound. Every
-// read the bus makes from a stream's leader goes through it: leaderMessage's, the reads of a handle
-// that reads by stream message gets (streamMessageReads.read), and the marker read of GetLatest on
-// a client that reads so (newestMarker). owner nil bounds the get on the real clock and sends it
-// as get does.
+// read of a KV bucket's stream from its leader goes through it: leaderMessage's, the reads of a
+// handle that reads by stream message gets (streamMessageReads.read), and the marker read of
+// GetLatest on a client that reads so (newestMarker). owner nil bounds the get on the real clock
+// and sends it as get does.
 func leaderGet(owner *Client, ctx context.Context, wait time.Duration, stream string, get func(opt nats.JSOpt) (*nats.RawStreamMsg, error)) (*nats.RawStreamMsg, error) {
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc

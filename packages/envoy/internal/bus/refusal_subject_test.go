@@ -1,7 +1,9 @@
 package bus
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -504,4 +506,64 @@ func TestABucketCreateTakesOnlyTheRefusalOfTheStepItIsOn(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A read from a stream's leader whose watch took a refusal of its subject out of the record either
+// answers that refusal or puts it back (refusedByContext). The send stands in for a get the grant
+// refused: it waits until the watch cancels it, which the watch does once the refusal is recorded
+// after the send began. A send that then ends without an answer, here because its caller's context
+// ended before it returned, answers the refusal and not that context's error. A send that the server
+// answered all the same leaves the refusal in the record, where the read it is owed to takes it.
+// The refusal reaches the client as nats.go hands it a server's -ERR (onAsyncError).
+func TestALeaderReadAnswersTheRefusalItsWatchTookOrPutsItBack(t *testing.T) {
+	t.Parallel()
+	const subject = "$JS.API.STREAM.MSG.GET.KV_refused"
+	subjects := func() []string { return []string{subject} }
+	refusedWhenSent := func(client *Client, conn *nats.Conn) func() {
+		started := make(chan struct{})
+		go func() {
+			<-started
+			client.onAsyncError(conn, fmt.Errorf("%w: Permissions Violation for Publish to %q", nats.ErrPermissionViolation, subject))
+		}()
+		return func() { close(started) }
+	}
+	awaitCancel := func(t *testing.T, sendCtx context.Context) {
+		if _, ok := testwait.Within(sendCtx.Done(), 30*time.Second); !ok {
+			t.Error("the watch never cancelled the send after the refusal was recorded")
+		}
+	}
+	t.Run("its caller's context ends before the send returns", func(t *testing.T) {
+		t.Parallel()
+		conn := &nats.Conn{}
+		client := &Client{Conn: conn}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		sent := refusedWhenSent(client, conn)
+		_, err := refusedByContext(client, ctx, subjects, func(sendCtx context.Context) (struct{}, error) {
+			sent()
+			awaitCancel(t, sendCtx)
+			cancel()
+			return struct{}{}, sendCtx.Err()
+		})
+		if !errors.Is(err, ErrPublishDenied) || !strings.Contains(err.Error(), subject) {
+			t.Fatalf("the read answered %v, want the refusal of %s", err, subject)
+		}
+	})
+	t.Run("the send is answered", func(t *testing.T) {
+		t.Parallel()
+		conn := &nats.Conn{}
+		client := &Client{Conn: conn}
+		sent := refusedWhenSent(client, conn)
+		_, err := refusedByContext(client, context.Background(), subjects, func(sendCtx context.Context) (struct{}, error) {
+			sent()
+			awaitCancel(t, sendCtx)
+			return struct{}{}, nil
+		})
+		if err != nil {
+			t.Fatalf("the answered read answered %v, want its own answer", err)
+		}
+		if denial := client.deniedPublish(subject, time.Time{}); !errors.Is(denial, ErrPublishDenied) {
+			t.Fatalf("the record holds %v for %s after the answered read, want the refusal it was given back", denial, subject)
+		}
+	})
 }

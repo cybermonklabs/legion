@@ -714,24 +714,22 @@ func (kv KeyValue) GetLatest(key string) (LatestEntry, error) {
 func (kv KeyValue) newestMarker(key string) (uint64, error) {
 	var (
 		message *nats.RawStreamMsg
-		marker  bool
 		err     error
 	)
 	if kv.owner != nil && kv.owner.streamMessageReads {
 		message, err = leaderGet(kv.owner, context.Background(), kv.owner.jetStreamWait(), "KV_"+kv.Bucket(), func(opt nats.JSOpt) (*nats.RawStreamMsg, error) {
-			read, isMarker, err := kv.newestMessage(key, opt)
-			marker = isMarker
+			read, _, err := kv.newestMessage(key, opt)
 			return read, err
 		})
 	} else {
-		message, marker, err = kv.newestMessage(key, nats.MaxWait(kv.owner.jetStreamWait()), nats.DirectGet())
+		message, _, err = kv.newestMessage(key, nats.MaxWait(kv.owner.jetStreamWait()), nats.DirectGet())
 	}
 	switch {
 	case errors.Is(err, nats.ErrMsgNotFound):
 		return 0, nil
 	case err != nil:
 		return 0, fmt.Errorf("read the newest entry of key %s of KV bucket %s: %w", key, kv.Bucket(), err)
-	case marker:
+	case kvOperation(message.Header) != nats.KeyValuePut:
 		return message.Sequence, nil
 	}
 	return 0, nil

@@ -108,7 +108,7 @@ func (kv streamMessageReads) Create(key string, value []byte) (uint64, error) {
 	if errors.Is(readErr, ErrPublishDenied) {
 		return 0, readErr
 	}
-	if (readErr == nil || errors.Is(readErr, nats.ErrKeyNotFound)) && marker > 0 {
+	if marker > 0 {
 		return kv.Update(key, value, marker)
 	}
 	var apiErr *nats.APIError
