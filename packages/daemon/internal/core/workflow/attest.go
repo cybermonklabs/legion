@@ -200,6 +200,13 @@ func aTaskVerifies(tasks []Task) bool {
 	return slices.ContainsFunc(tasks, func(t Task) bool { return t.State == TaskVerifying })
 }
 
+// ATaskVerifies is aTaskVerifies for the engine, over the tasks the loader reads of an issue: while
+// it holds, a version of the issue's plan starts nothing (the engine's afterVersion, through
+// CoreEvents.TaskVerifies).
+func ATaskVerifies(tasks []Task) bool {
+	return aTaskVerifies(tasks)
+}
+
 // onMainByOwnPullRequest says whether t's work reached main by its own pull request having merged
 // to main, whoever merged it: merged (PullState), and not into another issue's branch
 // (PullMergedIntoIssueBase), which is no merge of the task's work (the spec's R24 at v105). It is
@@ -325,7 +332,9 @@ func implementationInputs(tasks []Task, t Task) []string {
 
 // attestedInputs is the work the step at place of t attests: t's own where t implements and its
 // last implementation step is behind the step, since a step before it reads no implementation of
-// the task yet; else the implementation inputs t reads.
+// the task yet; else the implementation inputs t reads, but a task carried from an ended change
+// whose work did not merge (Task.EndedUnmerged): t attests what it joined, and its join reads no
+// such task once its steps passed (joinIds).
 func attestedInputs(s State, t Task, place int64) []string {
 	if !s.Attests {
 		return nil
@@ -339,7 +348,13 @@ func attestedInputs(s State, t Task, place int64) []string {
 		}
 		return []string{t.ID}
 	}
-	return implementationInputs(s.Tasks, t)
+	var inputs []string
+	for _, id := range implementationInputs(s.Tasks, t) {
+		if input, _ := taskOf(s.Tasks, id); !input.EndedUnmerged {
+			inputs = append(inputs, id)
+		}
+	}
+	return inputs
 }
 
 // lastImplementation is the place of t's last step of the type implementation, which a failed
@@ -353,12 +368,33 @@ func lastImplementation(t Task) int64 {
 	return 0
 }
 
+// carriedUnmerged says whether u, a need, was carried from an ended change whose work did not merge
+// (Task.EndedUnmerged) and stands as that change left it, its steps passed: it joins as nothing, so
+// a task that needs it joins only what merged, the base where nothing did. A carried need the
+// running change sends back to work loses the mark with that return (returnInput, rejoinAttester),
+// so a join waits for it to pass as for any need and reads what it passes.
+func carriedUnmerged(u Task) bool {
+	return u.EndedUnmerged && stepsPassed(u)
+}
+
+// joinIds is the ids t's join reads: each need and each implementation input, but a carried need
+// that did not merge (carriedUnmerged).
+func joinIds(tasks []Task, t Task) []string {
+	var ids []string
+	for _, id := range slices.Concat(t.Needs, implementationInputs(tasks, t)) {
+		if need, _ := taskOf(tasks, id); !carriedUnmerged(need) {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
 // joinInputs is the heads t's join takes, its direct needs' and its implementation inputs' passed
-// heads and the joined work of a direct need beyond its pass, and whether each has passed at a
-// recorded head.
+// heads (joinIds) and the joined work of a direct need beyond its pass, and whether each has passed
+// at a recorded head.
 func joinInputs(tasks []Task, t Task) ([]Input, bool) {
 	var inputs []Input
-	for _, id := range slices.Concat(t.Needs, implementationInputs(tasks, t)) {
+	for _, id := range joinIds(tasks, t) {
 		need, ok := taskOf(tasks, id)
 		if !ok || !stepsPassed(need) || need.PassedHead == "" {
 			return nil, false
@@ -906,6 +942,7 @@ func (st *stepping) returnAttested(ti int, carried Handoff) bool {
 
 // returnInput sends the task at index ii back to place, its last implementation step: running, its
 // Pass raised, entered moved back with carried, and the start its entry owes or holds carrying why.
+// The return is the task's own work again, so it ends a mark as carried unmerged (Task.EndedUnmerged).
 // returnAttested returns each revocable failed input so, and the settle's last pass (returnLacking)
 // each task whose own head's read lacks an input. An input that leaves its place for it leaves no
 // start owed there: each is mooted, no longer wanted.
@@ -923,7 +960,7 @@ func (st *stepping) returnInput(ii int, place int64, why FailedInput, carried Ha
 	if place != input.At {
 		st.mootOwed(func(o Owed) bool { return o.Task == input.ID && o.Place == input.At }, core.NoLongerWanted)
 	}
-	input.At, input.State, input.Wait, input.Pass = place, TaskRunning, "", input.Pass+1
+	input.At, input.State, input.Wait, input.Pass, input.EndedUnmerged = place, TaskRunning, "", input.Pass+1, false
 	st.s.Tasks = putTask(st.s.Tasks, ii, input)
 	owed := len(st.effects)
 	st.enter(input, true, carried, "", Notice{})
@@ -1199,7 +1236,8 @@ func (st *stepping) queueAttestationRead(s State, t Task) {
 
 // rejoinAttester sends the task at index ti, which attests and implements nothing, back to its
 // first attesting step to read its inputs' corrected work: a pass is counted, the task's owed
-// tasks are withdrawn, and the step's start waits for the join of its needs at the next attempt.
+// tasks are withdrawn, the step's start waits for the join of its needs at the next attempt, and a
+// mark as carried unmerged ends (Task.EndedUnmerged), since the rejoin is the task's own work again.
 // The rejoin enters that step, so it clears the step's round as an entry does (clearRejoinedRound:
 // as enteredRow does, and at the reviewer's step every linked pull request's decision), but its
 // row keeps of the report it held the completion's time and verdict, which this settle's rejoin
@@ -1223,7 +1261,7 @@ func (st *stepping) rejoinAttester(ti int, carried bool) {
 	}
 	from := standing(t)
 	st.mootOwed(func(o Owed) bool { return o.Task == t.ID }, core.EntrySuperseded)
-	t.At, t.State, t.Wait, t.Pass, t.JoinAttempt = place, TaskRunning, WaitJoin, t.Pass+1, t.JoinAttempt+1
+	t.At, t.State, t.Wait, t.Pass, t.JoinAttempt, t.EndedUnmerged = place, TaskRunning, WaitJoin, t.Pass+1, t.JoinAttempt+1, false
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
 	st.clearRejoinedRound(t, place, step)
 	join := Join{Task: t.ID, Attempt: t.JoinAttempt, Role: step.Role, Place: place, Phase: step.Phase, Carried: carried}
