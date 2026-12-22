@@ -26,8 +26,9 @@ import (
 // echoUnderClose). The parent keeps its phase, phase entry, slot and confirmed task across the
 // restart, the late echo, the done write and the close echo, and a person's reopen after both
 // echoes still holds it.
+//
+//nolint:paralleltest // this proof owns the NATS stream and daemon log supplied by its runner.
 func TestARestartBeforeTheLateTestingEchoKeepsTheParentsTaskLive(t *testing.T) {
-	// Not parallel: this proof owns the NATS stream and daemon log supplied by its runner.
 	r, before, mark := closeUnderTestingEcho(t, true)
 	r.restart(func() {
 		r.publishIssue(r.child, "testing", r.key, true)
@@ -77,8 +78,9 @@ func TestARestartBeforeTheLateTestingEchoKeepsTheParentsTaskLive(t *testing.T) {
 // caught-up restarts show a person's title edit and same-status write, without a new status change:
 // neither replaces the done or interrupts the parent. The done write and its echo still preserve
 // the parent's work, and a person's reopen after both echoes still holds it.
+//
+//nolint:paralleltest // this proof owns the NATS stream and daemon log supplied by its runner.
 func TestACaughtUpRestartListingOfTheDaemonsTestingKeepsTheParentsTaskLive(t *testing.T) {
-	// Not parallel: this proof owns the NATS stream and daemon log supplied by its runner.
 	r, before, mark := closeUnderTestingEcho(t, true)
 	echo := r.seq + 1
 	r.undisturbed(before, mark, "testing", echo)
@@ -141,8 +143,9 @@ func TestACaughtUpRestartListingOfTheDaemonsTestingKeepsTheParentsTaskLive(t *te
 // daemon wrote the status before it, and the listing applies the move as the move's own event
 // would: the record takes in_progress at the listing's sequence, and the open child holds its
 // parent at the next admission pass.
+//
+//nolint:paralleltest // this proof owns the NATS stream and daemon log supplied by its runner.
 func TestACaughtUpRestartListingOfAPersonsMoveHoldsTheParentLive(t *testing.T) {
-	// Not parallel: this proof owns the NATS stream and daemon log supplied by its runner.
 	r, before, mark := closeUnderTestingEcho(t, true)
 	echo, moved := r.seq+1, r.seq+2
 	r.undisturbed(before, mark, "testing", echo)
@@ -172,8 +175,9 @@ func TestACaughtUpRestartListingOfAPersonsMoveHoldsTheParentLive(t *testing.T) {
 // last observed Dispatch status testing. A person then moves away and back while no daemon runs,
 // with both moves retained only in HTTP history. The naturally caught-up listing must apply that
 // person's testing even though its endpoint equals the record's last observed Dispatch status.
+//
+//nolint:paralleltest // this proof owns the NATS stream and daemon log supplied by its runner.
 func TestACaughtUpRestartListingOfAPersonsRoundTripHoldsTheParentLive(t *testing.T) {
-	// Not parallel: this proof owns the NATS stream and daemon log supplied by its runner.
 	r, before, mark := closeUnderTestingEcho(t, true)
 	r.publishIssue(r.child, "testing", r.key, true)
 	consumer, err := r.js.Consumer(t.Context(), "ENVOY_NOTIFICATIONS", "legion-go-"+r.cfg.Project+"-dispatch")

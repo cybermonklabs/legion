@@ -483,9 +483,9 @@ func (r *sweptGuardRig) requireHanded(t *testing.T, keys ...string) {
 //
 // The negative control is api.go before registersAgain: the lost write is the registration's
 // answer, 503, and the row fails at its check of the status.
+//
+//nolint:paralleltest // the registration must answer within sendRequestBudget's 3.5 s of its arrival, and that span holds the main connection's reconnect and a second pass.
 func TestARegistrationWhoseStoreWriteLostItsConnectionRePlansOnTheNewConnection(t *testing.T) {
-	// Not parallel: the registration must answer within sendRequestBudget's 3.5 s of its arrival,
-	// and that span holds the main connection's reconnect and a second pass.
 	rig, hold, _ := mainHeldRig(t, bus.WithPromptReconnect())
 	// The routes are put back on the real clock, which the rig holds: the registration recovers on
 	// the new connection within its own budget (sendRequestBudget) or answers 503, and only the

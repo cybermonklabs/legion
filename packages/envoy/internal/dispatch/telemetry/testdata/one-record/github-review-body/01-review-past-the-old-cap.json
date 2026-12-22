@@ -1,0 +1,34 @@
+{
+  "route": "github-webhook",
+  "event": "pull_request_review",
+  "delivery": "7a2e3d4c-5b6a-11f1-9e8d-7c6b5a4f3e2d",
+  "body": {
+    "action": "submitted",
+    "repository": {
+      "full_name": "acme/widgets",
+      "owner": {
+        "login": "acme"
+      },
+      "name": "widgets"
+    },
+    "pull_request": {
+      "number": 812,
+      "title": "Retry the upload",
+      "head": {
+        "sha": "89abcdef0123456789abcdef0123456789abcdef"
+      },
+      "html_url": "https://github.com/acme/widgets/pull/812"
+    },
+    "review": {
+      "id": 6402241521,
+      "state": "changes_requested",
+      "body": "Finding — the retry loop drops the last error before it returns.\nFinding — the retry loop drops the last error before it returns.\nFinding — the retry loop drops the last error before it returns.\nFinding — the retry loop drops the last error before it returns.\nFinding — the retry loop drops the last error before it returns.\nFinding — the retry loop drops the last error before it returns.\nFinding — the retry loop drops the last error before it returns.\nFinding — the retry loop drops the last error before it returns.\nFinding — the retry loop drops the last error before it returns.\nFinding — the retry loop drops the last error before it returns.\nFinding — the retry loop drops the last error before it returns.\nFinding — the retry loop drops the last error before it returns.\nFinding — the retry loop drops the last error before it returns.\nFinding — the retry loop drops the last error before it returns.\nFinding — the retry loop drops the last error before it returns.\nFinding — the retry loop drops the last error before it returns.\nFinding — the retry loop drops the last error before it returns.\nFinding — the retry loop drops the last error before it returns.\nFinding — the retry loop drops the last error before it returns.\nFinding — the retry loop drops the last error before it returns.\nFinding — the retry loop drops the last error before it returns.\nFinding — the retry loop drops the last error before it returns.\nFinding — the retry loop drops the last error before it returns.\nFinding — the retry loop drops the last error before it returns.\nFinding — the retry loop drops the last error before it returns.\nFinding — the retry loop drops the last error before it returns.\nFinding — the retry loop drops the last error before it returns.\nFinding — the retry loop drops the last error before it returns.\nFinding — the retry loop drops the last error before it returns.\nFinding — the retry loop drops the last error before it returns.\nFinding — the retry loop drops the last error before it returns.\nFinding — the retry loop drops the last error before it returns.\nFinding — the retry loop drops the last error before it returns.\nFinding — the retry loop drops the last error before it returns.\nFinding — the retry loop drops the last error before it returns.\nFinding — the retry loop drops the last error before it returns.\nFinding — the retry loop drops the last error before it returns.\nFinding — the retry loop drops the last error before it returns.\nFinding — the retry loop drops the last error before it returns.\nFinding — the retry loop drops the last error before it returns.\nFinding — the retry loop drops the last error before it returns.\nFinding — the retry loop drops the last error before it returns.\nFinding — the retry loop drops the last error before it returns.\nFinding — the retry loop drops the last error before it returns.\nFinding — the retry loop drops the last error before it returns.\nFinding — the retry loop drops the last error before it returns.\nFlast line",
+      "user": {
+        "login": "reviewer"
+      },
+      "commit_id": "89abcdef0123456789abcdef0123456789abcdef",
+      "submitted_at": "2026-12-22T06:00:00Z",
+      "html_url": "https://github.com/acme/widgets/pull/812#pullrequestreview-6402241521"
+    }
+  }
+}
