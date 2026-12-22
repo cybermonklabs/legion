@@ -210,7 +210,7 @@ func TestASuspendedAgentOnItsSecondRoleIsResumedAndWatched(t *testing.T) {
 		pool := seed(t, "suspended", "daemon")
 		seedGivenEntry(t, pool, keyed, seededEntry)
 		engine := testEngine(config.DesignGateRootIssues, nil)
-		if _, err := intake.ApplyFact(t.Context(), pool, "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine, admissionStub{}); err != nil {
+		if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine, admissionStub{}); err != nil {
 			t.Fatalf("apply the boot: %v", err)
 		}
 		starts := superviseRowsOf(t, pool, entryIssue, "start")

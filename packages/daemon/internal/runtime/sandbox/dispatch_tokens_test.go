@@ -293,3 +293,204 @@ func TestARestartCountsGenerationsAnEarlierDaemonStarted(t *testing.T) {
 		t.Errorf("the restarted daemon counts %+v, want 1 live launch carrying a Dispatch token and no transition launch", got)
 	}
 }
+
+// drained reads observations until the test's context ends, so an observer whose next delivery
+// would block on an unread channel goes on evaluating the claims it is told of.
+func drained(observations <-chan runtime.Observation) {
+	go func() {
+		for range observations {
+		}
+	}()
+}
+
+// liveLaunchesComplete waits for r's count of live launches carrying a Dispatch token to be
+// complete at want. The wait is testwait.Until's, and its failure prints the count it last read.
+func liveLaunchesComplete(t *testing.T, r *Runtime, want int, when string) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("%s, the live launches carrying a Dispatch token to be complete at %d", when, want), func() (DispatchTokens, bool) {
+		got := r.DispatchTokens()
+		return got, got.Complete && got.LiveLaunches == want
+	})
+}
+
+// A restarted daemon learns the generations an earlier daemon started only as its observer reads
+// each claim its reconciliation adopted, so until then its count reads low. The count says so: it
+// is not complete before a reconciliation, nor after one while an adopted claim is unread, and it
+// is complete once each adopted claim has been read running.
+func TestARestartedCountIsCompleteOnlyOnceEachAdoptedClaimIsRead(t *testing.T) {
+	t.Parallel()
+	g, tester, implementer := beforeTheBroker(t)
+	r2 := restartedUnder(t, g, dispatchBroker(testTransitionToken), tester, implementer)
+	if got := r2.DispatchTokens(); got.Complete {
+		t.Fatalf("a restarted daemon that has reconciled nothing counts %+v, complete", got)
+	}
+	known := []runtime.Known{{Claim: tester.Claim, Locator: &tester}, {Claim: implementer.Claim, Locator: &implementer}}
+	if err := r2.ReconcileOrphans(g.ctx, known, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if got := r2.DispatchTokens(); got.Complete || got.LiveLaunches != 0 {
+		t.Fatalf("after adopting two claims whose generations carry a Dispatch token, before any observation, the count is %+v, want 0 and not complete", got)
+	}
+	observations, err := r2.Observe(g.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, obs := range firstOfEach(t, observations, tester.Claim, implementer.Claim) {
+		if obs.Kind != runtime.Alive {
+			t.Fatalf("%s of %s: %s, want Alive", obs.Kind, obs.Locator.Claim, obs.Detail)
+		}
+	}
+	if got := r2.DispatchTokens(); !got.Complete || got.LiveLaunches != 2 {
+		t.Fatalf("after one running observation of each adopted claim the count is %+v, want 2 and complete", got)
+	}
+}
+
+// An adopted claim whose generation an observation cannot read running, here because its launcher
+// has not reconnected to the restarted daemon, keeps the count incomplete. The count is complete
+// once that claim is read running, once it leaves the watch because its generation ended while no
+// daemon ran, or once the claim is released with no locator.
+func TestAnUncertainAdoptedClaimKeepsTheCountIncomplete(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		act  func(t *testing.T, g *rig, r *Runtime, implementer runtime.Locator)
+		want int
+	}{
+		{
+			name: "the implementer's launcher reconnects running its generation", want: 2,
+			act: func(_ *testing.T, g *rig, _ *Runtime, implementer runtime.Locator) {
+				g.connectRunning(implementer.Claim, implementer.Sandbox.Generation)
+			},
+		},
+		{
+			name: "the implementer's launcher reconnects with no child", want: 1,
+			act: func(_ *testing.T, g *rig, _ *Runtime, implementer runtime.Locator) {
+				g.connectRunning(implementer.Claim, 0)
+			},
+		},
+		{
+			name: "the implementer's claim is released with no locator", want: 1,
+			act: func(t *testing.T, g *rig, r *Runtime, implementer runtime.Locator) {
+				if err := r.Release(g.ctx, runtime.Known{Claim: implementer.Claim}); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			g, tester, implementer := beforeTheBroker(t)
+			r2 := restartedUnder(t, g, dispatchBroker(testTransitionToken), tester)
+			known := []runtime.Known{{Claim: tester.Claim, Locator: &tester}, {Claim: implementer.Claim, Locator: &implementer}}
+			if err := r2.ReconcileOrphans(g.ctx, known, time.Hour); err != nil {
+				t.Fatal(err)
+			}
+			observations, err := r2.Observe(g.ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, obs := range firstOfEach(t, observations, tester.Claim, implementer.Claim) {
+				want := runtime.Alive
+				if obs.Locator.Claim == implementer.Claim {
+					want = runtime.Uncertain
+				}
+				if obs.Kind != want {
+					t.Fatalf("%s of %s: %s, want %s", obs.Kind, obs.Locator.Claim, obs.Detail, want)
+				}
+			}
+			if got := r2.DispatchTokens(); got.Complete || got.LiveLaunches != 1 {
+				t.Fatalf("with the implementer's generation read Uncertain the count is %+v, want 1 and not complete", got)
+			}
+			drained(observations)
+			tc.act(t, g, r2, implementer)
+			liveLaunchesComplete(t, r2, tc.want, tc.name)
+		})
+	}
+}
+
+// A reconciliation that cannot adopt a known claim naming a process leaves the count incomplete
+// whatever it reads of the others, since that claim's generation may carry a token; the next
+// reconciliation that adopts every known claim completes it once each is read.
+func TestAReconciliationThatRefusesAKnownClaimLeavesTheCountIncomplete(t *testing.T) {
+	t.Parallel()
+	g, tester, implementer := beforeTheBroker(t)
+	r2 := restartedUnder(t, g, dispatchBroker(testTransitionToken), tester, implementer)
+	observations, err := r2.Observe(g.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	drained(observations)
+	elsewhere, located := implementer, *implementer.Sandbox
+	located.Namespace = "elsewhere"
+	elsewhere.Sandbox = &located
+	if err := r2.ReconcileOrphans(g.ctx, []runtime.Known{{Claim: tester.Claim, Locator: &tester}, {Claim: implementer.Claim, Locator: &elsewhere}}, time.Hour); err == nil {
+		t.Fatal("a reconciliation given a locator in another namespace returned no error")
+	}
+	liveLaunches(t, r2, 1, "with the tester adopted and read")
+	if got := r2.DispatchTokens(); got.Complete {
+		t.Fatalf("after a reconciliation that refused the implementer's locator the count is %+v, complete", got)
+	}
+	if err := r2.ReconcileOrphans(g.ctx, []runtime.Known{{Claim: tester.Claim, Locator: &tester}, {Claim: implementer.Claim, Locator: &implementer}}, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	liveLaunchesComplete(t, r2, 2, "after a reconciliation that adopted both claims")
+}
+
+// A launch this daemon makes counts from its own start, so it leaves a complete count complete.
+func TestALaunchOfThisDaemonLeavesACompleteCountComplete(t *testing.T) {
+	t.Parallel()
+	g, tester, implementer := beforeTheBroker(t)
+	r2 := restartedUnder(t, g, dispatchBroker(testTransitionToken), tester, implementer)
+	drained(adoptedAndObserved(t, g, r2, tester, implementer))
+	if got := r2.DispatchTokens(); !got.Complete || got.LiveLaunches != 2 {
+		t.Fatalf("after adopting and reading both claims the count is %+v, want 2 and complete", got)
+	}
+	resumedInto(t, g, r2, tester)
+	if got := r2.DispatchTokens(); !got.Complete || got.LiveLaunches != 2 || got.TransitionLaunches != 1 {
+		t.Fatalf("after this daemon's launch into the tester's kept pod the count is %+v, want 2, complete, and 1 transition launch", got)
+	}
+}
+
+// A launch this daemon makes counts from its own start, so it completes the count for an adopted
+// claim that no observation has read yet.
+func TestALaunchOfThisDaemonCompletesAnUnreadClaim(t *testing.T) {
+	t.Parallel()
+	g, tester, implementer := beforeTheBroker(t)
+	r2 := restartedUnder(t, g, dispatchBroker(testTransitionToken), tester, implementer)
+	known := []runtime.Known{{Claim: tester.Claim, Locator: &tester}, {Claim: implementer.Claim, Locator: &implementer}}
+	if err := r2.ReconcileOrphans(g.ctx, known, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	resumedInto(t, g, r2, tester)
+	if got := r2.DispatchTokens(); got.Complete {
+		t.Fatalf("with the implementer adopted and not read the count is %+v, complete", got)
+	}
+	resumedInto(t, g, r2, implementer)
+	if got := r2.DispatchTokens(); !got.Complete || got.LiveLaunches != 2 || got.TransitionLaunches != 2 {
+		t.Fatalf("after this daemon launched both adopted claims, with no observation, the count is %+v, want 2, complete, and 2 transition launches", got)
+	}
+}
+
+// The minute sweep reads its claims before it reconciles, so it can adopt a claim's earlier
+// locator after a relaunch let the claim go (forget) and before the relaunch records its own. A
+// relaunch whose pod ended records its locator with no start (Launch's ended path, which calls
+// join alone), and that leaves no unread entry of the earlier locator to keep the count
+// incomplete until the next restart.
+func TestARelaunchAfterAStaleAdoptionLeavesNoUnreadClaim(t *testing.T) {
+	t.Parallel()
+	g, tester, _ := beforeTheBroker(t)
+	r2 := restartedUnder(t, g, dispatchBroker(testTransitionToken), tester)
+	r2.forget(tester.Claim)
+	if err := r2.ReconcileOrphans(g.ctx, []runtime.Known{{Claim: tester.Claim, Locator: &tester}}, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if got := r2.DispatchTokens(); got.Complete {
+		t.Fatalf("with the earlier locator adopted and not read the count is %+v, complete", got)
+	}
+	relaunched := tester
+	relaunched.Incarnation = tester.Incarnation + "-relaunched"
+	r2.join(relaunched)
+	if got := r2.DispatchTokens(); !got.Complete {
+		t.Fatalf("after the relaunch recorded its own locator the count is %+v, not complete: the earlier locator's unread entry is left", got)
+	}
+}
