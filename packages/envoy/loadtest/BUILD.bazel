@@ -348,6 +348,18 @@ harness_test(
     tags = ["x86_64"],
 )
 
+# Job test-x86_64: migration and build-record paths over fakes, without a stack.
+# keep
+harness_test(
+    name = "stack_test",
+    src = "stack.test.sh",
+    data = [
+        "testdata/build-record-before-migrate-step.json",
+        "testdata/build-record-migrate-step.json",
+        ":common_scripts",
+    ],
+)
+
 # Exercise marker encoding and isolation between runs without a database.
 # gazelle:exclude marker_test.go
 # keep
