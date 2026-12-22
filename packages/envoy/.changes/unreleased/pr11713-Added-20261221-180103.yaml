@@ -18,7 +18,7 @@ body: |-
   23, the version that creates it`), in place of `write it again after the next release`, which
   an element staged for more than one release away made false.
 
-  Migration `20261221174949_graph_supertags_plan_task_workspace` requires
+  Migration `20261222011800_graph_supertags_plan_task_workspace` requires
   `20261220103500_graph_supertags_version_19` to be applied first.
   It adds the attribute node `plan_task/workspace`, read from 22 and created from 23, and moves all
   eight block types from version 19 to 22, writing on each type node the whole attributes
