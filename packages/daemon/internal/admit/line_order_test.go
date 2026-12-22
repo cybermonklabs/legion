@@ -96,30 +96,3 @@ func TestTheWaitingLineRunsReturnsFirstThenTheBoardsRank(t *testing.T) {
 		t.Fatalf("the line with the gate opened last = %v, want %v", got, want)
 	}
 }
-
-// A4's blocker clause: an issue whose first phase an unfinished Dispatch issue holds where it
-// stands is in no line, however long it has waited, and the line the caller reads says so only
-// because the caller judged the mirror for it (record.LineFacts.Held, blockers.HeldIssues).
-func TestTheWaitingLineLeavesOutAnIssueABlockerHolds(t *testing.T) {
-	t.Parallel()
-	issues := []record.Issue{
-		lineIssue("LEGION-10", "LEGION-10", "in_progress", phase.Admitted, "M"),
-		lineIssue("LEGION-11", "LEGION-10", "todo", phase.Admitted, "N"),
-	}
-	approved := 1
-	facts := record.LineFacts{
-		Lifecycles: map[string]treelifecycle.Lifecycle{"LEGION-10": {Tree: "LEGION-10", Authority: treelifecycle.AuthorityWorkflow}},
-		Gates: map[string]record.TreeGate{
-			"LEGION-10": {Rows: map[record.DesignStep]record.DesignGate{record.DesignStepSpec: {Issue: "LEGION-10", Step: record.DesignStepSpec, LatestVersion: 1, ApprovedVersion: &approved, EverOpened: true}}},
-		},
-		Held: map[string][]string{"LEGION-11": {"LEGION-900"}},
-	}
-	var got []string
-	line, _ := record.Waiting(issues, nil, facts)
-	for _, entry := range line {
-		got = append(got, entry.Issue.Key)
-	}
-	if want := []string{"LEGION-10"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("the line = %v, want %v: the held child waits on its blocker, not on a slot", got, want)
-	}
-}

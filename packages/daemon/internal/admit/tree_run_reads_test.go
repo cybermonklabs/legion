@@ -10,7 +10,9 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -162,4 +164,24 @@ func TestStrandedNamesAFailedRootArchitectWhoseStartOfTheTreesRunAStopOfTheRoots
 		t.Fatalf("Stranded names %+v. Want the failed architect %s: the suspend of the root's generation %d undoes the start of the tree's run %d queued before it",
 			named, token, raised.Generation, raised.ArchitectGeneration())
 	}
+}
+
+// storedClaims is every claim the fixture's record holds.
+func storedClaims(t *testing.T, pool *pgxpool.Pool) []supervise.Claim {
+	t.Helper()
+	ctx := context.Background()
+	st, err := store.Open(ctx, pool.Config().ConnString())
+	if err != nil {
+		t.Fatalf("open the record store: %v", err)
+	}
+	defer st.Close()
+	project, err := claim.ProjectToken(testProject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claims, err := testpg.ClaimSnapshot(ctx, st, project)
+	if err != nil {
+		t.Fatalf("read the claims: %v", err)
+	}
+	return claims
 }
