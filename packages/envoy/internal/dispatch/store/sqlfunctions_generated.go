@@ -106,6 +106,7 @@ var writingSQLFunctions = map[string]struct{}{
 	"merge_window_dispatch_rows":                           {},
 	"merge_window_event_rows":                              {},
 	"merge_window_group_rows":                              {},
+	"merge_window_journal_claimed_dispatch_changes":        {},
 	"merge_window_journal_dispatch_changes":                {},
 	"merge_window_workflow_rows":                           {},
 	"messages_search_items_queue":                          {},
