@@ -12,6 +12,9 @@ import (
 )
 
 func (e *Engine) productionCheckWorker(ctx context.Context, tx pgx.Tx, issue record.Issue, check record.ProductionCheck, checks []record.ProductionCheck) (claim.Token, error) {
+	if !claim.IsIssueKey(issue.Key) {
+		return "", nil
+	}
 	project, err := claim.ProjectToken(issue.Project)
 	if err != nil {
 		return "", err
@@ -20,9 +23,13 @@ func (e *Engine) productionCheckWorker(ctx context.Context, tx pgx.Tx, issue rec
 	if err != nil || stored == nil {
 		return "", err
 	}
-	run, found, err := e.store.LastRunOfRole(ctx, tx, issue.Key, issue.Generation, check.Task, check.Role)
-	if err != nil {
-		return "", err
+	var run record.Run
+	var found bool
+	if check.Task != "" {
+		run, found, err = e.store.LastRunOfRole(ctx, tx, issue.Key, issue.Generation, check.Task, check.Role)
+		if err != nil {
+			return "", err
+		}
 	}
 	usual, err := record.RunWorker(project, issue.Key, check.Role, run, found)
 	if err != nil {
