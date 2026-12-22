@@ -117,7 +117,7 @@ func (startup *startupState) configureRuntime() {
 
 	// pacer is the process's one pacer of model deployments (modelpace): every part of the server
 	// that calls a model joins it, so the callers of one deployment share its quota.
-	pacer := modelpace.New(modelpace.Config{Quotas: boot.Writing.DeploymentQuotas})
+	pacer := modelpace.New(modelpace.Config{Quotas: boot.Writing.DeploymentQuotas, ServerShares: startup.panelServerShare()})
 	// answerer is nil where the deployment configured no command bar model, which newAnswerer
 	// logs: the server boots and says it cannot answer. A shape it could not build from is a
 	// refusal to boot, as the embedder's is, since the deployment asked for a model and got none.

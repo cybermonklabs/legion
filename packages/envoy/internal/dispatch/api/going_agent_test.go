@@ -548,6 +548,7 @@ func TestAgentDecisionRechecksAuthorityOnEveryProviderAttempt(t *testing.T) {
 func TestAgentSocketRechecksSavedEvidenceAndBoundsInlineBodies(t *testing.T) {
 	t.Parallel()
 	mux, db, _, served := newRegisteredTestServer(t, testServerOptions{})
+	createTestProject(t, mux, "DEMO")
 	var visible atomic.Bool
 	visible.Store(true)
 	var outage atomic.Bool

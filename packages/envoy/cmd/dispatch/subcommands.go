@@ -131,6 +131,13 @@ var subcommands = []subcommand{
 	{"openapi", func(_ context.Context, args []string, _ settingValues, stdout, stderr io.Writer) int {
 		return writeOpenAPIDocument(args, stdout, stderr)
 	}},
+	{"agent", func(ctx context.Context, args []string, env settingValues, _, stderr io.Writer) int {
+		if len(args) != 0 {
+			fmt.Fprintln(stderr, "agent: expected no arguments")
+			return 2
+		}
+		return runAgent(ctx, env, os.Stdin, stderr)
+	}},
 }
 
 func writeRegistry[T any](name, key string, args []string, rows func() []T, stdout, stderr io.Writer) int {
