@@ -19,7 +19,11 @@ func TestRegisteredHook(t *testing.T) {
 	}
 	t.Cleanup(func() { Configure(nil) })
 	Configure(nil)
-	for _, command := range []string{"cat notes.txt", "cat > out <<'EOF'\n" + strings.Repeat("a", 6000) + "\nEOF"} {
+	for _, command := range []string{
+		"cat notes.txt",
+		"cat > out <<'EOF'\n" + strings.Repeat("a", 6000) + "\nEOF",
+		"cat > out <<'EOF'\n" + strings.Repeat("<>&", 60_000) + "\nEOF",
+	} {
 		tools := []string{"bash", "read", "write"}
 		block, want, _ := Check(command, tools, Default)
 		if !block {
@@ -31,10 +35,13 @@ func TestRegisteredHook(t *testing.T) {
 			t.Errorf("command of %d bytes: exit = %d, verdict = %s, reason length = %d, starts with %q; want exit 2, deny, and the full %d-byte message", len(command), out.Exit, decision.Verdict, len(decision.Reason), decision.Reason[:min(len(decision.Reason), 120)], len(want))
 		}
 	}
+	post := specs[0]
+	post.Event = hooks.PostToolUse
+	postInput := []byte(`{"tool_name":"Bash","tool_input":{"command":"cat notes.txt"},"legion_tools":["read"]}`)
 	for _, out := range []hooks.Output{
 		run(hooks.PreToolUse, "bash", []string{"bash"}),
 		run(hooks.PreToolUse, "read", []string{"bash", "read"}),
-		run(hooks.PostToolUse, "bash", []string{"bash", "read"}),
+		hooks.Run(t.Context(), post, postInput, hooks.Env{}, "", nil),
 	} {
 		if out.Exit != 0 || len(out.Stderr) != 0 {
 			t.Errorf("irrelevant input returned exit %d, stderr %q; want an allow", out.Exit, out.Stderr)
@@ -58,6 +65,25 @@ func TestRegisteredHook(t *testing.T) {
 	if allowed.Exit != 0 || len(allowed.Stderr) != 0 {
 		t.Errorf("hook with no rules returned exit %d, stderr %q; want an allow", allowed.Exit, allowed.Stderr)
 	}
+}
+
+func TestUnsafeRegexDialectIsRefused(t *testing.T) {
+	for _, rule := range []Rule{
+		{Pattern: `^*cat `},
+		{Pattern: `\b{2}cat`},
+		{Pattern: `(?i)^CAT `},
+		{Pattern: `(?s:a.b)`},
+		{Pattern: `(?m:^b)`},
+		{Pattern: `σ`, Flags: "i"},
+		{Pattern: `\u03c3`, Flags: "i"},
+		{Pattern: `(.)\1`, Flags: "i"},
+	} {
+		rule.Tool = "read"
+		if err := Configure([]Rule{rule}); err == nil || !strings.Contains(err.Error(), `rule 1 for "read"`) {
+			t.Errorf("Configure(%q, %q) = %v, want a dialect error naming the rule", rule.Pattern, rule.Flags, err)
+		}
+	}
+	t.Cleanup(func() { Configure(nil) })
 }
 
 func TestRuleTimeoutRefuses(t *testing.T) {

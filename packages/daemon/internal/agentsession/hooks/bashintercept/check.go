@@ -6,11 +6,15 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf16"
+	"unicode/utf8"
 
 	"github.com/dlclark/regexp2"
 )
 
 type compiledRule struct {
+	foldASCII     bool
 	regex         *regexp2.Regexp
 	tool, message string
 }
@@ -29,13 +33,16 @@ func compileRules(rules []Rule, timeout time.Duration) []compiledRule {
 	for _, rule := range rules {
 		if re := compileRule(rule); re != nil {
 			re.MatchTimeout = timeout
-			compiled = append(compiled, compiledRule{re, rule.Tool, rule.Message})
+			compiled = append(compiled, compiledRule{regex: re, foldASCII: strings.ContainsRune(rule.Flags, 'i'), tool: rule.Tool, message: rule.Message})
 		}
 	}
 	return compiled
 }
 
 func compileRule(rule Rule) *regexp2.Regexp {
+	if validateRegexDialect(rule) != nil {
+		return nil
+	}
 	opts := regexp2.RegexOptions(regexp2.ECMAScript)
 	var seen uint32
 	for _, flag := range rule.Flags {
@@ -71,6 +78,73 @@ func compileRule(rule Rule) *regexp2.Regexp {
 	return re
 }
 
+func validateRegexDialect(rule Rule) error {
+	if strings.ContainsAny(rule.Flags, "uv") {
+		return fmt.Errorf("flags %q use JavaScript Unicode regex syntax that regexp2 cannot reproduce", rule.Flags)
+	}
+	fold := strings.ContainsRune(rule.Flags, 'i')
+	inClass := false
+	for i := 0; i < len(rule.Pattern); i++ {
+		ch := rule.Pattern[i]
+		rest := rule.Pattern[i+1:]
+		if fold && ch >= utf8.RuneSelf {
+			return fmt.Errorf("non-ASCII literals with flag i are not supported")
+		}
+		switch {
+		case ch == '\\' && len(rest) > 0:
+			escaped := rest[0]
+			if fold && (escaped >= utf8.RuneSelf || strings.ContainsRune("kxu0123456789", rune(escaped))) {
+				return fmt.Errorf("escape \\%c with flag i is not supported", escaped)
+			}
+			if !inClass && (escaped == 'b' || escaped == 'B') && isQuantifier(rest[1:]) {
+				return fmt.Errorf("quantified assertion")
+			}
+			i++
+		case inClass:
+			inClass = ch != ']'
+		case ch == '[':
+			inClass = true
+		case (ch == '^' || ch == '$') && isQuantifier(rest):
+			return fmt.Errorf("quantified assertion")
+		case ch == '(' && strings.HasPrefix(rest, "?"):
+			if len(rest) < 2 || !strings.ContainsRune(":=!<", rune(rest[1])) {
+				return fmt.Errorf("unsupported group or inline regex flags")
+			}
+		}
+	}
+	return nil
+}
+
+func isQuantifier(s string) bool {
+	return s != "" && (strings.ContainsRune("*+?", rune(s[0])) || s[0] == '{' && len(s) > 1 && s[1] >= '0' && s[1] <= '9')
+}
+
+func hexPrefix(s string, n int) bool {
+	if len(s) < n {
+		return false
+	}
+	for _, c := range s[:n] {
+		if !strings.ContainsRune("0123456789abcdefABCDEF", c) {
+			return false
+		}
+	}
+	return true
+}
+
+func asciiLetter(c byte) bool {
+	return c|32 >= 'a' && c|32 <= 'z'
+}
+
+func hasNamedGroup(pattern string) bool {
+	for i := strings.Index(pattern, "(?<"); i >= 0; i = strings.Index(pattern, "(?<") {
+		pattern = pattern[i+3:]
+		if len(pattern) > 0 && pattern[0] != '=' && pattern[0] != '!' {
+			return true
+		}
+	}
+	return false
+}
+
 func jsPattern(pattern string, dotAll, multiline bool) string {
 	const nonLineEnd = `[^\n\r\u2028\u2029]`
 	const anyChar = `[\s\S]`
@@ -84,6 +158,22 @@ func jsPattern(pattern string, dotAll, multiline bool) string {
 		case ch == '\\' && i+1 < len(pattern):
 			i++
 			switch escaped := pattern[i]; escaped {
+			case 'c':
+				if i+1 == len(pattern) || !asciiLetter(pattern[i+1]) {
+					replacement = `\\c`
+				}
+			case 'k':
+				if !hasNamedGroup(pattern) {
+					replacement = "k"
+				}
+			case 'x', 'u':
+				n := 2
+				if escaped == 'u' {
+					n = 4
+				}
+				if !hexPrefix(pattern[i+1:], n) {
+					replacement = pattern[i : i+1]
+				}
 			case 'A', 'G', 'z', 'Z', 'p', 'P', 'a', 'e':
 				// These are identity escapes in non-Unicode JavaScript, not regexp2 operators.
 				replacement = pattern[i : i+1]
@@ -98,6 +188,21 @@ func jsPattern(pattern string, dotAll, multiline bool) string {
 					replacement = "B"
 				}
 			}
+		case ch >= utf8.RuneSelf:
+			r, size := utf8.DecodeRuneInString(pattern[i:])
+			i += size - 1
+			if r > 0xffff {
+				hi, lo := utf16.EncodeRune(r)
+				replacement = fmt.Sprintf(`\u%04X\u%04X`, hi, lo)
+			}
+		case inClass && ch == '[':
+			replacement = `\[`
+		case inClass && ch == '-':
+			leftSet := i >= 2 && pattern[i-2] == '\\' && strings.ContainsRune("dDsSwW", rune(pattern[i-1]))
+			rightSet := i+2 < len(pattern) && pattern[i+1] == '\\' && strings.ContainsRune("dDsSwW", rune(pattern[i+2]))
+			if leftSet || rightSet || i+1 < len(pattern) && pattern[i+1] == '[' {
+				replacement = `\-`
+			}
 		case inClass:
 			inClass = ch != ']'
 		case ch == '[':
@@ -111,11 +216,8 @@ func jsPattern(pattern string, dotAll, multiline bool) string {
 			if multiline {
 				replacement = `(?<!` + nonLineEnd + `)`
 			}
-		case ch == '$':
-			replacement = `(?!` + anyChar + `)`
-			if multiline {
-				replacement = `(?!` + nonLineEnd + `)`
-			}
+		case ch == '$' && multiline:
+			replacement = `(?!` + nonLineEnd + `)`
 		}
 		if replacement != "" {
 			b.WriteString(pattern[last:start])
@@ -159,7 +261,7 @@ func firstMatch(ctx context.Context, command string, tools []string, rules []com
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
-			matched, err := rule.regex.MatchString(candidate)
+			matched, err := rule.match(candidate)
 			if err != nil {
 				return nil, fmt.Errorf("bash-interceptor rule for %q timed out", rule.tool)
 			}
@@ -169,6 +271,30 @@ func firstMatch(ctx context.Context, command string, tools []string, rules []com
 		}
 	}
 	return nil, nil
+}
+
+func (r compiledRule) match(candidate string) (bool, error) {
+	if strings.IndexFunc(candidate, func(ch rune) bool {
+		return ch > 0xffff || r.foldASCII && ch >= utf8.RuneSelf && unicode.ToLower(ch) < utf8.RuneSelf
+	}) < 0 {
+		return r.regex.MatchString(candidate)
+	}
+	// JavaScript without u or v matches UTF-16 units, including individual surrogates.
+	units := make([]rune, 0, len(candidate))
+	for _, ch := range candidate {
+		if ch > 0xffff {
+			hi, lo := utf16.EncodeRune(ch)
+			units = append(units, hi, lo)
+			continue
+		}
+		// ASCII-only insensitive patterns cannot distinguish this non-ASCII letter from another
+		// non-ASCII non-word character. Prevent regexp2 from folding it to an ASCII letter.
+		if r.foldASCII && ch >= utf8.RuneSelf && unicode.ToLower(ch) < utf8.RuneSelf {
+			ch = utf8.RuneError
+		}
+		units = append(units, ch)
+	}
+	return r.regex.MatchRunes(units)
 }
 
 func interceptionCandidates(command string) []string {
