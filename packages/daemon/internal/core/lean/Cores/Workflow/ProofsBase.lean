@@ -954,10 +954,27 @@ macro "navigate" "[" ls:Lean.Parser.Tactic.simpLemma,* "]" : tactic => `(tactic|
 
 /-! ## The refusals -/
 
-/-- A refused report leaves a refusal, spent or not. -/
+/-- A later refusal can spend its key, leave the stepping unchanged, or rejoin a stale listed read unspent. -/
 def RefShape (s : State) (t : Core.Time) (r : Report) (out : State × List Effect) : Prop :=
   (∃ code w, out = refuseSpent { s, effects := [], «at» := t } r code w) ∨
-  (∃ status code w, out = refuse { s, effects := [], «at» := t } status code w)
+  (∃ status code w, out = refuse { s, effects := [], «at» := t } status code w) ∨
+  (∃ code w, ((code == "ATTESTATION_STALE_READ" || code == "ATTESTATION_OLD_HEAD") &&
+      staleListedJoin s (Case.task s r) && (joinInputs s.tasks (Case.task s r)).2) = true ∧
+    out = refuse (rejoinAttester { s, effects := [], «at» := t }
+      (taskIndex s.tasks (scopeTask s r)).1) 409 code w)
+
+private theorem attestationRefusal_shape (s : State) (t : Core.Time) (r : Report) (code w : String) :
+    let base : Stepping := { s, effects := [], «at» := t }
+    let next := if (code == "ATTESTATION_STALE_READ" || code == "ATTESTATION_OLD_HEAD") &&
+          staleListedJoin s (Case.task s r) && (joinInputs s.tasks (Case.task s r)).2 then
+        rejoinAttester base (taskIndex s.tasks (scopeTask s r)).1
+      else base
+    RefShape s t r (refuse next 409 code w) := by
+  dsimp only
+  split
+  · rename_i h
+    exact Or.inr (Or.inr ⟨code, w, h, rfl⟩)
+  · exact Or.inr (Or.inl ⟨409, code, w, rfl⟩)
 
 theorem report_invalidReturnTo {s : State} {t : Core.Time} {r : Report} (h : InvalidReturnTo r) :
     report s t r = refuse { s, effects := [], «at» := t } 400 "INVALID_RETURN_TO" (invalidReturnToWords r.returnTo) := by
@@ -1215,16 +1232,16 @@ theorem report_later {s : State} {t : Core.Time} {r : Report} (hJ : Judged s r) 
     · have hAt' : ((attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r true (lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r)).2.1 != "") = true := by
         simpa only [attestationRefused_copy, Case.late, fc, Bool.true_and, Bool.false_and, bne_iff_ne] using hAt
       navigateJudged hJ [↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hl', hF', hAt']
-      exact Or.inr ⟨_, _, _, rfl⟩
+      exact attestationRefusal_shape s t r _ _
     have hAt' : ((attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r true (lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r)).2.1 != "") = false := by
       simpa only [attestationRefused_copy, Case.late, fc, Bool.true_and, Bool.false_and, bne_eq_false_iff_eq,
         Decidable.not_not] using hAt
     by_cases hB : BodyMismatch s r
     · rcases body_bools hB with hb | ⟨hb1, hb2⟩
       · navigateJudged hJ [↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hl', hF', hAt', hb]
-        exact Or.inr ⟨_, _, _, rfl⟩
+        exact Or.inr (Or.inl ⟨_, _, _, rfl⟩)
       · navigateJudged hJ [↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hl', hF', hAt', hb1, hb2]
-        exact Or.inr ⟨_, _, _, rfl⟩
+        exact Or.inr (Or.inl ⟨_, _, _, rfl⟩)
     rcases hRL with h | h | h | h | h | h | h
     · exact absurd hc h.1
     · exact absurd h hW
@@ -1257,16 +1274,16 @@ theorem report_later {s : State} {t : Core.Time} {r : Report} (hJ : Judged s r) 
     · have hAt' : ((attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r false false).2.1 != "") = true := by
         simpa only [attestationRefused_copy, Case.late, fc, Bool.true_and, Bool.false_and, bne_iff_ne] using hAt
       navigateJudged hJ [↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hlf', hl', hF', hAt']
-      exact Or.inr ⟨_, _, _, rfl⟩
+      exact attestationRefusal_shape s t r _ _
     have hAt' : ((attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r false false).2.1 != "") = false := by
       simpa only [attestationRefused_copy, Case.late, fc, Bool.true_and, Bool.false_and, bne_eq_false_iff_eq,
         Decidable.not_not] using hAt
     by_cases hB : BodyMismatch s r
     · rcases body_bools hB with hb | ⟨hb1, hb2⟩
       · navigateJudged hJ [↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hlf', hl', hF', hAt', hb]
-        exact Or.inr ⟨_, _, _, rfl⟩
+        exact Or.inr (Or.inl ⟨_, _, _, rfl⟩)
       · navigateJudged hJ [↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hlf', hl', hF', hAt', hb1, hb2]
-        exact Or.inr ⟨_, _, _, rfl⟩
+        exact Or.inr (Or.inl ⟨_, _, _, rfl⟩)
     rcases hRL with h | h | h | h | h | h | h
     · exact absurd hlf h.2
     · exact absurd h hW

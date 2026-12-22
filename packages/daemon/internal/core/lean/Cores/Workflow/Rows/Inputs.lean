@@ -70,6 +70,49 @@ theorem setAgentWaitFailure_tasks (st : Stepping) (ep : Core.EffectID) (why : Fa
           simp [ForInStep.val] at hr)) r heq
   · exact ⟨rfl, rfl⟩
 
+private theorem inputTail_tasks (st : Stepping) (id : String) (input : Task) (why : FailedInput)
+    (carried : Handoff) :
+    (inputTail st id input why carried).s.tasks =
+      (enter { st with s.tasks := putTask st.s.tasks (taskIndex st.s.tasks id).1 input }
+        input true carried "" default).s.tasks := by
+  unfold inputTail
+  simp only [Id.run_bind, id_pure, id_run, id_bind]
+  refine forIn_inv _ _ _ (fun p : Stepping => p.s.tasks = _) rfl ?_
+  intro e p hp
+  split
+  · split
+    · exact (setAgentWaitFailure_tasks p e.id why).1.trans hp
+    · exact hp
+  · exact hp
+
+/-- A listed-input return preserves the task ids and every other task, without a premise on the
+input's destination phase. -/
+theorem returnInput_task_frame (st : Stepping) (id : String) (place : Int64) (why : FailedInput)
+    (carried : Handoff) (k : Nat) (hidx : (taskIndex st.s.tasks id).1 = k)
+    (hk : k < st.s.tasks.length) (hid : (st.s.tasks.getD k default).id = id) :
+    (returnInput st id place why carried).s.tasks.map (·.id) = st.s.tasks.map (·.id) ∧
+      ∀ j, j ≠ k → (returnInput st id place why carried).s.tasks.getD j default = st.s.tasks.getD j default := by
+  let X := st.s.tasks.getD k default
+  let moved := { X with «at» := place, state := TaskRunning, wait := "", pass := X.pass + 1,
+    endedUnmerged := false }
+  let left := leftFrom st X place
+  have hl : left.s.tasks = st.s.tasks := leftFrom_tasks st X place
+  have eqTail : returnInput st id place why carried = inputTail left id moved why carried := by
+    rw [returnInput_eq, hidx]
+  rw [eqTail, inputTail_tasks, hl, hidx]
+  let pre : Stepping := { left with s.tasks := putTask st.s.tasks k moved }
+  have hi : pre.s.tasks.map (·.id) = st.s.tasks.map (·.id) := ids_put rfl
+  have hj : (taskIndex pre.s.tasks moved.id).1 = k := by
+    rw [taskIndex_of_ids _ hi]
+    change (taskIndex st.s.tasks (st.s.tasks.getD k default).id).1 = k
+    rw [hid, hidx]
+  have hp : pre.s.tasks.getD k default = moved := by
+    simp [pre, putTask, List.getD_eq_getElem?_getD, hk]
+  have hf := enter_frame pre moved true carried "" default (by rw [hj, hp])
+  rw [hj] at hf
+  refine ⟨hf.ids.trans hi, fun j hj' => (hf.2.1 j hj').trans ?_⟩
+  simp [pre, putTask, List.getD_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hj')]
+
 /-- Marking an owed start failed keeps every count of effects that reads only their kind and task. -/
 theorem countP_oweFailedFrom (p : Effect → Bool) (hp : ∀ (e : Effect) (w : FailedInput), p { e with owe.failed := w } = p e)
     (effects : List Effect) (from_ : Nat) (id : String) (why : FailedInput) :
