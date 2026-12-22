@@ -186,6 +186,15 @@ func TestManagingArchitectParksAndResumesItsChild(t *testing.T) {
 			})
 		}
 	}
+
+	t.Run("the managing architect resumes the child it parked", func(t *testing.T) {
+		child := rig.issue(t, nil, root, "in_progress")
+		patch := childStatusRoutes[0]
+		requireTaken(t, "the managing architect parks the child", patch.write(t, rig, architect, child, "backlog", false), http.StatusOK)
+		(ruleRig{database: rig.database}).requireIssue(t, child, "backlog", root)
+		requireTaken(t, "the managing architect resumes the child", patch.write(t, rig, architect, child, "todo", false), http.StatusOK)
+		(ruleRig{database: rig.database}).requireIssue(t, child, "todo", root)
+	})
 }
 
 func TestChildTodoRequiresTheCurrentManagingArchitect(t *testing.T) {
@@ -231,6 +240,10 @@ func TestChildTodoRequiresTheCurrentManagingArchitect(t *testing.T) {
 			child := rig.issue(t, nil, root, row.prior)
 			setChildStatusAsPerson(t, rig, child, row.current)
 			before := childStatusSnapshotOf(t, rig, root, child)
+			if row.current == "triage" {
+				requireChildStatusRefusal(t, patch.write(t, rig, architect, child, "backlog", false), "STATUS_WRITE_NOT_PERMITTED", row.reason)
+				requireChildStatusUnchanged(t, rig, before, root, child)
+			}
 			requireChildStatusRefusal(t, patch.write(t, rig, architect, child, "todo", false), "STATUS_WRITE_NOT_PERMITTED", row.reason)
 			requireChildStatusUnchanged(t, rig, before, root, child)
 		})

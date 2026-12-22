@@ -68,7 +68,7 @@ func OutOfWorkflow(status string) bool {
 	return slices.Contains(OutOfWorkflowStatuses, status)
 }
 
-const ChildCloseRule = "To end a child, ask its own architect to cancel its tasks under R16. Dispatch closes it when its tasks are done or cancelled and its checks pass."
+const ChildCloseRule = "The child closes when its tasks are done or cancelled and its checks pass, as Dispatch computes them."
 
 const ChildStatusRule = "From the managing architect's proven Dispatch session, set a child to backlog to park it or todo to start or resume it: " +
 	"dispatch issue-update --issue <KEY> --status <status>. " + ChildCloseRule

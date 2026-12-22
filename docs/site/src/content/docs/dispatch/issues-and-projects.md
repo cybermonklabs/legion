@@ -86,6 +86,7 @@ A parent can stay in Triage, Icebox or Backlog while its children are in work.
 
 In a listed project, a child runs in Legion if it or a same-project ancestor carries the `legion` label.
 From its proven session, the managing architect can start an unstarted child with Todo, park its child in Backlog, or resume it with Todo.
+Only a person or the project's controller can move a previously started or paused child out of Triage.
 Repeating Todo on a child already in Todo does not start another run.
 Dispatch refuses other agent moves, including a managing architect's manual close, whether they target one child or include children in a cascade.
 Only a person or the project's controller can move a Legion root to Backlog.

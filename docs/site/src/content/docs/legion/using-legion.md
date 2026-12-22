@@ -224,9 +224,9 @@ When its last check closes, the issue's ordinary close removes any remaining pod
 
 Dispatch decides who can write a child's status. From its proven session, the managing architect
 sets the child to `backlog` to park it or `todo` to start or resume it. For example, run
-`dispatch issue-update --issue WIDGETS-13 --status todo`. To end a child, ask its own architect
-to cancel its tasks. The child closes once its tasks are done or cancelled and its checks pass.
-Dispatch refuses a managing architect's manual `done`. For a `todo` child that has not started,
+`dispatch issue-update --issue WIDGETS-13 --status todo`. The child closes when its tasks are done
+or cancelled and its checks pass, as Dispatch computes them. Dispatch refuses a managing
+architect's manual `done`. For a `todo` child that has not started,
 Dispatch's issue read names what it waits for: `start_wait` in
 `GET /api/v2/issues/WIDGETS-13?include=legion`, read with your own Dispatch credential.
 

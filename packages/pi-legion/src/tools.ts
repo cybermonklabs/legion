@@ -1059,8 +1059,7 @@ export function createLegionTool(deps: {
         "A failed worker does not hold its task. If the daemon reports that the worker reached its restart limit, " +
         "use escalate to ask the controller to retry the worker at its current step. " +
         "escalate (reason) asks the controller of your project for what only the controller does: an action on an agent, " +
-        "a move of a tree to the backlog, or a park, a resume or a close of a child, which Dispatch takes only from a person " +
-        "or the controller. reason names the agent, the tree or the child, the act and the evidence. The daemon " +
+        "or a move of a tree to the backlog. reason names the agent or the tree, the act and the evidence. The daemon " +
         "queues it for the controller as an architect-escalation notice on your own issue, which the controller is sent " +
         "as the daemon's other notices are, and changes nothing itself. A call the tool sends again after a daemon " +
         "restart queues one notice. " +
@@ -1146,7 +1145,7 @@ export function createLegionTool(deps: {
         "decides the checks. It also covers a parent that already merged and each check's current placement rules. " +
         "From the managing architect's proven Dispatch session, set a child to backlog to park it or todo to start or resume it: " +
         "dispatch issue-update --issue <KEY> --status <status>. " +
-        "To end a child, ask its own architect to cancel its tasks under R16. Dispatch closes it when its tasks are done or cancelled and its checks pass. " +
+        "The child closes when its tasks are done or cancelled and its checks pass, as Dispatch computes them. " +
         "Read the child in Dispatch for its status, and its Legion record (read_record) for why a todo child has not started. " +
         "It also refuses sign_off while a Dispatch child of the issue is open (SIGNOFF_CHILD_OPEN), naming each child with its status. " +
         "Wait for the children to close. " +

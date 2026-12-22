@@ -1,4 +1,4 @@
 {
   "notTakenYet": "Read the child in Dispatch for its status, and its Legion record (read_record) for why a todo child has not started.",
-  "rule": "From the managing architect's proven Dispatch session, set a child to backlog to park it or todo to start or resume it: dispatch issue-update --issue \u003cKEY\u003e --status \u003cstatus\u003e. To end a child, ask its own architect to cancel its tasks under R16. Dispatch closes it when its tasks are done or cancelled and its checks pass."
+  "rule": "From the managing architect's proven Dispatch session, set a child to backlog to park it or todo to start or resume it: dispatch issue-update --issue \u003cKEY\u003e --status \u003cstatus\u003e. The child closes when its tasks are done or cancelled and its checks pass, as Dispatch computes them."
 }

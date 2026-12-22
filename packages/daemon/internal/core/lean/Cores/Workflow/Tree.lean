@@ -64,7 +64,7 @@ def statusNotTakenYet : String :=
 def childStatusRule : String :=
   "From the managing architect's proven Dispatch session, set a child to backlog to park it or todo to start or resume it: " ++
   "dispatch issue-update --issue <KEY> --status <status>. " ++
-  "To end a child, ask its own architect to cancel its tasks under R16. Dispatch closes it when its tasks are done or cancelled and its checks pass."
+  "The child closes when its tasks are done or cancelled and its checks pass, as Dispatch computes them."
 
 def childStatusWords : String := statusNotTakenYet ++ " " ++ childStatusRule
 

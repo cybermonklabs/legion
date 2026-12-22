@@ -18,7 +18,7 @@ import (
 const childStatusRightsText = "In projects the parent-status rule lists, a status change on a child Legion runs " +
 	"needs a person (a person's own credential, not a person's pod token), the child's proven project controller, " +
 	"or the child's proven managing architect setting it to backlog to park it or to todo to start or resume it. " +
-	"The managing architect cannot close a child by hand or reopen a closed child. " +
+	"The managing architect cannot move a previously started or paused child out of triage, close a child by hand, or reopen a closed child. " +
 	"The daemon keeps lifecycle writes for children already in Todo or in flight, not moves to backlog, icebox or " +
 	"triage. A move of a Legion root to backlog also needs a person or its proven controller. " +
 	"In a listed project or below an issue of a listed project, Dispatch refuses Done from anyone except a person " +
@@ -221,16 +221,16 @@ func (s *server) authorizeChildStatus(ctx context.Context, q queryer, writer iss
 	if !before.architect || !after.architect {
 		return statusAuthorization{}, statusWriteRefusal(fmt.Sprintf("%s stays %s: setting a child to %s needs the current managing architect's proven session, a person or the project's controller.", step.key, step.statusBefore, status))
 	}
-	if status == "backlog" || slices.Contains(model.IssueStatusesParked, step.statusBefore) {
-		return authorization, nil
-	}
 	if step.statusBefore != model.IssueStatusTriage {
+		if status == "backlog" || slices.Contains(model.IssueStatusesParked, step.statusBefore) {
+			return authorization, nil
+		}
 		return statusAuthorization{}, statusWriteRefusal(fmt.Sprintf("%s stays %s: the child has already started; its architect can start an unstarted child or resume a paused one.", step.key, step.statusBefore))
 	}
 	if reason, err := childTriageHold(ctx, q, step.key, step.project); err != nil {
 		return statusAuthorization{}, err
 	} else if reason != "" {
-		return statusAuthorization{}, statusWriteRefusal(fmt.Sprintf("%s stays triage: the child %s; only a person or the project's controller can move it to todo.", step.key, reason))
+		return statusAuthorization{}, statusWriteRefusal(fmt.Sprintf("%s stays triage: the child %s; only a person or the project's controller can move it to %s.", step.key, reason, status))
 	}
 	return authorization, nil
 }

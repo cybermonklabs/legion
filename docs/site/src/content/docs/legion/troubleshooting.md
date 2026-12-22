@@ -1645,7 +1645,7 @@ No report of an architect names a later reminder, so the periodic pass tells the
 Each telling again writes one line to the daemon's log, `workflow: the owner of an acceptance that no turn heard is told it again`, with the issue, the run and the path that told it.
 
 An architect of a child that fails at the child's acceptance is started again at once, each time, and the architect above is told with a `worker-died`.
-Where it fails at each start for a cause that stays, the architect above stops the child's task with `stop_task`; where the child's experiment's group runs the project's default steps, `stop_task` answers `PLAN_NOT_TAKEN`, and the architect above asks a person whether to park the child instead.
+Where it fails at each start for a cause that stays, the architect above stops the child's task with `stop_task`. Where the child's group runs the project's default steps, `stop_task` answers `PLAN_NOT_TAKEN`, and the architect above can park the child in `backlog` instead.
 A root's architect that fails at its acceptance is started again the same way, and the controller is told with a `worker-died`; where it fails at each start for a cause that stays, the controller asks whether to park the root.
 
 ## Which role made a commit
@@ -2567,8 +2567,8 @@ moment of the move, which `legion state --json` also shows on the issue as `repo
 
 From its proven session, the managing architect sets a child to `backlog` to park it or `todo`
 to start or resume it. Other architect sessions, and an architect's manual `done`, receive
-`403 STATUS_WRITE_NOT_PERMITTED`. To end the work, ask the child's architect to cancel its tasks.
-The child closes once its tasks are done or cancelled and its checks pass.
+`403 STATUS_WRITE_NOT_PERMITTED`. The child closes when its tasks are done or cancelled and its
+checks pass, as Dispatch computes them.
 
 The daemon owns a running root's status. A status that an agent session other than the
 project's controller writes on a running root is set back, and where that session is not one of

@@ -3809,8 +3809,8 @@ export const LegionPhaseBackwardRequest = z.strictObject({
 /** `api.EscalateRequest`, an architect's escalation to its project's controller (`POST
  * /legion/v1/escalations`, entry 20261130065724, architect-escalation): its grant; `requestId`, the
  * UUID the call names itself by and keeps across its retries; and `reason`, the architect's words
- * and evidence for what it needs of the controller: an action on an agent, a move of a tree to
- * the backlog, or a park, a resume or a close of a child. The daemon queues one
+ * and evidence for what it needs of the controller: an action on an agent or a move of a tree to
+ * the backlog. The daemon queues one
  * `architect-escalation` notice on the architect's own issue for the controller, and a request
  * under a `requestId` the same architect already sent queues nothing and is answered the same. It
  * takes an architect's grant alone (`ARCHITECT_REQUIRED`) and a UUID `requestId`

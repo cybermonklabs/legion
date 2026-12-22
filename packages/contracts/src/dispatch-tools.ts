@@ -1668,9 +1668,9 @@ export const dispatchToolSpecs = [
       "open, and a create or a move of an open issue to a place below a closed issue of that " +
       "project; the refusal names each issue that holds the rule. A status change that reopens " +
       "an issue moves each closed issue above it in such a project to in_progress in the same " +
-      "write. In a listed Legion tree, a child that has not started or been paused can be moved to todo " +
-      "by its managing architect on a proven session. Other agent status changes on those children and " +
-      "agent reopens of closed children are refused with STATUS_WRITE_NOT_PERMITTED. In a listed project " +
+      "write. A managing architect using its proven session can park its own child in backlog, or set it " +
+      "to todo to start or resume it. It cannot move a previously started or paused child out of triage, " +
+      "reopen a closed child, or close a child by hand. Unauthorized status changes are refused with STATUS_WRITE_NOT_PERMITTED. In a listed project " +
       "or below an issue of a listed project, only a person or the issue's proven Legion daemon can close it " +
       "while that daemon reports the close waits. This includes verification, an open next change with a pull request, the issue's " +
       "own pull request merged in the current workflow generation, or a person's open request for a next change " +
