@@ -158,13 +158,19 @@ func TestTheDeclaredStepsPass(t *testing.T) {
 				require.Equal(t, CutWriters(step), in.CutWriters)
 			}
 			require.Empty(t, Check(in))
+			t.Run("edge-machines", func(t *testing.T) {
+				edged, err := natslayout.TopologyInputs([]string{testMachine, "host.example"})
+				require.NoError(t, err)
+				l := declared(t, step, edged)
+				require.Empty(t, Check(InputFor(l, kindGrants(t, l))))
+			})
 		})
 	}
 }
 
 // Judged against today's listener and webhook listener grants in place of their cut writer sets,
-// the containment step draws only condition 6's refusals, stream-config-cut, each naming the
-// creator and the stream its create or update configures.
+// the containment step draws only stream-config-cut refusals, each naming the creator and the
+// stream it creates consumers on or configures.
 func TestTheContainmentStepRefusesTodaysListenerGrant(t *testing.T) {
 	in := productionInput(t, natslayout.StepContainment)
 	in.CutWriters[natslayout.Occupant{Kind: natsgrant.KindListener, User: "service"}] = natsgrant.Listener(testMachine)
@@ -173,6 +179,8 @@ func TestTheContainmentStepRefusesTodaysListenerGrant(t *testing.T) {
 	require.NotEmpty(t, refusals)
 	for _, r := range refusals {
 		require.Equal(t, RuleStreamConfigCut, r.Rule, "%v", r)
+		require.NotEmpty(t, r.Creator, "%v", r)
+		require.NotEmpty(t, r.Stream, "%v", r)
 	}
 	for _, want := range []struct{ creator, stream, subject string }{
 		{"listener/service", "ENVOY_NOTIFICATIONS", "$JS.API.STREAM.CREATE.ENVOY_NOTIFICATIONS"},
@@ -744,7 +752,7 @@ func verifierRows() []verifierRow {
 		{"context-source-reset-to-clients", containment, func(t *testing.T, in *Input) {
 			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.StoreAccount, contextReset.Subject, "")
 		}, RuleContextSourceCrossing, contextReset.Subject, false},
-		{"condition-five-unnamed-service", containment, func(t *testing.T, in *Input) {
+		{"context-source-unnamed-service", containment, func(t *testing.T, in *Input) {
 			importService(t, &in.Layout, natslayout.JetStreamAccount, natslayout.StoreAccount, "envoyctx.other", "")
 		}, RuleJetStreamAccountImport, "envoyctx.other", false},
 		{"unrelated-api-between-store-and-notifications", containment, func(t *testing.T, in *Input) {
@@ -1001,6 +1009,7 @@ func TestTheVerifierRefuses(t *testing.T) {
 			in := fixtureInput(t, row.step)
 			row.mutate(t, &in)
 			refusals := Check(in)
+			requireDistinctLines(t, refusals)
 			if row.pass {
 				requireNoRefusal(t, refusals, row.rule)
 				return
@@ -1015,11 +1024,23 @@ func TestTheVerifierRefuses(t *testing.T) {
 	}
 }
 
-// Condition 5's refusal of a context-source row crossing outside Notifications is the
-// context-source-crossing rule's: on the containment declaration with the fixture rows, each row
-// (the source's subject, the epoch consumer's info and reset, and both flow-control forms) exported
-// from the account that holds the context records to any declared account but Notifications draws
-// a context-source-crossing refusal naming that row.
+// requireDistinctLines requires no two of refusals to print the same line.
+func requireDistinctLines(t *testing.T, refusals []Refusal) {
+	t.Helper()
+	printed := map[string]int{}
+	for _, r := range refusals {
+		printed[r.Error()]++
+	}
+	for line, n := range printed {
+		require.Equal(t, 1, n, "%d refusals print the same line: %s", n, line)
+	}
+}
+
+// The context-source-crossing rule refuses a context-source row exported outside JETSTREAM: on
+// the containment declaration with the fixture rows, each row (the source's subject, the epoch
+// consumer's info and reset, and both flow-control forms) exported from the account that holds the
+// context records to any declared account but JETSTREAM draws a context-source-crossing refusal
+// naming that row.
 func TestTheVerifierRefusesEachContextSourceCrossingOutsideNotifications(t *testing.T) {
 	var into []string
 	for _, a := range fixtureInput(t, containment).Layout.Accounts {

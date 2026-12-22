@@ -72,16 +72,29 @@ const (
 // Refusal is one fault of a step: the rule it breaks, the account it is in, the subject or
 // occupant it names, and what is wrong. A refusal of what a consumer or stream creator reaches also
 // names the creator (an occupant, or an account whose clients create through an import), the stream
-// it creates consumers on or configures, and the subject its delivery reaches (a capture, or the
-// delivery prefix of another account's import), each "" where the rule judges none.
+// it creates consumers on or configures, and the subject its delivery reaches (a capture of the
+// account, or the overlapping stream import another exporter makes into the same account), each ""
+// where the rule judges none.
 type Refusal struct {
 	Rule                     Rule
 	Account, Subject, Detail string
 	Creator, Stream, Capture string
 }
 
+// Error adds the creator, stream and capture a refusal names, so two refusals that differ only
+// there print apart.
 func (r Refusal) Error() string {
-	return fmt.Sprintf("%s: %s: %s: %s", r.Rule, r.Account, r.Subject, r.Detail)
+	text := fmt.Sprintf("%s: %s: %s: %s", r.Rule, r.Account, r.Subject, r.Detail)
+	var named []string
+	for _, field := range []struct{ name, value string }{{"creator", r.Creator}, {"stream", r.Stream}, {"capture", r.Capture}} {
+		if field.value != "" {
+			named = append(named, field.name+" "+field.value)
+		}
+	}
+	if len(named) > 0 {
+		text += " (" + strings.Join(named, ", ") + ")"
+	}
+	return text
 }
 
 // Grants are the grants of a step's occupants.
