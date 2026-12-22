@@ -134,7 +134,8 @@ A statement that fails logs at ERROR with its `error`, with these exceptions.
 A renewal of the claim that fails logs `renew the claim` at WARN, and one refused because the pass's token no longer holds the event logs `the claim was lost` at WARN (both in the table above).
 An event's write refused because the pass's token no longer holds the event (`ErrNotOwner`) logs no ERROR, but for the persist of the snapshots of an event whose claim is left to lapse.
 A whole pass's claim, read of the next due time or purge that fails once the pass's context has ended logs nothing.
-An event's store statement that fails while the process is stopping logs the INFO line `the process is stopping; the event is released, due at once, for another process to resume` in place of its ERROR line.
+An event's read of its stored runs or of their force-cancel records that fails while the process is stopping logs the INFO line `the process is stopping; the event is released, due at once, for another process to resume` in place of its ERROR line `a store statement failed; the event is looked at again` (`storeFailed`).
+An event's write that fails keeps its ERROR line while the process stops.
 Each ERROR line's text after `dispatch: merge group cancel: ` follows.
 A whole pass's: `claim a due event`, `leave an event due again waiting` (with `event_id`) and `read when the next event falls due`, each of which sets the next pass 5 seconds on (`storeRetry`), and `purge the events and calls past their retention` (with `retention`).
 A whole worker's, as its process stops: `release the events this worker left waiting`, after which each lapses at the end of its hold.

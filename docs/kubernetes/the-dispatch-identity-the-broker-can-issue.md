@@ -162,10 +162,13 @@ The grant issues no refresh token, so each renewal is a fresh trade that Dispatc
 A restricted member's token reaches Envoy and Dispatch and no secret: with `BROKER_PROJECT_ACCESS_URL` set, an enrollment under a machine login or a pod login whose person Dispatch calls a restricted member is refused `403 RESTRICTED_MEMBER_ENROLLS_NOTHING`, and a session such a person already had is denied every secret `restricted-member` (`packages/envoy/internal/cipher/enroll`, `packages/envoy/internal/cipher/requests`).
 While Dispatch cannot say what kind of member a person is, every enrollment under that person's login and every secret request and release of their sessions is refused `503 MEMBER_KIND_UNCHECKABLE`, and nothing is released.
 
-A session name belongs to one principal: a service account, workflow, result entry's workflow, Google account or person.
+A session name belongs to one principal: a service account, a workflow, a result entry's workflow, a Google account, a person, or one Dispatch sign-in of a person (`principalKind`, `packages/envoy/internal/cipher/oauth/exchange.go`).
+A Dispatch sign-in is a principal of its own, not its person's: it is refused a name that its person's machine login or another of its person's sign-ins holds, and a new sign-in is a new principal (`oauthwire.ConsentedPrincipal`).
 A service account is that principal by its name alone, whichever cluster's issuer signed its token.
 A result entry's workflow keeps its principal across refs.
-Another principal naming that session gets `invalid_grant`, except for the transfers and the admission below (`claimSession`, `packages/envoy/internal/cipher/oauth/exchange.go`).
+Another principal naming that session gets `invalid_grant` (`claimSession`, the same file), except for the transfers and the admission below and for a trade under the holder's enrolled key.
+That trade is a machine's own trade, with its Google identity token naming no person and no project, whose DPoP proof is signed with the key of the holder's own live session enrollment of the name (`enrolledKeyHolder`, the same file).
+It writes under the name and leaves the name the holder's, and it never reaches a fixed or reserved name.
 
 An account that `BROKER_SESSION_ACCOUNT_PAIRS` pairs with the holding service account can take the name.
 The broker logs that paired-account take at WARN as `broker: the token exchange took a session name from the account paired with its own`.

@@ -204,7 +204,9 @@ that names no pull request is `published` if it publishes a regular envelope (su
 Actions job on the default branch). Otherwise it is `ci-recorded` with the `records` count if it
 changes any held records, or `ignored` if it changes none. A stored CI copy changes the outcome
 to `published` only for `workflow_job` and `workflow_run`. A failed delivery logs no outcome,
-though it may have recorded or published some observations before the failure.
+except one whose merge-state record fails (a `github merge state record` line): that failure
+comes after the delivery has logged its `github delivery outcome` line. A failed delivery may
+have recorded or published some observations before the failure.
 Fields in these lines are quoted except the numeric `records`.
 
 A failed delivery's line, `github publish failed: <error>` (or `refused`, `in process`, or a CI
@@ -457,9 +459,11 @@ is not `live`, the reason is `holder_lapsed`, and the answer also names the hold
 forwarded to the holder and nothing releases the claim, so a holder that is `unresponsive` keeps
 its role. The next session to hold the role live before `kept_until` is handed each kept message
 once, in the order the messages were kept, and that can be the same holder when it answers
-again. If no session takes a message by then, the listener drops it and sends the sender's
-session a dead letter, when the publish named that session, unless it drops the message more than
-an hour late. The dead letter is an Envoy message on the session's agent subject that names the
+again. If no session takes a message by then, the listener drops it. When the publish named the
+sender's session, the listener sends that session a dead letter, however late it drops the
+message. A copy dropped more than an hour late is also marked stale on its drop line and on
+`envoy_role_kept_expired_total`, unless an earlier walk had begun to drop it. The dead letter is
+an Envoy message on the session's agent subject that names the
 role, the message's event id, its first line, why Envoy dropped it, and when Envoy kept it and
 dropped it. A dead letter quotes nothing of a message from Dispatch. A comment or a message is
 named by its id and its `dispatch://` reference, where its event carries them, because its author
@@ -533,15 +537,17 @@ the message's delivery mode, the refusal is
 `504` naming the holder, with the reason `delivery_failed`, and that message is not kept: send it
 again, and the listener reads the holder again. A forward stored so long after the listener read
 the role's holder that the holder may have lost the role meanwhile is answered by what the
-listener finds: `200` when the role's claim still names that holder, which reads the forward
-itself; `504` when the claim names another session or none and the listener withdrew the
-forward, so send it again; `200` when the role's next holder already has a copy on its way; and
-`503` with `code: "maybe_stored"` when the listener could not read the claim or make the
-withdrawal, where a retry may give the holder the message twice under two event ids. One case is
-still lost: a retry under the same key after a `504` that resolves the forward's first holder
-again meets the withdrawn forward as a duplicate and is answered `200`, and if the listener took
-the forward off that holder's subject while another session, or none, held the role, nobody
-receives the message. A later release of the listener closes that case. A role
+listener finds. It answers `200` when the role's claim still names that holder, which reads the
+forward itself, and `200` when the role's next holder already has a copy on its way. When the
+claim names another session or none and the listener withdrew the forward, the listener forwards
+the message past the withdrawal to the role's holder as it resolves it now, in a window of its
+own, and answers that forward, never a `504`. It answers `503` with `code: "maybe_stored"` when it
+could not read the claim or make the withdrawal, where a retry may give the holder the message
+twice under two event ids. It answers the same `503` when it could not read the forward back, and
+when the forward past a withdrawal was itself stored late and withdrawn. A retry under the same
+key that resolves the forward's first holder again meets the withdrawn forward as a duplicate,
+finds the withdrawal mark and forwards the message past it to the role's holder, so the message
+is not lost. A role
 message published straight onto NATS, not through the API, is kept the same way when no live
 session holds the role, and also when the listener could not read the role's claim, in which
 case it is forwarded once a later read finds a `live` holder inside the message's hour, with no
@@ -581,20 +587,24 @@ keeps the message for one hour on the role's default lane.
 A role publish can also set `connected_only: true`, as a send can: when no live session takes the
 publish, it is refused `409`, with nothing handed off and nothing kept.
 A send or a role publish that no live session takes can go to a stopped Legion agent's daemon
-instead. Where the Legion agent registry names the target session (for a role, the role's newest
-session) and the answering record of its project last said it answers, the listener hands the
-message off on `notifications.legion.<project>.agents.<session>`. It does so in place of the
-`404`, the stored `stopped` answer, the `202` keep or the exception. For a send, it also takes the
-place of the `403` for the message's delivery mode and of the `503` for an agent subject that the
-stream does not capture. The caller reads a `200` with
+instead. The listener hands the message off on `notifications.legion.<project>.agents.<session>`
+when the Legion agent registry names the target session (for a role, the role's newest session),
+the answering record of its project last said it answers, and the session is `gone`
+([Live, unresponsive, gone](#live-unresponsive-gone)). The listener never hands off a message
+whose source is `envoy`, or one whose request sets `handoff: false`; `handOffToLegion` in
+`packages/envoy/cmd/listener/legion_handoff.go` holds every condition. A hand-off takes the place
+of the `404`, the stored `stopped` answer, the `202` keep or the exception. For a send, it also
+takes the place of the `403` for the message's delivery mode and of the `503` for an agent
+subject that the stream does not capture. The caller reads a `200` with
 `recipient` set to the session. A send's `200` also carries `recipient_state: "gone"` and an empty
-`state`, and a role publish's `200` carries no `holder`. While the stream, as the listener last
-read its subjects, does not capture the hand-off subject itself, as during a hub move's quiesce,
-the listener sends nothing and answers the `503` with `Retry-After: 1` that says the message was
-not sent and may be sent again later, and the refused hand-off costs the sender nothing. Nothing
-is stored, so nothing is handed off later by itself: the same message sent again is handed off
-once the stream captures the subject again and the listener has read that, at its next read of
-the stream's subjects, which it makes every minute. No Legion daemon writes an answering
+`state`, and a role publish's `200` carries no `holder`. The stream may not capture the hand-off
+subject itself, as during a hub move's quiesce. When a read of the stream's subjects made for the
+hand-off's publish confirms that, the listener sends nothing and answers the `503` with
+`Retry-After: 1` that says the message was not sent and may be sent again later. The refused
+hand-off costs the sender nothing. Nothing is stored, so nothing is handed off later by itself.
+Once the stream captures the subject again, the same message sent again is handed off: a send
+that finds the subject missing from the listener's last read of the stream's subjects reads them
+again before it refuses. No Legion daemon writes an answering
 record yet, so until one does the listener hands nothing off. A role is handed off to its newest
 session whether its issue has left the workflow or not. A message handed off raises no wake
 report, and costs its sender
@@ -694,10 +704,11 @@ only what that process received. To check one message:
 - The listener's log holds the forward of that event id, `listener role forwarded` with
   `kept_at`, or the line that drops it,
   `listener dropped a kept role message older than the keep window`.
-- The sender's session holds the dead letter that names that event id when no session took the
-  message, when the publish named that session and the listener did not drop the message more
-  than an hour late. A Legion daemon's session holds the receipt that names it once the holder's
-  session took it.
+- When no session took the message and the publish named the sender's session, that session holds
+  the dead letter that names that event id, however late the listener dropped the message. For a
+  Legion daemon's role publish under its own session, the daemon's report subject,
+  `notifications.legion.<project>.reports`, holds that dead letter instead, and holds the receipt
+  that names the message once the holder's session took it.
 
 ## Messages a session missed
 

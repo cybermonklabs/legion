@@ -68,9 +68,10 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   `stack_not_proven`, and the other pull requests go as before; print and stage mode take stacks
   either way. Name a repository only after a run in a scratch repository has proven the stack
   route: one squash `merge-async` call on the top layer.
-- `DISPATCH_MERGE_BOT_RETRY_RECORD` is off unless explicitly set to `on`.
-  Off reads no flaky-test confirmation and admits no flaky-test retry. The row describes its activation
-  prerequisite and the refusal for an invalid value.
+- `DISPATCH_MERGE_BOT_RETRY_RECORD` takes `off`, `on` or no value, and no value is `off`; any other
+  value refuses startup, naming the setting. Off reads no `main-record` artifact and admits no
+  flaky-test retry. The setting's row in the
+  [configuration reference](/legion/dispatch/reference/configuration/) says when to turn it on.
 - `DISPATCH_BROKER_URL`, `DISPATCH_BROKER_PROXY_URL` and `DISPATCH_BROKER_CA_FILE` name the secrets
   broker the bot writes to GitHub through, its airlock proxy and the proxy's authority, all three
   or none. Dispatch trades its purpose account's identity token for a session the broker serves as

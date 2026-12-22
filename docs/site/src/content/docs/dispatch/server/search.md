@@ -344,7 +344,8 @@ The bm25 read's own statement, the page statement and every other statement of a
 An unfiltered search of every project by a viewer who sees most projects keeps most of the rows its count fetches and stops at 1,001 after the first blocks, lossy or not; a filtered one, or one by a member who sees few projects, waits on a measurement of its count.
 The meaning arms' HNSW walks, whose scan memory `work_mem` caps (pgvector 0.8.5: `work_mem` times `hnsw.scan_mem_multiplier`, least value 1, or `hnsw.max_scan_tuples`, 20,000, whichever comes first), run at the default: on production [the meaning statements of 16 searches of LINUX, BET, OSSV and VLX](dispatch://INFRA-8556/artifact/infra8556-scoped-walk-explain-production-txt) answered the same pages in the same order at 4 and 16 MB, in the same time.
 `work_mem` bounds each sort, bitmap and HNSW scan of a statement, and each hash at `hash_mem_multiplier` (2) times it, not the statement, and Postgres frees a statement's nodes when it ends.
-So a scoped search takes at most 16 MB of `work_mem` for one node in each of two statements, the words function's bitmap inside the BM25 read and the count's bitmap after it, each freed when its statement ends, and every node of its other statements at most the default: its ceiling is the page statement's at 4 MB.
+So a scoped search runs at most two nodes at 16 MB of `work_mem`, one in each of two statements: the words function's bitmap inside the bm25 read, and the count's bitmap after it; each is freed when its statement ends.
+Every node of its other statements runs at the server's default: a sort, a bitmap or an HNSW scan takes at most `work_mem`, 4 MB on production, and a hash at most twice that.
 A node takes only what it needs, 25 to 64 kB in production's plans, so the growth that counts is a bitmap's: PostgreSQL 18 keeps one exact while its estimate of 64 bytes a heap page fits `work_mem`, but holds each page in a 48-byte entry of a table it sizes to a power of two and doubles to grow, so a bitmap of 118,177 to 155,902 pages, the largest measured and the whole table, takes about 12 MiB, about 18 MiB while it grows, and at most about 36 MiB, where its estimate meets 16 MB.
 The total adds the hits that count leaves out and that the fused lists hold before the page is cut, so they are reachable:
 an issue named by key alone, and a hit the meaning list alone found.
@@ -358,16 +359,18 @@ The candidate limit is 100 issues or 1,000 ask or message windows, before each w
 A short walk does not reduce those arms' candidate count below the exact sort's count.
 Meaning statements inline the one-row query-parameter CTE and use a custom plan for each execution, so costing can see the bound project and inactive filters even after the connection caches the prepared statement.
 Window arms that join an owner before the candidate limit use a primary-key lookup, so a join does not compare every window with every owner.
-This changes no candidate limit or ranking; keyword-only statements keep their existing query-parameter evaluation and plan-cache policy.
+This changes no candidate limit or ranking.
+Keyword statements keep the default plan-cache policy, and keep `q`, the one-row query-parameter CTE, materialized, save the one a search at a past time of comments, documents or both sends without `keywords_only`, which inlines `q` (above; `searchParameters.keywordStatement`).
 The related-item check's cross-project ask read uses the same fallback.
 `?kind=`, repeated once per kind wanted (`issue`, `document`, `comment`, `ask`, `message`), ranks, counts and pages those kinds alone, so `results`, `total`, `reachable`, `limit` and `offset` are the named kinds' rows, in the keyword path and in the meaning one alike;
 a request naming no kind searches every kind, as the route always has.
-The filter runs in the one CTE both statements open with, before anything is ranked, counted or paged, so a kind left out takes no place in a page and is in no count.
+The filter runs before anything is ranked, counted or paged, so a kind left out takes no place in a page and is in no count.
+The keyword and the meaning statements open with the same kinds CTE, which drops the rows of a kind left out (`searchKindsCTE`), and the bm25 read and the capped count test each row's kind themselves (`searchBM25KindFilter`).
 The named kinds are written into the statement as literal SQL from the server's own list of five, never bound, so the statement's parameters are the ones the related-item check's own statements number on from.
 A kind the index does not hold is `400 INVALID_QUERY`: a party and a component are read from their own routes, not from this index.
 Measure a ranking or latency change on a copy of the production corpus, in a `builds` Job as the evaluation account, with `scripts/search-measure/copy_run.py` ([The copy run](https://github.com/cybermonklabs/legion/blob/main/scripts/search-measure/README.md#the-copy-run)).
 `packages/envoy/scripts/corpus-copy.sh` restores a search corpus in that Job; for its own tests it restores a local directory that holds a dump of a seeded database.
-The nightly evaluation-export path is not enabled until the evaluation account, the current-schema restore and the embedder-rate record are in place (INFRA-5535); until then a seeded source and a local dump are what run.
+A copy run's `export` source is a copy of the nightly evaluation export, which `corpus-copy.sh` restores against the migrations of the run's main commit; [The copy run](https://github.com/cybermonklabs/legion/blob/main/scripts/search-measure/README.md#the-copy-run) names the other sources and the account each run uses.
 In the Job, `search-smoke.sh --no-snippets` prints totals and result identifiers without snippets or delete marks, and `search-latency-compare.sh`, named in the `head` build's scripts with `{main_tree}` as its argument, alternates `TestSearchLatencyOnCorpus` between `main` and `head` on the same copy (`packages/envoy/scripts/README.md`, "Measuring search on a copy of the corpus").
 
 ### Search records
@@ -550,7 +553,8 @@ Up to three open issues take the places before any item of another kind, and eve
 The check offers only items of the projects its caller may read now, every statement of it binding that caller's viewer as search's statements do (A search answers only items of the projects its caller may read, above):
 the writer's for a write's check, read as the check's first read under its allowance and inside its time (`relatedCheckOf`, `relatedInput.viewer`; once for all of an edit's blocks), and the reader's for the related routes.
 So `other_projects` offers no answered question of a project the caller may not read, and, as the check's other statements, none reserved for its author (`refs.VisibleKind`, bound as a credential that proves no author).
-`GET` and `POST /api/v1/projects/{key}/related` and `POST /api/v2/projects/{key}/related-searches` answer a private project the caller may not read `404 PROJECT_NOT_FOUND`, with the body a project nobody holds answers, before they read anything of it.
+`GET` and `POST /api/v1/projects/{key}/related` and `POST /api/v2/projects/{key}/related-searches` answer a private project the caller may not read `404 PROJECT_NOT_FOUND`, with the body a project nobody holds answers.
+The `/api/v1` routes answer it before they read anything of the project; the `/api/v2` route first reads the project's row, which answers a key no project holds with the same 404 (`requireProjectV2`).
 A write's check whose caller's access cannot be read is not made: it says the search behind it failed, or, where the read did not answer within the allowance, that the read of the caller's access did not answer within it.
 
 Every check of a write is recorded in `related_checks` (`0139`):

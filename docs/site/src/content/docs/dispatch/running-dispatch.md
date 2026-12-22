@@ -1402,8 +1402,9 @@ the same list.
 [HTTP API v1 reference](/legion/dispatch/reference/api-v1/) list its routes, which keep their v1
 answers, and each `/api/v1` answer carries a `Deprecation` header and a `Link` header
 (`rel="successor-version"`) naming the `/api/v2` route that answers for it, or `GET /api/v2`.
-The web app sets no `User-Agent` of its own: its requests carry its
-browser's, so the access log does not name it.
+The web app sets no `User-Agent` of its own: its requests carry its browser's. A dashboard page
+names its build in the `Dispatch-Web-Build` header of its reads, writes and uploads, and the access
+log writes that build as `web_build`; a page with no build names none.
 
 `/api/v1` ends at the instant `DISPATCH_API_V1_END` names, an RFC 3339 time with its offset, such
 as `2027-01-01T00:00:00Z`; `envoy-infra`'s `gcp:Dispatch` component sets it from its `apiV1End`

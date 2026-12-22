@@ -252,8 +252,9 @@ passes. Dispatch serves while NATS is down or refuses its credential, so a
 `200` alone would keep an image whose NATS connection fails; such an image is
 rolled back instead, as it was when Dispatch exited at boot without NATS. A
 NATS outage fails the check for the previous image too, so its rollback then
-reports that it did not become healthy. After health succeeds, the deployer
-reads `DISPATCH_SERVER_URL` from `compose/.env` and checks that `/auth/start`
+reports that it did not become healthy. Before its `pg_dump`, the deployer reads
+`DISPATCH_SERVER_URL` as Compose resolves it from `compose/.env`, and deploys
+nothing where it is empty. After health succeeds, it checks that `/auth/start`
 emits exactly `$DISPATCH_SERVER_URL/auth/callback`. It persists the new
 `ENVOY_IMAGE_TAG` only after both checks. A pull that fails keeps the previous image serving.
 A deploy that fails after the new image starts restores the previous reference and restarts
@@ -272,8 +273,10 @@ failed image and confirms that no `dispatch` container still runs. Then it reads
 the versions again, waiting on the advisory lock Dispatch's migration runner
 holds, so a migration the failed image left in flight ends before the read. If
 the stop or the read fails, or the value differs from the record, it starts
-nothing, logs `refusing to roll back to <previous>` with both values, each as
-`<max> (<count> applied)`, and exits 1. Recovery is then forward: deploy an image
+nothing, logs a line that holds `refusing to roll back to <previous>`, and
+exits 1. The line names the recorded value, and also the value read again
+where the two differ, each as `<max> (<count> applied)`. Recovery is then
+forward: deploy an image
 that fixes the failure, or start the failed one by hand once its failure is
 understood. Never start the previous tag against the newer schema.
 

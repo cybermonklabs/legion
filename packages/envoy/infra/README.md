@@ -4191,11 +4191,15 @@ For `envoy_known_sessions`, a WARN is logged once per start:
 listener runs, or `the known-session bucket is not open ...` with `bucket is missing` in `error`
 if it is missing at startup.
 That WARN raises the alarm for one five-minute period; it clears even while the bucket stays missing.
-`<N>-publish-failure` and `<N>-webhook-refused` count a GitHub delivery's
-first failure or refusal in each listener task: a later one of the same delivery, such as each of
-the redeliveries Dispatch's sweep asks for over 72 hours, is logged
-`redelivery <delivery>: <action> refused` (or `failed`), which no filter counts, so one delivery
-pages once per task, and again after a restart. A held CI refusal alone does not fail its
+`<N>-publish-failure` and `<N>-webhook-refused` count a GitHub delivery's first failure for each
+action and result (`<action> failed` or `<action> refused`) in each listener task. A later
+failure of the same delivery with the same action and result, such as each of the redeliveries
+Dispatch's sweep asks for over 72 hours, is logged
+`redelivery <delivery>: <action> <result>: <error>`, which no filter counts; a later failure with
+another action or result counts as a first one. So one delivery pages once per task for each
+action and result while the task remembers it (`githubFailuresKept` and `githubFailureAge` in
+`internal/webhook/github_failures.go`), and again after a restart. A held CI refusal alone does
+not fail its
 delivery, so the refusal is counted once. A later failure of the same delivery, such as a failed
 envelope publish, still answers it 503 and Dispatch asks for it again; the refusal it meets then
 is logged with the `redelivery` prefix and not counted. A later delivery that the same record
@@ -6790,8 +6794,10 @@ its CI-lane publishes alike.
 `EdgePermissions(machineID, projects)` is the grant of an edge listener's own NATS user: the
 listener that serves the sessions of an outside person's projects (`ENVOY_EDGE_PROJECTS`), which no
 session and no other listener shares. It is `ListenerPermissions(machineID)` with these changes and
-no other, its publish deny included: it denies Dispatch's lane, GitHub's lane and the CI lane, as
-every set built on the listener grant does, since an edge listener publishes none of them. Its
+no other, its publish deny included: like `ListenerPermissions`, it denies Dispatch's lane, GitHub's
+lane and the CI lane, since an edge listener publishes none of them. Not every set built on the
+listener grant denies all three: Dispatch's set takes Dispatch's lane and the CI lane off, and the
+webhook listener's set takes GitHub's lane and the CI lane off. Its
 publish list names none of them, so the deny refuses nothing that list admits today; it keeps each
 lane refused if the list grows.
 It holds none of the subjects of the listener state bucket `envoy_listener` or of the last-seen
@@ -6817,8 +6823,9 @@ GitHub, Slack or team event, no Legion subject but its own projects' report subj
 project's role lane and no role lane in the form
 that names no project, nothing on the kept role lane `notifications.envoy.kept.>` and no other
 exception lane. A message on a role lane of its own project that names a role of another project
-is the shared listeners' role lane to refuse, which it does with the edge mode of #4810
-(`roleLaneProjectError`). It holds no `$JS.API.STREAM.CREATE` or `UPDATE` of
+is for the shared listeners' role lane to refuse, and that lane refuses it (`roleLaneProjectError`
+in `cmd/listener/delivery.go`): it skips the message with the delivery exception `no_holder`. It
+holds no `$JS.API.STREAM.CREATE` or `UPDATE` of
 `ENVOY_NOTIFICATIONS` or of any bucket's stream (`KV_<bucket>`), and no `$JS.API.DIRECT.GET` of any
 bucket, so it can change no stream's subjects, limits or republish:
 
@@ -7125,9 +7132,11 @@ operator connects with that inbox prefix, which sits under the one reply root `_
   through a source, and writes any KV bucket of the account through a RePublish whose destination
   is a KV subject: the server checks only that the destination does not loop into the stream itself
   (measured on 2.15.1 and 2.10.29 with a user holding exactly the measurement job's old grant), so
-  it writes chosen self-keyed records and a bucket's sentinel. The streams change (#4687) removes
-  stream creates and updates from every callout answer but the held operator's and narrows every
-  static user on a callout hub, so after the cutover the held operator is their only holder. Naming
+  it writes chosen self-keyed records and a bucket's sentinel. The held operator is not the only
+  holder of stream creates and updates: the listener grant (`listenerGrant`) holds those of the
+  notification stream and of the buckets it writes, which the listener's, the webhook listener's
+  and Dispatch's sets keep, and the topology entry's grant (`natsgrant.Topology`) holds those of
+  the streams the topology table declares. Naming
   no write subject does not keep a grant from writing:
   the boundary is one bus, a grant per connection, and every client in `$G`, and any grant that
   holds a JetStream API request can have the server store a JetStream answer on any subject a
@@ -7160,8 +7169,9 @@ operator connects with that inbox prefix, which sits under the one reply root `_
   `CONSUMER.LIST.*`; the consumer delete on `ENVOY_NOTIFICATIONS`; the create of `ENVOY_MEASURE`;
   the session consumers' records, their bucket's create, snapshot and restore; each copied bucket's
   create, update, delete, snapshot and restore with its chunks, and its barrier key
-  `$KV.<bucket>.hold.barrier.*`; the create and update of `ENVOY_NOTIFICATIONS` and every other
-  bucket; every stream's and consumer's delete; and the snapshot and restore of every other
+  `$KV.<bucket>.hold.barrier.*`; the create and update of `ENVOY_NOTIFICATIONS` and of the three
+  buckets whose infos `prepare` adds, and of no other bucket; every stream's and consumer's delete;
+  and the snapshot and restore of every other
   protected stream. Every snapshot, and so every backup of a copied bucket (`envoy-infra buckets
   backup`), is taken under a hold.
 

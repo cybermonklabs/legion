@@ -219,7 +219,8 @@ GraphQL's `mergeable` field supplies GitHub's conflict answer in the same read, 
 `CONFLICTING` records the answered head and base branch.
 `MERGEABLE` records an affirmative pair and clears the conflict.
 An `UNKNOWN`, null or absent answer clears that affirmative pair but retains the last conflict while GitHub computes the next answer.
-A mergeability query can be retried after a transport failure, but not just because GitHub answers `UNKNOWN`; the scheduled mergeability repair reads it again.
+A mergeability query is asked again after a network timeout or a 502 or 504 answer (`retryGitHubPage`), but not because GitHub answers `UNKNOWN`.
+That answer still records the read's time (`mergeable_read_at`), so the scheduled mergeability repair, which reads only heads with no read since its cutoff, does not read it again; the window's next read of the pull request does.
 Only a pair matching the head row's current head and base applies.
 A push or retarget therefore does not reuse a conflict from a different pair.
 A print-mode process requires an affirmative read begun at or after its database-clock boot cutoff (`delivery.Attributor.LoadWindowSnapshot`).
@@ -335,8 +336,9 @@ A change of the open pull requests the gate places for the issue moves it, thoug
 There a pull request holds others by its rank only while the bot would take it at its current head, and a member of a group in flight holds a conflicting pull request at any rank; the view keeps each such answer that read every fact while the pull request's facts, its base, its repository's rules and its issue's revision stay as they were (`mergebot.TakeCache`).
 A fact of the bot's that the pass cannot read, an issue's results or design gate whose read failed among them, makes each verdict it could change not judged.
 It then asks the conflict questions its verdicts need (64 to a request, four requests at once), judges each head (`mergewindow.Evaluate`), and posts changed verdicts.
-The evaluator also hands a judged snapshot and its evaluation to the configured [print-only merge bot](/legion/dispatch/merge-bot/).
-The hook keeps them without I/O; the bot's separate loop reads GitHub and records proposals and outcomes outside the evaluator's lease.
+The evaluator also hands a judged snapshot and its evaluation to the configured [merge bot](/legion/dispatch/merge-bot/).
+The hook keeps them without I/O; the bot's separate loop reads GitHub and records groups and outcomes outside the evaluator's passes.
+Its landing steps and its sweep of its own checks at start run under the merge window's lease (`Bot.WindowLease`), so no window pass and no other process's step writes the repository's merges at the same time.
 Worker reads share a five-minute deadline.
 Answered questions are reused while their commits remain relevant; transient failures retry with a delay of five seconds to one minute, and deterministic stale stacks wait for changed inputs.
 Outside a confirmed queue place, readiness in review mode needs a standing approval: one at the head, or one of an earlier head of the pull request, whatever commits follow it.

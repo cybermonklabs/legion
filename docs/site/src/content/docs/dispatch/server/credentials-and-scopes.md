@@ -38,7 +38,7 @@ With neither `DISPATCH_PROOF_ORIGINS` nor `DISPATCH_SERVED_ORIGINS` set, `DISPAT
 An entry that is not an absolute http(s) URL with no path, query, fragment or user refuses the start, naming it, and an entry equal to `DISPATCH_SERVER_URL`'s origin, to a served address or to another entry is taken once.
 A proof naming an origin that none of these settings names, a former address included, is refused as any wrong target is, and a proof is spent once whichever origin it names.
 That list is the one setting of its own this credential takes.
-A verified caller acts as the session the token names, for the person it names, or, where the broker names none, for the service it names (the fleet of the machine holding it, the service a read entry names, or the identity a job entry lists), and `actor` in the body does not decide that session:
+A verified caller acts as the session the token names, for the person it names or, where the broker names none, for the service it names (the comment on `brokerTokenActor`, linked below, says which service each kind of token names), and `actor` in the body does not decide that session:
 absent is accepted, one naming the same session is accepted and its `origin` kept, and one naming any other writer is `403 ACTOR_SESSION_MISMATCH`, which names no session and points the caller at `GET /api/v1/whoami` for the one the token carries.
 A token scoped to one project carries that project on every actor it writes, set from the token and never from the body;
 a token scoped to its person names no single project and carries none.
@@ -64,12 +64,12 @@ A cookie beside a broker token is not read.
 The socket reads no bearer: it looks up no personal token, verifies no Kubernetes service-account token and compares no shared token, with or without `X-Dispatch-Actor`.
 A request whose sign-in resolves is admitted as that person, whatever bearer it carries beside it.
 A request that presents no broker token and whose sign-in does not resolve is `401 DOC_SOCKET_CREDENTIAL_REFUSED` when it carries an `Authorization` header that is not blank.
-With no such header, it is answered as the API answers it: `401 NO_IDENTITY`, or `503 SIGNIN_UNAVAILABLE` for a sign-in whose lapsed confirmation the issuer cannot renew.
+With no such header, it is answered as the API answers a request whose sign-in does not resolve; the comment on `refuseDocumentSocketCredential` in `document_socket.go` names each code.
 Each refusal is JSON, names nothing of the credential, and carries `X-Dispatch-Process` ([Which process served a socket](/legion/dispatch/server/processes/#running-more-than-one-process)).
 A broker token's socket reads the room's project as `GET /api/v1/artifacts/{id}` reads it for the same token, with the token's own list and never as the browser of the token's person, so a room of a project the token does not see answers `404` as a room no document has (`404 ARTIFACT_NOT_FOUND`, [API errors](/legion/dispatch/server/api-errors/)).
 A broker token's socket is read-only for its whole life, whatever the token may write: the room registers it as the session the token names, answers its token message `readonly`, and takes no update it sends (`docs.SocketCaller`).
 Its presence and cursors (awareness) still reach the document's other readers, as a writable socket's do, and theirs reach it.
-A read-only socket, a token's or a browser's, is never credited with an edit, since it sends none.
+A read-only socket, a token's or a browser's, is never credited with an edit, since the room takes no update it sends.
 A program writes a document through `POST /api/v1/artifacts/{id}/edits`, the one write path that holds every document rule.
 A sign-in's socket is writable where the document service's own conditions let it: an open issue and a fleet that admits the page ([Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)).
 
@@ -263,7 +263,8 @@ A verifier that has not opted in refuses it whole.
 
 It may call every semantic session read under the route's ordinary scopes, visibility and handler checks.
 That includes the computations that store nothing which a session's token calls: the markdown and file round trips, the related search, a result's dry run (`POST /api/v1/issues/{key}/results/dry-run`, `POST /api/v2/issues/{key}/results/dry-run`), the delivery rank (`POST /api/v1/projects/{key}/delivery-rank`, `POST /api/v2/projects/{key}/delivery-rank`) and the delivery rank across projects (`POST /api/v1/delivery-rank`, `POST /api/v2/delivery-rank`).
-A dry run records no result and appends no event, and the delivery rank still answers only for the token's own project (`403 PROJECT_SCOPE` for another).
+A dry run records no result and appends no event.
+The delivery rank of one project answers for the token's own project and for any public project, and another private project is `403 PROJECT_SCOPE`.
 The delivery rank across projects reads only the issues of the projects the subject may see, as it does for any caller.
 The write restriction does not narrow those reads to the delegated project: they read as the subject's token scoped to that project would, which reaches no other private project.
 State-writing GETs remain closed, because each writes a row a read may not: the going-request stream (`GET /api/v1/going/requests/{id}/stream`, `GET /api/v2/going-requests/{id}/stream`) and `GET /api/v1/delivery/{timeline,measures,pipeline}` with their `/api/v2` twins.

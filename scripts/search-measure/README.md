@@ -407,7 +407,7 @@ python3 scripts/search-measure/quality_candidates.py --from 2026-11-30 --to 2026
 
 Run `copy_run.py` from a clean checkout whose commit is the head of a branch on `origin`.
 Run the command on the worker that holds the evaluation account.
-The export path (a copy of the nightly evaluation export) is not enabled until the evaluation account, the current-schema restore and the embedder-rate record land (INFRA-5535); until then a seeded source and a local dump are what run.
+An `export` source is a copy of the nightly evaluation export, which the Job restores with `packages/envoy/scripts/corpus-copy.sh` against the migrations of the plan's `main_commit`, the head of `main` on `origin`; the run spec's `source` (Run spec, below) names the other sources.
 A session whose Dispatch token comes from the credential broker runs the command under `dispatch proxy --socket "$(mktemp -d)/socket" -- <command>`, which `copy_run.py run --help` names.
 Use `--estimate` to print the same admission calculation without contacting Kubernetes.
 

@@ -70,8 +70,8 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
 - **A head the pass reads again.**
   A head whose record no webhook has marked is stamped while that lasts only where its record overflowed, which no read mends, and holds no active verify stop, or where the pass gives it up (below): a fork's head, whose check runs' webhooks name no pull request, a head whose every delivery was lost, and a head whose record a writer of the release before wrote last -- every record in the bucket at deploy, and one a listener or Dispatch of the release before writes again during the roll, which drops the mark -- until a webhook of the head marks it.
   An attributed webhook write sets the mark and its time, `webhook_at` (`cistore.Store.Record`, `RecordSuite`).
-  Dispatch's reads leave the mark and its time unchanged.
-  The listener's writes from webhooks that name no pull request (`cistore.Store.RecordHeld`) also leave both unchanged.
+  Dispatch's reads leave the mark as they find it and leave its time unchanged, except in a marked record that holds no time: a read written into it sets the time to the record's last event before that read.
+  The listener's writes from webhooks that name no pull request (`cistore.Store.RecordHeld`) treat the mark and its time as a read does.
   For a fork head with a record made by a read, a held write adds the runs and completed suites the webhooks carry without marking the record.
   The listener asks no read of that unmarked record, and the pass keeps reading it on its own wait.
   When the pass reads such a head again depends on the listener it runs beside (The listener the pass runs beside, below).

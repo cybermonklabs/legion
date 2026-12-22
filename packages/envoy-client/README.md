@@ -473,12 +473,13 @@ itself, for `natsd`, `fixturebuckets` and `listener`), and
 names or holds one it does not. Without the variable, each stack builds its own binaries in its
 scratch directory, which can take longer under load than the guard allows.
 
-`test/dispatch-stack.ts` (Bun source, imported by relative path, not a package export) starts
-a real Dispatch server: by default the `dispatch` of the directory `LEGION_ENVOY_STACK_BIN` names,
-else one it builds with `go build` from `packages/envoy` into its
-own scratch directory, makes a database of its own on the server `DISPATCH_TEST_DATABASE_URL`
-names and drops it at the end, starts the server, which migrates that database as it boots, and
-answers its URL and the agent bearer token it minted for the run. Among the tests that run on it,
+`test/dispatch-stack.ts` (Bun source, exported as `@legion/envoy-client/test/dispatch-stack`,
+which this package's own tests import by relative path) starts a real Dispatch server: by
+default the `dispatch` of the directory `LEGION_ENVOY_STACK_BIN` names, else one it builds with
+`go build` from `packages/envoy` into its own scratch directory, makes a database of its own on
+the server `DISPATCH_TEST_DATABASE_URL` names and drops it at the end, starts the server, which
+migrates that database as it boots, and answers its URL and the agent bearer token it minted for
+the run. Among the tests that run on it,
 `src/__tests__/design-gate-advice.live.test.ts` proves the design-gate clause end to end,
 `src/__tests__/moved-approval-advice.live.test.ts` proves the moved-approval line of a document
 write's advice the same way, `src/__tests__/comment-mention.live.test.ts` proves a comment's
@@ -489,16 +490,20 @@ and what the CLI prints of it, `src/__tests__/typed-block-insert.live.test.ts` p
 requirement, and `src/__tests__/retired-document-read.live.test.ts` proves the reads of a retired
 document (Retired documents, below); each is the real CLI reading from or writing to that server,
 the server's record and the client's sentence together. They share `test/dispatch-cli-live.ts`
-(also imported by relative path, not a package export), which holds the real CLI's `docEdit`,
-`docEditOps` (one edit of the operations a row names) and `read`, `runAs` (one run of the CLI as
-the session a row names, with its exit status and both streams), `holdRoles` (an issue's role
-holders, published as the Legion daemon publishes them), the person's and the machine's writes,
-and the issue and document a row writes about; each file keeps the constants and the sentences
-that are its own. The CLI each row runs is this checkout's entry `bin/dispatch.ts`, or the built
-`dispatch` whose absolute path `DISPATCH_CLI_ENTRY` names, such as another tree's build for a
-negative control. A test that uses this stack runs only with `LEGION_E2E_DISPATCH_STACK=1`, and it
-needs `DISPATCH_TEST_DATABASE_URL` and `go` on `PATH`; with the variable set it fails rather than
-skips. So, to run them here:
+(exported as `@legion/envoy-client/test/dispatch-cli-live`, which these tests import by relative
+path), which holds the real CLI's `docEdit`, `docEditOps` (one edit of the operations a row
+names) and `read`, `runAs` (one run of the CLI as the session a row names, with its exit status
+and both streams), `holdRoles` (an issue's role holders, published as the Legion daemon
+publishes them), the person's and the machine's writes, and the issue and document a row writes
+about; each file keeps the constants and the sentences that are its own. The CLI that
+`dispatch-cli-live.ts` runs is this checkout's entry `bin/dispatch.ts`, or the built `dispatch`
+whose absolute path `DISPATCH_CLI_ENTRY` names, such as another tree's build for a negative
+control; `comment-mention.live.test.ts` runs its comment through this checkout's
+`bin/dispatch.ts` itself, whatever `DISPATCH_CLI_ENTRY` names. A test that uses this stack runs
+only with `LEGION_E2E_DISPATCH_STACK=1`. It needs `DISPATCH_TEST_DATABASE_URL`, and `go` on `PATH`
+unless `LEGION_ENVOY_STACK_BIN` names a directory of prebuilt binaries. With
+`LEGION_E2E_DISPATCH_STACK=1` set, a missing one, a failed build or a server that does not come up
+fails the test rather than skipping it. So, to run them here:
 
 ```sh
 cd packages/envoy-client
