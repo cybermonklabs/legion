@@ -1,4 +1,7 @@
 import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { checkOwnWork, type OwnWorkEvidence } from "./staging-own-work-check";
 import { checkCapturedOwnWork } from "./staging-own-work-evidence";
 import { expectReceipt, expectRefusal, withRoleRun } from "./staging-role-evidence.test-helpers";
@@ -10,6 +13,24 @@ const reviewer = "review-session";
 const tester = "test-session";
 const implementer = "implementation-session";
 const issue = "TEST-12";
+
+const scratch = temporaryDirectories("staging-own-work-documents");
+
+test("own-work names how CI must fail before it submits the check to Dispatch", () => {
+  const directory = join(scratch("review"), "input");
+  const result = Bun.spawnSync([
+    process.execPath,
+    join(import.meta.dir, "staging-own-work-run.ts"),
+    "prepare",
+    "neutral",
+    directory,
+  ]);
+  expect(result.exitCode).toBe(0);
+  const markdown = readFileSync(join(directory, "verification.md"), "utf8");
+  expect(markdown).toMatch(
+    /:::check\{#ci-only [^\n}]*ci_check="fixture-ci" [^\n}]*negative_control="[^"]*assertion[^"]+"\}/u
+  );
+});
 
 const neutral: OwnWorkEvidence = {
   kind: "neutral",

@@ -36,7 +36,7 @@ function prepare(kind: Kind, dir: string): void {
   );
   writeFileSync(
     path.join(dir, "verification.md"),
-    `# Index fixture verification\n\n:::check{#local-check serves="r-index" surface="cli" run="${command}" when="before_merge" negative_control="${control}"}\nRecord the focused check at the tested head.\n:::\n\n:::check{#ci-only serves="r-index" surface="cli" when="before_merge" ci_check="fixture-ci"}\nCI decides its separately configured check.\n:::\n`,
+    `# Index fixture verification\n\n:::check{#local-check serves="r-index" surface="cli" run="${command}" when="before_merge" negative_control="${control}"}\nRecord the focused check at the tested head.\n:::\n\n:::check{#ci-only serves="r-index" surface="cli" when="before_merge" ci_check="fixture-ci" negative_control="Change the assertion in ci-only.test.js to expect the wrong type; fixture-ci must fail."}\nCI decides its separately configured check.\n:::\n`,
     { flag: "wx", mode: 0o600 }
   );
 }
