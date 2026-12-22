@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -34,24 +35,41 @@ func TestOnlyRunNamedLinksDecideAReviewAtASharedHead(t *testing.T) {
 					state: record.TaskRunning, place: stepPlace(2)},
 				atMerge("b", record.TaskRunning))
 			seedTaskPRs(t, pool, root.Key, "a", "b")
+			own := storedPullRequest(t, pool, root.Repo, 44)
+			if own == nil || own.Branch == "" || own.HeadSHA == "" {
+				t.Fatalf("premise: task a's pull request is %+v, want an assigned branch and head", own)
+			}
+			own.Base = root.DefaultBranch
+			seedPR(t, pool, *own)
 			reviewer := seedReleasedAgent(t, pool, root.Key, claim.RoleReviewer, "reviewer")
 			run := seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 2},
 				reviewer, record.RunEntry{Entry: 1, Task: "Review the pull request."}, stepClock, true)
 			if !run.PullRequest.Names(root.Repo, 44) {
 				t.Fatalf("premise: the review run names %+v, want %s#44", run.PullRequest, root.Repo)
 			}
-			own := storedPullRequest(t, pool, root.Repo, 44)
-			if own == nil || own.Branch == "" || own.HeadSHA == "" {
-				t.Fatalf("premise: task a's pull request is %+v, want an assigned branch and head", own)
-			}
 			linked := seedOpenPlanLink(t, pool, record.PullRequest{Issue: root.Key, Repo: root.Repo, Number: 46,
-				Branch: own.Branch, Base: "main", HeadSHA: own.HeadSHA})
+				Branch: own.Branch, Base: "release", HeadSHA: own.HeadSHA})
 			if row.named {
 				seedEarlierPlanLinkRun(t, pool, root, linked)
 			}
 			onTask(t, pool, engine, root.Key, "a", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
 				if s.roundAt() != phase.Reviewing {
 					t.Fatalf("premise: task a's round stands in %s, want reviewing", s.roundAt())
+				}
+				roundPR, err := engine.scopePullRequestRow(ctx, tx, s)
+				if err != nil {
+					return err
+				}
+				if roundPR == nil || roundPR.Number != own.Number {
+					t.Fatalf("premise: the review run reads %+v, want its own pull request #%d", roundPR, own.Number)
+				}
+				named, planned, err := engine.store.PlanRunPullRequests(ctx, tx, root.Key)
+				if err != nil {
+					return err
+				}
+				namesLink := slices.ContainsFunc(named, func(pr record.RunPullRequest) bool { return pr.Names(linked.Repo, linked.Number) })
+				if !planned || namesLink != row.named {
+					t.Fatalf("premise: plan present = %t, run names = %+v; want a plan with the link named = %t", planned, named, row.named)
 				}
 				if _, err := engine.review(ctx, tx, intake.PullRequestReview{Repo: linked.Repo, Number: linked.Number,
 					ID: 1, State: "approved", HeadSHA: linked.HeadSHA, CommitID: linked.HeadSHA,
@@ -64,8 +82,9 @@ func TestOnlyRunNamedLinksDecideAReviewAtASharedHead(t *testing.T) {
 				}
 				decision := phaseRow.Decision
 				if row.named {
-					if decision == nil || decision.State != "approved" || decision.Head != own.HeadSHA {
-						t.Errorf("the run-named link left task a's decision at %+v, want approved at %s", decision, own.HeadSHA)
+					if decision == nil || decision.State != "approved" || decision.Head != own.HeadSHA ||
+						decision.PullRequest == nil || decision.PullRequest.Number != own.Number {
+						t.Errorf("the run-named link left task a's decision at %+v, want approval for #%d at %s", decision, own.Number, own.HeadSHA)
 					}
 				} else if decision != nil {
 					t.Errorf("the unnamed linked pull request decided task a's round through its shared head: %+v", decision)
