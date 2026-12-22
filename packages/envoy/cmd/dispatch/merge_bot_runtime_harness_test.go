@@ -40,13 +40,14 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-var mergeBotRuntimeControl = flag.String("control", "", "plant one merge-bot runtime fault (see assertions.json)")
+var mergeBotRuntimeControl = flag.String("control", os.Getenv("LEGION_MERGE_BOT_RUNTIME_CONTROL"), "plant one merge-bot runtime fault (see assertions.json)")
 
 const runtimeOwner = "cybermonklabs"
 const runtimeName = "legion"
 const runtimeRepo = runtimeOwner + "/" + runtimeName
 const runtimeRepoPath = "/repos/" + runtimeRepo
 const runtimeInputKey = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+const runtimeResultSession = "merge-bot-runtime"
 
 // The stand-ins replace only GitHub and the network boundary in front of the real worker.
 // Grouping, state transitions, git, attribution, comments, API reads and the CLI are real.
@@ -131,7 +132,6 @@ type runtimeScenario struct {
 	OneCIJob                  bool
 	Cancel, FailFast, Scratch bool
 	ReRun                     bool
-	NoRetrySetting            bool
 	HoldCI                    bool
 	HoldStaging               bool
 	Members                   int
@@ -298,18 +298,11 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 	if h.visible == 0 {
 		h.visible = pulls
 	}
-	jobBytes, err := os.ReadFile(filepath.Join(h.root, "packages/envoy/cmd/dispatch/testdata/merge-bot-runtime/jobs.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := json.Unmarshal(jobBytes, &h.jobNames); err != nil {
-		t.Fatal(err)
-	}
-	if scenario.OneCIJob {
-		h.jobNames = []string{"ci"}
-	}
 	h.day = time.Now().UTC().Truncate(24 * time.Hour)
 	outputs := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
+	if outputs == "" {
+		outputs = os.Getenv("LEGION_GO_JOB_ARTIFACTS")
+	}
 	if outputs == "" {
 		outputs = t.TempDir()
 	}
@@ -321,7 +314,7 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 		t.Fatal(err)
 	}
 	t.Logf("runtime traces: %s", h.trace)
-	h.pushBranches = h.ciPushBranches()
+	h.loadCIWorkflow()
 	t.Cleanup(func() {
 		for i, p := range h.processes {
 			runtimeWrite(t, filepath.Join(h.trace, fmt.Sprintf("dispatch-%d.log", i)), []byte(p.Output.String()))
@@ -586,19 +579,27 @@ func (h *mergeBotRuntime) startServer() {
 		"DISPATCH_BROKER_URL": h.broker.BrokerURL, "DISPATCH_BROKER_PROXY_URL": h.broker.ProxyURL, "DISPATCH_BROKER_CA_FILE": h.broker.CAFile,
 		"DISPATCH_TEST_BROKER_IAM_URL": h.broker.IAMURL, "GCE_METADATA_HOST": h.broker.MetadataHost, "DISPATCH_TEST_MERGE_BOT_FAST": "1"}
 	env["GOMAXPROCS"] = "4"
-	if !h.scenario.NoRetrySetting {
-		env["DISPATCH_MERGE_BOT_RETRY_RECORD"] = "on"
-	}
 	h.process = startDispatchProcessWith(h.t, h.database.Pool.Config().ConnString(), dispatchOptions{NATSURL: h.nats, SigningKey: "merge-bot-runtime-signing-key", Binary: h.binary, Env: env})
 	h.processes = append(h.processes, h.process)
 	h.process.waitHealthy(h.t)
 }
 
-// ciPushBranches is the branch patterns ci.yaml's push trigger names, on which GitHub starts a push
-// run: main's own ci.yaml at the head, with a "workflow" control's mutation applied.
-func (h *mergeBotRuntime) ciPushBranches() []string {
+// loadCIWorkflow loads the push trigger from the split workflow or the captured single-job
+// workflow. Only the explicit workflow controls may change it.
+func (h *mergeBotRuntime) loadCIWorkflow() {
 	t := h.t
 	path := ".github/workflows/ci.yaml"
+	if h.scenario.OneCIJob {
+		path = "packages/envoy/internal/dispatch/mergebot/runner/testdata/native/50944622511/ci.yaml"
+	} else {
+		jobBytes, err := os.ReadFile(filepath.Join(h.root, "packages/envoy/cmd/dispatch/testdata/merge-bot-runtime/jobs.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(jobBytes, &h.jobNames); err != nil {
+			t.Fatal(err)
+		}
+	}
 	b, err := os.ReadFile(filepath.Join(h.root, path))
 	if err != nil {
 		t.Fatal(err)
@@ -613,17 +614,32 @@ func (h *mergeBotRuntime) ciPushBranches() []string {
 		}
 		runtimeWrite(t, filepath.Join(h.trace, "mutated-ci.yaml"), []byte(text))
 	}
+	type workflowStep struct {
+		Name string `yaml:"name"`
+	}
 	var workflow struct {
 		On struct {
 			Push struct {
 				Branches []string `yaml:"branches"`
 			} `yaml:"push"`
 		} `yaml:"on"`
+		Jobs map[string]struct {
+			Steps []workflowStep `yaml:"steps"`
+		} `yaml:"jobs"`
 	}
 	if err := yaml.Unmarshal([]byte(text), &workflow); err != nil {
 		t.Fatalf("read %s: %v", path, err)
 	}
-	return workflow.On.Push.Branches
+	h.pushBranches = workflow.On.Push.Branches
+	if h.scenario.OneCIJob {
+		h.jobNames = slices.Sorted(maps.Keys(workflow.Jobs))
+		if !slices.Equal(h.jobNames, []string{mergebot.CICheck}) {
+			t.Fatalf("%s: want one ci job, got %v", path, h.jobNames)
+		}
+		if !slices.ContainsFunc(workflow.Jobs[mergebot.CICheck].Steps, func(step workflowStep) bool { return step.Name == mergebot.BazelBuildStep }) {
+			t.Fatalf("%s: ci job does not name %q", path, mergebot.BazelBuildStep)
+		}
+	}
 }
 
 // pushTriggers reports whether ci.yaml's push trigger names branch: a pattern's `/**` matches every
@@ -786,7 +802,7 @@ func (h *mergeBotRuntime) cli(args ...string) string {
 	}
 	command := exec.CommandContext(testwait.Context(h.t), bun, append([]string{filepath.Join(h.root, "packages/envoy-client/bin/dispatch.ts")}, args...)...)
 	command.Dir = home
-	command.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "BUN_RUNTIME_TRANSPILER_CACHE_PATH=0", "DISPATCH_STATE_DIR=" + home, "DISPATCH_HOST=omp", "DISPATCH_SESSION_ID=merge-bot-runtime", "DISPATCH_URL=" + h.process.url(""), "DISPATCH_TOKEN=" + dispatchTestAgentToken}
+	command.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "BUN_RUNTIME_TRANSPILER_CACHE_PATH=0", "DISPATCH_STATE_DIR=" + home, "DISPATCH_HOST=omp", "DISPATCH_SESSION_ID=" + runtimeResultSession, "DISPATCH_URL=" + h.process.url(""), "DISPATCH_TOKEN=" + dispatchTestAgentToken}
 	code, out := h.command("dispatch", command)
 	if code != 0 {
 		h.t.Fatalf("dispatch %v: exit %d\n%s", args, code, out)

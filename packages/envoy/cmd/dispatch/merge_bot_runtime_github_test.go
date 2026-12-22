@@ -47,6 +47,8 @@ func (h *mergeBotRuntime) runJSON(run runtimeRun, attemptOne bool) map[string]an
 // upload it.
 const runtimeFailedLeg = "test-x86_64 (2)"
 
+const runtimeBEPFailedLabel = "//tools/tagged-tests:ci_acceptance_failure"
+
 // jobID is the id GitHub gives run's job name, which is also its check run's id (check_run_url):
 // one per job of jobs.json, by its place there.
 func (h *mergeBotRuntime) jobID(run runtimeRun, name string) int64 {
@@ -67,8 +69,8 @@ func (h *mergeBotRuntime) jobs(run runtimeRun) []any {
 		// would run the staging again instead of judging the failure.
 		step := "Judge every job of this run"
 		switch name {
-		case "ci":
-			step = "Build and test"
+		case mergebot.CICheck:
+			step = mergebot.BazelBuildStep
 		case mergebot.CIOKCheck:
 		default:
 			step = "Run the job's own work"
@@ -83,7 +85,7 @@ func (h *mergeBotRuntime) jobs(run runtimeRun) []any {
 				status, conclusion = "in_progress", ""
 			}
 			if (h.scenario.Failure != "" && run.Push == 1) || (h.scenario.Cancel || h.scenario.FailFast) {
-				if name == mergebot.CIOKCheck || name == runtimeFailedLeg || name == "ci" {
+				if name == mergebot.CIOKCheck || name == runtimeFailedLeg || name == mergebot.CICheck {
 					conclusion = "failure"
 				}
 			}
@@ -106,12 +108,36 @@ func (h *mergeBotRuntime) jobs(run runtimeRun) []any {
 	}
 	return jobs
 }
+
+// sawStagedJob checks the jobs response the bot received for this staging's own run and head.
+func (h *mergeBotRuntime) sawStagedJob(s mergebot.Staging, name, conclusion string) bool {
+	p := fmt.Sprintf("%s/actions/runs/%d/attempts/1/jobs", runtimeRepoPath, s.Pushes[0].Run)
+	for _, call := range h.recorder.all() {
+		path, _, _ := strings.Cut(call.URL, "?")
+		if path != p || call.Method != http.MethodGet || call.Status != http.StatusOK {
+			continue
+		}
+		var listing struct {
+			Jobs []runtimeCheck `json:"jobs"`
+		}
+		if json.Unmarshal([]byte(call.Answer), &listing) != nil || (name == mergebot.CICheck && len(listing.Jobs) != 1) {
+			continue
+		}
+		for _, job := range listing.Jobs {
+			if job.ID > 0 && job.Name == name && job.Head == s.SHA && job.Status == "completed" && job.Conclusion == conclusion {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (h *mergeBotRuntime) artifact(run runtimeRun) (int64, string, []byte) {
 	if h.scenario.OneCIJob {
 		if run.Push != 1 || h.scenario.Failure == "" || h.scenario.Failure == "missing" {
 			return 0, "", nil
 		}
-		label := "//tools/tagged-tests:ci_acceptance_failure"
+		label := runtimeBEPFailedLabel
 		if h.scenario.Failure == "unrelated" {
 			label = "//outsider:failed_test"
 		}

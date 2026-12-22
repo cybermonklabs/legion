@@ -42,7 +42,6 @@ var runtimeControls = map[string]runtimeControl{
 	"never-split":               {"red", "two", "server", []runtimeMutation{{runtimeBot + "cause.go", "if several || !c.Complete {", "if several { return CauseLands, nil }; if several || !c.Complete {"}}},
 	"hold-unrelated":            {"red", "unrelated", "server", []runtimeMutation{{runtimeBot + "cause.go", "return CauseLands, nil", "return CauseSplits, nil"}}},
 	"hold-ignored":              {"staging", "held-unit", "server", []runtimeMutation{{runtimeBot + "staging_selection.go", "out.Members = EligibleAfterStagingHolds(kept, group.BaseSHA, holds)", "out.Members = kept"}}},
-	"retry-without-record":      {"red", "one", "server", []runtimeMutation{{runtimeBot + "staging_judge.go", "if err != nil || !ok {", "if false && (err != nil || !ok) {"}}},
 	"stale-metadata":            {"red", "stale", "server", []runtimeMutation{{runtimeBot + "cause.go", "if member.Truncated {", "if false && member.Truncated {"}}},
 	"missing-metadata":          {"red", "missing", "server", []runtimeMutation{{runtimeBot + "cause.go", "if c.Unknown != \"\" {", "if false && c.Unknown != \"\" {"}, {runtimeBot + "cause_projection.go", "if cause.Unknown != \"\" {", "if false && cause.Unknown != \"\" {"}}},
 	"incomplete-work":           {"red", "incomplete", "server", []runtimeMutation{{runtimeBot + "cause.go", "if several || !c.Complete {", "if several {"}}},
@@ -105,6 +104,77 @@ var runtimeControls = map[string]runtimeControl{
 	"results-lists-github": {"results", "", "server", []runtimeMutation{{"packages/envoy/internal/dispatch/api/gate_results.go", "&ciSnapshotEvidence{repo: repo, checks: checks}", "nil"}}},
 	// The gate reads a check run the window's view holds failed as one that passed.
 	"snapshot-failed-is-pass": {"results", "", "server", []runtimeMutation{{"packages/envoy/internal/dispatch/api/results_ci.go", "status: ciRunCompleted, conclusion: \"failure\"}", "status: ciRunCompleted, conclusion: \"success\"}"}}},
+	// Substitute a current recorded result only at the red staging decision, after CI and readiness
+	// have both been read. The failed workflow run and the agent's record are unchanged.
+	"agent-pass-for-red-group": {"group-ci-and-results", "", "server", []runtimeMutation{
+		{runtimeBot + "ready.go", "type IssueResults struct {", "type IssueResults struct {\n\tCurrentAgentPass bool"},
+		{"packages/envoy/internal/dispatch/api/gate_results.go", "results.CIHeads = ciHeads", `results.CIHeads = ciHeads
+	for _, check := range body.Checks {
+		if check.BlockID != "` + runtimeGroupCheck + `" || check.CI != nil || check.PassStands.Answer != model.PassStandsYes {
+			continue
+		}
+		results.CurrentAgentPass = slices.ContainsFunc(check.Results, func(result displaymodel.CheckResult) bool {
+			return result.Session != "" && result.CommitSHA == head && result.Verdict == "pass" && standingCommit(result) == model.CommitAtBasis
+		})
+	}`},
+		{runtimeBot + "staging.go", "cause := Cause{Complete: true}\n\tif state == RunRed {", `if state == RunRed && len(s.Members) == 1 {
+		seen := b.latest[s.Repo]
+		member := s.Members[0]
+		for _, pr := range seen.snapshot.PullRequests {
+			if pr.Number == member.Number && pr.Head == member.Head {
+				results, err := b.readIssue(ctx, s.Repo, pr, member.Head, s.BaseSHA, seen.snapshot.RequiredChecks)
+				if err != nil {
+					return false, err
+				}
+				if results.Read && results.CurrentAgentPass {
+					state = RunGreen
+				}
+				break
+			}
+		}
+	}
+	cause := Cause{Complete: true}
+	if state == RunRed {`},
+	}},
+	// Make the result reader derive a pass from the staged head's whole ci job, instead of
+	// requiring a record for the Bazel test. No check or result is written by the control.
+	"green-group-for-agent-result": {"group-ci-and-results", "ci-green-without-agent-result", "server", []runtimeMutation{
+		{"packages/envoy/internal/dispatch/api/results_ci.go", `"github.com/sjawhar/envoy/internal/dispatch/mergebot"`, `"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"`},
+		{"packages/envoy/internal/dispatch/api/results_ci.go", "var proved []provedCI", `if snapshot == nil && reader.at != "" && len(checks) == 1 && checks[0].BlockID == "` + runtimeGroupCheck + `" && len(checks[0].Results) == 0 {
+		staged, found, err := mergebotstore.New(s.deps.Store.Pool).LastAuthoritativeStaging(ctx, "` + runtimeRepo + `")
+		if err != nil {
+			return nil, 0, err
+		}
+		if found && staged.Verdict == mergebot.StagingPassed && len(staged.Members) == 1 && len(staged.Pushes) == 1 {
+			member := staged.Members[0]
+			if member.Rank.IssueKey == issueKey {
+				jobs, err := mergebotgithub.New(s.deps.GitHub).RunJobs(ctx, staged.Repo, staged.Pushes[0].Run)
+				if err != nil {
+					return nil, 0, err
+				}
+				if len(jobs) == 1 && jobs[0].Name == mergebot.CICheck && jobs[0].HeadSHA == staged.SHA && jobs[0].Conclusion == "success" {
+					job := jobs[0]
+					check := &checks[0]
+					head := delivery.NewestHead{Repo: staged.Repo, Number: member.Number, HeadSHA: reader.at}
+					words, err := s.readLineWords(ctx, s.deps.Store.Pool)
+					if err != nil {
+						return nil, 0, err
+					}
+					ci, result := ciAnswerOf(*check, job.Name, head, &ciRun{id: job.CheckRunID, name: job.Name, status: job.Status,
+						conclusion: job.Conclusion, completedAt: job.CompletedAt, appSlug: "github-actions"}, false, words)
+					if result != nil {
+						check.CI = ci
+						check.Results = append(check.Results, *result)
+						return map[string]map[ciHeadKey]*model.CheckCI{check.BlockID: {ciHeadKeyOf(head.Repo, head.HeadSHA): ci}}, 1, nil
+					}
+				}
+			}
+		}
+	}
+	var proved []provedCI`},
+	}},
 }
 
 // runtimeMergePath is the path of GitHub's merge of a pull request, and of a stack through its top
@@ -546,17 +616,15 @@ func runtimeRed(t *testing.T) {
 	cases := []struct {
 		scenario runtimeScenario
 		verdict  mergebot.StagingVerdict
-		pushes   int
 	}{
 		// The failed target's own inputs name one responsible member, with no keyed retry.
-		{runtimeScenario{Name: "one", Failure: "one"}, mergebot.StagingLeaves, 1},
-		{runtimeScenario{Name: "two", Failure: "two"}, mergebot.StagingSplits, 1},
-		{runtimeScenario{Name: "unrelated", Failure: "unrelated"}, mergebot.StagingLands, 1},
-		{runtimeScenario{Name: "record-off", Failure: "one", NoRetrySetting: true}, mergebot.StagingLeaves, 1},
-		{runtimeScenario{Name: "missing", Failure: "missing"}, mergebot.StagingSplits, 1},
-		{runtimeScenario{Name: "incomplete", Failure: "incomplete"}, mergebot.StagingSplits, 1},
-		{runtimeScenario{Name: "stale", Failure: "stale"}, mergebot.StagingSplits, 1},
-		{runtimeScenario{Name: "attempt-one", Failure: "one", ReRun: true}, mergebot.StagingLeaves, 1},
+		{runtimeScenario{Name: "one", Failure: "one"}, mergebot.StagingLeaves},
+		{runtimeScenario{Name: "two", Failure: "two"}, mergebot.StagingSplits},
+		{runtimeScenario{Name: "unrelated", Failure: "unrelated"}, mergebot.StagingLands},
+		{runtimeScenario{Name: "missing", Failure: "missing"}, mergebot.StagingSplits},
+		{runtimeScenario{Name: "incomplete", Failure: "incomplete"}, mergebot.StagingSplits},
+		{runtimeScenario{Name: "stale", Failure: "stale"}, mergebot.StagingSplits},
+		{runtimeScenario{Name: "attempt-one", Failure: "one", ReRun: true}, mergebot.StagingLeaves},
 	}
 	for _, c := range cases {
 		if !runtimeSelect(t, "red", c.scenario.Name) {
@@ -567,7 +635,7 @@ func runtimeRed(t *testing.T) {
 			h := startMergeBotRuntime(t, "stage", c.scenario)
 			s := h.awaitStaging("red staging to end", func(s mergebot.Staging) bool { return !s.EndedAt.IsZero() })
 			h.assert("red-verdict", "c-red", runtimeCaseControls("red", c.scenario.Name), s.Verdict == c.verdict, map[string]any{"want": c.verdict, "got": s.Verdict})
-			h.assert("retry-count", "c-red", []string{"retry-without-record"}, len(s.Pushes) == c.pushes, s.Pushes)
+			h.assert("no-keyed-retry", "c-red", nil, len(s.Pushes) == 1 && len(s.Pushes[0].Retry) == 0, s.Pushes)
 			left, err := mergebotstore.New(h.database.Pool).DayStagingLeft(t.Context(), runtimeRepo, s.StartedAt)
 			if err != nil {
 				t.Fatal(err)
@@ -583,13 +651,6 @@ func runtimeRed(t *testing.T) {
 			}
 			if c.verdict == mergebot.StagingSplits {
 				h.assert("split-halves", "c-red", []string{"never-split"}, len(s.Halves) == 2 && slices.Equal(s.Halves[0], []int{1}) && slices.Equal(s.Halves[1], []int{2, 3}), s.Halves)
-			}
-			if c.scenario.NoRetrySetting {
-				read := false
-				for _, r := range h.recorder.all() {
-					read = read || strings.HasPrefix(r.URL, runtimeRepoPath+"/actions/workflows/ci.yaml/runs?") && strings.Contains(r.URL, "branch=main")
-				}
-				h.assert("record-off-reads-nothing", "c-red", nil, !read, read)
 			}
 			if c.scenario.ReRun {
 				h.assert("immutable-attempt-one", "c-red", nil, s.FirstFailure.Attempt == 1 && s.FirstFailure.StartedAt.Equal(h.day.Add(2*time.Hour)), s.FirstFailure)

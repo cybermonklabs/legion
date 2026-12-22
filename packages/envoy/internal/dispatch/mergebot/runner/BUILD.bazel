@@ -41,3 +41,13 @@ go_test(
     data = glob(["testdata/**"]),
     embed = [":runner"],
 )
+
+# The workflow expression and route tests read the captured one-job workflow.
+# keep
+exports_files(
+    ["testdata/native/50944622511/ci.yaml"],
+    visibility = [
+        "//.github/scripts:__pkg__",
+        "//packages/envoy/cmd/dispatch:__pkg__",
+    ],
+)

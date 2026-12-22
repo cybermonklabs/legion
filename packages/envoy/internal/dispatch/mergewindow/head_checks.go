@@ -10,8 +10,10 @@ import (
 // are excluded to avoid circular readiness.
 func RequiredHeadChecks(rules []string) []string {
 	checks := make([]string, 0, len(rules))
-	if verdict := contracts.CIVerdictJob(slices.Contains(rules, contracts.CIOKJob), slices.Contains(rules, contracts.CIJob)); verdict != "" {
-		checks = append(checks, verdict)
+	for _, verdict := range []string{contracts.CIOKJob, contracts.CIJob} {
+		if slices.Contains(rules, verdict) {
+			checks = append(checks, verdict)
+		}
 	}
 	for _, name := range rules {
 		if name == CheckRunName || name == OrderCheckRunName || name == BotCheckRunName || slices.Contains(checks, name) {

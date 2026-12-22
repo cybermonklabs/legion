@@ -32,12 +32,6 @@ func ListRunsAt(ctx context.Context, waits pageClock, client *githubapp.Client, 
 	})
 }
 
-func ListRecentMainCIPushes(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo string, through time.Time) ([]FetchedRun, error) {
-	return readActionsItems(decodeWorkflowRunsPage, func(decode githubapp.ActionsPageDecode) error {
-		return client.ListRecentMainCIPushes(ctx, owner, repo, through, pageRetry(waits), decode)
-	})
-}
-
 // FetchMergeGroupAttempt reads one historical attempt using the same decoding
 // and response checks as FetchWorkflowRun.
 func FetchMergeGroupAttempt(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo string, run int64, attempt int) (FetchedRun, error) {

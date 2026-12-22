@@ -23,8 +23,8 @@ func TestStagingRecoveryPreservesRetryEvidence(t *testing.T) {
 		{name: "cached_after_own_pass_runs_again", key: strings.Repeat("a", 64), cached: true, passed: true, previousPass: true, reason: mergebot.PushRunsAgain},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r, _ := retryRig(t)
-			requireRetry(t, r)
+			r := retryRig(t)
+			seedRecordedRetry(t, r)
 			r.g.jobs[200] = []mergebot.RunJob{{Name: "shard", Status: "completed", Conclusion: "cancelled"}}
 			r.g.jobs[300] = []mergebot.RunJob{{Name: "shard", Status: "in_progress"}}
 			if tc.previousPass {
@@ -39,7 +39,7 @@ func TestStagingRecoveryPreservesRetryEvidence(t *testing.T) {
 				r.g.executed[300] = []mergebot.ExecutedTarget{{Label: "//pkg:x_test", Status: "PASSED", Spawns: []mergebot.ExecutedSpawn{{Key: tc.key, CacheHit: tc.cached}}}}
 			}
 			r.step(t)
-			r.b = &mergebot.Bot{Modes: r.b.Modes, Store: r.s, Stagings: r.s, StagingGitHub: r.g, Builder: r.builder, Tokens: r.tokens, Flaky: r.b.Flaky, Log: r.b.Log}
+			r.b = &mergebot.Bot{Modes: r.b.Modes, Store: r.s, Stagings: r.s, StagingGitHub: r.g, Builder: r.builder, Tokens: r.tokens, Log: r.b.Log}
 			r.g.jobs[300] = greenStagingJobs()
 			r.step(t)
 			s := r.first(t)

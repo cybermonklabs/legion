@@ -57,38 +57,6 @@ func judgeRun(jobs []RunJob, head string) RunState {
 	return RunGreen
 }
 
-func retryPairs(ctx context.Context, f FlakyRecord, repo string, c Cause, retried []string, failure FailureContext) ([]RetryPair, error) {
-	if c.Unknown != "" || !c.Complete || f == nil || failure.Run <= 0 || failure.StartedAt.IsZero() {
-		return nil, nil
-	}
-	verdict, _ := c.Verdict()
-	if verdict != CauseLeaves && verdict != CauseSplits {
-		return nil, nil
-	}
-	var pairs []RetryPair
-	for _, target := range c.Targets {
-		if len(target.Members) == 0 {
-			continue
-		}
-		if len(target.Keys) == 0 || slices.Contains(retried, target.Label) {
-			return nil, nil
-		}
-		for _, key := range target.Keys {
-			ok, err := f.Confirmed(ctx, repo, target.Label, key, failure.Run, failure.StartedAt)
-			if err != nil || !ok {
-				return nil, err
-			}
-			pair := RetryPair{Target: target.Label, Key: key, Members: slices.Clone(target.Members)}
-			if !slices.ContainsFunc(pairs, func(p RetryPair) bool {
-				return p.Target == pair.Target && p.Key == pair.Key && slices.Equal(p.Members, pair.Members)
-			}) {
-				pairs = append(pairs, pair)
-			}
-		}
-	}
-	return pairs, nil
-}
-
 func admitRetry(staging Staging, push StagingPush, run RunState, retryCause Cause, executed []ExecutedTarget) (bool, Cause) {
 	merged := retryCause
 	if run == RunGreen {
@@ -114,16 +82,6 @@ type causeCache struct {
 	change   func(context.Context, QueueEntry) (MemberChange, error)
 }
 
-// causeOf reads exact run/attempt evidence for known members, without queue
-// inference or the pod clock. A partial file set retains the targets it does know.
-func causeOf(ctx context.Context, reads CauseReads, repo string, run GroupRun, members []QueueEntry, cache *causeCache) (Cause, error) {
-	failures, err := readRunFailures(ctx, reads, repo, run, cache)
-	if err != nil {
-		return Cause{}, err
-	}
-	return causeFromFailures(ctx, reads, repo, failures, members, cache)
-}
-
 func stagingCauseOf(ctx context.Context, reads CauseReads, repo string, run GroupRun, members []QueueEntry, cache *causeCache) (Cause, error) {
 	failures, err := readRunFailures(ctx, reads, repo, run, cache)
 	if err != nil {
@@ -131,10 +89,13 @@ func stagingCauseOf(ctx context.Context, reads CauseReads, repo string, run Grou
 	}
 	if slices.ContainsFunc(failures.Jobs, func(job FailedJob) bool { return job.SetupOnly }) {
 		// The cached listing stays whole: drop setup-only jobs from a copy.
-		failures.Jobs = slices.DeleteFunc(slices.Clone(failures.Jobs), func(job FailedJob) bool { return job.SetupOnly && job.TargetsFile == nil })
+		failures.Jobs = slices.DeleteFunc(slices.Clone(failures.Jobs), func(job FailedJob) bool { return job.SetupOnly && !job.Evidence.Present() })
 		// Like cancelled work, setup that never ran its tests forbids landing,
 		// but cannot erase a test target's independently known attribution.
 		failures.Cancelled = true
+	}
+	if !failures.usesMemberChanges() {
+		return failures.cause(nil), nil
 	}
 	return causeFromFailures(ctx, reads, repo, failures, members, cache)
 }
@@ -156,14 +117,19 @@ func readRunFailures(ctx context.Context, reads CauseReads, repo string, run Gro
 	return failures, nil
 }
 
+func (f RunFailures) cause(changes []MemberChange) Cause {
+	cause := FindCause(f.Jobs, changes)
+	cause.Cancelled = f.Cancelled
+	return cause
+}
+
+func (f RunFailures) usesMemberChanges() bool {
+	return slices.ContainsFunc(f.Jobs, func(job FailedJob) bool { return job.Evidence.File.usesMemberChanges() })
+}
+
 func causeFromFailures(ctx context.Context, reads CauseReads, repo string, failures RunFailures, members []QueueEntry, cache *causeCache) (Cause, error) {
 	if cache.changes == nil {
 		cache.changes = map[headKey]MemberChange{}
-	}
-	if !slices.ContainsFunc(failures.Jobs, func(job FailedJob) bool { return job.TargetsFile != nil }) {
-		cause := FindCause(failures.Jobs, nil)
-		cause.Cancelled = failures.Cancelled
-		return cause, nil
 	}
 	var changes []MemberChange
 	if len(members) == 0 {
@@ -184,15 +150,11 @@ func causeFromFailures(ctx context.Context, reads CauseReads, repo string, failu
 				change, err = reads.Changes(ctx, repo, m.Number, m.Head)
 			}
 			if err != nil {
-				cause := FindCause(failures.Jobs, changes)
-				cause.Cancelled = failures.Cancelled
-				return cause, err
+				return failures.cause(changes), err
 			}
 			cache.changes[head] = change
 		}
 		changes = append(changes, change)
 	}
-	cause := FindCause(failures.Jobs, changes)
-	cause.Cancelled = failures.Cancelled
-	return cause, nil
+	return failures.cause(changes), nil
 }

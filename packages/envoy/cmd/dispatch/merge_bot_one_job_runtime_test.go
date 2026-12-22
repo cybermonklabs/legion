@@ -1,27 +1,38 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
+	"os"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func TestMergeBotOneJobLandRead(t *testing.T) {
+	if *mergeBotRuntimeControl != "" {
+		t.Skip("this test does not plant a runtime control")
+	}
+	requireGroupProofDatabase(t)
 	for _, row := range []struct {
-		name, failure string
-		want          mergebot.StagingVerdict
+		name, failure, label, cause string
+		pulls                       int
+		want                        mergebot.StagingVerdict
 	}{
-		{"matching_label_without_inputs", "one", mergebot.StagingSplits},
-		{"unrelated_package", "unrelated", mergebot.StagingSplits},
-		{"missing_artifact", "missing", mergebot.StagingSplits},
+		{"matching_label_without_inputs", "one", runtimeBEPFailedLabel, "splits", 3, mergebot.StagingSplits},
+		{"unrelated_package", "unrelated", "//outsider:failed_test", "splits", 3, mergebot.StagingSplits},
+		{"missing_artifact", "missing", "", "unknown", 3, mergebot.StagingSplits},
+		{"singleton_with_label", "one", runtimeBEPFailedLabel, "splits", 1, mergebot.StagingLeaves},
+		{"singleton_without_artifact", "missing", "", "unknown", 1, mergebot.StagingUnknown},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			h := startMergeBotRuntime(t, "land", runtimeScenario{Name: row.name, Failure: row.failure, OneCIJob: true})
+			h := startMergeBotRuntime(t, "land", runtimeScenario{Name: row.name, Failure: row.failure, OneCIJob: true, Pulls: row.pulls})
 			s := h.awaitStaging("the first group verdict", func(s mergebot.Staging) bool { return !s.EndedAt.IsZero() })
 			left, err := mergebotstore.New(h.database.Pool).DayStagingLeft(t.Context(), runtimeRepo, s.StartedAt)
 			if err != nil {
@@ -31,95 +42,151 @@ func TestMergeBotOneJobLandRead(t *testing.T) {
 			if s.Verdict != row.want || len(s.Pushes) != 1 || len(s.Pushes[0].Retry) != 0 {
 				t.Fatalf("staging %+v: want %s and no keyed retry", s, row.want)
 			}
-			if len(left) != 0 {
-				t.Fatalf("evidence without input files named a member: %+v", left)
+			if row.want == mergebot.StagingLeaves {
+				if len(left) != 1 || left[0].Number != 1 || left[0].Head != s.Members[0].Head ||
+					left[0].Reason != mergebot.LeftFailedAlone || left[0].Run != s.Pushes[0].Run || left[0].Test != row.label {
+					t.Fatalf("singleton departure = %+v, want failed alone with %s from run %d", left, row.label, s.Pushes[0].Run)
+				}
+			} else if len(left) != 0 {
+				t.Fatalf("failure without input files attributed a member: %+v", left)
 			}
 			causes, err := mergebotstore.New(h.database.Pool).RunCausesBetween(t.Context(), runtimeRepo, s.StartedAt, s.EndedAt.Add(time.Microsecond))
 			if err != nil {
 				t.Fatal(err)
 			}
-			if row.failure == "one" && !slices.ContainsFunc(causes, func(c mergebot.RunCause) bool {
-				return c.Run == s.Pushes[0].Run && c.Verdict == "unknown" && len(c.Named) == 0 &&
-					slices.Equal(c.Tests, []string{"//tools/tagged-tests:ci_acceptance_failure"})
+			var labels []string
+			if row.label != "" {
+				labels = []string{row.label}
+			}
+			if !slices.ContainsFunc(causes, func(c mergebot.RunCause) bool {
+				return c.Run == s.Pushes[0].Run && c.Attempt == 1 && c.GroupSHA == s.SHA &&
+					c.Verdict == row.cause && len(c.Named) == 0 && slices.Equal(c.Tests, labels)
 			}) {
-				t.Fatalf("cause lost the failed target or attributed it: %+v", causes)
+				t.Fatalf("run %d causes %+v: want %s with tests %v and no attributed member", s.Pushes[0].Run, causes, row.cause, labels)
 			}
 		})
 	}
 }
 
+const (
+	runtimeGroupCheck      = "workflow-inventory"
+	runtimeGroupCheckRun   = "bazel test //packages/envoy/internal/dispatch/mergebot/runner:checks_inventory_test"
+	runtimeGroupCheckProof = "v-merge-group-check"
+)
+
 func TestMergeGroupCIAndDispatchResultsAreIndependent(t *testing.T) {
-	t.Run("control_agent_pass_substituted_for_failed_ci", func(t *testing.T) {
-		merged, recorded := groupCIAndDispatch(t, "ci", true, true, false)
-		if !merged || recorded != 1 || checkGroupCIAndDispatch(true, merged, recorded) == nil {
-			t.Fatalf("substituting the recorded pass did not defeat the no-merge assertion: merged=%t, recorded=%d", merged, recorded)
-		}
-	})
-	t.Run("control_green_ci_substituted_for_dispatch_result", func(t *testing.T) {
-		merged, recorded := groupCIAndDispatch(t, "ci", false, false, true)
-		if !merged || recorded != 1 || checkGroupCIAndDispatch(false, merged, recorded) == nil {
-			t.Fatalf("copying green CI did not defeat the missing-result assertion: merged=%t, recorded=%d", merged, recorded)
-		}
-	})
-	for _, name := range []string{"ci", "ci-ok"} {
-		for _, red := range []bool{true, false} {
-			t.Run(fmt.Sprintf("%s/red=%t", name, red), func(t *testing.T) {
-				t.Parallel()
-				merged, recorded := groupCIAndDispatch(t, name, red, false, false)
-				if err := checkGroupCIAndDispatch(red, merged, recorded); err != nil {
-					t.Fatal(err)
+	requireGroupProofDatabase(t)
+	for _, job := range []string{mergebot.CICheck, mergebot.CIOKCheck} {
+		for _, row := range []struct {
+			red  bool
+			name string
+		}{
+			{true, job + "-red-with-agent-pass"},
+			{false, job + "-green-without-agent-result"},
+		} {
+			if *mergeBotRuntimeControl == "agent-pass-for-red-group" {
+				if !row.red {
+					continue
 				}
+			} else if !runtimeSelect(t, "group-ci-and-results", row.name) {
+				continue
+			}
+			t.Run(row.name, func(t *testing.T) {
+				t.Parallel()
+				proveGroupCIAndDispatch(t, row.name, job, row.red)
 			})
 		}
 	}
 }
 
-func groupCIAndDispatch(t *testing.T, name string, red, substituteAgentPass, substituteCIPass bool) (bool, int) {
+func requireGroupProofDatabase(t *testing.T) {
 	t.Helper()
-	const verification = ":::check{#manual when=\"before_merge\" negative_control=\"Remove the guarded behavior.\"}\nThe manual test passes.\n:::\n"
-	scenario := runtimeScenario{Name: "ci-dispatch-independence", Pulls: 1, OneCIJob: name == "ci", Verification: verification}
-	recordPass := func(h *mergeBotRuntime) {
-		h.cli("result", "--issue", "ACME-1", "--check", "manual", "--verdict", "pass",
-			"--commit", h.pulls[0].Head, "--negative-control", "Removed the guarded behavior and the test failed.")
-	}
-	countPasses := func(h *mergeBotRuntime) int {
-		var recorded int
-		if err := h.database.Pool.QueryRow(t.Context(), `select count(*) from check_results where issue_key='ACME-1' and check_block_id='manual' and verdict='pass'`).Scan(&recorded); err != nil {
-			t.Fatal(err)
+	if os.Getenv(storetest.DatabaseURLEnv) == "" {
+		if *mergeBotRuntimeControl != "" || os.Getenv("GITHUB_ACTIONS") == "true" {
+			t.Fatal(storetest.DatabaseURLEnv + " must be set for whole-process merge group proof")
 		}
-		return recorded
+		t.Skip(storetest.DatabaseURLEnv + " must be set for whole-process merge group proof")
 	}
+}
+
+func proveGroupCIAndDispatch(t *testing.T, name, job string, red bool) {
+	t.Helper()
+	const negativeControl = "Rename the captured workflow's Build and test step; the inventory test rejects the unmapped step."
+	const verification = `:::check{#` + runtimeGroupCheck + ` when="before_merge" run="` + runtimeGroupCheckRun + `" negative_control="` + negativeControl + `"}` + "\n" +
+		"The merge-group workflow's job steps have an inventory entry.\n:::\n"
+	scenario := runtimeScenario{Name: name, Pulls: 1, OneCIJob: job == mergebot.CICheck, Verification: verification}
 	if red {
 		scenario.Failure = "missing"
 		scenario.BeforePublish = func(h *mergeBotRuntime) {
-			recordPass(h)
-			if substituteAgentPass && countPasses(h) == 1 {
-				h.mu.Lock()
-				h.scenario.Failure = ""
-				h.mu.Unlock()
-			}
+			h.cli("result", "--issue", "ACME-1", "--check", runtimeGroupCheck, "--verdict", "pass",
+				"--commit", h.pulls[0].Head, "--run", runtimeGroupCheckRun, "--negative-control", negativeControl)
 		}
 	}
 	h := startMergeBotRuntime(t, "land", scenario)
-	s := h.awaitStaging("land-mode decision", func(s mergebot.Staging) bool { return !s.EndedAt.IsZero() })
+	s := h.awaitStaging("the merge train's completed decision", func(s mergebot.Staging) bool { return !s.EndedAt.IsZero() })
 	h.mu.Lock()
-	merged := h.pulls[0].Merged
+	pull := h.pulls[0]
 	h.mu.Unlock()
-	if substituteCIPass && s.Verdict == mergebot.StagingPassed && merged {
-		recordPass(h)
-	}
-	recorded := countPasses(h)
-	t.Logf("%s group %s, merged=%t, recorded Dispatch passes=%d", name, s.Verdict, merged, recorded)
-	return merged, recorded
-}
-
-func checkGroupCIAndDispatch(red, merged bool, recorded int) error {
-	wantRecords := 0
+	h.assert("staging-tested-this-pull", runtimeGroupCheckProof, nil,
+		len(s.Members) == 1 && s.Members[0].Number == pull.Number && s.Members[0].Head == pull.Head &&
+			len(s.Pushes) == 1 && s.Pushes[0].Run > 0 && !s.Pushes[0].CompletedAt.IsZero(), s)
+	conclusion := "success"
 	if red {
-		wantRecords = 1
+		conclusion = "failure"
 	}
-	if merged == red || recorded != wantRecords {
-		return fmt.Errorf("merged=%t, Dispatch passes=%d; want merge=%t and %d recorded passes", merged, recorded, !red, wantRecords)
+	h.assert("staged-job-conclusion", runtimeGroupCheckProof, nil, h.sawStagedJob(s, job, conclusion),
+		fmt.Sprintf("run %d attempt 1 at %s: want completed %s=%s", s.Pushes[0].Run, s.SHA, job, conclusion))
+
+	at := pull.Head
+	if !red {
+		h.assert("green-group-merges", runtimeGroupCheckProof, nil, s.Verdict == mergebot.StagingPassed && pull.Merged && pull.MergeCommit != "",
+			fmt.Sprintf("run %d %s=%s; staging=%s; merged=%t", s.Pushes[0].Run, job, conclusion, s.Verdict, pull.Merged))
+		at = pull.MergeCommit
 	}
-	return nil
+	read := h.cli("results", "--issue", "ACME-1", "--at", at, "--json")
+	var body struct {
+		Issue  string `json:"issue"`
+		Checks []struct {
+			BlockID      string             `json:"block_id"`
+			When         string             `json:"when"`
+			Run          string             `json:"run"`
+			CICheck      string             `json:"ci_check"`
+			CI           json.RawMessage    `json:"ci"`
+			ComparedWith []model.CheckBasis `json:"compared_with"`
+			PassStands   struct {
+				Answer string `json:"answer"`
+				Reason string `json:"reason"`
+			} `json:"pass_stands"`
+			Results []struct {
+				ID      string `json:"id"`
+				BlockID string `json:"check_block_id"`
+				Commit  string `json:"commit_sha"`
+				Verdict string `json:"verdict"`
+				Session string `json:"session"`
+				Run     string `json:"run"`
+			} `json:"results"`
+		} `json:"checks"`
+	}
+	if err := json.Unmarshal([]byte(read), &body); err != nil {
+		t.Fatalf("decode dispatch results: %v\n%s", err, read)
+	}
+	h.assert("named-test-backed-check-present", runtimeGroupCheckProof, nil,
+		body.Issue == "ACME-1" && len(body.Checks) == 1 && body.Checks[0].BlockID == runtimeGroupCheck &&
+			body.Checks[0].Run == runtimeGroupCheckRun && body.Checks[0].CICheck == "" && body.Checks[0].When == "before_merge" &&
+			slices.Equal(body.Checks[0].ComparedWith, []model.CheckBasis{{Kind: model.CheckBasisNamed, Commit: at}}), read)
+	check := body.Checks[0]
+	if red {
+		h.assert("recorded-agent-pass-stands", runtimeGroupCheckProof, nil,
+			len(check.CI) == 0 && check.PassStands.Answer == "yes" && len(check.Results) == 1 &&
+				check.Results[0].ID != "" && check.Results[0].BlockID == runtimeGroupCheck &&
+				check.Results[0].Commit == pull.Head && check.Results[0].Verdict == "pass" && check.Results[0].Run == runtimeGroupCheckRun &&
+				check.Results[0].Session == runtimeResultSession, read)
+		h.assert("failed-group-does-not-merge", runtimeGroupCheckProof, []string{"agent-pass-for-red-group"},
+			!pull.Merged, fmt.Sprintf("run %d %s=%s; staging=%s; merged=%t", s.Pushes[0].Run, job, conclusion, s.Verdict, pull.Merged))
+		h.assert("failed-group-decision", runtimeGroupCheckProof, nil, s.Verdict == mergebot.StagingUnknown, s)
+		return
+	}
+	h.assert("green-group-leaves-dispatch-check-unsatisfied", runtimeGroupCheckProof, []string{"green-group-for-agent-result"},
+		check.PassStands.Answer == "no" && check.PassStands.Reason == "no_result" &&
+			len(check.CI) == 0 && check.Results != nil && len(check.Results) == 0, read)
 }

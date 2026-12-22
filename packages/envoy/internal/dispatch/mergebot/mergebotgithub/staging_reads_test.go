@@ -98,9 +98,13 @@ func TestOneJobBEPRetainsFailedTargetWithoutNamingAMember(t *testing.T) {
 			var target string
 			if len(cause.Targets) == 1 {
 				target = cause.Targets[0].Label
+				if len(cause.Targets[0].Keys) != 0 || len(cause.Targets[0].Members) != 0 {
+					t.Fatalf("labels-only evidence supplied inputs: %+v", cause.Targets[0])
+				}
 			}
-			if len(named) != 0 || verdict != mergebot.CauseSplits || target != row.wantTarget || cause.Complete && target != "" {
-				t.Fatalf("verdict %s named %v, want split and no member; target %q, want %q; cause=%+v", verdict, named, target, row.wantTarget, cause)
+			if len(named) != 0 || verdict != mergebot.CauseSplits || target != row.wantTarget ||
+				(target != "" && (cause.Complete || cause.Unknown != "")) || (target == "" && cause.Unknown == "") {
+				t.Fatalf("verdict %s named %v, want split and no member; target %q, want %q; only missing evidence should be unknown: %+v", verdict, named, target, row.wantTarget, cause)
 			}
 			executed, err := reads.ExecutedTargets(t.Context(), repo, 100)
 			if err != nil {
@@ -121,36 +125,42 @@ const oneJobTestBEP = `{"id":{"started":{}},"started":{"command":"test"}}
 {"id":{"testSummary":{"label":"//pkg:x_test"}},"testSummary":{"overallStatus":"FAILED"}}
 {"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"TESTS_FAILED","code":3}},"lastMessage":true}`
 
-func TestMainPushBEPDoesNotProveAKeyedRetry(t *testing.T) {
-	zipped := stagingZip(t, "bep.json", []byte(oneJobTestBEP))
-	downloaded := false
-	_, client := stagingAPI(t, func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/repos/" + repo + "/actions/workflows/ci.yaml/runs":
-			if r.URL.Query().Get("branch") != "main" || r.URL.Query().Get("event") != "push" {
-				t.Errorf("listed wrong CI runs: %s", r.URL)
-			}
-			_, _ = fmt.Fprintf(w, `{"total_count":1,"workflow_runs":[{"id":88,"head_sha":%q,"path":".github/workflows/ci.yaml","run_attempt":1,"event":"push","head_branch":"main","head_repository":{"full_name":%q},"status":"completed","conclusion":"failure","created_at":"2026-12-09T00:00:00Z","updated_at":"2026-12-09T00:05:00Z"}]}`, head, repo)
-		case "/repos/" + repo + "/actions/runs/88/attempts/1/jobs":
-			_, _ = fmt.Fprintf(w, `{"total_count":1,"jobs":[{"name":"ci","head_sha":%q,"status":"completed","conclusion":"failure"}]}`, head)
-		case "/repos/" + repo + "/actions/runs/88":
-			_, _ = fmt.Fprint(w, `{"id":88,"run_attempt":1}`)
-		case "/repos/" + repo + "/actions/runs/88/artifacts":
-			_, _ = fmt.Fprintf(w, `{"total_count":1,"artifacts":[{"id":1,"name":"bazel-bep","size_in_bytes":%d,"digest":"sha256:%x"}]}`, len(zipped), sha256.Sum256(zipped))
-		case "/repos/" + repo + "/actions/artifacts/1/zip":
-			w.Header().Set("Location", "http://"+r.Host+"/storage/1")
-			w.WriteHeader(http.StatusFound)
-		case "/storage/1":
-			downloaded = true
-			_, _ = w.Write(zipped)
-		default:
-			t.Errorf("unexpected %s", r.URL)
-			http.NotFound(w, r)
+func TestFailedTargetsUsesTheSetupInventoryForTheWholeJobLayout(t *testing.T) {
+	t.Parallel()
+	for _, layout := range []struct {
+		name, job, sibling string
+	}{
+		{name: "sole ci", job: mergebot.CICheck},
+		{name: "legacy shard", job: "test-arm64 (1)"},
+		{name: "mixed layout", job: mergebot.CICheck, sibling: `,{"name":"ci-ok","status":"completed","conclusion":"success"}`},
+	} {
+		for _, step := range []string{
+			"Run ./.github/actions/setup-bazel",
+			"Run actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a",
+			"Build and test",
+		} {
+			t.Run(layout.name+"/"+step, func(t *testing.T) {
+				reads, _ := stagingAPI(t, func(w http.ResponseWriter, r *http.Request) {
+					switch r.URL.Path {
+					case "/repos/" + repo + "/actions/runs/100/attempts/1/jobs":
+						count := 1
+						if layout.sibling != "" {
+							count++
+						}
+						_, _ = fmt.Fprintf(w, `{"total_count":%d,"jobs":[{"name":%q,"head_sha":%q,"status":"completed","conclusion":"failure","check_run_url":"https://api.github.com/repos/acme/widgets/check-runs/502","steps":[{"name":%q,"status":"completed","conclusion":"failure"}]}%s]}`, count, layout.job, head, step, layout.sibling)
+					case "/repos/" + repo + "/actions/runs/100/artifacts":
+						_, _ = fmt.Fprint(w, `{"total_count":0,"artifacts":[]}`)
+					default:
+						githubtest.Unexpected(t, w, r)
+					}
+				})
+				failures, err := reads.ForStaging(nil).FailedTargets(t.Context(), repo, mergebot.GroupRun{ID: 100, Attempt: 1})
+				wantSetup := layout.name == "sole ci" && step != "Build and test"
+				if err != nil || len(failures.Jobs) != 1 || failures.Jobs[0].SetupOnly != wantSetup {
+					t.Fatalf("failures = %+v, %v; want one job with SetupOnly = %t", failures, err, wantSetup)
+				}
+			})
 		}
-	})
-	confirmed, err := mergebotgithub.NewFlakyRecord(client).Confirmed(t.Context(), repo, "//pkg:x_test", strings.Repeat("a", 64), 100, recordTime("2026-12-09T01:00:00Z"))
-	if confirmed || err != nil || !downloaded {
-		t.Fatalf("confirmed=%t err=%v downloaded=%t; want the main BEP read without retry permission", confirmed, err, downloaded)
 	}
 }
 
@@ -534,8 +544,8 @@ func TestFailedTargetsReadsTheRecordedStagingDrill(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, job := range failures.Jobs {
-		var file mergebot.FailedTargetsFile
-		if len(job.TargetsFile) == 0 || json.Unmarshal(job.TargetsFile, &file) != nil || !file.Complete {
+		file := job.Evidence.File
+		if file == nil || !file.Complete {
 			continue
 		}
 		for _, target := range file.Targets {
@@ -610,7 +620,7 @@ func TestRecordedDrillReplayUsesArtifactRedirects(t *testing.T) {
 	}
 	reads := recordedDrillReadsAt(t, dir).ForStaging(nil)
 	failures, err := reads.FailedTargets(t.Context(), repo, mergebot.GroupRun{ID: 100, Attempt: 1})
-	if err != nil || len(failures.Jobs) != 1 || len(failures.Jobs[0].TargetsFile) == 0 {
+	if err != nil || len(failures.Jobs) != 1 || failures.Jobs[0].Evidence.File == nil {
 		t.Fatalf("failed-target replay = %+v, %v", failures, err)
 	}
 	targets, err := reads.ExecutedTargets(t.Context(), repo, 100)

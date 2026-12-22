@@ -4,7 +4,6 @@ package mergebotgithub
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -215,7 +214,7 @@ func (r Reads) FailedTargets(ctx context.Context, repo string, run mergebot.Grou
 			names[artifact.Name] = true
 		}
 		return names, nil
-	}, func(artifact string) ([]byte, error) {
+	}, func(artifact string) (mergebot.FailedTargetEvidence, error) {
 		if artifact == mergebot.BazelBEPArtifact {
 			var file *mergebot.FailedTargetsFile
 			err := r.visitBEP(ctx, owner, name, run.ID, max(run.Attempt, 1), byName[artifact], func(input io.Reader) error {
@@ -223,23 +222,24 @@ func (r Reads) FailedTargets(ctx context.Context, repo string, run mergebot.Grou
 				file, err = mergebot.FailedTargetsFromBEP(input)
 				return err
 			})
-			if unusableArtifact(err) || file == nil && err == nil {
-				return nil, nil
+			if unusableArtifact(err) {
+				return mergebot.FailedTargetEvidence{}, nil
 			}
-			if err != nil {
-				return nil, err
-			}
-			return json.Marshal(file)
+			return mergebot.FailedTargetEvidence{File: file}, err
 		}
-		return delivery.ReadArtifactFile(ctx, r.clock, r.client, owner, name, byName[artifact], mergebot.FailedTargetsName, FailedTargetsLimit)
+		data, err := delivery.ReadArtifactFile(ctx, r.clock, r.client, owner, name, byName[artifact], mergebot.FailedTargetsName, FailedTargetsLimit)
+		if err != nil {
+			return mergebot.FailedTargetEvidence{}, err
+		}
+		return mergebot.DecodeFailedTargets(data), nil
 	})
 }
 
 // RunFailuresOf keeps one-job failures as work failures, not as a roll-up.
-func RunFailuresOf(jobs []delivery.FetchedJob, staging bool, uploaded func() (map[string]bool, error), read func(artifact string) ([]byte, error)) (mergebot.RunFailures, error) {
+func RunFailuresOf(jobs []delivery.FetchedJob, staging bool, uploaded func() (map[string]bool, error), read func(artifact string) (mergebot.FailedTargetEvidence, error)) (mergebot.RunFailures, error) {
 	var failed []delivery.FetchedJob
 	cancelled := 0
-	oneJob := len(jobs) == 1 && jobs[0].Name == mergebot.CICheck
+	oneJob := onlyCIJob(jobs)
 	verdictName := mergebot.CIOKCheck
 	for _, job := range jobs {
 		if job.Conclusion != nil {
@@ -253,7 +253,7 @@ func RunFailuresOf(jobs []delivery.FetchedJob, staging bool, uploaded func() (ma
 				// Staging keeps setup-only failures and non-failure fail-class
 				// conclusions as their own evidence, not aggregate failures.
 				if job.Name == verdictName && ranToAFailure(job) &&
-					(!staging || (failedExactly(job.Conclusion) && !failedInSetup(job))) {
+					(!staging || (failedExactly(job.Conclusion) && !failedInSetup(job, oneJob))) {
 					continue
 				}
 			}
@@ -284,22 +284,22 @@ func RunFailuresOf(jobs []delivery.FetchedJob, staging bool, uploaded func() (ma
 			artifact = mergebot.BazelBEPArtifact
 		}
 		identified := oneJob || job.CheckRunID != 0
-		entry.SetupOnly = identified && !names[artifact] && failedInSetup(job)
+		entry.SetupOnly = identified && !names[artifact] && failedInSetup(job, oneJob)
 		if !identified || !names[artifact] || !explains(job) {
 			continue
 		}
-		data, err := read(artifact)
+		evidence, err := read(artifact)
 		if err != nil {
 			return failures, err
 		}
-		entry.TargetsFile = data
+		entry.Evidence = evidence
 	}
 	return failures, nil
 }
 
 // failedInSetup is whether job failed in setup: GitHub completed it with the conclusion failure,
 // every step it lists completed with a pass, no result or the conclusion failure, and the first
-// failed step, in the listing's step order, is a setup step (mergebot.StagingSetupStep).
+// failed step, in listing order, belongs to the workflow layout's setup inventory.
 //   - When the setup step failed before any of the job's work ran, the steps after it ran only
 //     because their `if:` runs after a failure, as a leg's verdict and its events check do on a
 //     leg that ran no test, so their failures are not read: running again after a setup that
@@ -309,9 +309,13 @@ func RunFailuresOf(jobs []delivery.FetchedJob, staging bool, uploaded func() (ma
 //     failure only if no step after it failed: a failed Judge this leg is the leg's own result.
 //
 // A cancelled, timed-out or unfinished step refuses.
-func failedInSetup(job delivery.FetchedJob) bool {
+func failedInSetup(job delivery.FetchedJob, oneJob bool) bool {
 	if job.Status != "completed" || !failedExactly(job.Conclusion) {
 		return false
+	}
+	isSetup := mergebot.StagingSetupStep
+	if oneJob {
+		isSetup = mergebot.OneJobStagingSetupStep
 	}
 	first, workRan, laterFailed := "", false, false
 	for _, step := range job.Steps {
@@ -320,7 +324,7 @@ func failedInSetup(job delivery.FetchedJob) bool {
 		}
 		switch class := cievidence.Conclusion(*step.Conclusion).Class(); class {
 		case cievidence.ClassPass, cievidence.ClassNoResult:
-			if first == "" && class == cievidence.ClassPass && !mergebot.StagingSetupStep(step.Name) {
+			if first == "" && class == cievidence.ClassPass && !isSetup(step.Name) {
 				workRan = true
 			}
 		case cievidence.ClassFail:
@@ -336,7 +340,7 @@ func failedInSetup(job delivery.FetchedJob) bool {
 			return false
 		}
 	}
-	return first != "" && mergebot.StagingSetupStep(first) && !(workRan && laterFailed)
+	return first != "" && isSetup(first) && !(workRan && laterFailed)
 }
 
 // explains is whether job's failed-target file explains its failure: GitHub completed the job

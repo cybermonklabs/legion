@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -541,24 +542,97 @@ func TestMergeBotStagingGroupEqualityIncludesLower(t *testing.T) {
 type refusingStagingChanges struct {
 	*stagingReads
 	builder *stagingBuilder
+	denied  int
 }
 
-func (g refusingStagingChanges) Changes(ctx context.Context, repo string, n int, head string) (mergebot.MemberChange, error) {
+func (g *refusingStagingChanges) Changes(ctx context.Context, repo string, n int, head string) (mergebot.MemberChange, error) {
 	g.builder.mu.Lock()
 	pushed := len(g.builder.sent) > 0
 	g.builder.mu.Unlock()
 	if pushed {
+		g.denied++
 		return mergebot.MemberChange{}, errors.New("changes unavailable")
 	}
 	return g.stagingReads.Changes(ctx, repo, n, head)
 }
-func TestMergeBotStagingAnUnreadableChangeCannotDelayAnUnexplainedRun(t *testing.T) {
+
+func TestMergeBotStagingReadsMemberFilesOnlyForAttributableFailures(t *testing.T) {
 	t.Parallel()
-	r := newStagingRig(t)
-	r.g.jobs[100] = redStagingJobs()
-	r.b.StagingGitHub = refusingStagingChanges{stagingReads: r.g, builder: r.builder}
-	r.step(t)
-	if s := r.first(t); s.Verdict != mergebot.StagingSplits {
-		t.Fatalf("unexplained run waited for irrelevant changes: %+v; %s", s, r.logs.String())
+	const label = "//tools/tagged-tests:ci_acceptance_failure"
+	// The failed summary and finish are from https://github.com/cybermonklabs/legion/actions/runs/50950708441.
+	const bep = `{"id":{"started":{}},"started":{"uuid":"d6250b80-231d-4d24-9bd9-f634c58ce028","command":"test"}}
+{"id":{"testSummary":{"label":"//tools/tagged-tests:ci_acceptance_failure","configuration":{"id":"575949d5cf8d54b80183e22518946a8576bc4690d3fa6356c97be416ca2b54a8"}}},"testSummary":{"overallStatus":"FAILED","totalRunCount":1,"runCount":1,"attemptCount":1}}
+{"id":{"buildFinished":{}},"children":[{"buildMetrics":{}}],"finished":{"exitCode":{"name":"TESTS_FAILED","code":3}}}
+{"id":{"buildMetrics":{}},"buildMetrics":{},"lastMessage":true}`
+	const graph = `{"version":2,"complete":true,"packages":["","pkg"],"global_names":["MODULE.bazel"],"targets":[{"label":"//pkg:x_test","status":"FAILED","inputs":["pkg/BUILD.bazel","pkg/x.go"]}]}`
+	for _, row := range []struct {
+		name, artifact, wantLabel string
+		oneJob, single            bool
+		wantVerdict               mergebot.StagingVerdict
+	}{
+		{name: "missing artifact", wantVerdict: mergebot.StagingSplits},
+		{name: "malformed legacy JSON", artifact: "{", wantVerdict: mergebot.StagingSplits},
+		{name: "legacy artifact with no failed target", artifact: `{"version":2,"packages":[""],"global_names":["MODULE.bazel"]}`, wantVerdict: mergebot.StagingSplits},
+		{name: "one job with labels only", oneJob: true, wantLabel: label, wantVerdict: mergebot.StagingSplits},
+		{name: "a singleton with no artifact", single: true, wantVerdict: mergebot.StagingUnknown},
+		{name: "a singleton with labels only", oneJob: true, single: true, wantLabel: label, wantVerdict: mergebot.StagingLeaves},
+		{name: "legacy graph needs member files", artifact: graph},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := newStagingRig(t)
+			r.g.jobs[100] = redStagingJobs()
+			if row.single {
+				r.group.Members = r.group.Members[:1]
+				r.recordGroup(t)
+			}
+			if row.oneJob {
+				r.g.jobs[100] = []mergebot.RunJob{{Name: mergebot.CICheck, HeadSHA: "sha", Status: "completed", Conclusion: "failure", Steps: 1, FailedSteps: 1, FailedInGroupsStep: true}}
+				file, err := mergebot.FailedTargetsFromBEP(strings.NewReader(bep))
+				if err != nil || file == nil {
+					t.Fatalf("failed Bazel summary = %v, %v", file, err)
+				}
+				r.g.failures[100] = mergebot.RunFailures{Jobs: []mergebot.FailedJob{{
+					Name: mergebot.CICheck, Evidence: mergebot.FailedTargetEvidence{File: file},
+				}}}
+			}
+			if row.artifact != "" {
+				r.g.failures[100] = mergebot.RunFailures{Jobs: failureEntries([]byte(row.artifact))}
+			}
+			reads := &refusingStagingChanges{stagingReads: r.g, builder: r.builder}
+			r.b.StagingGitHub = reads
+			r.step(t)
+			if s := r.first(t); s.Verdict != row.wantVerdict {
+				t.Fatalf("staging verdict = %q, want %q with member file reads unavailable; %s", s.Verdict, row.wantVerdict, r.logs.String())
+			}
+			if wantRefusal := row.wantVerdict == ""; (reads.denied > 0) != wantRefusal {
+				t.Fatalf("refused %d member-file reads, want any = %t", reads.denied, wantRefusal)
+			}
+			if row.wantVerdict == "" {
+				return
+			}
+			var verdict string
+			var named []int
+			var tests []string
+			if err := r.p.QueryRow(t.Context(), `select verdict,named,tests from merge_bot_run_causes where repo=$1 and run=100 and attempt=1`, stagingRepo).Scan(&verdict, &named, &tests); err != nil {
+				t.Fatal(err)
+			}
+			wantRecord := "unknown"
+			var wantTests []string
+			if row.wantLabel != "" {
+				wantRecord = "splits"
+				wantTests = []string{row.wantLabel}
+			}
+			if verdict != wantRecord || len(named) != 0 || !slices.Equal(tests, wantTests) {
+				t.Fatalf("run cause = %q, named=%v tests=%v; want %q, no names and tests=%v", verdict, named, tests, wantRecord, wantTests)
+			}
+			left := recoveryLeft(t, r)
+			if row.wantVerdict == mergebot.StagingLeaves {
+				if len(left) != 1 || left[0].Number != 1 || left[0].Reason != mergebot.LeftFailedAlone || left[0].Test != row.wantLabel {
+					t.Fatalf("singleton left = %+v, want failed alone with %s", left, row.wantLabel)
+				}
+			} else if len(left) != 0 {
+				t.Fatalf("unattributed failures left members: %+v", left)
+			}
+		})
 	}
 }

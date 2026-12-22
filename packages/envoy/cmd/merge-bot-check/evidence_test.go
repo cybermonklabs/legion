@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
 func TestStagingUsesAttemptOne(t *testing.T) {
@@ -347,6 +350,64 @@ func TestStagingCollectsOneJobBazelEvidence(t *testing.T) {
 	}
 }
 
+func TestStagingSingleJobSharesBazelBEPValidation(t *testing.T) {
+	const start = `{"started":{"uuid":"invocation-1","command":"test"}}
+{"structuredCommandLine":{"commandLineLabel":"canonical","sections":[{"sectionLabel":"command options","optionList":{"option":[{"optionName":"remote_cache","optionValue":"grpcs://cache.example"},{"optionName":"remote_upload_local_results","optionValue":"true"}]}}]}}
+`
+	const clean = start + `{"finished":{"exitCode":{"name":"SUCCESS","code":0}}}
+{"lastMessage":true}
+`
+	for _, tc := range []struct {
+		name, stream, fault string
+		code                int
+	}{
+		{"complete", clean, "", 0},
+		{"contradictory exit code", start + `{"finished":{"exitCode":{"name":"BUILD_FAILURE","code":0}},"lastMessage":true}`, "contradictory exit code", 3},
+		{"event after last message", clean + `{"progress":{}}`, "data after lastMessage", 3},
+		{"aborted build", oneJobAbortedBEP, "incomplete Bazel invocation evidence", 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			invocation, err := mergebot.ReadBazelBEP(strings.NewReader(tc.stream))
+			if tc.code == 0 {
+				if err != nil || invocation.Command != "test" || invocation.ExitCode != 0 {
+					t.Fatalf("complete Bazel invocation = %+v, error = %v", invocation, err)
+				}
+			} else if !errors.Is(err, mergebot.ErrIncompleteBazelBEP) {
+				t.Fatalf("incomplete Bazel invocation = %+v, error = %v", invocation, err)
+			}
+
+			fixture := readFixture[stagingRecord](t, "staging", "synthetic-pass")
+			fixture.Jobs = []job{{ID: 1, Name: "ci", Status: "completed", Conclusion: "success"}}
+			fixture.Caches = map[string]stagingCache{
+				"bazel-bep": {Identity: cacheIdentity{RunID: fixture.Run.ID, HeadSHA: fixture.Run.HeadSHA}},
+			}
+			handle := stagingLiveHandler(t, fixture)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/repos/acme/widgets/actions/artifacts/601/zip" {
+					handle(w, r)
+					return
+				}
+				archive := zip.NewWriter(w)
+				f, err := archive.Create("bep.json")
+				if err == nil {
+					_, err = fmt.Fprint(f, tc.stream)
+				}
+				if err != nil {
+					t.Error(err)
+				}
+				if err := archive.Close(); err != nil {
+					t.Error(err)
+				}
+			}))
+			defer server.Close()
+
+			var stdout, stderr bytes.Buffer
+			code := run(t.Context(), []string{"staging", "--repo", "acme/widgets", "--run", "101", "--sha", fixture.ExpectedSHA, "--github-api", server.URL}, &stdout, &stderr)
+			checkResult(t, fixtureCase{tc.name, tc.code, tc.fault}, code, stdout.String()+stderr.String())
+		})
+	}
+}
+
 func TestGoalReadsOneJobBazelEvidence(t *testing.T) {
 	for _, tc := range []struct {
 		name, jobs, artifacts string
@@ -396,9 +457,10 @@ func TestGoalReplayDoesNotSkipFailedCI(t *testing.T) {
 	goalFailedJob(nil)(r)
 	e := &r.Landed[0].Evidence
 	e.Jobs[0].Name, e.Jobs[0].Status = "ci", "completed"
+	e.Run.Path = ".github/workflows/ci.yaml"
 	out := checkGoal(r, options{})
-	if !strings.Contains(strings.Join(out.unknown, "\n"), "job ci") {
-		t.Fatalf("unknown = %q, want unavailable evidence for the failed ci job", out.unknown)
+	if !strings.Contains(strings.Join(out.failures, "\n"), "despite failed one-job CI") {
+		t.Fatalf("failures = %q, want a refusal to land on a known red job even without Bazel evidence", out.failures)
 	}
 }
 
@@ -464,8 +526,8 @@ func TestGoalAttributesOneJobFailedTargetWithoutInventingAnInputKey(t *testing.T
 	land.Evidence = e
 	var out result
 	goalCheckEvidence(r, land, "staging run", &out)
-	if len(out.failures) != 0 || !strings.Contains(strings.Join(out.unknown, "\n"), label) {
-		t.Fatalf("failures = %q, unknown = %q; want unknown attribution naming %s", out.failures, out.unknown, label)
+	if len(out.failures) != 1 || !strings.Contains(strings.Join(out.summary, "\n"), label) {
+		t.Fatalf("failures = %q, summary = %q; want red job and failed label %s without inferring input keys", out.failures, out.summary, label)
 	}
 }
 

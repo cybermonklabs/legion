@@ -36,7 +36,6 @@ type RunJob struct {
 type stagingLogState struct {
 	mu      sync.Mutex
 	refused map[string]time.Time
-	retry   map[string]uuid.UUID
 }
 
 func (b *Bot) logTokenRefusal(repo, permission string, err error) {
@@ -81,19 +80,6 @@ func (b *Bot) membersChangeWorkflows(ctx context.Context, repo string, members [
 		}
 	}
 	return false, nil
-}
-
-func (b *Bot) logRetryError(s Staging, err error) {
-	b.stagingLogs.mu.Lock()
-	defer b.stagingLogs.mu.Unlock()
-	if b.stagingLogs.retry == nil {
-		b.stagingLogs.retry = map[string]uuid.UUID{}
-	}
-	if b.stagingLogs.retry[s.Repo] == s.ID {
-		return
-	}
-	b.stagingLogs.retry[s.Repo] = s.ID
-	b.log().Warn("dispatch: merge bot: retry record could not authorize a retry", "repo", s.Repo, "staging", s.ID, "error", err)
 }
 
 func (b *Bot) stageStep(ctx context.Context, repo string) {
@@ -553,12 +539,6 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 	named := record.Named
 	if _, err := b.Store.RecordRunCause(ctx, record); err != nil {
 		return false, err
-	}
-	pairs, err := retryPairs(ctx, b.Flaky, s.Repo, cause, s.Retried, s.FirstFailure)
-	if err != nil {
-		b.logRetryError(s, err)
-	} else if len(pairs) > 0 {
-		return b.intendStagingPush(ctx, s, push.N, push.Run, PushRetry, pairs)
 	}
 	switch verdict {
 	case CauseLands:

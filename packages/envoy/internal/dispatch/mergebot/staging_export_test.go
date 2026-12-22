@@ -78,21 +78,6 @@ func TestMergeBotStagingTokenRefusalLogsOncePerRepositoryPerHour(t *testing.T) {
 	}
 }
 
-func TestMergeBotStagingRetryRecordErrorsLogOncePerStaging(t *testing.T) {
-	t.Parallel()
-	var logs bytes.Buffer
-	b := Bot{Log: slog.New(slog.NewTextHandler(&logs, nil))}
-	s := Staging{Repo: "acme/widgets", ID: uuid.Must(uuid.NewV7())}
-	for range 3 {
-		b.logRetryError(s, errors.New("unreadable"))
-	}
-	s.ID = uuid.Must(uuid.NewV7())
-	b.logRetryError(s, errors.New("unreadable"))
-	if got := strings.Count(logs.String(), "retry record"); got != 2 {
-		t.Fatalf("retry error logs = %d: %s", got, logs.String())
-	}
-}
-
 // A run without ci-ok, or whose ci-ok did not run at the staging head, is incomplete: it cannot
 // reach cause-based landing. The run's own private-names decides nothing either way.
 func TestMergeBotStagingMissingGatesCannotBecomeAnUnrelatedFailureLanding(t *testing.T) {
@@ -174,6 +159,7 @@ func TestJudgeRunReadsTheStagingGates(t *testing.T) {
 		{"legacy verdict cannot be replaced by ci", []RunJob{job(CIOKCheck, "skipped"), job("ci", "success")}, RunIncomplete},
 		{"failed private names", []RunJob{job(CIOKCheck, "success"), job(PrivateNamesCheck, "failure")}, RunGreen},
 		{"failed ci-ok", []RunJob{job(CIOKCheck, "failure"), job(PrivateNamesCheck, "success")}, RunRed},
+		{"wrong sole job cannot pass", []RunJob{job("ci (dispatch)", "success")}, RunIncomplete},
 		{"dispatch gates", []RunJob{job("ci-ok (dispatch)", "success"), job("private-names (dispatch)", "success")}, RunIncomplete},
 		{"push-mode gates", []RunJob{job("ci-ok (staging)", "success"), job("private-names (staging)", "success")}, RunIncomplete},
 		{"ci-ok at another head", []RunJob{at("other"), job(PrivateNamesCheck, "success")}, RunIncomplete},

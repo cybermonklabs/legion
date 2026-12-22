@@ -170,6 +170,7 @@ func TestNativeSingleJobCIRequiresCompleteEvidence(t *testing.T) {
 		{"nonzero Bazel exit", jobs, start + strings.Replace(finish, `"name":"SUCCESS"`, `"name":"BUILD_FAILURE","code":1`, 1), false},
 		{"failure name without exit code", jobs, start + strings.Replace(finish, `"name":"SUCCESS"`, `"name":"BUILD_FAILURE"`, 1), false},
 		{"failed summary despite recorded success", jobs, startWithSummary + failedSummary + finish, false},
+		{"zero exit with a flaky test", jobs, startWithSummary + strings.Replace(failedSummary, `"FAILED"`, `"FLAKY"`, 1) + finish, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			dir := t.TempDir()

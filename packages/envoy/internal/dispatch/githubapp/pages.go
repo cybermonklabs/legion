@@ -287,14 +287,6 @@ func (c *Client) ListWorkflowRunsAtHead(ctx context.Context, owner, repo, workfl
 	return err
 }
 
-// ListRecentMainCIPushes reads the newest page only. It is a sample of main's observed tests,
-// not a complete history that could authorize retries.
-func (c *Client) ListRecentMainCIPushes(ctx context.Context, owner, repo string, through time.Time, retry PageRetry, decode ActionsPageDecode) error {
-	path := RepoPath(owner, repo) + "/actions/workflows/ci.yaml/runs?event=push&branch=main&created=" + url.QueryEscape("<="+through.UTC().Format(time.RFC3339))
-	_, err := c.listActionsPages(ctx, owner, repo, path, "CI runs on main", workflowRunsPageSize, 0, false, nil, retry, decode)
-	return err
-}
-
 // ListWorkflowRunJobs lists the latest attempt's jobs. A short listing is valid.
 func (c *Client) ListWorkflowRunJobs(ctx context.Context, owner, repo string, runID int64, perPage int, retry PageRetry, decode ActionsPageDecode) error {
 	path := RepoPath(owner, repo) + fmt.Sprintf("/actions/runs/%d/jobs?filter=latest", runID)
@@ -320,15 +312,6 @@ func (c *Client) ListWorkflowRunArtifacts(ctx context.Context, owner, repo strin
 		path += "?name=" + url.QueryEscape(name)
 		what += fmt.Sprintf(" named %q", name)
 	}
-	_, err := c.listActionsPages(ctx, owner, repo, path, what, perPage, -1, true, nil, retry, decode)
-	return err
-}
-
-// ListRepositoryArtifacts lists the artifacts of owner/repo named name, of every run, and
-// requires a whole listing.
-func (c *Client) ListRepositoryArtifacts(ctx context.Context, owner, repo, name string, perPage int, retry PageRetry, decode ActionsPageDecode) error {
-	path := RepoPath(owner, repo) + "/actions/artifacts?name=" + url.QueryEscape(name)
-	what := fmt.Sprintf("artifacts of %s/%s named %q", owner, repo, name)
 	_, err := c.listActionsPages(ctx, owner, repo, path, what, perPage, -1, true, nil, retry, decode)
 	return err
 }

@@ -26,6 +26,10 @@ func stagingRunOf(run delivery.FetchedRun) mergebot.StagingRun {
 	return s
 }
 
+func onlyCIJob(jobs []delivery.FetchedJob) bool {
+	return len(jobs) == 1 && jobs[0].Name == mergebot.CICheck
+}
+
 func (r Reads) RunJobs(ctx context.Context, repo string, run int64) ([]mergebot.RunJob, error) {
 	ctx, owner, name, err := botRepo(ctx, repo)
 	if err != nil {
@@ -35,6 +39,7 @@ func (r Reads) RunJobs(ctx context.Context, repo string, run int64) ([]mergebot.
 	if err != nil {
 		return nil, err
 	}
+	oneJob := onlyCIJob(jobs)
 	out := make([]mergebot.RunJob, len(jobs))
 	for i, job := range jobs {
 		j := mergebot.RunJob{CheckRunID: job.CheckRunID, Name: job.Name, HeadSHA: job.HeadSHA, Status: job.Status, Steps: len(job.Steps)}
@@ -50,7 +55,7 @@ func (r Reads) RunJobs(ctx context.Context, repo string, run int64) ([]mergebot.
 			}
 		}
 		j.FailedInGroupsStep = explains(job)
-		j.FailedInSetupStep = failedInSetup(job)
+		j.FailedInSetupStep = failedInSetup(job, oneJob)
 		out[i] = j
 	}
 	return out, nil

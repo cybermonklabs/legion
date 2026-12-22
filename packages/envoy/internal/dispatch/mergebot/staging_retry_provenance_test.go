@@ -11,9 +11,9 @@ func TestCarriedCachedRetryWithoutOwnEarlierProofHasNoAuthorityOrBlame(t *testin
 	t.Parallel()
 	for _, provenance := range []string{"older_row_without_field", "foreign_run", "current_run"} {
 		t.Run(provenance, func(t *testing.T) {
-			r, _ := retryRig(t)
+			r := retryRig(t)
 			r.b.Modes[stagingRepo] = mergebot.ModeLand
-			requireRetry(t, r)
+			seedRecordedRetry(t, r)
 			r.g.jobs[200] = []mergebot.RunJob{{Name: "stopped", Status: "completed", Conclusion: "cancelled"}}
 			r.g.executed[200] = []mergebot.ExecutedTarget{{Label: "//pkg:x_test", Status: "PASSED", Spawns: []mergebot.ExecutedSpawn{{Key: strings.Repeat("a", 64)}}}}
 			r.g.jobs[300] = []mergebot.RunJob{{Name: "shard", Status: "in_progress"}}

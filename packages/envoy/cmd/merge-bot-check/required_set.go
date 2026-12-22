@@ -158,9 +158,12 @@ func checkRequiredSet(r *requiredSetRecord, _ options) result {
 	if workflowErr == nil {
 		singleJob, workflowErr = oneJobCIWorkflow(top)
 	}
-	want := cutoverChecks
-	if singleJob {
-		want = oneJobCutoverChecks
+	var want map[string]cutoverCheck
+	if workflowErr == nil {
+		want = cutoverChecks
+		if singleJob {
+			want = oneJobCutoverChecks
+		}
 	}
 	rulesetRequiresVerification := checkCutoverSet(&out, "ruleset", rulesetChecks, want)
 	mainRequiresVerification := checkMainRules(&out, r.MainRules, want)
@@ -300,6 +303,13 @@ func checkMainProtection(out *result, protection *branchProtection) {
 
 func checkCutoverSet(out *result, source string, checks []requiredCheck, wants map[string]cutoverCheck) (requiresVerification bool) {
 	for _, check := range checks {
+		if check.Context == dispatchVerificationCheck && check.IntegrationID != nil && *check.IntegrationID == dispatchAppID {
+			requiresVerification = true
+		}
+		// A missing layout does not change the approval rule, but it cannot tell us which CI checks to expect.
+		if wants == nil {
+			continue
+		}
 		want, known := wants[check.Context]
 		switch {
 		case !known:
@@ -308,8 +318,6 @@ func checkCutoverSet(out *result, source string, checks []requiredCheck, wants m
 			out.fail("%s accepts %s from any App, not only App %d", source, check.Context, want.app)
 		case *check.IntegrationID != want.app:
 			out.fail("%s accepts %s from App %d, not App %d", source, check.Context, *check.IntegrationID, want.app)
-		case check.Context == dispatchVerificationCheck:
-			requiresVerification = true
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(wants)) {

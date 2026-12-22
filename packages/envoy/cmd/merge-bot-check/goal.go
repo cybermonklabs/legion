@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"slices"
 	"strconv"
@@ -361,8 +362,12 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 			if err != nil {
 				return err
 			}
-			if land.Evidence, err = c.evidence(ctx, o.repo, run); err != nil {
-				return err
+			land.Evidence, err = c.evidence(ctx, o.repo, run)
+			if err != nil {
+				if ctx.Err() != nil || !knownFailedCI(land.Evidence) {
+					return err
+				}
+				land.Evidence.BazelReadError = err.Error()
 			}
 			if land.EvidenceTree, err = c.tree(ctx, o.repo, land.Evidence.Run.HeadSHA); err != nil {
 				return err
@@ -526,6 +531,56 @@ func unrecognizedCILayout(e runEvidence, verdict string) bool {
 	return verdict == "" && slices.ContainsFunc(e.Jobs, func(j job) bool { return j.Name == mergebot.CICheck })
 }
 
+func knownFailedCI(e runEvidence) bool {
+	if runVerdictJob(e.Jobs) != mergebot.CICheck || e.Run.Path != ciWorkflowPath ||
+		e.Run.Status != "completed" || e.Run.Conclusion != "failure" {
+		return false
+	}
+	j := e.Jobs[0]
+	return j.ID > 0 && j.Status == "completed" && j.Conclusion == "failure"
+}
+
+// Main's target labels are diagnostic only. The whole staged CI job still has to pass.
+func (c *apiClient) mainBazelContext(ctx context.Context, repo string, staged workflowRun, targets []mergebot.FailedTarget) (*mainBazelContext, error) {
+	var listing struct {
+		Runs []workflowRun `json:"workflow_runs"`
+	}
+	path := fmt.Sprintf("/repos/%s/actions/workflows/ci.yaml/runs?branch=main&event=push&per_page=10&created=%s", repo,
+		url.QueryEscape("<="+staged.CreatedAt.UTC().Format(time.RFC3339)))
+	if err := c.get(ctx, path, &listing); err != nil {
+		return nil, err
+	}
+	slices.SortFunc(listing.Runs, func(a, b workflowRun) int {
+		return cmp.Or(b.CreatedAt.Compare(a.CreatedAt), cmp.Compare(b.ID, a.ID))
+	})
+	for _, run := range listing.Runs {
+		if run.ID <= 0 || run.HeadSHA == "" || run.Path != ciWorkflowPath || run.HeadRepository.FullName != repo ||
+			run.Event != "push" || run.HeadBranch != "main" || run.Attempt != 1 || run.Status != "completed" ||
+			run.UpdatedAt.IsZero() || run.UpdatedAt.After(staged.CreatedAt) || run.Conclusion != "failure" {
+			continue
+		}
+		jobs, err := c.jobs(ctx, repo, run.ID)
+		if err != nil {
+			return nil, err
+		}
+		if !knownFailedCI(runEvidence{Run: run, Jobs: jobs}) {
+			continue
+		}
+		file, err := c.goalBazelEvidence(ctx, repo, run)
+		if err != nil {
+			return nil, err
+		}
+		match := &mainBazelContext{Run: run.ID}
+		for _, target := range file.Targets {
+			if slices.ContainsFunc(targets, func(staged mergebot.FailedTarget) bool { return staged.Label == target.Label }) {
+				match.Targets = append(match.Targets, target)
+			}
+		}
+		return match, nil
+	}
+	return nil, nil
+}
+
 func goalCIFailure(e runEvidence) (bool, error) {
 	j := e.Jobs[0]
 	if j.ID <= 0 || j.Status != "completed" || j.Conclusion == "" {
@@ -644,6 +699,12 @@ func (c *apiClient) evidence(ctx context.Context, repo string, run int64) (runEv
 				return e, fmt.Errorf("evidence run %d job %s: %w", run, verdict, err)
 			}
 			e.FailedTargets[strconv.FormatInt(e.Jobs[0].ID, 10)] = file
+			if e.Run.Event == "push" && stagingRef.MatchString(e.Run.HeadBranch) && !e.Run.CreatedAt.IsZero() {
+				e.MainCI, err = c.mainBazelContext(ctx, repo, e.Run, file.Targets)
+				if err != nil {
+					e.MainCIError = err.Error()
+				}
+			}
 		}
 		return e, nil
 	}

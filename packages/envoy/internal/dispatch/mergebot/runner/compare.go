@@ -397,7 +397,7 @@ func (n NativeEvidence) singleCIVerdict() (Verdict, Outcome) {
 	}
 	var failed []string
 	for label, status := range n.bazel.Summaries {
-		if status != "PASSED" {
+		if status != "PASSED" && status != "FLAKY" {
 			failed = append(failed, label)
 		}
 	}

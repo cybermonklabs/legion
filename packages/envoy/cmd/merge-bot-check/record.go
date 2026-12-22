@@ -248,7 +248,15 @@ type runEvidence struct {
 	Jobs []job       `json:"jobs"`
 	// FailedTargets holds one file for each failed job, keyed by the job's id.
 	// A null file records an unreadable or missing artifact.
-	FailedTargets map[string]*mergebot.FailedTargetsFile `json:"failed_targets"`
+	FailedTargets  map[string]*mergebot.FailedTargetsFile `json:"failed_targets"`
+	MainCI         *mainBazelContext                      `json:"main_ci,omitempty"`
+	MainCIError    string                                 `json:"main_ci_error,omitempty"`
+	BazelReadError string                                 `json:"bazel_read_error,omitempty"`
+}
+
+type mainBazelContext struct {
+	Run     int64                   `json:"run"`
+	Targets []mergebot.FailedTarget `json:"targets"`
 }
 
 type landedRecord struct {

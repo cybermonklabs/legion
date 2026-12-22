@@ -304,6 +304,11 @@ func TestRequiredSetMatchesOneJobWorkflow(t *testing.T) {
 			withCheck("private-names", 15368)(r)
 			withCheck("Dispatch verification", 5341305)(r)
 		}, 0, ""},
+		{"unreadable YAML does not imply a split workflow", "on: [\n", nil, 3, "UNKNOWN: .github/workflows/ci.yaml: not YAML"},
+		{"unreadable jobs do not imply a split workflow", "on: [push, pull_request]\njobs: []\n", func(r *requiredSetRecord) {
+			r.Ruleset.Rules[rulesetRule(r, "pull_request")].Parameters.RequiredApprovingReviewCount = new(0)
+			withCheck("Dispatch verification", 5341305)(r)
+		}, 3, "UNKNOWN: .github/workflows/ci.yaml: its jobs"},
 		{"merge bot from the wrong App", workflow, checkFrom("merge-bot", new(int64(15368))), 1, "merge-bot from App 15368"},
 		{"merge bot is not optional", workflow, withoutCheck("merge-bot"), 1, "lacks required check merge-bot"},
 		{"ci from the wrong App", workflow, checkFrom("ci", new(int64(5341240))), 1, "ci from App 5341240"},
@@ -331,6 +336,9 @@ func TestRequiredSetMatchesOneJobWorkflow(t *testing.T) {
 			}
 			code, text := runRequiredSet(t, r, nil)
 			checkResult(t, fixtureCase{tc.name, tc.code, tc.fault}, code, text)
+			if tc.code == 3 && strings.Contains(text, "FAIL:") {
+				t.Errorf("unreadable workflow produced a ruleset failure: %s", text)
+			}
 		})
 	}
 }

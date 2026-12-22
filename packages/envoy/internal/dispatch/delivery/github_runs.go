@@ -78,7 +78,6 @@ type FetchedRun struct {
 	Path                string
 	Status              string
 	Repository          string
-	HeadRepository      string
 	ReferencedWorkflows []ReferencedWorkflow
 	DisplayTitle        string
 	Actor               string // GitHub's actor.login, the account whose event started the run; empty where it names none
@@ -153,7 +152,6 @@ type workflowRunItem struct {
 	Event               string               `json:"event"`
 	Path                string               `json:"path"`
 	Repository          *repositoryItem      `json:"repository"`
-	HeadRepository      *repositoryItem      `json:"head_repository"`
 	ReferencedWorkflows []ReferencedWorkflow `json:"referenced_workflows"`
 	PullRequests        []struct {
 		Number int `json:"number"`
@@ -194,7 +192,6 @@ func fetchedRunFromItem(item workflowRunItem) FetchedRun {
 		Status:              item.Status,
 		DisplayTitle:        item.DisplayTitle,
 		Repository:          item.Repository.fullName(),
-		HeadRepository:      item.HeadRepository.fullName(),
 		ReferencedWorkflows: item.ReferencedWorkflows,
 	}
 	if item.Actor != nil {

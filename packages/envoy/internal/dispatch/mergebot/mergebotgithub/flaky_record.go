@@ -9,8 +9,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
 const MainRecordWorkflow = ".github/workflows/ci-main-record.yaml"
@@ -87,41 +85,4 @@ func SelectMainRecord(ctx context.Context, repo string, publications []RecordPub
 		return MainRecord{}, err
 	}
 	return selected, nil
-}
-
-var ErrRetryRecordOff = errors.New("retry record is off")
-
-// NoRetryRecord is the default: it neither reads a publication nor admits a retry.
-type NoRetryRecord struct{}
-
-func (NoRetryRecord) Confirmed(context.Context, string, string, string, int64, time.Time) (bool, error) {
-	return false, ErrRetryRecordOff
-}
-
-type FlakyRecord struct {
-	reads Reads
-}
-
-var _ mergebot.FlakyRecord = (*FlakyRecord)(nil)
-
-func NewFlakyRecord(client *githubapp.Client) *FlakyRecord {
-	return &FlakyRecord{reads: New(client)}
-}
-
-// FlakyRecordFor keeps the live reader inactive unless explicitly enabled.
-func FlakyRecordFor(mode string, client *githubapp.Client) mergebot.FlakyRecord {
-	if mode == "on" {
-		return NewFlakyRecord(client)
-	}
-	return NoRetryRecord{}
-}
-
-func (f *FlakyRecord) Confirmed(ctx context.Context, repo, _ string, key string, failureRun int64, failedAt time.Time) (bool, error) {
-	if failureRun <= 0 || failedAt.IsZero() || !lowerHex(key, 64) {
-		return false, errors.New("retry has no original run, start or complete key")
-	}
-	// The old publication could bind verdicts at identical inputs. The CI artifact does not
-	// carry those keys, so even an observed failure on main is no permission to retry.
-	_, err := f.MainTargetsAt(ctx, repo, failedAt)
-	return false, err
 }

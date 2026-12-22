@@ -52,64 +52,15 @@ func (invocation *cacheInvocation) UnmarshalJSON(data []byte) error {
 
 func decodeCacheInvocation(reader io.Reader) (cacheInvocation, error) {
 	var result cacheInvocation
-	decoder := json.NewDecoder(reader)
-	canonical := false
-	finished, lastMessages := 0, 0
-	last := false
-	for {
-		var event struct {
-			Started *struct {
-				UUID    string `json:"uuid"`
-				Command string `json:"command"`
-			} `json:"started"`
-			Finished *struct {
-				ExitCode struct {
-					Name string `json:"name"`
-				} `json:"exitCode"`
-			} `json:"finished"`
-			LastMessage bool `json:"lastMessage"`
-			CommandLine *struct {
-				Label    string `json:"commandLineLabel"`
-				Sections []struct {
-					Label   string `json:"sectionLabel"`
-					Options struct {
-						Options []struct {
-							Name  string `json:"optionName"`
-							Value string `json:"optionValue"`
-						} `json:"option"`
-					} `json:"optionList"`
-				} `json:"sections"`
-			} `json:"structuredCommandLine"`
+	invocation, err := mergebot.ReadBazelBEPCommandLines(reader, func(line *mergebot.BazelCommandLine) error {
+		if line.Label != "canonical" {
+			return nil
 		}
-		err := decoder.Decode(&event)
-		if errors.Is(err, io.EOF) {
-			break
+		if result.Options != nil {
+			return errors.New("invocation has multiple canonical command lines")
 		}
-		if err != nil {
-			return result, errors.New("invocation build events are unreadable")
-		}
-		if event.Finished != nil && event.Finished.ExitCode.Name != "" {
-			finished++
-		}
-		last = event.LastMessage
-		if last {
-			lastMessages++
-		}
-		if event.Started != nil {
-			if result.ID != "" {
-				return result, errors.New("invocation build events have multiple starts")
-			}
-			result.ID, result.Command = event.Started.UUID, event.Started.Command
-		}
-		if event.CommandLine == nil || event.CommandLine.Label != "canonical" {
-			continue
-		}
-		if canonical {
-			return result, errors.New("invocation has multiple canonical command lines")
-		}
-		canonical = true
 		result.Options = map[string]string{}
-		for _, section := range event.CommandLine.Sections {
+		for _, section := range line.Sections {
 			if section.Label != "command options" {
 				continue
 			}
@@ -117,24 +68,29 @@ func decodeCacheInvocation(reader io.Reader) (cacheInvocation, error) {
 				switch option.Name {
 				case "remote_cache", "remote_upload_local_results", "remote_accept_cached", "cache_test_results":
 					if _, exists := result.Options[option.Name]; exists {
-						return result, fmt.Errorf("canonical invocation repeats %s", option.Name)
+						return fmt.Errorf("canonical invocation repeats %s", option.Name)
 					}
 					value := option.Value
 					if option.Name == "remote_cache" {
-						value, err = recordedCacheEndpoint(value)
+						endpoint, err := recordedCacheEndpoint(value)
 						if err != nil {
-							return result, err
+							return err
 						}
+						value = endpoint
 					}
 					result.Options[option.Name] = value
 				}
 			}
 		}
+		return nil
+	})
+	if err != nil {
+		return result, err
 	}
-	if result.ID == "" || result.Command == "" || !canonical {
+	if invocation.ID == "" || invocation.Command == "" || result.Options == nil {
 		return result, errors.New("invocation lacks its identity or canonical command line")
 	}
-	result.BEPComplete = finished == 1 && lastMessages == 1 && last
+	result.ID, result.Command, result.BEPComplete = invocation.ID, invocation.Command, invocation.Complete
 	return result, nil
 }
 

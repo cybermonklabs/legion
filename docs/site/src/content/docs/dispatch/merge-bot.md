@@ -63,9 +63,6 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   `stack_not_proven`, and the other pull requests go as before; print and stage mode take stacks
   either way. Name a repository only after a run in a scratch repository has proven the stack
   route: one squash `merge-async` call on the top layer.
-- `DISPATCH_MERGE_BOT_RETRY_RECORD` is off unless explicitly set to `on`.
-  With `on`, the bot can read target results from a completed `ci.yaml` push to `main`.
-  The artifact supplies no input keys, so neither setting authorizes a keyed retry.
 - `DISPATCH_BROKER_URL`, `DISPATCH_BROKER_PROXY_URL` and `DISPATCH_BROKER_CA_FILE` name the secrets
   broker the bot writes to GitHub through, its airlock proxy and the proxy's authority, all three
   or none. Dispatch trades its purpose account's identity token for a session the broker serves as
@@ -364,9 +361,13 @@ In the split workflow, the reader takes each failed test leg's `failed-targets.j
 `bazel-failed-<check run id>` artifact.
 In the one-job workflow, the reader takes `bep.json` at the root of `bazel-bep`.
 It can report failed Bazel targets, but their labels alone cannot identify which member broke them.
-Without input files the cause remains unknown, even if a member changed a file in the failed target's package.
-An unknown cause splits a group, or ends a one-unit group as `unknown`.
+Failed target labels without input files leave the cause incomplete, even when a member changed a file in the same package.
+Missing or unreadable evidence leaves the cause unknown and splits a group, or ends a one-unit group as `unknown`.
+For one unit, readable failed target labels end the staging as `failed_alone`.
+This describes the staging result, not a file-based match to a member.
 Neither a cache hit nor a main push's target result supplies a failed input key.
+The checker may show a failed target also observed in a prior main CI push.
+This does not prove identical inputs or authorize a merge.
 Setup and cancellation recovery use the job listing; they do not need a target artifact.
 
 A retry preserves the staging commit, tree and members. [admitRetry](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_judge.go)

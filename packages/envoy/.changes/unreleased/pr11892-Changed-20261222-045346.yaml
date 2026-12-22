@@ -5,4 +5,4 @@ body: |-
   input files do not identify a responsible pull request or permit a keyed retry.
 time: 2026-12-22T04:53:46Z
 custom:
-    Issue: merge-bot-single-ci-job
+    Issue: pr11892

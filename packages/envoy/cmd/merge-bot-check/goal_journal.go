@@ -282,6 +282,26 @@ func goalCheckEvidence(r *goalRecord, land landedRecord, who string, out *result
 		out.unread("landed commit %s evidence job %s is not the only job and has no %s verdict", land.Commit, mergebot.CICheck, mergebot.CIOKCheck)
 		return
 	case verdict == mergebot.CICheck:
+		if knownFailedCI(e) {
+			out.fail("landed commit %s despite failed one-job CI run %d", land.Commit, e.Run.ID)
+			if e.BazelReadError != "" {
+				out.summary = append(out.summary, e.BazelReadError)
+			}
+			if file := e.FailedTargets[strconv.FormatInt(e.Jobs[0].ID, 10)]; file != nil {
+				for _, target := range file.Targets {
+					out.summary = append(out.summary, fmt.Sprintf("staging CI run %d: %s %s", e.Run.ID, target.Label, target.Status))
+				}
+			}
+			if e.MainCI != nil {
+				for _, target := range e.MainCI.Targets {
+					out.summary = append(out.summary, fmt.Sprintf("main CI run %d: %s %s", e.MainCI.Run, target.Label, target.Status))
+				}
+			}
+			if e.MainCIError != "" {
+				out.summary = append(out.summary, "main CI context unreadable: "+e.MainCIError)
+			}
+			return
+		}
 		failed, err := goalCIFailure(e)
 		if err != nil {
 			out.unread("landed commit %s evidence: %v", land.Commit, err)
