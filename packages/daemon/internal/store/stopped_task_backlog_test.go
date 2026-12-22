@@ -6,10 +6,10 @@ import (
 	"time"
 )
 
-const dispatchBacklogVersion = 20261221073240
-const legacyOwnerStopBacklogVersion = 20261221073241
+const dispatchBacklogVersion = 20261222085059
+const legacyOwnerStopBacklogVersion = 20261222085100
 
-// Migration 20261221073241 queues for Dispatch backlog only the stops of the current generation's
+// Migration 20261222085100 queues for Dispatch backlog only the stops of the current generation's
 // tasks that their old owner made, in either form the owner's stop wrote its reason: the plain one
 // (LEGION-201, LEGION-207) and the one that also ended a wait on open Dispatch children
 // (LEGION-208), a stop before the task's first step (LEGION-209) among them. Every stopped task
@@ -207,7 +207,7 @@ func TestTheDispatchBacklogWayBackDropsOnlyItsStateAndRows(t *testing.T) {
 	}
 }
 
-// The way back of migration 20261221073241 gives the release before the shape it reads: the
+// The way back of migration 20261222085100 gives the release before the shape it reads: the
 // conversion queue goes with every row, an untried one (LEGION-301) and one whose refusal the
 // operator was told of (LEGION-304); plan_tasks.stopped_reason and the stopped state come back, so
 // does a stopped task whose place was lost (hold_origin_unknown); and a claim failed for an

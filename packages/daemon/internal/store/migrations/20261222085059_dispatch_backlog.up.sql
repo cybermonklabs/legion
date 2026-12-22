@@ -6,7 +6,7 @@
 -- delete from outbox where kind = 'backlog_stop';
 -- alter table issues drop column if exists backlog_stopped, drop column if exists backlog_at,
 --   drop column if exists ancestor_in_backlog;
--- delete from schema_version where version = 20261221073240;
+-- delete from schema_version where version = 20261222085059;
 -- commit;
 
 alter table issues

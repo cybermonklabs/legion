@@ -108,7 +108,7 @@ const registerPlanRoute = "register_plan"
 // refusal (PlanRefusal), a failed step's returnTo on handoff_complete, the hold reasons
 // task-stopped and children of an issue's holdReason, and the words of those two holds in
 // `admission.held` (children_before_retro and task_stopped). It added stop_task too, which entry
-// 20261221081412 (task-stop-removed) takes away: no daemon serves task-stopped or task_stopped
+// 20261222085102 (task-stop-removed) takes away: no daemon serves task-stopped or task_stopped
 // since that entry. The declared table records the four values at it (answers.go's holdReasons
 // and heldReasons), and the value strips hold each back from a caller below it (shaping.go's
 // valueStrips).

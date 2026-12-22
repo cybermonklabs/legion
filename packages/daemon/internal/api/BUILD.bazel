@@ -119,7 +119,7 @@ go_library(
         "contract_20261220062702_plan-sinks-hold.go",
         "contract_20261220172023_sha256-defect-heads.go",
         "contract_20261220174136_installation-wide-github-credentials.go",
-        "contract_20261221081412_task-stop-removed.go",
+        "contract_20261222085102_task-stop-removed.go",
         "contract_20261221081853_child-start-after-signoff.go",
         "contract_20261222043507_idle-release-removed.go",
         "contract_20261222043508_claim-registration-view.go",

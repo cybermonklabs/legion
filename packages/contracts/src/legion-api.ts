@@ -1324,7 +1324,7 @@ const legionIssue = z.object({
    * while its change has not merged and its plan has two or more tasks with every stored needs
    * array empty (and no one of them at its merge with every other done), which no writer of this
    * release stores, until its architect registers a version that records them. `task-stopped` came
-   * with contract 219 too, and no daemon serves it since entry 20261221081412 (task-stop-removed);
+   * with contract 219 too, and no daemon serves it since entry 20261222085102 (task-stop-removed);
    * the enum keeps it, as the daemon's record of every contract since 219 admits it. A caller whose
    * contract (the one it states, else its pod's lowest) is below the contract a reason arrived at is
    * served an issue held for it with no `holdReason` (the daemon's value strip
@@ -1663,7 +1663,7 @@ const legionBlockedIssue = z.object({
  * request for new work waits for the daemon's read of its earlier merge; a caller below it is
  * served each such row as `tree_closed`, with its `heldBy`. Those are the three words that strip
  * stands another in for (`heldReasonStandIn`). No daemon serves `task_stopped` since entry
- * 20261221081412 (task-stop-removed); the list keeps it, as the daemon's record of every contract
+ * 20261222085102 (task-stop-removed); the list keeps it, as the daemon's record of every contract
  * since 219 admits it.
  * `at_work` names an issue in `accepting`, `retro` or `merging`, which keeps no admission slot;
  * `record.HeldAtWork` says which issues read it.

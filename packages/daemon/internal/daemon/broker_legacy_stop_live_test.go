@@ -1,11 +1,11 @@
 //go:build e2e
 
 // The boot's conversion of the task stops an earlier release recorded (migration
-// 20261221073241_legacy_owner_stop_backlog, workflowRuntime.backlogLegacyOwnerStops), on the
+// 20261222085100_legacy_owner_stop_backlog, workflowRuntime.backlogLegacyOwnerStops), on the
 // broker rig of dispatch_broker_live_test.go: the real secrets broker, the real Dispatch behind the
 // recording proxy, and the daemon's own Dispatch client as boot settles it under
 // dispatch_token_broker. Each test seeds the store as that release left it (the store with
-// 20261221073241 taken back by its header's way back), seeds the issues in Dispatch, migrates the
+// 20261222085100 taken back by its header's way back), seeds the issues in Dispatch, migrates the
 // store and boots the workflow as run does: openWorkflow, whose conversion runs before anything
 // reads the issues, then the open of the uncounted runs. No bun client runs, so the rig is
 // startDispatchBrokerRig's.
@@ -58,8 +58,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// legacyOwnerStopMigration is the version of 20261221073241_legacy_owner_stop_backlog.
-const legacyOwnerStopMigration = 20261221073241
+// legacyOwnerStopMigration is the version of 20261222085100_legacy_owner_stop_backlog.
+const legacyOwnerStopMigration = 20261222085100
 
 // legacyFormatter is a role the deployment of the earlier release defined and this deployment does
 // not: a step that names it cannot start.
@@ -83,7 +83,7 @@ type legacyStopRig struct {
 }
 
 // newLegacyStopRig starts the broker rig and opens a store of its own, taken back to the release
-// before 20261221073241.
+// before 20261222085100.
 func newLegacyStopRig(t *testing.T) *legacyStopRig {
 	t.Helper()
 	r := startDispatchBrokerRig(t, 15*time.Minute)

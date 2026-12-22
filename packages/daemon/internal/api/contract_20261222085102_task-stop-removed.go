@@ -1,6 +1,6 @@
 package api
 
-// 20261221081412 task-stop-removed: Legion stops no single task of a plan. To stop an issue's
+// 20261222085102 task-stop-removed: Legion stops no single task of a plan. To stop an issue's
 // work, a person or the project's controller moves the issue to backlog in Dispatch or removes its
 // `legion` label, and the issue's tree stops; `todo` brings back the same recorded run. Against the
 // last released contract this entry changes two things.
@@ -16,7 +16,7 @@ package api
 // reason `task-stopped` or the held word `task_stopped`. Each stays a recorded value of its field,
 // because a value, once a contract admits it, stays admitted, so every reader, this release's and
 // an older one, still parses an older daemon's answer that carries it.
-const taskStopRemovedContract = 20261221081412
+const taskStopRemovedContract = 20261222085102
 
 func init() {
 	registerEntry(contractEntry{id: taskStopRemovedContract, slug: "task-stop-removed",

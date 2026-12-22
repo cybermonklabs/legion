@@ -19,7 +19,7 @@ type loadedStateCase struct {
 }
 
 // loadedStateCases is each state the store holds for a task (plan_tasks_state_check, store migration
-// 20261221073241_legacy_owner_stop_backlog: waiting, running, held, passed, done, left), and a run with no plan rows on
+// 20261222085100_legacy_owner_stop_backlog: waiting, running, held, passed, done, left), and a run with no plan rows on
 // each state of its issue, with the core state line.state gives it. A planned line steps, then reviews, retro and
 // merge, so its done task merges.
 func loadedStateCases() []loadedStateCase {

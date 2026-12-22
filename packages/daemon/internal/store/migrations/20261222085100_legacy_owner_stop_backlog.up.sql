@@ -14,7 +14,7 @@
 -- alter table plan_tasks add constraint plan_tasks_state_check
 --   check (state in ('waiting', 'running', 'held', 'passed', 'done', 'stopped', 'left'));
 -- drop table if exists stopped_task_backlogs;
--- delete from schema_version where version = 20261221073241;
+-- delete from schema_version where version = 20261222085100;
 -- commit;
 
 -- One row for each owner stop the boot converts. The boot deletes a row once its conversion is

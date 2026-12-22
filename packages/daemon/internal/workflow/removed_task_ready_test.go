@@ -21,7 +21,7 @@ import (
 // planner and its removed task servers; cybermonklabs/legion#10487 tested it first). Task a runs
 // its tester's step, and b waits with a run of its planner's step on record, which the planner's
 // own claim ran and ended: the shape a task stopped by a release before tasks stopped no more is
-// left in (store migration 20261221073241 turns a stopped task with no running step back to
+// left in (store migration 20261222085100 turns a stopped task with no running step back to
 // waiting). Then b's rows go, as a version that removes b writes them (record.Store.DeleteTasks), so
 // the planner's latest run names a task the plan no longer holds. A version that removes a task
 // also closes its pull request and deletes its row (closeRemovedPullRequests), so nobody owes that
