@@ -1117,9 +1117,9 @@ filegroup(
     testonly = True,
     srcs = [
         _RUN_IDENTITY_DATA,
-        ":e2e_data",
         "e2e/run-browser-shard.sh",
         "e2e/tools/module-timing-preload.cjs",
+        ":e2e_data",
         "//:dispatch_browser_runtime_inputs",
         "//.github/scripts:dispatch-browser-samples.sh",
         "//.github/scripts:dispatch-browser-shard-by-name.sh",
