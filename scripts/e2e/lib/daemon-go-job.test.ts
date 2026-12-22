@@ -2558,6 +2558,60 @@ test("routing refuses a name in no requested package", () => {
   expect(existsSync(join(dir, "route/config.json"))).toBe(false);
 });
 
+test("routing reports Go's compile error and the failing package before rejecting a patched request", () => {
+  const dir = scratch();
+  const repo = checkout(
+    dir,
+    {
+      [admitBuild]: "",
+      [`${admitPackage}/admit_test.go`]:
+        'package admit\nimport "testing"\nfunc TestSecond(*testing.T) {}\n',
+    },
+    "x86_64",
+    { [admitPackage]: admitPattern }
+  );
+  const patch = join(dir, "broken.patch");
+  const broken = "packages/daemon/internal/intake/broken_test.go";
+  writeFileSync(
+    patch,
+    `diff --git a/${broken} b/${broken}
+new file mode 100644
+--- /dev/null
++++ b/${broken}
+@@ -0,0 +1,2 @@
++package intake
++var _ = IntentionalCompilationFailure
+`
+  );
+  const out = join(dir, "out");
+  const result = client(
+    repo,
+    [
+      "--ref",
+      "HEAD",
+      "--patch",
+      patch,
+      "--step",
+      "packages/daemon:./internal/admit,./internal/intake:TestSecond",
+      "--session",
+      "abc",
+      "--session-title",
+      "fixture",
+      "--dry-run",
+      "--out",
+      out,
+    ],
+    { LEGION_BUILD_JOB_SETTINGS: validSettings(dir) }
+  );
+  expect(result.exitCode).toBe(2);
+  const diagnostic = result.stderr.toString();
+  expect(diagnostic).toContain(
+    "internal/intake/broken_test.go:2:9: undefined: IntentionalCompilationFailure"
+  );
+  expect(diagnostic).toContain("go test -list failed for example.test/daemon/internal/intake");
+  expect(existsSync(join(out, "config.json"))).toBe(false);
+});
+
 test("routing refuses repeated Go run filters on the pg_stat target", () => {
   const dir = scratch();
   const repo = checkout(dir, { [admitBuild]: "" }, "x86_64", {

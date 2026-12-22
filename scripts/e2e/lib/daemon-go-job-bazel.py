@@ -99,6 +99,31 @@ def settings(args):
         sys.exit("expected -c <name>=<value> PostgreSQL arguments")
     return args[1::2]
 
+
+def report_list_failure(result, module):
+    events = []
+    for line in result.stdout.splitlines(keepends=True):
+        try:
+            events.append(json.loads(line))
+        except json.JSONDecodeError:
+            events.append({"Action": "output", "Output": line})
+    failed = {event["Package"] for event in events
+              if event.get("Action") == "fail" and event.get("Package")}
+    failed_builds = {event["ImportPath"] for event in events
+                     if event.get("Action") == "build-fail" and event.get("ImportPath")}
+    # Compiler diagnostics can name a dependency, not the package whose test binary failed.
+    # Keep those diagnostics as well as failed packages' test output, not successful censuses.
+    for event in events:
+        action = event.get("Action")
+        if action == "build-output" or (
+            action == "output" and (not event.get("Package") or event["Package"] in failed)
+        ):
+            sys.stderr.write(event.get("Output", ""))
+    if packages := failed or failed_builds:
+        sys.exit(f"go test -list failed for {', '.join(sorted(packages))}")
+    sys.exit(f"go test -list exited {result.returncode} in {module} without naming a failed package")
+
+
 def test_census(module, packages, race, cache):
     """List the real test binaries once per package and read Go's package-tagged output."""
     uncached = {pkg["import_path"]: pkg["path"] for pkg in packages.values()
@@ -111,7 +136,7 @@ def test_census(module, packages, race, cache):
             env=go_environment(), text=True, stdout=subprocess.PIPE, check=False,
         )
         if result.returncode:
-            sys.exit(f"cannot list Go tests in {module}: {', '.join(uncached)}")
+            report_list_failure(result, module)
         lists = {name: set() for name in uncached}
         completed = set()
         for line in result.stdout.splitlines():

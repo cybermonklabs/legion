@@ -23,6 +23,7 @@ The client uses `go list` in the tested module to resolve each package argument,
 It asks Bazel for test rules in those packages at `--ref` with any `--patch` applied, and for the second server's arguments.
 A test runs on the pg_stat server when an evaluated rule sets `DISPATCH_TEST_DATABASE_URL_FROM` to `DISPATCH_PG_STAT_DATABASE_URL` and names the test in its `-test.run` list, as `api_pg_stat_test` does.
 For a step with several packages, the client runs `go test -list` with the Job's race setting to find which test binaries contain each requested name. It refuses a name absent from all the packages. Only the packages that contain a test receive that name.
+If the test binary cannot build or list its tests, the client prints Go's diagnostics and names the failed package before removing its temporary checkout. The commit and input patch still contain the files named in those diagnostics.
 The client groups packages only when they have the same server and test list. It runs ordinary steps first and marks pg_stat steps with `"database": "pg_stat"` in `config.json`.
 It refuses an unresolved package, a package without Bazel test rules, a pg_stat rule without a readable test list, or a `select()` in an attribute that sets routing or the pg_stat server's options. The Go Job has no Bazel build configuration with which to choose a branch of a `select()`.
 For a pg_stat test rule, it also refuses repeated Go run filters and Go skip filters; either can make the test binary select a different set of tests.
