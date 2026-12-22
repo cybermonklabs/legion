@@ -291,7 +291,6 @@ function fakeBuild(builds: string[], commit: string) {
       docsGlue: "SeedRendering and ReplacementRendering",
       declares: {
         fileUnderRoleNameRefusal: true,
-        specWriter: true,
         roleFileConversion: true,
         filePreconditionRefusal: false,
         fileVersionTokens: true,

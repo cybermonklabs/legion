@@ -2235,12 +2235,7 @@ Removing a Legion issue's `legion` label needs a person or the project's proven 
 every project, and in a listed project a Legion child's status write and a Legion root's move to
 Backlog need the authority that [Statuses](../../../docs/site/src/content/docs/dispatch/issues-and-projects.md#statuses)
 describes. Dispatch takes a Legion issue's other status writes and its move out from under every
-labelled issue from every credential that may write the project, and the
-component renders no `DISPATCH_LEGION_STATUS_SCOPE`. An `envoy-dispatch` that no longer reads
-that variable refuses to start where it is set, either value included (`removedSettings` in
-`packages/envoy/cmd/dispatch/settings.go`), so a stack whose pod template still renders it moves
-the component and the `envoyImage` together: the component's update drops the variable, and
-replaces the app's pods as any change to its pod template does.
+labelled issue from every credential that may write the project.
 
 `issueCreateScope`, `false` by default, renders `DISPATCH_ISSUE_CREATE_SCOPE=on` only when true.
 It reaches the `envoy-dispatch` container alone in every mode that runs Dispatch.
