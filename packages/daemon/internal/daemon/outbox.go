@@ -4076,48 +4076,9 @@ func (r *outbox) publishToRole(ctx context.Context, key, topic, message, noHolde
 	return err == nil, err
 }
 
-// controllerNotice publishes a controller notice row (record.ControllerNotice) to the role topic
-// of the daemon's own project's controller (notify.RoleTopicPrefix and claim.ControllerToken), and
-// to nothing else: the Notice it is, under the row's own key. Every kind goes there, and the
-// daemon writes only the kinds named here (#4065): a root in triage handed to Legion (`triage`,
-// admission); the slot wakes admission sends through wakeController, `slot-free` and `todo`, on
-// which the controller runs its prioritization pass and its deployment's intake, and `tick`, its
-// periodic wake (admit.Admission.wakeController and its callers say when; the tick alone carries
-// `openCapabilities`, the deployment capabilities with no decision,
-// admit.Admission.ReportCapabilities); a tree of the project that has stopped (`tree-stalled`,
-// admit's tellStalledTrees, once for each stall); a root whose own architect is not taking the
-// work the daemon states it is owed (`architect-stalled`, admit's wakeStalledArchitects, once for
-// each arm and run of its tree); a person's decision on a tree Legion is not running
-// (`parked-decision`, the outbox's parkDecision and workflow's relayParkedDecision); a hold the
-// tree's architect escalated (`held` with reason `escalated`, workflow's retryOrEscalate); a tree
-// architect's own failed claim while its root is not done (`worker-died`, workflow's claimFailed),
-// and the stall of that architect whose replacement failed its claim over a stop the runtime did
-// not confirm (`worker-stalled`, the daemon's enqueueStallNotice), both because every other
-// notice of the tree reaches that architect; a notice of an issue pod's disk whose owning
-// architect will not hold its role again (`workspace-kept` and `workspace-taken`, the outbox's
-// tellControllerOfKeptPod); an issue whose pod an update round cannot replace (`update-stalled`,
-// the daemon's reconcilePodUpdates); a start the session store could not answer
-// (`session-store-fault`, workflow's sessionStoreFault); a claim whose turns keep ending in a
-// provider error (`provider-errors`, supervise's tellOfProviderErrors), which the issue's
-// architect is told as well, unless the run is the tree root's architect's own, and a child's own
-// architect's run is told to the architect above that child; a claim write the store refused for
-// good (`claim-write-refused`, workflow's claimWriteRefused), once for each claim, generation,
-// SQLSTATE and constraint, which reaches the architects a `provider-errors` notice reaches; a fail
-// recorded on an issue that this release closed on its checks (`closed-check-failed`, workflow's
-// tellClosedCheckFailed), which the controller routes as it routes any defect; a closed issue
-// whose request for new
-// work waits because the merge read found no merge (`merge-unread`, workflow's tellMergeUnread),
-// sent once when the read ends with no answer and then once each UTC day while the request waits
-// (workflow's tellEachMergeUnread); one of
-// the controller's own programs its pod's memory guard ended (`memory-guard-kill`, workflow's
-// controllerMemoryGuardKill, once for each kill); the messages the intake gave up, counted in one
-// notice that waits a minute for
-// the give-ups after its first (`intake-gave-up`, record's Postgres.GiveUpIntakeMessage), which
-// the controller replays or discards (its replay_give_up and discard_give_up); and the operator's
-// pause and resume of the project (`project-paused` and `project-resumed`, record.ProjectPause,
-// queued in the store's Pause and Resume), of which the controller's own pause or resume tells it
-// nothing. A free slot alone is no reason for the controller to take an issue: work reaches Legion
-// only when a person hands it over.
+// controllerNotice publishes a notice that still belongs to the controller on its role topic.
+// Retired board notices settle without publishing. The daemon state holds the board facts, and
+// the root architect's own notice carries its failure.
 //
 // A relay of a person's changes request (record.ChangesRequest) is asked first whether its
 // publish is still owed (stillOwed): the relay asked when it wrote the row (parkDecision), but the
@@ -4137,8 +4098,8 @@ func (r *outbox) publishToRole(ctx context.Context, key, topic, message, noHolde
 // is the controller role's live holder at the listener (controllerHolds), and without keep. Until
 // then the row waits on its backoff, with no time bound, and a row that waited is published once
 // the registered controller session holds the controller's role live, whatever its age. The rules
-// that decide whether a controller row is written at all while no controller is registered stay
-// with their writers (admit's wakeController, the pause's notice).
+// that decide whether a controller row is written while no controller is registered stay with
+// its writer.
 //
 // The listener resolves the role at the publish itself (sendToRole,
 // packages/envoy/cmd/listener/confirmed.go): it stores the notice on the live holder's own agent
@@ -4178,6 +4139,9 @@ func (r *outbox) publishToRole(ctx context.Context, key, topic, message, noHolde
 // delivery on the controller's half of the store's record of that read once the listener takes it
 // (noReaderNoticeEnded); while it waits, it writes nothing.
 func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, payload record.ControllerNotice) error {
+	if handled, err := convertRetiredNotice(ctx, nil, row.Issue, payload, &row.ID); handled || err != nil {
+		return err
+	}
 	class, _ := record.ControllerNoticeClass(payload.Kind)
 	if class == record.ClassAlert {
 		// The creation time distinguishes rows that reuse an ID after a restore.

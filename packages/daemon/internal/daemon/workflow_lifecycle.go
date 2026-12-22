@@ -68,7 +68,8 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 	// with no newer replacement (intake.ConsumerSpec.WatchedWorkflows, watchedRunReplaced).
 	spec := intake.ConsumerSpec{
 		Project: cfg.Project, Repositories: heard, Renames: cfg.RepositoryRenames,
-		WatchedWorkflows: cfg.Projects[cfg.Project].WatchedWorkflows, Alerts: w.alerts,
+		ControllerReports: true,
+		WatchedWorkflows:  cfg.Projects[cfg.Project].WatchedWorkflows, Alerts: w.alerts,
 		WatchedRunReplaced: w.watchedRunReplaced, AckWait: cfg.WorkerRPCTimeout,
 		NakDelay: time.Second, Logger: w.log, Clock: daemonIntakeClock{now: w.clockNow}, KeptSweepTicks: w.keptSweepTicks,
 		ReviewPermission:  w.reviewerCanWrite,
@@ -200,6 +201,9 @@ func (h droppingHandlers) SettleFact(ctx context.Context, tx pgx.Tx) error {
 // be applied, returns its error so serve stops the daemon: a daemon that answers its API while it
 // reads no events or has lost a held or worker-died fact looks healthy and does nothing.
 func (w *workflowRuntime) run(ctx context.Context) error {
+	if err := w.outbox.expediteRetiredTodo(pg.Worker(ctx, pg.ClassSupervise)); err != nil {
+		return fmt.Errorf("make the old controller todo row eligible to settle: %w", err)
+	}
 	group, running := errgroup.WithContext(ctx)
 	// Every loop below runs beside the others for the life of the process, so each takes a hold
 	// mark of its own for the pool (pg.Worker): on one shared mark the first loop
@@ -237,7 +241,7 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 		return nil
 	})
 	group.Go(func() error {
-		w.tickController(pg.Worker(running, pg.ClassSupervise))
+		w.tickReconcile(pg.Worker(running, pg.ClassSupervise))
 		return nil
 	})
 	group.Go(func() error {

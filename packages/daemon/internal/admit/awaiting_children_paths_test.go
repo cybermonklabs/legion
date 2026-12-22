@@ -28,11 +28,8 @@ const (
 	acHeldReason = "a review asked for changes, while these Dispatch children of LEGION-300 were open: LEGION-301 (backlog)"
 )
 
-// The controller's tick names a parent waiting in awaiting_children under `blocked` with its open
-// children, as the state does (dispatch://INFRA-3320 R11): both read blockers.Blocked over the
-// one judgement of the pass (blockers.ChildRows), so what the controller is told and what
-// `legion state` shows agree. A child already done is no part of the row.
-func TestTheTickNamesAWaitingParentBlockedByItsOpenChildren(t *testing.T) {
+// A waiting parent is both held and blocked by its open children; a finished child holds nothing.
+func TestAdmissionNamesAWaitingParentBlockedByItsOpenChildren(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 2)
@@ -40,23 +37,13 @@ func TestTheTickNamesAWaitingParentBlockedByItsOpenChildren(t *testing.T) {
 	seedMirrorChild(t, pool, spChild, "backlog", spParent)
 	seedMirrorChild(t, pool, "LEGION-302", "done", spParent)
 
-	var held []record.HeldIssue
-	var blocked []record.BlockedIssue
-	inTx(t, pool, func(tx pgx.Tx) {
-		reading, err := admission.tickRead(context.Background(), tx, func() (*passJudgement, error) {
-			return (&operation{Admission: admission}).finalJudgement(context.Background(), tx)
-		})
-		if err != nil {
-			t.Fatalf("read the tick's rows: %v", err)
-		}
-		held, blocked = reading.held, reading.blocked
-	})
-	if want := []record.BlockedIssue{{Issue: spParent, BlockedBy: []string{spChild}}}; !reflect.DeepEqual(blocked, want) {
-		t.Fatalf("the tick's blocked list = %+v, want %+v: the waiting parent with its one open child", blocked, want)
+	admissionBlock := admissionBlockNow(t, pool, admission)
+	if want := []record.BlockedIssue{{Issue: spParent, BlockedBy: []string{spChild}}}; !reflect.DeepEqual(admissionBlock.Blocked, want) {
+		t.Fatalf("admission.blocked = %+v, want %+v", admissionBlock.Blocked, want)
 	}
 	want := record.HeldIssue{Issue: spParent, Reason: record.HeldAwaitingChildren, HeldBy: []string{spChild}}
-	if !slices.ContainsFunc(held, func(row record.HeldIssue) bool { return reflect.DeepEqual(row, want) }) {
-		t.Fatalf("the tick's held list = %+v, want %+v beside it", held, want)
+	if !slices.ContainsFunc(admissionBlock.Held, func(row record.HeldIssue) bool { return reflect.DeepEqual(row, want) }) {
+		t.Fatalf("admission.held = %+v, want %+v among the held issues", admissionBlock.Held, want)
 	}
 }
 

@@ -390,11 +390,10 @@ func (r *mnwRig) slotted(key string) bool {
 	return held
 }
 
-// tick is the controller's tick at the rig's clock, as the daemon's wake applies it: its re-read of
-// what the project waits on, then the tick fact through every handler (applyControllerTick).
+// tick runs a reconciliation tick at the rig's clock, including the Dispatch reads.
 func (r *mnwRig) tick() {
 	r.t.Helper()
-	r.w.applyControllerTick(r.ctx, r.clock())
+	r.w.applyReconcileTick(r.ctx, r.clock())
 }
 
 // ranked answers each delivery-rank read admission asked for, from the rig's records

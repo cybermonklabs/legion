@@ -242,7 +242,7 @@ func (a *Admission) carryGateTo(ctx context.Context, tx pgx.Tx, root record.Issu
 // merge queues its merge read, and a person's confirmation is taken. Where the work merged, the
 // request is kept with who asked (workflow's KeepRequest) until the child's change starts: at done
 // its tree's run starts it (reenterStrandedChildren), and in verifying the judge of the close does
-// (workflow's startChangeIfDue), on the controller's tick or another event, unless the
+// (workflow's startChangeIfDue), on a reconciliation tick or another event, unless the
 // root lingers, whether or not its tree runs. The change then waits at admitted until the waiting
 // line starts its first phase: never before its tree runs and it takes a slot, and later where the
 // line holds it longer, at the design gate for one (record.Waiting). Where the request waits, the

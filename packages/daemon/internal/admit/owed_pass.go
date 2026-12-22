@@ -130,14 +130,8 @@ func (a *operation) beginPass() *passRun {
 	return a.fact.pass
 }
 
-// applyOwedPass is the owed pass (intake.OwedPass): promote, with the block judged (Apply's block
-// rule), the owed todo wake and the free-slot wake of its end (endPass), the waits log and the
-// linger deadline's report, as a fact that wrote records ran its pass before the pass rule owed
-// it. It runs where a pass is owed, as the count stood when it began, and no pass committed after
-// the one the timer measured its rest from began (fact.Since): a pass that took the fact lock
-// between the timer's firing and this fact, a rank read's or a tick's, makes the rest the timer
-// waited a rest from a stale pass, so this runs no pass, pays nothing and judges nothing, and the
-// timer waits its rest from that pass instead. It reports the slots its pass released.
+// An owed pass rests from the last pass that committed, not the one the timer saw fire.
+// A newer pass can take the fact lock between the timer's firing and this fact.
 //
 // A pass that began after Since and whose commit's outcome the store could not say (unsettled)
 // is such a pass too, though neither admission nor the timer has its report: it may have committed
@@ -145,7 +139,7 @@ func (a *operation) beginPass() *passRun {
 // the moment its ApplyFact returned is no bound on its end. This runs no pass for it either, pays
 // nothing, judges nothing and writes no line, and its commit reports that pass with this fact's
 // start as its end (bounded), from which the timer waits the rest.
-func (a *operation) applyOwedPass(ctx context.Context, tx pgx.Tx, fact intake.OwedPass) ([]string, error) {
+func (a *operation) applyOwedPass(ctx context.Context, tx pgx.Tx, fact intake.OwedPass) error {
 	a.mu.Lock()
 	unsettled := a.unsettled
 	stale, owes := a.lastPass.Began.After(fact.Since), a.owed > a.paid
@@ -153,67 +147,12 @@ func (a *operation) applyOwedPass(ctx context.Context, tx pgx.Tx, fact intake.Ow
 	if unsettled.Began.After(fact.Since) {
 		end := a.fact.began
 		afterCommitBeforeNextFact(ctx, func() { a.bounded(unsettled, end) })
-		return nil, nil
-	}
-	if stale || !owes {
-		return nil, nil
-	}
-	_, released, err := a.promote(ctx, tx)
-	return released, err
-}
-
-// holdTodoWake records the first unlabelled todo event's wake in the event's transaction, with no due
-// moment until a pass judges it (wakeForOwedTodo). A held or publishable todo already pending for
-// the project covers this event too. Facts take intake.SerializeFacts, so two events cannot both
-// find none. CreatedAt is the event's clock, not the database's insertion clock: the paying pass
-// makes the row due todoWakeDelay after this event even across a stop.
-func (a *Admission) holdTodoWake(ctx context.Context, tx pgx.Tx, issue string, now time.Time) error {
-	pending, err := a.store.ControllerNoticePending(ctx, tx, a.project, record.TodoNotice, "", "", "")
-	if err != nil || pending {
-		return err
-	}
-	row, err := record.NewOutboxRow(issue, record.ControllerNotice{Kind: record.TodoNotice}, record.TodoHeldAt)
-	if err != nil {
-		return err
-	}
-	row.CreatedAt = now
-	return a.store.Enqueue(ctx, tx, row)
-}
-
-// wakeForOwedTodo pays the held todo wake in the pass's transaction. Only a pass that actually
-// ran pays it, including a boot or recovery on a fresh Admission with no owed count. An ordinary
-// fact that runs no pass neither reads the project nor consumes the wake. The pass's final slot
-// judgement comes after its promotion and releases. A free slot and registered controller make
-// the existing row due at the first event's original due time; otherwise the pass consumes it.
-// Defensively, a publishable todo already pending also supersedes the held intent. Rollback
-// restores the held row, and no commit hook can later remove a newer event's wake.
-func (a *operation) wakeForOwedTodo(ctx context.Context, tx pgx.Tx, final func() (*passJudgement, error)) error {
-	if a.fact.pass == nil {
 		return nil
 	}
-	held, covered, err := record.HeldTodoWake(ctx, tx, a.project)
-	if err != nil || held.ID == 0 {
-		return err
+	if stale || !owes {
+		return nil
 	}
-	var session string
-	if !covered {
-		session, err = a.store.ControllerSession(ctx, tx, a.project)
-		if err != nil {
-			return err
-		}
-	}
-	if session != "" {
-		judged, err := final()
-		if err != nil {
-			return err
-		}
-		if a.slotFree(judged) {
-			// ExpediteOutbox also wakes the existing row's lane once this commits.
-			_, err = a.store.ExpediteOutbox(ctx, tx, held, held.CreatedAt.Add(todoWakeDelay))
-			return err
-		}
-	}
-	_, err = a.store.DropOutboxRow(ctx, tx, held)
+	_, err := a.promote(ctx, tx)
 	return err
 }
 

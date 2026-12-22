@@ -45,7 +45,6 @@ func TestPlainCauseTheNoticesOfAClaimItsDeathsFailSayWhatKilledIt(t *testing.T) 
 		}},
 		{name: "the tree's own architect", role: claim.RoleArchitect, want: []toldNotice{
 			{outbox: string(record.OutboxKindNotice), kind: "worker-died"},
-			{outbox: string(record.OutboxKindControllerNotice), kind: "worker-died"},
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

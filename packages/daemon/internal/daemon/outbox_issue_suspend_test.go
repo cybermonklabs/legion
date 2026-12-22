@@ -1194,7 +1194,7 @@ func checkReopenedMembers(t *testing.T) {
 	run("the relaunches left over the branches")
 	// The member's start row waits for a slot of its own, which the next admission pass grants;
 	// the controller's tick is that pass here.
-	applyFact(t, pool, "controller", "tick-after-the-readmission", intake.ControllerTick{}, engine, admission)
+	applyFact(t, pool, "controller", "tick-after-the-readmission", intake.ReconcileTick{}, engine, admission)
 	run("the member's resume task, once its slot came")
 	for _, tc := range []struct {
 		token   claim.Token

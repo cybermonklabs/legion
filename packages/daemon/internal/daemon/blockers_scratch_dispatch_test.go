@@ -597,7 +597,7 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	ticks := func() int {
 		t.Helper()
 		var n int
-		if err := pool.QueryRow(t.Context(), `select count(*) from processed_events where source = 'controller' and event_id like 'controller-tick:%'`).
+		if err := pool.QueryRow(t.Context(), `select count(*) from processed_events where source = 'controller' and event_id like 'reconcile-tick:%'`).
 			Scan(&n); err != nil {
 			t.Fatalf("read the controller ticks the daemon applied: %v", err)
 		}

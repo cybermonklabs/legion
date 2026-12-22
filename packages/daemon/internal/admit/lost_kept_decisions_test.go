@@ -151,7 +151,7 @@ func TestAnAdoptionIntoATreeWhoseArchitectRunsWritesItACatchUp(t *testing.T) {
 	ask := "dispatch://LEGION-214/ask/ask-1"
 	keepParkedDecision(t, pool, queued, queued, ask)
 
-	applyFact(t, pool, admission, "tick", intake.ControllerTick{})
+	applyFact(t, pool, admission, "tick", intake.ReconcileTick{})
 	if got := issue(t, pool, queued); got.Tree != tree {
 		t.Fatalf("%s = %#v, want it adopted into the live tree of %s", queued, got, tree)
 	}

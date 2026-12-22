@@ -37,33 +37,14 @@ func dispatchEvent(t *testing.T, pool *pgxpool.Pool, admission *Admission, event
 		Type: "issue.updated", Status: status, Title: key, Rank: key, HandedOver: handed, Blockers: waits}, engineStub{})
 }
 
-// observedTick applies the periodic turn with what its own re-read of Dispatch saw
-// (intake.ControllerTick.Observed), through the same handler order: the mirror writes every row
-// the turn observed, and admission judges from those rows in that transaction. It is the other
-// way a blocker's done reaches the daemon — the turn catches one whose closing event never
-// arrived — and the pass behind it is the ordinary one.
+// observedTick sees a blocker's close even when Dispatch's closing event never arrived.
 func observedTick(t *testing.T, pool *pgxpool.Pool, admission *Admission, eventID string, observed ...intake.IssueStatus) {
 	t.Helper()
 	mirror := blockers.NewMirror(record.NewStore(), testProject)
 	if _, err := applyRankedFact(t, context.Background(), pool, "controller", eventID,
-		intake.ControllerTick{Observed: observed}, mirror, engineStub{}, admission); err != nil {
-		t.Fatalf("apply the controller tick %s: %v", eventID, err)
+		intake.ReconcileTick{Observed: observed}, mirror, engineStub{}, admission); err != nil {
+		t.Fatalf("apply the reconciliation tick %s: %v", eventID, err)
 	}
-}
-
-// slotFreeNow is what the pass would answer a controller asking whether a slot stands free
-// (Admission.slotFree), read in a transaction of its own after the pass committed.
-func slotFreeNow(t *testing.T, pool *pgxpool.Pool, admission *Admission) bool {
-	t.Helper()
-	var free bool
-	inTx(t, pool, func(tx pgx.Tx) {
-		judged, err := (&operation{Admission: admission}).finalJudgement(context.Background(), tx)
-		if err != nil {
-			t.Fatalf("read whether a slot stands free: %v", err)
-		}
-		free = admission.slotFree(judged)
-	})
-	return free
 }
 
 // assertWaitsOnce reads that key stands in the project's waiting line exactly once: an issue
@@ -95,11 +76,8 @@ func assertWaitsOnce(t *testing.T, pool *pgxpool.Pool, key string) {
 // work in progress finishing started work first: the issue was at work when the wait began, and
 // the wait stopped nothing of it.
 //
-// While the wait stands the issue is no taker for the slot it freed: the controller is told of a
-// free slot (Admission.slotFree, the `slot-free` notice), because a slot held open for an issue
-// that cannot run would hide the project's capacity from the one reader that may hand Legion
-// work. And an issue whose phase ended while it held no row owes its next worker a start with
-// no mark beside it: the owed start is then the whole of what says the daemon started it, so it
+// A blocked issue must not reserve the slot it just freed. If its phase ends without a slot,
+// the owed start is then the whole of what says the daemon started it, so it
 // stands in the line once as a waiting issue, holds no row while its blocker is open, and the
 // start waits on the row as every phase worker's start does
 // (record.SuperviseRequest.NeedsSlot) until the row's return delivers it.
@@ -227,7 +205,7 @@ func TestTheSlotComesBackWhenTheLastWaitEnds(t *testing.T) {
 		}
 	})
 
-	t.Run("the controller is told of the slot a waiting issue freed", func(t *testing.T) {
+	t.Run("the released slot stays free while the blocker is open", func(t *testing.T) {
 		const (
 			waiter  = "LEGION-40"
 			atWork  = "LEGION-41"
@@ -244,14 +222,8 @@ func TestTheSlotComesBackWhenTheLastWaitEnds(t *testing.T) {
 
 		dispatchEvent(t, pool, admission, "the-wait-begins", waiter, "in_progress", blocker)
 
-		if holdsSlot(t, pool, waiter) {
-			t.Fatalf("%s holds a row while it waits, want none", waiter)
-		}
-		if !slotFreeNow(t, pool, admission) {
-			t.Fatalf("a slot stands free = false, want true: the waiting issue is no taker for the row it gave back, so the capacity it freed is the project's")
-		}
-		assertControllerNotices(t, pool, []effect{{kind: record.OutboxKindControllerNotice, issue: waiter,
-			payload: record.ControllerNotice{Kind: record.SlotFreeNotice}}})
+		assertRowHolders(t, pool, atWork)
+		assertControllerNotices(t, pool, nil)
 	})
 
 	t.Run("an issue that waits and owes its next worker a start", func(t *testing.T) {

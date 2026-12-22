@@ -10,7 +10,7 @@
   the scratch Dispatch's event is stored on the rig's stream;
   the daemon restarts on its own port and the shim binds to it again;
   the front refuses a session's registration and then lets it through;
-  the controller runs in its own window and holds its role, and a tick reaches its transcript once;
+  the controller runs in its own window and holds its role, a reconciliation pass sends no tick, and a tree-stalled notice reaches its transcript once;
   and the run's teardown read names the rig's processes, of which a killed process group leaves none.
   Needs an Oh My Pi (`LEGION_OMP_PATH`), `git`, `jj` 0.38 or later and `bun`; no cluster, no container and no tmux, so a Legion pod runs it, on the model gateway or on the stand-in, and `e2e.yaml`'s hosted runner runs it on the stand-in
 
@@ -74,7 +74,7 @@ The five checks below are [`lib/live-rig.sh`](./lib/live-rig.md#liblive-rigsh)'s
 
 The driver boots the whole daemon through `run`, the function `legion start` calls, on the rig [`RIG.md`](../../../packages/daemon/internal/daemon/RIG.md) describes.
 It seeds one implementer claim of an issue in `implementing`, mid-launch, with the task `Reply with the one word READY and nothing else. Call no tool.` pending on it, which a model answers in one turn.
-It sets `controller: daemon` with a wake every 30 seconds, so the daemon launches the project's controller through the rig's runtime itself and sends it a `tick`.
+It sets `controller: daemon` and a 30-second reconciliation interval, so the daemon launches the project's controller through the rig's runtime and the proof can observe a reconciliation pass while the controller is live.
 It starts the scratch Dispatch, and takes either model (`rigModelEither`).
 
 | step | read back as |
@@ -87,7 +87,7 @@ It starts the scratch Dispatch, and takes either model (`rigModelEither`).
 | `the-scratch-dispatch-publishes-on-the-rigs-nats` | an event of an issue the scratch Dispatch creates is stored under `notifications.dispatch.issue.<key>.>` within 2 minutes |
 | `the-daemon-restarts-on-its-port-and-the-shim-binds-again` | after the daemon stops and boots again on its own API port, a connection of the launch's boot token opened after the stop has a `hello_ack`, the claim is `ready` or `idle`, and the daemon's own connection to the shim answers `GetState` |
 | `the-front-blocks-and-lets-through-a-sessions-registrations` | the front refuses a registration of the session within 3 minutes of the block, and once it lets them through the listener's `last_seen` for the session passes that moment within 3 minutes |
-| `the-controller-runs-in-its-own-window-and-holds-its-role` | the controller's launch is in window `controller`, from `<state>/controller`; its claim's session holds the controller's role, `live`, and the step holds that one session through its reads: within 3 minutes the daemon records that session for the claim and it has a row of the listener's own session list, `live` and seen since the daemon's latest boot, which the note quotes; the listener stored the first `tick` once for that session (`noticesFor`), marked with an outbox key; and within 10 minutes one Envoy card of that session's transcript names that tick's listener event id (the controller's plugin shows a daemon notice as Envoy delivered it), where a claim that names another session by then fails the step at `tick-delivery` |
+| `the-controller-runs-in-its-own-window-and-holds-its-role` | the controller launches in window `controller` from `<state>/controller`, and the listener lists its registered session as the live role holder. A reconciliation pass commits after that registration without a pending or delivered controller tick. A `tree-stalled` notice queued through the daemon's outbox is stored once for the same session with an outbox key, and within 10 minutes one Envoy card in its transcript names the stored event ID. |
 | `the-teardown-reader-names-the-rigs-processes` | `marked_processes`, run through bash from the driver, names the listener, the nats-server, and each pane's shim and its Oh My Pi, each found apart from that read |
 | `a-killed-process-group-leaves-no-process` | within 10 s of `killGroup` on the implementer's current launch, `marked_processes` names neither its shim nor its Oh My Pi, each held to its pid and start time; it reads nothing of how the daemon answers the death |
 

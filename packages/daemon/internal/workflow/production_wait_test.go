@@ -437,14 +437,14 @@ func TestTheDailyTurnNamesEachTermThatStands(t *testing.T) {
 			}
 			rig.mergeRoot()
 			tc.setUp(t, rig)
-			rig.fact(intake.ControllerTick{})
-			rig.fact(intake.ControllerTick{})
+			rig.fact(intake.ReconcileTick{})
+			rig.fact(intake.ReconcileTick{})
 			told := noticesOfKind(t, rig.pool, waitRoot, "close-wait-standing")
 			if len(told) != 1 || !strings.Contains(told[0].Reason, tc.says) {
 				t.Fatalf("close-wait-standing notices after two ticks in one day = %+v, want one saying %q", told, tc.says)
 			}
 			rig.now = rig.now.Add(24 * time.Hour)
-			rig.fact(intake.ControllerTick{})
+			rig.fact(intake.ReconcileTick{})
 			if told := noticesOfKind(t, rig.pool, waitRoot, "close-wait-standing"); len(told) != 2 {
 				t.Fatalf("close-wait-standing notices after a tick the next day = %+v, want two", told)
 			}
@@ -454,10 +454,10 @@ func TestTheDailyTurnNamesEachTermThatStands(t *testing.T) {
 		rig := newWaitRig(t, "")
 		mergedRoot(t, rig)
 		rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge)))
-		rig.fact(intake.ControllerTick{})
+		rig.fact(intake.ReconcileTick{})
 		rig.now = rig.now.Add(24 * time.Hour)
 		rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: "LEGION-300", Status: "backlog"}}, passing("c-after", waitRootMerge)))
-		rig.fact(intake.ControllerTick{})
+		rig.fact(intake.ReconcileTick{})
 		told := noticesOfKind(t, rig.pool, waitRoot, "close-wait-standing")
 		if len(told) != 2 || strings.Contains(told[1].Reason, "c-after") || !strings.Contains(told[1].Reason, "LEGION-300") {
 			t.Fatalf("the second day's notice = %+v, want it to name LEGION-300 and not c-after, which passes now", told)
@@ -845,7 +845,7 @@ func TestNoTimerOpensALookAfterNotRun(t *testing.T) {
 	rig.lastLook(waitRoot)
 	rig.report(waitRoot, 2, "pending", "the check is due after the bound", nil)
 	rig.now = rig.now.Add(24 * time.Hour)
-	rig.fact(intake.ControllerTick{})
+	rig.fact(intake.ReconcileTick{})
 	if check := rig.check(waitRoot); check.Open() || check.Looks != 2 {
 		t.Fatalf("the check a day after not_run = %+v, want it closed at look 2", check)
 	}
@@ -883,7 +883,7 @@ func TestProductionOnlyWaitIsVisibleAndReconciled(t *testing.T) {
 		if err != nil || !strings.Contains(document, waitRootMerge) || !strings.Contains(document, "not_run") {
 			t.Fatalf("close-wait.md = %q, %v; want it to name the production check's merge and not_run", document, err)
 		}
-		rig.fact(intake.ControllerTick{})
+		rig.fact(intake.ReconcileTick{})
 		told := noticesOfKind(t, rig.pool, waitRoot, "close-wait-standing")
 		if len(told) != 1 || !strings.Contains(told[0].Reason, "closed as not_run") || !strings.Contains(told[0].Reason, "Its way out is") {
 			t.Fatalf("the daily notice = %+v, want it to name the production check, not_run, and its way out", told)
@@ -894,7 +894,7 @@ func TestProductionOnlyWaitIsVisibleAndReconciled(t *testing.T) {
 		mergedRoot(t, rig)
 		rig.seedCheck(waitRoot, waitGeneration-1, waitRootMerge, record.CheckRecorded)
 		rig.ranOut(waitRoot, "close_read")
-		rig.fact(intake.ControllerTick{})
+		rig.fact(intake.ReconcileTick{})
 		if got := rig.rows(waitRoot, "close_read"); got != 1 {
 			t.Fatalf("close_read rows after the turn = %d, want one", got)
 		}

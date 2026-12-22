@@ -85,7 +85,7 @@ func TestNothingAPersonStoppedIsStarted(t *testing.T) {
 		lifecyclesBefore[key] = lifecycleRows(t, pool, key)
 	}
 
-	applyFact(t, pool, admission, "tick", intake.ControllerTick{})
+	applyFact(t, pool, admission, "tick", intake.ReconcileTick{})
 
 	if got := snapshot(t, pool, append(stopped, labelOffMember)...); !reflect.DeepEqual(got, before) {
 		t.Fatalf("the records after the pass = %#v, want them as they stood, %#v: the daemon starts nothing a person stopped", got, before)

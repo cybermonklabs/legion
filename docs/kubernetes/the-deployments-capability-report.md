@@ -123,10 +123,9 @@ dispatch://LEGION-629; `github`: dispatch://LEGION-631; the other four: dispatch
 A process measures at most three times.
 So a session whose three measurements all fell in a Dispatch, GitHub or search-provider outage reads open until its next boot.
 
-The report appears in four places.
+The report appears in three places.
 The daemon's log: at each ready that carries a report, one `capabilities: session reported` line (`claim`, `role`, `issue`, `locator`, `incarnation`, `elapsedMs` and the `rows` as JSON) and one `capability <name> is open: <fact>` warning per row the session's check failed, the session in the same attributes;
-and one warning per open row at boot and again at the first controller tick after the set of open rows changed (the tick asks only when it wakes the controller
-— one registered, no tick pending — and the broker login reaching `issued` and a live session's report of a row its check failed are the changes a running daemon sees), as `capability <name> is open: <detail>; to record a decision, add to legion.yaml:
+and one warning per open row at boot and at the first reconciliation tick after the set of open rows changes, as `capability <name> is open: <detail>; to record a decision, add to legion.yaml:
 capabilities.decided.<name>: "<reason>"` on a deployment row and `capability <name> is open: pod
 <sandbox>/<container> (<role>, <issue>): <fact>` — the row's rendered detail — on a live one.
 `legion state --json`: under `capabilities` every row as `{name, status, detail, decision?,
@@ -138,7 +137,6 @@ the image rows are `present` once the probe passed and `unchecked` before it or 
 compare its `incarnation` with the claim's `locator.incarnation` to tell the running process's report from a predecessor's.
 A plugin from contract 25 to 212 accepts only `configuration` or `boot` as a `source`, and refuses the whole state for any other word.
 So a caller below contract 213 is served each row whose `source` is `caches` without its `source`, with every other field of the row (`withoutUnadmittedCapabilitySources` in `internal/api/shaping.go`), where a value follows the contract the caller states in `Legion-Plugin-Contract`, else the lowest contract its pod's claims record.
-The controller's `tick` notice, whose `openCapabilities` names the open rows, live rows beside the deployment gaps, so the day's report names each (the controller's role prompt).
 And `legion config check`, which prints after its OK line the rows the file alone leaves open.
 Nothing refuses to start over a gap: a daemon that would not run its pods would itself keep workers from working, so a deployment gap is the operator's to close or to decide, by name and with the reason, and a live gap is the session's environment to fix.
 The example `legion.yaml` (`deploy/kubernetes/daemon/legion.yaml.example`) leaves its `resources` block commented out, so the daemon's defaults reserve CPU and memory for every role, and decides `secrets`.

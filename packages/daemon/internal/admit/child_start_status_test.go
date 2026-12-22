@@ -84,7 +84,7 @@ func TestAChildPromotedByALaterPassTellsDispatchItIsInProgress(t *testing.T) {
 			waiting, statusWritesOf(t, pool, cfFirst))
 	}
 
-	applyFact(t, pool, quiet(t, 3), "tick-with-room", intake.ControllerTick{})
+	applyFact(t, pool, quiet(t, 3), "tick-with-room", intake.ReconcileTick{})
 	promoted := issue(t, pool, cfFirst)
 	if promoted.Phase != phase.Planning || promoted.Status != "in_progress" {
 		t.Fatalf("the child the later pass promoted = %#v, want it planning and in_progress", promoted)

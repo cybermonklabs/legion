@@ -26,31 +26,38 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// A root in triage is the controller's to triage once it is handed to Legion, so an observation of
-// the unrecorded root that carries the label wakes the controller: its creation with the label, or
-// the edit that adds it, since the dashboard creates an issue without labels. A root in triage
-// without the label is someone else's and wakes nobody. The stream's redelivery of an event adds
-// nothing, and the root is not recorded.
-func TestAnUnrecordedRootInTriageWakesTheControllerWhenItCarriesTheLabel(t *testing.T) {
+func TestATriageRootQueuesNoNotice(t *testing.T) {
 	t.Parallel()
+	const waiting = "LEGION-WAITING"
 	pool := migratedPool(t)
-	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	admission := quiet(t, 1)
+	registerController(t, pool)
 
-	apply(t, pool, admission, "created-unlabeled", intake.DispatchIssue{Key: "LEGION-300", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.created", Status: "triage", Title: "New", Rank: "A", HandedOver: false}, engineStub{})
+	applyMirrored(t, pool, admission, "created-unlabeled", intake.DispatchIssue{Key: "LEGION-300", ResolvedRepo: "acme/widgets",
+		Seq: 1, Type: "issue.created", Status: "triage", Title: "New", Rank: "A"}, engineStub{})
 	assertEffects(t, pool, nil)
+	seedWaiting(t, pool, waiting, "C")
+	seedMirror(t, pool, waiting, "todo")
+	seedFixtureRank(t, pool, admission)
 
-	labeled := intake.DispatchIssue{Key: "LEGION-300", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "triage", Title: "New", Rank: "A", HandedOver: true}
-	apply(t, pool, admission, "labeled", labeled, engineStub{})
-	apply(t, pool, admission, "labeled", labeled, engineStub{})
-	apply(t, pool, admission, "created-labeled", intake.DispatchIssue{Key: "LEGION-305", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.created", Status: "triage", Title: "Handed over at creation", Rank: "B", HandedOver: handed}, engineStub{})
-	assertEffects(t, pool, []effect{
-		{kind: record.OutboxKindControllerNotice, issue: "LEGION-300", payload: record.ControllerNotice{Kind: record.TriageNotice}},
-		{kind: record.OutboxKindControllerNotice, issue: "LEGION-305", payload: record.ControllerNotice{Kind: record.TriageNotice}},
-	})
+	labelled := intake.DispatchIssue{Key: "LEGION-300", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
+		Status: "triage", Title: "New", Rank: "A", HandedOver: handed, LabelSetter: "session"}
+	applyMirrored(t, pool, admission, "labelled", labelled, engineStub{})
+	applyMirrored(t, pool, admission, "labelled", labelled, engineStub{})
+	applyMirrored(t, pool, admission, "created-labelled", intake.DispatchIssue{Key: "LEGION-305", ResolvedRepo: "acme/widgets",
+		Seq: 1, Type: "issue.created", Status: "triage", Title: "Label with no known setter", Rank: "B", HandedOver: handed}, engineStub{})
+
+	assertSlots(t, pool, []record.Slot{{Issue: waiting, Index: 0, AdmittedAt: fixedNow}})
 	assertWaiting(t, pool, nil)
-	if got := maybeIssue(t, pool, "LEGION-300"); got != nil {
-		t.Fatalf("the root in triage was recorded: %#v", got)
+	for _, key := range []string{labelled.Key, "LEGION-305"} {
+		if got := maybeIssue(t, pool, key); got != nil {
+			t.Fatalf("the triage root %s was recorded: %#v", key, got)
+		}
+		if writes := statusWritesOf(t, pool, key); len(writes) != 0 {
+			t.Fatalf("the triage root %s has status writes: %#v", key, writes)
+		}
 	}
+	assertControllerNotices(t, pool, nil)
 }
 
 // A person's legion label on an unrecorded root in triage is the handover itself: the daemon
@@ -269,9 +276,7 @@ func TestTakingTheLabelOffAWaitingRootDequeuesItButStopsNoRunningTree(t *testing
 	// and the controller is woken about the free slot.
 	apply(t, pool, admission, "active-done", intake.DispatchIssue{Key: "LEGION-ACTIVE", ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "done", Title: "active", Rank: "A"}, engineStub{})
 	assertSlots(t, pool, nil)
-	assertEffects(t, pool, []effect{
-		{kind: record.OutboxKindControllerNotice, issue: "LEGION-ACTIVE", payload: record.ControllerNotice{Kind: record.SlotFreeNotice}},
-	})
+	assertEffects(t, pool, nil)
 
 	apply(t, pool, admission, "next-labeled", intake.DispatchIssue{Key: "LEGION-NEXT", ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "todo", Title: "next", Rank: "B", HandedOver: handed}, engineStub{})
 	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-NEXT", Index: 0, AdmittedAt: fixedNow}})

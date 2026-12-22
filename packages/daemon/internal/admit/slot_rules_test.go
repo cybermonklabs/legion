@@ -294,7 +294,7 @@ func TestSlotPerPhase(t *testing.T) {
 		t.Helper()
 		phases, claims, statuses := issuePhases(t, pool), claimStates(t, pool), dispatchStatuses(t, pool)
 
-		applyFact(t, pool, admission, eventID, intake.ControllerTick{})
+		applyFact(t, pool, admission, eventID, intake.ReconcileTick{})
 
 		for key, stood := range issuePhases(t, pool) {
 			if stood != phases[key] {
@@ -374,7 +374,7 @@ func TestATreeHoldsOneRowForEachIssueTheDaemonHasStarted(t *testing.T) {
 			Rank: string(rune('B' + i)), LastDispatchSeq: 2})
 	}
 
-	applyFact(t, pool, admission, "released", intake.ControllerTick{})
+	applyFact(t, pool, admission, "released", intake.ReconcileTick{})
 
 	for _, child := range children {
 		if got := issue(t, pool, child); got.Phase != phase.Planning {
@@ -391,7 +391,7 @@ func TestATreeHoldsOneRowForEachIssueTheDaemonHasStarted(t *testing.T) {
 
 	assertWaiting(t, pool, []string{"LEGION-1"})
 
-	applyFact(t, pool, admission, "root-implementing", intake.ControllerTick{})
+	applyFact(t, pool, admission, "root-implementing", intake.ReconcileTick{})
 
 	assertRowHolders(t, pool, "LEGION-1", "LEGION-2", "LEGION-3", "LEGION-4")
 	delivered := false

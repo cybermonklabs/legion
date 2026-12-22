@@ -726,10 +726,9 @@ var basisNoticeKinds = []NoticeKind{"basis-ended", "basis-changes-requested", "r
 // kind, and the one list of what a controller notice may be: a ControllerNotice of a kind no row
 // classes is refused when its row is built or decoded (validateOutboxPayload).
 //
-// A wake is a kind the controller's job acts on: admission and the tick, a person's decision on
-// a parked tree, the operator's pause and resume, a stopped tree or root architect, the intake's
-// give-ups, a tree root architect whose claim failed (`worker-died`, workflow's claimFailed), a
-// disk no architect will hear of (the daemon's tellControllerOfKeptPod), a pod no path can read,
+// The table still decodes retired wakes so that the outbox can settle older rows.
+// A current wake includes a person's decision on a parked tree, a stopped tree, the intake's
+// give-ups, a disk no architect will hear of (the daemon's tellControllerOfKeptPod), or a pod no path can read,
 // whose notice gives the controller its steps for that pod (WorkspaceNoReaderNotice, the
 // daemon's noReaderControllerSteps), an update round held past its bound, whose holds the
 // controller lifts or names to the operator

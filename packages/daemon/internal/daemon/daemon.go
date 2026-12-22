@@ -710,11 +710,10 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		boot, cancelAfterModelFallback = bootBudget(ctx)
 		defer cancelAfterModelFallback()
 	}
-	// The deployment's capability report: a gap is logged here, shown in
-	// `legion state` and named to the controller on every tick, and never refused.
+	// A capability gap is logged at boot and remains readable in legion state.
 	s.reportCapabilities()
 	if workflow != nil {
-		workflow.admission.ReportCapabilities(s.reportCapabilities)
+		workflow.reconcileCapabilities = func() { s.reportCapabilities() }
 		// This release's one-time rename pass (renameAtBoot), after
 		// supervision opened and the worker image passed its probe, so the runtime answers which
 		// issues' pods it holds, and before the consumers open, so no fact and no launch reads a

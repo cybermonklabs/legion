@@ -192,15 +192,8 @@ func reportsOfClaims(reports []capabilities.Report, claims []supervise.Claim) ma
 	return own
 }
 
-// reportCapabilities names the deployment capabilities with no decision, in the table's order, and
-// logs the report whenever that set differs from the one last logged: once at boot, and again from
-// a controller tick that finds it changed (admit.Admission.ReportCapabilities asks only when the
-// tick queues a wake: a controller is registered and no tick notice is pending) — the broker's
-// login reaching issued, a live session's report of a row its check failed (capabilityReported),
-// and a repository cache's last health read starting or ceasing to carry a failure for lack of
-// space (caches) are the changes a running daemon sees — so a gap is logged at boot and at the
-// first tick after a change, never on every tick, and never between ticks. The names are the
-// tick notice's openCapabilities, which carry a cache that ran out of room to the controller.
+// reportCapabilities logs at boot and at the first reconciliation tick after the open set
+// changes. Repeating warnings on every tick would hide changes among unchanged gaps.
 func (s *supervision) reportCapabilities() []string {
 	d := s.deployment()
 	open := d.Open()

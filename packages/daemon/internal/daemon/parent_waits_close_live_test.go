@@ -265,7 +265,7 @@ func (r *parentWaitsCloseLive) tick(observed ...intake.IssueStatus) {
 	r.t.Helper()
 	r.ticks++
 	id := fmt.Sprintf("%s-close-echo-tick-%d", r.cfg.Project, r.ticks)
-	result, err := r.apply(context.Background(), "controller", id, intake.ControllerTick{Observed: observed})
+	result, err := r.apply(context.Background(), "controller", id, intake.ReconcileTick{Observed: observed})
 	if err != nil || result.Refusal != nil {
 		r.t.Fatalf("apply the real controller/admission pass %s: %+v, %v", id, result, err)
 	}

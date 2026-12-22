@@ -450,5 +450,5 @@ func finish(t *testing.T, pool *store.Pool, records record.Store, key string) {
 // answers the rank read the pass asks for, as the daemon's reader does.
 func tick(t *testing.T, pool *store.Pool, handlers []intake.Handler, eventID string) {
 	t.Helper()
-	applyFact(t, pool, "controller", eventID, intake.ControllerTick{}, handlers...)
+	applyFact(t, pool, "controller", eventID, intake.ReconcileTick{}, handlers...)
 }

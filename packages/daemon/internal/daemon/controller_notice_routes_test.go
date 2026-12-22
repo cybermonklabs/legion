@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/credential"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -51,6 +52,90 @@ func routedOutbox(t *testing.T, logged *bytes.Buffer, now func() time.Time) (*ou
 	return runner, listener
 }
 
+func TestAPendingBoardWakeFromAnOlderBuildIsFinishedUnsent(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []record.NoticeKind{
+		record.TickNotice, record.TriageNotice, record.TodoNotice, record.SlotFreeNotice,
+		record.ProjectPausedNotice, record.ProjectResumedNotice, "worker-died",
+	} {
+		t.Run(string(kind), func(t *testing.T) {
+			t.Parallel()
+			now := time.Now().UTC()
+			runner, listener := routedOutbox(t, &bytes.Buffer{}, func() time.Time { return now })
+			notice := record.ControllerNotice{Kind: kind}
+			if kind == "worker-died" {
+				notice.Role, notice.Reason = claim.RoleArchitect, "the root process ended"
+			}
+			if kind == record.ProjectPausedNotice || kind == record.ProjectResumedNotice {
+				notice.Pause = &record.ProjectPause{ID: 1, By: record.PauseActor{Kind: record.PauseByOperator}, At: now.Add(-time.Minute)}
+				if kind == record.ProjectPausedNotice {
+					notice.Pause.Reason = "maintenance"
+				}
+			}
+			enqueueOutbox(t, runner.pool, runner.records, datedOutboxRow(t, "LEGION-1", notice, now.Add(-time.Minute)))
+			retiredID := noticeRowID(t, runner.pool)
+			if err := runner.RunOnce(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if got := listener.publishes(); len(got) != 0 {
+				t.Errorf("sent retired notice %s to the controller: %+v", kind, got)
+			}
+			if got := outboxRows(t, runner.pool); got != 0 {
+				t.Errorf("outbox has %d rows after settling retired row %d, want none", got, retiredID)
+			}
+			enqueueOutbox(t, runner.pool, runner.records, datedOutboxRow(t, "LEGION-1",
+				record.ControllerNotice{Kind: record.TreeStalledNotice, Reason: "the tree has not moved"}, now.Add(-time.Second)))
+			if err := runner.RunOnce(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if got := listener.publishes(); len(got) != 1 || got[0].Topic != controllerRoleTopic {
+				t.Errorf("published %+v, want only the retained tree-stalled route", got)
+			}
+		})
+	}
+}
+
+func TestADeadLetterSettlesOnlyItsExactRetiredControllerNotice(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := isolatedOutboxPool(t)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	for _, seed := range []struct {
+		id            int64
+		project, kind string
+	}{
+		{27, "LEGION", "tick"},
+		{28, "OTHER", "tick"},
+		{29, "LEGION", "tree-stalled"},
+	} {
+		payload, err := json.Marshal(map[string]string{"kind": seed.kind, "key": record.OutboxPublishKey(seed.id, now)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := store.RetainControllerNotice(ctx, pool, seed.project, seed.id, seed.project+"-1", payload, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var logged bytes.Buffer
+	handler := controllerNoticeDeadLetters{project: "LEGION", log: slog.New(slog.NewJSONHandler(&logged, nil))}
+	key := record.OutboxPublishKey(27, now)
+	for _, letter := range []struct{ id, key string }{
+		{"wrong-time", record.OutboxPublishKey(27, now.Add(time.Microsecond))},
+		{"foreign-project", record.OutboxPublishKey(28, now)},
+		{"still-active", record.OutboxPublishKey(29, now)},
+		{"retired", key},
+		{"retired", key},
+	} {
+		if _, err := intake.ApplyFact(ctx, pool, "envoy", letter.id, intake.ControllerNoticeDeadLetter{Key: letter.key}, handler); err != nil {
+			t.Fatalf("apply %s: %v", letter.id, err)
+		}
+	}
+	lines := loggedMessages(t, logged.String(), "retired controller notice settled from its dead letter")
+	if len(lines) != 1 || lines[0]["key"] != key || lines[0]["issue"] != "LEGION-1" || lines[0]["kind"] != "tick" {
+		t.Fatalf("settlements = %+v, want one for LEGION-1's old tick under %s", lines, key)
+	}
+}
+
 // alertLines are the alert lines among the JSON log entries of logged.
 func alertLines(t *testing.T, logged *bytes.Buffer) []map[string]any {
 	t.Helper()
@@ -71,7 +156,7 @@ func TestAControllerNoticeIsPublishedWithTheDaemonsOriginAndItsClass(t *testing.
 		notice        record.ControllerNotice
 		class         string
 	}{
-		{"controller-wake.json", "LEGION", record.ControllerNotice{Kind: record.TickNotice}, "wake"},
+		{"controller-wake.json", "LEGION-1", record.ControllerNotice{Kind: record.TreeStalledNotice, Reason: "the tree has not moved"}, "wake"},
 		{"controller-escalation.json", "LEGION-2", record.ControllerNotice{Kind: "held", Phase: phase.Implementing,
 			Reason: string(record.HoldEscalated), Escalation: "the plan needs a person's decision on the storage choice"}, "escalation"},
 		{"controller-architect-escalation.json", "LEGION-3", record.ControllerNotice{Kind: record.ArchitectEscalationNotice,
@@ -252,7 +337,7 @@ func TestARebuiltProjectsControllerIsToldItsWakesAndEscalations(t *testing.T) {
 		notice record.ControllerNotice
 		class  record.NoticeClass
 	}{
-		{"LEGION", record.ControllerNotice{Kind: record.TickNotice}, record.ClassWake},
+		{"LEGION-1", record.ControllerNotice{Kind: record.TreeStalledNotice, Reason: "the tree has not moved"}, record.ClassWake},
 		{"LEGION-2", record.ControllerNotice{Kind: "held", Phase: phase.Implementing, Reason: string(record.HoldEscalated),
 			Escalation: "the plan needs a person's decision on the storage choice"}, record.ClassEscalation},
 		{"LEGION-3", record.ControllerNotice{Kind: record.ArchitectEscalationNotice, Role: claim.RoleArchitect,
@@ -306,9 +391,9 @@ func TestControllerNoticeReadReturnsOnlyTheDaemonsOwnProjectNotice(t *testing.T)
 	t.Parallel()
 	clock := time.Now().UTC()
 	runner, listener := routedOutbox(t, &bytes.Buffer{}, func() time.Time { return clock })
-	const reason = "Review the next admission batch"
-	enqueueOutbox(t, runner.pool, runner.records, datedOutboxRow(t, "LEGION",
-		record.ControllerNotice{Kind: record.TickNotice, Reason: reason}, time.Date(2026, 11, 30, 4, 0, 0, 0, time.UTC)))
+	const reason = "the tree has not moved"
+	enqueueOutbox(t, runner.pool, runner.records, datedOutboxRow(t, "LEGION-1",
+		record.ControllerNotice{Kind: record.TreeStalledNotice, Reason: reason}, time.Date(2026, 11, 30, 4, 0, 0, 0, time.UTC)))
 	if err := runner.RunOnce(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -354,7 +439,7 @@ func TestControllerNoticeReadReturnsOnlyTheDaemonsOwnProjectNotice(t *testing.T)
 				if err := json.Unmarshal(answer.Notice, &notice); err != nil {
 					t.Fatal(err)
 				}
-				if answer.Issue != "LEGION" || notice.Reason != reason {
+				if answer.Issue != "LEGION-1" || notice.Reason != reason {
 					t.Fatalf("read notice: got issue %q and reason %q", answer.Issue, notice.Reason)
 				}
 				testgolden.Check(t, filepath.Join("..", "..", "..", "contracts", "fixtures", "daemon-api", "controller-notice.json"),

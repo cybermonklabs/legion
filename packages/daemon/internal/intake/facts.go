@@ -1149,7 +1149,7 @@ func (p DispatchConsumerPosition) Reached(target int64) bool {
 // IssueStatus is one issue as Dispatch shows it now: its key, the project that key names, its
 // status, the keys it says it is blocked by, its Dispatch parent, its labels, its board rank and
 // the Dispatch sequence that view stands at. The periodic turn's re-read carries them on its
-// ControllerTick, as a listing does (blockers.Observed), and blockers.Mirror writes each as one
+// ReconcileTick, as a listing does (blockers.Observed), and blockers.Mirror writes each as one
 // reading of all five values: each value keeps the sequence of the reading that wrote it, and a
 // reading changes it only at a higher sequence or where no reading wrote it
 // (record.PutDispatchIssue), so a view older than an event already applied changes nothing that
@@ -1208,26 +1208,19 @@ type TodoSource struct {
 	Change *StatusChange
 }
 
-// ControllerTick is the daemon's periodic wake for the project's controller, applied as a
-// synthetic fact every `controller_wake_interval_seconds` and never decoded from an event. Three
-// handlers act on it, in the order the daemon wires them (the workflow runtime's openWorkflow):
-// blockers.Mirror writes what the tick's own Dispatch read saw, the workflow engine records each
-// todo reading whose source proves it a closed member's stale todo (workflow.Engine.keepStaleTodo)
-// and runs its status repair (workflow.Engine.correctStatuses), and admission decides whether to
-// wake the controller (admit.Admission.wakeController and its callers).
-type ControllerTick struct {
-	// Observed is what the turn's own re-read of Dispatch saw: the issues anything is currently
-	// waiting on, as Dispatch answers for them now (workflowRuntime.tickController reads them
-	// before the fact is applied, since no handler may perform I/O). The mirror handler writes
-	// them, ahead of the handlers that judge from the mirror in this same transaction, so a
-	// blocker whose closing event never arrived is caught here — at the cost of one wake interval
-	// rather than standing until the next boot's listing. Empty is the tick as it always was: an
-	// ordinary wake that writes nothing, which is almost every turn, and also what a failed read
-	// leaves.
+// ReconcileTick is a synthetic fact applied every controller_wake_interval_seconds. The mirror
+// writes its observations before the workflow and admission handlers judge from them.
+type ReconcileTick struct {
+	// Observed carries readings made before the transaction so that a blocker whose closing
+	// event never arrived can be caught on this pass rather than at next boot.
 	Observed []IssueStatus
 }
 
-func (ControllerTick) namedIssue() (string, bool) { return "", false }
+func (ReconcileTick) namedIssue() (string, bool) { return "", false }
+
+type ControllerNoticeDeadLetter struct{ Key string }
+
+func (ControllerNoticeDeadLetter) namedIssue() (string, bool) { return "", false }
 
 // EntrySweep is the daemon's periodic convergence of the phase entries, applied as a synthetic
 // fact every entrySweepInterval by the workflow runtime's own ticker (internal/daemon's

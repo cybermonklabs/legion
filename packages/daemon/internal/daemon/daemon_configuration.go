@@ -82,12 +82,9 @@ type overrides struct {
 	// stopBudget.
 	stopBudget time.Duration
 	// controllerFirstWake is how soon after the workflow runtime starts it applies its first
-	// controller tick (workflowRuntime.controllerFirstWake); zero is firstControllerTick.
+	// reconciliation tick. Zero uses firstReconcileTick.
 	controllerFirstWake time.Duration
-	// controllerTicks, when not nil, is the moments the workflow runtime applies a controller tick
-	// at, in place of its first wake and its interval's ticker (workflowRuntime.tickController): a
-	// whole-daemon test sends one to run one real tick when it chooses, and none runs otherwise.
-	// nil, in production, is the timers.
+	// controllerTicks replaces both production timers with test-controlled reconciliation ticks.
 	controllerTicks <-chan time.Time
 	// keptSweepTicks, when not nil, is the moments the intake's deletion pass of kept facts runs at
 	// (intake.ConsumerSpec.KeptSweepTicks), one pass per moment and none else, in place of its

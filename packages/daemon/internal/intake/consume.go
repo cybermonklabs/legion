@@ -106,8 +106,9 @@ func HandlerLimitFor(ackWait time.Duration) (limit time.Duration, derived bool) 
 // and the repositories GitHub intake hears at boot (SetRepositories changes them at runtime);
 // intake owns only the fixed stream and consumer identities.
 type ConsumerSpec struct {
-	Project      string
-	Repositories []ghrepo.Repository
+	Project           string
+	ControllerReports bool
+	Repositories      []ghrepo.Repository
 	// RankWatch reports whether an issue of another project or one of its blockers matters
 	// to admission's rank read. Nil leaves other projects' issues untouched.
 	RankWatch func(key string, blockers []string) bool
@@ -478,12 +479,17 @@ func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool store.TxPoo
 	if err != nil {
 		return nil, fmt.Errorf("open the GitHub durable consumer: %w", err)
 	}
-	consumers.wake, err = consumers.open(ctx, jetstream.ConsumerConfig{
+	wakeConfig := jetstream.ConsumerConfig{
 		Durable:       WakeConsumerName(spec.Project),
 		FilterSubject: legionWakeSubject,
 		AckPolicy:     jetstream.AckExplicitPolicy,
 		AckWait:       spec.AckWait,
-	})
+	}
+	if spec.ControllerReports {
+		wakeConfig.FilterSubject = ""
+		wakeConfig.FilterSubjects = []string{legionWakeSubject, controllerReportSubject(spec.Project)}
+	}
+	consumers.wake, err = consumers.open(ctx, wakeConfig)
 	if err != nil {
 		return nil, fmt.Errorf("open the listener wake durable consumer: %w", err)
 	}

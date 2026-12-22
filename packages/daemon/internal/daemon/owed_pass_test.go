@@ -210,7 +210,7 @@ func wantEventID(t *testing.T, apply owedPassApply, boot string, count uint64, e
 // internal/clock's fake, with a counting fact applier in place of intake.ApplyFact.
 func TestTheOwedPassTimer(t *testing.T) {
 	t.Parallel()
-	const tick = "intake.ControllerTick"
+	const tick = "intake.ReconcileTick"
 
 	t.Run("1: with nothing owed, an hour passes and nothing applies", func(t *testing.T) {
 		t.Parallel()
@@ -652,7 +652,7 @@ func TestTheOwedPassTimer(t *testing.T) {
 func TestFailedPassAndRecoveryBothCountInNextRest(t *testing.T) {
 	t.Parallel()
 	r := newOwedPassRig(t, "boot-a")
-	r.passed("intake.ControllerTick", 0, 0)
+	r.passed("intake.ReconcileTick", 0, 0)
 	r.clock.Advance(time.Hour)
 	r.answerWith(func(n int, apply owedPassApply) (intake.Result, error) {
 		if n == 1 {
@@ -715,7 +715,7 @@ func TestAnOwedPassIsAppliedAfterTheRestOnTheWholeDaemon(t *testing.T) {
 		return records.PutRankState(ctx, tx, "LEGION", record.RankState{Unread: &record.RankUnread{Reason: record.RankReasonNoRoute, Since: time.Now()}})
 	})
 	// The last pass before the event: a controller tick's, over a project with nothing in it.
-	r.applyUnsettled(t, "controller", "tick", intake.ControllerTick{})
+	r.applyUnsettled(t, "controller", "tick", intake.ReconcileTick{})
 	// A root waiting for the one slot, recorded with no pass after it.
 	r.waiting(t, root, "A")
 	r.mirror(t, root, "todo")
@@ -745,7 +745,7 @@ func TestAnOwedPassIsAppliedAfterTheRestOnTheWholeDaemon(t *testing.T) {
 		t.Fatalf("admission wrote %d pass lines, want the tick's and the owed pass's: %v", len(lines), lines)
 	}
 	tick, owed := passes[0], passes[1]
-	if tick["fact"] != "intake.ControllerTick" || tick["owed"] != false || tick["admitted"] != float64(0) {
+	if tick["fact"] != "intake.ReconcileTick" || tick["owed"] != false || tick["admitted"] != float64(0) {
 		t.Fatalf("the first pass line is %v, want the tick's, owed false, admitting nothing", tick)
 	}
 	if owed["fact"] != "intake.OwedPass" || owed["owed"] != true || owed["paid"] != float64(1) || owed["admitted"] != float64(1) {
@@ -835,7 +835,7 @@ func TestATaskConfirmationOwesItsPass(t *testing.T) {
 			values ($1, 'outbox:7', 'Decompose it.', now(), 1, 'admitted')`, token)
 		return err
 	})
-	r.applyUnsettled(t, "controller", "tick", intake.ControllerTick{})
+	r.applyUnsettled(t, "controller", "tick", intake.ReconcileTick{})
 	if got := readIssue(t, r.pool, root); got.Phase != phase.Admitted {
 		t.Fatalf("root phase before confirmation = %s, want admitted", got.Phase)
 	}

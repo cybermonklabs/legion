@@ -30,21 +30,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// A planner whose launches run out holds its issue, and the hold is its architect's alone: the
-// architect's role topic takes the held and worker-died notices once each, the held one carrying
-// the failure that held the issue, and the controller's role topic takes neither, because the
-// controller's skill does nothing for a hold its architect has not escalated
-// (#4065).
-//
-// A tree architect whose own launches run out is the case the controller still hears, from an
-// outbox row of its own that workflow's claimFailed writes beside the architect's row, once the
-// registered controller session holds the controller's role live. Here the listener refuses the
-// controller's role topic twice first, as a stream outage answers: only the controller's row
-// retries, so the architect's topic is sent the worker-died once however long the controller's
-// topic keeps failing, and every try carries the one key the controller's subscriber dedupes on.
-// The controller's copy carries the failure record in place of the architect's reason, without
-// the row's routing.
-func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResendTheArchitects(t *testing.T) {
+func TestAWorkerLaunchFailureReachesOnlyTheArchitect(t *testing.T) {
 	t.Parallel()
 	listener := newNoticeListener()
 	server := httptest.NewServer(listener)
@@ -234,40 +220,26 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 	})
 	runningTree(failed, treelifecycle.AuthorityOperator)
 	died := "worker-died on " + failed
-	listener.refuseFirstOf(controllerTopic, died, 2)
 	if status, body := d.request(http.MethodPost, "/legion/v1/operator/claims", api.SpawnRequest{Tree: failed, Issue: failed, Role: claim.RoleArchitect, Prompt: "Reply ready and wait."}, true); status != http.StatusInternalServerError || !strings.Contains(string(body), "pane launch failed") {
 		t.Fatalf("spawn the architect = %d %s, want its one launch refused", status, body)
 	}
-	testwait.Eventually(t, "every notice row of the failed architect finished and the controller's copy taken", func() bool {
-		return rowsOf(failed) == 0 && len(named(listener.acceptedOn(controllerTopic), died)) == 1
+	architect := architectTopic(failed)
+	testwait.Eventually(t, "the architect took its failure and the outbox finished its row", func() bool {
+		return rowsOf(failed) == 0 && len(named(listener.acceptedOn(architect), died)) == 1
 	})
-	if onArchitect := listener.acceptedOn(architectTopic(failed)); len(onArchitect) != 1 || onArchitect[0].Message != "worker-died on "+failed {
-		t.Fatalf("the architect's role topic took %+v, want the worker-died once however often the controller's topic refused", onArchitect)
+	attempts := append(named(listener.refusedOn(controllerTopic), died), named(listener.acceptedOn(controllerTopic), died)...)
+	if len(attempts) != 0 {
+		t.Fatalf("the controller received attempts for %s: %+v", died, attempts)
 	}
-	refused, taken := named(listener.refusedOn(controllerTopic), died), named(listener.acceptedOn(controllerTopic), died)[0]
-	if len(refused) != 2 {
-		t.Fatalf("the controller's topic refused %d publishes, want the 2 it was set to refuse", len(refused))
-	}
-	for _, try := range refused {
-		if try.DedupeKey != taken.DedupeKey {
-			t.Fatalf("a refused try carried key %q and the taken one %q, want one key across the row's tries", try.DedupeKey, taken.DedupeKey)
-		}
-	}
-	if taken.Message != "worker-died on "+failed {
-		t.Fatalf("the controller took %+v, want worker-died on %s", taken, failed)
-	}
+	taken := named(listener.acceptedOn(architect), died)[0]
 	payload = record.Notice{}
 	if err := json.Unmarshal([]byte(taken.Payload), &payload); err != nil {
-		t.Fatalf("decode the controller's payload %q: %v", taken.Payload, err)
+		t.Fatalf("decode the architect's payload %q: %v", taken.Payload, err)
 	}
-	// The controller's copy of the tree architect's own worker-died carries the failure record, as
-	// the planner's hold above carries it to its architect, so its reason leaves out the sentence
-	// the record's detail holds (workflow's deathReason); the launch recorded no pod end, so the
-	// reason is empty.
-	wantController := record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: phase.Planning, Failure: want.Failure}
-	if !reflect.DeepEqual(payload, wantController) {
-		t.Fatalf("the controller's payload = %+v with failure %+v, want %+v with failure %+v",
-			payload, payload.Failure, wantController, wantController.Failure)
+	if payload.Kind != "worker-died" || payload.Role != claim.RoleArchitect ||
+		payload.Phase != phase.Planning || !reflect.DeepEqual(payload.Failure, want.Failure) {
+		t.Fatalf("the architect's payload = %+v with failure %+v, want planning worker-died with failure %+v",
+			payload, payload.Failure, want.Failure)
 	}
 }
 

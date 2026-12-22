@@ -221,9 +221,8 @@ func copyFinished(ctx context.Context, t *testing.T, tx pgx.Tx) {
 // runs admission under the one fact lock, so a pass that read every record would cost more with
 // each tree the project finishes, until the consumers fall behind Dispatch and GitHub. Each kind
 // of fact the daemon applies all day — a pull request opened, pushed to, settled and reviewed, an
-// observation of a running root, one of an issue nobody handed to Legion (which asks whether a
-// slot stands free), and the controller tick — reads the same statements and the same rows with
-// 10,000 finished records as with none.
+// observation of a running root, an unlabelled issue moving to todo, and the reconciliation
+// tick — reads the same statements and rows with 10,000 finished records as with none.
 func TestAFactReadsAsManyRowsWhateverNumberOfFinishedRecordsTheProjectKeeps(t *testing.T) {
 	t.Parallel()
 	branch := "legion/" + runningChild(0)
@@ -242,7 +241,7 @@ func TestAFactReadsAsManyRowsWhateverNumberOfFinishedRecordsTheProjectKeeps(t *t
 			Title: slottedKey(0), Rank: "M", HandedOver: handed, ResolvedRepo: "acme/widgets"}},
 		{"an issue nobody handed to Legion moved to todo", "dispatch", intake.DispatchIssue{Key: "LEGION-9", Seq: 5, Type: "issue.updated", Status: "todo",
 			Title: "someone else's", Rank: "Z", ResolvedRepo: "acme/widgets"}},
-		{"the controller tick", "controller", intake.ControllerTick{}},
+		{"the reconciliation tick", "controller", intake.ReconcileTick{}},
 	}
 	type cost struct{ statements, rows int64 }
 	run := func(t *testing.T, finished bool) ([]cost, *pgxpool.Pool) {
@@ -278,27 +277,17 @@ func TestAFactReadsAsManyRowsWhateverNumberOfFinishedRecordsTheProjectKeeps(t *t
 		}
 	}
 
-	// The facts did their work on the larger project: the pull request is recorded at its new head,
-	// and the controller was woken for the free slot and by the tick, the tick naming every root and
-	// child the unfinished issue holds.
+	// Check that the larger fixture still exercised pull-request and blocker reads.
 	inTx(t, pool, func(tx pgx.Tx) {
 		pr, err := record.NewStore().PullRequestByNumber(context.Background(), tx, "acme/widgets", 7)
 		if err != nil || pr == nil || pr.HeadSHA != "a2" {
 			t.Fatalf("the pull request = %#v, %v; want it recorded at a2", pr, err)
 		}
 	})
-	var kinds []record.NoticeKind
+	assertControllerNotices(t, pool, nil)
 	var blocked []string
-	for _, got := range effects(t, pool) {
-		if notice, ok := got.payload.(record.ControllerNotice); ok {
-			kinds = append(kinds, notice.Kind)
-			for _, issue := range notice.Blocked {
-				blocked = append(blocked, issue.Issue)
-			}
-		}
-	}
-	if !slices.Equal(kinds, []record.NoticeKind{record.TodoNotice, record.TickNotice}) {
-		t.Fatalf("controller notices = %v, want the free slot's todo wake, then the tick", kinds)
+	for _, row := range blockedNow(t, pool, quiet(t, runningTrees+10)) {
+		blocked = append(blocked, row.Issue)
 	}
 	var want []string
 	for i := range stillWaiting {
@@ -306,6 +295,6 @@ func TestAFactReadsAsManyRowsWhateverNumberOfFinishedRecordsTheProjectKeeps(t *t
 	}
 	slices.Sort(want)
 	if !slices.Equal(blocked, want) {
-		t.Fatalf("the tick names %v blocked, want %v", blocked, want)
+		t.Fatalf("admission.blocked names %v, want %v", blocked, want)
 	}
 }

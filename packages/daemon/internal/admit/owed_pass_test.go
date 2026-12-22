@@ -363,7 +363,7 @@ func TestAFactWithNoDebtOwesAsBefore(t *testing.T) {
 	before, _ := owedCounts(admission)
 	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), countedFixturePool(pool), func(ctx context.Context, tx pgx.Tx) error {
 		ctx = admission.engine.OpenFact(ctx)
-		if _, err := admission.Apply(ctx, tx, intake.ControllerTick{}); err != nil {
+		if _, err := admission.Apply(ctx, tx, intake.ReconcileTick{}); err != nil {
 			return err
 		}
 		return admission.SettleFact(ctx, tx)
@@ -476,7 +476,7 @@ func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 		"TaskConfirmed":  {rule: owesItsPass, arrange: waiting(intake.TaskConfirmed{})},
 		"ProjectUpdated": {rule: runsItsPass, arrange: waiting(intake.ProjectUpdated{Project: "OTHER", Seq: 1})},
 		"RankExpired":    {rule: runsItsPass, arrange: waiting(intake.RankExpired{})},
-		"ControllerTick": {rule: runsItsPass, arrange: waiting(intake.ControllerTick{})},
+		"ReconcileTick":  {rule: runsItsPass, arrange: waiting(intake.ReconcileTick{})},
 		"SignalDeadline": {rule: runsItsPass, arrange: waiting(intake.SignalDeadline{})},
 		"P0BoundChanged": {rule: runsItsPass, arrange: waiting(intake.P0BoundChanged{Change: store.P0BoundChange{Mode: store.P0BoundUnbounded, By: store.PauseActor{Kind: store.PauseByOperator}, Reason: "runaway"}})},
 		"LingerDeadline": {rule: judgesTheBlock, arrange: waiting(intake.LingerDeadline{})},
@@ -640,20 +640,16 @@ func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 // out of todo, an unrecorded todo issue without the label (with a slot free and with none), a
 // replay of a key the boot's listing holds, a new labelled root, and a labelled root in triage
 // whose label a person set or a session set. Each arrives through the daemon's handler order (the
-// mirror, which writes its row, and the workflow), with a root waiting in the line, and the owed
-// pass then admits that root where a slot is free. The fact holds an unlabelled todo wake for the
-// paying pass; only the triage wake of a labelled root in triage a session labelled is publishable
-// before that pass.
+// mirror and workflow), and its owed pass admits a waiting root when a slot is free.
 func TestEveryDispatchIssueBranchOwesItsPassAndReadsNoProject(t *testing.T) {
 	t.Parallel()
 	const running = "LEGION-RUNNING"
 	for _, tc := range []struct {
-		name   string
-		full   bool
-		hold   bool
-		triage bool
-		fact   intake.DispatchIssue
-		after  func(t *testing.T, pool *pgxpool.Pool)
+		name  string
+		full  bool
+		hold  bool
+		fact  intake.DispatchIssue
+		after func(t *testing.T, pool *pgxpool.Pool)
 	}{
 		{name: "a recorded issue's newer event", fact: intake.DispatchIssue{Key: running, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
 			Status: "in_progress", Title: "renamed", Rank: "0", HandedOver: handed}},
@@ -672,7 +668,7 @@ func TestEveryDispatchIssueBranchOwesItsPassAndReadsNoProject(t *testing.T) {
 			}},
 		{name: "a labelled triage root a person labelled", fact: intake.DispatchIssue{Key: "LEGION-TRIAGE", ResolvedRepo: "acme/widgets", Seq: 1,
 			Type: "issue.created", Status: "triage", Title: "LEGION-TRIAGE", Rank: "M", HandedOver: handed, LabelSetter: "user"}},
-		{name: "a labelled triage root a session labelled", triage: true, fact: intake.DispatchIssue{Key: "LEGION-TRIAGE", ResolvedRepo: "acme/widgets",
+		{name: "a labelled triage root a session labelled", fact: intake.DispatchIssue{Key: "LEGION-TRIAGE", ResolvedRepo: "acme/widgets",
 			Seq: 1, Type: "issue.created", Status: "triage", Title: "LEGION-TRIAGE", Rank: "M", HandedOver: handed, LabelSetter: "session"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -698,15 +694,7 @@ func TestEveryDispatchIssueBranchOwesItsPassAndReadsNoProject(t *testing.T) {
 			if holdsSlot(t, pool, inventoryRoot) {
 				t.Fatalf("the event admitted %s in its own transaction, want the owed pass to", inventoryRoot)
 			}
-			var notices []effect
-			if tc.triage {
-				notices = []effect{{kind: record.OutboxKindControllerNotice, issue: tc.fact.Key, payload: record.ControllerNotice{Kind: record.TriageNotice}}}
-			}
-			if tc.fact.Status == "todo" && !tc.fact.HandedOver {
-				notices = []effect{{kind: record.OutboxKindControllerNotice, issue: tc.fact.Key, payload: record.ControllerNotice{Kind: record.TodoNotice}}}
-				assertTodoWakeRow(t, pool, tc.fact.Key, fixedNow, record.TodoHeldAt)
-			}
-			assertControllerNotices(t, pool, notices)
+			assertControllerNotices(t, pool, nil)
 			if owed, paid := owedCounts(admission); owed != 1 || paid != 0 {
 				t.Fatalf("the event left the owed count %d and the count paid %d, want 1 and 0", owed, paid)
 			}
@@ -998,7 +986,7 @@ func (s *factLiveReads) LiveIssues(ctx context.Context, tx pgx.Tx, project strin
 // reads the project beside the facts: the state route reads the architect-stalled arms
 // (ArchitectStallArms) and the entry sweep's gate asks whether the sweep owes work
 // (OwesEntryWork), each in a read-only transaction of its own on a goroutine of its own, outside
-// any fact and while one runs. Here a goroutine asks both over and over while controller ticks,
+// any fact and while one runs. Here a goroutine asks both over and over while reconciliation ticks,
 // each of which runs its pass and holds each of its reads a moment (factLiveReads), are applied
 // one after another, and each tick's line names exactly the reads the store saw in that tick's own
 // transaction. A read outside a fact that counted itself among the fact's reads would write
@@ -1049,7 +1037,7 @@ func TestAPassLineCountsItsOwnFactsReadsWhileTheStateAndTheSweepsGateRead(t *tes
 	own := make([]int64, ticks)
 	for i := range ticks {
 		reads.live.Store(0)
-		applyUnsettled(t, pool, "controller", fmt.Sprintf("tick-%d", i), intake.ControllerTick{}, admission)
+		applyUnsettled(t, pool, "controller", fmt.Sprintf("tick-%d", i), intake.ReconcileTick{}, admission)
 		own[i] = reads.live.Load()
 	}
 	stop()
@@ -1065,14 +1053,14 @@ func TestAPassLineCountsItsOwnFactsReadsWhileTheStateAndTheSweepsGateRead(t *tes
 		if own[i] == 0 {
 			t.Fatalf("tick %d read none of the project's live records, want its pass's read", i)
 		}
-		if line["fact"] != "intake.ControllerTick" || line["reads"] != float64(own[i]) {
+		if line["fact"] != "intake.ReconcileTick" || line["reads"] != float64(own[i]) {
 			t.Errorf("the pass line of tick %d = %v, want the tick's and %d reads, its own fact's: a read outside any fact counts in none",
 				i, line, own[i])
 		}
 	}
 }
 
-// Every listed fact's own pass pays the owed count it read when it began: a controller tick, a
+// Every listed fact's own pass pays the owed count it read when it began: a reconciliation tick, a
 // change of the P0 bound and a rank read, each after an event that owed a pass, leave nothing
 // owed, and the timer hears of each pass, named, with the count it paid, so no owed pass follows.
 func TestAListedFactsPassPaysTheOwedCountItRead(t *testing.T) {
@@ -1081,7 +1069,7 @@ func TestAListedFactsPassPaysTheOwedCountItRead(t *testing.T) {
 		name string
 		fact func(t *testing.T, pool *pgxpool.Pool, a *Admission) intake.Fact
 	}{
-		{name: "intake.ControllerTick", fact: func(*testing.T, *pgxpool.Pool, *Admission) intake.Fact { return intake.ControllerTick{} }},
+		{name: "intake.ReconcileTick", fact: func(*testing.T, *pgxpool.Pool, *Admission) intake.Fact { return intake.ReconcileTick{} }},
 		{name: "intake.P0BoundChanged", fact: func(*testing.T, *pgxpool.Pool, *Admission) intake.Fact {
 			return intake.P0BoundChanged{Change: store.P0BoundChange{Mode: store.P0BoundUnbounded, By: store.PauseActor{Kind: store.PauseByOperator}, Reason: "runaway"}}
 		}},
@@ -1502,10 +1490,7 @@ func TestAParentChangeTheWorkflowConsumesBeforeItsSequenceFenceRunsItsOwnPass(t 
 	}
 }
 
-// The owed pass that releases a slot wakes the controller for it where nothing in the line took
-// it, as the pass of the fact that ended the slot's work did: the fact owes the release, and the
-// owed pass gives the slot back and queues the one slot-free notice on the issue that held it.
-func TestTheOwedPassWakesTheControllerForASlotItsReleaseLeftFree(t *testing.T) {
+func TestTheOwedPassReleasesASlotWithoutANotice(t *testing.T) {
 	t.Parallel()
 	const done = "LEGION-208"
 	pool := migratedPool(t)
@@ -1523,77 +1508,7 @@ func TestTheOwedPassWakesTheControllerForASlotItsReleaseLeftFree(t *testing.T) {
 	settleAdmission(t, pool, admission)
 
 	assertSlots(t, pool, nil)
-	assertControllerNotices(t, pool, []effect{
-		{kind: record.OutboxKindControllerNotice, issue: done, payload: record.ControllerNotice{Kind: record.SlotFreeNotice}},
-	})
-}
-
-// An unlabelled todo event durably holds its controller wake for the next pass. The event reads
-// nothing of the project. After its own releases, the paying pass makes that row due at the first
-// event's original due time where a slot is free, and consumes it otherwise. A later pass that
-// frees a slot cannot revive a consumed wake.
-func TestAnUnlabelledTodoEventOwesItsWakeToTheNextPass(t *testing.T) {
-	t.Parallel()
-	const running = "LEGION-RUNNING"
-	todoNotice := func(issue string) effect {
-		return effect{kind: record.OutboxKindControllerNotice, issue: issue, payload: record.ControllerNotice{Kind: record.TodoNotice}}
-	}
-	slotFree := effect{kind: record.OutboxKindControllerNotice, issue: running, payload: record.ControllerNotice{Kind: record.SlotFreeNotice}}
-	t.Run("the first owing event's issue, due after that event", func(t *testing.T) {
-		t.Parallel()
-		pool := migratedPool(t)
-		admission, reads := passCounted(t, 2)
-		now := fixedNow
-		admission.now = func() time.Time { return now }
-		registerController(t, pool)
-		seedSlotted(t, pool, running, "A")
-
-		applyUnsettled(t, pool, "dispatch", "todo-1", unlabelledTodo("LEGION-1"), engineStub{}, admission)
-		now = fixedNow.Add(5 * time.Second)
-		applyUnsettled(t, pool, "dispatch", "todo-2", unlabelledTodo("LEGION-2"), engineStub{}, admission)
-		if reads.live != 0 {
-			t.Fatalf("the two events read the project's live records %d times, want none", reads.live)
-		}
-		assertTodoWakeRow(t, pool, "LEGION-1", fixedNow, record.TodoHeldAt)
-
-		now = fixedNow.Add(10 * time.Second)
-		settleAdmission(t, pool, admission)
-
-		assertControllerNotices(t, pool, []effect{todoNotice("LEGION-1")})
-		assertTodoWakeRow(t, pool, "LEGION-1", fixedNow, fixedNow.Add(todoWakeDelay))
-	})
-	t.Run("a slot free after the paying pass's releases", func(t *testing.T) {
-		t.Parallel()
-		pool := migratedPool(t)
-		admission := quiet(t, 1)
-		registerController(t, pool)
-		seedSlotted(t, pool, running, "A")
-
-		applyUnsettled(t, pool, "dispatch", "todo-1", unlabelledTodo("LEGION-1"), engineStub{}, admission)
-		applyUnsettled(t, pool, "dispatch", "done", intake.DispatchIssue{Key: running, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-			Status: "in_progress", Title: running, Rank: "A", HandedOver: handed}, engineStub{store: record.NewStore(), done: running}, admission)
-		settleAdmission(t, pool, admission)
-
-		assertSlots(t, pool, nil)
-		assertControllerNotices(t, pool, []effect{todoNotice("LEGION-1"), slotFree})
-	})
-	t.Run("no slot free, and the wake paid", func(t *testing.T) {
-		t.Parallel()
-		pool := migratedPool(t)
-		admission := quiet(t, 1)
-		registerController(t, pool)
-		seedSlotted(t, pool, running, "A")
-
-		applyUnsettled(t, pool, "dispatch", "todo-1", unlabelledTodo("LEGION-1"), engineStub{}, admission)
-		settleAdmission(t, pool, admission)
-		assertControllerNotices(t, pool, nil)
-
-		applyUnsettled(t, pool, "dispatch", "done", intake.DispatchIssue{Key: running, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-			Status: "in_progress", Title: running, Rank: "A", HandedOver: handed}, engineStub{store: record.NewStore(), done: running}, admission)
-		settleAdmission(t, pool, admission)
-
-		assertControllerNotices(t, pool, []effect{slotFree})
-	})
+	assertControllerNotices(t, pool, nil)
 }
 
 // Roots that arrive within one rest are decided together by the one pass the rest owes, in the

@@ -193,7 +193,7 @@ func (r *mainPathRig) apply(id string, fact intake.Fact) {
 func (r *mainPathRig) admitPass() {
 	r.t.Helper()
 	r.tick++
-	r.apply(fmt.Sprintf("tick-%d", r.tick), intake.ControllerTick{})
+	r.apply(fmt.Sprintf("tick-%d", r.tick), intake.ReconcileTick{})
 }
 
 // decide is a person answering ask of the root, as Dispatch's event reaches the engine: on a root

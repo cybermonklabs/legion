@@ -16,7 +16,7 @@ import (
 // have seen without it. It runs before them, inside their transaction, because they read the row
 // it writes. Only a reading of Dispatch reaches the copy: an issue event, the release's read of
 // the children it adopts, and the periodic turn's own re-read of Dispatch, which rides on the
-// controller tick (intake.ControllerTick.Observed) and is written here as an event is, so a
+// reconciliation tick and is written here as an event is, so a
 // blocker whose closing event never arrived is repaired before those handlers judge. A reading
 // writes only the values it carries, and each value keeps the sequence of the reading that wrote
 // it: a reading changes it only at a higher sequence, or where no reading wrote it
@@ -92,7 +92,7 @@ func (m *Mirror) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 				return intake.Result{}, fmt.Errorf("mirror the release's read of %s: %w", child.Issue, err)
 			}
 		}
-	case intake.ControllerTick:
+	case intake.ReconcileTick:
 		for _, observed := range fact.Observed {
 			if err := m.put(ctx, tx, readingOf(observed)); err != nil {
 				return intake.Result{}, fmt.Errorf("mirror the turn's re-read of %s: %w", observed.Key, err)

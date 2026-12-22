@@ -1117,11 +1117,9 @@ rest on its approval or its open Dispatch children, and the refusal names which)
 and a retry of it is refused with `TASK_STOPPED` or `HELD_FOR_CHILDREN`. A hold whose `holdReason`
 is `plan-sinks` is no failure either: the issue's plan has two or more tasks and records no needs
 for any of them, and only a later version of the plan ends it (see `PLAN_SINKS_HELD` under the refused completions
-below). When a root's architect fails (`architect.state` is `failed`), nobody takes its notices.
+below). When a root's architect fails, `legion state --json` shows `architect.state` as `failed`.
+The daemon queues a `worker-died` notice for the root's architect, not the controller.
 At acceptance, see [An acceptance waits and its architect says nothing](#an-acceptance-waits-and-its-architect-says-nothing).
-Outside acceptance, if the root's `phase` is not `done`, the controller is woken. It can relaunch
-the architect with `retry`, which keeps its session. If the cause stays, the controller moves
-the tree to `backlog` and names it in the daily view.
 A child's own architect
 that failed holds nothing and wakes no controller: the architect above it is told with a
 `worker-died` and takes the child's notices, and the child's next phase start starts it again.
@@ -1635,7 +1633,7 @@ That bound is 30 minutes by default, and the configuration refuses a value under
 
 An issue the daemon records as waiting on another issue — one that gave its admission slot back for a Dispatch blocker that is not `done`, or for an open child its first phase waits for — is judged against `WaitSilenceBound`, 24 hours, in place of `worker_silence_minutes`.
 While that record stands, the daemon writes no start row for its worker, since the start would wait for the slot and hold the pod meanwhile.
-Past the 24 hours it writes one `worker-silent` notice that names that bound and says it sent nothing, and the controller's tick names the worker silent from then on.
+Past 24 hours the daemon writes one `worker-silent` notice that names the bound and says it sent nothing.
 At the first pass after the issue takes a slot again the normal bound applies, so a worker quiet past `worker_silence_minutes` then gets its task at once.
 The idle backstop of that issue's released pod waits the same 24 hours from the release that armed it, in place of `backstop_minutes`.
 
@@ -1690,10 +1688,8 @@ Each telling again writes one line to the daemon's log, `workflow: the owner of 
 
 An architect of a child that fails at the child's acceptance is started again at once, each time, and the architect above is told with a `worker-died`.
 Where it fails at each start for a cause that stays, the architect above stops the child's task with `stop_task`; where the child's experiment's group runs the project's default steps, `stop_task` answers `PLAN_NOT_TAKEN`, and the architect above asks a person whether to park the child instead.
-The daemon tries to restart a root's architect that fails during acceptance.
-It queues a `worker-died` notice for the controller.
-If the architect remains unreachable at the stall bound after a failed restart,
-the daemon opens one Dispatch ask on the root.
+When a root's architect fails during acceptance, the daemon queues a `worker-died` notice with the failure details for that architect and tries to restart it.
+The daemon opens one Dispatch ask on the root if the relaunched claim exhausts its retry budget or if a failed restart leaves the architect unreachable at the stall bound.
 The ask tells the person to set the issue to `backlog` if they want to park it.
 
 ## Which role made a commit
@@ -3088,7 +3084,7 @@ tells nothing: that completion decides the issue.
   A fact owes one pass however many of these reasons it has.
   The daemon then applies one owed pass as a fact of its own, which writes this line with `fact` `intake.OwedPass` and `owed` true, once the rest since the last pass of any kind ended has passed: twice the summed `duration` of every pass that began since the last rest ran out, owed or not, and never less than two seconds.
   So an issue that a fact made ready is admitted within one rest and one pass of the fact.
-  A fact that keeps its own pass, such as the controller tick, the boot or a rank read, writes the line with its own type (`intake.ControllerTick`, `intake.DaemonBooted`, `intake.RankDecisionRead`) and `owed` false.
+  A fact that keeps its own pass writes the line with its own type (`intake.ReconcileTick`, `intake.DaemonBooted`, or `intake.RankDecisionRead`) and `owed` false.
   Boot listing reconciliation and repository recovery also write the line, with `fact` `admit.Reconcile` or `admit.Recover` and `owed` false.
   Both listing passes contribute their committed duration and end to the timer's rest, just as a fact's pass does.
   `began` is when the pass began, under the fact lock, and `duration` runs from then to its commit (integer nanoseconds in the JSON log).
@@ -3098,7 +3094,7 @@ tells nothing: that completion decides the issue.
 - **`admission: the owed pass failed; the pass stays owed`** (a warning with `error` and `failures`).
   The daemon could not apply its owed admission pass: `error` says why, and `failures` counts the owed pass's failures in a row.
   The pass stays owed, and the daemon applies it again once the rest after the failure has passed, which counts the time the failed apply took as it counts a committed pass's `duration`.
-  While `failures` grows no owed pass commits, and an issue that a fact made ready waits for the pass of a fact that keeps its own, such as the controller tick's, which pays what is owed.
+  While `failures` grows no owed pass commits. An issue that a fact made ready waits for a fact that runs its own pass, such as the reconciliation tick.
 - **A head got no `CI settled` message.** The Envoy listener and the daemon each write a line
   that says where the settlement stopped. Each line names the head and the generation, and the
   publish line and the drop lines also name the snapshot, so a drop line matches the publish line

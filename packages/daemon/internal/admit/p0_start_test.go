@@ -330,23 +330,6 @@ func TestAHoldersP0LeavesTheCapsCountAndALoweredOneKeepsItsSlot(t *testing.T) {
 	})
 }
 
-// slotFree reads the cap as the promotion reads it: a P0 holder takes none of the cap's slots, so
-// a cap of one with a P0 holder alone has a slot free, and one with a holder below P0 beside it
-// has none.
-func TestSlotFreeCountsTheHoldersThePromotionCounts(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	admission := quiet(t, 1)
-	p0Holder(t, pool, "LEGION-1", "A", record.P0)
-	if !slotFreeNow(t, pool, admission) {
-		t.Fatal("slotFree says the cap of 1 is full with only a P0 issue holding a slot, want a slot free: the cap counts no P0 holder")
-	}
-	p0Holder(t, pool, "LEGION-2", "B", record.P1)
-	if slotFreeNow(t, pool, admission) {
-		t.Fatal("slotFree says a slot of the cap of 1 is free with a holder below P0, want none")
-	}
-}
-
 // Each P0 start writes one line once its pass commits, naming the issue, the P0 holders, the other
 // holders and the cap.
 func TestAP0StartIsLoggedWithTheHoldersAndTheCap(t *testing.T) {

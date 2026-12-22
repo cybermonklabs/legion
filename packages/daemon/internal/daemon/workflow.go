@@ -229,15 +229,12 @@ type workflowRuntime struct {
 	// holdPollInterval is pollHoldRelease's ticker period; zero means the production default. A
 	// test shortens it to bound how long a release takes to observe.
 	holdPollInterval time.Duration
-	// controllerWake is tickController's period (`controller_wake_interval_seconds`); zero, in a
-	// test that builds the runtime by hand, means the configuration's default hour.
+	// controllerWake is the reconciliation period (controller_wake_interval_seconds).
 	controllerWake time.Duration
-	// controllerFirstWake replaces firstControllerTick in a test; zero is the production delay.
-	controllerFirstWake time.Duration
-	// controllerTicks is overrides.controllerTicks: when not nil, tickController applies a tick at
-	// each moment it delivers and at no other, in place of both its timers. nil, in production, is
-	// the timers.
-	controllerTicks <-chan time.Time
+	// controllerFirstWake and controllerTicks replace the production timers in tests.
+	controllerFirstWake   time.Duration
+	controllerTicks       <-chan time.Time
+	reconcileCapabilities func()
 	// keptSweepTicks is overrides.keptSweepTicks, the intake consumers' KeptSweepTicks (connect):
 	// when not nil, the deletion pass of kept facts runs once per moment it delivers. nil, in
 	// production, is the pass's ticker.
@@ -749,7 +746,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 	// the mirror row itself: the engine returns early on an event whose sequence or status it has
 	// already seen (Engine.dispatchIssue), which is exactly the blocked-by-only edit the mirror
 	// exists for, and admission runs second in any case.
-	w.handlers, w.reviewAppLogin = handlers, reviewAppLogin
+	w.handlers, w.reviewAppLogin = append(handlers, controllerNoticeDeadLetters{project: cfg.Project, log: log}), reviewAppLogin
 	w.gatedSteps = cfg.Gates.Steps()
 	// The boot records itself, with the reset after an earlier release's boot and the run's boot
 	// event, before its first write of a record and before any fact (recordBoot). A step after it

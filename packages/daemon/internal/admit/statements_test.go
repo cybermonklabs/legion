@@ -204,7 +204,7 @@ func TestAFactAsksAsManyStatementsWhateverNumberOfSlotsIsHeld(t *testing.T) {
 	})
 	var logged bytes.Buffer
 	admission := newAdmission(t, 2*slotsHeld+2, slog.New(slog.NewTextHandler(&logged, nil)))
-	if _, err := applyRankedFact(t, context.Background(), pool, "controller", "after-the-close", intake.ControllerTick{},
+	if _, err := applyRankedFact(t, context.Background(), pool, "controller", "after-the-close", intake.ReconcileTick{},
 		blockers.NewMirror(record.NewStore(), testProject), admission.engine, admission); err != nil {
 		t.Fatalf("apply the tick after %s and LEGION-100 finished: %v", slottedKey(7), err)
 	}

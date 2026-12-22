@@ -1,11 +1,14 @@
 package intake
 
 import (
+	"encoding/json"
 	"reflect"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // The Envoy listener's wake report arrives on one subject of its own, which the daemon's fourth
@@ -207,5 +210,66 @@ func TestAListenerReportDatedInTheFutureIsReadAsNow(t *testing.T) {
 	if wake.At.Before(before) || wake.At.After(after) {
 		t.Fatalf("the report's time = %s, want it bounded to the daemon's own clock between %s and %s",
 			wake.At, before, after)
+	}
+}
+
+func TestTheWakeConsumerReadsOnlyItsProjectsControllerDeadLetters(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	pool := countedFixturePool(migratedPool(t))
+	js, _ := testJetStream(t)
+	spec := consumerSpec(&lockedBuffer{})
+	old, err := OpenConsumers(ctx, js, pool, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old.Close()
+	spec.ControllerReports = true
+	consumers, err := OpenConsumers(ctx, js, pool, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(consumers.Close)
+	const own = "notifications.legion.capture.reports"
+	const foreign = "notifications.legion.other.reports"
+	const key = "legion-outbox:12:1796011200000000"
+	for _, row := range []struct{ topic, id, dedupe string }{
+		{foreign, "other-project", "envoy.dead-letter.legion-capture-controller.1"},
+		{own, "other-role", "envoy.dead-letter.legion-capture-architect.2"},
+		{own, "receipt", "envoy.receipt.legion-capture-controller.3"},
+		{own, "controller-letter", "envoy.dead-letter.legion-capture-controller.4"},
+	} {
+		body, err := json.Marshal(envoyEnvelope{EventID: row.id, Source: "envoy", SourceEventID: "original-delivery",
+			SourceDedupeKey: key, Topic: row.topic, DedupeKey: row.dedupe, IssuedAt: time.Now().UnixMilli(),
+			PayloadSummary: "Role delivery report", Payload: "Envoy dropped this copy.", TraceID: "trace-letter"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		publish(t, js, row.topic, body)
+	}
+	batch, err := consumers.wake.Fetch(3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for msg := range batch.Messages() {
+		report, err := decodeMessage(msg.Subject(), spec.Project, nil, nil, msg.Data(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, report.EventID)
+		if report.EventID == "controller-letter" {
+			if report.Fact != (ControllerNoticeDeadLetter{Key: key}) {
+				t.Fatalf("got fact %#v, want a controller dead letter naming %s", report.Fact, key)
+			}
+		} else if report.Fact != nil {
+			t.Fatalf("got fact %#v for %s, want no cutover fact", report.Fact, report.EventID)
+		}
+	}
+	if err := batch.Error(); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"other-role", "receipt", "controller-letter"}; !reflect.DeepEqual(ids, want) {
+		t.Fatalf("delivered IDs = %v, want %v", ids, want)
 	}
 }

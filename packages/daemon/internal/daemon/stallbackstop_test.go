@@ -783,14 +783,11 @@ func TestATreeArchitectsFailedStallOverAnUnconfirmedStopIsCopiedToTheController(
 	}
 }
 
-// A tree architect's own stall whose replacement failed its claim over a stop the runtime
-// confirmed is the architect's alone: the controller answers the `worker-died` the failure sends
-// it (workflow's claimFailed) and does
-// nothing on the stall's copy, so the copy would wake it for nothing (enqueueStallNotice).
+// A confirmed stop leaves no process for the controller to recover.
 func TestATreeArchitectsFailedStallOverAConfirmedStopIsNotCopiedToTheController(t *testing.T) {
 	t.Parallel()
 	if _, rows := failedArchitectStall(t, false); len(rows) != 1 {
-		t.Fatalf("rows = %+v, want the architect's notice alone: the controller answers the worker-died of a claim that failed over a stop the runtime confirmed", rows)
+		t.Fatalf("rows = %+v, want only the architect's notice for a confirmed stop", rows)
 	}
 }
 

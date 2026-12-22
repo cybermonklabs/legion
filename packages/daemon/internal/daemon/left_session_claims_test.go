@@ -441,7 +441,7 @@ func (r *leftRig) apply(id string, fact intake.Fact) {
 func (r *leftRig) admitPass() {
 	r.t.Helper()
 	r.tick++
-	r.apply(fmt.Sprintf("tick-%d", r.tick), intake.ControllerTick{})
+	r.apply(fmt.Sprintf("tick-%d", r.tick), intake.ReconcileTick{})
 }
 
 func (r *leftRig) nextSeq() int64 {

@@ -91,12 +91,8 @@ func (e *NotPausedError) Error() string {
 	return fmt.Sprintf("project %s is not paused", e.Project)
 }
 
-// PauseRow is one outbox row a pause or a resume queues, encoded by its caller
-// (record.NewOutboxRow). The store does not import record, whose own tests import the store, so
-// the payload is the caller's to build, as every row of an idle release is (IdleReleaseRow).
-// Issue is the row's key (record.OutboxRow.Issue), which its builder decides: a stop's row is
-// keyed by its claim's issue or, for a claim of another project's issue, by the project
-// (pause.StopKey in internal/pause), and a controller's notice by the project.
+// PauseRow is a pause_stop outbox row. Its builder encodes the payload so the store
+// does not need to import record.
 type PauseRow struct {
 	Issue   string
 	Kind    string
@@ -125,20 +121,11 @@ type PauseRequest struct {
 	// keyed by the claim's issue or by the project (PauseRow.Issue), which runs in that key's
 	// lifecycle lane as a `suspend` row does.
 	StopRow func(pause Pause, stop PauseStopClaim) (PauseRow, error)
-	// Notice builds the controller's notice of the pause, queued under the project's key, or is
-	// nil to queue none: the operator's pause tells the controller, and the controller's own pause
-	// does not (decision 24).
-	Notice func(pause Pause) (PauseRow, error)
 }
 
-// Pause is the pause's one transaction (decision 3 of dispatch://INFRA-3759). It takes the
-// daemon's fact serializer first (treelifecycle.Serialize), as ReleaseIdleIssue does, so a pause
-// and a fact's writes never interleave. It refuses a second open pause with an
-// *AlreadyPausedError naming the pause that stands, writes the pause row, reads the project's live
-// claims — every claim of the project that is not suspended, failed or retired, the controller's
-// claim excepted (claim.IsController) — and writes for each one stop row and one `pause_stop`
-// outbox row (req.StopRow), then queues the controller's notice when req.Notice is given. It
-// answers the pause and the claims it asked to stop, in token order.
+// Pause takes the fact lock so a fact cannot interleave with its writes. The pause
+// record and its stop work commit together so the daemon can finish the stops after
+// a restart.
 func (s *Store) Pause(ctx context.Context, req PauseRequest) (Pause, []PauseStopClaim, error) {
 	if err := req.By.validate(); err != nil {
 		return Pause{}, nil, fmt.Errorf("pause %s: %w", req.Project, err)
@@ -184,9 +171,6 @@ func (s *Store) Pause(ctx context.Context, req PauseRequest) (Pause, []PauseStop
 				return err
 			}
 			stops = append(stops, stop)
-		}
-		if req.Notice != nil {
-			return queuePauseNotice(ctx, tx, pause, req.Notice)
 		}
 		return nil
 	})
@@ -317,9 +301,6 @@ type ResumeRequest struct {
 	// ended, so the outbox's rule still holds every row it marks, and no lane can run one of them
 	// before the resume commits; it keeps what it read itself: the store does not import record.
 	MarkHeld func(ctx context.Context, tx pgx.Tx, held Pause) error
-	// Notice builds the controller's notice of the resume from the pause it ended, queued under
-	// the project's key, or is nil to queue none.
-	Notice func(ended Pause) (PauseRow, error)
 }
 
 // Resumed is what the resume's transaction did.
@@ -335,16 +316,9 @@ type Resumed struct {
 	Clocks int64
 }
 
-// Resume is the resume's one transaction (decision 22 of dispatch://INFRA-3759). It takes no
-// treelifecycle.Serialize (decision 13). It locks the project's open pause row for update, which
-// waits for every stop transaction that holds that row for share (LockPauseTx), and refuses with
-// a *NotPausedError when no pause is open. It marks each outbox row the pause holds with the pause
-// (req.MarkHeld), ends the pause with who ended it, deletes the pause's `pause_stop` outbox rows
-// no lane is running (a row under a live lease runs to its end and finds its pause ended) — those
-// of the project's issues and those keyed by the project itself, the stops of claims of another
-// project's issue, since the split_part of a project key is that key — ends the pause's open stop
-// rows `cancelled`, sets the stuck clock of the project's open resumes to the resume's moment
-// (SetProjectResumeClocksTx), and queues the controller's notice when req.Notice is given.
+// Resume locks the open pause for update so it waits for stop transactions holding
+// the same row for share. The audit, held-row marks, stop cancellations, and wake
+// clocks commit together.
 func (s *Store) Resume(ctx context.Context, req ResumeRequest) (Resumed, error) {
 	if err := req.By.validate(); err != nil {
 		return Resumed{}, fmt.Errorf("resume %s: %w", req.Project, err)
@@ -394,30 +368,12 @@ func (s *Store) Resume(ctx context.Context, req ResumeRequest) (Resumed, error) 
 		if out.Clocks, err = SetProjectResumeClocksTx(ctx, tx, token, req.At); err != nil {
 			return err
 		}
-		if req.Notice != nil {
-			return queuePauseNotice(ctx, tx, out.Pause, req.Notice)
-		}
 		return nil
 	})
 	if err != nil {
 		return Resumed{}, fmt.Errorf("resume %s: %w", req.Project, err)
 	}
 	return out, nil
-}
-
-// queuePauseNotice queues the controller's notice of a pause or a resume under the project's key,
-// the issue column a project-level controller notice carries (record.OutboxRow.Issue); a notice
-// its builder keyed otherwise is refused.
-func queuePauseNotice(ctx context.Context, tx pgx.Tx, pause Pause, notice func(Pause) (PauseRow, error)) error {
-	row, err := notice(pause)
-	if err != nil {
-		return fmt.Errorf("build the controller's notice of pause %d: %w", pause.ID, err)
-	}
-	if row.Issue != pause.Project {
-		return fmt.Errorf("the controller's notice of pause %d is keyed by %q, not the project %s", pause.ID, row.Issue, pause.Project)
-	}
-	_, err = insertOutboxRow(ctx, tx, pause.Project, row.Issue, IdleReleaseRow{Kind: row.Kind, Payload: row.Payload})
-	return err
 }
 
 // pauseColumns is a pause row as scanPause reads it.

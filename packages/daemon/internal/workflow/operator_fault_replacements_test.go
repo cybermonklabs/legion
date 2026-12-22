@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -59,7 +60,7 @@ func TestARefusedCoreObligationStartTellsTheOwnerAndRecordsOneFault(t *testing.T
 	}
 }
 
-func TestARootArchitectsWorkerDiedNoticeKeepsStructuredFailure(t *testing.T) {
+func TestARootArchitectDeathQueuesNoControllerNotice(t *testing.T) {
 	t.Parallel()
 	for _, registered := range []bool{false, true} {
 		t.Run(fmt.Sprintf("registered=%t", registered), func(t *testing.T) {
@@ -67,21 +68,29 @@ func TestARootArchitectsWorkerDiedNoticeKeepsStructuredFailure(t *testing.T) {
 			registerReplacementTestController(t, pool, registered)
 			root := acceptingRoot(t, pool)
 			engine := stepEngine(nil)
+			death := evictedDeath(claim.RoleArchitect)
+			const startFailure = "the preceding launch could not start the process"
 			applyOwned(t, pool, engine, "failed-root", intake.ClaimFailed{Issue: root.Key, Role: claim.RoleArchitect,
-				Reason: budgetRanOut, Death: evictedDeath(claim.RoleArchitect), PodEnd: evictedPodEnd, Cause: supervise.CauseDied})
+				Reason: budgetRanOut, Death: death, PodEnd: evictedPodEnd,
+				StartFailure: startFailure, Cause: supervise.CauseDied,
+				Budgets: supervise.Budgets{LaunchFailures: 1, Deaths: 3, PromptFailures: 2, PromptRetires: 1},
+				Limits:  supervise.Limits{LaunchFailures: 3, PromptFailures: 5, PromptRetires: 2}})
 			notices := noticesOf(t, pool, root.Key, "worker-died")
 			if len(notices) != 1 {
 				t.Fatalf("worker-died notices = %+v; want the architect copy", notices)
 			}
 			n := notices[0]
-			if n.Failure == nil || n.Failure.Detail != budgetRanOut || n.Failure.Death != evictedDeath(claim.RoleArchitect) {
-				t.Fatalf("architect's structured failure = %+v", n.Failure)
+			want := record.NoticeFailure{Cause: "died", Detail: budgetRanOut, Death: death, StartFailure: startFailure,
+				LaunchFailures: record.FailureBudget{Count: 1, Limit: 3}, Deaths: record.FailureBudget{Count: 3, Limit: 3},
+				PromptFailures: record.FailureBudget{Count: 2, Limit: 5}, PromptRetires: record.FailureBudget{Count: 1, Limit: 2}}
+			if n.Role != claim.RoleArchitect || n.Phase != phase.Accepting || n.Failure == nil || *n.Failure != want {
+				t.Fatalf("architect's worker-died = %+v with failure %+v; want the accepting architect and %+v", n, n.Failure, want)
 			}
 			if !strings.Contains(n.Reason, evictedPodEnd) || !strings.Contains(n.Reason, "the daemon starts it again now") || strings.Contains(n.Reason, budgetRanOut) {
 				t.Fatalf("architect's reason = %q; want the pod end and restart without duplicating the failure detail", n.Reason)
 			}
-			if controller := outboxStrings(t, pool, `select payload->>'kind' from outbox where issue = $1 and kind = 'controller_notice' and payload->>'kind' = 'worker-died'`, root.Key); len(controller) != 1 {
-				t.Fatalf("legacy controller copies = %v; want one", controller)
+			if controller := outboxStrings(t, pool, `select payload->>'kind' from outbox where issue = $1 and kind = 'controller_notice'`, root.Key); len(controller) != 0 {
+				t.Fatalf("the root architect's death queued controller notices %v, want none", controller)
 			}
 		})
 	}

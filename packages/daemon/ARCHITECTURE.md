@@ -196,6 +196,9 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 - The controller is the one persistent session, and hears a parked tree's decisions; among agents, only its grant may stop, retry, suspend, resume or compact an agent, or give it a fresh session.
   Its `set_status` is fenced to the Dispatch sequence it read, and its `replace_pod` replaces a pod only when no unpushed work remains.
 
+- The reconciliation tick does not wake the controller. The outbox settles notice kinds that no longer have a controller destination without publishing them.
+  For a dead letter from Envoy's report subject, the daemon uses the original notice retained for the exact project and time-bearing outbox key. The report text itself cannot establish which notice to settle.
+
 - A failed role-lane delivery is the daemon's liveness signal, not a worker's recovery task: the outbox keeps and retries the notice, and the supervisor resumes a released claim on its next wake.
 
 - The daemon records faults that need an operator independently of the controller session, so they remain readable after a failed delivery or a process restart.

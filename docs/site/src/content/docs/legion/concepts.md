@@ -87,19 +87,12 @@ without a controller until someone runs the command again.
 Under `controller: daemon` the daemon launches it and relaunches it when it dies, as a pod in the
 cluster or a pane under tmux.
 A person reaches it through Dispatch.
-The daemon wakes it when something needs a judgment no tree owns:
+Dispatch sends the controller changes to its project's board. A person's `legion` label still
+moves a triage issue to `todo` without the controller.
 
-- a `triage` issue labelled `legion` by an agent session, to admit, park or leave to you (a
-  person's label is queued by the daemon: the issue moves to `todo` without the controller);
-- a tree its own architect escalated, or one whose architect ran out of launches.
-
-The daemon also wakes it when an admission slot frees and on a timer, every
-`controller_wake_interval_seconds` (an hour by default), and on its first turn of each UTC day the
-controller posts a report on what Legion finished, closed and is running. That same timer runs the
-daemon's status repair, which puts back the Dispatch status of any issue Legion works whose status
-is not the status of the phase it stands in, so a longer interval slows that repair as well. A free
-slot is never a reason for the controller to take an issue: it takes only what a person hands over
-and the clear defects Legion's agents report.
+The daemon reconciles admission and repairs Dispatch statuses every
+`controller_wake_interval_seconds` (one hour by default). It does not wake the controller for
+this pass, an unlabelled `todo` issue, or a released slot. Use `legion state` to read the capacity.
 
 No Legion agent files an issue for a problem it finds outside its own issue. The agent fixes a
 defect with a clear fix itself, in a separate pull request of its tree, from the repository's
@@ -1019,7 +1012,7 @@ No other task's start names them.
 If a later version removes the task that carries reports, those reports are no longer carried.
 Where the version replaces the whole plan of a stopped task and so restarts its new tasks, the first new task carries them.
 Otherwise the next return of the generation carries them.
-On an open next change that has not passed its last step, Legion joins them to that change the next time it judges the change, as at the controller's tick or a read of its checks, if no return carried them first.
+On an open next change that has not passed its last step, Legion joins them to that change when it next judges the change, for example during reconciliation or a read of its checks.
 It tells the owning architect, and that change's merge resolves them.
 Where neither a return nor such a join carries them, the merge leaves them open, and they start the next change after that merge.
 The restart raises the pass of a task whose work ran, not the issue generation.
