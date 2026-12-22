@@ -62,10 +62,10 @@ func (state *startupState) startLateBackgroundLoops() {
 	// Timer that stays.
 	go api.RunMaintenanceSweep(ctx, database.Pool, maintenanceInterval, maintenanceSweepLeases, boot.MeaningVectorOwnerRepairCopies, background.ResumeDeliveries)
 	// The ask's kept inbound count: each process counts again the asks a write marked, and fills
-	// the asks with no count, at most half a connection's time (refs.KeptCounts), woken at each
-	// commit that marked one. Every process runs it: a count from a snapshot older than another
+	// the asks with no count, at most half a connection's time (refs.KeptCounts), looking for a mark
+	// every second while idle. Every process runs it: a count from a snapshot older than another
 	// process's count of the same ask is refused, so none leaves an older count standing.
-	go (&refs.KeptCounts{Pool: database.Pool}).Run(ctx, wakes.keptCounts)
+	go (&refs.KeptCounts{Pool: database.Pool}).Run(ctx)
 	// The event store's ClickHouse migrations, where the deployment configures ClickHouse: in the
 	// background and on a key of their own (store.WithClickHouseMigrationKey), so a ClickHouse
 	// that is down or refuses a statement holds neither the boot nor the Postgres migrations, and

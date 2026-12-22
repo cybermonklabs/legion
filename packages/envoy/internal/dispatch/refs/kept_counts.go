@@ -25,10 +25,6 @@ import (
 // missed or late count costs a read its speed and never its bytes. The first migration's header
 // gives the tables and the marks.
 
-// KeptCountsChannel is the channel the marking triggers notify at their writer's commit, which
-// wakes each process's worker.
-const KeptCountsChannel = "dispatch_backlink_marks"
-
 // keptCountedRelations is every relation the ask's count reads, through its arms and the two
 // functions it calls that read rows (block_ref_listed, block_pointer_targets): each carries the
 // marking triggers backlink_mark_<relation>_<event>. TestTheKeptAskCountMarksEveryRelationItReads
@@ -96,7 +92,7 @@ var keptCountStorage = func() string {
 // replaced by one that misses a write, then counted under, would leave the counts it stores exact
 // under its own identity and stale after that write. TestTheKeptCountsManifestIsTheMigrations
 // holds it to a database the build migrated.
-const keptCountManifest = "b75680b6aee3ca1c4f266effe1ebbb6c"
+const keptCountManifest = "52a3baa37bb08f473df005fe792ae9f3"
 
 // keptCountManifestSQL hashes what keptCountManifest names, in the database.
 var keptCountManifestSQL = func() string {

@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  A write that marks an ask's kept backlink count no longer sends a `NOTIFY` at its commit, so it no
+  longer queues on Postgres's notify lock, which serializes every notifying commit of the database
+  while each holds its own locks. The counts worker looks for a mark or a pending row once a second
+  while it is idle instead, so a count is stored about a second after the write that changed it. The
+  new migration replaces the two marking functions, so every stored count is counted again once,
+  and reads count live until then.
+time: 2026-12-22T11:10:00Z
+custom:
+    Issue: LINUX-2878

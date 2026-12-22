@@ -326,6 +326,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261221220000_merge_bot_pull_request_claims": {
 			"pull_request_heads": {"ShareRowExclusiveLock"},
 		},
+		"20261222110000_backlink_marks_unnotified": {},
 	}
 
 	wantStems := make([]string, 0, len(wantAboveAccessRead))
