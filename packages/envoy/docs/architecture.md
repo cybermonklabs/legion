@@ -754,9 +754,10 @@ Dispatch asked (`keep_for`, below). The 202 carries
 `kept: true`, `kept_reason` and `kept_until`, the end of that keep in Unix milliseconds.
 `kept_reason` is `unclaimed` when nothing claims the role, and `holder_lapsed` when the claim's
 holder is not live, which also names that holder, its `holder_state` (`unresponsive` inside the
-gone horizon, `gone` past it) and its `last_seen`. Such a claim stands: the publish is not
-forwarded to its holder, nothing releases the claim, and an `unresponsive` holder is not dead, so
-the sender starts no replacement for it. It answers `404` with `reason` `unclaimed` or
+gone horizon, `gone` past it) and its `last_seen`. Such a claim stands: the publish forwards
+nothing to its holder and releases nothing, and an `unresponsive` holder is not dead and keeps
+its role, so the sender starts no replacement for it. The role claim reaper frees the claim after
+the holder's session reads `gone` ("Session state", above). It answers `404` with `reason` `unclaimed` or
 `holder_lapsed` when no live session holds the role and nothing was kept: the sender asked for
 that with `keep: false`, the publish names no `source_session`, no Dispatch post and no keep time
 (`keep_for`) while `ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION` is unset, or the keep was refused or

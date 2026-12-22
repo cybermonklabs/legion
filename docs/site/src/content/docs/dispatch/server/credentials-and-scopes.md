@@ -60,7 +60,8 @@ Without `DISPATCH_AGENT_SECRETS_URL` there is no such credential, and a `DPoP` p
 
 The document socket (`GET /ws/doc/{room}`) takes two credentials: a person's sign-in, and an access token the secrets broker issued, presented under DPoP as on the API (`internal/dispatch/api/document_socket.go`).
 A broker token is decided there as the API decides it, with the same refusals (above).
-Before the upgrade, the socket refuses a read-only, results, approve-only (below) or delegated broker token with a `403` code of that kind, as `GET /ws/live` does (`refuseLimitedToken` in `internal/dispatch/api/server.go`, which names each code).
+Before the upgrade, the socket refuses a read-only, results, approve-only or delegated broker token with a `403`, as `GET /ws/live` does (`refuseLimitedToken` in `internal/dispatch/api/server.go`).
+The sections on [read-only tokens](#read-only-tokens), [results tokens](#results-tokens), [approve-only tokens](#approve-only-tokens) and [delegated tokens](#delegated-tokens) name each kind's code.
 A cookie beside a broker token is not read.
 The socket reads no bearer: it looks up no personal token, verifies no Kubernetes service-account token and compares no shared token, with or without `X-Dispatch-Actor`.
 A request whose sign-in resolves is admitted as that person, whatever bearer it carries beside it.
@@ -72,7 +73,7 @@ So a room of a project the token does not see answers as a room no document has:
 A broker token's socket is read-only for its whole life, whatever the token may write: the room registers it as the session the token names, answers its token message `readonly`, and takes no update it sends (`docs.SocketCaller`).
 Its presence and cursors (awareness) still reach the document's other readers, as a writable socket's do, and theirs reach it.
 A read-only socket, a token's or a browser's, is never credited with an edit, since the room takes no update it sends.
-A program writes a document through `POST /api/v1/artifacts/{id}/edits`, the one write path that holds every document rule.
+A program writes a document through the edits route, `POST /api/v1/artifacts/{id}/edits` or its successor `POST /api/v2/artifacts/{id}/edits`, the one write path that holds every document rule.
 A sign-in's socket is writable where the document service's own conditions let it: an open issue and a fleet that admits the page ([Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)).
 
 A broker-issued token acting for its person holds `person` alone, except a confirmed box sign-in, an approve-only token and a Dispatch sign-in (`brokerTokenActor`).

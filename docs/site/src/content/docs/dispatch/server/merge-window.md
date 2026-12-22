@@ -146,8 +146,10 @@ The retry rule does not apply to a rate limit, cancellation, GraphQL field error
 From that list, it reads and records each pull request with an approval at any commit or reviews beyond the first page.
 In a repository whose merge bot mode is not `off`, it records every pull request the list answers (`WindowReconcile.WithEveryPullRequest`).
 For a pull request whose reviews end on the list's page, that read asks GitHub nothing beyond the list's pages unless the pull request's head row needs a write or a repair (`WindowReconcile.headRow`, below).
-It needs one where no open head row holds the pull request, where the row's head, head branch or base differs from the read, or, in a repository whose merge bot mode is not `off`, where no issue has an exact external link to the pull request and the row's body claim is not current at the read's update time.
-The window then reads the pull request to write that row, or to repair it unless an issue link already owes that read or an event newer than the read fenced the read's write off.
+It needs one where no open head row holds a pull request the read found open, where the row's head, head branch or base differs from the read, or, in a repository whose merge bot mode is not `off`, where no issue has an exact external link to the pull request and the row's body claim is not current at the read's update time.
+A direct read (below) can also find the pull request closed or merged while its row is open, and that row then needs a repair too.
+The window then reads the pull request to write that row, or to repair it.
+A repair waits for a later read when an attribution read of the pull request is already owed, when an event newer than the read fenced the read's write off, or, for an open pull request, when GitHub refused the part of the read that names its head, head branch or base.
 `readPull` reads further review pages, at most `windowReviewPages` pages in all with the first, subject to the failure rules below.
 It reads directly each pull request absent from what the list recorded that Dispatch holds approved, queued or with its reviews unread, and, in a repository whose merge bot mode is not `off`, each one whose head row is open.
 For an unchanged, complete short page of branch rules, Dispatch reuses the decoded rules only after an authenticated `304 Not Modified` for the same repository, branch and installation.
@@ -240,7 +242,8 @@ Without that mark, one with no read of the check at its head has it unread where
 One with a read at its head has it unread while its head's checks name a run of the check's name that no read has answered: one whose id is greater than the read's run and every id a read has answered, such as a newer run of the trusted App's, or the read's own run with another conclusion than the read holds: one that completed after the read, one whose App changed its conclusion, or one the read holds completed while the listener's CI record still holds it running.
 A settlement asks no read of a changed conclusion of the read's own run once the read holds that run completed, nor of any run id asked for before, so the next pass that reads the repository whole reads the change.
 A read answers each run the head's checks named before it began only where the head's checks did not change during the read, so a run of another App's is unread until one such read.
-The listener's CI record names only the newest run id of each check name among a head's checks; the older concluded run it can keep beside a skipped or unfinished one (`cistore.Check.Concluded`) is no check the window reads.
+The head's checks these approval-check rules read are the settlement's `check_runs`, which name only the newest run id of each check name.
+The listener's CI record also keeps the newest run of each name by each other App (`cistore.State.ChecksByApp`, which the settlement names in `check_runs_by_app`) and the older concluded run it can keep beside a skipped or unfinished one (`cistore.Check.Concluded`), but these rules read neither.
 So where another App's run of the check's name is newer than the trusted App's run at the same head, the head's checks no longer name the trusted App's run: no settlement asks a read of a later change of that run, and the window takes the stored read until a read of the pull request reads the run from GitHub, at the latest the next pass that reads the repository whole.
 The bound is that pass, which reaches `readRetained`: a complete pass starts every `WindowReconcileInterval` and takes at most `windowPassMost`, and a pass that a rate limit, its deadline or a failed read stops does not read the repository whole.
 Where no pass reads it whole, the window gives way `mergewindow.GitHubReadBound` (15 minutes) after the last complete read began, and then holds no head ([`BuildSnapshot`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergewindow/snapshot.go)).
@@ -289,7 +292,7 @@ The merge window adds no pause after a query, except before it asks a failed que
 The pass and refresh log slot acquisition time as `wait` and the HTTP request time as `github_time`.
 On an explicit secondary refusal from GitHub, Dispatch records the installation's backoff and pauses installation GraphQL across the App for GitHub's indicated wait as a precaution.
 A process's first [CI-reconcile rollup queries](/legion/dispatch/server/ci-reconcile/) also keep their own share, [`cireconcile.RollupGraphQLTimePerMinute`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/cireconcile/start.go).
-A query without a mutation costs one point of GitHub's secondary limit of 2,000 a minute.
+GitHub documents a secondary limit of 2,000 GraphQL points a minute and prices a query without a mutation at one point of it ([GitHub's secondary rate limits](https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api#secondary-rate-limits)).
 The live driver observed one primary point per queue query and per list query without the approval check's selection.
 On 2026-12-07 GitHub's dry run (`rateLimit(dryRun: true)`) priced a list page of cybermonklabs/legion at 1 primary point, without the approval check's selection.
 The same day it priced the approval check's selection alone on a list page of 100 of that repository's open pull requests: 4 points with two suites and two runs in each, which the read asks (`windowApprovalCheckPage`), 4 with two suites and one run, 3 with one of each and 7 with five of each, against 1 point for the page without the selection.
@@ -297,7 +300,8 @@ An installation has 5,000 primary points an hour (more as the organization grows
 Each pass logs its queries, points, open pull request list pages (`open_pages`), GitHub time, waits, unread facts, and wall time (`dispatch: merge window reconcile pass`).
 It also logs each attempted repository's completion, stage, error and wall time as `dispatch: merge window repository read`.
 GitHub read errors name the stage and the call or slot wait that was cut short.
-It counts head lookups GitHub answered separately: missing heads (`heads_written`), mismatched heads or branches (`heads_repaired`), and completed owed attribution reads (`heads_read`); a lookup GitHub refused counts in none of them.
+It counts separately the head lookups GitHub answered: missing heads (`heads_written`), open rows repaired because the read disagreed with their head, head branch, base or body claim, or found the pull request closed or merged (`heads_repaired`), and completed owed attribution reads (`heads_read`).
+A lookup that failed or that GitHub refused counts in none of them.
 Each pass and each refresh also logs one WARN line for each pull request a read left a fact of unread (`dispatch: merge window reconcile: a pull request's facts are left unread`): the repository, the number, and under `unread` each fact with the whole answer that left it so, GitHub's own or the read's failure (`WindowReconcile.logUnread`).
 The `requests` field in each pass and refresh log counts HTTP attempts by method and endpoint template, configured repository, App installation ID, and HTTP status.
 It includes retries, attribution reads, installation lookups, and token mints.

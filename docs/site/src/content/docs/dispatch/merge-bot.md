@@ -232,10 +232,13 @@ a head commit that also heads a pull request of the issue in another repository,
 snapshot holds no view; and a snapshot read at another head. Each leaves the pull request out with
 `issue_results_not_passed`.
 
-The bot requires at a pull request only the checks that apply to it. It takes the pull request's
-branch from the issue's stored pull request heads, with no read of GitHub: a check that names
-branches applies to the pull requests on them, and one that names none to the pull requests on
-branches no check names. A pull request Dispatch holds no head of is left out as its results not
+The bot requires at a pull request only the checks that apply to it, which
+[`checkapply.ChecksForPR`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/checkapply/checkapply.go)
+decides. It takes the pull request's branch from the issue's stored pull request heads, with no
+read of GitHub. A check whose `ci_repo` Dispatch reads as `owner/repo` applies only to the pull
+requests in that repository. A check that names branches applies to the pull requests on them,
+and a check that names none applies to the pull requests on branches no check names.
+A pull request Dispatch holds no head of is left out as its results not
 read, and a head that is not the pull request's stored open head fails every check that applies to it, and the interim waives none of them.
 A check whose `ci_repo` Dispatch cannot read as `owner/repo` applies to every pull request,
 whatever branches it names, and none of its results stands, so it keeps every pull request of its

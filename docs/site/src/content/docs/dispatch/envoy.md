@@ -494,14 +494,17 @@ holds the role and no daemon takes a handoff, the listener can keep an eligible 
 hour. It answers `202` with `kept: true`, `kept_reason` and `kept_until`, the end of that hour in
 Unix milliseconds. The reason is `unclaimed` when nothing claims the role. If the claim's holder
 is not `live`, the reason is `holder_lapsed`, and the answer also names the holder, its
-`holder_state` ([The session list](#the-session-list)) and its `last_seen`. That claim stands: nothing is
-forwarded to the holder and nothing releases the claim, so a holder that is `unresponsive` keeps
-its role. The next session to hold the role live before `kept_until` is handed each kept message
+`holder_state` ([The session list](#the-session-list)) and its `last_seen`. That claim stands: the
+publish forwards nothing to the holder and releases nothing, so a holder that is `unresponsive`
+keeps its role ([Live, unresponsive, gone](#live-unresponsive-gone) says what releases a claim).
+The next session to hold the role live before `kept_until` is handed each kept message
 once, in the order the messages were kept, and that can be the same holder when it answers
 again. If no session takes a message by then, the listener drops it. When the publish named the
 sender's session, the listener sends that session a dead letter, however late it drops the
-message. A copy dropped more than an hour late is also marked stale on its drop line and on
-`envoy_role_kept_expired_total`, unless an earlier walk had begun to drop it. The dead letter is
+message. A copy kept for the default hour, with no `keep_for` time, that is dropped more than two
+hours after that copy was stored is also marked stale on its drop line and on
+`envoy_role_kept_expired_total`. A takeover's copy counts from the takeover. A copy that an earlier
+walk had claimed, to forward it or to end it, is never marked stale. The dead letter is
 an Envoy message on the session's agent subject that names the
 role, the message's event id, its first line, why Envoy dropped it, and when Envoy kept it and
 dropped it. A dead letter quotes nothing of a message from Dispatch. A comment or a message is
@@ -552,9 +555,11 @@ Only Dispatch's verified principal (`ENVOY_DISPATCH_PRINCIPAL`) may send that fi
 Other callers receive `403`.
 With a role publish that asks for a keep time (`keep_for`, below), it is one of the two publishes the route takes under the source `dispatch`.
 If a Dispatch copy expires, the listener stores an expiry notice for Dispatch instead of a dead letter.
-The one failed keep that is not a `404` is a
-keep while the stream does not capture the role's kept lane `notifications.envoy.kept.role.<role>`,
-as during a hub move's quiesce. When a read of its subjects made for the request confirms that, the
+A failed keep that is not a `404` is a message too large to store, answered `413`
+([Messages a session missed](#messages-a-session-missed)), or a keep while the stream does not
+capture the role's kept lane (`notifications.envoy.kept.role.<role>`, or
+`notifications.envoy.kept.for.<minutes>.role.<role>` for a keep time), as during a hub move's
+quiesce. When a read of its subjects made for the request confirms that, the
 listener sends nothing and answers the `503` with `Retry-After: 1` that says the message was not
 sent and may be sent again later. When no such read confirms it, because the subjects the listener
 holds still capture the lane or the read cannot be made, and the listener is connected to NATS
