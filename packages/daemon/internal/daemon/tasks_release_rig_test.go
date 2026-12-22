@@ -38,6 +38,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -157,7 +158,7 @@ func seedLeftIssueRig(t *testing.T, proof liveProof, dispatch *scratchDispatch, 
 func storeOfTheReleaseBefore(t *testing.T) (*store.Store, string) {
 	t.Helper()
 	dsn := testdb.Database(t, "legion_release_before")
-	st, err := store.Open(context.Background(), dsn)
+	st, err := testpg.OpenStore(context.Background(), dsn)
 	if err != nil {
 		t.Fatalf("open the store the release before leaves: %v", err)
 	}
@@ -434,8 +435,7 @@ func (r *leftIssueRig) resumedInItsSession(role claim.Role) {
 }
 
 // onTheIssuesCopy fails the test unless every step the walk took told its agent the working copy
-// of the issue (issuesCopy), no adoption named a branch of a task, and the pod made no working
-// copy of a task.
+// of the issue (issuesCopy) and no role's `legion working-copy` made a working copy of a task.
 func (r *leftIssueRig) onTheIssuesCopy() {
 	r.t.Helper()
 	want := r.issuesCopy()
@@ -445,16 +445,11 @@ func (r *leftIssueRig) onTheIssuesCopy() {
 				step.phase, step.place, step.task, step.token, step.branch, step.dir, want)
 		}
 	}
-	for _, call := range r.rt.CallsOf("AdoptWorkingCopy") {
-		if call.Branch != "" {
-			r.t.Fatalf("an adoption of %s names the branch %s: want each to name none, the issue's own", call.Locator.Claim, call.Branch)
-		}
-	}
 	r.pod.mu.Lock()
 	copies := len(r.pod.copies)
 	r.pod.mu.Unlock()
 	if copies != 0 {
-		r.t.Fatalf("the pod made %d working copies of a task's branch: want none beside the issue's", copies)
+		r.t.Fatalf("the roles' `legion working-copy` made %d working copies of a task's branch: want none beside the issue's", copies)
 	}
 }
 

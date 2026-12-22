@@ -1,0 +1,659 @@
+{
+  "repo": "cybermonklabs/merge-queue-spike",
+  "layers": 2,
+  "main_rules": [
+    {
+      "type": "pull_request",
+      "parameters": {
+        "required_approving_review_count": 1,
+        "dismiss_stale_reviews_on_push": false,
+        "required_reviewers": [],
+        "require_code_owner_review": true,
+        "dismissal_restriction": { "enabled": false, "allowed_actors": [] },
+        "require_last_push_approval": false,
+        "required_review_thread_resolution": false,
+        "require_extra_approval_for_unattributed_changes": true,
+        "allowed_merge_methods": ["squash"]
+      },
+      "ruleset_source_type": "Repository",
+      "ruleset_source": "cybermonklabs/merge-queue-spike",
+      "ruleset_id": 28951581
+    },
+    {
+      "type": "required_status_checks",
+      "parameters": {
+        "strict_required_status_checks_policy": false,
+        "do_not_enforce_on_create": false,
+        "required_status_checks": [{ "context": "merge-bot", "integration_id": 5341240 }]
+      },
+      "ruleset_source_type": "Repository",
+      "ruleset_source": "cybermonklabs/merge-queue-spike",
+      "ruleset_id": 28951581
+    },
+    {
+      "type": "required_linear_history",
+      "ruleset_source_type": "Repository",
+      "ruleset_source": "cybermonklabs/merge-queue-spike",
+      "ruleset_id": 28951581
+    }
+  ],
+  "ruleset_bypass": [{ "ruleset_id": 28951581, "current_user_can_bypass": "never" }],
+  "code_owners": {
+    "main": "9e912699fe48a2cd47264225fed164d082ba2d2b",
+    "paths": [
+      "merge-bot-stack-0123456789abcdef/group/plain.txt",
+      "merge-bot-stack-0123456789abcdef/group/layer-1.txt",
+      "merge-bot-stack-0123456789abcdef/group/layer-2.txt",
+      "merge-bot-stack-0123456789abcdef/no-merge-method/layer-1.txt",
+      "merge-bot-stack-0123456789abcdef/no-merge-method/layer-2.txt",
+      "merge-bot-stack-0123456789abcdef/lower-layer-unchecked/layer-1.txt",
+      "merge-bot-stack-0123456789abcdef/lower-layer-unchecked/layer-2.txt",
+      "merge-bot-stack-0123456789abcdef/moved-head/layer-1.txt",
+      "merge-bot-stack-0123456789abcdef/moved-head/layer-2.txt",
+      "merge-bot-stack-0123456789abcdef/moved-head/moved.txt"
+    ],
+    "files": [
+      { "path": ".github/CODEOWNERS", "http_status": 404 },
+      { "path": "CODEOWNERS", "http_status": 404 },
+      { "path": "docs/CODEOWNERS", "http_status": 404 }
+    ]
+  },
+  "app": { "id": 5341240, "slug": "legion-implementer" },
+  "group": {
+    "tested_main": "9e912699fe48a2cd47264225fed164d082ba2d2b",
+    "plain": {
+      "number": 43,
+      "node_id": "PR_kwDOWKcZqs8AAAABX6-f3A",
+      "author": "sjawhar-agent[bot]",
+      "head": "bae2f672250cab3933c6832ad03a6b5a16989696",
+      "created_at": "2026-12-18T03:46:54Z",
+      "merged_at": null,
+      "merge_commit_sha": null,
+      "merged_by": ""
+    },
+    "stack_number": 46,
+    "stack": [
+      {
+        "number": 44,
+        "node_id": "PR_kwDOWKcZqs8AAAABX6-kUQ",
+        "author": "sjawhar-agent[bot]",
+        "head": "7fed8b6ea2479290fb43ad90b8d1e425b39bfdec",
+        "created_at": "2026-12-18T03:47:00Z",
+        "merged_at": "2026-12-18T03:51:03Z",
+        "merge_commit_sha": "b57e403960263ad4432035d51938e4818179d49c",
+        "merged_by": "legion-implementer[bot]",
+        "stack": { "number": 46, "position": 1, "size": 2, "base": { "ref": "main" } }
+      },
+      {
+        "number": 45,
+        "node_id": "PR_kwDOWKcZqs8AAAABX6-prA",
+        "author": "sjawhar-agent[bot]",
+        "head": "7b1943c28b86fc1880afacebd1ba6191af4312b6",
+        "created_at": "2026-12-18T03:47:07Z",
+        "merged_at": "2026-12-18T03:51:09Z",
+        "merge_commit_sha": "25744f9f3c5702891382df918db0bc042b8c6249",
+        "merged_by": "legion-implementer[bot]",
+        "stack": { "number": 46, "position": 2, "size": 2, "base": { "ref": "main" } }
+      }
+    ],
+    "staging": {
+      "sha": "d0a895b9d7f192fe0840e3639e275bb0f74686f2",
+      "tree": "cccc999762d991dcbb8b42b0bf6b87d2fa5bb9ce",
+      "parents": [
+        "964201c231caf00a323c0c73dadadb0ad5868039",
+        "7b1943c28b86fc1880afacebd1ba6191af4312b6"
+      ]
+    },
+    "main_reads": [
+      { "at": "2026-12-18T03:50:25.500Z", "sha": "9e912699fe48a2cd47264225fed164d082ba2d2b" },
+      { "at": "2026-12-18T03:50:51.500Z", "sha": "9e912699fe48a2cd47264225fed164d082ba2d2b" },
+      { "at": "2026-12-18T03:51:00.500Z", "sha": "36d9d9361030030e44bef9eb82df33f38e53a1f7" },
+      { "at": "2026-12-18T03:51:01.500Z", "sha": "36d9d9361030030e44bef9eb82df33f38e53a1f7" }
+    ],
+    "posts": [
+      {
+        "number": 43,
+        "posted_at": "2026-12-18T03:50:52.100Z",
+        "check": {
+          "id": 154885661292,
+          "name": "merge-bot",
+          "status": "completed",
+          "conclusion": "success",
+          "completed_at": "2026-12-18T03:50:52Z",
+          "head_sha": "bae2f672250cab3933c6832ad03a6b5a16989696",
+          "app": { "id": 5341240 }
+        }
+      },
+      {
+        "number": 44,
+        "posted_at": "2026-12-18T03:51:00.900Z",
+        "check": {
+          "id": 154885721020,
+          "name": "merge-bot",
+          "status": "completed",
+          "conclusion": "success",
+          "completed_at": "2026-12-18T03:51:01Z",
+          "head_sha": "7fed8b6ea2479290fb43ad90b8d1e425b39bfdec",
+          "app": { "id": 5341240 }
+        }
+      },
+      {
+        "number": 45,
+        "posted_at": "2026-12-18T03:51:01.900Z",
+        "check": {
+          "id": 154885755390,
+          "name": "merge-bot",
+          "status": "completed",
+          "conclusion": "success",
+          "completed_at": "2026-12-18T03:51:02Z",
+          "head_sha": "7b1943c28b86fc1880afacebd1ba6191af4312b6",
+          "app": { "id": 5341240 }
+        }
+      }
+    ],
+    "plain_merge": {
+      "number": 43,
+      "sha": "bae2f672250cab3933c6832ad03a6b5a16989696",
+      "merge_method": "squash",
+      "called_at": "2026-12-18T03:50:52.600Z",
+      "answered_at": "2026-12-18T03:50:56.300Z",
+      "http_status": 200,
+      "merged": true,
+      "merge_sha": "36d9d9361030030e44bef9eb82df33f38e53a1f7",
+      "message": "Pull Request successfully merged"
+    },
+    "merge_async": {
+      "number": 45,
+      "sha": "7b1943c28b86fc1880afacebd1ba6191af4312b6",
+      "merge_method": "squash",
+      "called_at": "2026-12-18T03:51:02.300Z",
+      "answered_at": "2026-12-18T03:51:02.700Z",
+      "http_status": 202,
+      "status": "pending",
+      "uuid": "e8545388-6c21-41fe-9d12-3e7f299e155f",
+      "message": "Merge request enqueued.",
+      "answered_merge_method": "squash",
+      "result": "merged",
+      "result_message": "Pull request was merged.",
+      "result_sha": "25744f9f3c5702891382df918db0bc042b8c6249",
+      "result_at": "2026-12-18T03:51:13Z"
+    },
+    "reviews": [
+      {
+        "number": 43,
+        "id": 6100000001,
+        "login": "legion-implementer[bot]",
+        "state": "APPROVED",
+        "commit_id": "bae2f672250cab3933c6832ad03a6b5a16989696",
+        "submitted_at": "2026-12-18T03:50:49Z"
+      },
+      {
+        "number": 44,
+        "id": 6100000002,
+        "login": "legion-implementer[bot]",
+        "state": "APPROVED",
+        "commit_id": "7fed8b6ea2479290fb43ad90b8d1e425b39bfdec",
+        "submitted_at": "2026-12-18T03:50:50Z"
+      },
+      {
+        "number": 45,
+        "id": 6100000003,
+        "login": "legion-implementer[bot]",
+        "state": "APPROVED",
+        "commit_id": "7b1943c28b86fc1880afacebd1ba6191af4312b6",
+        "submitted_at": "2026-12-18T03:50:50Z"
+      }
+    ],
+    "failure_posts": [],
+    "merge_commits": [
+      {
+        "sha": "36d9d9361030030e44bef9eb82df33f38e53a1f7",
+        "tree": "2edc377eaf13b588f8de8908d87664fe765d688f",
+        "parents": ["9e912699fe48a2cd47264225fed164d082ba2d2b"]
+      },
+      {
+        "sha": "b57e403960263ad4432035d51938e4818179d49c",
+        "tree": "4c6eb5f60ebd204ab7eb2f1858f4549a8ab942e1",
+        "parents": ["36d9d9361030030e44bef9eb82df33f38e53a1f7"]
+      },
+      {
+        "sha": "25744f9f3c5702891382df918db0bc042b8c6249",
+        "tree": "cccc999762d991dcbb8b42b0bf6b87d2fa5bb9ce",
+        "parents": ["b57e403960263ad4432035d51938e4818179d49c"]
+      }
+    ],
+    "stack_open": false,
+    "final_main": {
+      "sha": "25744f9f3c5702891382df918db0bc042b8c6249",
+      "tree": "cccc999762d991dcbb8b42b0bf6b87d2fa5bb9ce",
+      "parents": ["b57e403960263ad4432035d51938e4818179d49c"]
+    }
+  },
+  "negatives": [
+    {
+      "name": "no-merge-method",
+      "tested_main": "07747f89ebc5f206bf567e9b61119bfc70b0cab2",
+      "stack_number": 39,
+      "stack": [
+        {
+          "number": 37,
+          "node_id": "PR_kwDOWKcZqs8AAAABX677lQ",
+          "author": "sjawhar-agent[bot]",
+          "head": "25e034ca814a0f9f84d72d70508ef23b580f3e33",
+          "created_at": "2026-12-18T03:43:03Z",
+          "merged_at": null,
+          "merge_commit_sha": null,
+          "merged_by": "",
+          "stack": { "number": 39, "position": 1, "size": 2, "base": { "ref": "main" } }
+        },
+        {
+          "number": 38,
+          "node_id": "PR_kwDOWKcZqs8AAAABX67_Tg",
+          "author": "sjawhar-agent[bot]",
+          "head": "1a0fef4375e5e72acb4845bb799ed6c5853e2605",
+          "created_at": "2026-12-18T03:43:09Z",
+          "merged_at": null,
+          "merge_commit_sha": null,
+          "merged_by": "",
+          "stack": { "number": 39, "position": 2, "size": 2, "base": { "ref": "main" } }
+        }
+      ],
+      "main_reads": [
+        { "at": "2026-12-18T03:42:56.500Z", "sha": "07747f89ebc5f206bf567e9b61119bfc70b0cab2" },
+        { "at": "2026-12-18T03:43:39.500Z", "sha": "07747f89ebc5f206bf567e9b61119bfc70b0cab2" },
+        { "at": "2026-12-18T03:43:42.500Z", "sha": "07747f89ebc5f206bf567e9b61119bfc70b0cab2" }
+      ],
+      "posts": [
+        {
+          "number": 37,
+          "posted_at": "2026-12-18T03:43:40.100Z",
+          "check": {
+            "id": 154882750864,
+            "name": "merge-bot",
+            "status": "completed",
+            "conclusion": "success",
+            "completed_at": "2026-12-18T03:43:40Z",
+            "head_sha": "25e034ca814a0f9f84d72d70508ef23b580f3e33",
+            "app": { "id": 5341240 }
+          }
+        },
+        {
+          "number": 38,
+          "posted_at": "2026-12-18T03:43:43.100Z",
+          "check": {
+            "id": 154882770289,
+            "name": "merge-bot",
+            "status": "completed",
+            "conclusion": "success",
+            "completed_at": "2026-12-18T03:43:43Z",
+            "head_sha": "1a0fef4375e5e72acb4845bb799ed6c5853e2605",
+            "app": { "id": 5341240 }
+          }
+        }
+      ],
+      "merge_async": {
+        "number": 38,
+        "sha": "1a0fef4375e5e72acb4845bb799ed6c5853e2605",
+        "merge_method": "",
+        "called_at": "2026-12-18T03:43:44.900Z",
+        "answered_at": "2026-12-18T03:43:45.300Z",
+        "http_status": 202,
+        "status": "pending",
+        "uuid": "7931c0f5-a02e-4e6e-9460-a83b80b23a12",
+        "message": "Merge request enqueued.",
+        "answered_merge_method": "default",
+        "result": "failed",
+        "result_message": "Merge commits are not allowed on this repository.",
+        "result_at": "2026-12-18T03:43:56Z"
+      },
+      "reviews": [
+        {
+          "number": 37,
+          "id": 6100000004,
+          "login": "legion-implementer[bot]",
+          "state": "APPROVED",
+          "commit_id": "25e034ca814a0f9f84d72d70508ef23b580f3e33",
+          "submitted_at": "2026-12-18T03:43:38Z"
+        },
+        {
+          "number": 38,
+          "id": 6100000005,
+          "login": "legion-implementer[bot]",
+          "state": "APPROVED",
+          "commit_id": "1a0fef4375e5e72acb4845bb799ed6c5853e2605",
+          "submitted_at": "2026-12-18T03:43:38Z"
+        }
+      ],
+      "failure_posts": [],
+      "merge_commits": []
+    },
+    {
+      "name": "lower-layer-unchecked",
+      "tested_main": "9e912699fe48a2cd47264225fed164d082ba2d2b",
+      "stack_number": 49,
+      "stack": [
+        {
+          "number": 47,
+          "node_id": "PR_kwDOWKcZqs8AAAABX6-kUQ",
+          "author": "sjawhar-agent[bot]",
+          "head": "7fed8b6ea2479290fb43ad90b8d1e425b39bfdec",
+          "created_at": "2026-12-18T03:47:00Z",
+          "merged_at": null,
+          "merge_commit_sha": null,
+          "merged_by": "",
+          "stack": { "number": 49, "position": 1, "size": 2, "base": { "ref": "main" } }
+        },
+        {
+          "number": 48,
+          "node_id": "PR_kwDOWKcZqs8AAAABX6-prA",
+          "author": "sjawhar-agent[bot]",
+          "head": "7b1943c28b86fc1880afacebd1ba6191af4312b6",
+          "created_at": "2026-12-18T03:47:07Z",
+          "merged_at": null,
+          "merge_commit_sha": null,
+          "merged_by": "",
+          "stack": { "number": 49, "position": 2, "size": 2, "base": { "ref": "main" } }
+        }
+      ],
+      "main_reads": [
+        { "at": "2026-12-18T03:46:47.500Z", "sha": "9e912699fe48a2cd47264225fed164d082ba2d2b" },
+        { "at": "2026-12-18T03:49:22.800Z", "sha": "9e912699fe48a2cd47264225fed164d082ba2d2b" }
+      ],
+      "posts": [
+        {
+          "number": 48,
+          "posted_at": "2026-12-18T03:49:23.100Z",
+          "check": {
+            "id": 154885066265,
+            "name": "merge-bot",
+            "status": "completed",
+            "conclusion": "success",
+            "completed_at": "2026-12-18T03:49:23Z",
+            "head_sha": "7b1943c28b86fc1880afacebd1ba6191af4312b6",
+            "app": { "id": 5341240 }
+          }
+        }
+      ],
+      "merge_async": {
+        "number": 48,
+        "sha": "7b1943c28b86fc1880afacebd1ba6191af4312b6",
+        "merge_method": "squash",
+        "called_at": "2026-12-18T03:49:24.900Z",
+        "answered_at": "2026-12-18T03:49:25.300Z",
+        "http_status": 202,
+        "status": "pending",
+        "uuid": "6d73e8a7-83f0-4d6b-94c6-da959563ef03",
+        "message": "Merge request enqueued.",
+        "answered_merge_method": "squash",
+        "result": "failed",
+        "result_message": "Required status check \"merge-bot\" was not set by the expected GitHub app.",
+        "result_at": "2026-12-18T03:49:35Z"
+      },
+      "reviews": [
+        {
+          "number": 47,
+          "id": 6100000006,
+          "login": "legion-implementer[bot]",
+          "state": "APPROVED",
+          "commit_id": "7fed8b6ea2479290fb43ad90b8d1e425b39bfdec",
+          "submitted_at": "2026-12-18T03:49:21Z"
+        },
+        {
+          "number": 48,
+          "id": 6100000007,
+          "login": "legion-implementer[bot]",
+          "state": "APPROVED",
+          "commit_id": "7b1943c28b86fc1880afacebd1ba6191af4312b6",
+          "submitted_at": "2026-12-18T03:49:21Z"
+        }
+      ],
+      "failure_posts": [],
+      "merge_commits": []
+    },
+    {
+      "name": "moved-head",
+      "tested_main": "a64b691486d77a1e1811c9a577a52936d35d5f80",
+      "stack_number": 42,
+      "stack": [
+        {
+          "number": 40,
+          "node_id": "PR_kwDOWKcZqs8AAAABX69POA",
+          "author": "sjawhar-agent[bot]",
+          "head": "b50301d83cac588615991275d00195f0c819a5f9",
+          "created_at": "2026-12-18T03:45:03Z",
+          "merged_at": null,
+          "merge_commit_sha": null,
+          "merged_by": "",
+          "stack": { "number": 42, "position": 1, "size": 2, "base": { "ref": "main" } }
+        },
+        {
+          "number": 41,
+          "node_id": "PR_kwDOWKcZqs8AAAABX69TlA",
+          "author": "sjawhar-agent[bot]",
+          "head": "87d286cd5aed59fbfb922922e1625f04cf186743",
+          "created_at": "2026-12-18T03:45:10Z",
+          "merged_at": null,
+          "merge_commit_sha": null,
+          "merged_by": "",
+          "stack": { "number": 42, "position": 2, "size": 2, "base": { "ref": "main" } }
+        }
+      ],
+      "moved_head": "moved-head-of-41",
+      "moved_head_read": { "at": "2026-12-18T03:46:05.400Z", "sha": "moved-head-of-41" },
+      "main_reads": [
+        { "at": "2026-12-18T03:44:54.270Z", "sha": "a64b691486d77a1e1811c9a577a52936d35d5f80" },
+        { "at": "2026-12-18T03:46:05.600Z", "sha": "a64b691486d77a1e1811c9a577a52936d35d5f80" },
+        { "at": "2026-12-18T03:46:07.800Z", "sha": "a64b691486d77a1e1811c9a577a52936d35d5f80" }
+      ],
+      "posts": [
+        {
+          "number": 40,
+          "posted_at": "2026-12-18T03:46:06.100Z",
+          "check": {
+            "id": 154883740639,
+            "name": "merge-bot",
+            "status": "completed",
+            "conclusion": "success",
+            "completed_at": "2026-12-18T03:46:06Z",
+            "head_sha": "b50301d83cac588615991275d00195f0c819a5f9",
+            "app": { "id": 5341240 }
+          }
+        },
+        {
+          "number": 41,
+          "posted_at": "2026-12-18T03:46:08.300Z",
+          "check": {
+            "name": "merge-bot",
+            "status": "completed",
+            "conclusion": "success",
+            "head_sha": "moved-head-of-41",
+            "app": { "id": 5341240 }
+          }
+        }
+      ],
+      "merge_async": {
+        "number": 41,
+        "sha": "87d286cd5aed59fbfb922922e1625f04cf186743",
+        "merge_method": "squash",
+        "called_at": "2026-12-18T03:46:09.900Z",
+        "answered_at": "2026-12-18T03:46:10.300Z",
+        "http_status": 202,
+        "status": "pending",
+        "uuid": "e8545388-6c21-41fe-9d12-3e7f299e155f",
+        "message": "Merge request enqueued.",
+        "answered_merge_method": "squash",
+        "result": "failed",
+        "result_message": "Head branch was modified. Review and try the merge again.",
+        "result_at": "2026-12-18T03:46:20Z"
+      },
+      "reviews": [
+        {
+          "number": 40,
+          "id": 6100000010,
+          "login": "legion-implementer[bot]",
+          "state": "APPROVED",
+          "commit_id": "b50301d83cac588615991275d00195f0c819a5f9",
+          "submitted_at": "2026-12-18T03:46:04Z"
+        },
+        {
+          "number": 41,
+          "id": 6100000011,
+          "login": "legion-implementer[bot]",
+          "state": "APPROVED",
+          "commit_id": "87d286cd5aed59fbfb922922e1625f04cf186743",
+          "submitted_at": "2026-12-18T03:46:04Z"
+        },
+        {
+          "number": 41,
+          "id": 6100000012,
+          "login": "legion-implementer[bot]",
+          "state": "APPROVED",
+          "commit_id": "moved-head-of-41",
+          "submitted_at": "2026-12-18T03:46:05Z"
+        }
+      ],
+      "failure_posts": [],
+      "merge_commits": []
+    }
+  ],
+  "writes": [
+    {
+      "method": "POST",
+      "path": "/repos/cybermonklabs/merge-queue-spike/pulls/43/reviews",
+      "at": "2026-12-18T03:50:49Z",
+      "http_status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/repos/cybermonklabs/merge-queue-spike/pulls/44/reviews",
+      "at": "2026-12-18T03:50:50Z",
+      "http_status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/repos/cybermonklabs/merge-queue-spike/pulls/45/reviews",
+      "at": "2026-12-18T03:50:50Z",
+      "http_status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/repos/cybermonklabs/merge-queue-spike/check-runs",
+      "at": "2026-12-18T03:50:52Z",
+      "http_status": 201
+    },
+    {
+      "method": "PUT",
+      "path": "/repos/cybermonklabs/merge-queue-spike/pulls/43/merge",
+      "at": "2026-12-18T03:50:56.300Z",
+      "http_status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/repos/cybermonklabs/merge-queue-spike/check-runs",
+      "at": "2026-12-18T03:51:01Z",
+      "http_status": 201
+    },
+    {
+      "method": "POST",
+      "path": "/repos/cybermonklabs/merge-queue-spike/check-runs",
+      "at": "2026-12-18T03:51:02Z",
+      "http_status": 201
+    },
+    {
+      "method": "PUT",
+      "path": "/repos/cybermonklabs/merge-queue-spike/pulls/45/merge-async",
+      "at": "2026-12-18T03:51:02.700Z",
+      "http_status": 202
+    },
+    {
+      "method": "POST",
+      "path": "/repos/cybermonklabs/merge-queue-spike/pulls/37/reviews",
+      "at": "2026-12-18T03:43:38Z",
+      "http_status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/repos/cybermonklabs/merge-queue-spike/pulls/38/reviews",
+      "at": "2026-12-18T03:43:38Z",
+      "http_status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/repos/cybermonklabs/merge-queue-spike/check-runs",
+      "at": "2026-12-18T03:43:40Z",
+      "http_status": 201
+    },
+    {
+      "method": "POST",
+      "path": "/repos/cybermonklabs/merge-queue-spike/check-runs",
+      "at": "2026-12-18T03:43:43Z",
+      "http_status": 201
+    },
+    {
+      "method": "PUT",
+      "path": "/repos/cybermonklabs/merge-queue-spike/pulls/38/merge-async",
+      "at": "2026-12-18T03:43:45.300Z",
+      "http_status": 202
+    },
+    {
+      "method": "POST",
+      "path": "/repos/cybermonklabs/merge-queue-spike/pulls/47/reviews",
+      "at": "2026-12-18T03:49:21Z",
+      "http_status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/repos/cybermonklabs/merge-queue-spike/pulls/48/reviews",
+      "at": "2026-12-18T03:49:21Z",
+      "http_status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/repos/cybermonklabs/merge-queue-spike/check-runs",
+      "at": "2026-12-18T03:49:23Z",
+      "http_status": 201
+    },
+    {
+      "method": "PUT",
+      "path": "/repos/cybermonklabs/merge-queue-spike/pulls/48/merge-async",
+      "at": "2026-12-18T03:49:25.300Z",
+      "http_status": 202
+    },
+    {
+      "method": "POST",
+      "path": "/repos/cybermonklabs/merge-queue-spike/pulls/40/reviews",
+      "at": "2026-12-18T03:46:04Z",
+      "http_status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/repos/cybermonklabs/merge-queue-spike/pulls/41/reviews",
+      "at": "2026-12-18T03:46:04Z",
+      "http_status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/repos/cybermonklabs/merge-queue-spike/pulls/41/reviews",
+      "at": "2026-12-18T03:46:05Z",
+      "http_status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/repos/cybermonklabs/merge-queue-spike/check-runs",
+      "at": "2026-12-18T03:46:06Z",
+      "http_status": 201
+    },
+    {
+      "method": "POST",
+      "path": "/repos/cybermonklabs/merge-queue-spike/check-runs",
+      "at": "2026-12-18T03:46:08.300Z",
+      "http_status": 201
+    },
+    {
+      "method": "PUT",
+      "path": "/repos/cybermonklabs/merge-queue-spike/pulls/41/merge-async",
+      "at": "2026-12-18T03:46:10.300Z",
+      "http_status": 202
+    }
+  ]
+}

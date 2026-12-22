@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
@@ -23,22 +25,81 @@ import (
 )
 
 // closingGitHub is what a test of a close of pull requests adds to the fake repository, which opens,
-// reads and closes pull requests itself and leaves a comment on one to its caller: it answers each
-// comment, and keeps each comment's body and each close, with the bearer token of the request that
-// made it, in the order they came.
+// reads and closes pull requests itself and leaves the comments on one to its caller: it takes each
+// comment and answers its id, lists a pull request's comments as GitHub shows them at the time of
+// the test's clock, and keeps each comment's body and each close, with the bearer token of the
+// request that made it, in the order they came. A test can have it answer the next comment or the
+// next close with a fault of its own (closingFault).
 type closingGitHub struct {
 	mu     sync.Mutex
 	called []string
+	// now is the test's clock, which the fake makes comments and lists them by; nil is time.Now.
+	now func() time.Time
+	// behind is how far GitHub's clock, which stamps a comment's updated_at, is behind now.
+	behind   time.Duration
+	comments map[string][]closingComment
+	ids      int64
+	lists    int
+	// refusedSince is each since a read named that is no RFC 3339 time, which the fake refused.
+	refusedSince []string
+	seen         []string
+	// commentFault and closeFault answer the next comment and the next close, once.
+	commentFault, closeFault *closingFault
 }
 
-// comment answers r where it is a comment on a pull request of acme/widgets, and reports whether
-// it was.
-func (g *closingGitHub) comment(w http.ResponseWriter, r *http.Request) bool {
-	rest, ok := strings.CutPrefix(r.URL.Path, "/repos/acme/widgets/issues/")
-	number, isComment := strings.CutSuffix(rest, "/comments")
-	if !ok || !isComment || r.Method != http.MethodPost {
-		return false
+// closingComment is a comment the fake took: its id and body, its updated_at as GitHub stamps it,
+// and the moment from which the fake's list shows it.
+type closingComment struct {
+	id      int64
+	body    string
+	updated time.Time
+	visible time.Time
+}
+
+// closingFault is the fake's answer to a write: status, with nothing made, or, where taken, the
+// write made and its answer lost (githubtest.TookThenLost). A comment made so shows in the list lag
+// after it was made.
+type closingFault struct {
+	status int
+	taken  bool
+	lag    time.Duration
+}
+
+// clock is the fake's time.
+func (g *closingGitHub) clock() time.Time {
+	if g.now == nil {
+		return time.Now()
 	}
+	return g.now()
+}
+
+// handle answers r where it is a comment on a pull request of acme/widgets, a read of a pull
+// request's comments, or a close the test faulted, and reports whether it was.
+func (g *closingGitHub) handle(w http.ResponseWriter, r *http.Request) bool {
+	rest, onIssue := strings.CutPrefix(r.URL.Path, "/repos/acme/widgets/issues/")
+	number, onComments := strings.CutSuffix(rest, "/comments")
+	switch {
+	case onIssue && onComments && r.Method == http.MethodPost:
+		return g.comment(w, r, number)
+	case onIssue && onComments && r.Method == http.MethodGet:
+		return g.list(w, r, number)
+	case strings.HasPrefix(r.URL.Path, "/repos/acme/widgets/pulls/") && r.Method == http.MethodPatch:
+		g.mu.Lock()
+		fault := g.closeFault
+		g.closeFault = nil
+		g.mu.Unlock()
+		if fault == nil {
+			return false
+		}
+		w.WriteHeader(fault.status)
+		_, _ = w.Write([]byte(`{"message":"the test's fault"}`))
+		return true
+	}
+	return false
+}
+
+// comment takes the comment r is on pull request number, as the test's fault for it says.
+func (g *closingGitHub) comment(w http.ResponseWriter, r *http.Request, number string) bool {
 	var body struct {
 		Body string `json:"body"`
 	}
@@ -46,16 +107,108 @@ func (g *closingGitHub) comment(w http.ResponseWriter, r *http.Request) bool {
 		return false
 	}
 	g.record(fmt.Sprintf("comment %q on #%s with %s", body.Body, number, strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")))
-	w.WriteHeader(http.StatusCreated)
-	_, _ = w.Write([]byte(`{}`))
+	g.mu.Lock()
+	fault := g.commentFault
+	g.commentFault = nil
+	g.mu.Unlock()
+	take := func(w http.ResponseWriter, _ *http.Request) bool {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		if g.comments == nil {
+			g.comments = map[string][]closingComment{}
+		}
+		g.ids++
+		now := g.clock()
+		made := closingComment{id: g.ids, body: body.Body, updated: now.Add(-g.behind), visible: now}
+		if fault != nil {
+			made.visible = now.Add(fault.lag)
+		}
+		g.comments[number] = append(g.comments[number], made)
+		w.WriteHeader(http.StatusCreated)
+		_, _ = fmt.Fprintf(w, `{"id":%d}`, made.id)
+		return true
+	}
+	switch {
+	case fault == nil:
+		return take(w, r)
+	case fault.taken:
+		githubtest.TookThenLost(w, r, take)
+	default:
+		w.WriteHeader(fault.status)
+		_, _ = w.Write([]byte(`{"message":"the test's fault"}`))
+	}
 	return true
 }
 
-// closed keeps the close of a pull request that r is, before the fake answers it.
+// list answers the comments of pull request number the fake shows at its time, each updated at or
+// after the since r names, on one page. A since that is no RFC 3339 time is refused, as GitHub
+// refuses it, and kept (refusedSinces), so a read that drops or garbles its since fails rather than
+// reading every comment.
+func (g *closingGitHub) list(w http.ResponseWriter, r *http.Request, number string) bool {
+	raw := r.URL.Query().Get("since")
+	since, err := time.Parse(time.RFC3339, raw)
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if err != nil {
+		g.refusedSince = append(g.refusedSince, raw)
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		_, _ = w.Write([]byte(`{"message":"Validation Failed: since"}`))
+		return true
+	}
+	g.lists++
+	now := g.clock()
+	shown := []map[string]any{}
+	for _, comment := range g.comments[number] {
+		if !now.Before(comment.visible) && !comment.updated.Before(since) {
+			shown = append(shown, map[string]any{"id": comment.id, "body": comment.body, "updated_at": comment.updated.UTC().Format(time.RFC3339)})
+		}
+	}
+	_ = json.NewEncoder(w).Encode(shown)
+	return true
+}
+
+// bodies is the body of each comment the fake holds on pull request number, in the order it took
+// them.
+func (g *closingGitHub) bodies(number int) []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	var bodies []string
+	for _, comment := range g.comments[strconv.Itoa(number)] {
+		bodies = append(bodies, comment.body)
+	}
+	return bodies
+}
+
+// listed is how many reads of a pull request's comments the fake answered.
+func (g *closingGitHub) listed() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.lists
+}
+
+// refusedSinces is each since the fake refused, in order.
+func (g *closingGitHub) refusedSinces() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return slices.Clone(g.refusedSince)
+}
+
+// closed keeps the close of a pull request that r is, before the fake answers it, and the method and
+// path of every request (requests).
 func (g *closingGitHub) closed(r *http.Request) {
+	g.mu.Lock()
+	g.seen = append(g.seen, r.Method+" "+r.URL.Path)
+	g.mu.Unlock()
 	if number, ok := strings.CutPrefix(r.URL.Path, "/repos/acme/widgets/pulls/"); ok && r.Method == http.MethodPatch {
 		g.record(fmt.Sprintf("close #%s with %s", number, strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")))
 	}
+}
+
+// requests is the method and path of each request the fake received, in order.
+func (g *closingGitHub) requests() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return slices.Clone(g.seen)
 }
 
 func (g *closingGitHub) record(call string) {
@@ -78,7 +231,7 @@ func (g *closingGitHub) calls() []string {
 func (rig *taskBranchRig) pullRequestsOnGitHub(t *testing.T, closing *closingGitHub, branches ...string) {
 	t.Helper()
 	api := githubtest.Server(t, githubtest.Spec{Record: closing.closed, Handle: func(w http.ResponseWriter, r *http.Request) {
-		if !closing.comment(w, r) && !rig.github.Handler(w, r) {
+		if !closing.handle(w, r) && !rig.github.Handler(w, r) {
 			githubtest.Unexpected(t, w, r)
 		}
 	}})
@@ -177,9 +330,12 @@ func TestTheMergeClosesEachOtherPullRequestOfTheIssue(t *testing.T) {
 			}
 		}
 	}
+	marked := func(number int) string {
+		return "Merged in #2." + ghbranch.CommentMarker(record.CloseCommentKey("acme/widgets", number, "Merged in #2.")[:16])
+	}
 	calls := []string{
-		`comment "Merged in #2." on #1 with implement-app-token-for-acme`, "close #1 with implement-app-token-for-acme",
-		`comment "Merged in #2." on #3 with implement-app-token-for-acme`, "close #3 with implement-app-token-for-acme",
+		fmt.Sprintf("comment %q on #1 with implement-app-token-for-acme", marked(1)), "close #1 with implement-app-token-for-acme",
+		fmt.Sprintf("comment %q on #3 with implement-app-token-for-acme", marked(3)), "close #3 with implement-app-token-for-acme",
 	}
 	if got := closing.calls(); !slices.Equal(got, calls) {
 		t.Errorf("the comments and closes GitHub received = %q, want %q", got, calls)

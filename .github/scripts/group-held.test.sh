@@ -336,7 +336,7 @@ def runs_after_stop(job, step):
         faults.append(f"{job}'s step '{step.get('name')}' runs after group-held.sh stopped the leg")
 
 jobs = ci["jobs"]
-before("targets", jobs["targets"]["steps"], held, lambda s: "targets.py select" in str(s.get("run", "")), "before its selection")
+before("targets", jobs["targets"]["steps"], held, lambda s: "ci-targets/select.sh" in str(s.get("run", "")), "before its selection")
 before("pr-title", jobs["pr-title"]["steps"], held, lambda s: "pr-title-check.sh" in str(s.get("run", "")), "before its text check")
 before("private-names", jobs["private-names"]["steps"], held, lambda s: "check-private-names.sh" in str(s.get("run", "")), "before its scan")
 for job in ("targets", "pr-title", "private-names"):

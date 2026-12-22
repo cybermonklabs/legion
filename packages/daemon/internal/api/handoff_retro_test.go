@@ -288,9 +288,8 @@ func TestClaimOwedIsTheRetroAfterTheCloseItsAgentWorks(t *testing.T) {
 //
 //  4. Its report with no rating is refused PLAN_RATING_REQUIRED, with nothing recorded and the
 //     retro left open.
-//  5. Its rated report, carrying a commit, a handoffId and a handoffVersion, fields the contract
-//     of the retro beside the merge takes and ignores, is taken as one RetroReport, and no phase
-//     completion is recorded.
+//  5. Its rated report, carrying a commit, is taken as one RetroReport, and no phase completion is
+//     recorded.
 func TestAnUnratedCompletionAfterItsRetrosReportIsAPhaseCompletion(t *testing.T) {
 	const key = "LEGION-208"
 	t.Run("a retro already reported, with the next run's task queued", func(t *testing.T) {

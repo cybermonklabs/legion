@@ -800,7 +800,7 @@ func unpackCacheInto(ctx context.Context, run Runner, request CacheStream, gitDi
 // not hash the objects again; the cache pod's volume; and whoever answers at the cache's address,
 // since the bearer token proves the pod to the cache and nothing proves the cache to the pod. The
 // daemon checks the cache's Service is the cache's own before it tells a pod the address, once
-// (docs/kubernetes.md "The repository cache"). A pack and an index from the bucket are the cache's
+// (docs/kubernetes/the-repository-cache.md "The repository cache"). A pack and an index from the bucket are the cache's
 // files too, each held to the SHA-256 the cache sent over that same channel before it reaches here
 // (downloadObject), so the bucket adds no writer to that list. Rehashing in every pod caught a fault
 // in any of those; it costs minutes of CPU per gigabyte in every pod instead — on one deployment's

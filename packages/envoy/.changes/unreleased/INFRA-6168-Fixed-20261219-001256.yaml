@@ -1,0 +1,25 @@
+kind: Fixed
+body: |-
+  Dispatch now answers a person who does not read a private project, for one of that project's
+  asks, exactly as it answers an ask that does not exist: the same status, body and headers, and
+  nothing is written or started. This holds for every route whose path names an ask by its id, in
+  both API versions: the ask's read, its followers, its edit, hand-on, answer, decline, resolve,
+  state, agreement, follow and unfollow, snooze and Rewrite. It also holds for the caller's marks
+  on the ask and on its thread (`/api/v2/me/marks/ask/{id}`, `/api/v2/me/marks/thread/{id}`, an
+  `ask` or `thread` item of `PATCH /api/v2/me/marks`, `PUT /api/v1/me/threads/{id}/read`, and a
+  `reply:` row of `POST /api/v1/me/inbox/dismiss`), and for a Define whose `ask_id` names the ask,
+  which calls no model and stores no definition. A comment on such a project's issue, a reply in
+  one of its asks' threads among them (`POST /api/v1/issues/{key}/comments`,
+  `POST /api/v2/issues/{key}/comments`), is answered as a comment on an issue that does not exist,
+  and is not stored. An ask on a file of an agent's conversation, which no project owns, is
+  answered the same way to a caller who may not read that conversation, by the rule search already
+  holds such an ask to. An ask's id written short (its first 8 or more hex digits) finds no ask the
+  caller may not see, so it too answers as a short id no ask has, and never names a hidden ask in a
+  `409 ID_AMBIGUOUS`. Before this, such a person could read the ask by its id, answer, resolve or
+  reword it, reply in its thread, follow or snooze it, mark its thread read or dismissed, and start
+  a Rewrite or a Define of it. The Inbox lists (`GET /api/v1/me/replies`, `GET /api/v2/me/threads`)
+  and `GET /api/v2/me/marks` still show a person who once wrote in a private ask's thread that
+  thread and their marks on it, until row security covers those lists.
+time: 2026-12-19T00:12:56Z
+custom:
+    Issue: INFRA-6168

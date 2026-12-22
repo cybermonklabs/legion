@@ -26,7 +26,8 @@ import (
 // golangciPinFile holds GolangciVersion, the release of golangci-lint that the repository pins.
 const golangciPinFile = "tools/quality/internal/tools/golangci.go"
 
-// golangciName is the executable that prove takes from PATH where no --golangci-lint names one.
+// golangciName is the executable that prove and lint take from PATH where no --golangci-lint names
+// one.
 const golangciName = "golangci-lint"
 
 var (
@@ -71,7 +72,7 @@ func findGolangci(repo repository, flagPath, pathList string) (golangci, error) 
 	switch {
 	case exe == "":
 		if exe, err = lookPath(golangciName, pathList); err != nil {
-			return golangci{}, fmt.Errorf("%w; prove runs golangci-lint at the release that %s pins, %s: put it on PATH or name it with --golangci-lint <path>", err, golangciPinFile, pin)
+			return golangci{}, fmt.Errorf("%w; dispatch-modules runs golangci-lint at the release that %s pins, %s: put it on PATH or name it with --golangci-lint <path>", err, golangciPinFile, pin)
 		}
 	case !filepath.IsAbs(exe):
 		exe = filepath.Join(repo.envoy, exe)
@@ -89,7 +90,7 @@ func findGolangci(repo repository, flagPath, pathList string) (golangci, error) 
 		return golangci{}, fmt.Errorf("golangci-lint at %s prints the version %q, which holds no release number, and %s pins %s", exe, version, golangciPinFile, pin)
 	}
 	if m[1] != strings.TrimPrefix(pin, "v") {
-		return golangci{}, fmt.Errorf("golangci-lint at %s is the release %s (it prints %q), and %s pins %s: prove runs the pinned release", exe, m[1], version, golangciPinFile, pin)
+		return golangci{}, fmt.Errorf("golangci-lint at %s is the release %s (it prints %q), and %s pins %s: dispatch-modules runs the pinned release", exe, m[1], version, golangciPinFile, pin)
 	}
 	return golangci{path: exe, version: version}, nil
 }
@@ -437,7 +438,7 @@ type reportFinding struct {
 // and a finding of typecheck each fail the proof. It keeps each depguard finding of a rule that
 // rules names, the rules that write made, reading the import and the rule from depguard's message,
 // and fails on a depguard finding whose message it cannot read. The report names each file
-// relative to packages/envoy (run.relative-path-mode: cfg).
+// relative to packages/envoy (run.relative-path-mode: gomod).
 func readReport(exit int, report, stderr []byte, rules []string) ([]reportFinding, error) {
 	if exit != 0 && exit != 1 {
 		return nil, fmt.Errorf("golangci-lint exited %d: %s", exit, lastLines(string(stderr), 20))

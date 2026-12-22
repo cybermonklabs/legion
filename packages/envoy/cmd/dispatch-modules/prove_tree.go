@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -69,7 +71,8 @@ func makeProof(repo repository, scratch string) (*proof, error) {
 // plant makes the run's scratch tree: a copy of the notes and of every tracked file of
 // packages/envoy, the run's scratch notes, its writes and its baseline line; then the file that each
 // use case's and each contract's rule gets, for each such name of Rules over the tree; then write's
-// own outputs over the tree.
+// own outputs over the tree, and the lint file with its sections filled as lint fills them, which
+// golangci-lint runs with in the tree.
 func (p *proof) plant(run *proofRun) error {
 	if err := copyTree(p.repo, run.Root); err != nil {
 		return err
@@ -104,16 +107,22 @@ func (p *proof) plant(run *proofRun) error {
 	if err != nil {
 		return err
 	}
-	outputs, err := writeOutputs(treeRepo)
+	m, err := buildModel(treeRepo)
 	if err != nil {
 		return fmt.Errorf("write over the scratch tree: %w", err)
 	}
-	for _, out := range outputs {
-		if err := os.WriteFile(filepath.Join(treeRepo.envoy, filepath.FromSlash(out.name)), out.data, 0o644); err != nil {
-			return err
-		}
+	outputs, err := outputsOf(m)
+	if err != nil {
+		return fmt.Errorf("write over the scratch tree: %w", err)
 	}
-	return nil
+	if err := putOutputs(treeRepo, outputs, io.Discard); err != nil {
+		return err
+	}
+	config, err := lintConfigOf(treeRepo, m)
+	if err != nil {
+		return fmt.Errorf("fill the scratch tree's %s: %w", lintFile, err)
+	}
+	return os.WriteFile(filepath.Join(treeRepo.envoy, lintFile), config, 0o644)
 }
 
 // plantRuleFiles writes, for each dispatch-usecase-<op> name of Rules over the run's tree, a file
@@ -267,6 +276,31 @@ func (p *proof) check(run *proofRun) ([]string, error) {
 		}
 	}
 	return problems, nil
+}
+
+// compiledExclusion is an exclusion's path and text, each compiled with Go's regexp.
+type compiledExclusion struct{ path, text *regexp.Regexp }
+
+// compileExclusions compiles each exclusion of list, and passes to failed each that does not
+// compile, with its error.
+func compileExclusions(list []exclusion, failed func(exclusion, error)) []compiledExclusion {
+	var out []compiledExclusion
+	for _, e := range list {
+		pathRe, errPath := regexp.Compile(e.Path)
+		textRe, errText := regexp.Compile(e.Text)
+		if err := errors.Join(errPath, errText); err != nil {
+			failed(e, err)
+			continue
+		}
+		out = append(out, compiledExclusion{pathRe, textRe})
+	}
+	return out
+}
+
+// excluded says whether an exclusion of list drops depguard's finding message in file, a path from
+// packages/envoy.
+func excluded(list []compiledExclusion, file, message string) bool {
+	return slices.ContainsFunc(list, func(e compiledExclusion) bool { return e.path.MatchString(file) && e.text.MatchString(message) })
 }
 
 // coverage names each rule that Rules names over a run's tree and that no row refuses an import by,

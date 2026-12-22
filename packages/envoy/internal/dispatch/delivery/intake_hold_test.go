@@ -1594,6 +1594,10 @@ const intakeHold = "delivery-intake-" + bus.DispatchDeliveryDurable
 // this build and of the build before holds, written out for the same reason.
 const intakeConsumerLease = "delivery-consumer-" + bus.DispatchDeliveryDurable
 
+// previousGitHubIntakeSubject is the delivery durable's one filter subject in the builds before
+// generation 3, the build before holds among them, written out for the same reason.
+const previousGitHubIntakeSubject = "notifications.github.>"
+
 // A consumer a newer build stamped with a higher generation keeps that build's settings: a standby
 // of this build changes nothing about it across its tries for the hold while the newer build holds
 // it, and once that build lets go, the standby's take-over recreates the durable with the newer
@@ -1613,7 +1617,7 @@ func TestAStandbyOfAnOlderGenerationLeavesANewerConsumerAlone(t *testing.T) {
 	newer := natsgo.ConsumerConfig{
 		Durable:        bus.DispatchDeliveryDurable,
 		DeliverSubject: natsgo.NewInbox(),
-		FilterSubject:  githubIntakeSubject,
+		FilterSubjects: githubIntakeSubjects,
 		AckPolicy:      natsgo.AckExplicitPolicy,
 		AckWait:        7 * time.Minute,
 		MaxAckPending:  9,
@@ -1636,7 +1640,7 @@ func TestAStandbyOfAnOlderGenerationLeavesANewerConsumerAlone(t *testing.T) {
 		t.Fatalf("take the newer build's hold: hold %v, error %v", hold, err)
 	}
 	t.Cleanup(func() { _ = hold.Release(context.Background()) })
-	held, err := newerBuild.Subscribe(githubIntakeSubject, func(msg *natsgo.Msg) { _ = msg.Ack() },
+	held, err := newerBuild.Subscribe("", func(msg *natsgo.Msg) { _ = msg.Ack() },
 		natsgo.Bind(bus.Stream, bus.DispatchDeliveryDurable), natsgo.ManualAck())
 	if err != nil {
 		t.Fatalf("bind the newer build's process: %v", err)
@@ -1698,7 +1702,7 @@ func TestANewBuildStandbyWaitsForABindingNoHoldRecorded(t *testing.T) {
 	previous := natsgo.ConsumerConfig{
 		Durable:        bus.DispatchDeliveryDurable,
 		DeliverSubject: natsgo.NewInbox(),
-		FilterSubject:  githubIntakeSubject,
+		FilterSubject:  previousGitHubIntakeSubject,
 		AckPolicy:      natsgo.AckExplicitPolicy,
 		AckWait:        tuningFor(t).ackWait(),
 		MaxAckPending:  intakeMaxAckPending,
@@ -1713,7 +1717,7 @@ func TestANewBuildStandbyWaitsForABindingNoHoldRecorded(t *testing.T) {
 	}
 	t.Cleanup(func() { bustest.Close(t, previousBuild) })
 	var received atomic.Int32
-	held, err := previousBuild.Subscribe(githubIntakeSubject, func(msg *natsgo.Msg) {
+	held, err := previousBuild.Subscribe(previousGitHubIntakeSubject, func(msg *natsgo.Msg) {
 		received.Add(1)
 		_ = msg.Ack()
 	}, natsgo.Bind(bus.Stream, bus.DispatchDeliveryDurable), natsgo.ManualAck())
@@ -1801,9 +1805,9 @@ func durablePartWayThrough(t *testing.T, ctx context.Context, publisher *bus.Cli
 		publishMergedPullRequest(t, publisher, number)
 	}
 	if _, err := publisher.JS().AddConsumer(bus.Stream, &natsgo.ConsumerConfig{
-		Durable:       bus.DispatchDeliveryDurable,
-		FilterSubject: githubIntakeSubject,
-		AckPolicy:     natsgo.AckExplicitPolicy,
+		Durable:        bus.DispatchDeliveryDurable,
+		FilterSubjects: githubIntakeSubjects,
+		AckPolicy:      natsgo.AckExplicitPolicy,
 	}); err != nil {
 		t.Fatalf("create the durable: %v", err)
 	}
@@ -2091,7 +2095,7 @@ func (p *previousBuild) pass() {
 			previous := natsgo.ConsumerConfig{
 				Durable:        bus.DispatchDeliveryDurable,
 				DeliverSubject: natsgo.NewInbox(),
-				FilterSubject:  githubIntakeSubject,
+				FilterSubject:  previousGitHubIntakeSubject,
 				AckPolicy:      natsgo.AckExplicitPolicy,
 				AckWait:        p.ackWait,
 				MaxAckPending:  intakeMaxAckPending,
