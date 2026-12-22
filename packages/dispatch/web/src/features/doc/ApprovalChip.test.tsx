@@ -2007,7 +2007,7 @@ for (const state of ["live", "moved", "superseded", "uncaptured", "sibling"] as 
         <button type="button">Elsewhere</button>
       </>
     );
-    const original = renderHook(useRefusalSurface);
+    const original = renderHook(() => useRefusalSurface("document-review"));
     const root = view.getByTestId("review");
     const retry = view.getByRole("button", { name: "Retry review" });
     await user.click(retry);
@@ -2019,7 +2019,7 @@ for (const state of ["live", "moved", "superseded", "uncaptured", "sibling"] as 
             queryClient: client,
           });
     if (state !== "sibling") original.unmount();
-    const replacement = renderHook(useRefusalSurface);
+    const replacement = renderHook(() => useRefusalSurface("document-review"));
     try {
       if (state === "moved") {
         await user.click(view.getByRole("button", { name: "Elsewhere" }));
@@ -2048,3 +2048,23 @@ for (const state of ["live", "moved", "superseded", "uncaptured", "sibling"] as 
     }
   });
 }
+
+test("a document's approval control cannot claim a removed request form's refusal focus", () => {
+  const original = renderHook(() => useRefusalSurface("request"));
+  const root = document.createElement("div");
+  const press = pressOn(original.result.current, undefined, (node) => root.contains(node));
+  original.unmount();
+  const chip = renderHook(() => useRefusalSurface("document-review"));
+  const remounted = renderHook(() => useRefusalSurface("request"));
+  const key = "request:removed-approval-form";
+  try {
+    setFormRefusal(key, { error: specFormRefusal(), press });
+    expect(takeFormRefusalFocus(key, chip.result.current, root)).toBe(false);
+    expect(takeFormRefusalFocus(key, remounted.result.current, root)).toBe(true);
+    expect(takeFormRefusalFocus(key, remounted.result.current, root)).toBe(false);
+  } finally {
+    setFormRefusal(key, undefined);
+    chip.unmount();
+    remounted.unmount();
+  }
+});

@@ -135,6 +135,7 @@ function issueUpdateLabel(key: string, input: IssueUpdateInput): string {
  * About. Nothing is behind a Details panel.
  */
 export function IssueHeader({
+  deferBackgroundReads = false,
   documentArtifact,
   isClosed,
   issue,
@@ -144,6 +145,8 @@ export function IssueHeader({
   sidebarFolded = false,
   state,
 }: {
+  /** Explicit non-Dashboard views use known or cached facts rather than starting those reads. */
+  deferBackgroundReads?: boolean;
   documentArtifact: Artifact | undefined;
   isClosed: boolean;
   issue: IssueDetails;
@@ -382,19 +385,16 @@ export function IssueHeader({
   // Either way it is held (`aria-disabled`), never disabled: it keeps the focus the reader's pick
   // handed back to it, and a press of it opens nothing.
   const statusHeld = isClosed || statusBusy;
-  // What waits on the reader is the Dashboard's items - the open questions, the approval items,
-  // the review decisions waiting on them and the unread threads
-  // (`dashboard/useWaitingItems.ts`) - which is the new page's count and the approved one (the
-  // design's 11.1 row 6; its section 5 recorded that the two pages counted this differently,
-  // today's from the open asks waiting on a person alone). Both pages write it the same way
-  // now, "Waiting on you · N", with the design language's middle dot where brackets stood.
-  const { agentsTurn, waitingOnYou } = useWhoseTurn(issue);
+  // Without Dashboard's reads, its link stays visible without a guessed count.
+  const { agentsTurn, waitingOnYou } = useWhoseTurn(issue, !deferBackgroundReads);
   const whoseTurn =
-    waitingOnYou > 0
-      ? `Waiting on you · ${waitingOnYou}`
-      : agentsTurn > 0
-        ? `Waiting on agents · ${agentsTurn}`
-        : null;
+    waitingOnYou === null
+      ? "See what waits on you"
+      : waitingOnYou > 0
+        ? `Waiting on you · ${waitingOnYou}`
+        : agentsTurn > 0
+          ? `Waiting on agents · ${agentsTurn}`
+          : null;
   const pinGuard = useSubmitGuard();
   const updateState = useKeyedWrite({
     // A read of the state asked while the pin is out could be answered before Dispatch takes it,
@@ -465,7 +465,13 @@ export function IssueHeader({
   // state line from 761 px up, and under the title at 760 px and below, as the new page's header
   // places it (`issue-page/IssueHeader.tsx`).
   const narrow = useMediaQuery(HEADER_SCROLLS_QUERY);
-  const pullRequestNode = <HeaderPullRequest issue={issue} onRevealSidebar={revealCode} />;
+  const pullRequestNode = (
+    <HeaderPullRequest
+      deferDetails={deferBackgroundReads}
+      issue={issue}
+      onRevealSidebar={revealCode}
+    />
+  );
   const quietRouteMarkers =
     routeSaving || routeAwaitsRead ? null : (
       <>
@@ -498,6 +504,7 @@ export function IssueHeader({
         blockedBy={blockedBy}
         claim={{ release: () => releaseClaim.mutate(), releasing: releaseClaim.isPending }}
         collaboratorsAtAddress={false}
+        deferLinkDetails={deferBackgroundReads}
         documentArtifact={documentArtifact}
         drafts={drafts}
         isClosed={isClosed}
@@ -759,14 +766,16 @@ export function IssueHeader({
               21.2 rule 7, and 22.4 row 9). What waits on the reader is a link to the Dashboard,
               which opens with its list of what waits in view, and N is that list's count
               (`useWaitingItems`; plan PR 5 row 12, the design's Part 2, 11.1 row 6). */}
-          {whoseTurn === null ? null : waitingOnYou > 0 ? (
+          {whoseTurn === null ? null : waitingOnYou === null || waitingOnYou > 0 ? (
             <Link
-              className={`ds-control inline-flex ${dsHeight} shrink-0 items-center gap-2 rounded-md text-xs font-semibold outline-none hover:underline focus-visible:ring-2 ${dsOrangeText} ${focusVisibleRing}`}
+              className={`ds-control inline-flex ${dsHeight} shrink-0 items-center gap-2 rounded-md text-xs font-semibold outline-none hover:underline focus-visible:ring-2 ${waitingOnYou === null ? textMutedOnSurface : dsOrangeText} ${focusVisibleRing}`}
               data-testid="issue-whose-turn"
               state={WAITING_IN_VIEW}
               to={buildIssuePath({ key: issue.key, kind: "dashboard" })}
             >
-              <span aria-hidden="true" className="size-2 rounded-full bg-current" />
+              {waitingOnYou === null ? null : (
+                <span aria-hidden="true" className="size-2 rounded-full bg-current" />
+              )}
               {whoseTurn}
             </Link>
           ) : (
@@ -777,6 +786,11 @@ export function IssueHeader({
               {whoseTurn}
             </span>
           )}
+          {waitingOnYou === null && agentsTurn > 0 ? (
+            <span className={`text-xs font-semibold ${textMutedOnSurface}`}>
+              {`Waiting on agents · ${agentsTurn}`}
+            </span>
+          ) : null}
           {routeSaving || routeAwaitsRead ? null : (
             <UnreachableRouteMarker issue={issue} showRoute />
           )}
