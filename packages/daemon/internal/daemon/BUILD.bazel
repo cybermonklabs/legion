@@ -1,3 +1,4 @@
+load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_inner", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/images:tags.bzl", "IMAGE_TAGS")  # keep
@@ -116,6 +117,13 @@ go_library(
         "@org_golang_x_sys//unix",
         "@org_golang_x_term//:term",
     ],
+)
+
+go_control_test(
+    name = "control_composed_workflows_parent_approval_delivery",
+    driver = "//scripts:e2e/composed-workflows.sh",
+    library = ":daemon",
+    patch = "//scripts:e2e/controls/composed-workflows/parent-approval-delivery.patch",
 )
 
 _ENVOY_BINARIES = [

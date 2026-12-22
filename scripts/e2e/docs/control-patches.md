@@ -46,7 +46,8 @@ A test that carries a patch it never applies names no patch, so the inventory fa
 | | `exclusive-ownership`, `plan-before-start`, `management-fence` (ownership read), `both-schedulers` (delivery) | `//packages/daemon/internal/record:control_composed_workflows_*` |
 | | `silent-holder`, `live-manager`, `skip-acknowledgement`, `both-schedulers`, `access-bypass` (daemon) | `//packages/daemon/internal/core/workflow:control_composed_workflows_*` |
 | | `fresh-adoption` | `//packages/daemon/internal/admit:control_composed_workflows_fresh_adoption` |
-| | `forget-skipped`, `management-fence` (claim end), `issue-wide`, `parent-approval` | `//packages/daemon/internal/workflow:control_composed_workflows_*` |
+| | `forget-skipped`, `management-fence` (claim end), `issue-wide`, `parent-approval` (settlement) | `//packages/daemon/internal/workflow:control_composed_workflows_*` |
+| | `parent-approval` (delivery) | `//packages/daemon/internal/daemon:control_composed_workflows_parent_approval_delivery` |
 | | `access-bypass` (Dispatch) | `//packages/envoy/internal/dispatch/api:control_composed_workflows_access_bypass_dispatch` |
 | [`live-conversation.ts`](live-conversation.md) | `send-order-case1`, `send-order-case3` | `//scripts:control_live_conversation_send_order_*` |
 
@@ -83,6 +84,7 @@ The driver applies both `management-fence` patches in the same run.
 
 Run each control with `bash scripts/e2e/composed-workflows.sh --control NAME --evidence-dir DIR`.
 The driver applies both `both-schedulers` patches because the source's scheduler and its delivery each check the pending claim.
+The driver applies both `parent-approval` patches because settlement and first-step delivery each read the source's approval.
 The driver applies both `access-bypass` patches in the same run because the daemon and Dispatch each check composition.
 
 | Control | Mutation | Assertion text that must appear |
@@ -90,5 +92,5 @@ The driver applies both `access-bypass` patches in the same run because the daem
 | `issue-wide` | Give the claiming tree management of the whole source when the claim settles. | `subset scope: the source manager or its other worker lost control` |
 | `both-schedulers` | Let the source scheduler join the branch and deliver its first step while another tree's claim is pending. | `subset single execution: b ran on more than one agent or twice` |
 | `stale-completion` | Treat a previous step's worker as the current executor when it reports completion. | `subset completion: a completion without the current task claim was accepted` |
-| `parent-approval` | Use the claiming tree's approval to start the claimed work. | `subset approval: a pending-approval source task started on the parent's approval` |
+| `parent-approval` | Read the approved parent's gate at claim settlement and first-step delivery. | `subset approval: a pending-approval source task started on the parent's approval` |
 | `access-bypass` | Allow a subset claim across independent compositions. | `subset access: an unauthorized contributor started the task` |

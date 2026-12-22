@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/internal/daemon/outbox.go
+--- a/packages/daemon/internal/daemon/outbox.go
++++ b/packages/daemon/internal/daemon/outbox.go
+@@ -7534,6 +7534,9 @@ func (r *outbox) designGateHoldsStart(ctx context.Context, issue record.Issue, pay
+ 	if !firstPhaseStart(payload, roleRun) {
+ 		return nil
+ 	}
++	if issue.Tree == issue.Key && issue.Parent != nil {
++		issue.Tree = *issue.Parent
++	}
+ 	snapshot, err := r.readGateSnapshot(ctx, issue, true)
+ 	if err != nil {
+ 		return err
