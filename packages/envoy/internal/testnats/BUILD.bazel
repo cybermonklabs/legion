@@ -25,6 +25,7 @@ go_library(
         "image.go",
         "leader_reads.go",
         "legacykeys.go",
+        "lost_at_the_drop.go",
         "memory.go",
         "memory_linux.go",
         "memory_other.go",

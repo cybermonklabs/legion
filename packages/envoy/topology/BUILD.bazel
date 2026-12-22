@@ -4,6 +4,7 @@ go_library(
     name = "topology",
     srcs = [
         "fixed_infra-8632.go",
+        "intake.go",
         "topology.go",
     ],
     importpath = "github.com/sjawhar/envoy/topology",
