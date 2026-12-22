@@ -16,9 +16,13 @@ It also refuses any other phase without task rows, except admitted.
 - A plan whose tasks stand somewhere is written with `recordtest.PutPlan` (`packages/daemon/internal/record/recordtest`).
   It writes the version with every task waiting, then starts each task that stands at a place through `StartTask`, ends its join through `EndJoin` unless the test asks for the step's wait on the join (and ends a join a running task still waits for before it moves on), takes the task to its place, writes its pass through `PassStep` where the test names a passed head, and takes it to its counts, its hold, its stop or its end.
   `recordtest.PutTasks` does the same for tasks of a plan the store holds already, and takes a running task named waiting or stopped at no act back there as the daemon's wait at no act moves it.
-  A test names only where a task stands and, in a run that takes task attestations, the heads its join and its pass leave; the branch, the join, the passed heads of its needs the join read and what the start keeps are what those writes leave.
-  It refuses heads in legacy runs, passed tasks that merge, starts before needs finish, and joined inputs that do not match the needs' passed heads. A conflicted or unmerged join can record only the inputs its head contains. Omit the input map to use all recorded inputs; an explicit empty map means the join found none.
-  Tests outside `record` import `recordtest` directly. Internal record tests that need unexported names use the test-only bridge in `seed_at_test.go` to call the same functions without an import cycle.
+  A test names only where a task stands and, in a run that takes task attestations, the heads its join and its pass leave;
+  the branch, the join, the passed heads of its needs the join read and what the start keeps are what those writes leave.
+  It refuses heads in legacy runs, passed tasks that merge, starts before needs finish, and joined inputs that do not match the needs' passed heads.
+  A conflicted or unmerged join can record only the inputs its head contains.
+  Omit the input map to use all recorded inputs; an explicit empty map means the join found none.
+  Tests outside `record` import `recordtest` directly.
+  Internal record tests that need unexported names use the test-only bridge in `seed_at_test.go` to call the same functions without an import cycle.
 
 - An issue is then written where its rows put it.
   Above the workflow (`internal/daemon`, `internal/admit`), `daemontest.WriteIssue` writes it through the workflow's one writer, and `daemontest.SeedAt` seeds an issue at a phase and fails where that writer would put it elsewhere.
