@@ -485,12 +485,12 @@ func (p *tasksPod) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator, id
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	dir, err := p.adoptionDir(loc.Claim, branch)
+	dir, err := p.adoptionDir(loc.Claim, branch, ref)
 	if err != nil {
-		p.adoptions = append(p.adoptions, fmt.Sprintf("%s %q -> error: %v", loc.Claim, branch, err))
+		p.adoptions = append(p.adoptions, fmt.Sprintf("%s %q at %q -> error: %v", loc.Claim, branch, ref, err))
 		return err
 	}
-	p.adoptions = append(p.adoptions, fmt.Sprintf("%s %q -> %s", loc.Claim, branch, dir))
+	p.adoptions = append(p.adoptions, fmt.Sprintf("%s %q at %q -> %s", loc.Claim, branch, ref, dir))
 	return nil
 }
 
@@ -498,8 +498,9 @@ func (p *tasksPod) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator, id
 // shim's adoption names it (shim.adoptionDir): the process's own workspace, the issue's for every
 // role, the reviewer included, for no branch and for the issue's own, and otherwise the task's
 // working copy beside the issue's, made here from the branch as GitHub holds it where it is not
-// there yet. The caller holds mu.
-func (p *tasksPod) adoptionDir(token claim.Token, branch string) (string, error) {
+// there yet, or, where ref names an existing pull request's head branch, from that branch with no
+// local branch of its own, as the shim checks it out for no push. The caller holds mu.
+func (p *tasksPod) adoptionDir(token claim.Token, branch, ref string) (string, error) {
 	var spec runtime.SpawnSpec
 	for _, call := range p.Calls() {
 		if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim == token {
@@ -531,7 +532,11 @@ func (p *tasksPod) adoptionDir(token claim.Token, branch string) (string, error)
 	if _, err := p.gitLocked(clone, "fetch", "--quiet", "origin"); err != nil {
 		return "", err
 	}
-	if _, err := p.gitLocked(clone, "worktree", "add", "--quiet", "-B", branch, p.rig.local(spec.Issue, dir), "origin/"+branch); err != nil {
+	add := []string{"worktree", "add", "--quiet", "-B", branch, p.rig.local(spec.Issue, dir), "origin/" + branch}
+	if ref != "" {
+		add = []string{"worktree", "add", "--quiet", "--detach", p.rig.local(spec.Issue, dir), "origin/" + ref}
+	}
+	if _, err := p.gitLocked(clone, add...); err != nil {
 		return "", err
 	}
 	start, err := p.gitLocked(p.rig.local(spec.Issue, dir), "rev-parse", "HEAD")
