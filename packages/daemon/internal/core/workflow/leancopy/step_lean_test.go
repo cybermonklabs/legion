@@ -1090,11 +1090,6 @@ func (g *stepGen) start() workflow.State {
 	if r.IntN(10) == 0 {
 		g.s.Issue = "legion"
 	}
-	for _, role := range []string{genAuditor, genCritic} {
-		if r.IntN(2) == 0 {
-			g.s.PlanRoles = append(g.s.PlanRoles, role)
-		}
-	}
 	g.at = g.epoch()
 	g.held = r.IntN(4) == 0
 	var tasks []workflow.Task
@@ -1451,10 +1446,6 @@ func (g *stepGen) reviewDecisions() {
 // reviewStepLine is an implementation, then a step of the plan's type review, then a check.
 func (g *stepGen) reviewStepLine() []workflow.LineStep {
 	role := g.pick(genAuditor, genCritic)
-	if !slices.Contains(g.s.PlanRoles, role) && g.r.IntN(2) == 0 {
-		g.s.PlanRoles = append(g.s.PlanRoles, role)
-		slices.Sort(g.s.PlanRoles)
-	}
 	if g.r.IntN(2) == 0 {
 		g.s.PullRequest.Head = g.pick(genHexA, genHexB, genHexC)
 		if g.s.PullRequest.MergeForward.Head != "" {
@@ -3684,6 +3675,9 @@ func takeOwnCheck(t *testing.T, s workflow.State, effects []workflow.Effect, wan
 }
 
 func stepCases() []stepCase {
+	retryWithChild := childOpenAt3()
+	retryWithChild.RunningAgentsKnown = true
+	retryWithChild.RunningAgents = []workflow.AgentOccupant{{Task: "a", Place: 3, Agent: "x", ClaimAgent: "t"}}
 	back := caseRun("a", 2, workflow.Implementer, 2)
 	back.MovedBack = true
 	// The tester of entry 1 was still at work when the issue moved back to implementing; the
@@ -5170,7 +5164,7 @@ func stepCases() []stepCase {
 			// holds the start for the children: the await_children effect carries the retry's reason as its owe's
 			// and as the cause, and the task awaits its children.
 			name:   "retry_awaits_children",
-			start:  childOpenAt3(),
+			start:  retryWithChild,
 			events: []workflow.Event{workflow.NewRetry(200, workflow.Retry{Role: workflow.Tester, Claim: "t", Reason: "again"})},
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
 				wantKinds(t, "the retry while a child is open", effects[0], workflow.EffectAwaitChildren, workflow.EffectNotice)
@@ -5179,6 +5173,9 @@ func stepCases() []stepCase {
 				}
 				if a := states[0].Tasks[0]; a.State != workflow.TaskAwaitingChildren || a.At != 3 {
 					t.Errorf("the retry left task a %s at %d, want awaiting its children at 3", a.State, a.At)
+				}
+				if got := states[0].RunningAgents; len(got) != 0 {
+					t.Errorf("retry held by a child still occupies its tester's agent: %+v", got)
 				}
 			},
 		},
@@ -5862,7 +5859,7 @@ func lateReportOfMergedInput(completed bool) workflow.State {
 }
 
 // lostRoleStale is Faults/OweLeavesPlace.lean's stale: a at its testing place 3 again, the tester's start owed there
-// at entry 2 refused (its role or model gone, #10082 design row 3, so no run of entry 2), the tester's run of entry 1
+// at entry 2 refused for an unlisted model (so no run of entry 2), the tester's run of entry 1
 // still in the record.
 func lostRoleStale() workflow.State {
 	s := caseAt(3, false)
@@ -6664,7 +6661,7 @@ func TestStepAgreesWithLean(t *testing.T) {
 // any seed-<n> file a finding of the run targets added (cores.bzl): the first seed from stepSeedBase of
 // each of genShapes, in its order, so the fuzzer starts from every shape and spends its time on new
 // inputs, the fixed seeds being TestStepAgreesWithLean's.
-var fuzzSeeds = []uint64{6534, 6532, 6533, 6539, 6563, 6555, 6540, 6544}
+var fuzzSeeds = []uint64{6547, 6537, 6535, 6533, 6532, 6555, 6540, 6539}
 
 func FuzzStepAgreesWithLean(f *testing.F) {
 	requireLean(f)
@@ -7009,8 +7006,7 @@ func emptyForNil(s workflow.State, e workflow.Event) (workflow.State, []workflow
 	next, effects := workflow.Step(s, e)
 	next.Tasks, next.Runs, next.Applied, next.Owed = nonNil(next.Tasks), nonNil(next.Runs), nonNil(next.Applied), nonNil(next.Owed)
 	next.Receipts, next.Evidence, next.Told, next.Linked = nonNil(next.Receipts), nonNil(next.Evidence), nonNil(next.Told), nonNil(next.Linked)
-	next.PlanRoles, next.OpenChildren, next.Beneath, next.Resting = nonNil(next.PlanRoles), nonNil(next.OpenChildren), nonNil(next.Beneath),
-		nonNil(next.Resting)
+	next.OpenChildren, next.Beneath, next.Resting = nonNil(next.OpenChildren), nonNil(next.Beneath), nonNil(next.Resting)
 	next.Entries, next.AgentWaiters, next.RunningAgents = nonNil(next.Entries), nonNil(next.AgentWaiters), nonNil(next.RunningAgents)
 	next.Tasks = slices.Clone(next.Tasks)
 	for i := range next.Tasks {
