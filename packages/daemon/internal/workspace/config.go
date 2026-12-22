@@ -281,10 +281,11 @@ var transportEnvironment = []string{"GIT_ALLOW_PROTOCOL=https"}
 
 type execRunner struct {
 	// start starts each command (procgroup.Starter, never nil), which every caller names: the
-	// daemon's and `legion workspace-init`'s is procgroup.NoReaper, and a shim's is its own guard's
-	// (internal/shim's adoptionDir), which holds the child out of the reaper of the shim's orphans.
-	// This package names none itself, so the start that reaps nothing never flows into a shim's
-	// program (internal/startwalk, which is not told one caller of a function from another).
+	// daemon's, `legion workspace-init`'s and `legion working-copy`'s is procgroup.NoReaper, and
+	// role-init's is its own (internal/launcher's roleSetupStarter), whose every command ends before
+	// role-init's first reap. This package names none itself, so the start that reaps nothing never
+	// flows into a shim's program (internal/startwalk, which is not told one caller of a function
+	// from another).
 	start   procgroup.Starter
 	timeout time.Duration
 	// tools maps each command's name to the executable boot resolved for it.

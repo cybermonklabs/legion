@@ -22,25 +22,22 @@ type Store struct {
 var _ mergebot.Store = (*Store)(nil)
 var _ mergebot.BotStore = (*Store)(nil)
 var _ mergebot.StagingStore = (*Store)(nil)
-var _ mergebot.PersonOrderStore = (*Store)(nil)
 
 // New returns the Store on pool.
 func New(pool *store.Pool) *Store { return &Store{pool: pool} }
 
 // memberRow is one mergebot.Member as merge_bot_groups.members keeps it.
 type memberRow struct {
-	Number       int     `json:"number"`
-	Head         string  `json:"head"`
-	Rank         rankRow `json:"rank"`
-	Lower        int     `json:"lower,omitempty"`
-	OrderLink    string  `json:"order_link,omitempty"`
-	OrderHolders []int   `json:"order_holders,omitempty"`
+	Number int     `json:"number"`
+	Head   string  `json:"head"`
+	Rank   rankRow `json:"rank"`
+	Lower  int     `json:"lower,omitempty"`
 }
 
 func memberRowsOf(members []mergebot.Member) []memberRow {
 	rows := make([]memberRow, len(members))
 	for i, m := range members {
-		rows[i] = memberRow{Number: m.Number, Head: m.Head, Rank: rankRowOf(m.Rank), Lower: m.Lower, OrderLink: m.OrderLink, OrderHolders: m.OrderHolders}
+		rows[i] = memberRow{Number: m.Number, Head: m.Head, Rank: rankRowOf(m.Rank), Lower: m.Lower}
 	}
 	return rows
 }
@@ -48,7 +45,7 @@ func memberRowsOf(members []mergebot.Member) []memberRow {
 func membersOf(rows []memberRow) []mergebot.Member {
 	members := make([]mergebot.Member, len(rows))
 	for i, m := range rows {
-		members[i] = mergebot.Member{Number: m.Number, Head: m.Head, Rank: m.Rank.rank(), Lower: m.Lower, OrderLink: m.OrderLink, OrderHolders: m.OrderHolders}
+		members[i] = mergebot.Member{Number: m.Number, Head: m.Head, Rank: m.Rank.rank(), Lower: m.Lower}
 	}
 	return members
 }
