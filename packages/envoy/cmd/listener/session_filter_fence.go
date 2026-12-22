@@ -429,7 +429,9 @@ func (m *sessionDelivery) storedFilterWrite(ctx context.Context, registry *store
 // write met, not only an unanswered call - a lock that was not free, a row it could not read or
 // judge, and an update the server refused among them - so the caller can answer a retry rather than
 // an answer that holds only if the filter changed. A consumer the stream does not hold is no
-// failure: no consumer holds an older filter.
+// failure: no consumer holds an older filter. A pass held over a missing row (holdForMissingRow)
+// is answered with errFilterHeld, a first pass's hold included, so the caller can tell the hold
+// from a write that failed.
 func (m *sessionDelivery) strictFilterWrite(ctx context.Context, registry *store.Registry, sessions *session.SessionRegistry, sessionID, after string) error {
 	return m.storedFilterWriteMode(ctx, registry, sessions, sessionID, after, true)
 }
@@ -469,11 +471,13 @@ func (m *sessionDelivery) storedFilterWriteMode(ctx context.Context, registry *s
 	row := m.bucketRow(registry, sessions, sessionID, after)
 	for {
 		var last, lost error
+		held := false
 		end := m.fenceFilterWrite(locked, registry, sessionID, after, nil, func() (uint64, filterWriteOutcome) {
 			var revision uint64
 			var outcome filterWriteOutcome
 			revision, outcome, last = m.storedFilterStep(locked, registry, sessionID, after, row)
 			lost = cmp.Or(lost, lostConnection(last))
+			held = outcome == filterWriteHeld
 			return revision, outcome
 		})
 		if lost := cmp.Or(lost, lostConnection(end)); m.relockAfterReconnect(ctx, sessionID, &unlock, lost) {
@@ -486,6 +490,8 @@ func (m *sessionDelivery) storedFilterWriteMode(ctx context.Context, registry *s
 			return fmt.Errorf("%w: %w", last, end)
 		case strict && last != nil:
 			return last
+		case strict && held && !errors.Is(end, errFilterHeld):
+			return fmt.Errorf("%w: %w", end, errFilterHeld)
 		case !unanswered(last):
 			return end
 		case end == nil:

@@ -117,6 +117,42 @@ func runAfterLeaderRead(t *testing.T, registry *store.Registry, sessionID string
 	})
 }
 
+// unreadLeaderKV is the interest bucket whose reads of one key from the stream's leader
+// (bus.LeaderReads, which bus.KeyValue.ReadFromLeader asks) fail with nats.go's timeout once pass
+// of them went through, as a leader that does not answer fails them. Every other call goes to the
+// bucket.
+type unreadLeaderKV struct {
+	natsgo.KeyValue
+	leader bus.KeyValue
+	key    string
+	reads  *atomic.Int32
+	pass   int32
+}
+
+func (kv unreadLeaderKV) NewestFromLeader(ctx context.Context, key string) (natsgo.KeyValueEntry, error) {
+	if key == kv.key && kv.reads.Add(1) > kv.pass {
+		return nil, natsgo.ErrTimeout
+	}
+	return kv.leader.NewestFromLeader(ctx, key)
+}
+
+// failLeaderReadsAfter has every read of sessionID's interest row from the bucket's leader through
+// registry fail after the first pass of them (unreadLeaderKV), until t ends, and answers how many
+// leader reads of the row it has seen.
+func failLeaderReadsAfter(t *testing.T, registry *store.Registry, sessionID string, pass int32) *atomic.Int32 {
+	t.Helper()
+	reads := new(atomic.Int32)
+	var base bus.KeyValue
+	swapRegistryInterestHandle(t, registry, func(current bus.KeyValue) bus.KeyValue {
+		base = current
+		return bus.NewKeyValue(unreadLeaderKV{KeyValue: current.Legacy(), leader: current, key: sessionID, reads: reads, pass: pass}, current.WatchHandle(), current.Streams())
+	})
+	t.Cleanup(func() {
+		swapRegistryInterestHandle(t, registry, func(bus.KeyValue) bus.KeyValue { return base })
+	})
+	return reads
+}
+
 // swapRegistryInterestHandle has registry read and write its interest bucket through what swap
 // returns over the handle it reads through now. The handle is the one registry's watcher hands out
 // (kvwatch.Watcher's unexported kv), set under the mutex every reader of it takes, so a swap made
