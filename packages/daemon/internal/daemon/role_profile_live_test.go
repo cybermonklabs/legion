@@ -162,8 +162,7 @@ var roleProfileLegs = []roleProfileLegSpec{
 	{name: "rebuilt-overlay", profile: "rebuilt", copy: roleProfileCopyOverlay},
 	{name: "rebuilt-no-role-files", profile: "rebuilt", copy: roleProfileCopyNoFiles,
 		launches: []string{"controller", "sub-architect"}},
-	{name: "rebuilt-legion-role-files", profile: "rebuilt", copy: roleProfileCopyLegion,
-		launches: []string{"controller", "sub-architect", "root-architect", "planner", "implementer", "reviewer"}},
+	{name: "rebuilt-legion-role-files", profile: "rebuilt", copy: roleProfileCopyLegion},
 }
 
 // roleProfileRole is one launch of a leg: its name in the report, the issue it is on (1 is the
@@ -204,6 +203,18 @@ func TestEveryRoleSendsTheFirstRequestItsRoleProfileSelectsLive(t *testing.T) {
 		booted = append(booted, leg)
 		leg.drive()
 	}
+	r.check("rebuilt-legion-role-files-covers-every-launch", func(c *roleProfileCheck) {
+		own := legs["rebuilt-legion-role-files"]
+		for _, role := range roleProfileRoles {
+			if !own.reads(role.slug) {
+				c.fail("Legion's repository leg did not select its %s launch", role.slug)
+				continue
+			}
+			if launch := own.claim(role.slug); launch.first() == nil {
+				c.failFor(launch, "no first model request in Legion's repository leg")
+			}
+		}
+	})
 	r.checkRepositoryLayerIsolation(legs["rebuilt-no-role-files"].claim("sub-architect"), legs["rebuilt-overlay"].claim("sub-architect"))
 	r.check("rebuilt-replace-each-role-holds-its-file-in-place-of-legions-role-text", func(c *roleProfileCheck) {
 		r.replaceHoldsItsFile(c, legs["rebuilt-replace"], legs["rebuilt"])
@@ -869,6 +880,9 @@ func (r *roleProfileRun) newLeg(spec roleProfileLegSpec) *roleProfileLeg {
 	l.expected = roleProfileComposer(t)
 	for _, role := range roleProfileRoles {
 		if spec.launches != nil && !slices.Contains(spec.launches, role.slug) {
+			continue
+		}
+		if r.control == "legion-tester-launch-omitted" && spec.copy == roleProfileCopyLegion && role.role == claim.RoleTester {
 			continue
 		}
 		c := &roleProfileClaim{leg: l, roleProfileRole: role, tree: l.issue(1), backend: runtime.BackendOmp}

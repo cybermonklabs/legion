@@ -36,7 +36,7 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 test_name=TestEveryRoleSendsTheFirstRequestItsRoleProfileSelectsLive
 
-controls='hidden-skill skill-without-reference legion-role-file-omitted wrong-composition unread-role-file role-file-first guidance-in-generic-prompt precedence-reversed replace-keeps-role-text replace-drops-the-shared-parts replace-drops-the-architect-operations-part overlay-differs unread-controller-skills unfiltered-community-skills'
+controls='hidden-skill skill-without-reference legion-role-file-omitted legion-tester-launch-omitted wrong-composition unread-role-file role-file-first guidance-in-generic-prompt precedence-reversed replace-keeps-role-text replace-drops-the-shared-parts replace-drops-the-architect-operations-part overlay-differs unread-controller-skills unfiltered-community-skills'
 control=''
 expected_failure=''
 while [ $# -gt 0 ]; do
@@ -69,6 +69,9 @@ case $control in
     ;;
   legion-role-file-omitted)
     expected_failure=rebuilt-legion-role-files-each-prompt-is-the-selected-composition
+    ;;
+  legion-tester-launch-omitted)
+    expected_failure=rebuilt-legion-role-files-covers-every-launch
     ;;
   *)
     echo "--control names one of: $controls; not '$control'" >&2
@@ -258,7 +261,7 @@ else
   [ "$status" -ne 0 ] || fail "the negative control $control passed; it must fail $expected_failure"
   grep -q "^FAIL $expected_failure: " "$evidence/proof.log" ||
     fail "the negative control $control did not fail $expected_failure; the checks that failed: ${failed:-none}"
-  if [ "$control" = replace-drops-the-architect-operations-part ]; then
+  if [ "$control" = replace-drops-the-architect-operations-part ] || [ "$control" = legion-tester-launch-omitted ]; then
     [ "$failed" = "$expected_failure " ] ||
       fail "the negative control $control also failed another check: $failed"
     grep -Fq 'ok a-session-with-pi-legion-removed-offers-no-canonical-agent ' "$evidence/proof.log" ||

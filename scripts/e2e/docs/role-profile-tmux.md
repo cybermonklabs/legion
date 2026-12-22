@@ -42,7 +42,7 @@ The daemon boots five times through the function that `legion start` calls:
   This leg reads the controller and child architect, holding every other start.
 
 - `rebuilt-legion-role-files`: this checkout's own `.legion/roles/*.md`, with no repository skill.
-  This leg reads the controller, both architects, planner, implementer and reviewer.
+  This leg reads every launch, including the tester and the merger.
 
 Each leg seeds a root in planning, a child architect whose launch an earlier daemon left unfinished, and children for each phase worker.
 The full legs launch nine roles: controller, root and child architects, planner, implementer, tester, reviewer, merger and retro worker.
@@ -82,6 +82,7 @@ Each `--control` removes a behavior that the normal proof requires:
 | `hidden-skill` | Removes the structure audit from the reviewer's catalog. | `rebuilt-the-reviewer-loads-the-structure-audit-through-its-own-tool` |
 | `skill-without-reference` | Serves repository skills without their reference files. | `rebuilt-the-controller-is-offered-its-default-repositorys-skills-and-reads-each-reference` |
 | `legion-role-file-omitted` | Omits Legion's repository role files from GitHub's file answers without changing the expected files. | `rebuilt-legion-role-files-each-prompt-is-the-selected-composition` |
+| `legion-tester-launch-omitted` | Does not start the tester in the leg that reads Legion's own repository files. | `rebuilt-legion-role-files-covers-every-launch` |
 | `wrong-composition` | Gives the tester the merger's composition in the launch path, not the expectation composer. | `rebuilt-each-prompt-is-the-selected-composition` |
 | `unread-role-file` | Stops `specs.repositoryRole` from reading a repository role file. | `rebuilt-each-role-holds-its-repository-role-file` |
 | `role-file-first` | Places the repository file before Legion's role text. | `rebuilt-each-role-holds-its-repository-role-file` |
