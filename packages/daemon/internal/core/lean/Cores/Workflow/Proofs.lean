@@ -10206,19 +10206,19 @@ def Found : Prop := (taskNamed s.tasks (scopeId s r)).isSome = true
 no task the value is the first task, as the copy's lookup leaves it, and no case reads it there. -/
 def task : Task := (taskNamed s.tasks (scopeId s r)).getD (s.tasks.getD 0 default)
 
-/-- phase(T) (doc.go:411-413). -/
+/-- phase(T) (doc.go:451-453). -/
 def stands : Phase := phaseOf (task s r)
 
-/-- place (doc.go:442-451): r.Place, the step the route resolved for r, where r names T and it is a step place of T of
+/-- place (doc.go:462-469): r.Place, the step the route resolved for r, where r names T and it is a step place of T of
 r.Role; else the place of r's run at its entry where that run is of T at another place of r.Role; else
 rolePlace(T, r.Role) (`CaseRules.reportPlaceOf`). -/
 def place : Int64 := reportPlaceOf s (task s r) r
 
-/-- entry (doc.go:442-451): the run of r.Role at place with the highest Entry, or where place is 0, r.Role's run of its
+/-- entry (doc.go:470-473): the run of r.Role at place with the highest Entry, or where place is 0, r.Role's run of its
 highest entry on the issue; the zero run where none is. -/
 def entry : Run := (entryOf s (task s r) (place s r) r.role).getD default
 
-/-- row (doc.go:442-451). -/
+/-- row (doc.go:470-473). -/
 def row : Row := rowOn s (task s r) (place s r) r.role
 
 /-- The step's worker (doc.go rule 7). -/

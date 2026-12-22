@@ -139,6 +139,46 @@ func TestARouteHintThatIsNoStepOfTheReportsRoleLeavesTheReportAtItsRunsStep(t *t
 	}
 }
 
+// The route's step is read only where the report names the task it is read on (scopeTask). On an
+// issue with no plan rows that task is the issue's one task, whatever the report names; a report
+// that names no task is read on the task of its claim's run of the highest entry. Each report here
+// is the tester's pass of its run of entry 2, step 4's, the step task a stands at, hinted at step 3,
+// the tester's earlier step: the guard rejects the hint, so the report is read at step 4 and taken,
+// and a moves to step 5. A guard that read the hint of a report naming another task would read it
+// at step 3, whose run is of entry 1, and rule 8 would refuse it as an entry no task carried.
+func TestARouteHintOfAReportThatDoesNotNameItsScopesTaskIsNotRead(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		start State
+		task  string
+	}{
+		{"an issue with no plan rows, the report naming task a", noPlan(twoTesterSteps()), "a"},
+		{"a report that names no task", twoTesterSteps(), ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := testerReport(func(r *Report) { r.Key = "tester-step-4-hinted"; r.Task = tc.task; r.Entry = 2; r.Place = 3 })
+			if scope := scopeTask(tc.start, r); scope == r.Task {
+				t.Fatalf("scenario not built: the report names %q, the task it is read on", scope)
+			}
+			if site, ok := ReportSiteOf(tc.start, r); !ok || site.Place != 4 || !site.Ran || site.Entry.Entry != 2 {
+				t.Errorf("the report hinted at step 3 is read at place %d (found %t, ran %t, entry %d), want step 4, its run's, at entry 2",
+					site.Place, ok, site.Ran, site.Entry.Entry)
+			}
+			got, effects := Step(tc.start, NewReport(300, r))
+			for _, e := range effects {
+				if e.Kind == EffectRefuse {
+					t.Fatalf("the pass hinted at step 3 was refused %s: %s", e.Refuse.Code, e.Refuse.Words)
+				}
+			}
+			if got.Tasks[0].At != 5 || len(got.Applied) != 1 {
+				t.Fatalf("after the pass the task stands at step %d with %d keys spent; want step 5 and the pass's key", got.Tasks[0].At, len(got.Applied))
+			}
+		})
+	}
+}
+
 // The control: a report whose own run is the run of the step the task stands at is that step's, and
 // is taken: the tester's pass of entry 2 moves task a from step 4 to step 5.
 func TestAReportOfTheStepItsTaskStandsAtIsTaken(t *testing.T) {
