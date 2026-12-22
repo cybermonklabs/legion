@@ -317,8 +317,8 @@ type bootConfig struct {
 	// OIDCIssuers and OIDCAudience configure verification of projected service-account tokens:
 	// DISPATCH_OIDC_ISSUER's issuers (oidc.ParseNamedIssuers), one with no name for a bare issuer
 	// URL, and DISPATCH_OIDC_AUDIENCE. Both set or neither; none means no verifier.
-	OIDCIssuers  []oidc.NamedIssuer
-	OIDCAudience string
+	OIDCIssuers    []oidc.NamedIssuer
+	OIDCAudience   string
 	WorkerListener workerListenerSettings
 	// ProjectRepositoryReaders is DISPATCH_PROJECT_REPOSITORY_READERS, its whitespace-separated
 	// entries, each a subject bound to one of OIDCIssuers (serviceSubjects): the verified
