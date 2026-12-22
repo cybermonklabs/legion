@@ -2,11 +2,12 @@
 -- replaces: 20261107234701_branch_commits.up.sql sha256:b31cfdac0d970572bc105bd70a746955ff474c9b6edee109e4fbb031a598ab6f
 --
 -- What Dispatch's GitHub App answered about one commit of one branch of one repository: is that
--- branch's history carrying it? A result for an after-merge check is current at a commit on the
--- branch the check's issue's pull request merged into or on the repository's default branch,
--- and one for a default-branch check only at a commit on the repository's default branch; the
--- answer is read when the results are read, never written by a push, so this is the cache that
--- keeps those reads off GitHub.
+-- branch's history carrying it? A result for an after-merge check can be current only at a commit
+-- on the branch the check's issue's pull request merged into or on the repository's default
+-- branch, and one for a default-branch check only at a commit on the repository's default branch;
+-- where a branch requires a merge, the commit must also hold that merge. The answer is read when
+-- the results are read, never written by a push, so this is the cache that keeps those reads off
+-- GitHub.
 --   repo         the repository, lowercased ("acme/widgets"). The table keeps this one spelling,
 --                because two spellings of a repository meet here: a merge's seed carries
 --                GitHub's own spelling, and the results read asks under the lowercased name an
