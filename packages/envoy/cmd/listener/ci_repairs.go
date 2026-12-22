@@ -58,10 +58,11 @@ type ciRepairsStore interface {
 // Each answer is acknowledged once it is folded, and so is every message it cannot fold: one that
 // does not decode, a replay (contracts.RepairReplay), which is a parked delivery and no read, an
 // answer with no body (a failed read, a 404 or 410, an answer too large to carry), and an answer of
-// another kind. Under the stream's interest retention a message no consumer that covers it has
-// acknowledged stays in the stream, so the fold holds none for longer than a failed write takes: an
-// answer whose write failed for any cause but the record's bounds is handed back
-// (bus.CIMessage.NakWithDelay) and folded again later.
+// another kind. A lane control (laneControl), Dispatch's message to its CI intake that the durable's
+// filter delivers as well, is acknowledged with no line. Under the stream's interest retention a
+// message no consumer that covers it has acknowledged stays in the stream, so the fold holds none
+// for longer than a failed write takes: an answer whose write failed for any cause but the record's
+// bounds is handed back (bus.CIMessage.NakWithDelay) and folded again later.
 type ciRepairs struct {
 	client       ciRepairsClient
 	store        ciRepairsStore
@@ -150,7 +151,7 @@ func (r *ciRepairs) pull(ctx context.Context) {
 	for ctx.Err() == nil {
 		messages, err := r.client.FetchCI(ctx, bus.ListenerCIRepairsDurable, ciRepairsPull, ciRepairsWait)
 		for _, msg := range messages {
-			r.settle(msg, r.fold(ctx, msg.Data))
+			r.settle(msg, r.fold(ctx, msg.Subject, msg.Data))
 		}
 		if err != nil {
 			if ctx.Err() == nil {
@@ -181,13 +182,16 @@ func (r *ciRepairs) settle(msg ciRepairMessage, done bool) {
 	}
 }
 
-// fold folds the answer data carries, a CI-lane envelope of a repair message, by ciRepairs' rules,
-// and reports whether it is done with it: false only where a write failed for another cause than
-// the record's bounds.
-func (r *ciRepairs) fold(ctx context.Context, data []byte) bool {
+// fold folds the answer data carries, a CI-lane envelope of a repair message stored on subject, by
+// ciRepairs' rules, and reports whether it is done with it: false only where a write failed for
+// another cause than the record's bounds.
+func (r *ciRepairs) fold(ctx context.Context, subject string, data []byte) bool {
 	var envelope contracts.Envelope
 	if err := json.Unmarshal(data, &envelope); err != nil {
 		r.unread("the message is no envelope", nil, err)
+		return true
+	}
+	if laneControl(subject, envelope) {
 		return true
 	}
 	answer, err := contracts.DecodeCIRepair([]byte(envelope.Payload))
@@ -240,6 +244,21 @@ func (r *ciRepairs) fold(ctx context.Context, data []byte) bool {
 	}
 	r.unread("the listener folds no answer of this kind", &answer, nil)
 	return true
+}
+
+// laneControl reports whether envelope, stored on subject, is a lane control (contracts.CILaneControl):
+// stored on the reserved repair subject (contracts.CILaneControlSubject), from Dispatch's control
+// source (contracts.CILaneControlSource), and a control its contract accepts
+// (contracts.DecodeCILaneControl). Such a message is Dispatch's to its CI intake, and the durable's
+// filter of every repository's repair subject delivers it to the listener too: the fold writes
+// nothing for it and logs no line. A message that fails any of the three takes the path of any
+// message that is no repair answer.
+func laneControl(subject string, envelope contracts.Envelope) bool {
+	if subject != contracts.CILaneControlSubject() || envelope.Source != contracts.CILaneControlSource {
+		return false
+	}
+	_, err := contracts.DecodeCILaneControl([]byte(envelope.Payload))
+	return err == nil
 }
 
 // foldStatuses folds the newest status of a status answer of the commit answer names, the first of

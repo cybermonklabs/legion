@@ -232,7 +232,10 @@ holds of the answer's commit, as the webhook route folds a delivery that names n
 it makes no record. A status answer writes the newest status it lists, in a state the record
 keeps. Each answer logs `listener ci repairs: folded an answer` with `records`, or `acknowledged
 an answer unread` with `why` (a replay, an answer with no body, one of another kind); an answer
-whose write failed is handed back and folded again 10 seconds later.
+whose write failed is handed back and folded again 10 seconds later. A lane control, Dispatch's
+message to its CI intake on the reserved subject `notifications.github._lane._control.ci.repair`
+from the source `dispatch-ci-control`, reaches the durable too; the listener acknowledges it with
+nothing written and no line.
 
 When a repository has been renamed, the listener publishes each of its events a second time under
 the former name, for every pair `ENVOY_GITHUB_REPOSITORY_RENAMES` configures as

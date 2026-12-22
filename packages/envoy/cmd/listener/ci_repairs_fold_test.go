@@ -99,7 +99,7 @@ func TestARepairAnswerWhoseWriteFailedIsHandedBack(t *testing.T) {
 				data = answer(t)
 			}
 			msg := &settledMessage{}
-			r.settle(msg, r.fold(t.Context(), data))
+			r.settle(msg, r.fold(t.Context(), contracts.GithubCIRepairSubject("example-org", "example-repo"), data))
 			switch {
 			case tc.acked && (msg.acked != 1 || msg.nacked != 0):
 				t.Fatalf("acked %d and handed back %d times after %d writes, want acknowledged once", msg.acked, msg.nacked, store.writes)

@@ -8,9 +8,11 @@ body: |-
   `checks held a head` line names each such suite and why (`held`). The listener folds Dispatch's
   CI repair and backfill answers onto the records it already holds, through its new durable
   `listener-ci-repairs` on `notifications.github.*.*.ci.repair`, which it creates at its start;
-  it makes no record for an answer. The verdict App's runs need no suite, since the route never
-  records that App's suites. A re-run job's attempt that arrives before any record of its commit
-  is kept in the commit's pending entry of the CI bucket, which the record takes in when it is made.
+  it makes no record for an answer. A lane control, Dispatch's message on the reserved subject
+  `notifications.github._lane._control.ci.repair`, is acknowledged with nothing written and no
+  line. The verdict App's runs need no suite, since the route never records that App's suites. A
+  re-run job's attempt that arrives before any record of its commit is kept in the commit's
+  pending entry of the CI bucket, which the record takes in when it is made.
   A job's attempt or a dropped run that would take a record past its bound gives way as a commit
   status does. Release order: Dispatch's CI repair first, and Dispatch's build of this CI store no
   later than this listener, since an older writer drops the new fields; the webhook listener's hub

@@ -401,6 +401,7 @@ go_test(
         "ci_copy_session_test.go",
         "ci_lane_start_test.go",
         "ci_lane_test.go",
+        "ci_repairs_control_test.go",
         "ci_repairs_fold_test.go",
         "ci_repairs_test.go",
         "ci_verify_test.go",
