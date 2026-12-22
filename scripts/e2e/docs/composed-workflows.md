@@ -143,10 +143,13 @@ The candidate must contain the integrated predecessor, and that predecessor must
 While Agents B is not on main, `agents_b` may be the literal `pending`.
 Such a run checks every other input, writes `"provisional": true` in `obsolete-holds-complete.json`, prints `PROVISIONAL`, and is not the recorded `v-in-flight` result.
 A run is provisional in the same way while its continuation with real agents does not run.
-That step takes its staging route from the environment: `LEGION_E2E_COMPOSED_REAL_AGENT_GATEWAY_URL` (the model gateway), `LEGION_E2E_COMPOSED_REAL_AGENT_KEY_FILE` (the file holding its credential) and `LEGION_E2E_COMPOSED_REAL_AGENT_DISPATCH_URL` (the staging Dispatch).
-With none of them set, `v87-early-complete.json` and `obsolete-holds-complete.json` say `"real_agent": "real-agent step not run"`.
-A run that names only some of them fails.
-No staging route yet holds a preserved session of `legion-v28.13.1` for a real agent to continue, so a run that names all three fails too, rather than passing without the step.
+That step runs in staging through the shared staging runner, `scripts/e2e/staging-run.ts` of cybermonklabs/legion#11748, which `LEGION_E2E_COMPOSED_STAGING_RUNNER` names by its absolute path in a checkout that holds it.
+The runner reads its own staging target and credentials from its `STAGING_RUN_*` settings, which the step passes on unchanged; the restored real copy never reaches staging.
+The step creates a staging issue, has the runner serve it with `legion-v28.13.1` (`daemon --release`), starts it, and waits for its implementer's session.
+It captures the issue with that step open, has the runner upgrade the daemon to the candidate head while the step is open (`upgrade --head --while-open --session`), waits until the same session ends that step on the candidate, captures again and cleans up.
+The runner at #11748's `75dbf2a2` offers `create`, `start`, `watch`, `capture` and `cleanup`, and not yet `daemon` or `upgrade`, so a run that names it fails at once, naming the commands the runner lacks.
+With no runner named, `v87-early-complete.json` and `obsolete-holds-complete.json` say `"real_agent": "real-agent step not run"`.
+The staging captures go to `staging-run/` in the evidence directory, which stays private.
 None of the inputs defaults to a branch head.
 This checks source ancestry; it does not make the historical writer's rows evidence of what Agents B, the tree release or S6 wrote.
 

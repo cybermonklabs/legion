@@ -108,9 +108,12 @@ func composedObsoleteHolds(t *testing.T) {
 			return
 		}
 	}
-	// A run whose continuation with real agents did not run (v87RealAgentStep) is provisional, as a
-	// run with Agents B pending is: never v-in-flight's pass.
-	realAgent := v87RealAgentStep(t)
+	// A run whose continuation with real agents did not run (v87RealAgentStep, which the early
+	// cohort took) is provisional, as a run with Agents B pending is: never v-in-flight's pass.
+	realAgent := v87RealAgentResult
+	if realAgent == "" {
+		realAgent = v87RealAgentNotRun
+	}
 	composedCapture(t, "obsolete-holds-complete.json", map[string]any{
 		"case": "obsolete-holds", "complete": true, "writer": obsoleteHoldsWriter, "early_in_flight": early,
 		"loaded_revision": obsoleteHoldsLoadedRevision, "loaded_sha256": digest, "pins": pins, "forms": obsoleteHoldsForms, "issues": seen,

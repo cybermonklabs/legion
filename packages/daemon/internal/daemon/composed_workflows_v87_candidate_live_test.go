@@ -180,42 +180,6 @@ func proveV87EarlyCohort(t *testing.T) {
 	})
 }
 
-// v87RealAgentNotRun is what a receipt says of v-in-flight's continuation with real agents where
-// the run names no route for it; such a run stays provisional and is never v-in-flight's pass.
-const v87RealAgentNotRun = "real-agent step not run"
-
-// v87RealAgentInputs is the staging route the continuation with real agents takes, each from the
-// environment: the model gateway's URL, the file holding its credential, and the staging Dispatch.
-var v87RealAgentInputs = []string{"LEGION_E2E_COMPOSED_REAL_AGENT_GATEWAY_URL", "LEGION_E2E_COMPOSED_REAL_AGENT_KEY_FILE",
-	"LEGION_E2E_COMPOSED_REAL_AGENT_DISPATCH_URL"}
-
-// v87RealAgentStep is the state of the continuation with real agents: not run where the
-// environment names none of its route. A route named in part, or named at all while no route exists
-// to continue a preserved session of the earlier release with real agents, fails the run rather
-// than passing without it.
-func v87RealAgentStep(t *testing.T) string {
-	t.Helper()
-	var named []string
-	for _, name := range v87RealAgentInputs {
-		if os.Getenv(name) != "" {
-			named = append(named, name)
-		}
-	}
-	if len(named) == 0 {
-		return v87RealAgentNotRun
-	}
-	if len(named) != len(v87RealAgentInputs) {
-		t.Fatalf("the real-agent continuation's staging route is named in part (%s); name all of %s or none",
-			strings.Join(named, ", "), strings.Join(v87RealAgentInputs, ", "))
-	}
-	if info, err := os.Stat(os.Getenv(v87RealAgentInputs[1])); err != nil || !info.Mode().IsRegular() {
-		t.Fatalf("%s names no readable credential file: %v", v87RealAgentInputs[1], err)
-	}
-	t.Fatalf("the real-agent continuation's staging route is named, but no staging route exists yet that holds a preserved " +
-		"session of legion-v28.13.1 for a real agent to continue; unset its inputs to run the rest provisionally")
-	return ""
-}
-
 func assertV87ClaimContinuity(t *testing.T, earlier, current []v87Claim, boundary string) {
 	t.Helper()
 	for _, old := range earlier {
