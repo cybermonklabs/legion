@@ -1074,8 +1074,9 @@ func TestAFailedSetRepositoriesChangesNothing(t *testing.T) {
 // repository is read here, and a failed read is retried rather than applied without it. The fact
 // the preparation returns is the one applied: a retained event's missing repository is filled
 // there.
+//
+//nolint:paralleltest // its two preparations hold only while no copy is delivered again inside consumerSpec's 200 ms window, a margin the load of tests beside it can eat.
 func TestConsumePreparesAnIssueEventsRepositoryBeforeApplyingIt(t *testing.T) {
-	// Not parallel: its two preparations hold only while no copy is delivered again inside consumerSpec's 200 ms window, a margin the load of tests beside it can eat.
 	pool := migratedPool(t)
 	createWrites(t, pool)
 	js, stream := testJetStream(t)
@@ -1775,9 +1776,9 @@ func TestAnExistingConsumerKeepsItsPosition(t *testing.T) {
 }
 
 // consumerInfo reads the named consumer's info. A failed read fails the row, so the read waits
-// for the server until the row's hang guards end, the test binary's deadline less 30 s
-// (testwait.Remaining), in place of the five seconds nats.go gives a request whose context has no
-// deadline (its defaultAPITimeout), which would let a NATS server the machine holds decide it.
+// for the server until its testwait.Context ends, in place of the five seconds nats.go gives a
+// request whose context has no deadline (its defaultAPITimeout), which would let a NATS server the
+// machine holds decide it.
 func consumerInfo(t *testing.T, stream jetstream.Stream, name string) *jetstream.ConsumerInfo {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -1941,9 +1942,9 @@ func testJetStream(t *testing.T) (jetstream.JetStream, jetstream.Stream) {
 }
 
 // publish publishes data on subject and returns its acknowledgement. The publish waits for the
-// server's answer until the row's hang guards end, the test binary's deadline less 30 s
-// (testwait.Remaining), in place of the five seconds nats.go gives a request whose context has no
-// deadline (its defaultAPITimeout), so a NATS server the machine holds is waited out.
+// server's answer until its testwait.Context ends, in place of the five seconds nats.go gives a
+// request whose context has no deadline (its defaultAPITimeout), so a NATS server the machine
+// holds is waited out.
 func publish(t *testing.T, js jetstream.JetStream, subject string, data []byte) *jetstream.PubAck {
 	t.Helper()
 	ack, err := js.Publish(testwait.Context(t), subject, data)
@@ -2608,10 +2609,11 @@ func TestARateLimitedPermissionReadWaitsTheTimeGitHubNames(t *testing.T) {
 			// lets the machine decide whether one is cut: consumerSpec's 200 ms is the length of
 			// this handler's own work on a loaded runner - two pool reads and the fact's
 			// transaction - and a minute cuts a permission read of 61 s, whose nak brings a third
-			// read. So the window, and the row's wait for the review to be applied, are what is left
-			// of the test binary's deadline less 30 s (testwait.Remaining): a read however
-			// slow is waited out, leaving the failed read and its retry as the only two reads, and
-			// only one that never answers fails the row, by name, before the binary's own timeout.
+			// read. So the window, and the row's wait for the review to be applied, are
+			// testwait.Remaining (testwait.DefaultSpan unless the binary's deadline is nearer): a
+			// read a loaded machine makes slow is waited out, leaving the failed read and its retry
+			// as the only two reads, and only one that outlasts the window fails the row, by name,
+			// before the binary's own timeout.
 			// The window is also what makes the count of two sound: a third read needs the whole
 			// window to pass before a handling's nak or acknowledgement reaches the server. The
 			// measured trip was 516.8 ms at its largest, under 16 busy loops on 2 CPUs, and the
