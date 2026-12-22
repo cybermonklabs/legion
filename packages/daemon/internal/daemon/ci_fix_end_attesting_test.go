@@ -72,15 +72,16 @@ func TestVFixEndAttestingRoutes(t *testing.T) {
 
 	t.Run("D_failure_during_retro_belongs_to_merger", func(t *testing.T) {
 		r := newCIFixEndRig(t)
-		r.givePlan("implementer", "tester")
+		r.givePlan("implementer", "tester", "acceptance:owner")
 		r.openGate(phase.Implementing)
 		implementer, implementation := r.takeStep("a", phase.Implementing)
 		r.implement(implementer, implementation)
 		tester, testing := r.takeStep("a", phase.Testing)
 		head, n := r.pullOf(testing)
 		r.settleCI(n, head, "success")
-		r.recordTesterPass(tester, head)
+		r.recordTesterResult(tester, head, "pass", "yes")
 		r.finishStep(tester, "test", testCompletion(head))
+		r.acceptCIFixTask("a")
 		retro, retrospection := r.takeStep("a", phase.Retro)
 		if retro.token != implementer.token {
 			t.Fatalf("retro went to %s, want %s", retro.token, implementer.token)
@@ -133,7 +134,7 @@ func TestVFixEndAttestingRoutes(t *testing.T) {
 		r := newCIFixEndRigWith(t, endCIOnly)
 		// E needs M but does not attest it. Register the actual two-merge plan,
 		// not a single-sink substitute or a row seeded past the public refusal.
-		plan := fmt.Sprintf(`:::plan_task{#m steps="implementer reviewer" merges="true"}
+		plan := fmt.Sprintf(`:::plan_task{#m steps="implementer reviewer acceptance:owner" merges="true"}
 Write m.txt and merge it separately.
 :::
 
@@ -145,27 +146,7 @@ Write q.txt.
 Test and merge Q with M already on main.
 :::
 `, r.key)
-		status, body := r.dispatchRequest(http.MethodPost, "/api/v1/issues/"+r.key+"/artifacts",
-			map[string]string{"name": "plan.md", "content": plan}, "X-Dispatch-User", "step-records")
-		if status != http.StatusCreated {
-			if (status == http.StatusBadRequest || status == http.StatusUnprocessableEntity) && strings.Contains(string(body), "does not declare attribute") &&
-				strings.Contains(string(body), "attests") {
-				t.Skipf("requires Dispatch support for the plan_task attests attribute; plan upload: %s", body)
-			}
-			t.Fatalf("upload E's two-merge plan = %d %s; want 201", status, body)
-		}
-		var uploaded struct {
-			Artifact struct{ ID string } `json:"artifact"`
-		}
-		if err := json.Unmarshal(body, &uploaded); err != nil || uploaded.Artifact.ID == "" {
-			t.Fatalf("read E's uploaded plan ID: %s, %v", body, err)
-		}
-		if status, body := r.registerPlan(uploaded.Artifact.ID, 1); status != http.StatusOK {
-			if status == http.StatusConflict && strings.Contains(body, "2 tasks that merge") {
-				t.Skipf("requires plans that allow several merging tasks (p-several-merges); register_plan: %s", body)
-			}
-			t.Fatalf("register E's two-merge plan = %d %s; want 200", status, body)
-		}
+		r.giveExplicitCIFixPlan(plan, true)
 		r.openGate(phase.Implementing)
 		started := r.takeStarts("m", "q")
 		m, q := started["m"], started["q"]
@@ -179,6 +160,7 @@ Test and merge Q with M already on main.
 		r.settleCI(qNumber, qHead, "success")
 		reviewer, review := r.takeStep("m", phase.Reviewing)
 		r.review(reviewer, review)
+		r.acceptCIFixTask("m")
 		mRetro, retrospection := r.takeStep("m", phase.Retro)
 		r.retroOf(mRetro, retrospection)
 		merger, merge := r.takeStep("m", phase.Merging)
@@ -195,10 +177,18 @@ Test and merge Q with M already on main.
 		r.mu.Lock()
 		r.requiredCI = true
 		r.mu.Unlock()
-		r.giveTasksPlan(tasksPlan{
-			order: []string{"n", "o", "f"}, needs: map[string][]string{"f": {"n", "o"}},
-			steps: map[string]string{"n": "implementer", "o": "implementer", "f": "tester"},
-		})
+		r.giveExplicitCIFixPlan(fmt.Sprintf(`:::plan_task{#n steps="implementer" merges="false"}
+Write n.txt, the work of task n.
+:::
+
+:::plan_task{#o steps="implementer" merges="false"}
+Write o.txt, the work of task o.
+:::
+
+:::plan_task{#f steps="tester" merges="true" needs="dispatch://%[1]s/artifact/plan-md#b-n dispatch://%[1]s/artifact/plan-md#b-o" attests="dispatch://%[1]s/artifact/plan-md#b-n dispatch://%[1]s/artifact/plan-md#b-o"}
+Test and merge the work of N and O.
+:::
+`, r.key), false)
 		r.openGate(phase.Implementing)
 		inputs := r.takeStarts("n", "o")
 		for _, input := range []string{"n", "o"} {
@@ -280,10 +270,14 @@ Test and merge Q with M already on main.
 func startCIFixEndC(t *testing.T) (*ciFixEndRig, *stepClaimant, *stepClaimant, taskStep, string, string, int) {
 	t.Helper()
 	r := newCIFixEndRigWith(t, endCIOnly)
-	r.giveTasksPlan(tasksPlan{
-		order: []string{"p", "c"}, needs: map[string][]string{"c": {"p"}},
-		steps: map[string]string{"p": "implementer", "c": "tester"},
-	})
+	r.giveExplicitCIFixPlan(fmt.Sprintf(`:::plan_task{#p steps="implementer" merges="false"}
+Write p.txt, the work of task p.
+:::
+
+:::plan_task{#c steps="tester" merges="true" needs="dispatch://%[1]s/artifact/plan-md#b-p" attests="dispatch://%[1]s/artifact/plan-md#b-p"}
+Test the work of P.
+:::
+`, r.key), false)
 	r.openGate(phase.Implementing)
 	p := r.passInput("p")
 	tester, step := r.takeStep("c", phase.Testing)
@@ -350,12 +344,43 @@ func (r *ciFixEndRig) syncAgentPush(step taskStep, number int, before, head stri
 func startCIFixEndE(t *testing.T) (*ciFixEndRig, *stepClaimant) {
 	t.Helper()
 	r := newCIFixEndRigWith(t, endCIOnly)
-	r.giveTasksPlan(tasksPlan{
-		order: []string{"q", "e"}, needs: map[string][]string{"e": {"q"}},
-		steps: map[string]string{"q": "implementer", "e": "tester"},
-	})
+	r.giveExplicitCIFixPlan(fmt.Sprintf(`:::plan_task{#q steps="implementer" merges="false"}
+Write q.txt, the work of task q.
+:::
+
+:::plan_task{#e steps="tester" merges="true" needs="dispatch://%[1]s/artifact/plan-md#b-q" attests="dispatch://%[1]s/artifact/plan-md#b-q"}
+Test and merge the work of Q.
+:::
+`, r.key), false)
 	r.openGate(phase.Implementing)
 	return r, r.passInput("q")
+}
+
+// Register the plan through Dispatch and the daemon. Refusal of an older
+// component is not evidence for this case; never retry with implicit attests.
+func (r *ciFixEndRig) giveExplicitCIFixPlan(plan string, several bool) {
+	r.t.Helper()
+	status, body := r.dispatchRequest(http.MethodPost, "/api/v1/issues/"+r.key+"/artifacts",
+		map[string]string{"name": "plan.md", "content": plan}, "X-Dispatch-User", "step-records")
+	if status != http.StatusCreated {
+		if (status == http.StatusBadRequest || status == http.StatusUnprocessableEntity) && strings.Contains(string(body), "does not declare attribute") &&
+			strings.Contains(string(body), "attests") {
+			r.t.Skipf("requires Dispatch support for the plan_task attests attribute: %s", body)
+		}
+		r.t.Fatalf("upload the explicit CI fix plan = %d %s; want 201", status, body)
+	}
+	var uploaded struct {
+		Artifact struct{ ID string } `json:"artifact"`
+	}
+	if err := json.Unmarshal(body, &uploaded); err != nil || uploaded.Artifact.ID == "" {
+		r.t.Fatalf("read the explicit CI fix plan ID: %s, %v", body, err)
+	}
+	if status, body := r.registerPlan(uploaded.Artifact.ID, 1); status != http.StatusOK {
+		if several && status == http.StatusConflict && strings.Contains(body, "2 tasks that merge") {
+			r.t.Skipf("requires several independently merging tasks: %s", body)
+		}
+		r.t.Fatalf("register the explicit CI fix plan = %d %s; want 200", status, body)
+	}
 }
 
 func (r *ciFixEndRig) walkCIFixEndE(q *stepClaimant, hasM, returnE bool) {

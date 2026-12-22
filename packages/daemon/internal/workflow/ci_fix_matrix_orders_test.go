@@ -62,6 +62,9 @@ func TestVFixReviewOrderMatrix(t *testing.T) {
 			}
 			switch row.next {
 			case "":
+				// Give the merge gate the ancestry read as well. It must still
+				// wait for the failed CI job on this approved head.
+				proveTaskHead(t, r.pool, r.engine, r.issue.Key, ciFixTask)
 				r.noStarts("the original review passed, but CI was still failed")
 				_, end := runRecords(t, r.pool, 3, 1)
 				if end == nil || end.Result == nil || *end.Result != string(ResultPassed) {

@@ -76,6 +76,60 @@ func TestVFixEndChecksBeforeDone(t *testing.T) {
 	})
 }
 
+// v-together case 3: a joined tester's failure belongs to the repair that
+// already runs. Completing the old review still must not start another step.
+func TestVTogetherLetsTheFixTakeTheTesterFailure(t *testing.T) {
+	r := newCIFixEndRig(t)
+	r.givePlan("implementer", "tester+reviewer", "acceptance:owner")
+	r.openGate(phase.Implementing)
+	implementer, implementation := r.takeStep("a", phase.Implementing)
+	r.implement(implementer, implementation)
+	tester, testing := r.takeStep("a", phase.Testing)
+	reviewer, reviewing := r.takeStep("a", phase.Reviewing)
+	head, number := r.pullOf(testing)
+	if reviewing.branch != testing.branch {
+		t.Fatalf("joined workers received different branches: %s and %s", testing.branch, reviewing.branch)
+	}
+
+	r.settleCI(number, head, "failure")
+	fixer, fix := r.takeStep("a", phase.Implementing)
+	if fixer.token != implementer.token || fixer.session != implementer.session ||
+		fix.branch != implementation.branch || !strings.Contains(fix.text, head) {
+		t.Fatalf("the fix did not reuse the implementer and task copy at %s: %s/%s %s", head, fixer.token, fixer.session, fix.text)
+	}
+	before := r.dependentStepSnapshot("a")
+	const report = "Manual verification found a row missing from the output."
+	r.recordTesterResult(tester, head, "fail", "no")
+	r.finishStep(tester, "test", api.HandoffCompleteRequest{Summary: report, Verdict: "fail", Commit: head})
+	r.awaitRoleMessage(fixer, report)
+	r.review(reviewer, reviewing)
+	r.drainMessages()
+	if after := r.dependentStepSnapshot("a"); after.starts != before.starts || after.pass != before.pass {
+		t.Fatalf("a joined report returned work or started another step beside the repair: before %+v, after %+v", before, after)
+	}
+
+	// This commit and push are by the fake implementer, not by the daemon.
+	r.inPod(fix.dir, "commit", "--quiet", "--allow-empty", "-m", "Preserve the final row")
+	r.inPod(fix.dir, "push", "--quiet", "origin", "HEAD:refs/heads/"+fix.branch)
+	repaired := r.repo.Head(t, fix.branch)
+	r.syncAgentPush(fix, number, head, repaired)
+	r.finishStep(fixer, "implement", api.HandoffCompleteRequest{Summary: "Preserved the final row.", Commit: repaired})
+	_, resumedTest := r.takeStep("a", phase.Testing)
+	_, resumedReview := r.takeStep("a", phase.Reviewing)
+	r.assertPass("a", 1)
+	for _, step := range []taskStep{resumedTest, resumedReview} {
+		if !strings.Contains(step.text, repaired) {
+			t.Fatalf("the resumed %s brief omitted the repaired commit %s: %s", step.phase, repaired, step.text)
+		}
+		// The fake agent reads the commit its brief names, not the daemon's
+		// step_starts snapshot, which can lag the branch on a return.
+		r.inPod(step.dir, "fetch", "--quiet", "origin")
+		if got := r.inPod(step.dir, "rev-parse", "origin/"+step.branch); got != repaired {
+			t.Fatalf("the resumed %s read %s on %s, want %s", step.phase, got, step.branch, repaired)
+		}
+	}
+}
+
 type ciFixEndRig struct {
 	*tasksRig
 	ci         jetstream.KeyValue
@@ -183,16 +237,38 @@ func (r *ciFixEndRig) mergeRequest(w http.ResponseWriter, req *http.Request) {
 
 func (r *ciFixEndRig) passTesterWhileCIRuns() (*stepClaimant, taskStep, string, int) {
 	r.t.Helper()
-	r.givePlan("implementer", "tester")
+	r.givePlan("implementer", "tester", "acceptance:owner")
 	r.openGate(phase.Implementing)
 	implementer, step := r.takeStep("a", phase.Implementing)
 	r.implement(implementer, step)
 	tester, testing := r.takeStep("a", phase.Testing)
 	head, number := r.pullOf(testing)
 	r.settleCI(number, head, "not_completed")
-	r.recordTesterPass(tester, head)
+	r.recordTesterResult(tester, head, "pass", "yes")
 	r.finishStep(tester, "test", api.HandoffCompleteRequest{Summary: "manual check passed", Verdict: "pass", Commit: head})
+	r.acceptCIFixTask("a")
 	return implementer, step, head, number
+}
+
+func (r *ciFixEndRig) acceptCIFixTask(task string) {
+	r.t.Helper()
+	testwait.WithinPolling(r.t, stepRecordsWait, 50*time.Millisecond, task+" waits for owner acceptance", func() bool {
+		for _, byTask := range r.readStepHistory() {
+			if byTask.Task == task && byTask.Role == "acceptance" && byTask.EndedAt == nil {
+				return true
+			}
+		}
+		return false
+	})
+	owner := r.worker(claim.RoleArchitect)
+	owner.ownTurn()
+	status, body := r.d.request(http.MethodPost, "/legion/v1/signoff", api.SignOffRequest{
+		GrantID: owner.grant(), Issue: r.key, Task: task,
+	}, false)
+	if status != http.StatusOK {
+		r.t.Fatalf("accept task %s = %d %s; want 200", task, status, body)
+	}
+	owner.endTurn()
 }
 
 func (r *ciFixEndRig) takeStep(task string, at phase.Phase) (*stepClaimant, taskStep) {
@@ -222,17 +298,17 @@ func (r *ciFixEndRig) finishStep(c *stepClaimant, word string, req api.HandoffCo
 	c.endTurn()
 }
 
-func (r *ciFixEndRig) recordTesterPass(c *stepClaimant, head string) {
+func (r *ciFixEndRig) recordTesterResult(c *stepClaimant, head, verdict, state string) {
 	r.t.Helper()
 	status, body := r.agent(http.MethodPost, "/api/v1/issues/"+r.key+"/results", map[string]any{
 		"actor": map[string]string{"kind": "session", "id": c.session}, "check": "k-manual",
-		"role": "tester", "verdict": "pass", "commit": head, "observed": "The tester exercised the change at " + head,
+		"role": "tester", "verdict": verdict, "commit": head, "observed": "The tester exercised the change at " + head,
 		"negative_control": endControl,
 	})
 	if status != http.StatusCreated {
 		r.t.Fatalf("record the tester's result at %s: %d %s; want 201", head, status, body)
 	}
-	r.awaitCheck(head, "k-manual", "yes", "", 0)
+	r.awaitCheck(head, "k-manual", state, "", 0)
 }
 
 func (r *ciFixEndRig) checkSequence(head, check string) (seq int64, state, ciCase string) {
@@ -539,7 +615,7 @@ func (r *ciFixEndRig) assertFixRecords(c *stepClaimant, head string) {
 	}) {
 		r.t.Fatalf("Dispatch has no ended implementation attempt 2: %+v", steps)
 	}
-	var primary, tested, fixes int
+	var primary, tested, fixed, accepted int
 	for _, s := range steps {
 		if s.Kind != "step" {
 			continue
@@ -553,13 +629,17 @@ func (r *ciFixEndRig) assertFixRecords(c *stepClaimant, head string) {
 			tested++
 		case s.Step == 1 && s.Attempt == 2 && s.FixCheck == endCICheck && s.Result == "passed" && s.Session == c.session &&
 			s.StartCommit != nil && *s.StartCommit == head && s.EndCommit != nil && *s.EndCommit == head:
-			fixes++
+			fixed++
+		case s.Step == 3 && s.Attempt == 1 && s.Role == "acceptance" && s.FixCheck == "" && s.Result == "passed" &&
+			s.StartCommit != nil && *s.StartCommit == head && s.EndCommit != nil && *s.EndCommit == head:
+			accepted++
 		default:
 			r.t.Errorf("unexpected Dispatch step record: %+v", s)
 		}
 	}
-	if primary != 1 || tested != 1 || fixes != 1 {
-		r.t.Fatalf("Dispatch holds %d primary implementations, %d tester passes, and %d fixes; want one of each at %s", primary, tested, fixes, head)
+	if primary != 1 || tested != 1 || fixed != 1 || accepted != 1 {
+		r.t.Fatalf("Dispatch holds %d primary implementations, %d tester passes, %d fixes and %d owner acceptances; want one of each at %s",
+			primary, tested, fixed, accepted, head)
 	}
 }
 

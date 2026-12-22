@@ -67,10 +67,7 @@ func (r *ciFixFixture) take(role claim.Role) record.SuperviseRequest {
 
 func (r *ciFixFixture) token(start record.SuperviseRequest) claim.Token {
 	r.t.Helper()
-	if start.Claim != "" {
-		return start.Claim
-	}
-	return agentClaim(r.t, r.issue.Key, claim.Agent(start.Role))
+	return startClaim(r.t, r.issue.Key, start)
 }
 
 func (r *ciFixFixture) taken(start record.SuperviseRequest, head, verdict, report string, serial *int64) {
