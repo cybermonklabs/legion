@@ -92,8 +92,8 @@ func TestATransitionWritesTheStatusOfThePhaseItEnters(t *testing.T) {
 	// with in_progress written. From here the transitions are the workflow's own again.
 	seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
 		Project: "LEGION", Title: "child", Parent: &parent, Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "V"}, phase.Planning)
-	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-209", Role: claim.RolePlanner, Claim: "planner-claim"})
-	applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Generation: 1, Issue: "LEGION-209", Role: claim.RolePlanner, Claim: "planner-claim",
+	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-209", Role: claim.RolePlanner, Claim: wakeTokenOf(t, "LEGION-209", claim.RolePlanner)})
+	applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Generation: 1, Issue: "LEGION-209", Role: claim.RolePlanner, Claim: wakeTokenOf(t, "LEGION-209", claim.RolePlanner),
 		Summary: "the plan", HandoffRecord: "plan", HandoffVersion: 1})
 	if got := phaseOf(t, pool, "LEGION-209"); got != phase.Implementing {
 		t.Fatalf("the child = %s once its planner completed, want implementing", got)

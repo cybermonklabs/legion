@@ -1,3 +1,5 @@
+-- replaces: 20261108015800_issues_search_fastupdate.up.sql sha256:75e1effaf9ceca1d730a20c56abd3b81cefdc7c1c1280aff01834df373a19a9c
+--
 -- 20261108015800_issues_search_fastupdate.up.sql — issues_search carries no pending list, so the
 -- planner can price it.
 --
@@ -27,14 +29,13 @@
 --
 -- The alter writes one catalog row and takes ACCESS EXCLUSIVE on the index alone - no lock at all
 -- on issues - so a read of the table waits for nothing and a read through this index waits for
--- the instant the statement lasts. Neither statement reads or rewrites a row. Neither is one of
--- the statement kinds the census exempts from its table-size limit (pgmigrate
--- catalogOnlyStatements admits create function, create trigger, their drops and set, and names
--- alter table as a kind that never belongs there), so the limit applies and the census names
--- issues, which on a fixture of production's size is 76 MB whole - a 6.9 MB heap, 32 MB of
--- indexes and 38 MB of TOAST - far below the 1 GiB bound.
+-- the instant the statement lasts. Neither statement reads or rewrites a row.
+-- On the production-sized fixture, issues measured 76 MB: a 6.9 MB heap, 32 MB of indexes and
+-- 38 MB of TOAST.
+-- replaces: 20261108015800_issues_search_fastupdate.up.sql sha256:bdd72f51293ea7035d3e41f535eb606f3e956c1df4803daa9c8e7a9084031b24
 --
 -- Its identifier is the UTC moment it was written, as `migrationid` requires of every migration
--- past the numbered series, which closed at 0161 (cmd/dispatch/README.md, "Database migrations").
+-- past the numbered series, which closed at 0161
+-- (`internal/dispatch/store/README.md`).
 alter index issues_search set (fastupdate = off);
 select gin_clean_pending_list('issues_search');

@@ -17,11 +17,11 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// newCapHarness is the harness with pull requests #1 (ACME-1 at P2), #2 (ACME-2 at P1) and #3
-// (ACME-3 at P3), each on main with a change of its own, approved and settled, and setting, which
-// gives the evaluator the queue caps DISPATCH_MERGE_WINDOW_QUEUE_CAPS's value names.
-// The recorded base-branch required checks include the exact name merge-window, so a configured
-// cap applies.
+// newCapHarness is the harness with pull requests #1 (ACME-1 at board rank 0035), #2 (ACME-2 at
+// 0025, the highest) and #3 (ACME-3 at 0045), each on main with a change of its own, approved and
+// settled, and setting, which gives the evaluator the queue caps DISPATCH_MERGE_WINDOW_QUEUE_CAPS's
+// value names. The recorded base-branch required checks include the exact name merge-window, so
+// a configured cap applies.
 func newCapHarness(t *testing.T) (*mergewindowtest.Harness, *writes, map[int]string, func(string)) {
 	t.Helper()
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
@@ -31,9 +31,9 @@ func newCapHarness(t *testing.T) (*mergewindowtest.Harness, *writes, map[int]str
 	for n, issue := range map[int]string{1: "ACME-1", 2: "ACME-2", 3: "ACME-3"} {
 		heads[n] = h.Commit(base, issue+" edits its own file", map[string]string{issue + ".txt": issue + "\n"})
 	}
-	h.Issue("ACME-1", "ACME", 2, "M")
-	h.Issue("ACME-2", "ACME", 1, "M")
-	h.Issue("ACME-3", "ACME", 3, "M")
+	h.Issue("ACME-1", "ACME", 2, "0035")
+	h.Issue("ACME-2", "ACME", 1, "0025")
+	h.Issue("ACME-3", "ACME", 3, "0045")
 	for n := 1; n <= 3; n++ {
 		h.Open(n, []string{"", "ACME-1", "ACME-2", "ACME-3"}[n], heads[n], []string{"", "b1", "b2", "b3"}[n], "main")
 		h.Approve(n, heads[n])
@@ -255,8 +255,8 @@ func newTwoRepositories(t *testing.T) *twoRepositories {
 	return x
 }
 
-// open opens pull request #n on main with a change of its own, its issue ACME-n at P(n-1), at most
-// P3, approved and settled.
+// open opens pull request #n on main with a change of its own, its issue ACME-n at board rank
+// M<n>, below each issue opened before it, approved and settled.
 func (x *twoRepositories) open(n int) {
 	key := fmt.Sprintf("ACME-%d", n)
 	base := x.h.Origin.SHA("main")
@@ -450,10 +450,13 @@ func TestEvaluatorPostOrderRenewsNoTokenInsideAnotherReplicasMintRetry(t *testin
 	}
 }
 
-// A repository's new runs post failures first: a failure holds a merge, so a hold is posted
-// before a pass. Here the one pull request freed is the one whose head sorts first, so an order by
-// head alone would post its success before the two failures.
-func TestTheEvaluatorPostsEveryFailureBeforeAnySuccess(t *testing.T) {
+// A repository's new runs post the success that frees a pull request before the holds that revoke
+// no pass: under a queue cap of 1, the pull request at the top of the board is freed and the two
+// others wait for the cap, at heads with no run yet. Here the one freed is the one whose head sorts
+// last, so an order by head alone would post the two failures first.
+// Negative control: posting failures first, as before, posts the two waits before the success, and
+// the test fails.
+func TestTheEvaluatorPostsAFreeingRunBeforeHoldsThatRevokeNothing(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
@@ -465,19 +468,19 @@ func TestTheEvaluatorPostsEveryFailureBeforeAnySuccess(t *testing.T) {
 		key := fmt.Sprintf("ACME-%d", n)
 		heads[n] = h.Commit(base, key+" edits its own file", map[string]string{key + ".txt": key + "\n"})
 	}
-	first := 1
+	last := 1
 	for n := 2; n <= 3; n++ {
-		if heads[n] < heads[first] {
-			first = n
+		if heads[n] > heads[last] {
+			last = n
 		}
 	}
 	for n := 1; n <= 3; n++ {
 		key := fmt.Sprintf("ACME-%d", n)
-		priority := 2
-		if n == first {
-			priority = 0
+		priority, rank := 2, fmt.Sprintf("M%d", n)
+		if n == last {
+			priority, rank = 0, "A"
 		}
-		h.Issue(key, "ACME", priority, fmt.Sprintf("M%d", n))
+		h.Issue(key, "ACME", priority, rank)
 		h.Open(n, key, heads[n], fmt.Sprintf("b%d", n), "main")
 		h.Approve(n, heads[n])
 		h.Settle(n, heads[n])
@@ -494,8 +497,8 @@ func TestTheEvaluatorPostsEveryFailureBeforeAnySuccess(t *testing.T) {
 	for _, p := range posted {
 		conclusions = append(conclusions, p.Conclusion)
 	}
-	if !slices.Equal(conclusions, []string{"failure", "failure", "success"}) || posted[2].Head != heads[first] {
-		t.Fatalf("the pass posted %v, the success at %s; want both failures before #%d's success", conclusions, posted[len(posted)-1].Head, first)
+	if !slices.Equal(conclusions, []string{"success", "failure", "failure"}) || posted[0].Head != heads[last] {
+		t.Fatalf("the pass posted %v, the success at %s; want #%d's success before both waits", conclusions, posted[0].Head, last)
 	}
 }
 

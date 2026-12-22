@@ -83,7 +83,7 @@ func TestStoreRoundTripsAParentsChildrenWait(t *testing.T) {
 // stands, whatever phase the issue stands in: a copy of a waiting parent read for another of its
 // tasks stands where that task stands. The faults it catches are a move that leaves the mark of an
 // earlier wait (its control: the mark written only where none stood before), and a child added or
-// a clear that moves the mark, which would let leftItsPhase take a completion of a phase the wait
+// a clear that moves the mark, which would let the workflow core's leftItsPhase take a completion of a phase the wait
 // stopped (its controls: the mark written at every write of a wait, and the mark written wherever
 // the issue stands outside awaiting_children, under which the copy at testing moves it).
 func TestSetChildrenWaitMarksTheMoveIntoTheWaitAlone(t *testing.T) {

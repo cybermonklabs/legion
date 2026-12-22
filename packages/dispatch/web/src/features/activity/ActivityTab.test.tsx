@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { statesOf } from "../../__tests__/registry-states";
+import { capitalClasses } from "../../__tests__/sentence-case";
 import { ApiError, api } from "../../api/client";
 import { prependEventToLog } from "../../api/event-feed";
 import type { Query } from "../../api/paths";
@@ -95,6 +96,31 @@ test("ActivityTab lists the issue's events under its own label and writes no rea
     view.unmount();
     getIssueEvents.mockRestore();
     putIssueState.mockRestore();
+  }
+});
+
+// A divider's words - the day, and "New since you last read" - are drawn as written, as the
+// page's other headings are, not in capitals.
+test("ActivityTab's dividers show their words as written, not in capitals", async () => {
+  const getIssueEvents = spyOn(api, "getIssueEvents").mockResolvedValue([
+    message(3),
+    message(2),
+    message(1),
+  ]);
+  const view = renderTab({ "CORE-1": issueState(2) });
+  try {
+    const list = await screen.findByRole("list", { name: "Issue activity" });
+    const dividers = [...list.querySelectorAll("li:not([data-event-seq])")];
+    expect(dividers.map((divider) => divider.getAttribute("aria-label"))).toContain(
+      "New since you last read"
+    );
+    expect(dividers.length, "a day divider and the unread one").toBeGreaterThanOrEqual(2);
+    for (const divider of dividers) {
+      expect(capitalClasses(divider), `${divider.textContent}'s capitals`).toEqual([]);
+    }
+  } finally {
+    view.unmount();
+    getIssueEvents.mockRestore();
   }
 });
 

@@ -18,8 +18,9 @@
 -- locks are the last the switch takes. It names every table by its schema and sets no search_path.
 -- A pair is written only where no row holds it, and nothing removes one.
 --
--- This creates a function and a trigger. It neither rewrites nor refuses any existing row, and the
--- census answers 0. The release before this one makes no pair at a switch; rollback is an image
+-- replaces: 20261121173500_project_private_reached.up.sql sha256:7135ed83a778dcb8c29a363c4d6381bcf84912501de81b8ef2604b4edeeb8e27
+-- This creates a function and trigger, rewriting and refusing no existing row.
+-- The release before this one makes no pair at a switch; rollback is an image
 -- rollback, which leaves the trigger writing pairs that release does not read.
 create function public.record_project_made_private() returns trigger language plpgsql as $$
 

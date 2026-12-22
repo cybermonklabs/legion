@@ -389,6 +389,7 @@ var postCalls = map[string]postCall{
 	"POST /api/v1/priorities":                                              noObject,
 	"POST /api/v1/deploys":                                                 noObject,
 	"POST /api/v1/delivery/session-groups":                                 noObject,
+	"POST /api/v1/delivery-rank":                                           noObject, // Reads a rank order across projects; creates no object.
 	"POST /api/v1/credential-requests/{id}/approve":                        noObject,
 	"POST /api/v1/credential-requests/{id}/deny":                           noObject,
 	"POST /api/v1/credential-requests/{id}/dismiss":                        noObject,
@@ -399,7 +400,6 @@ var postCalls = map[string]postCall{
 	"POST /api/v1/live/_test/disconnect":                                   noObject,
 	"POST /api/v1/live/_test/rotate":                                       noObject,
 	"POST /api/v1/artifacts/_test/quiesce":                                 noObject,
-	"POST /api/v1/artifacts/_test/schema-recheck":                          noObject,
 	"POST /api/v1/issues/{key}/_test/ask-repair":                           noObject,
 	"POST /api/v1/settings/new-issue/_test":                                noObject,
 	"POST /api/v1/writes/_test/slow":                                       noObject,

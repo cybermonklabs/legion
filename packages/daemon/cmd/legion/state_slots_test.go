@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // slotsProject is the Dispatch project of TestTheSlotsLineTheJSONAndTheTickAgree's daemon.
@@ -52,7 +53,7 @@ func (s slotsStateSource) State(ctx context.Context, tx pgx.Tx) (api.State, []su
 	if err != nil {
 		return api.State{}, nil, err
 	}
-	claims, err := s.store.EveryClaimOfProjectTx(ctx, tx, project)
+	claims, err := testpg.ClaimSnapshotTx(ctx, s.store, tx, project)
 	if err != nil {
 		return api.State{}, nil, err
 	}
@@ -293,7 +294,7 @@ func TestTheSlotsLineTheJSONAndTheTickAgree(t *testing.T) {
 	}
 
 	// The tick, through the daemon's own chain.
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: slotsProject, Steps: steps, Clock: func() time.Time { return now }}, quiet)
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: slotsProject, Steps: steps, Clock: func() time.Time { return now }}, quiet, workflowtest.Core)
 	admission := admit.New(record.NewStore(), engine, slotCap, slotsProject, quiet)
 	admission.UseClock(func() time.Time { return now })
 	if _, err := intake.ApplyFact(ctx, st.Pool(), "controller", "tick-slots", intake.ControllerTick{},

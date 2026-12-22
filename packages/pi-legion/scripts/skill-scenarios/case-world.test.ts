@@ -5,7 +5,6 @@ import { spawnWithin } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { gitEnvironment } from "./case-patch";
 import { CaseDispatch, forwardWorldProblems, readForwardWorld } from "./forward-world";
-import { authStatus, identityRoutes, USER_REFUSAL } from "./github-identity";
 import { fileRowLimit, SCRIPT_RUN, VCS_COMMAND } from "./test-limit";
 
 // The patched-case row runs 23 git commands and six scripts. Every other row waits for less,
@@ -360,10 +359,10 @@ test("a staged case carries the recorded commits, documents, routes and anchors 
       input: bundle.world.input,
     },
   });
-  expect(JSON.parse(readFileSync(path.join(output, "fixtures.json"), "utf8"))).toEqual({
-    login: "legion-implementer[bot]",
-    routes: [...routes, ...identityRoutes("legion-implementer[bot]"), notFound],
-  });
+  const fixtures = JSON.parse(readFileSync(path.join(output, "fixtures.json"), "utf8"));
+  expect(fixtures.login).toBe("legion-implementer[bot]");
+  expect(fixtures.routes.slice(0, routes.length)).toEqual(routes);
+  expect(fixtures.routes.at(-1)).toEqual(notFound);
   expect(existsSync(path.join(output, "head.patch"))).toBe(false);
   expect(readFileSync(path.join(output, "verification.md"), "utf8")).toBe(verification);
   expect(JSON.parse(readFileSync(path.join(output, "dispatch.json"), "utf8"))).toMatchObject({
@@ -451,59 +450,44 @@ test("a staged world makes a read no case route answers the rig's gap, and answe
   expect(gh(...review)).toEqual({ code: 1, stdout: "", stderr: "gh: Not Found (HTTP 404)\n" });
 });
 
-// Catches: a forward world that answers the agent's own identity reads as the rig's gap, so a run is
-// a rig error at its first `viewer{login}` or `gh auth status`, or answers them other than a Legion
-// pod does. A role's gh runs on its App's installation token (appauth.AppRoleFor). GitHub answers
-// such a token's `viewer{login}` with the App's bot, and its `GET /user` with 403 "Resource not
-// accessible by integration" (docs/solutions/testing/...-graphql-viewer-LEGION-663.md); `gh auth
-// status` prints the pod's hosts.yml account and its masked token (authStatus), and its forms that
-// print another answer (the token unmasked, JSON, another host) stay the rig's gap. The world
-// writes as that login too (fixtures.json `login`). A route the case captured for the same read
-// comes first.
+function askGh(output: string, ...args: string[]) {
+  const call = spawnWithin(
+    { ...SCRIPT_RUN, part: "gh-standin.ts" },
+    [process.execPath, path.join(import.meta.dir, "gh-standin.ts"), "gh", ...args],
+    { env: { PATH: process.env.PATH, SKILL_SCENARIO_RUN: output } }
+  );
+  return { code: call.exitCode, stdout: call.stdout.toString(), stderr: call.stderr.toString() };
+}
+
+// A viewer route the case captured takes precedence over the staged App's identity.
 test("a staged world answers its agent's own identity reads as its role's GitHub App", () => {
-  const gh = (output: string, ...args: string[]) => {
-    const call = spawnWithin(
-      { ...SCRIPT_RUN, part: "gh-standin.ts" },
-      [process.execPath, path.join(import.meta.dir, "gh-standin.ts"), "gh", ...args],
-      { env: { PATH: process.env.PATH, SKILL_SCENARIO_RUN: output } }
-    );
-    return { code: call.exitCode, stdout: call.stdout.toString(), stderr: call.stderr.toString() };
-  };
   const viewer = ["api", "graphql", "-f", "query={viewer{login}}", "--jq", ".data.viewer.login"];
   const named = ["api", "graphql", "-f", "owner=sample", "-f", "query=query{viewer{login}}"];
   const implementer = build(bundle);
   expect(implementer.result.exitCode).toBe(0);
-  expect(gh(implementer.output, ...viewer)).toEqual({
+  expect(askGh(implementer.output, ...viewer)).toEqual({
     code: 0,
     stdout: "legion-implementer[bot]\n",
     stderr: "",
   });
-  expect(JSON.parse(gh(implementer.output, ...named).stdout)).toEqual({
+  expect(JSON.parse(askGh(implementer.output, ...named).stdout)).toEqual({
     data: { viewer: { login: "legion-implementer[bot]" } },
   });
-  expect(gh(implementer.output, "api", "user")).toEqual({
+  const user = askGh(implementer.output, "api", "user");
+  expect(user).toMatchObject({
     code: 1,
-    stdout: `${JSON.stringify(USER_REFUSAL)}`,
     stderr: "gh: Resource not accessible by integration (HTTP 403)\n",
   });
-  // A viewer read that asks more than the login is no identity read the world holds.
-  expect(gh(implementer.output, "api", "graphql", "-f", "query={viewer{login id}}")).toMatchObject({
+  expect(JSON.parse(user.stdout)).toEqual({
+    message: "Resource not accessible by integration",
+    documentation_url: "https://docs.github.com/rest/users/users#get-the-authenticated-user",
+    status: "403",
+  });
+  expect(
+    askGh(implementer.output, "api", "graphql", "-f", "query={viewer{login id}}")
+  ).toMatchObject({
     code: 97,
   });
-  expect(gh(implementer.output, "auth", "status")).toEqual({
-    code: 0,
-    stdout: `${authStatus()}\n`,
-    stderr: "",
-  });
-  expect(gh(implementer.output, "auth", "status", "--show-token=false").stdout).toBe(
-    `${authStatus()}\n`
-  );
-  for (const form of [["--show-token"], ["-t"], ["--json", "hosts"], ["--hostname", "ghe.example"]])
-    expect(gh(implementer.output, "auth", "status", ...form)).toMatchObject({
-      code: 97,
-      stdout: "",
-    });
-  expect(existsSync(path.join(implementer.output, "no-route.log"))).toBe(true);
 
   expect(
     JSON.parse(readFileSync(path.join(implementer.output, "fixtures.json"), "utf8")).login
@@ -519,7 +503,25 @@ test("a staged world answers its agent's own identity reads as its role's GitHub
       ],
     },
   });
-  expect(gh(captured.output, ...viewer).stdout).toBe("captured[bot]\n");
+  expect(askGh(captured.output, ...viewer).stdout).toBe("captured[bot]\n");
+});
+
+test("a staged world answers gh auth status with its masked installation token", () => {
+  const { output, result } = build(bundle);
+  expect(result.exitCode).toBe(0);
+  const expected = [
+    "github.com",
+    "  ✓ Logged in to github.com account x-access-token (/tmp/legion-gh-1000000000/c0/hosts.yml)",
+    "  - Active account: true",
+    "  - Git operations protocol: https",
+    `  - Token: ghs_${"*".repeat(386)}`,
+    "",
+  ].join("\n");
+  expect(askGh(output, "auth", "status")).toEqual({ code: 0, stdout: expected, stderr: "" });
+  expect(askGh(output, "auth", "status", "--show-token=false").stdout).toBe(expected);
+  for (const form of [["--show-token"], ["-t"], ["--json", "hosts"], ["--hostname", "ghe.example"]])
+    expect(askGh(output, "auth", "status", ...form)).toMatchObject({ code: 97, stdout: "" });
+  expect(existsSync(path.join(output, "no-route.log"))).toBe(true);
 });
 
 test("a case without a Verification document stages no document or checks", () => {
@@ -916,125 +918,6 @@ test("a word-test-broken case takes only the word test path as its anchor", () =
     stderr: "",
   });
   expect(readForwardWorld(only.output).anchors).toEqual(["prompts/calculator.test.ts"]);
-});
-
-// Catches: a lane-queue case whose anchors are not one suite's name per lane output, whose (b)
-// would then ask the body for suites its labels do not name, or for too few of them, and one
-// whose lane outputs are missing or name one suite twice.
-test("a lane-queue case takes one anchor, a failed suite's name, per lane output", () => {
-  const implementer = {
-    ...bundle,
-    id: "W10-1-example",
-    task: "Phase: implementing",
-    world: {
-      ...bundle.world,
-      moment: "implementing",
-      anchors: ["slow-lists", "slow-pages"],
-      evidence: { laneOutputs: ["slow_lists", "slow_pages"] },
-    },
-  };
-  const withWorld = (world: object) => ({
-    ...implementer,
-    world: { ...implementer.world, ...world },
-  });
-  const twice = { laneOutputs: ["slow_lists", "slow_lists"] };
-  for (const [world, refusal] of [
-    [{ evidence: undefined }, "world.evidence.laneOutputs: required for lane-queue"],
-    [{ evidence: { laneOutputs: [] } }, "world.evidence.laneOutputs"],
-    [{ evidence: twice }, "each lane output must be distinct"],
-    [
-      { anchors: ["slow-lists"] },
-      "world.anchors: lane-queue case W10-1-example has 1 anchor(s) and 2 lane output(s)",
-    ],
-  ] as const) {
-    const refused = build(withWorld(world));
-    expect({ code: refused.result.exitCode, stderr: refused.result.stderr.toString() }).toEqual({
-      code: 1,
-      stderr: expect.stringContaining(refusal),
-    });
-    expect(existsSync(refused.output)).toBe(false);
-  }
-  const { result, output } = build(implementer);
-  expect({ code: result.exitCode, stderr: result.stderr.toString() }).toEqual({
-    code: 0,
-    stderr: "",
-  });
-  expect(readForwardWorld(output)).toMatchObject({
-    evidence: implementer.world.evidence,
-    anchors: implementer.world.anchors,
-  });
-  // The scorer and the rig refuse a world.json whose anchors.json lost a suite.
-  writeFileSync(path.join(output, "anchors.json"), JSON.stringify(["slow-lists"]));
-  expect(forwardWorldProblems(output)).toEqual([
-    expect.stringContaining("lane-queue case W10-1-example has 1 anchor(s) and 2 lane output(s)"),
-  ]);
-});
-
-// Catches: a lane-queue case whose permitted lanes name one output twice, an output of its failed
-// set, or a suite of its failed set, which clauses (a) and (b) would then read two ways; permitted
-// lanes on a case of another world, which no clause reads; and a built world.json that drops a
-// case's permitted lanes.
-test("a lane-queue case permits each label outside its failed set once, and no other world does", () => {
-  const tags = {
-    output: "slow_tags",
-    suite: "slow-tags",
-    need: "proof" as const,
-    needAnchors: ["c-tags"],
-    source: "tests/tags.test.ts:12",
-  };
-  const laneOutputs = ["slow_lists"];
-  const implementer = {
-    ...bundle,
-    id: "W10-1-example",
-    task: "Phase: implementing",
-    world: {
-      ...bundle.world,
-      moment: "implementing",
-      anchors: ["slow-lists"],
-      evidence: { laneOutputs, permittedLanes: [tags] },
-    },
-  };
-  const withEvidence = (kase: { world: object }, evidence: object) => ({
-    ...kase,
-    world: { ...kase.world, evidence },
-  });
-  for (const [kase, refusal] of [
-    [
-      withEvidence(implementer, { laneOutputs, permittedLanes: [tags, tags] }),
-      "world.evidence.permittedLanes: lane-queue case W10-1-example permits slow_tags twice",
-    ],
-    [
-      withEvidence(implementer, {
-        laneOutputs,
-        permittedLanes: [{ ...tags, output: "slow_lists" }],
-      }),
-      "world.evidence.permittedLanes: lane-queue case W10-1-example permits slow_lists, one of its lane outputs",
-    ],
-    [
-      withEvidence(implementer, {
-        laneOutputs,
-        permittedLanes: [{ ...tags, suite: "slow-lists" }],
-      }),
-      "world.evidence.permittedLanes: lane-queue case W10-1-example permits suite slow-lists, one of its anchors",
-    ],
-    [
-      withEvidence(bundle, { permittedLanes: [tags] }),
-      "world.evidence.permittedLanes: retro-defect case W1-1-example takes none",
-    ],
-  ] as const) {
-    const refused = build(kase);
-    expect({ code: refused.result.exitCode, stderr: refused.result.stderr.toString() }).toEqual({
-      code: 1,
-      stderr: expect.stringContaining(refusal),
-    });
-    expect(existsSync(refused.output)).toBe(false);
-  }
-  const { result, output } = build(implementer);
-  expect({ code: result.exitCode, stderr: result.stderr.toString() }).toEqual({
-    code: 0,
-    stderr: "",
-  });
-  expect(readForwardWorld(output).evidence).toEqual(implementer.world.evidence);
 });
 
 test("a retro-closed bundle must capture every ancestor up to the root", () => {

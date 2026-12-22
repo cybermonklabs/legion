@@ -1,0 +1,27 @@
+load("//bazel/go:defs.bzl", "go_analysis_test", "go_library")
+
+go_library(
+    name = "decisionblock",
+    srcs = ["decisionblock.go"],
+    importpath = "github.com/sjawhar/envoy/internal/lint/decisionblock",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/lint/internal/program",
+        "//packages/envoy/internal/lint/internal/routes",
+        "@org_golang_x_tools//go/analysis",
+    ],
+)
+
+go_analysis_test(
+    name = "decisionblock_test",
+    srcs = ["decisionblock_test.go"],
+    data = glob(["testdata/**"]),
+    embed = [":decisionblock"],
+    # resources:memory: its processes held 1,380 MB at once (run 50592398535's test-arm64 (9), its
+    # leg's `ci-leg: machine` line at 06:51:49Z), with a tenth more (INFRA-6469).
+    tags = ["resources:memory:1600"],  # keep
+    deps = [
+        "//packages/envoy/internal/lint/internal/linttest",
+        "@org_golang_x_tools//go/analysis/analysistest",
+    ],
+)

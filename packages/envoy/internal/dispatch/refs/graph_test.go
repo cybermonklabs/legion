@@ -562,7 +562,7 @@ func (a edgesBlockArm) String() string {
 // the rows that name no node; comment_block_refs, message_block_refs and ask_block_refs, each
 // joined to its source block, which must hold a position; a comment's reply to a comment's block
 // and to an ask's part, told apart by the ask/ that starts an ask part's node id; a message's
-// reply to a message's block; the store's own arm over graph_tuples (migration 20261126050007),
+// reply to a message's block; the store's own arm over graph_tuples (migration 20261218043224),
 // which answers the links of the block_refs rows that name their node, a block's link and an
 // answered ask's shaped among them (keyedTupleArm), and, as its class store, the relations the
 // store holds with no projection row behind them, a lens's part_of on a block and a risk's
@@ -605,8 +605,9 @@ var edgesBlockArms = []edgesBlockArm{
 			`WHERE edge.asserted AND node.state <> 'gone'::text AND (edge.projects <> 'block_ref'::text OR edge.stated = 'mentions'::text ` +
 			`OR block_ref_listed(block_pointer_targets(edge.from_id, edge.stated), edge.to_id)) AND CASE edge.projects WHEN 'store'::text THEN true ` +
 			`WHEN 'block'::text THEN (EXISTS ( SELECT 1 FROM document_blocks projected WHERE projected.node_kind = edge.from_kind AND projected.node_address = edge.from_id OFFSET 0)) ` +
-			`WHEN 'block_ref'::text THEN (EXISTS ( SELECT 1 FROM block_refs projected WHERE projected.node_kind = edge.from_kind AND projected.node_address = edge.from_id ` +
-			`AND projected.kind = edge.stated AND projected.to_kind = edge.to_kind AND projected.to_id = edge.to_id OFFSET 0)) ` +
+			`WHEN 'block_ref'::text THEN (EXISTS ( SELECT 1 FROM ( SELECT projected_1.kind, projected_1.to_kind, projected_1.to_id FROM block_refs projected_1 ` +
+			`WHERE projected_1.node_kind = edge.from_kind AND projected_1.node_address = edge.from_id OFFSET 0) projected ` +
+			`WHERE projected.kind = edge.stated AND projected.to_kind = edge.to_kind AND projected.to_id = edge.to_id)) ` +
 			`WHEN 'comment'::text THEN (EXISTS ( SELECT 1 FROM comments projected WHERE projected.node_kind = edge.from_kind AND projected.node_address = edge.from_id OFFSET 0)) ` +
 			`WHEN 'ask'::text THEN (EXISTS ( SELECT 1 FROM asks projected WHERE projected.node_kind = edge.from_kind AND projected.node_address = edge.from_id OFFSET 0)) ` +
 			`WHEN 'ask_follower'::text THEN (EXISTS ( SELECT 1 FROM ask_followers projected WHERE projected.node_kind = edge.from_kind AND projected.node_address = edge.from_id ` +
@@ -734,6 +735,42 @@ func edgesStatement(t *testing.T, q store.Queryer, query Query) recordedStatemen
 		t.Fatalf("readEdgeRows sent %d statements for %+v; want its one", len(recorder.statements), query)
 	}
 	return recorder.statements[0]
+}
+
+// TestEveryEdgeReadStatementOpensWithSelectAndItsTag holds readEdgeRows to EdgesTag: the statement
+// it sends for the in and the out read of a node of every kind nodeRegistry resolves (nodeKinds),
+// and for a document's in read with WholeDocuments true, opens with `select` and then the tag, so
+// the query text pg_stat_statements and pg_stat_activity show for the graph's edge read names it
+// apart from the node loads that follow it; pg_stat_statements drops a comment before the first
+// token, so the tag follows the select. The node read is addressed by a uuid, as an ask, a comment
+// and a message are, so that the arms over an item's blocks are in the statements too. The
+// database is empty: only the text the read sends is judged, and Postgres still runs every
+// statement.
+func TestEveryEdgeReadStatementOpensWithSelectAndItsTag(t *testing.T) {
+	t.Parallel()
+	pool := storetest.Open(t).Pool
+	const id = "00000000-0000-4000-8000-000000000001"
+	var queries []Query
+	for _, kind := range nodeKinds {
+		for _, direction := range []string{"in", "out"} {
+			queries = append(queries, Query{Direction: direction, Kind: kind, ID: id})
+		}
+	}
+	queries = append(queries, Query{Direction: "in", Kind: "artifact", ID: id, WholeDocuments: true})
+	for _, query := range queries {
+		recorder := &statementRecorder{Queryer: pool}
+		if _, err := readEdgeRows(context.Background(), recorder, model.Actor{}, query); err != nil {
+			t.Fatalf("read the edge rows of %+v: %v", query, err)
+		}
+		if len(recorder.statements) == 0 {
+			t.Errorf("readEdgeRows sent no statement for %+v; want its one", query)
+		}
+		for _, statement := range recorder.statements {
+			if !strings.HasPrefix(statement.sql, "select "+EdgesTag+" ") {
+				t.Errorf("readEdgeRows' statement for %+v does not open with select and then EdgesTag %q:\n%s", query, EdgesTag, statement.sql)
+			}
+		}
+	}
 }
 
 // edgeStatementRows runs an in statement and answers its rows, in the order it gave them.

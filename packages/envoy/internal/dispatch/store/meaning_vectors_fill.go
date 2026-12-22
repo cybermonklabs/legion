@@ -5,7 +5,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgerrcode"
 )
 
 // ErrMeaningVectorsFillPaused asks the caller to retry a paused batch or one that yielded to a writer.
@@ -39,11 +39,11 @@ func (s *Store) FillMeaningVectorsBatch(ctx context.Context) (MeaningVectorsFill
 	var result MeaningVectorsFillBatchResult
 	if err := s.Pool.QueryRow(ctx, `select written, done, paused from public.meaning_vectors_fill_batch(200)`).
 		Scan(&result.Written, &result.Done, &result.Paused); err != nil {
-		var pgErr *pgconn.PgError
-		if isLockNotAvailable(err) {
+		state := ReadSQLState(err)
+		if state.Is(pgerrcode.LockNotAvailable) {
 			return result, fmt.Errorf("%w: %w", ErrMeaningVectorsFillPaused, err)
 		}
-		if errors.As(err, &pgErr) && pgErr.Code == "P0002" {
+		if state.Is(pgerrcode.NoDataFound) {
 			return result, fmt.Errorf("%w: %w", ErrMeaningVectorsFillProgressGone, err)
 		}
 		return result, fmt.Errorf("fill meaning vectors: %w", progressRowGone(ErrMeaningVectorsFillProgressGone, err))

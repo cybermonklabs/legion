@@ -43,6 +43,7 @@ import { tableStorageKey } from "./issues-table-action-storage";
 import { issueTableLayout } from "./issues-table-columns";
 import type { IssueListing } from "./issues-table-data";
 import { ISSUE_ROW_ATTRIBUTE, ISSUE_TABLE_COLUMNS } from "./issues-table-model";
+import { STRIP_TEST_ID } from "./issues-table-page";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -88,8 +89,8 @@ function issue(key: string, overrides: Partial<IssueSummary> = {}): IssueSummary
 }
 /** An issue as a Dispatch process of the release before the one that added `created_by` and
  *  `created_at` answers it: neither member is there, nor the due date that came after them. While
- *  a release rolls out, a page of this build reads such a row ("Two builds at once",
- *  `packages/envoy/cmd/dispatch/README.md`). */
+ *  a release rolls out, a page of this build reads such a row (the response members rule in
+ *  `docs/site/src/content/docs/dispatch/server/processes.md`, "Two builds at once"). */
 function issueFromOlderServer(key: string, overrides: Partial<IssueSummary> = {}): IssueSummary {
   const row: Partial<IssueSummary> = issue(key, overrides);
   delete row.created_at;
@@ -265,7 +266,7 @@ async function groupRowsBy(user: UserEvent, option: string) {
   await user.click(screen.getByRole("radio", { name: option }));
 }
 
-/** The List's control bar itself: a chip is drawn there and, while the Filters panel is open,
+/** The List's control bar itself: a chip is drawn there and, while the Filter panel is open,
  *  again at the panel's top, which is portalled outside the bar. */
 function listBar(): HTMLElement {
   return controlBar("the List");
@@ -682,7 +683,7 @@ test("Clear filters also clears Needs you, Unread and the lapsed-claim filter", 
   ).toBe("Filter Claimed by");
   // The flags are behind the row's one filter trigger now, so the reader opens it to read them.
   // It says no count once nothing is on.
-  await user.click(screen.getByRole("button", { name: "Filters" }));
+  await user.click(screen.getByRole("button", { name: "Filter" }));
   for (const name of ["Needs you", "Unread", "Unclaimed"]) {
     await waitFor(() =>
       expect(screen.getByRole("button", { name }).getAttribute("aria-pressed")).toBe("false")
@@ -701,7 +702,7 @@ test("the List's bar offers Clear filters only while something it sets back diff
   expect(screen.queryByRole("button", { name: "Clear filters" })).toBeNull();
   await user.type(search, "rank");
   const clear = await within(listBar()).findByRole("button", { name: "Clear filters" });
-  within(listBar()).getByRole("button", { name: "Filters" });
+  within(listBar()).getByRole("button", { name: "Filter" });
   await user.click(clear);
   await waitFor(() => expect(search).toHaveValue(""));
   expect(screen.queryByRole("button", { name: "Clear filters" })).toBeNull();
@@ -709,14 +710,14 @@ test("the List's bar offers Clear filters only while something it sets back diff
 
 // Each control takes its size from the page, comfortable or compact, as a value the page passes.
 // The project List is compact, as its row's controls and its bar's steps are, so the chips of its
-// Filters panel and its bar's Move to epic draw the compact size's room (`controlPadding.compact`),
+// Filter panel and its bar's Move to epic draw the compact size's room (`controlPadding.compact`),
 // rather than the comfortable size or room of their own.
-test("the Filters panel's chips and the bar's Move to epic draw the List's compact size", async () => {
+test("the Filter panel's chips and the bar's Move to epic draw the List's compact size", async () => {
   const user = userEvent.setup();
   table([issue("CORE-1"), issue("CORE-2")]);
   await user.click(await screen.findByRole("checkbox", { name: "Select CORE-1" }));
   const moveTo = screen.getByRole("button", { name: pickNamed("Move to epic") });
-  await user.click(screen.getByRole("button", { name: "Filters" }));
+  await user.click(screen.getByRole("button", { name: "Filter" }));
   const chip = (name: string) => drawnSize(screen.getByRole("button", { name }));
   expect({
     moveTo: drawnSize(moveTo),
@@ -2625,47 +2626,63 @@ function sizeStatusBar(bar: number, names: number) {
 }
 
 const TWO_STATUSES = [issue("CORE-1"), issue("CORE-2", { status: "in_progress" })];
-const LEGEND_LAYOUT = {
-  key: "legend",
+
+/** A layout of the table's own, as a priority's work table and each fault list of the
+ *  priorities page give one. Its status bar is drawn as a project's is: one design for each. */
+const OWN_LAYOUT = {
+  key: "own",
   opens: ["key", "title", "status"],
-  statusLegend: true,
 } as const;
 
-// A table that asks for it (`statusLegend`) draws each segment's count alone where the segments
-// with their names are wider than the bar: each still named by its status, to a reader and in
-// its tooltip, and the names in a legend under the bar, in the bar's order, each beside a swatch
-// of its status's colour.
-test("a status bar narrower than its names draws the counts alone and the names in a legend", async () => {
-  sizeStatusBar(200, 300);
-  table(TWO_STATUSES, "", undefined, { layout: LEGEND_LAYOUT });
-  const bar = await screen.findByRole("group", { name: "Issues by status" });
-  await waitFor(() =>
-    expect(
-      within(bar)
-        .getAllByRole("button")
-        .map((segment) => [segment.textContent, segment.getAttribute("aria-label"), segment.title])
-    ).toEqual([
-      ["1", "Todo 1", "Todo: 1"],
-      ["1", "In progress 1", "In progress: 1"],
-    ])
-  );
-  const legend = bar.nextElementSibling;
-  expect(legend?.tagName).toBe("UL");
-  expect([...(legend?.children ?? [])].map((item) => item.textContent)).toEqual([
-    "Todo",
-    "In progress",
-  ]);
-  expect(legend?.querySelector("span")?.className).toContain("bg-status-todo");
-});
-
-// Where the names fit, or where the table does not ask for it, as a project's does not, each
-// segment draws its name and its count and no legend stands under the bar.
-for (const [what, layout, names] of [
-  ["a bar its names fit", LEGEND_LAYOUT, 150],
-  ["a project's bar", undefined, 300],
+// Where the segments with their names are wider than the bar, the bar draws each segment's count
+// alone: each still named by its status, to a reader and in its tooltip, and the names in a legend
+// under the bar, in the bar's order, each beside a swatch of its status's colour: wrapped whole
+// below `md`, where a phone shows no tooltip, on lines packed at the legend's top, and on one line
+// from `md` up. A project's bar and a bar in a layout of the table's own are one design.
+for (const [what, layout] of [
+  ["a project's bar", undefined],
+  ["a bar in a layout of the table's own", OWN_LAYOUT],
 ] as const) {
-  test(`${what} draws each name beside its count, with no legend`, async () => {
-    sizeStatusBar(200, names);
+  test(`${what} narrower than its names draws the counts alone and the names in a legend`, async () => {
+    sizeStatusBar(200, 300);
+    table(TWO_STATUSES, "", undefined, { layout });
+    const bar = await screen.findByRole("group", { name: "Issues by status" });
+    await waitFor(() =>
+      expect(
+        within(bar)
+          .getAllByRole("button")
+          .map((segment) => [
+            segment.textContent,
+            segment.getAttribute("aria-label"),
+            segment.title,
+          ])
+      ).toEqual([
+        ["1", "Todo 1", "Todo: 1"],
+        ["1", "In progress 1", "In progress: 1"],
+      ])
+    );
+    const legend = legendNames(bar);
+    expect(legend?.tagName).toBe("UL");
+    expect([...(legend?.children ?? [])].map((item) => item.textContent)).toEqual([
+      "Todo",
+      "In progress",
+    ]);
+    expect(legend?.querySelector("span")?.className).toContain("bg-status-todo");
+    expect(legend?.className.split(" ")).toEqual(
+      expect.arrayContaining(["flex-wrap", "content-start", "md:flex-nowrap"])
+    );
+    for (const item of legend?.children ?? []) {
+      const name = item.lastElementChild?.className.split(" ") ?? [];
+      expect(name).toEqual(expect.arrayContaining(["whitespace-nowrap", "md:truncate"]));
+      expect(name).not.toContain("truncate");
+      expect(item.className.split(" ")).not.toContain("min-w-0");
+    }
+  });
+
+  // Where the names fit, each segment draws its name and its count, and the legend's lines under
+  // the bar stand empty: the strip keeps them, so it is one height whichever the bar draws.
+  test(`${what} its names fit draws each name beside its count, over an empty legend line`, async () => {
+    sizeStatusBar(200, 150);
     table(TWO_STATUSES, "", undefined, { layout });
     const bar = await screen.findByRole("group", { name: "Issues by status" });
     await waitFor(() =>
@@ -2675,9 +2692,114 @@ for (const [what, layout, names] of [
           .map((segment) => segment.textContent)
       ).toEqual(["Todo 1", "In progress 1"])
     );
-    expect(bar.nextElementSibling).toBeNull();
+    const legend = legendNames(bar);
+    expect(legend?.tagName).toBe("UL");
+    expect(legend?.children).toHaveLength(0);
   });
 }
+
+/** The names the legend under `bar` draws: the last of the legend's two lists, over its copy of
+ *  every status's name. */
+const legendNames = (bar: HTMLElement) => bar.nextElementSibling?.lastElementChild;
+
+/** The classes of the status strip's lines that set where each stands and how tall it is - its
+ *  height, its margins, its overflow and its line height - in the strip's order. The hidden copy
+ *  of the segments the bar is measured against takes no height and is not a line. */
+const stripLines = () =>
+  [...screen.getByTestId(STRIP_TEST_ID).children]
+    .filter((line) => !line.classList.contains("invisible"))
+    .map((line) =>
+      [...line.classList]
+        .filter((name) => /^(?:[\w-]+:)*(?:h|mt|mb|leading|overflow)-/.test(name))
+        .sort()
+    );
+
+/** What sets the legend's height in the strip: its copy of every status's name, never drawn,
+ *  standing in the one cell its grid holds beside what the legend draws, each name of the copy,
+ *  and the text the copy adds to the page, none: its names are generated text. */
+const legendReserve = () => {
+  const legend = screen.getByTestId(STRIP_TEST_ID).lastElementChild;
+  const copy = legend?.firstElementChild;
+  return {
+    cells: [...(legend?.children ?? [])].map((part) =>
+      [...part.classList].filter((name) => /^(?:col|row)-start-/.test(name)).sort()
+    ),
+    copy: [copy?.tagName, copy?.getAttribute("aria-hidden"), copy?.classList.contains("invisible")],
+    grid: [...(legend?.classList ?? [])].filter((name) => /^grid/.test(name)).sort(),
+    names: [...(copy?.children ?? [])].map((item) =>
+      item.lastElementChild?.getAttribute("data-legend-name")
+    ),
+    text: copy?.textContent,
+  };
+};
+
+/** Every status's name, in the order the bar and the legend draw them. */
+const EVERY_STATUS_NAME = [
+  "Triage",
+  "Icebox",
+  "Backlog",
+  "Todo",
+  "In progress",
+  "Testing",
+  "Needs review",
+  "Retro",
+  "Done",
+];
+
+// While the rest of a paged listing's issues loads, the strip draws its box and its three lines
+// at the heights they keep once every issue is in, so the rows under it do not move when the
+// counts land: the Counts line says how many issues are in, the bar's line is its empty track,
+// and the legend's lines say what waits. The legend sets no height and hides no overflow: its
+// height is that of its copy of every status's name, which both strips hold in the cell under
+// what they draw, so a phone narrow enough to need a third line for the names draws it in both.
+// No line of either wraps but the legend's names below `md`.
+test("the status strip keeps each of its lines' heights while the rest of the issues loads", async () => {
+  const advances = [{ id: "ship-it", inherited: false }];
+  const rows = Array.from({ length: 201 }, (_, index) => issue(`CORE-${index + 1}`, { advances }));
+  const later = Promise.withResolvers<void>();
+  table(
+    rows,
+    "?size=25",
+    { whole: later.promise.then(() => rows) },
+    { listing: { advances: "ship-it" } }
+  );
+  try {
+    const counts = await screen.findByText(/Loading the rest of the issues… 200 of 201 in\./);
+    expect(screen.queryByRole("group", { name: "Issues by status" })).toBeNull();
+    const waiting = stripLines();
+    expect(waiting).toEqual([
+      ["h-7", "leading-7", "mb-2"],
+      ["h-11", "md:h-7", "touch-floor:h-11"],
+      ["leading-4", "mt-2"],
+    ]);
+    const reserve = {
+      cells: [
+        ["col-start-1", "row-start-1"],
+        ["col-start-1", "row-start-1"],
+      ],
+      copy: ["UL", "true", true],
+      grid: ["grid", "grid-cols-1"],
+      names: EVERY_STATUS_NAME,
+      text: "",
+    };
+    expect(legendReserve()).toEqual(reserve);
+    expect(counts.className).toContain("truncate");
+    expect(screen.getByText("Filters and sorts wait for every issue.").className).toContain(
+      "truncate"
+    );
+    await act(async () => later.resolve());
+    const bar = await screen.findByRole("group", { name: "Issues by status" });
+    expect(stripLines()).toEqual(waiting);
+    expect(legendReserve()).toEqual(reserve);
+    expect(bar.className).not.toContain("flex-wrap");
+    expect(legendNames(bar)?.className.split(" ")).toEqual(
+      expect.arrayContaining(["flex-wrap", "md:flex-nowrap"])
+    );
+    expect(screen.getByTestId(STRIP_TEST_ID).firstElementChild?.className).toContain("truncate");
+  } finally {
+    await act(async () => later.resolve());
+  }
+});
 
 test("Claimed by picks the issues nobody is working, and ?unclaimed=1 still opens that view", async () => {
   const user = userEvent.setup();
@@ -2709,7 +2831,7 @@ test("the row's filter panel turns Unclaimed on and the table narrows to it", as
   };
   table([issue("CORE-1", { claim: held }), issue("CORE-2")]);
   await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
-  await user.click(screen.getByRole("button", { name: "Filters" }));
+  await user.click(screen.getByRole("button", { name: "Filter" }));
   await user.click(screen.getByRole("button", { name: "Unclaimed" }));
   await waitFor(() =>
     expect(screen.getByTestId("route-search").textContent).toContain("unclaimed=1")
@@ -3801,7 +3923,7 @@ test("a press in the toolbar that sends the List off to read its issues keeps th
   expect(screen.queryByRole("table", { name: "Project issues table" })).toBeNull();
   expect(screen.getByRole("searchbox", { name: "Search issues" })).toBeDefined();
   expect(screen.queryByRole("button", { name: "Clear filters" })).toBeNull();
-  const trigger = screen.getByRole("button", { name: "Filters" });
+  const trigger = screen.getByRole("button", { name: "Filter" });
   // Not the page's body, from which a keyboard reader would start again at its first link.
   expect(trigger).toHaveFocus();
   open.resolve([issue("CORE-1")]);
@@ -5862,7 +5984,7 @@ test("a column filter is a chip of the row, counted by the trigger, while its co
   const chip = () => screen.getByRole("button", { name: "Remove Label: frontend filter" });
   expect(screen.getAllByRole("button", { name: /^Remove .* filter$/ }).length).toBe(1);
   expect(chip()).toBeDefined();
-  expect(screen.getByRole("button", { name: "Filters · 1" })).toBeDefined();
+  expect(screen.getByRole("button", { name: "Filter · 1" })).toBeDefined();
 
   // Hidden, the column takes its header and its filter control off the page; the chip is then
   // the one place the narrowing shows, and it still takes it off.
@@ -5871,11 +5993,11 @@ test("a column filter is a chip of the row, counted by the trigger, while its co
   await user.keyboard("{Escape}");
   await waitFor(() => expect(screen.queryByRole("button", { name: /^Filter Labels/ })).toBeNull());
   expect(listedKeys().sort()).toEqual(["CORE-1", "CORE-3"]);
-  expect(screen.getByRole("button", { name: "Filters · 1" })).toBeDefined();
+  expect(screen.getByRole("button", { name: "Filter · 1" })).toBeDefined();
   await user.click(chip());
   await waitFor(() => expect(listedKeys().sort()).toEqual(["CORE-1", "CORE-2", "CORE-3"]));
   expect(screen.getByTestId("route-search").textContent).not.toContain("label=");
-  expect(screen.getByRole("button", { name: "Filters" })).toBeDefined();
+  expect(screen.getByRole("button", { name: "Filter" })).toBeDefined();
 });
 
 // The statuses the List opens with are no narrowing of the reader's: a link leaves them out and

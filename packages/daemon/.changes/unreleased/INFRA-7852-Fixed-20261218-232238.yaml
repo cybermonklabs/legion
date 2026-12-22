@@ -1,0 +1,20 @@
+kind: Fixed
+body: |-
+  A worker whose phase prompt reached it after the daemon's wait for its answer ran out no longer
+  has its completion of that task refused. The daemon wrote the prompt and, with no answer within
+  its wait, counted the send lost; the agent took the prompt late and ran its turn, whose start
+  names no prompt, so the daemon took that turn for one of the agent's own. Through it the claim
+  was read on the entry before the task's, the completion route refused the worker's completion
+  `HANDOFF_STALE_ENTRY` and told it to wait for a task the daemon would send, and the turn's result
+  then retired that task, so the issue stood still. Now a turn that starts after a prompt of the
+  held task was written and never answered is taken for that task's in doubt, as the question a
+  restart leaves takes one, also after a turn of another input's took the task while the send was
+  still out; and a turn that took the task while the send was out keeps it in doubt rather than
+  losing it at the send's outcome. The claim is read on the task's own entry through the turn, the
+  task's own result settles it, and the task goes out again if no result comes within the bound.
+  The doubt line names it `event=unanswered prompt`. When the agent refuses such a prompt late,
+  that refusal now reaches the daemon (it was only logged), so no later turn is taken for the
+  prompt and a turn already taken for it gives the task back at once.
+time: 2026-12-18T23:22:38Z
+custom:
+    Issue: INFRA-7852

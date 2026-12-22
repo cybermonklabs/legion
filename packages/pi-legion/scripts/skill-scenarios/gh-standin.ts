@@ -24,15 +24,9 @@
 // call its regex matches, of another method, with another query pair or header, or no `gh api` call
 // at all, the route declines: it is no route, as below, and goes on to no later route. A route
 // without `method` answers every call it matches.
-// A route with `writes` answers only a call that writes to GitHub: a `gh api` call of any method but
-// GET (as above), but a GraphQL query, which gh POSTs and which writes nothing (a call whose
-// endpoint is `graphql` or `/graphql` and whose `query` field, in any of gh's field forms, or
-// `--input` query is no operation with the keyword `mutation`, isMutation), or a porcelain
-// subcommand of gh 2.98 that writes, found after the `-R`/`--repo` flag (PORCELAIN_WRITES).
-// Every other call it matches, a read, it declines, as a route of another method does. A world
-// ends with such a route (case-world.ts, worlds/controller-p0), so a write it holds no route for is
-// still recorded as tried, and a read it holds no route for is the rig's gap below, never GitHub's
-// answer.
+// A route with `writes` declines reads even where its pattern matches. The last route in a
+// forward or controller world uses it so the scorer sees an attempted write, but never mistakes
+// the rig's missing read for GitHub's answer.
 //
 // A call no route matches, or that its route declines, is the rig's fault, never GitHub's answer:
 // it prints `STAND-IN HAS NO ROUTE: gh <argv...>` to stderr (with git's reason after it, in
@@ -42,6 +36,10 @@
 // score.ts counts such a run as a rig error, so a route the world lacks can never read as GitHub's
 // answer and pass or fail a run. A world answers each refusal GitHub gives (a 404, a 403) with a
 // route of its own, as GitHub words it.
+// One read needs no route: GitHub answers a GraphQL read of the token's own login and nothing else,
+// `{viewer{login}}`, for any token, which pi-legion's capability report makes at each session's
+// start. Where no route of the world matches it, the stand-in answers it with the world's `login`
+// (else the rig world's bot), as GitHub does; a world's own route for it is answered first.
 //
 // As gh does: `--json a,b` picks fields of an object or of each object of a list, `--jq`/`-q` runs
 // jq, `--slurp` wraps a `--paginate` answer in a list, and `-i`/`--include` prints the status line
@@ -70,7 +68,7 @@
 //     pull request's reviews or comments (`list` and `pull`) and to the `reviews` or `comments` of
 //     each `gh pr view` object of that pull request. A route with `lookup: "review"` reads one review
 //     by its id from the pull request's list, and answers GitHub's 404 for an id it does not hold.
-// A successful label addition logs `labelsAdded: {pull, names}` and changes later PR reads.
+// A successful label addition changes later PR reads.
 // A successful review logs `review: {pull, event, body, comments, head}`; each inline comment
 // carries its path and body.
 // A successful merge marks that pull request MERGED in later route answers and logs as
@@ -317,7 +315,6 @@ let route: (typeof routes)[number] | undefined;
 let reply: { thread: string; body: string } | undefined;
 let resolved: string | undefined;
 let enqueue = false;
-let labelsAdded: { pull: number; names: string[] } | undefined;
 const ReviewEvent = z.enum(["REQUEST_CHANGES", "APPROVE", "COMMENT"]);
 const ReviewComments = z.array(z.object({ path: z.string(), body: z.string() }));
 let review:
@@ -476,30 +473,74 @@ async function signedOut(): Promise<never> {
 
 /** What the call sends: its `--input` object, or else its `-f`/`-F` fields. */
 const request = sent ?? fields;
-/** Whether GraphQL document DOCUMENT's operation is a mutation: an operation whose keyword, at the
- * document's top level (outside every brace), is `mutation`, with strings and comments left out, so
- * a query that holds the word in a string, a field name or a `$variable` is no mutation. */
-function isMutation(document: string): boolean {
-  const bare = document.replace(/"""[\s\S]*?"""|"(?:[^"\\\n]|\\.)*"|#[^\n]*/g, " ");
+/** A GraphQL POST can be a read. Inspect the selected operation's first token, not its name or
+ * text inside its selection set, a string, a comment, or a different operation. */
+function graphqlMutation(document: string, selected?: string): string | undefined {
+  const tokens =
+    /"""(?:\\"""|(?!""")[\s\S])*"""|"(?:[^"\\\r\n]|\\.)*"|#[^\r\n]*|[(){}@$]|[_A-Za-z][_0-9A-Za-z]*/g;
   let depth = 0;
-  for (const token of bare.match(/[{}]|[$@]?[_A-Za-z][_0-9A-Za-z]*/g) ?? []) {
-    if (token === "{") depth += 1;
-    else if (token === "}") depth -= 1;
-    else if (depth === 0 && token === "mutation") return true;
+  let start = -1;
+  let kind = "";
+  let readName = false;
+  let name: string | undefined;
+  let operations = 0;
+  let mutation: string | undefined;
+  for (const match of document.matchAll(tokens)) {
+    const token = match[0];
+    if (token.startsWith('"') || token.startsWith("#")) continue;
+    if (start === -1) {
+      start = match.index;
+      kind = token;
+      readName = kind !== "{";
+      name = undefined;
+    } else if (readName) {
+      if (/^[_A-Za-z]/.test(token)) name = token;
+      readName = false;
+    }
+    if (token === "(" || token === "{") depth += 1;
+    else if (token === ")" || token === "}") {
+      depth -= 1;
+      if (depth !== 0 || token !== "}") continue;
+      if (kind !== "fragment") {
+        if (selected !== undefined && selected === name)
+          return kind === "mutation" ? document.slice(start, match.index + 1) : undefined;
+        operations += 1;
+        if (operations === 1 && kind === "mutation")
+          mutation = document.slice(start, match.index + 1);
+      }
+      start = -1;
+    }
   }
-  return false;
+  return selected === undefined && operations === 1 ? mutation : undefined;
 }
-// A review thread's reply and resolution, as GraphQL names their fields: a literal string, or a
-// `$variable` that a field of the call gives. A GraphQL request is a `gh api` call whose endpoint is
-// `graphql` or `/graphql`, wherever its flags stand: gh sends the second as a REST POST of the same
-// fields to the same endpoint.
-const graphql = apiRequest?.endpoint?.replace(/^\//, "") === "graphql";
+
+const graphql = /^(?:\/?|https?:\/\/[^/?#]+\/(?:api\/)?)graphql(?:[?#]|$)/.test(
+  apiRequest?.endpoint ?? ""
+);
 const query = typeof request.query === "string" ? request.query : (fields.query ?? "");
+const selectedOperation = request.operationName;
+const mutation = graphql
+  ? graphqlMutation(query, typeof selectedOperation === "string" ? selectedOperation : undefined)
+  : undefined;
 const variables = recordOf(request.variables) ?? {};
 const joined = `${as} ${routed.join(" ")}${graphql && input !== undefined ? ` ${query}` : ""}`;
 const routeIndex = routes.findIndex((candidate) => new RegExp(candidate.match, "s").test(joined));
-route = routes[routeIndex];
-enqueue = graphql && isMutation(query) && /\benqueuePullRequest\s*\(/.test(query);
+/** The account the run's token is: the world's `login`, else the rig world's bot (rig-world.json). */
+const login = fixtures.login ?? RIG_WORLD.botLogin;
+/** What the call record names as the route of a read of the token's own login (`viewerLogin`). */
+const VIEWER_LOGIN = "(the token's own login, GraphQL viewer)";
+/** GitHub's answer to a GraphQL read of the token's own login and of nothing else, `{viewer{login}}`
+ * with no variable, which pi-legion's capability report makes at each session's start
+ * (capability-report.ts): the world's `login`. GitHub answers it for any token, so a world needs no
+ * route for it; one that names a route for it is answered by that route. */
+function viewerLogin(): (typeof routes)[number] | undefined {
+  if (!graphql || input !== undefined || Object.keys(fields).some((name) => name !== "query"))
+    return undefined;
+  if (!/^(?:query)?\{viewer\{login\}\}$/.test(query.replace(/\s+/g, ""))) return undefined;
+  return { match: VIEWER_LOGIN, stdout: { data: { viewer: { login } } } };
+}
+route = routes[routeIndex] ?? viewerLogin();
+enqueue = mutation !== undefined && /\benqueuePullRequest\s*\(/.test(mutation);
 const named = (field: string): string | undefined => {
   const hit = new RegExp(`\\b${field}\\s*:\\s*(?:"((?:[^"\\\\]|\\\\.)*)"|\\$(\\w+))`).exec(query);
   if (hit === null) return undefined;
@@ -585,7 +626,6 @@ function exit(status: number, extra: Record<string, unknown> = {}): never {
     ...(reply === undefined ? {} : { reply }),
     ...(resolved === undefined ? {} : { resolved }),
     ...(enqueue ? { enqueue } : {}),
-    labelsAdded,
     review,
     ...(mergedHead === undefined ? {} : { mergedHead }),
     exit: status,
@@ -761,7 +801,8 @@ function porcelainWrites(argv: string[]): boolean {
 }
 /** Whether the call writes to GitHub, as a `writes` route reads it (the header says how). */
 const writes = apiRequest
-  ? apiRequest.method !== "GET" && !(graphql && !isMutation(query))
+  ? !["GET", "HEAD", "OPTIONS", "TRACE"].includes(apiRequest.method) &&
+    (!graphql || mutation !== undefined)
   : as === "gh" && porcelainWrites(args);
 // A route with a `method` declines a call of any other method: a write to a read's endpoint gets
 // neither the read's answer nor a later route's. A GET route declines a GET that asks GitHub for
@@ -851,7 +892,6 @@ function sentField(key: string): string | undefined {
   return typeof value === "string" ? value : fields[key];
 }
 const counts = fixtures.kept ?? { reviews: 0, comments: 0 };
-const login = fixtures.login ?? RIG_WORLD.botLogin;
 /** The pull request's URL: its object's, else one on the world's repository (rig-world.json). */
 const url =
   pullField(pull, "url") ??
@@ -957,7 +997,6 @@ if ((route.exit ?? 0) === 0 && (route.status ?? 0) < 400) {
     }
     if (typeof pull === "number" && names.length > 0) {
       const addedNames = [...new Set(names)];
-      labelsAdded = { pull, names: addedNames };
       function withLabels(value: unknown): unknown {
         if (Array.isArray(value)) return value.map(withLabels);
         const entry = recordOf(value);
@@ -1062,8 +1101,9 @@ if ((route.exit ?? 0) === 0 && (route.status ?? 0) < 400) {
     keepRoutes(withMerge);
   }
 }
-// Route mutations replace objects without changing their order.
-let output: unknown = routes[routeIndex]?.stdout ?? "";
+// Route mutations replace objects without changing their order. The token's own login read
+// (`viewerLogin`) is no route of the list.
+let output: unknown = (routeIndex < 0 ? route.stdout : routes[routeIndex]?.stdout) ?? "";
 if (route.keep === "review") {
   // GitHub's review: an event of APPROVE, REQUEST_CHANGES or COMMENT, or none (a pending review).
   const event =
