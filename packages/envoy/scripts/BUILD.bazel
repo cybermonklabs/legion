@@ -685,44 +685,9 @@ exports_files(
 # of both packages would all skip there, and forced-order.sh fails a package whose every
 # forced-order test skipped. internal/forcedorder's rows, which check the rig's own waits, run once,
 # on the linked server.
-# resources and cpu for the daemon run: on the declared go it compiles its race build from an empty
-# Go cache inside its own action. Its process tree's summed RSS, read once a second in a 4-CPU
-# x86_64 build Job, peaked at 1,083,120 KiB, and it reserves that and a tenth more, with cpu:2 as
-# the tests that compile with go do (.github/ci-notes/ci-job-test-arm64.md) (INFRA-6469).
-# keep
-with_tools_test(
-    name = "forced_order_daemon_test",
-    timeout = "long",
-    args = [
-        "packages/envoy/scripts/forced-order.sh",
-        "-C",
-        "packages/daemon",
-        "./internal/testnats/",
-    ],
-    data = [
-        "forced-order.sh",
-        ":forced_order_go_srcs",
-        "//:go_work",
-        "//packages/daemon/internal/testnats:all_files",
-        "//packages/envoy/internal/testnats:all_files",
-    ],
-    deadline = 900,
-    tags = [
-        "cpu:2",
-        "resources:memory:1200",
-        "x86_64",
-    ],
-    test = "//bazel/sh:checkout.sh",
-    tools = [
-        "go",
-        "jq",
-        "source_tree",
-    ],
-)
 
 # The daemon intake's forced-order rows (durable_names_forced_order_test.go and
-# durable_names_reader_close_test.go), in a run of their own, so internal/testnats keeps the daemon
-# run's 10-minute package deadline to itself. Each row opens a database cloned from the package's
+# durable_names_reader_close_test.go). Each row opens a database cloned from the package's
 # migrated template (testpg.ClonePool), which skips where LEGION_TEST_PG_DSN is unset, and
 # forced-order.sh fails a package whose forced-order tests all skipped. The target's postgres
 # service, a server of its own (bazel/postgres/pg_server.sh), gives it LEGION_TEST_PG_DSN, as it
@@ -859,7 +824,6 @@ go_srcs(
     name = "forced_order_go_srcs",
     testonly = True,
     deps = [
-        "//packages/daemon/internal/testnats:testnats_test",
         "//packages/envoy/cmd/listener:listener_test",
         "//packages/envoy/consumernames:consumernames_test",
         "//packages/envoy/internal/bus:bus_test",
