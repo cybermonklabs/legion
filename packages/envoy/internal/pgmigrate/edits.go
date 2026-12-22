@@ -1,7 +1,6 @@
 package pgmigrate
 
 import (
-	"cmp"
 	"fmt"
 	"io"
 	"slices"
@@ -227,223 +226,356 @@ const largeTableReviewed = directivePrefix + "large-table-reviewed"
 // The routes CheckAdded's refusals give.
 const (
 	markedBuildRoute  = "an added migration builds no index of a table of its base without `concurrently`: write a marked build in a migration of its own, whose first line is `-- pgmigrate:non-transactional`"
-	uniqueBuildRoute  = "an added migration builds no unique index of a table of its base without `concurrently` and no waiver: write a marked unique build whose index holds the key, with no constraint (drop the constraint first if it exists), in a migration of its own whose first line is `-- pgmigrate:non-transactional`; or merge it only with a " + largeTableReviewed + " <reason> line before the statement, or before the do block, create function or call that holds it, whose reason says that the table stays below the bound in production or that the release accepts the guard's refusal, which the guard gives at the step on a table above its bound"
+	uniqueBuildRoute  = "an added migration builds no unique index of a table of its base without `concurrently` and no waiver: write a marked unique build whose index holds the key, with no constraint (drop the constraint first if it exists), in a migration of its own whose first line is `-- pgmigrate:non-transactional`; or merge it only with a " + largeTableReviewed + " <reason> line right before the statement, whose reason says that the table stays below the bound in production or that the release accepts the guard's refusal, which the guard gives at the step on a table above its bound"
 	reindexBuildRoute = "an added migration rebuilds no index of a table of its base without `concurrently`: write a marked build of the same definition under a new name, in a migration of its own whose first line is `-- pgmigrate:non-transactional`, and retire the old index (store.RetiredIndexes)"
-	readableSQLRoute  = "an added migration runs through a dynamic `execute` only SQL that the reader can read: write each statement out with its names in a string literal; a `format` template holds no quote of either kind, no backslash, no comment and no dollar quote, and each of its placeholders is a plain `%I` or `%L`, only for a part no check judges (such as an `alter role`'s role) and never for a table's or an index's name, which the later-migrations rule refuses in a placeholder, or a plain `%s` of a variable declared with the keyword type `smallint`, `integer`, `int` or `bigint` by the nearest enclosing block or for loop that declares it, standing between a space, `(`, `,` or `.` and a space, `)`, `,`, `.` or the template's end, where the base and the change define no function named `format` outside `pg_catalog`, which PostgreSQL would call in its place; and no do body, function body or execute string holds a backslash right before a `'` in a plain string, which ends the string elsewhere once `standard_conforming_strings` is off: write the string as an `E'…'` literal with the backslash doubled, which reads alike whatever that setting says"
+	readableSQLRoute  = "no waiver admits it; a body runs through `execute` only a `format` template in the plain shape that holds a data statement, so write any other statement at the top level of a migration: the template holds no quote of either kind, no backslash, no comment and no dollar quote, and each of its placeholders is a plain `%I`, a plain `%L`, or a plain `%s` of a variable that the enclosing block declares as `smallint`, `integer`, `int` or `bigint`, standing between a space, `(`, `,` or `.` and a space, `)`, `,`, `.` or the template's end; and no do body, function body or execute string holds a backslash right before a `'` in a plain string, which ends the string elsewhere once `standard_conforming_strings` is off: write the string as an `E'…'` literal with the backslash doubled, which reads alike whatever that setting says"
+	unclassifiedRoute = "no waiver admits it; classify the head in pgmigrate's statement reader first, with its libpg_query row (TestReadStatementsReadsEachMigrationAsLibpgQueryDoes)"
 	renameRoute       = "no waiver admits it; define the function under the new name with a new create function, and drop the old one in a later migration"
-	schemaRenameRoute = "no waiver admits it; no migration route renames a schema: a person plans such a change outside the migrations"
+	schemaRenameRoute = "no waiver admits it; no migration route renames a schema: Dispatch keeps its relations in `public`, and a person plans such a change outside the migrations"
 	typeRoute         = "no waiver admits it; create a new type, and a column of it by the new-column route (store/README.md, \"Rolling releases\")"
-	constraintRoute   = "no waiver admits it; write the constraint out in the template's text, its kind and its columns (check, foreign key, unique, primary key or exclude), so the reader can tell whether it builds an index: a placeholder never stands for a whole constraint"
-	reviewedRoute     = "this form has no cheap route, and the guard refuses it at the step on a table above its bound: merge it only with a " + largeTableReviewed + " <reason> line before the statement, or before the do block, create function or call that holds it, whose reason says that the table stays below the bound in production or that the release accepts the guard's refusal"
-	definitionRoute   = "no waiver admits it; move the statement out of the body to the top level of a migration, outside any function or procedure, where the guard judges its table's size and follows its names and trees, and where its own route applies (a marked build for an index); a function's or a procedure's body runs data statements alone (row writes, reads, truncate and lock, with PL/pgSQL's control and messages)"
+	constraintRoute   = "no waiver admits it; write the constraint out at the top level of a migration, its kind and its columns (check, foreign key, unique, primary key or exclude), so the reader can tell whether it builds an index: a placeholder never stands for a whole constraint"
+	reviewedRoute     = "this form has no cheap route, and the guard refuses it at the step on a table above its bound: merge it only with a " + largeTableReviewed + " <reason> line right before the statement, whose reason says that the table stays below the bound in production or that the release accepts the guard's refusal"
+	bodyRoute         = "no waiver admits it; move the statement out of the body or the `execute` to the top level of a migration, outside any do block, function or procedure, where the guard judges it in the run's order and its own route applies (a marked build for an index); a body, and an `execute` of a `format` template, runs data statements alone: row writes, reads, truncate, lock table, PL/pgSQL's control and messages, create role, an alter role that sets neither search_path nor standard_conforming_strings, and grant or revoke of a role"
+	publicRoute       = "no waiver admits it; a temporary relation, an object of another schema and a change of search_path or standard_conforming_strings give way to an object of `public` and names that need no path, a definition under the name of a `pg_catalog` function or type takes another name, and an execute template writes its on conflict table, conflict target and constraint out in its text"
+	rootRoute         = "no waiver admits it; make the partition a partition of the tree's root"
 )
 
 // CheckAdded reads each migration head adds to base, one whose version base lacks (both sets as
 // Load gives them, in version order), as Dispatch's store holds its added migrations before the
-// merge, and answers a refusal of each statement it refuses. It keeps one map of table names as
-// the guard does, by last name, whatever the schema each is written in: the tables of the base as
-// its text leaves them (landedStatements), where each CreateTable, with its Partitioned, adds one
-// and a RenameRelation of one adds its new name, and a top-level RenameRelation also takes one
-// table of the old name away, as a top-level drop table takes one of its name away; then, in the
-// order the change runs them, a CreateTable adds a table the change creates (an IF NOT EXISTS over
-// a name the map holds changes nothing), a drop table removes one, a RenameRelation of any spelling
-// whose relation is a table of the map moves it, with its mark, to the new name, where the name
-// names one table alone, and an attach partition or an inherit that puts a table of the base under
-// a table the change creates makes that table the base's (addedRule.holdBase). A name is a table
-// the change creates only where every table the map holds of its last name is, so a temporary
-// table, or one of another schema, that takes the name of a table of the base leaves the name the
-// base's, whatever the search_path; a name the map does not hold, and a placeholder, counts as a
-// table of the base. It reads an index's name the same way, against each index of the base
-// (addedRule.baseIndex), a constraint's new name after a rename constraint among them.
+// merge, and answers a refusal of each statement it refuses. It reads with the guard's reader and
+// list (ReadPlaced, AnySizeRefusal), so CI and the guard cannot differ on a form that needs no
+// catalog: each statement AnySizeRefusal refuses is refused with no waiver, a statement of a body
+// or an execute that is no data statement among them, unless admitted, the caller's list of landed
+// texts (store.AdmittedAnySize for Dispatch), admits the migration as written. An admitted text is
+// not judged, and each table it changes by DDL counts as a table of the base from it on, since
+// CheckAdded does not follow its bodies.
+//
+// Every name is public's: a relation of another schema or a temporary one is refused at any size,
+// so CheckAdded keeps one map of public's tables by name. The base's tables are those its text
+// leaves: a create table adds one, a rename adds its new name, and a top-level rename or drop also
+// takes the old name away, since only a top-level statement surely ran where the migration
+// applied. Then, in the order the change runs them, a plain create table adds a table the change
+// creates; a create table if not exists, a temporary table and a table of another schema never do,
+// since the store or the base can hold the table already. A table the change creates counts as a
+// table of the base once the change attaches a table of the base to it or makes one its
+// inheritance child, or a statement of the change writes rows into it from a table of the base
+// (insert … select, create table … as, select … into, update … from). The guard measures a table
+// again right before each statement it judges by size, so every other way rows reach a table is
+// its to meet. A rename moves a table, with its mark, to its new name, and a name the map does not
+// hold, and a placeholder, counts as a table of the base. It reads an index's name against each
+// index of the base (addedRule.baseIndex), a constraint's new name after a rename constraint among
+// them. An attach or a partition of that makes a partition tree deeper than one level is refused
+// at any size, from the base's replay and the change, in either order: the partition already holds
+// partitions, or is a partitioned table of the base, whose partitions the store may make at run
+// time, or the parent is a partition itself.
 //
 // It reads each statement as Statements splits the text, with the do and function bodies the
-// statement holds (ReadStatements), and then the body of each function it calls that an earlier
-// migration of head defines (FollowCalls over DefinedBelow), judged as the calling migration's own
-// and named in the refusal. A do body's statement other than a data statement is judged at its
-// point and then not followed: each name it touches is unknown from it on, and from a loop's start
-// for a statement of the loop, until a plain create of the name holds in the same arm (NameEffect,
-// KnownNames), and an unknown name is a table of the base. It refuses, with no waiver, each kind
-// RefusedAtAnySize names, a text the reader refuses, a call it cannot follow, and a definition of a
-// function or procedure whose body runs a statement other than a data statement
-// (DefinitionRefusals), on any table and whether or not anything calls it; and, on a table of the
-// base, a non-unique index build without CONCURRENTLY but ON ONLY a partitioned table, a reindex
-// table, and a reindex index of any index but one an earlier statement of the change built by
-// that known name on a table the change creates (RelationName.Same) and that no index of the base
-// bears the last name of, each with a marked build as its route; a later rename, drop or build
-// under that name takes the index's mark away, so a swap of two indexes' names reads as an index
-// of the base. No comment changes these: a -- squawk-ignore line is a comment. On a table of the
-// base it also refuses a unique index build without CONCURRENTLY, a unique constraint and an
-// inline unique, with a marked unique build as their other route, a TableRewrite, an
-// AlterColumnType, a ClusterTable, a primary key or exclusion constraint, an added column that is
-// a primary key, stored generated, identity, of a serial type or with a default calling a function
-// other than now, statement_timestamp and transaction_timestamp, or whose type or default names
-// what the base or the change holds outside pg_catalog (addedRule.shadowedColumn), an
-// AttachPartition of a partition of the base, and an AlterIndexOther of an index the change did not
-// build on a table it creates, unless a largeTableReviewed comment with a reason stands between
+// statement holds, and then the body of each function it calls that an earlier migration of head
+// defines (FollowCalls over DefinedBelow), as a body the calling migration holds. On a table of the
+// base it refuses a non-unique index build without CONCURRENTLY but ON ONLY a partitioned table, a
+// reindex table, and a reindex index of any index but one an earlier statement of the change
+// built by that known name on a table it creates (RelationName.Same) and that no index of the
+// base bears the name of, each with a marked build as its route; a later rename, drop or build
+// under that name takes the index's mark away. No comment changes these: a -- squawk-ignore line is
+// a comment. On a table of the base it also refuses a unique index build without CONCURRENTLY, a
+// unique constraint and an inline unique, with a marked unique build as their other route, a
+// TableRewrite, an AlterColumnType, a ClusterTable, a primary key or exclusion constraint, an added
+// column that is a primary key, stored generated, identity, of a serial type or with a default
+// calling a function other than now, statement_timestamp and transaction_timestamp, an
+// AttachPartition of a partition of the base, and an AlterIndexOther of an index the change did
+// not build on a table it creates, unless a largeTableReviewed comment with a reason stands between
 // the end of the statement before it and the statement's first token: these forms have no cheap
-// route, and the guard still judges each at the step. The waiver before a statement covers the
-// bodies it holds and the bodies it calls. A key a waived unique constraint or inline unique adds
-// is one a later migration may name, and so is a waived plain unique build's key that no marked
-// build declares (store's later-migrations rule, MarkedBuildRefusals).
-func CheckAdded(base, head []Migration) []error {
-	rule := addedRule{tables: map[string]addedTable{}, indexes: map[string]bool{}, follow: true}
+// route, and the guard still judges each at the step. A key that a waived unique key of any form
+// adds is one a later migration may name only where no marked build declares the same key (store's
+// later-migrations rule, MarkedBuildRefusals).
+func CheckAdded(base, head []Migration, admitted AdmittedTexts) []error {
+	rule := addedRule{tables: map[string]*addedTable{}, indexes: map[string]bool{}}
 	landed := make(map[int]bool, len(base))
 	for _, migration := range base {
 		landed[migration.Version] = true
-		statements, topLevel, err := landedStatements(migration.SQL)
+		placed, _, err := ReadPlaced(migration.SQL)
 		if err != nil {
 			// A name the map lacks counts as a table of the base, so a landed text the reader
 			// refuses only leaves the map to refuse more.
 			continue
 		}
-		for i, st := range statements {
-			rule.shadows.Note(st)
-			switch s := st.(type) {
-			case CreateTable:
-				rule.create(s, false)
-			case NoTable:
-				if s.DropKind == DropTable && topLevel[i] {
-					for _, table := range s.Dropped {
-						rule.remove(table)
-					}
-				}
-			case RenameRelation:
-				if table, ok := rule.tables[s.Relation.Name]; ok && s.Relation.Known() && s.To.Known() {
-					if topLevel[i] {
-						rule.remove(s.Relation)
-						table.count = 1
-					}
-					rule.add(s.To.Name, table)
-				}
-				if rule.indexes[s.Relation.Name] && s.To.Known() {
-					rule.indexes[s.To.Name] = true
-				}
-			case IndexBuildStatement:
-				if s.Index.Known() {
-					rule.indexes[s.Index.Name] = true
-				}
-			case AddIndexConstraint:
-				if s.Name != "" {
-					rule.indexes[s.Name] = true
-				}
-			case TableStatement:
-				if s.Constraint != "" {
-					rule.indexes[s.Constraint] = true
-				}
-				if s.RenamedTo != "" {
-					rule.indexes[s.RenamedTo] = true
-				}
-			}
+		for _, p := range placed {
+			rule.land(p)
 		}
 	}
 	for _, migration := range head {
-		if !landed[migration.Version] {
-			rule.read(head, migration)
+		if landed[migration.Version] {
+			continue
 		}
+		if admitted.Admits(migration) {
+			rule.admit(migration)
+			continue
+		}
+		rule.read(head, migration)
 	}
 	return rule.refusals
 }
 
-// landedStatements reads text, a migration of the base, as ReadStatements does, and says of each
-// statement whether it stands at the top level of text, in no do body and in no body of a function
-// or procedure text defines: only such a statement surely ran where the migration applied, so only
-// its rename or drop takes a table away from the base's map.
-func landedStatements(text string) ([]Statement, []bool, error) {
+// eachStatement reads text as Statements splits it, and gives read each statement's gap, the space
+// and comments since the statement before, with ReadPlaced's reading of the statement; a statement
+// the reader refuses ends the reading with its error.
+func eachStatement(text string, read func(gap string, placed []Placed, calls []RelationName)) error {
 	tokens, err := significantTokens(text)
 	if err != nil {
-		return nil, nil, err
+		return err
 	}
-	var statements []Statement
-	var topLevel []bool
+	end := 0
 	for from := 0; from < len(tokens); {
 		to := statementEnd(text, tokens, from)
 		if to > from {
-			reader := effectsReader()
-			if err := reader.readTokens(text, tokens[from:to]); err != nil {
-				return nil, nil, err
+			placed, calls, err := ReadPlaced(text[tokens[from].start:tokens[to-1].end])
+			if err != nil {
+				return err
 			}
-			body := false
-			for i, st := range reader.statements {
-				_, inDo := reader.places[i]
-				statements, topLevel = append(statements, st), append(topLevel, !inDo && !body)
-				_, defines := st.(CreateFunction)
-				body = body || defines
-			}
+			read(text[end:tokens[from].start], placed, calls)
+		}
+		if to < len(tokens) {
+			end = tokens[to].end
 		}
 		from = to + 1
 	}
-	return statements, topLevel, nil
+	return nil
 }
 
-// addedTable is what CheckAdded's map holds of a last name: how many tables of the base and the
-// change bear it, and whether the change created each and each is partitioned.
+// addedTable is what CheckAdded's map holds of a table: whether the change created it and no rows
+// of the base reach it, whether it is partitioned, the partitioned table it is a partition of and
+// how many partitions it holds, and the tables whose rows hold its rows, its parents.
 type addedTable struct {
-	count                int
 	created, partitioned bool
+	parent               *addedTable
+	partitions           int
+	feeds                []*addedTable
 }
 
-// addedRule is CheckAdded's state as it reads a change in order: its map of table names by last
-// name, the last name of each index of the base (one a base statement builds or renames to, or
-// names by its constraint, check constraints among them, or renames a constraint to) and of each
-// index or constraint of the base the change renames, the indexes the change has built by a known
-// name on a table it creates, the names the change's do bodies leave unknown, the arms of the
-// statement it judges and whether it follows that statement (NameEffect), what the base and the
-// change hold outside pg_catalog that a format template's reading takes as pg_catalog's (Shadows),
-// and its refusals.
+// hold makes t a table of the base, and each of its parents.
+func (t *addedTable) hold() {
+	if !t.created {
+		return
+	}
+	t.created = false
+	for _, fed := range t.feeds {
+		fed.hold()
+	}
+}
+
+// feed records that t's rows are rows of to from now on.
+func (t *addedTable) feed(to *addedTable) {
+	t.feeds = append(t.feeds, to)
+	if !t.created {
+		to.hold()
+	}
+}
+
+// deepens says whether making child a partition of parent makes a partition tree deeper than one
+// level.
+func deepens(parent, child *addedTable) bool {
+	return parent.parent != nil || child.partitions > 0 || child.partitioned && !child.created
+}
+
+// addedRule is CheckAdded's state as it reads a change in order: its map of public's tables by
+// name, the name of each index of the base (one a base statement builds or renames to, or names by
+// its constraint, check constraints among them, or renames a constraint to) and of each index or
+// constraint of the base the change renames, the indexes the change has built by a known name on a
+// table it creates, and its refusals.
 type addedRule struct {
-	tables   map[string]addedTable
+	tables   map[string]*addedTable
 	indexes  map[string]bool
 	built    []RelationName
-	known    KnownNames
-	arms     []int
-	follow   bool
-	shadows  Shadows
 	refusals []error
 }
 
-// add joins table to the tables the map holds of name.
-func (r *addedRule) add(name string, table addedTable) {
-	if held, ok := r.tables[name]; ok {
-		table = addedTable{count: held.count + table.count, created: held.created && table.created, partitioned: held.partitioned && table.partitioned}
-	}
-	r.tables[name] = table
+// publicName is the map's key of name, and whether name is public's: known, and of no other schema.
+func publicName(name RelationName) (string, bool) {
+	return name.Name, name.Known() && name.Schema == ""
 }
 
-func (r *addedRule) create(s CreateTable, created bool) {
-	if !s.Table.Known() {
-		return
+// held is the map's table of name, or nil.
+func (r *addedRule) held(name RelationName) *addedTable {
+	if key, public := publicName(name); public {
+		return r.tables[key]
 	}
-	if _, held := r.tables[s.Table.Name]; held && s.IfNotExists {
-		return
-	}
-	r.add(s.Table.Name, addedTable{count: 1, created: created, partitioned: s.Partitioned})
+	return nil
 }
 
-// table is what the map holds of the last name of table, a placeholder holding none.
-func (r *addedRule) table(table RelationName) addedTable {
-	if !table.Known() {
-		return addedTable{}
+// node is the map's table of name, which the map then holds as a table of the base where it held
+// none: a name of another schema, and a placeholder, give a table of the base the map does not
+// hold.
+func (r *addedRule) node(name RelationName) *addedTable {
+	if table := r.held(name); table != nil {
+		return table
 	}
-	return r.tables[table.Name]
+	table := &addedTable{}
+	if key, public := publicName(name); public {
+		r.tables[key] = table
+	}
+	return table
 }
 
-// created says whether table is a table the change creates: one the map holds as created, or the
-// table of a plain create the change runs after a do body made its name unknown, which holds where
-// the map holds no other table of its last name; never a name a do body left unknown.
+// created says whether table is a table the change creates and no rows of the base reach.
 func (r *addedRule) created(table RelationName) bool {
-	switch {
-	case r.known.Unknown(table, r.arms):
-		return false
-	case r.known.Mark(table) > 0 && r.table(table).count <= 1:
-		return true
-	}
-	return r.table(table).created
+	held := r.held(table)
+	return held != nil && held.created
 }
 
-// baseIndex says whether an index of the base may bear index's last name, in any schema: one the
-// map of indexes holds, or the name PostgreSQL gives a key constraint of a table of the base
-// (ChooseIndexName: <table>_pkey, or <table>, its columns and _key or _excl), whose columns the
-// check does not read. A placeholder may name any.
+// create adds the table s creates, created where created is set and s is a plain create, joined to
+// its inheritance parents, and answers it, or nil where the map holds its name already (Postgres
+// creates nothing then, or refuses), and for a temporary table or one of another schema, which is
+// never public's.
+func (r *addedRule) create(s CreateTable, created bool) *addedTable {
+	key, public := publicName(s.Table)
+	if !public || s.Temporary || r.tables[key] != nil {
+		return nil
+	}
+	table := &addedTable{created: created && !s.IfNotExists, partitioned: s.Partitioned}
+	r.tables[key] = table
+	for _, parent := range s.Inherits {
+		join(r.node(parent), table, false)
+	}
+	return table
+}
+
+// join makes child a partition of parent, where partition is set, or an inheritance child of it:
+// parent's rows hold child's from then on.
+func join(parent, child *addedTable, partition bool) {
+	if parent == child {
+		return
+	}
+	if partition {
+		child.parent = parent
+		parent.partitions++
+	}
+	child.feed(parent)
+}
+
+// detach takes the table of name out of its partition tree; its parent keeps the base's mark, since
+// CI does not follow a detach back.
+func (r *addedRule) detach(name RelationName) {
+	if table := r.held(name); table != nil && table.parent != nil {
+		table.parent.partitions--
+		table.parent = nil
+	}
+}
+
+// drop takes the name of table away.
+func (r *addedRule) drop(table RelationName) {
+	if r.held(table) != nil {
+		r.detach(table)
+		delete(r.tables, table.Name)
+	}
+}
+
+// rename moves the table s renames to its new name, and also takes the old name away where moved
+// is set; a relation that the map does not hold moves none.
+func (r *addedRule) rename(s RenameRelation, moved bool) {
+	table := r.held(s.Relation)
+	if table == nil {
+		return
+	}
+	if moved {
+		delete(r.tables, s.Relation.Name)
+	}
+	if key, public := publicName(s.To); public {
+		r.tables[key] = table
+	}
+}
+
+// readsBase says whether a statement that reads reads, while it writes rows, a table of the base:
+// a public name that is no table the change creates.
+func (r *addedRule) readsBase(reads []RelationName) bool {
+	return slices.ContainsFunc(reads, func(read RelationName) bool {
+		_, public := publicName(read)
+		return public && !r.created(read)
+	})
+}
+
+// fill makes each table of writes a table of the base where the statement writing it reads a
+// table of the base (readsBase).
+func (r *addedRule) fill(writes, reads []RelationName) {
+	if !r.readsBase(reads) {
+		return
+	}
+	for _, written := range writes {
+		if table := r.held(written); table != nil {
+			table.hold()
+		}
+	}
+}
+
+// land follows p, a statement of the base, into the map: each create table adds a table of the
+// base, each rename its new name, and a top-level rename or drop takes the old name away, as a
+// top-level detach takes a partition out of its tree; partitions, inheritance and the names of
+// indexes are kept wherever the statement stands.
+func (r *addedRule) land(p Placed) {
+	top := !p.InBody
+	switch s := p.Statement.(type) {
+	case CreateTable:
+		if table := r.create(s, false); table != nil && s.PartitionOf != (RelationName{}) {
+			join(r.node(s.PartitionOf), table, true)
+		}
+	case NoTable:
+		if s.DropKind == DropTable && top {
+			for _, table := range s.Dropped {
+				r.drop(table)
+			}
+		}
+	case RenameRelation:
+		r.rename(s, top)
+		if r.indexes[s.Relation.Name] && s.To.Known() {
+			r.indexes[s.To.Name] = true
+		}
+	case AttachPartition:
+		join(r.node(s.Table), r.node(s.Partition), true)
+	case UnclassifiedAlter:
+		if s.Inherits != (RelationName{}) {
+			join(r.node(s.Inherits), r.node(s.Table), false)
+		}
+	case IndexBuildStatement:
+		if s.Index.Known() {
+			r.indexes[s.Index.Name] = true
+		}
+	case AddIndexConstraint:
+		if s.Name != "" {
+			r.indexes[s.Name] = true
+		}
+	case TableStatement:
+		if s.Detached != (RelationName{}) && top {
+			r.detach(s.Detached)
+		}
+		if s.Constraint != "" {
+			r.indexes[s.Constraint] = true
+		}
+		if s.RenamedTo != "" {
+			r.indexes[s.RenamedTo] = true
+		}
+	}
+}
+
+// admit follows migration, a text the list admits as written, as a text of the base, and makes
+// each table it changes by DDL a table of the base.
+func (r *addedRule) admit(migration Migration) {
+	placed, _, err := ReadPlaced(migration.SQL)
+	if err != nil {
+		return
+	}
+	for _, p := range placed {
+		r.land(p)
+		for _, touch := range Touches(p.Statement) {
+			if table := r.held(touch.Relation); table != nil {
+				table.hold()
+			}
+		}
+	}
+}
+
+// baseIndex says whether an index of the base may bear index's name: one the map of indexes
+// holds, or the name PostgreSQL gives a key constraint of a table of the base (ChooseIndexName:
+// <table>_pkey, or <table>, its columns and _key or _excl), whose columns the check does not read.
+// A placeholder may name any.
 func (r *addedRule) baseIndex(index RelationName) bool {
 	if !index.Known() {
 		return true
@@ -461,31 +593,9 @@ func (r *addedRule) baseIndex(index RelationName) bool {
 }
 
 // changeIndex says whether index names an index the change built by that known name on a table it
-// creates, and no index of the base bears its last name.
+// creates, and no index of the base bears its name.
 func (r *addedRule) changeIndex(index RelationName) bool {
-	return slices.ContainsFunc(r.built, index.Same) && !r.baseIndex(index) && !r.known.Unknown(index, r.arms)
-}
-
-// remove takes one table of the last name of table away; the map keeps what it held of the others,
-// which can only leave a name the change created read as the base's.
-func (r *addedRule) remove(table RelationName) {
-	switch held := r.table(table); {
-	case held.count == 1:
-		delete(r.tables, table.Name)
-	case held.count > 1:
-		held.count--
-		r.tables[table.Name] = held
-	}
-}
-
-// holdBase makes table, which the change created, a table of the base once a table of the base
-// joins its tree as a partition or an inheritance child, as a rename makes the new name the base's:
-// a build on it reaches the base table's rows.
-func (r *addedRule) holdBase(table RelationName) {
-	if held, ok := r.tables[table.Name]; ok && table.Known() {
-		held.created = false
-		r.tables[table.Name] = held
-	}
+	return slices.ContainsFunc(r.built, index.Same) && !r.baseIndex(index)
 }
 
 func (r *addedRule) refuse(format string, args ...any) {
@@ -493,63 +603,30 @@ func (r *addedRule) refuse(format string, args ...any) {
 }
 
 // read judges each statement of migration, which head adds: the statements its text runs, then
-// those of the bodies of the functions it calls, each under the waiver that stands before it. A do
-// body's statement other than a data statement is judged at its point and then leaves the names it
-// touches unknown, unfollowed, and a loop's such statement leaves them unknown from the loop's
-// start (NameEffect); an unknown name is a table of the base.
+// those of the bodies of the functions it calls, each under the waiver that stands before it.
 func (r *addedRule) read(head []Migration, migration Migration) {
-	text := migration.SQL
-	tokens, err := significantTokens(text)
+	var define func(RelationName) []CreateFunction
+	err := eachStatement(migration.SQL, func(gap string, placed []Placed, calls []RelationName) {
+		waived := waiverIn(gap)
+		for _, p := range placed {
+			r.judge(migration.Name, p, waived)
+		}
+		if len(calls) == 0 {
+			return
+		}
+		if define == nil {
+			define = DefinedBelow(head, migration.Version)
+		}
+		followed, err := FollowCalls(calls, define)
+		if err != nil {
+			r.refuse("%s: no check can follow what it calls: %v", migration.Name, err)
+		}
+		for _, f := range followed {
+			r.judge(migration.Name+" calls "+qualifiedName(f.Function)+", whose body", Placed{Statement: f.Statement, InBody: true, Template: f.Template}, waived)
+		}
+	})
 	if err != nil {
 		r.refuse("%s is a text the statement reader refuses, so no check can judge what it runs: %v", migration.Name, err)
-		return
-	}
-	var define func(RelationName) []CreateFunction
-	end := 0
-	for from := 0; from < len(tokens); {
-		to := statementEnd(text, tokens, from)
-		if to > from {
-			waived := waiverIn(text[end:tokens[from].start])
-			reader := effectsReader()
-			if err := reader.readTokens(text, tokens[from:to]); err != nil {
-				r.refuse("%s is a text the statement reader refuses, so no check can judge what it runs: %v", migration.Name, err)
-				return
-			}
-			effects := reader.nameEffects()
-			r.known.NextText()
-			for i, st := range reader.statements {
-				st = r.shadows.Read(st, effects[i].Template)
-				r.known.Apply(effects[i])
-				r.arms, r.follow = effects[i].Arms, !effects[i].Unfollowed
-				if rename, ok := st.(RenameRelation); ok && r.follow {
-					r.known.Carry(rename.Relation, rename.To, r.arms)
-				}
-				if effects[i].Recreates == nil || effects[i].Arms == nil {
-					r.judge(migration.Name, st, waived)
-				}
-				r.known.Settle(effects[i])
-				r.shadows.Note(st)
-			}
-			r.arms, r.follow = nil, true
-			if len(reader.calls) > 0 {
-				if define == nil {
-					define = DefinedBelow(head, migration.Version)
-				}
-				followed, err := FollowCalls(reader.calls, define)
-				if err != nil {
-					r.refuse("%s: no check can follow what it calls: %v", migration.Name, err)
-				}
-				for _, f := range followed {
-					st := r.shadows.Read(f.Statement, f.Template)
-					r.judge(migration.Name+" calls "+qualifiedName(f.Function)+", whose body", st, waived)
-					r.shadows.Note(st)
-				}
-			}
-		}
-		if to < len(tokens) {
-			end = tokens[to].end
-		}
-		from = to + 1
 	}
 }
 
@@ -568,47 +645,48 @@ func waiverIn(gap string) bool {
 	return found
 }
 
-// judge holds st, a statement of at (an added migration, or the body of a function it calls), to
-// CheckAdded's rule, and keeps the map and the built indexes as st changes them where it follows st
-// (addedRule.follow).
-func (r *addedRule) judge(at string, st Statement, waived bool) {
-	if RefusedAtAnySize(st) {
-		r.refuseAtAnySize(at, st)
+// judge holds p, a statement of at (an added migration, or the body of a function it calls), to
+// CheckAdded's rule, and keeps the map and the built indexes as p changes them. A statement it
+// refuses at any size changes neither.
+func (r *addedRule) judge(at string, p Placed, waived bool) {
+	if reason := AnySizeRefusal(p); reason != "" {
+		r.refuseAtAnySize(at, p, reason)
 		return
 	}
-	switch s := st.(type) {
+	switch s := p.Statement.(type) {
 	case CreateTable:
-		if r.follow {
-			r.create(s, true)
+		table := r.create(s, true)
+		if table == nil {
+			break
 		}
-	case CreateFunction:
-		forms, err := DefinitionRefusals(s)
-		switch {
-		case err != nil:
-			r.refuse("%s defines the function %s, whose body the statement reader refuses, so no check can judge what it runs: %v", at, qualifiedName(s.Name), err)
-		case len(forms) > 0:
-			r.refuse("%s defines the function %s, whose body runs %s, which CI and the guard refuse in a body at any size: a body runs data statements alone (row writes, reads, truncate and lock), whether or not anything calls it, since a trigger or a default may run it on a table no check judged and each reads its branches and loops as one straight line; %s", at, qualifiedName(s.Name), strings.Join(forms, ", "), definitionRoute)
+		if s.PartitionOf != (RelationName{}) {
+			parent := r.node(s.PartitionOf)
+			if deepens(parent, table) {
+				r.refuseDeeper(at, "creates "+tableName(s.Table)+" as a partition of "+tableName(s.PartitionOf))
+				break
+			}
+			join(parent, table, true)
 		}
+		if r.readsBase(s.Reads) {
+			table.hold()
+		}
+	case DML:
+		r.fill(s.Writes, s.Reads)
 	case NoTable:
-		if s.DropKind == DropTable && r.follow {
+		if s.DropKind == DropTable {
 			for _, table := range s.Dropped {
-				r.remove(table)
+				r.drop(table)
 			}
 		}
 	case TableStatement:
-		if s.RenamedTo != "" && r.follow && r.baseIndex(RelationName{Name: s.Constraint}) {
+		if s.RenamedTo != "" && r.baseIndex(RelationName{Name: s.Constraint}) {
 			r.indexes[s.RenamedTo] = true
 		}
+		if s.Detached != (RelationName{}) {
+			r.detach(s.Detached)
+		}
 	case RenameRelation:
-		if !r.follow {
-			break
-		}
-		if table := r.table(s.Relation); table.count == 1 {
-			r.remove(s.Relation)
-			if s.To.Known() {
-				r.add(s.To.Name, table)
-			}
-		}
+		r.rename(s, true)
 		if r.baseIndex(s.Relation) && s.To.Known() {
 			r.indexes[s.To.Name] = true
 		}
@@ -621,24 +699,21 @@ func (r *addedRule) judge(at string, st Statement, waived bool) {
 		}
 	case IndexDropStatement:
 		for _, index := range s.Indexes {
-			if r.follow {
-				r.built = slices.DeleteFunc(r.built, index.Same)
-			}
+			r.built = slices.DeleteFunc(r.built, index.Same)
 		}
 	case IndexBuildStatement:
-		if r.follow {
-			r.built = slices.DeleteFunc(r.built, s.Index.Same)
-		}
+		r.built = slices.DeleteFunc(r.built, s.Index.Same)
+		onOnly := s.Only && r.held(s.Table) != nil && r.held(s.Table).partitioned
 		switch {
 		case r.created(s.Table):
-			if s.Index.Known() && r.follow {
+			if s.Index.Known() {
 				r.built = append(r.built, s.Index)
 			}
-		case !s.Concurrent && s.Unique && !(s.Only && r.table(s.Table).partitioned):
+		case !s.Concurrent && s.Unique && !onOnly:
 			if !waived {
 				r.refuse("%s runs %s, a table of its base: %s", at, buildForm(s), uniqueBuildRoute)
 			}
-		case !s.Concurrent && !(s.Only && r.table(s.Table).partitioned):
+		case !s.Concurrent && !onOnly:
 			r.refuse("%s runs %s, a table of its base: %s", at, buildForm(s), markedBuildRoute)
 		}
 	case AddIndexConstraint:
@@ -653,14 +728,14 @@ func (r *addedRule) judge(at string, st Statement, waived bool) {
 		}
 	case AddColumn:
 		column := s.Column
-		if r.created(s.Table) {
+		if r.created(s.Table) || waived {
 			break
 		}
-		if column.Unique && !waived {
+		if column.Unique {
 			r.refuse("%s adds the column %s with an inline unique to %s, a table of its base: %s", at, column.Name, tableName(s.Table), uniqueBuildRoute)
 			break
 		}
-		if form := cmp.Or(columnRewrite(column), r.shadowedColumn(column)); form != "" && !waived {
+		if form := columnRewrite(column); form != "" {
 			r.refuse("%s runs add column %s %s on %s, a table of its base: %s", at, column.Name, form, tableName(s.Table), reviewedRoute)
 		}
 	case ReindexTable:
@@ -684,15 +759,18 @@ func (r *addedRule) judge(at string, st Statement, waived bool) {
 			r.refuse("%s runs cluster on %s, a table of its base: %s", at, tableName(s.Table), reviewedRoute)
 		}
 	case AttachPartition:
-		if !r.created(s.Partition) {
-			r.holdBase(s.Table)
-			if !waived {
-				r.refuse("%s attaches to %s the partition %s, a table of its base: %s", at, tableName(s.Table), tableName(s.Partition), reviewedRoute)
-			}
+		parent, partition := r.node(s.Table), r.node(s.Partition)
+		if deepens(parent, partition) {
+			r.refuseDeeper(at, "attaches to "+tableName(s.Table)+" the partition "+tableName(s.Partition))
+			break
 		}
+		if !partition.created && !waived {
+			r.refuse("%s attaches to %s the partition %s, a table of its base: %s", at, tableName(s.Table), tableName(s.Partition), reviewedRoute)
+		}
+		join(parent, partition, true)
 	case UnclassifiedAlter:
-		if s.Inherits != (RelationName{}) && !r.created(s.Table) {
-			r.holdBase(s.Inherits)
+		if s.Inherits != (RelationName{}) {
+			join(r.node(s.Inherits), r.node(s.Table), false)
 		}
 	case AlterIndexOther:
 		if !r.changeIndex(s.Index) && !waived {
@@ -701,29 +779,67 @@ func (r *addedRule) judge(at string, st Statement, waived bool) {
 	}
 }
 
-// refuseAtAnySize refuses st, a kind RefusedAtAnySize names, which no waiver admits.
-func (r *addedRule) refuseAtAnySize(at string, st Statement) {
+// refuseAtAnySize refuses p, which AnySizeRefusal refuses for reason, with the route of its form.
+func (r *addedRule) refuseAtAnySize(at string, p Placed, reason string) {
+	route := publicRoute
+	switch p.Statement.(type) {
+	case Unclassified:
+		route = unclassifiedRoute
+	case DynamicSQL:
+		route = readableSQLRoute
+	case PlaceholderConstraint:
+		route = constraintRoute
+	case AlterTypeAttribute:
+		route = typeRoute
+	case RenameFunction:
+		route = renameRoute
+	case RenameSchema:
+		route = schemaRenameRoute
+	default:
+		if (p.InBody || p.Template) && !dataStatement(p.Statement) {
+			route = bodyRoute
+		}
+	}
+	r.refuse("%s runs %s: %s, which CI and the guard refuse at any size: %s", at, anySizeForm(p.Statement), reason, route)
+}
+
+// refuseDeeper refuses an attach or a partition of, which form writes, that makes a partition tree
+// deeper than one level.
+func (r *addedRule) refuseDeeper(at, form string) {
+	r.refuse("%s %s, which makes a partition tree deeper than one level, which CI and the guard refuse at any size: %s", at, form, rootRoute)
+}
+
+// anySizeForm writes st as a refusal at any size names it.
+func anySizeForm(st Statement) string {
 	switch s := st.(type) {
 	case Unclassified:
-		r.refuse("%s runs %q, a statement the reader does not know, which the guard refuses at any size: no waiver admits it; classify the head in pgmigrate's statement reader, with its libpg_query row (TestReadStatementsReadsEachMigrationAsLibpgQueryDoes)", at, s.Head)
-	case AlterTypeAttribute:
-		r.refuse("%s runs alter type %s with an attribute change, which rewrites each table with a column of the type, and which the guard refuses at any size: %s", at, qualifiedName(s.Type), typeRoute)
+		return fmt.Sprintf("%q", s.Head)
 	case DynamicSQL:
-		if s.Format != "" {
-			r.refuse("%s runs through a dynamic execute a `format` template that %s, a function named `format` outside `pg_catalog`, may run in place of `pg_catalog.format`, so the reader cannot read the SQL it runs, which the guard refuses at any size: no waiver admits it; %s", at, s.Format, readableSQLRoute)
-			return
-		}
-		r.refuse("%s runs through a dynamic execute SQL the reader cannot read, which the guard refuses at any size: no waiver admits it; %s", at, readableSQLRoute)
-	case PlaceholderConstraint:
-		r.refuse("%s runs alter table %s add constraint %s %s, a template whose %s stands for the whole constraint, so no check can tell whether it builds an index, which the guard refuses at any size: %s",
-			at, qualifiedName(s.Table), s.Name, s.Placeholder, s.Placeholder, constraintRoute)
+		return "an execute"
+	case DML:
+		return "a data statement"
+	case CreateFunction:
+		return "create function " + qualifiedName(s.Name)
+	case AlterFunction:
+		return "alter function " + qualifiedName(s.Function)
 	case RenameFunction:
-		r.refuse("%s renames or moves the function %s to %s, so a call by the new name would run a body no check reads, which the guard refuses at any size: %s", at, qualifiedName(s.Function), qualifiedName(s.To), renameRoute)
+		return "alter function " + qualifiedName(s.Function) + ", renaming or moving it to " + qualifiedName(s.To)
 	case RenameSchema:
-		r.refuse("%s renames the schema %s to %s, so a call qualified by the new name would run a body no check reads, which the guard refuses at any size: %s", at, s.Schema, s.To, schemaRenameRoute)
-	default:
-		r.refuse("%s runs %T, which the guard refuses at any size: no waiver admits it", at, st)
+		return "alter schema " + s.Schema + " rename to " + s.To
+	case AlterTypeAttribute:
+		return "alter type " + qualifiedName(s.Type) + " with an attribute change"
+	case CreateType:
+		return "create type " + qualifiedName(s.Type)
+	case AlterDomain:
+		return "a definition or change of the domain " + qualifiedName(s.Domain)
+	case RenameType:
+		return "a rename or schema move of the type " + qualifiedName(s.From)
+	case RenameColumn:
+		return "rename column " + s.From + " on " + qualifiedName(s.Table)
+	case Truncate:
+		return "truncate " + qualifiedName(s.Table)
 	}
+	return bodyForm(st)
 }
 
 // buildForm writes s as its refusal names it: create [unique] index [name] on [only] table.
@@ -757,42 +873,4 @@ func prefixed(prefix, s string) string {
 		return ""
 	}
 	return prefix + s
-}
-
-// shadowedColumn is why CheckAdded cannot read what an added column's names resolve to, else "":
-// its type, neither a keyword type nor written pg_catalog-qualified, is a pg_catalog type's name
-// under which the base or the change holds a type, a domain or a table outside pg_catalog, or its
-// default calls a function of a name the base or the change defines outside pg_catalog
-// (Shadows). CheckAdded reads no catalog, so a name with no pg_catalog twin is judged as the text
-// says, and a default calling another function than now, statement_timestamp and
-// transaction_timestamp is refused already (columnRewrite).
-func (r *addedRule) shadowedColumn(column AddedColumn) string {
-	typ := strings.TrimSuffix(column.Type, "[]")
-	if shadow := r.shadows.Types[typ]; shadow != "" && !column.Catalog && catalogTypes[typ] {
-		return "of the type " + typ + ", which may name " + shadow + ", a type outside `pg_catalog`,"
-	}
-	for _, call := range column.DefaultCalls {
-		if shadow := r.shadows.Functions[call]; shadow != "" {
-			return "with a default that calls " + call + ", which may name " + shadow + ", a function outside `pg_catalog`,"
-		}
-	}
-	return ""
-}
-
-// catalogTypes are the names of PostgreSQL 18's pg_catalog base, range and multirange types, array
-// types left out (TestCheckAddedKnowsTheServersCatalogTypeNames).
-var catalogTypes = map[string]bool{
-	"aclitem": true, "bit": true, "bool": true, "box": true, "bpchar": true, "bytea": true, "char": true, "cid": true, "cidr": true,
-	"circle": true, "date": true, "datemultirange": true, "daterange": true, "float4": true, "float8": true, "gtsvector": true,
-	"inet": true, "int2": true, "int2vector": true, "int4": true, "int4multirange": true, "int4range": true, "int8": true,
-	"int8multirange": true, "int8range": true, "interval": true, "json": true, "jsonb": true, "jsonpath": true, "line": true,
-	"lseg": true, "macaddr": true, "macaddr8": true, "money": true, "name": true, "numeric": true, "nummultirange": true,
-	"numrange": true, "oid": true, "oidvector": true, "path": true, "pg_brin_bloom_summary": true,
-	"pg_brin_minmax_multi_summary": true, "pg_dependencies": true, "pg_lsn": true, "pg_mcv_list": true, "pg_ndistinct": true,
-	"pg_node_tree": true, "pg_snapshot": true, "point": true, "polygon": true, "refcursor": true, "regclass": true,
-	"regcollation": true, "regconfig": true, "regdictionary": true, "regnamespace": true, "regoper": true, "regoperator": true,
-	"regproc": true, "regprocedure": true, "regrole": true, "regtype": true, "text": true, "tid": true, "time": true,
-	"timestamp": true, "timestamptz": true, "timetz": true, "tsmultirange": true, "tsquery": true, "tsrange": true,
-	"tstzmultirange": true, "tstzrange": true, "tsvector": true, "txid_snapshot": true, "uuid": true, "varbit": true,
-	"varchar": true, "xid": true, "xid8": true, "xml": true,
 }

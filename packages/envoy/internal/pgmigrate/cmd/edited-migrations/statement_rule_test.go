@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -143,8 +144,20 @@ func TestTheBrokersStoreKeepsTheReplacesRule(t *testing.T) {
 // first, a table the base created, makes the command exit 1 with a REFUSED line naming the file;
 // the broker's store, whose added migrations the command does not judge, takes the same file and
 // prints no line of it. The same file as a marked build exits 0, and so do two added files, one
-// that creates a table and a second that builds a plain index of it.
+// that creates a table and a second that builds a plain index of it, and the forward migration of
+// the revert of 20261221081302 that store/README.md names, the three text_trees down files as this
+// tree holds them in a rollback's order, which Dispatch's list of landed texts
+// (store.AdmittedAnySize) admits by its checksum under a version of its own. With no list, the
+// same revert exits 1.
 func TestTheDispatchStoreRefusesAnAddedPlainBuildOfAnExistingTable(t *testing.T) {
+	var revert strings.Builder
+	for _, name := range []string{"20261221081302_text_trees_partitioned", "20261221081301_text_trees_legacy_validate", "20261221081300_text_trees_legacy_check"} {
+		text, err := os.ReadFile(filepath.Join("..", "..", "..", "dispatch", "store", "migrations", name+".down.sql"))
+		if err != nil {
+			t.Fatalf("read the down file: %v", err)
+		}
+		revert.Write(text)
+	}
 	// Not parallel: newStoreRepository calls t.Chdir and t.Setenv, since run finds the repository
 	// from the process's working directory and git reads the process's environment.
 	r := newStoreRepository(t)
@@ -178,4 +191,21 @@ func TestTheDispatchStoreRefusesAnAddedPlainBuildOfAnExistingTable(t *testing.T)
 		"edited-migrations: dispatch: statement rule: read the 2 migrations this head adds: 0 refused",
 		brokerUnchanged,
 		"edited-migrations: ok")
+
+	r.remove("dispatch", "0002_second.up.sql")
+	r.remove("dispatch", "0003_second_id.up.sql")
+	r.write("dispatch", "0002_text_trees_unpartitioned.up.sql", revert.String())
+	r.check(0,
+		dispatchUnchanged,
+		"edited-migrations: dispatch: statement rule: read the 1 migrations this head adds: 0 refused",
+		brokerUnchanged,
+		"edited-migrations: ok")
+
+	saved := stores
+	t.Cleanup(func() { stores = saved })
+	stores = slices.Clone(stores)
+	for i := range stores {
+		stores[i].admitted = nil
+	}
+	r.check(1, dispatchUnchanged, "edited-migrations: NOT OK")
 }
