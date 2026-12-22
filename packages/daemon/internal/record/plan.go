@@ -314,6 +314,7 @@ type PlanTask struct {
 	PlanVersion int
 	BlockText   string
 	Needs       []string
+	Qualified   []TaskRef
 	Merges      bool
 	// StepsByDefault says that the block names no step, so the task's steps (PlanStep) are the
 	// default steps it runs (plan.StepsOf), not steps its block names: a later version is compared
@@ -371,6 +372,22 @@ type PlanTask struct {
 	// migration), the engine names the task the loader reads as verifying before it writes a version
 	// (workflow's planGiven). A carry to a new generation copies no mark (CarryPlan).
 	VerifyingOver bool
+}
+
+// TaskRef names a task of another issue's selected plan by its block, not by a reusable task id.
+type TaskRef struct {
+	Issue string `json:"issue"`
+	Block string `json:"block"`
+	Task  string `json:"task"`
+}
+
+// QualifiedNeeder identifies a consumer and one of its needs on another issue's plan.
+type QualifiedNeeder struct {
+	Issue      string
+	Generation uint64
+	Task       string
+	State      TaskState
+	Need       TaskRef
 }
 
 // CanRemoveFromPlan reports whether a later plan version may remove this task: a waiting or a
@@ -1086,15 +1103,19 @@ func (s *Postgres) PutPlan(ctx context.Context, tx pgx.Tx, v PlanVersion, tasks 
 		if needs == nil {
 			needs = []string{}
 		}
+		qualified := task.Qualified
+		if qualified == nil {
+			qualified = []TaskRef{}
+		}
 		if _, err := tx.Exec(ctx, `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, merges,
-			steps_by_default, state, stopped_reason, running_kind, position, pass, backward_moves, block_id)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+			steps_by_default, state, stopped_reason, running_kind, position, pass, backward_moves, block_id, qualified_needs)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
 			on conflict (issue, generation, task) do update set plan_version = excluded.plan_version, block_text = excluded.block_text,
 			needs = excluded.needs, merges = excluded.merges, steps_by_default = excluded.steps_by_default,
-			block_id = coalesce(nullif(excluded.block_id, ''), plan_tasks.block_id)`,
+			block_id = coalesce(nullif(excluded.block_id, ''), plan_tasks.block_id), qualified_needs = excluded.qualified_needs`,
 			v.Issue, int64(v.Generation), task.Task, task.PlanVersion, task.BlockText, needs, task.Merges,
 			task.StepsByDefault, task.State, task.StoppedReason, task.Place.Kind, task.Place.Position,
-			task.Counts.Pass, moves, task.BlockID); err != nil {
+			task.Counts.Pass, moves, task.BlockID, qualified); err != nil {
 			return fmt.Errorf("%s: task %s: %w", describe, task.Task, err)
 		}
 	}
@@ -1484,6 +1505,33 @@ func (s *Postgres) PlanTasksOf(ctx context.Context, tx pgx.Tx, project string) (
 	return tasks, nil
 }
 
+func (s *Postgres) QualifiedNeeders(ctx context.Context, tx pgx.Tx, issue string) ([]QualifiedNeeder, error) {
+	// Repeat the partial index's predicate: the planner cannot infer it from containment.
+	rows, err := tx.Query(ctx, `select t.issue, t.generation, t.task, t.state, need.ref->>'block', need.ref->>'task'
+		from plan_tasks t
+		join issues i on i.key = t.issue and i.generation = t.generation
+		cross join lateral jsonb_array_elements(t.qualified_needs) with ordinality as need(ref, position)
+		where t.qualified_needs <> '[]'::jsonb
+			and t.qualified_needs @> jsonb_build_array(jsonb_build_object('issue', $1::text))
+			and t.state not in ('done', 'left')
+			and need.ref->>'issue' = $1
+		order by t.issue, t.task, need.position`, issue)
+	if err != nil {
+		return nil, fmt.Errorf("read tasks needing %s: %w", issue, err)
+	}
+	needers, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (QualifiedNeeder, error) {
+		needer := QualifiedNeeder{Need: TaskRef{Issue: issue}}
+		var generation int64
+		err := row.Scan(&needer.Issue, &generation, &needer.Task, &needer.State, &needer.Need.Block, &needer.Need.Task)
+		needer.Generation = uint64(generation)
+		return needer, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read tasks needing %s: %w", issue, err)
+	}
+	return needers, nil
+}
+
 // planTaskColumns is the columns of a plan_tasks row, named by their table so a read joined to
 // another table names no column twice, in the order scanPlanTasks reads them.
 const planTaskColumns = `plan_tasks.issue, plan_tasks.generation, plan_tasks.task, plan_tasks.plan_version,
@@ -1496,7 +1544,7 @@ const planTaskColumns = `plan_tasks.issue, plan_tasks.generation, plan_tasks.tas
 	plan_tasks.start_pull_known, plan_tasks.start_pull_repo, plan_tasks.start_pull_number, plan_tasks.start_first,
 	plan_tasks.join_unmerged, plan_tasks.join_attempt, plan_tasks.passed_head, plan_tasks.joined_head, plan_tasks.joined_inputs,
 	plan_tasks.join_reported, plan_tasks.join_return_to, plan_tasks.agent_wait_effect, plan_tasks.start_fresh,
-	plan_tasks.ended_unmerged, plan_tasks.verifying_over, plan_tasks.block_id`
+	plan_tasks.ended_unmerged, plan_tasks.verifying_over, plan_tasks.block_id, plan_tasks.qualified_needs`
 
 // scanPlanTasks reads every row of a query of planTaskColumns and closes rows.
 func scanPlanTasks(rows pgx.Rows) ([]PlanTask, error) {
@@ -1539,7 +1587,7 @@ func (s *planTaskScan) targets() []any {
 		&task.StartPull.Known, &task.StartPull.Repo, &task.StartPull.Number, &task.StartFirst,
 		&task.JoinUnmerged, &task.JoinAttempt, &task.PassedHead, &task.JoinedHead, &s.inputs,
 		&task.JoinReported, &task.JoinReturnTo, &task.AgentWaitEffect, &task.StartFresh, &task.EndedUnmerged, &task.VerifyingOver,
-		&task.BlockID}
+		&task.BlockID, &task.Qualified}
 }
 
 func (s *planTaskScan) task() (PlanTask, error) {
@@ -1548,6 +1596,9 @@ func (s *planTaskScan) task() (PlanTask, error) {
 	task.ID = TaskID{issue: task.Issue, generation: task.Generation, id: task.Task}
 	if len(task.Needs) == 0 {
 		task.Needs = nil
+	}
+	if len(task.Qualified) == 0 {
+		task.Qualified = nil
 	}
 	if len(task.JoinConflicts) == 0 {
 		task.JoinConflicts = nil
@@ -1818,8 +1869,8 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 	if taken {
 		return fmt.Errorf("%s: generation %d holds a plan already", describe, to)
 	}
-	tasks := `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, merges, steps_by_default, state, block_id)
-		select issue, $3, task, plan_version, block_text, needs, merges, steps_by_default, 'waiting', block_id
+	tasks := `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, merges, steps_by_default, state, block_id, qualified_needs)
+		select issue, $3, task, plan_version, block_text, needs, merges, steps_by_default, 'waiting', block_id, qualified_needs
 		from plan_tasks where issue = $1 and generation = $2`
 	var names []string
 	if carried {
@@ -1829,14 +1880,14 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 			step_wait, step_wait_since, start_reason, step_wait_from, start_report, start_task, start_moved_back, start_fresh, start_readmission,
 			start_pull_known, start_pull_repo, start_pull_number, start_first,
 			join_unmerged, join_attempt, passed_head, joined_head, joined_inputs,
-			join_reported, join_return_to, ended_unmerged, block_id)
+			join_reported, join_return_to, ended_unmerged, block_id, qualified_needs)
 			select issue, $3, task, plan_version, block_text, needs, merges, steps_by_default,
 			state, stopped_reason, hold_reason, hold_origin_unknown, running_kind, position, pass,
 			backward_moves, branch, join_conflicts,
 			step_wait, step_wait_since, start_reason, step_wait_from, start_report, start_task, start_moved_back, start_fresh, start_readmission,
 			start_pull_known, start_pull_repo, start_pull_number, start_first,
 			join_unmerged, join_attempt, passed_head, joined_head, joined_inputs,
-			join_reported, join_return_to, ended_unmerged, block_id
+			join_reported, join_return_to, ended_unmerged, block_id, qualified_needs
 			from plan_tasks where issue = $1 and generation = $2`
 		names = []string{`insert into plan_branches (issue, generation, branch, one_task)
 			select issue, $3, branch, one_task from plan_branches where issue = $1 and generation = $2 on conflict do nothing`}

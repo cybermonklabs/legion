@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
 const savedStartPullVersion = 20261211171401
@@ -25,13 +26,7 @@ const savedStartColumns = `select count(*)::text from information_schema.columns
 	or table_name = 'plan_tasks' and column_name in ('start_pull_known', 'start_pull_repo', 'start_pull_number', 'start_first')
 	or table_name = 'step_starts' and column_name in ('given_pull_known', 'given_pull_repo', 'given_pull_number'))`
 
-// The additive snapshot migration leaves legacy text unknown and first-start provenance false,
-// rather than inferring either. Its way back discards only selection and provenance metadata, not
-// saved work or other rows; its roll forward restores unknown/false defaults. The fixture takes
-// coreAgentWaitVersion, startFreshVersion and AttestationBlockIdentityVersion out of order before
-// it writes a row, since record's reads of the issue and its plan name plan_tasks.agent_wait_effect,
-// plan_tasks.start_fresh and plan_tasks.block_id; those migrations only add columns with defaults,
-// which the rows read before and after this migration hold alike.
+// Apply the other plan columns out of order so the current readers can inspect the legacy fixture.
 func TestTheSavedStartPullMigrationPreservesLegacyWorkAndRollsBack(t *testing.T) {
 	t.Parallel()
 	st := emptyStore(t)
@@ -42,6 +37,7 @@ func TestTheSavedStartPullMigrationPreservesLegacyWorkAndRollsBack(t *testing.T)
 	applyVersion(t, st, carriedTaskAttestationsVersion)
 	applyVersion(t, st, startFreshVersion)
 	applyVersion(t, st, AttestationBlockIdentityVersion)
+	applyVersion(t, st, migrations.QualifiedNeeds)
 	execAll(t, st, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq,
 		repo, github_repo, default_branch, children_wait_start, children_wait_task, children_wait_reason,
 		children_wait_since, children_wait_owner, children_wait_children)
