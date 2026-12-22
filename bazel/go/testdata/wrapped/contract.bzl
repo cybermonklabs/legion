@@ -108,7 +108,10 @@ def wrapper_contract_tests():
         name = "no_deadline_part_test",
         of = "deadline_base_test",
         args = ["-test.run", "^TestNoDeadlinePart$$"],
-        env = {"LEGION_DEADLINE_END": "123"},
+        env = {
+            "LEGION_DEADLINE_END": "123",
+            "WRAPPER_USER_ENV": "kept",
+        },
         deadline = 0,
         cacheable = True,
     )
