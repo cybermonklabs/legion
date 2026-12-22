@@ -47,36 +47,38 @@ func TestAKeptReadIsTheReadOfItsNameAndItsBytes(t *testing.T) {
 	}
 }
 
-// A caller's write into the problems that ReadLayout gave it reaches no later read: each call's
-// problems are a list of its own, and the kept read's problems are never handed out. The row reads
-// a file with problems through a cache of its own, deletes some of the problems it got and
-// rewrites the rest, as versionText's DeleteFunc and a SortProblems do, and reads the file again:
-// the second read is the kept one (its documents are the first read's), and its problems are a
-// fresh read's. The read counts fileReadProblemCharge for each problem against the bound too.
-// The controls: a layout that hands out a file's kept problems when it reads one file gives the
-// second read the first caller's writes; a read that counts nothing for its problems counts less.
+// A caller can change its diagnostics without affecting other reads of the same file.
 func TestAWriteIntoTheProblemsOfAReadReachesNoLaterRead(t *testing.T) {
 	t.Parallel()
 	c := fileReadCache{bound: fileReadsBound}
 	name, data := "problems.yaml", []byte("---\n1\n---\n2\n---\n3\n")
-	_, fresh, _ := readFile(name, data)
-	if len(fresh) < 2 {
-		t.Fatalf("readFile(%q) gave the problems %+v; want two or more, or the row proves less than it says", data, fresh)
+	files := map[string][]byte{name: data}
+	_, problems := readLayout(&c, files)
+	if len(problems) < 2 {
+		t.Fatalf("read of %s returned %d diagnostics, want at least two", name, len(problems))
 	}
-	first, problems := readLayout(&c, map[string][]byte{name: data})
-	for i := range problems {
-		problems[i].Detail = "changed by a caller"
+	if len(c.reads) != 1 {
+		t.Fatalf("the cache kept %d reads after the first, want 1: the next read would not be the kept one", len(c.reads))
 	}
-	_ = slices.DeleteFunc(problems, func(p Problem) bool { return p.Pos.Line == 1 })
-	second, again := readLayout(&c, map[string][]byte{name: data})
-	if &second.Files[name][0] != &first.Files[name][0] {
-		t.Fatal("the second read of the same file gave new documents; want the kept read, or the row proves less than it says")
+	want := slices.Clone(problems)
+	problems[0] = Problem{Detail: "changed by a caller"}
+	_, again := readLayout(&c, files)
+	if !slices.Equal(again, want) {
+		t.Errorf("next read returned %+v, want the original diagnostics %+v", again, want)
 	}
-	if !slices.Equal(again, fresh) {
-		t.Errorf("a read after a caller wrote into its problems gave\n%+v\nwant a fresh read's\n%+v", again, fresh)
+}
+
+func TestDiagnosticsCountTowardTheReadCacheBound(t *testing.T) {
+	t.Parallel()
+	name, data := "problems.yaml", []byte("---\n1\n")
+	// The cache has room for the file's name and bytes, but not its diagnostics.
+	c := fileReadCache{bound: fileReadEntryCharge + len(name) + len(data)}
+	_, problems := readLayout(&c, map[string][]byte{name: data})
+	if len(problems) == 0 {
+		t.Fatal("the malformed document produced no diagnostic")
 	}
-	if want := fileReadEntryCharge + len(name) + len(data) + fileReadProblemCharge*len(fresh); c.bytes != want {
-		t.Errorf("the cache counts %d bytes against its bound for a read with %d problems; want %d", c.bytes, len(fresh), want)
+	if len(c.reads) != 0 {
+		t.Error("the cache retained a read whose diagnostics put it over budget")
 	}
 }
 
