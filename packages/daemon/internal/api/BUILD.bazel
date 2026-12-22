@@ -130,6 +130,7 @@ go_library(
         "contract_20261221143320_live-launches-complete.go",
         "contract_20261221154702_working-copy-command.go",
         "contract_20261222014317_merge-report.go",
+        "contract_20261222102342_close-checks-not-passing.go",
         "contracts.go",
         "controller.go",
         "controller_notice.go",
