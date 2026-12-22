@@ -1002,6 +1002,16 @@ theorem report_pending_auxiliary {s : State} {t : Core.Time} {r : Report}
     · navigate [↓ite_serves hs, Fresh.bools hs.1, beq_eq_false_iff_ne.mpr ha, hr, hd, hf, hp']
     · simp [NoAuxiliaryReport, hr, hd] at hx
 
+theorem report_auxiliary_shape {s : State} {t : Core.Time} {r : Report} (h : AuxiliaryRoute s r) :
+    (∃ run read, AuxiliaryReport s r run read ∧ run.task = r.task ∧
+      report s t r = completeAuxiliary { s, effects := [], «at» := t } run read r) ∨
+    ∃ code words, report s t r = refuse { s, effects := [], «at» := t } 409 code words := by
+  obtain ⟨hs, ha, ⟨run, read, hx⟩ | ⟨hx, hf, hp⟩⟩ := h
+  · by_cases hm : run.task = r.task
+    · exact Or.inl ⟨run, read, hx, hm, report_auxiliary hs ha hx hm⟩
+    · exact Or.inr ⟨_, _, report_auxiliary_other_task hs ha hx hm⟩
+  · exact Or.inr ⟨_, _, report_pending_auxiliary hs ha hx hf hp⟩
+
 theorem report_noTask {s : State} {t : Core.Time} {r : Report}
     (h : Serves s r ∧ (r.role = Architect ∨
       NoAuxiliaryReport s r ∧ ((taskIndex s.tasks (scopeTask s r)).2 = false ∨

@@ -373,7 +373,8 @@ theorem report_afterTaken {s : State} {t : Core.Time} {r : Report} (h : Taken s 
     simp only [Case.late, fc, Bool.true_and] at l3 l4
     simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, report, afterTaken,
       takenSt, keptOf, worked, ended, carried, completedRow, deferredRead, ratedRow, Case.late]
-    simp only [↓ite_serves hJ.1.1.1, ↓ite_worker fw1 fw2, ↓ite_entry hJ.entry_bools, ↓ite_return l2,
+    simp only [↓ite_serves hJ.1.1.1, ↓no_auxiliary_route hJ.1.1.noAuxiliary, hJ.1.1.notPending,
+      ↓ite_worker fw1 fw2, ↓ite_entry hJ.entry_bools, ↓ite_return l2,
       Bool.false_eq_true, ↓reduceIte, Bool.not_true, Bool.not_false, Bool.true_and,
       Bool.and_true, Bool.false_and, Bool.and_false, Bool.true_or, Bool.or_true, Bool.false_or, Bool.or_false,
       Bool.and_self, bne_self_eq_false, Id.run_pure, f0, g1, g2, g3, fc, l1, l3, l4, l5, l6, fwk]
@@ -383,7 +384,8 @@ theorem report_afterTaken {s : State} {t : Core.Time} {r : Report} (h : Taken s 
     simp only [Case.late, fc, Bool.false_and, Bool.not_false, Bool.true_and] at l3 l4
     simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, report, afterTaken,
       takenSt, keptOf, worked, ended, carried, completedRow, deferredRead, ratedRow, Case.late]
-    simp only [↓ite_serves hJ.1.1.1, ↓ite_worker fw1 fw2, ↓ite_entry hJ.entry_bools, ↓ite_return l2,
+    simp only [↓ite_serves hJ.1.1.1, ↓no_auxiliary_route hJ.1.1.noAuxiliary, hJ.1.1.notPending,
+      ↓ite_worker fw1 fw2, ↓ite_entry hJ.entry_bools, ↓ite_return l2,
       Bool.false_eq_true, ↓reduceIte, Bool.not_true, Bool.not_false, Bool.true_and,
       Bool.and_true, Bool.false_and, Bool.and_false, Bool.true_or, Bool.or_true, Bool.false_or, Bool.or_false,
       Bool.and_self, bne_self_eq_false, Id.run_pure, f0, g1, g2, g3, fc, l1, l3, l4, l5, l6, fwk, hlf]
@@ -1460,7 +1462,8 @@ theorem clause_fenced {s : State} {t : Core.Time} {r : Report} (h : Fenced s r) 
   have hF' : (mergedForwardRefusal s (Case.task s r) r (Case.reported s r) true).2 = true := by
     simpa only [ForwardFenced, fc] using hF
   have hrep : ∃ w, report s t r = refuseSpent { s, effects := [], «at» := t } r "HANDOFF_HEAD_MERGED_FORWARD" w := by
-    navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hnw', hl, hF']
+    navigate [↓ite_serves hJ.1.1.1, ↓no_auxiliary_route hJ.1.1.noAuxiliary, hJ.1.1.notPending,
+      ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hnw', hl, hF']
     exact ⟨_, rfl⟩
   obtain ⟨w, hw'⟩ := hrep
   rw [hw']
@@ -1490,8 +1493,8 @@ theorem clause_attestRefused {s : State} {t : Core.Time} {r : Report} (h : Attes
           (lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r)).2.1
         (attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r true
           (lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r)).2.2 := by
-      navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hnw', hl, hF',
-        hAt']
+      navigate [↓ite_serves hJ.1.1.1, ↓no_auxiliary_route hJ.1.1.noAuxiliary, hJ.1.1.notPending,
+        ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hnw', hl, hF', hAt']
     rw [hrep]
     simp only [Case.late, fc, Bool.true_and]
     exact refused_refuse s t _ _ _
@@ -1504,8 +1507,8 @@ theorem clause_attestRefused {s : State} {t : Core.Time} {r : Report} (h : Attes
     have hrep : report s t r = refuse { s, effects := [], «at» := t } 409
         (attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r false false).2.1
         (attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r false false).2.2 := by
-      navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hlf, hnw', hl,
-        hF', hAt']
+      navigate [↓ite_serves hJ.1.1.1, ↓no_auxiliary_route hJ.1.1.noAuxiliary, hJ.1.1.notPending,
+        ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hlf, hnw', hl, hF', hAt']
     rw [hrep]
     simp only [Case.late, fc, Bool.false_and]
     exact refused_refuse s t _ _ _
@@ -1538,7 +1541,8 @@ theorem clause6 {s : State} {t : Core.Time} {r : Report} (_h : Invalid s r) : In
     have fe := hJ.entry_bools
     have fc : Case.current s r = false := Bool.eq_false_iff.mpr hc
     have hl' : leftItsPhase s (Case.task s r) (Case.row s r) (Case.entry s r) r = false := Bool.eq_false_iff.mpr hlf
-    navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, f0, g1, g2, g3, fwk, fc, hl']
+    navigate [↓ite_serves hJ.1.1.1, ↓no_auxiliary_route hJ.1.1.noAuxiliary, hJ.1.1.notPending,
+      ↓ite_entry fe, f0, g1, g2, g3, fwk, fc, hl']
     exact refused_spent s t r _ _
   -- the acceptance report guard (INFRA-3570 S4): the report would write an acceptance's row
   · have f0 := Fresh.bools hJ.1.1.1.1
@@ -1549,11 +1553,13 @@ theorem clause6 {s : State} {t : Core.Time} {r : Report} (_h : Invalid s r) : In
     have hwa' : writesAcceptance s (Case.task s r) (Case.row s r) = true := hwa
     by_cases hc : Current s r
     · have fc : Case.current s r = true := hc
-      navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, f0, g1, g2, g3, fwk, fc, hwa']
+      navigate [↓ite_serves hJ.1.1.1, ↓no_auxiliary_route hJ.1.1.noAuxiliary, hJ.1.1.notPending,
+        ↓ite_entry fe, f0, g1, g2, g3, fwk, fc, hwa']
       exact refused_spent s t r _ _
     · have fc : Case.current s r = false := Bool.eq_false_iff.mpr hc
       have hlf' : leftItsPhase s (Case.task s r) (Case.row s r) (Case.entry s r) r = true := hcl.resolve_left hc
-      navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, f0, g1, g2, g3, fwk, fc, hlf', hwa']
+      navigate [↓ite_serves hJ.1.1.1, ↓no_auxiliary_route hJ.1.1.noAuxiliary, hJ.1.1.notPending,
+        ↓ite_entry fe, f0, g1, g2, g3, fwk, fc, hlf', hwa']
       exact refused_spent s t r _ _
   -- rule 11: the tree lingers
   · have f0 := Fresh.bools hJ.1.1.1.1
@@ -1563,11 +1569,13 @@ theorem clause6 {s : State} {t : Core.Time} {r : Report} (_h : Invalid s r) : In
     have fe := hJ.entry_bools
     by_cases hc : Current s r
     · have fc : Case.current s r = true := hc
-      navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, f0, g1, g2, g3, fwk, fc, hl]
+      navigate [↓ite_serves hJ.1.1.1, ↓no_auxiliary_route hJ.1.1.noAuxiliary, hJ.1.1.notPending,
+        ↓ite_entry fe, f0, g1, g2, g3, fwk, fc, hl]
       exact refused_spent s t r _ _
     · have fc : Case.current s r = false := Bool.eq_false_iff.mpr hc
       have hlf' : leftItsPhase s (Case.task s r) (Case.row s r) (Case.entry s r) r = true := hcl.resolve_left hc
-      navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, f0, g1, g2, g3, fwk, fc, hlf', hl]
+      navigate [↓ite_serves hJ.1.1.1, ↓no_auxiliary_route hJ.1.1.noAuxiliary, hJ.1.1.notPending,
+        ↓ite_entry fe, f0, g1, g2, g3, fwk, fc, hlf', hl]
       exact refused_spent s t r _ _
   -- rule 13: the return refused
   · have f0 := Fresh.bools hJ.1.1.1.1
@@ -1578,11 +1586,13 @@ theorem clause6 {s : State} {t : Core.Time} {r : Report} (_h : Invalid s r) : In
     obtain ⟨hp, hw⟩ := returnBool hRet
     by_cases hc : Current s r
     · have fc : Case.current s r = true := hc
-      navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, f0, g1, g2, g3, fwk, fc, hl, hp, hw]
+      navigate [↓ite_serves hJ.1.1.1, ↓no_auxiliary_route hJ.1.1.noAuxiliary, hJ.1.1.notPending,
+        ↓ite_entry fe, f0, g1, g2, g3, fwk, fc, hl, hp, hw]
       exact refused_spent s t r _ _
     · have fc : Case.current s r = false := Bool.eq_false_iff.mpr hc
       have hlf' : leftItsPhase s (Case.task s r) (Case.row s r) (Case.entry s r) r = true := hcl.resolve_left hc
-      navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, f0, g1, g2, g3, fwk, fc, hlf', hl, hp, hw]
+      navigate [↓ite_serves hJ.1.1.1, ↓no_auxiliary_route hJ.1.1.noAuxiliary, hJ.1.1.notPending,
+        ↓ite_entry fe, f0, g1, g2, g3, fwk, fc, hlf', hl, hp, hw]
       exact refused_spent s t r _ _
   -- rule 14a: the merge forward's fence, which reads only a current report
   · by_cases hc : Current s r
@@ -1611,8 +1621,8 @@ theorem clause6 {s : State} {t : Core.Time} {r : Report} (_h : Invalid s r) : In
             r.body == "") = true := by
           rw [takes_bool.mpr hT]; simpa only [Bool.true_and, beq_iff_eq] using hb
         simp only [hT, ↓reduceIte]
-        navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hl,
-          hF', hAt', hb']
+        navigate [↓ite_serves hJ.1.1.1, ↓no_auxiliary_route hJ.1.1.noAuxiliary, hJ.1.1.notPending,
+          ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hl, hF', hAt', hb']
         exact refused_refuse s t _ _ _
       · have hb1 : ((handoffOf (Case.reported s r)).fst != "" && (handoffOf (Case.reported s r)).snd == r.role &&
             r.body == "") = false := by rw [takes_false hT]; rfl
@@ -1620,8 +1630,8 @@ theorem clause6 {s : State} {t : Core.Time} {r : Report} (_h : Invalid s r) : In
             r.body != "") = true := by
           rw [takes_false hT]; simpa only [Bool.not_false, Bool.true_and, bne_iff_ne] using hb
         simp only [hT, ↓reduceIte]
-        navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hl,
-          hF', hAt', hb1, hb2]
+        navigate [↓ite_serves hJ.1.1.1, ↓no_auxiliary_route hJ.1.1.noAuxiliary, hJ.1.1.notPending,
+          ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hl, hF', hAt', hb1, hb2]
         exact refused_refuse s t _ _ _
     · have fc : Case.current s r = false := Bool.eq_false_iff.mpr hc
       have hlf' : leftItsPhase s (Case.task s r) (Case.row s r) (Case.entry s r) r = true := hcl.resolve_left hc
@@ -1636,8 +1646,8 @@ theorem clause6 {s : State} {t : Core.Time} {r : Report} (_h : Invalid s r) : In
             r.body == "") = true := by
           rw [takes_bool.mpr hT]; simpa only [Bool.true_and, beq_iff_eq] using hb
         simp only [hT, ↓reduceIte]
-        navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hlf', hl,
-          hF', hAt', hb']
+        navigate [↓ite_serves hJ.1.1.1, ↓no_auxiliary_route hJ.1.1.noAuxiliary, hJ.1.1.notPending,
+          ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hlf', hl, hF', hAt', hb']
         exact refused_refuse s t _ _ _
       · have hb1 : ((handoffOf (Case.reported s r)).fst != "" && (handoffOf (Case.reported s r)).snd == r.role &&
             r.body == "") = false := by rw [takes_false hT]; rfl
@@ -1645,8 +1655,8 @@ theorem clause6 {s : State} {t : Core.Time} {r : Report} (_h : Invalid s r) : In
             r.body != "") = true := by
           rw [takes_false hT]; simpa only [Bool.not_false, Bool.true_and, bne_iff_ne] using hb
         simp only [hT, ↓reduceIte]
-        navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hlf', hl,
-          hF', hAt', hb1, hb2]
+        navigate [↓ite_serves hJ.1.1.1, ↓no_auxiliary_route hJ.1.1.noAuxiliary, hJ.1.1.notPending,
+          ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hlf', hl, hF', hAt', hb1, hb2]
         exact refused_refuse s t _ _ _
 
 
