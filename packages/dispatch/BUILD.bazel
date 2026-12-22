@@ -1237,8 +1237,8 @@ test_suite(
     )
 ]
 
-# These profiles run through the declared Bun install, app and PostgreSQL tree. Chromium also
-# comes from its Bazel runtime. The Firefox and WebKit profiles still use the browser image.
+# These profiles run through the declared Bun install, app, PostgreSQL tree and browser. Each
+# browser tool sets PLAYWRIGHT_BROWSERS_PATH, so a profile launches the browser Bazel declares.
 _SEALED_BROWSER_DATA = _BUILT_DATA + [
     _RUN_IDENTITY_DATA,
     ":e2e_harness_data",
@@ -1326,17 +1326,20 @@ bun_script_test(
         "e2e/sealed-browser-run.sh",
         "firefox-alone",
     ],
-    data = _SEALED_BROWSER_DATA + _CLOCK_BROWSER_SPECS + ["//:dispatch_browser_runtime_inputs"],
+    data = _SEALED_BROWSER_DATA + _CLOCK_BROWSER_SPECS,
     directory = "packages/dispatch",
-    env_inherit = _SEALED_BROWSER_ENV + ["PLAYWRIGHT_BROWSERS_PATH"],
+    env_inherit = _SEALED_BROWSER_ENV,
     overlay = API_GENERATED,
     tags = [
-        "browser",
         "cpu:16",
         "e2e-project:firefox-alone",
         "exclusive-if-local",
+        "x86_64",
     ],
-    tools = ["postgresql_server"],
+    tools = [
+        "playwright_firefox",
+        "postgresql_server",
+    ],
 )
 
 bun_script_test(
@@ -1354,17 +1357,20 @@ bun_script_test(
         "e2e/sealed-browser-run.sh",
         "webkit-alone",
     ],
-    data = _SEALED_BROWSER_DATA + _CLOCK_BROWSER_SPECS + ["//:dispatch_browser_runtime_inputs"],
+    data = _SEALED_BROWSER_DATA + _CLOCK_BROWSER_SPECS,
     directory = "packages/dispatch",
-    env_inherit = _SEALED_BROWSER_ENV + ["PLAYWRIGHT_BROWSERS_PATH"],
+    env_inherit = _SEALED_BROWSER_ENV,
     overlay = API_GENERATED,
     tags = [
-        "browser",
         "cpu:16",
         "e2e-project:webkit-alone",
         "exclusive-if-local",
+        "x86_64",
     ],
-    tools = ["postgresql_server"],
+    tools = [
+        "playwright_webkit",
+        "postgresql_server",
+    ],
 )
 
 # The multiprocess job (the full lane), against the harness's Postgres in Docker

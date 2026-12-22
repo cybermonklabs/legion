@@ -721,7 +721,8 @@ The sign-in spec stays in `//packages/dispatch:e2e_multiprocess`, whose sign-in 
 ### The alone and embedder targets
 
 The Chromium alone, Chromium bus and counting embedder targets use Bazel's Chromium and PostgreSQL.
-The Firefox and WebKit alone targets also use Bazel's PostgreSQL. Their browsers still come from the browser image.
+The Firefox and WebKit alone targets use Bazel's Firefox and WebKit, with the same PostgreSQL.
+No browser comes from the machine or the browser image.
 For these five targets, `e2e/name-files.sh` binds declared files over `/etc/hosts` and `/etc/resolv.conf` inside the test. It fails before launching Playwright if the bind does not take effect.
 Bazel stores the Playwright report and traces in the target's `test.outputs`, not in the checkout or the workflow's temporary directory.
 
