@@ -18,15 +18,13 @@ A subtest of a serial test may still run in parallel.
 A test that runs itself again alone (`internal/alonetest`) is serial in both runs: the run that starts the other only waits, so one marker holds for both.
 go test starts no parallel test until every serial one has run, so a test with neither the call nor the comment runs alone for no reason, as 46 of `internal/daemon`'s did by 2026-11-25.
 
-Each package checks itself: its `TestEveryTestCallsParallelOrSaysWhyNot` (`parallel_rule_test.go`, or the file that declares `TestMain` in eight daemon packages:
-`main_test.go`, and `workspace_test.go` in `internal/workspace`) calls `packages/envoy/testparallel`'s `Require`, which reads every `_test.go` file of the package and fails naming each test that breaks the rule, and how.
+Packages that still have a source guard call `packages/envoy/testparallel`'s `Require` from `TestEveryTestCallsParallelOrSaysWhyNot`.
+It reads each `_test.go` file and reports tests that do not follow the convention.
 This includes every build, regardless of the files' build constraints.
 The daemon module's and the envoy-infra module's packages call the same check, since each module requires this one.
 A package whose files of other builds do not keep the rule holds one build's files to it with `RequireTag` instead.
 `RequireTag` reads only the `_test.go` files whose `//go:build` line is that tag alone, which are the files whose tests the tag's Bazel target runs: the tagged-tests wrapper selects them the same way (`TaggedFilter` in `tools/bazelci/cmd/tagged-tests/tagged.go`).
 It fails naming each file whose constraint names the tag in another shape, since the wrapper refuses such a file.
-A package that comes to run its tests beside each other adds only its own rule test.
-It calls `Require` for the whole package or `RequireTag` for one tag's files.
 
 `cmd/dispatch`'s `TestEveryMemoryTestCallsParallelOrSaysWhyNot` (`parallel_rule_memory_test.go`) calls `RequireTag` with the tag `memory`.
 That test is one of those files, so it runs in the tag's Bazel target, `//packages/envoy/cmd/dispatch:dispatch_memory_test`.
