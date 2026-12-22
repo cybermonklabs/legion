@@ -302,15 +302,20 @@ func TestTwoLostDurablesRemakeUnderIndependentPoolMarks(t *testing.T) {
 	if err := lock.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	testwait.Eventually(t, "both lost consumers were remade and intake still runs", func() bool {
+	testwait.Eventually(t, "both replacement consumers are open and fetching", func() bool {
 		select {
 		case err := <-done:
 			t.Fatalf("intake stopped before remaking both durables: %v", err)
 		default:
 		}
-		for physical, old := range names {
-			current, err := stream.Consumer(ctx, physical)
-			if err != nil || !current.CachedInfo().Created.After(old) {
+		// JetStream can report a new durable before its epoch is bound. Wait for the daemon
+		// to register the replacement fetch before canceling its database context.
+		consumers.mu.Lock()
+		defer consumers.mu.Unlock()
+		for _, kind := range []durableKind{githubDurable, wakeDurable} {
+			d := consumers.durables[kind]
+			info := d.consumer.CachedInfo()
+			if !info.Created.After(names[d.name]) || d.gate.stop == nil {
 				return false
 			}
 		}
