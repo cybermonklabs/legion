@@ -330,9 +330,13 @@ func (b *planBackend) visibleIssues(ctx context.Context, keys []string) (map[str
 }
 
 // Use the ordinary issue row projection, but gate the row in the SQL that reads it.
-// The public detail GET on this base does not itself enforce project visibility.
-var goingPlanIssueRow = issueRowSelect(`select $1::text as key`, `, `+issueRowLinksColumn,
-	`i.key = $1 and `+access.IssueProjectClause("i.key", "$2"), issueAdvancesTerms, issueComponentsTerms, ``, false)
+// Assemble the same live projection from SQL fragments so the keyed-write rule can
+// see the statement. The detail GET does not enforce this project predicate.
+var goingPlanIssueRow = issueRowCTEsStart + `select $1::text as key),
+		` + issueAdvancesTerms + `,
+		` + issueComponentsTerms + issueRowCTEsEnd + issueRowLiveColumns + issueProgressColumnsUnread +
+	issueRowColumnsAfterProgress + `, ` + issueRowLinksColumn + issueRowFrom + issueRowJoins +
+	`i.key = $1 and ` + access.IssueProjectClause("i.key", "$2") + "\n\t"
 
 func (b *planBackend) issue(ctx context.Context, ref string) (model.Issue, error) {
 	if issue, ok := b.issues[ref]; ok {
