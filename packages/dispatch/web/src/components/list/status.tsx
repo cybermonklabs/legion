@@ -219,3 +219,22 @@ export function StatusBadge({ status }: { status: string }): ReactNode {
     </span>
   );
 }
+
+/** A compact status mark beside an issue key and title. */
+export function StatusDot({ status, testId }: { status: string; testId?: string }): ReactNode {
+  const words = statusText(status);
+  return (
+    <>
+      <span
+        aria-hidden="true"
+        className={`size-2 shrink-0 rounded-full bg-current ${statusTone(status)}`}
+        data-list-form="dot"
+        data-list-part="status"
+        data-status={status}
+        data-testid={testId}
+        title={words}
+      />
+      <span className="sr-only">{words}</span>
+    </>
+  );
+}

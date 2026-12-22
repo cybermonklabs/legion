@@ -1,0 +1,33 @@
+kind: Added
+body: >-
+  The daemon publishes each task attestation to Dispatch. Each write of
+  `task_attestations`, and each attestation a carried plan copies to a new
+  generation, queues an `attestation_record` outbox row, and the rows of one
+  attestation go out in the order they were made. The row names the attesting
+  run's step record and every field of the attestation, and is sent to
+  `PUT /api/v1/issues/{key}/attestations/{generation}/{task}/{attester}/{place}`.
+  Each plan record also carries each task's `attesters`: the steps whose attested
+  inputs hold the task, computed by the engine's own rule, `[]` where none is
+  required. A run that takes no task attestations, or has no stored plan,
+  publishes no attesters, which Dispatch reads as not recorded, so the check will
+  fail its pull requests closed for as long as the run stands. At each boot the
+  daemon queues the attestations of each open run that no queued row writes, so
+  an attestation an earlier release wrote reaches Dispatch at the first boot. No
+  repository may require Dispatch's check of a pull request for a project until
+  that project's daemon runs this release and has written the plan of each run
+  that check gates: a run whose plan an earlier release wrote has no attesters in
+  Dispatch until Legion takes a later version of its plan. No repository may
+  require the check for a project while a run of that project without task
+  attestations (`run_retros.task_attestations` false, or no plan rows) is open.
+  Do not require the check while a project's open plans or `default_steps` leave
+  an implementation task without an attesting step: `[]` does not require a
+  verdict. Stop requiring the check before rolling the daemon back, because
+  the previous release does not publish revocations to Dispatch.
+  Do not require the check until replacing a task cannot reuse an earlier
+  verdict and replay cannot attach a verdict to a different role's step record.
+  The rollback deletes the project's queued attestation rows and strips
+  `attesters` from its queued plan rows
+  (docs/rollbacks/sections/rolling-back-the-release-that-publishes-attestations.md).
+time: 2026-12-20T08:27:49Z
+custom:
+    Issue: INFRA-3570-attestation-record
