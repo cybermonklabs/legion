@@ -17,9 +17,10 @@
 //
 // A call's charge holds the whole reply bound its caller reserves, since the reply's length is
 // not known until the reply ends; the provider itself counts only the tokens a call used. So once
-// a call ends, its caller settles the charge to the tokens the provider reported the call used
-// (Reservation.Settle): the unused rest goes back to the limiters at once, and the calls waiting on
-// them go as soon as it serves them, rather than when the limiters refill.
+// a call ends and its provider reported the tokens it used, its caller settles the charge to that
+// count (Reservation.Settle): the unused rest goes back to the limiters at once, and the calls
+// waiting on them go as soon as it serves them, rather than when the limiters refill. A call whose
+// provider reported no use keeps its whole charge.
 //
 // A call waits in the line of each of its limiters. Each limiter gives the call its tokens as soon
 // as it serves the call and every call before it in its line, and keeps them for the call while it
