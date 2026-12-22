@@ -202,7 +202,7 @@ func Blocked(rows map[string]Row, issues []record.Issue, line []record.LineEntry
 			add(record.BlockedIssue{Issue: issue.Key, BlockedBy: waits})
 		}
 		if waits := facts.SignOffChildWaits[issue.Key]; len(waits) > 0 {
-			add(issue.Key, waits)
+			add(record.BlockedIssue{Issue: issue.Key, BlockedBy: waits})
 		}
 	}
 	for _, row := range more {
