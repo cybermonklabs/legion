@@ -17,5 +17,7 @@ var _ = declareSettingGroup(settingGroup{
 				"List a project only after it requires proven sessions and each daemon that writes to it accepts an architect's `todo` for an unstarted child. Before adding a project, stop or scale to zero every process that serves the earlier setting. With one replica, the `envoy-infra:gcp:Dispatch` component's `Recreate` strategy does this. Removing a project does not require stopping the old processes first. Dispatch refuses startup if a key is invalid or names a project that does not exist."},
 		{Name: "DISPATCH_CREATE_TASK_PULL_REQUEST", Default: "off", Required: "no",
 			Description: "Set to `on` to let Dispatch introduce `pull_request` into a plan that holds none. With `off` or unset, stored values remain readable and edits can keep them. In production, enable only after every daemon that reads plans from this Dispatch runs a release that reads the attribute. Restart Dispatch to apply the setting. Any other value refuses startup."},
+		{Name: "DISPATCH_CREATE_TASK_QUALIFIED_NEEDS", Default: "off", Required: "no",
+			Description: "Set to `on` to let a structured write introduce a task's `needs` on another issue in the same issue tree. With `off` or unset, stored needs remain readable and edits can keep them. In production, enable only after every daemon that reads plans from this Dispatch runs a release that supports qualified needs. Restart Dispatch to apply the setting. Any other value refuses startup."},
 	},
 })

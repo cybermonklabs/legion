@@ -74,16 +74,17 @@ func (e Element) Versions() (BlockElementVersions, bool) {
 // side, and published by storing one pointer (install), so nothing in it is written after it is
 // stored.
 type compiledManifest struct {
-	schema                BlockSchema
-	types                 map[string]BlockTypeSchema
-	waitingTypes          map[string]bool
-	waitingOrder          []string
-	nodes                 map[string]bool
-	marks                 map[string]bool
-	versions              map[Element]BlockElementVersions
-	uncreatable           map[Element]bool
-	creatable             int
-	taskPullRequestStaged bool
+	schema                   BlockSchema
+	types                    map[string]BlockTypeSchema
+	waitingTypes             map[string]bool
+	waitingOrder             []string
+	nodes                    map[string]bool
+	marks                    map[string]bool
+	versions                 map[Element]BlockElementVersions
+	uncreatable              map[Element]bool
+	creatable                int
+	taskPullRequestStaged    bool
+	taskQualifiedNeedsStaged bool
 	// linkKinds is the edge kinds the manifest's `block[]` attributes make, sorted (LinkKinds),
 	// and pointerAttributes maps each typed block declaring such an attribute to those
 	// attributes' names, sorted.
@@ -133,10 +134,13 @@ func (m *compiledManifest) install() {
 
 // InstallOptions are the deployment's write restrictions. They do not change what a build reads.
 type InstallOptions struct {
-	StageTaskPullRequest bool
+	StageTaskPullRequest    bool
+	StageTaskQualifiedNeeds bool
 }
 
 var taskPullRequestElement = Element{Kind: AttributeElement, Block: "plan_task", Name: "pull_request"}
+
+const taskQualifiedNeedsAttribute = "needs"
 
 func Install(value BlockSchema) error {
 	return (InstallOptions{}).Install(value)
@@ -155,10 +159,7 @@ func (options InstallOptions) Install(value BlockSchema) error {
 	if built := embedded.schema.Version; value.Version > built {
 		value = asOfVersion(value, built)
 	}
-	var taskPullRequestStaged bool
-	if options.StageTaskPullRequest {
-		value, taskPullRequestStaged = stageTaskPullRequest(value)
-	}
+	value, taskPullRequestStaged := options.stageTaskWrites(value)
 	value.Nodes, value.Marks = embeddedElements()
 	// The value is compiled from its encoding, which is also what SchemaJSON serves, so the
 	// manifest compileManifest normalizes in place shares no slice with value's caller.
@@ -171,31 +172,52 @@ func (options InstallOptions) Install(value BlockSchema) error {
 		return fmt.Errorf("block schema: %w", err)
 	}
 	compiled.taskPullRequestStaged = taskPullRequestStaged
+	compiled.taskQualifiedNeedsStaged = options.StageTaskQualifiedNeeds
 	compiled.install()
 	return nil
 }
 
-// stageTaskPullRequest leaves the attribute readable and keeps it out of the editor's creation
-// choices. The setting is specific to this attribute, not a ceiling on a later schema version.
-func stageTaskPullRequest(value BlockSchema) (BlockSchema, bool) {
+// stageTaskWrites moves only the effective creation thresholds. Their read versions and the
+// installed schema version stay the same.
+func (options InstallOptions) stageTaskWrites(value BlockSchema) (BlockSchema, bool) {
+	if !options.StageTaskPullRequest && !options.StageTaskQualifiedNeeds {
+		return value, false
+	}
+	var pullRequestStaged bool
 	for i, typ := range value.Types {
 		if typ.Name != taskPullRequestElement.Block {
 			continue
 		}
+		cloned := false
 		for j, attr := range typ.Attributes {
-			if attr.Name != taskPullRequestElement.Name {
+			switch attr.Name {
+			case taskPullRequestElement.Name:
+				if !options.StageTaskPullRequest {
+					continue
+				}
+				pullRequestStaged = true
+				if attr.CreatableSince > value.Version {
+					continue
+				}
+				attr.CreatableSince = value.Version + 1
+			case taskQualifiedNeedsAttribute:
+				if !options.StageTaskQualifiedNeeds || attr.IssueTreeCreatableSince == 0 || attr.IssueTreeCreatableSince > value.Version {
+					continue
+				}
+				attr.IssueTreeCreatableSince = value.Version + 1
+			default:
 				continue
 			}
-			if attr.CreatableSince <= value.Version {
+			if !cloned {
 				value.Types = slices.Clone(value.Types)
 				value.Types[i].Attributes = slices.Clone(typ.Attributes)
-				value.Types[i].Attributes[j].CreatableSince = value.Version + 1
+				cloned = true
 			}
-			return value, true
+			value.Types[i].Attributes[j] = attr
 		}
 		break
 	}
-	return value, false
+	return value, pullRequestStaged
 }
 
 // asOfVersion is value as a build of version reads it: at that version, holding each typed

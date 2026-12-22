@@ -58,7 +58,7 @@ function versionsOf(element: BlockElementVersions): { creatable: number; since: 
 // R is the newest `since` among elements this page may create, not the manifest's version. At 23
 // it is 20, the task's pull_request; a page of 22 has 18, check's branches. The task's issue, size,
 // plan_role and ci_repo, read from earlier versions, are created from 19 too, and the task's
-// attests and workspace, read from 20 and 22, are created from 24.
+// attests and workspace, read from 20 and 22, are created from 25.
 // Removing the newest element the page creates drops R to the next one's `since`.
 test("the compiled manifest creates the task's size and issue, plan_role, ci_repo and branches from 19", () => {
   expect(compiledBlockSchema.nodes?.map(({ name }) => name)).toContain("paragraph");
@@ -73,7 +73,7 @@ test("the compiled manifest creates the task's size and issue, plan_role, ci_rep
     "plan_role",
   ]);
   const version = compiledBlockSchema.version;
-  expect(version).toBe(23);
+  expect(version).toBe(24);
   const task = compiledBlockSchema.types.find(({ name }) => name === "plan_task");
   const merges = task?.attributes.merges;
   const owner = task?.attributes.owner;
@@ -124,8 +124,8 @@ test("the compiled manifest creates the task's size and issue, plan_role, ci_rep
   expect(versionsOf(ciRepo)).toEqual({ creatable: 19, since: 14 });
   expect(versionsOf(branches)).toEqual({ creatable: 19, since: 18 });
   // The manifest stages two elements, each created only after this version: the task's attests
-  // and workspace, from 24, in the attributes' order. The issue-tree form of needs stages apart
-  // (issue_tree_creatable_since).
+  // and workspace, from 25, in the attributes' order. The structured writer's issue-tree scope
+  // (issue_tree_creatable_since) is separate from an attribute's creation version.
   const creatableVersions = [
     ...(compiledBlockSchema.nodes ?? []),
     ...(compiledBlockSchema.marks ?? []),
@@ -137,7 +137,7 @@ test("the compiled manifest creates the task's size and issue, plan_role, ci_rep
       ]),
     ]),
   ].map((element) => versionsOf(element).creatable);
-  expect(creatableVersions.filter((creates) => creates > version)).toEqual([24, 24]);
+  expect(creatableVersions.filter((creates) => creates > version)).toEqual([25, 25]);
   const withoutBranches = (schema: BlockSchema): BlockSchema =>
     withoutAttributes(schema, "check", ["branches"]);
   const withoutCIRepo = (schema: BlockSchema): BlockSchema =>
@@ -260,7 +260,7 @@ test("the compiled manifest creates the task's size and issue, plan_role, ci_rep
   );
 });
 
-test("the task's pull_request raises the page's creation version at 23, its attests and workspace at 24", () => {
+test("the task's pull_request raises the page's creation version at 23, its attests and workspace at 25", () => {
   const task = compiledBlockSchema.types.find(({ name }) => name === "plan_task");
   expect(task?.attributes.pull_request).toMatchObject({
     kind: "string",
@@ -272,18 +272,18 @@ test("the task's pull_request raises the page's creation version at 23, its atte
     scope: "document",
     targets: ["plan_task"],
     since: 20,
-    creatable_since: 24,
+    creatable_since: 25,
   });
   expect(task?.attributes.workspace).toEqual({
     kind: "enum",
     choices: ["issue", "worktree", "pod"],
     since: 22,
-    creatable_since: 24,
+    creatable_since: 25,
   });
   expect(schemaCreatable({ ...compiledBlockSchema, version: 20 })).toBe(18);
   expect(schemaCreatable({ ...compiledBlockSchema, version: 22 })).toBe(18);
   expect(schemaCreatable(compiledBlockSchema)).toBe(20);
-  expect(schemaCreatable({ ...compiledBlockSchema, version: 24 })).toBe(22);
+  expect(schemaCreatable({ ...compiledBlockSchema, version: 25 })).toBe(22);
 });
 test("an element the page creates counts toward its creatable version, one it only reads does not", () => {
   expect(schemaCreatable(withFutureBlock(true))).toBe(compiledBlockSchema.version + 1);

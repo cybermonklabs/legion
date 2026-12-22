@@ -1,0 +1,8 @@
+kind: Added
+body: >-
+  Dispatch's document-writing commands describe qualified `needs`: a task can name work in another
+  issue of the same tree when Dispatch serves block schema 24 or later and the deployment enables
+  qualified needs. The help also states that `attests` and `workspace` stay staged at schema 25.
+time: 2026-12-22T11:37:28Z
+custom:
+  Issue: INFRA-3570

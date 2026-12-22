@@ -34,6 +34,7 @@ type issueTreePolicy uint8
 const (
 	issueTreeDisabled issueTreePolicy = iota
 	issueTreeStaged
+	issueTreeDeploymentOff
 	issueTreeWritable
 )
 
@@ -85,9 +86,13 @@ func BlockPointers(tree *Node) []BlockPointer {
 			declared := typ.Attributes.Get(name)
 			policy := issueTreeDisabled
 			if version := declared.IssueTreeCreatableSince; version > 0 {
-				policy = issueTreeStaged
-				if version <= manifest.schema.Version {
+				switch {
+				case manifest.taskQualifiedNeedsStaged && node.Type == taskPullRequestElement.Block && name == taskQualifiedNeedsAttribute:
+					policy = issueTreeDeploymentOff
+				case version <= manifest.schema.Version:
 					policy = issueTreeWritable
+				default:
+					policy = issueTreeStaged
 				}
 			}
 			for _, ref := range refs {
@@ -209,7 +214,7 @@ func CheckBlockPointers(tree, prior *Node, resolve func([]BlockPointer) (BlockWr
 			if !target.InIssueTree {
 				return fmt.Errorf("%w: %s; it points only at a block of this issue tree", ErrBlockPointer, at())
 			}
-			if pointer.issueTree == issueTreeStaged && !createStaged.Load() {
+			if pointer.issueTree == issueTreeDeploymentOff || pointer.issueTree == issueTreeStaged && !createStaged.Load() {
 				return fmt.Errorf("%w: %s; this Dispatch build reads but cannot introduce needs into other issues", ErrBlockPointer, at())
 			}
 			continue

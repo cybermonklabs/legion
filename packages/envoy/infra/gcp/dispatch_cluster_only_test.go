@@ -178,6 +178,7 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 		{"parentStatusRuleProjects", func(a *gcp.DispatchArgs) { a.ParentStatusRuleProjects = []string{"ACME"} }},
 		{"issueCreateScope", func(a *gcp.DispatchArgs) { a.IssueCreateScope = true }},
 		{"createTaskPullRequest", func(a *gcp.DispatchArgs) { a.CreateTaskPullRequest = true }},
+		{"createTaskQualifiedNeeds", func(a *gcp.DispatchArgs) { a.CreateTaskQualifiedNeeds = true }},
 		{"nativeRemovalStep", func(a *gcp.DispatchArgs) { a.NativeRemovalStep = true }},
 		{"publicOrigin", func(a *gcp.DispatchArgs) { a.PublicOrigin = dispatchPublicOrigin }},
 		{"servedOrigins", func(a *gcp.DispatchArgs) { a.ServedOrigins = []string{dispatchServedOrigin} }},

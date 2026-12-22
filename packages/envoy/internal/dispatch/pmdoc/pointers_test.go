@@ -472,16 +472,15 @@ func withoutIssueTreeNeeds(t *testing.T, schema BlockSchema) BlockSchema {
 }
 
 func TestQualifiedNeedsFollowTheWriterSchema(t *testing.T) {
-	// The writer is the version that creates needs into the issue tree, and the reader the one
-	// before it, which reads every element the shipped manifest declares.
+	const reader, writer = 23, 24
 	needs, declared := embedded.types["plan_task"].Attributes.Lookup("needs")
-	if !declared || needs.IssueTreeCreatableSince <= BuiltSchemaVersion() {
-		t.Fatalf("plan_task.needs = %+v (declared %v), want its issue-tree creation staged above this build's version %d", needs, declared, BuiltSchemaVersion())
+	if !declared || needs.IssueTreeCreatableSince != writer {
+		t.Fatalf("plan_task.needs = %+v (declared %v), want the issue-tree writer at schema %d", needs, declared, writer)
 	}
-	reader, writer := needs.IssueTreeCreatableSince-1, needs.IssueTreeCreatableSince
 	for _, c := range []struct {
 		name        string
 		override    bool
+		off         bool
 		legacy      bool
 		project     bool
 		version     int
@@ -492,6 +491,8 @@ func TestQualifiedNeedsFollowTheWriterSchema(t *testing.T) {
 		{name: "without the scope extension", version: reader, legacy: true, target: "CORE-2", inIssueTree: true, wantRefuse: "its own document"},
 		{name: "reader refuses creation", version: reader, target: "CORE-2", inIssueTree: true, wantRefuse: "cannot introduce needs"},
 		{name: "writer permits its tree", version: writer, target: "CORE-2", inIssueTree: true},
+		{name: "writer with setting off", version: writer, off: true, target: "CORE-2", inIssueTree: true, wantRefuse: "cannot introduce needs"},
+		{name: "test override keeps deployment setting off", version: writer, off: true, override: true, target: "CORE-2", inIssueTree: true, wantRefuse: "cannot introduce needs"},
 		{name: "staging override permits its tree", version: reader, override: true, target: "CORE-2", inIssueTree: true},
 		{name: "override keeps tree scope", version: reader, override: true, target: "CORE-3", wantRefuse: "this issue tree"},
 		{name: "project document cannot point into an issue", version: writer, project: true, target: "CORE-2", wantRefuse: "a document a project holds"},
@@ -504,6 +505,11 @@ func TestQualifiedNeedsFollowTheWriterSchema(t *testing.T) {
 				schema = withoutIssueTreeNeeds(t, schema)
 			}
 			useTestBlockSchema(t, schema)
+			if c.off {
+				if err := (InstallOptions{StageTaskQualifiedNeeds: true}).Install(schema); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if c.override {
 				t.Cleanup(CreateStagedForTest())
 			}

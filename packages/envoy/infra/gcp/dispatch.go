@@ -365,6 +365,10 @@ type DispatchArgs struct {
 	// container so it can create the pull_request attribute on plan tasks. False leaves the
 	// variable unset and does not affect reads of stored values. Refused with clusterOnly.
 	CreateTaskPullRequest bool `pulumi:"createTaskPullRequest,optional"`
+	// CreateTaskQualifiedNeeds renders DISPATCH_CREATE_TASK_QUALIFIED_NEEDS=on on the Dispatch
+	// container so structured writes can introduce a task's needs on another issue in the same tree.
+	// False leaves the variable unset and does not affect reads. Refused with clusterOnly.
+	CreateTaskQualifiedNeeds bool `pulumi:"createTaskQualifiedNeeds,optional"`
 	// NativeRemovalStep renders DISPATCH_NATIVE_REMOVAL_STEP: on when true, off otherwise, in every
 	// mode that runs Dispatch. The variable is never absent, so that a later Dispatch build that
 	// refuses to start without the setting can reach a stack that already renders it.
@@ -1298,6 +1302,7 @@ type dispatchSettings struct {
 	parentStatusRuleProjects                    []string
 	issueCreateScope                            bool
 	createTaskPullRequest                       bool
+	createTaskQualifiedNeeds                    bool
 	nativeRemovalStep                           bool
 	// legionStateTokens are the project keys of legionStateTokens, in its order, each named once,
 	// and legionStateTokenURLs the DISPATCH_LEGION_STATE_TOKEN_URLS that binds each to its stateUrl.
@@ -1573,6 +1578,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"parentStatusRuleProjects", len(args.ParentStatusRuleProjects) > 0},
 		{"issueCreateScope", args.IssueCreateScope},
 		{"createTaskPullRequest", args.CreateTaskPullRequest},
+		{"createTaskQualifiedNeeds", args.CreateTaskQualifiedNeeds},
 		{"nativeRemovalStep", args.NativeRemovalStep},
 		{"legionStateTokens", len(args.LegionStateTokens) > 0},
 		{"publicOrigin", args.PublicOrigin != ""},
@@ -2869,6 +2875,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	s.parentStatusRuleProjects = args.ParentStatusRuleProjects
 	s.issueCreateScope = args.IssueCreateScope
 	s.createTaskPullRequest = args.CreateTaskPullRequest
+	s.createTaskQualifiedNeeds = args.CreateTaskQualifiedNeeds
 	s.nativeRemovalStep = args.NativeRemovalStep
 	if s.legionStateTokens, s.legionStateTokenURLs, err = dispatchLegionStateTokens(args.LegionStateTokens); err != nil {
 		return dispatchSettings{}, err

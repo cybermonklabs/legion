@@ -373,31 +373,22 @@ func TestTaskNeedDocumentWritePreservesChildAndParentRefs(t *testing.T) {
 
 	rootNeeds := taskRef(child, "build")
 	childNeeds := taskRef(root, "build") + " " + taskRef(sibling, "build")
+	install := func(version int) {
+		t.Helper()
+		var manifest pmdoc.BlockSchema
+		if err := json.Unmarshal(manifestAsOf(t, version), &manifest); err != nil {
+			t.Fatal(err)
+		}
+		restore, err := pmdoc.SetBlockSchemaForTest(manifest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(restore)
+	}
+	install(23)
 	expectRefusal(t, "the reader introduces no qualified need", insertNeed(root, rootNeeds),
 		http.StatusBadRequest, "INVALID_OP", "cannot introduce")
-
-	var shipped pmdoc.BlockSchema
-	if err := json.Unmarshal(pmdoc.SchemaJSON(), &shipped); err != nil {
-		t.Fatal(err)
-	}
-	creates := 0
-	for _, typ := range shipped.Types {
-		if needs, declared := typ.Attributes.Lookup("needs"); typ.Name == "plan_task" && declared {
-			creates = needs.IssueTreeCreatableSince
-		}
-	}
-	if creates <= pmdoc.BuiltSchemaVersion() {
-		t.Fatalf("plan_task.needs creates issue-tree needs from %d, want a version above this build's %d", creates, pmdoc.BuiltSchemaVersion())
-	}
-	var writer pmdoc.BlockSchema
-	if err := json.Unmarshal(manifestAsOf(t, creates), &writer); err != nil {
-		t.Fatal(err)
-	}
-	restore, err := pmdoc.SetBlockSchemaForTest(writer)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer restore()
+	install(24)
 	rootVersion := writeNeed(root, rootNeeds)
 	seedExec(t, database, "mark the sibling plan deleted", `
 		insert into artifact_deletions (artifact_id, deleted_at, deleted_by, delete_count)
@@ -432,7 +423,7 @@ func TestTaskNeedDocumentWritePreservesChildAndParentRefs(t *testing.T) {
 		t.Fatalf("private target visible to its owner: status=%d body=%s", visible.Code, visible.Body.String())
 	}
 
-	restore()
+	install(23)
 	readNeeds(root, rootVersion, rootNeeds)
 	readNeeds(child, childVersion, childNeeds)
 	revised := editIssueDocumentAs(t, handler, root.Key, "plan-md", "bob", []map[string]any{

@@ -1013,6 +1013,9 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if s.createTaskPullRequest {
 		appEnv = append(appEnv, valueEnv("DISPATCH_CREATE_TASK_PULL_REQUEST", "on"))
 	}
+	if s.createTaskQualifiedNeeds {
+		appEnv = append(appEnv, valueEnv("DISPATCH_CREATE_TASK_QUALIFIED_NEEDS", "on"))
+	}
 	// DISPATCH_NATIVE_REMOVAL_STEP renders in every mode, on or off but never absent, so that a later
 	// Dispatch build that refuses to start without it can reach a stack that already renders it.
 	nativeRemovalStep := "off"

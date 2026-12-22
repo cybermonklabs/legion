@@ -53,6 +53,8 @@ const taskWorkspaceWriter = `{"kind": "system", "id": "block-schema-plan-task-wo
 // 23, the version that creates plan_task's pull_request.
 const taskPullRequestCreatableWriter = `{"kind": "system", "id": "block-schema-plan-task-pull-request-creatable"}`
 
+const taskQualifiedNeedsCreatableWriter = `{"kind": "system", "id": "block-schema-plan-task-qualified-needs-creatable"}`
+
 const taskPullRequestWriter = `{"kind": "system", "id": "block-schema-plan-task-pull-request"}`
 const taskNeedsWriter = `{"kind": "system", "id": "block-schema-plan-task-needs"}`
 
@@ -78,7 +80,7 @@ func removeTaskPullRequestSchema(t *testing.T, ctx context.Context, database *st
 	}
 	defer tx.Rollback(ctx)
 	removeTaskNeedsSchema(t, ctx, tx)
-	removeSchemaWriters(t, ctx, tx, taskPullRequestCreatableWriter, taskWorkspaceWriter, taskPullRequestWriter, schemaVersion19Writer)
+	removeSchemaWriters(t, ctx, tx, taskQualifiedNeedsCreatableWriter, taskPullRequestCreatableWriter, taskWorkspaceWriter, taskPullRequestWriter, schemaVersion19Writer)
 	restorePlanTaskPositions(t, ctx, tx)
 	restoreSchemaMigrations(t, ctx, tx, schemaVersion19Migration)
 	if err := tx.Commit(ctx); err != nil {
@@ -224,7 +226,7 @@ func schemaBeforeTaskMetadata(t *testing.T, database *store.Store) {
 	}
 	defer tx.Rollback(ctx)
 	removeTaskNeedsSchema(t, ctx, tx)
-	removeSchemaWriters(t, ctx, tx, schemaVersion19Writer, taskMetadataWriter, taskIssueWriter, checkBranchesWriter, sizeCreatableWriter, taskPullRequestWriter, taskWorkspaceWriter, taskPullRequestCreatableWriter)
+	removeSchemaWriters(t, ctx, tx, schemaVersion19Writer, taskMetadataWriter, taskIssueWriter, checkBranchesWriter, sizeCreatableWriter, taskPullRequestWriter, taskWorkspaceWriter, taskPullRequestCreatableWriter, taskQualifiedNeedsCreatableWriter)
 	restorePlanTaskPositions(t, ctx, tx)
 	restoreSchemaMigrations(t, ctx, tx, versionFifteenTypeMigration, askWaitsOnPersonMigration)
 	if err := tx.Commit(ctx); err != nil {

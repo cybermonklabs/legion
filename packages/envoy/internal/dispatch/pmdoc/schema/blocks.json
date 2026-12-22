@@ -1,5 +1,5 @@
 {
-  "version": 23,
+  "version": 24,
   "nodes": [
     { "name": "doc" },
     { "name": "paragraph" },
@@ -138,7 +138,7 @@
           "targets": ["plan_task"],
           "scope": "document",
           "since": 20,
-          "creatable_since": 24
+          "creatable_since": 25
         },
         "steps": {
           "kind": "string",
@@ -190,7 +190,7 @@
           "kind": "enum",
           "choices": ["issue", "worktree", "pod"],
           "since": 22,
-          "creatable_since": 24
+          "creatable_since": 25
         }
       },
       "since": 3,

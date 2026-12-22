@@ -1,0 +1,21 @@
+kind: Added
+body: |-
+  Block schema 24 lets an architect write a task need in another issue of the same tree,
+  for example `dispatch://ACME-2/artifact/plan-md#b-build`, with
+  `DISPATCH_CREATE_TASK_QUALIFIED_NEEDS=on`. Writes are off by default. Both modes read stored
+  qualified needs and accept ordinary needs within a plan. `attests` and `workspace` stay staged
+  at version 25.
+
+  Before enabling writes in production, set `selector_free_merge` in
+  `legion/checks/daemon-release-read.sh` in a private deployment checkout to a commit no released
+  daemon holds. Run it and require `K of N members failed`, with `K` greater than zero. Set it to
+  the merge commit of the daemon's qualified-needs reader (#11631), run it again, and require
+  `all N members passed`.
+
+  To stop new writes, turn the setting off and restart Dispatch. Stored needs stay readable
+  and edits can keep them. Leave the schema migration and stored plans in place.
+  Do not downgrade a daemon below the reader while a plan holds a qualified need: an older daemon
+  refuses to register a plan version that needs a task on another issue.
+time: 2026-12-22T11:37:28Z
+custom:
+  Issue: INFRA-3570

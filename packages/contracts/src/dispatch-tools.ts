@@ -861,7 +861,8 @@ const PLAN_TASK_WRITE_RULES =
   "A plan_task's issue names one issue, written as dispatch://<KEY>. " +
   "A plan_task's attests names plan_task blocks in the same document. " +
   "A plan_task's workspace says where the task works: issue, its issue's working copy, which an absent workspace also means; worktree, a working copy of its own; or pod, a pod of its own. " +
-  "Dispatch reads attests and pull_request from block schema 20 and workspace from 22. It takes a new pull_request from schema 23 only when the deployment enables pull-request task writes, and refuses to introduce attests and workspace before schema 24. " +
+  "Dispatch reads attests and pull_request from block schema 20 and workspace from 22. It takes a new pull_request from schema 23 only when the deployment enables pull-request task writes, and refuses to introduce attests and workspace before schema 25. " +
+  "A plan_task's needs can name a task of another issue in the same tree, such as dispatch://ACME-2/artifact/plan-md#b-build. Dispatch reads these needs from schema 21 and only takes a new one from schema 24 when the deployment enables qualified needs. " +
   PLAN_ROLE_WRITE_RULE;
 
 /** Which check CI proves, written once for the two tools that record and read results, each
