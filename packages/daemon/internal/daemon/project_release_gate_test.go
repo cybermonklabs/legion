@@ -438,6 +438,7 @@ func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T
 		record.OutboxKindForwardMergeRead:         {{"a read through Dispatch of whether a head seen in merging is a forward merge alone", record.ForwardMergeRead{}, false}},
 		record.OutboxKindPullRequestLinkRead:      {{"a read of a pull request the issue links, which applies what it read as a fact", record.PullRequestLinkRead{}, false}},
 		record.OutboxKindPullRequestBranchRead:    {{"a read of the open pull requests on a task's branch, which applies what it read as a fact", record.PullRequestBranchRead{}, false}},
+		record.OutboxKindStackedCarryRead:         {{"a read of whether a merge into the default branch holds a done issue's waiting change, which applies what it read as a fact", record.StackedCarryRead{}, false}},
 		record.OutboxKindStateChange:              {{"a state change's event", record.StateChange{}, false}},
 		record.OutboxKindStateAdmission:           {{"an admission block's event", record.StateAdmission{}, false}},
 		record.OutboxKindStateBoot:                {{"a boot's event", record.StateBoot{}, false}},
