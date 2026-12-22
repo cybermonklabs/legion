@@ -525,11 +525,18 @@ func TestARetriedDispatchLooksAgainBeforeItAnswers(t *testing.T) {
 func TestAKeyedDispatchGitHubRefusesIsSentAgainWithoutTheKey(t *testing.T) {
 	t.Parallel()
 	env, proxy := ghRelayRig(t)
-	ghRelayWorkflowAt(proxy, true, false)
+	const token = "ghs_quota_fixture_dispatch"
+	writeQuotaFixtureHosts(t, env["GH_CONFIG_DIR"], "101", token, token)
+	reset := time.Now().Add(time.Hour).Unix()
+	ghRelayWorkflowAt(proxy, true)
+	declared := ghRelayFileReply(ghRelayWorkflowText(true))
+	removed := ghRelayFileReply(ghRelayWorkflowText(false))
+	removed.Headers = quotaFixtureHeaders(71, 29, reset)
+	proxy.relayReplies("api.github.com", "GET", "/repos/acme/widgets/contents/.github/workflows/e2e.yaml?*", declared, removed)
 	ghRelaySetRequests(t, env, ghRelayRequest{Method: "POST", URI: ghRelayDispatchPath, Body: `{"ref":"main","inputs":{"script":"child-adoption"},"return_run_details":true}`})
 	proxy.relayReplies("api.github.com", "POST", ghRelayDispatchPath,
-		ghRelayReply{Status: 422, Body: `{"message":"Unexpected inputs provided: [\"request_id\"]"}`},
-		ghRelayReply{Status: 200, Body: `{"workflow_run_id":903}`})
+		ghRelayReply{Status: 422, Headers: quotaFixtureHeaders(70, 30, reset), Body: `{"message":"Unexpected inputs provided: [\"request_id\"]"}`},
+		ghRelayReply{Status: 200, Headers: quotaFixtureHeaders(72, 28, reset), Body: `{"workflow_run_id":903}`})
 
 	run := ghRelayRun(t, env, "api", "--method", "POST", ghRelayDispatchPath[1:])
 	refused := ghRelayJournalAttempt(t, env)
@@ -548,6 +555,13 @@ func TestAKeyedDispatchGitHubRefusesIsSentAgainWithoutTheKey(t *testing.T) {
 	if reads := len(ghRelayPosts(first, "GET", "/repos/acme/widgets/contents/.github/workflows/e2e.yaml")); reads != 2 {
 		t.Fatalf("the dispatch read the workflow's file %d times, want twice: before the keyed send and after its refusal", reads)
 	}
+	receipts := ghQuotaFixtureLines(t, run)
+	if len(receipts) != 3 {
+		t.Fatalf("got %d receipts; want the actual 422, the recovery read and the unkeyed resend", len(receipts))
+	}
+	wantQuotaReceipt(t, receipts[0], ghQuotaFixtureSample("101", 422, 70, 30, reset))
+	wantQuotaReceipt(t, receipts[1], ghQuotaFixtureSample("101", 200, 71, 29, reset))
+	wantQuotaReceipt(t, receipts[2], ghQuotaFixtureSample("101", 200, 72, 28, reset))
 	if run.code != 0 || !strings.Contains(run.stdout, `"workflow_run_id":903`) {
 		t.Fatalf("the dispatch = exit %d, stdout %q, stderr %q; want exit 0 and GitHub's answer to the unkeyed send", run.code, run.stdout, run.stderr)
 	}

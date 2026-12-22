@@ -46,6 +46,11 @@ const testGhShimPIDEnv = "LEGION_TEST_SHIM_PID"
 // stays the command's parent.
 const ghShimScript = `cd "$LEGION_TEST_SHIM_DIR" || exit 125
 [ -n "$LEGION_TEST_SHIM_UNNAMED" ] || { ` + testGhShimPIDEnv + `=$$; export ` + testGhShimPIDEnv + `; }
+if [ -n "$LEGION_TEST_SHIM_QUOTA_OTHER_ROOT" ]; then
+  LEGION_GH_OWNERS_DIR=$LEGION_TEST_SHIM_QUOTA_OTHER_ROOT
+  GH_CONFIG_DIR=$LEGION_GH_OWNERS_DIR/acme
+  export LEGION_GH_OWNERS_DIR GH_CONFIG_DIR
+fi
 if [ "$LEGION_TEST_SHIM_CREDENTIAL" = 1 ]; then
   set -- git-credential "$@"
 elif [ "$LEGION_TEST_SHIM_PRE_PUSH" = 1 ]; then
@@ -908,7 +913,8 @@ func ghReportLine(t *testing.T, record *ghCallRecord, final bool) map[string]any
 		t.Fatal(err)
 	}
 	defer read.Close()
-	record.sinkRead, record.sink = true, write
+	record.sinkOnce.Do(func() {})
+	record.sink = write
 	record.report(final, 0)
 	_ = write.Close()
 	record.sink = nil
@@ -1092,7 +1098,8 @@ func TestGhFailedLogWriteKeepsCountsForTheNextLine(t *testing.T) {
 	}
 	_ = read.Close()
 	_ = write.Close()
-	record.sinkRead, record.sink = true, write
+	record.sinkOnce.Do(func() {})
+	record.sink = write
 	record.report(false, 0)
 	line := ghReportLine(t, record, true)
 	if number(line, "guard_rest") != 1 || number(line, "charged") != 1 || number(line, "unwritten") != 1 {
