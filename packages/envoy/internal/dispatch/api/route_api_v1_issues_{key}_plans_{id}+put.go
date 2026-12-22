@@ -10,6 +10,7 @@ var _ = declareRoute(routeDecl{
 	Method:  http.MethodPut,
 	Pattern: "/api/v1/issues/{key}/plans/{id}",
 	Auth:    authAny,
+	Sight:   sightPath,
 	Description: "Write the plan for one generation of the issue. The Legion daemon writes its plan at the start of work " +
 		"and again at each version it takes. The source is owner, with artifact_id and version, or default, with neither. " +
 		"Each task has a unique id, steps (role or role:key, with + between joined steps), and optional block_id, needs and attesters. " +

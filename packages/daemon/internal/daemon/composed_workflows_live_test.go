@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // composedPreviousReaderOverlay is the one _test.go file scripts/e2e/composed-workflows.sh adds to
@@ -162,7 +163,7 @@ func composedReaders(t *testing.T) {
 	if !issueFound || !stepsFound {
 		t.Fatalf("actual version lost issue or older attributes: %s", body)
 	}
-	read, err := dispatch.New(r.baseURL, dispatch.BearerTransport(r.scratch.token, nil)).PlanDocument(context.Background(), artifact, 1)
+	read, err := dispatch.New(r.baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(r.scratch.token, nil)).PlanDocument(context.Background(), artifact, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -244,7 +245,7 @@ func composedReaders(t *testing.T) {
 	// with only composedPreviousReaderOverlay added. The scratch agent token reaches it through its
 	// private environment, never an argument or a capture.
 	decoded := filepath.Join(t.TempDir(), "previous-plan-document.json")
-	reader := exec.CommandContext(t.Context(), previousReader, "-test.run", "^TestComposedWorkflowsPreviousPlanDocument$", "-test.count", "1", "-test.v")
+	reader := exec.CommandContext(testwait.Context(t), previousReader, "-test.run", "^TestComposedWorkflowsPreviousPlanDocument$", "-test.count", "1", "-test.v")
 	reader.Dir = filepath.Join(previousRoot, "packages", "daemon", "internal", "dispatch")
 	reader.Env = []string{
 		"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir(),

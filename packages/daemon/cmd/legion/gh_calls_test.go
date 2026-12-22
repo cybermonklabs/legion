@@ -95,7 +95,8 @@ func ghCallLines(t *testing.T, log string) []map[string]any {
 
 // ghShim starts `legion gh args…` as legionCommand builds it, in dir with stdin, under the
 // stand-in shim, with the caller's standard error at callerErr (a file of the test's where it is
-// "", which the run then reads), and returns a wait for its end.
+// "", which the run then reads), and returns a wait for its end. The shim is killed at the end of
+// testwait.Context's span from this call, and the wait then fails the test naming it.
 func ghShim(t *testing.T, dir, callerErr string, env map[string]string, stdin string, args ...string) (log *testlog.Buffer, wait func() ghShimRun) {
 	t.Helper()
 	shimDir, records := t.TempDir(), t.TempDir()
@@ -108,7 +109,8 @@ func ghShim(t *testing.T, dir, callerErr string, env map[string]string, stdin st
 		callerErr = filepath.Join(records, "stderr")
 	}
 	legion := legionCommand(t, dir, env, "gh")
-	shim := exec.Command("/bin/sh", append([]string{"worker-shim"}, args...)...)
+	shimEnd := testwait.Context(t)
+	shim := exec.CommandContext(shimEnd, "/bin/sh", append([]string{"worker-shim"}, args...)...)
 	shim.Dir = shimDir
 	shim.Env = append(legion.Env, "LEGION_TEST_SHIM_DIR="+dir, "LEGION_TEST_SHIM_LEGION="+legion.Path,
 		"LEGION_TEST_SHIM_OUT="+out, "LEGION_TEST_SHIM_ERR="+callerErr)
@@ -132,6 +134,9 @@ func ghShim(t *testing.T, dir, callerErr string, env map[string]string, stdin st
 	return log, func() ghShimRun {
 		t.Helper()
 		err := shim.Wait()
+		if shimEnd.Err() != nil {
+			t.Fatalf("the stand-in shim had not ended at the end of its span: %v", err)
+		}
 		code := 0
 		var exited *exec.ExitError
 		switch {

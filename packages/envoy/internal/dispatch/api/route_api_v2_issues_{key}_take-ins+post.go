@@ -11,6 +11,7 @@ const issueTakeInPattern = "/issues/{key}/take-ins"
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: issueTakeInPattern, Auth: authAny, Versions: onlyV2,
+		Sight: sightPath,
 		Description: "Take an issue into a Legion tree in its project. Only the project's proven Legion daemon can call this route. " +
 			"Name the new parent and the current architect's session on that parent's chain. A parent outside the project or a Legion tree, " +
 			"or a session without the current role, returns 403 TAKE_IN_NOT_PERMITTED. " +

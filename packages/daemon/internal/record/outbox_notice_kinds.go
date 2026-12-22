@@ -345,17 +345,19 @@ const WorkspaceNoReaderNotice NoticeKind = "workspace-no-reader"
 // written).
 const OwnerStepNotice NoticeKind = "owner-step"
 
-// CloseWaitStandingNotice is the owning architect's notice of each term that still holds the close
-// of its issue in verifying, which workflow's tellEachStanding writes once each UTC day
-// (validNoticeKinds says when it is written). The daemon's delivery publishes it only while the
-// issue is in verifying.
+// CloseWaitStandingNotice is the owning architect's daily notice of the terms that hold the close
+// of its issue in verifying, which workflow's tellEachStanding writes (validNoticeKinds says when
+// it is written). An agreed check without a pass is not one of them: the controller reads that
+// wait from close_waits. While such a check stands the notice names no production check either,
+// and a production fail only as the reason its fail recorded. The daemon's delivery publishes it
+// only while the issue is in verifying.
 const CloseWaitStandingNotice NoticeKind = "close-wait-standing"
 
 // CloseWaitNoResultNotice is the owning architect's notice that checks of its issue have no
-// result, which workflow's closeNoResultAtRead writes after a production check closed and
-// tellAtOnce writes where no role of the project runs the checks after the merge
-// (validNoticeKinds says when it is written). The daemon's delivery publishes it only while the
-// issue is in the workflow (InWorkflow).
+// result, which workflow's closeNoResultAtRead writes after a production check closed
+// (validNoticeKinds says when it is written). The daemon's delivery publishes it while the issue
+// is in the workflow (InWorkflow), an open next change included, since a next change can open
+// before the notice is delivered.
 const CloseWaitNoResultNotice NoticeKind = "close-wait-no-result"
 
 // BaseMergedNotice is the architect's notice that the pull request its issue's open pull request

@@ -346,20 +346,42 @@ test("pull_request takes assign_review's number and submit_review's object, each
   expect(calls.filter(([name]) => name === "reviewAssign" || name === "reviewSubmit")).toEqual([]);
 });
 
+/** The record of LEGION-208 in merging, as the daemon reads it for a root architect's claim:
+ * `completionRetroReport` says whether that claim serves a retro of no phase. */
+const rootRecord = (completionRetroReport: boolean) => ({
+  issues: {
+    "LEGION-208": {
+      key: "LEGION-208",
+      phase: "merging",
+      completionPhase: "merging",
+      completionRetroReport,
+    },
+  },
+});
+
 // A root architect completes nothing but the retro it does as the owner of a task that merges with
-// no implementation step, whose report carries plan_rating and plan_reason (pi-shared's
-// executePhaseOp lets that report through to the daemon); a completion with neither, or with one
-// of the two, is refused before its arguments are read.
-test("a root architect's handoff_complete with no plan rating is refused as unavailable before its arguments are read", async () => {
-  const root = toolFor(claimSession("architect"));
+// no implementation step, and the daemon's record of the issue, read for its claim, says when its
+// claim serves that retro (pi-shared's executePhaseOp). A completion whose record says it serves
+// none, and names a phase other than retro, is refused after that read, rated or not, minting
+// nothing and posting nothing.
+test("a root architect's handoff_complete whose record says its claim serves no retro is refused, rated or not", async () => {
   const refusal =
-    "handoff_complete is not available to a root architect session, which runs no phase, but for the report of the retro it does as the owner of a task that merges with no implementation step, which carries plan_rating and plan_reason";
+    "handoff_complete is not available to a root architect session but for the retro it does as the owner of a task that merges with no implementation step: its completion of the phase retro, where the daemon's record names that phase for this claim, or its report of a retro the record says this claim serves, sent with no check_opened_at";
   for (const parameters of [
-    {},
-    { summary: "" },
-    { summary: "x", verdict: "maybe" },
-    { summary: "x", plan_rating: 4 },
+    { summary: "Done." },
+    { summary: "Retro done.", plan_rating: 4, plan_reason: "The plan fit the work." },
   ]) {
+    const { calls, daemon } = recordingDaemon({ state: rootRecord(false) });
+    const root = createLegionTool({
+      pi,
+      daemon,
+      controllerGrant: noControllerGrant,
+      onUpdateAnswered: () => undefined,
+      handoffReport: async () => ({ commit: "c".repeat(40) }),
+      branchHead: noBranchHead,
+      dispatch: noDispatch,
+      session: () => claimSession("architect"),
+    });
     await expect(
       root.execute("", { op: "handoff_complete", ...parameters }, undefined, undefined, context())
     ).resolves.toEqual({
@@ -367,57 +389,43 @@ test("a root architect's handoff_complete with no plan rating is refused as unav
       details: {},
       isError: true,
     });
+    expect(calls.map(([name]) => name)).toEqual(["record"]);
   }
-  // A field handoff_complete never takes is named first, as the operation's field check names it.
-  await expect(
-    root.execute("", { op: "handoff_complete", phase: "plan" }, undefined, undefined, context())
-  ).resolves.toMatchObject({
-    content: [
-      {
-        type: "text",
-        text: `handoff_complete does not accept field "phase"; it takes summary, issue, verdict, wake_at, check_opened_at, look_id, plan_rating, plan_reason, return_to, report, failed_tasks; ${refusal}`,
-      },
-    ],
-  });
 });
 
 // The report of the retro a root architect does as the owner of a task that merges with no
-// implementation step carries plan_rating and plan_reason, and the tool posts it to the daemon,
-// which judges it (its control: pi-shared's rootCompletion without its `!(... plan_reason ...)`
-// term, under which the call is refused as unavailable and posts nothing).
-test("a root architect's retro report with plan_rating and plan_reason is posted to the daemon", async () => {
-  const { calls, daemon } = recordingDaemon({
-    state: { issues: { "LEGION-208": { key: "LEGION-208", phase: "retro" } } },
-  });
-  const tool = createLegionTool({
-    pi,
-    daemon,
-    controllerGrant: noControllerGrant,
-    onUpdateAnswered: () => undefined,
-    handoffReport: async () => ({ commit: "c".repeat(40) }),
-    branchHead: noBranchHead,
-    dispatch: noDispatch,
-    session: () => claimSession("architect"),
-  });
-  const answer = await tool.execute(
-    "",
-    {
-      op: "handoff_complete",
+// implementation step goes to the daemon, rated or not, wherever the daemon's record says its
+// claim serves that retro, with no commit, since the retro writes no handoff and pushes nothing
+// (its control: pi-shared's gate deciding on the rating again, under which the unrated report is
+// refused as unavailable and posts nothing).
+test("a root architect's retro report, rated or not, is posted to the daemon with no commit", async () => {
+  for (const rating of [{}, { plan_rating: 4, plan_reason: "The plan fit the work." }]) {
+    const { calls, daemon } = recordingDaemon({ state: rootRecord(true) });
+    const tool = createLegionTool({
+      pi,
+      daemon,
+      controllerGrant: noControllerGrant,
+      onUpdateAnswered: () => undefined,
+      handoffReport: async () => ({ commit: "c".repeat(40) }),
+      branchHead: noBranchHead,
+      dispatch: noDispatch,
+      session: () => claimSession("architect"),
+    });
+    const answer = await tool.execute(
+      "",
+      { op: "handoff_complete", summary: "Retro done.", ...rating },
+      undefined,
+      undefined,
+      context()
+    );
+    expect(answer).toMatchObject({ details: {} });
+    expect(calls.find(([name]) => name === "handoffComplete")?.[1]).toEqual({
+      grantId: "grant-208",
       summary: "Retro done.",
-      plan_rating: 4,
-      plan_reason: "The plan fit the work.",
-    },
-    undefined,
-    undefined,
-    context()
-  );
-  expect(answer).toMatchObject({ details: {} });
-  expect(calls.find(([name]) => name === "handoffComplete")?.[1]).toMatchObject({
-    summary: "Retro done.",
-    commit: "c".repeat(40),
-    planRating: 4,
-    planReason: "The plan fit the work.",
-  });
+      verdict: "",
+      ...("plan_rating" in rating ? { planRating: 4, planReason: "The plan fit the work." } : {}),
+    });
+  }
 });
 
 test("the legion tool exposes only the workflow operations each role owns", async () => {
@@ -2528,12 +2536,10 @@ test("handoff_complete posts the report it is given and the head it names, with 
     { grantId: "grant-208", summary: "Children released.", verdict: "", commit: STANDING },
   ]);
 
-  // Refused before any daemon call: a root architect, which runs no phase; a missing summary; a
-  // verdict of the wrong shape; a phase, which the daemon knows from the grant; and a report that
-  // is no JSON object.
+  // Refused before any daemon call: a missing summary; a verdict of the wrong shape; a phase,
+  // which the daemon knows from the grant; and a report that is no JSON object.
   const before = calls.length;
   const refusals = [
-    [claimSession("architect"), { summary: "Done." }, "root architect session"],
     [claimSession("implementer"), {}, "handoff_complete requires summary"],
     [
       claimSession("tester"),
@@ -4390,9 +4396,9 @@ test("the read_state summary gives the P0 holders and the P0 bound in force", as
 });
 
 // The daemon's refusals reach the controller as every other write's do: the code, then the
-// daemon's sentence, which names the pause that stands, the last pause, or the setting that
-// turns the pause off. The bodies are the daemon's goldens, which carry that pause beside the
-// sentence; the client reads the code and the sentence.
+// daemon's sentence, which names the pause that stands, the last pause, the setting that turns the
+// pause off, or the project release that runs. The bodies are the daemon's goldens, which carry
+// that pause beside the sentence; the client reads the code and the sentence.
 test("a refused pause and a refused resume tell the controller the daemon's code and its sentence", async () => {
   const refusals = [
     [
@@ -4406,6 +4412,12 @@ test("a refused pause and a refused resume tell the controller the daemon's code
       "/legion/v1/project/pause",
       "project-pause-unavailable.json",
       "PAUSE_UNAVAILABLE",
+    ],
+    [
+      { op: "pause", reason: "a pause while a release runs" },
+      "/legion/v1/project/pause",
+      "project-pause-releasing.json",
+      "PROJECT_RELEASING",
     ],
     [
       { op: "resume" },

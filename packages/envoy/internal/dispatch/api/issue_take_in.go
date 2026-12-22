@@ -195,7 +195,7 @@ func refuseTakeInHolder(ctx context.Context, q queryer, caller string, issue mod
 	if err != nil {
 		return fmt.Errorf("read the take-in holders of %s: %w", issue.Key, err)
 	}
-	if !seesAnswerProject(caller, project, private) {
+	if !seesAnswerProject(ctx, caller, project, private) {
 		return errorf(apicode.TakeInHeld, "%s stays where it is because an issue not visible to this credential has a holder", issue.Key)
 	}
 	if claimant != nil {
@@ -230,7 +230,8 @@ func refuseTakeInChildren(ctx context.Context, q queryer, caller string, issue m
 	if len(open) == 0 {
 		return nil
 	}
-	seen := seenBy(caller, open, func(child takeInChild) (string, bool) { return child.project, child.private })
+	projectOf := func(child takeInChild) (string, bool) { return child.project, child.private }
+	seen := seenByViewer(ctx, seenBy(ctx, caller, open, projectOf), projectOf)
 	if len(seen) == 0 {
 		return errorf(apicode.TakeInChildren, "%s has open descendants not visible to this credential. Send include_children to take them with it.", issue.Key)
 	}
