@@ -34,17 +34,20 @@ import (
 )
 
 // TestAnOpenDocumentSocketClosesOnceItsPersonNoLongerReadsTheProject: the document socket's
-// heartbeat holds the socket to the rule it opened by. A person taken off the private project's
+// project read holds the socket to the rule it opened by. A person taken off the private project's
 // access list, and a person whose project is made private, lose their open sockets at the first
-// heartbeat after, closed as a socket whose sign-in no longer resolves is closed: with no close
-// frame. The owner's socket stays open through that heartbeat and the ones after it. The heartbeats
-// are on the server's clock, a fake the test moves one heartbeat at a time (driveHeartbeats).
+// check after, closed as a socket whose sign-in no longer resolves is closed: with no close frame.
+// The owner's socket stays open through that check and the ones after it. A socket reads its
+// project once each roomReadInterval (roomReadDue), beside its checks, so the row sets its checks
+// that far apart, each of which starts a read; they are on the server's clock, a fake the test
+// moves one check at a time, each once every socket's check and project read there has returned
+// (checkedThrough).
 func TestAnOpenDocumentSocketClosesOnceItsPersonNoLongerReadsTheProject(t *testing.T) {
 	t.Parallel()
-	const heartbeat = 250 * time.Millisecond
+	const heartbeat = roomReadInterval
 	fake := clocktest.New(time.Now())
 	opened := fake.Now()
-	rig := newPrivateDocumentRig(t, testServerOptions{documentSocket: true, clock: fake, streamHeartbeat: heartbeat})
+	rig := newPrivateDocumentRig(t, testServerOptions{documentSocket: true, clock: fake, credentialCheck: heartbeat})
 	server := httptest.NewServer(rig.handler)
 	testcleanup.Add(t, server.Close)
 	version := strconv.Itoa(pmdoc.SchemaVersion())
@@ -73,11 +76,11 @@ func TestAnOpenDocumentSocketClosesOnceItsPersonNoLongerReadsTheProject(t *testi
 	for _, peer := range []*docstest.Peer{listed, public, owner} {
 		select {
 		case <-peer.Ended:
-			t.Fatal("a socket closed before the heartbeat after its person's access changed")
+			t.Fatal("a socket closed before the check after its person's access changed")
 		default:
 		}
 	}
-	fake.Set(next)
+	after := checkedThrough(t, rig.served, fake, next, 1, heartbeat, 3)
 	for _, closing := range []struct {
 		what string
 		peer *docstest.Peer
@@ -85,17 +88,66 @@ func TestAnOpenDocumentSocketClosesOnceItsPersonNoLongerReadsTheProject(t *testi
 		{"the socket of the person taken off the private project's list", listed},
 		{"the unlisted person's socket of the project made private", public},
 	} {
-		testwait.Receive(t, closing.what+" to close at the heartbeat after its person stopped reading the project", closing.peer.Ended)
+		testwait.Receive(t, closing.what+" to close at the check after its person stopped reading the project", closing.peer.Ended)
 		dropped, err := closing.peer.DroppedWithoutCloseFrame()
 		if code := closing.peer.CloseFrame(); code != 0 || !dropped {
 			t.Errorf("%s closed with a close frame of %d (its last read: %v), want none, as a sign-in that no longer resolves closes it", closing.what, code, err)
 		}
 	}
-	driveHeartbeats(t, fake, next.Add(heartbeat), 2, heartbeat, 1)
+	checkedThrough(t, rig.served, fake, after, 2, heartbeat, 1)
 	select {
 	case <-owner.Ended:
 		t.Fatal("the owner's socket closed, though the owner reads the project")
 	default:
+	}
+}
+
+// TestADocumentSocketReadsItsProjectOncePerRoomReadInterval: an open document socket resolves its
+// person at each check, once a second at production's CredentialCheck, and reads the project only
+// once each roomReadInterval (roomReadDue). The listed person is taken off the private project's
+// list right after the upgrade: the socket stays open through the checks before roomReadInterval
+// has passed, where a read of the project would have closed it, and closes once the check that
+// reaches it starts the read, with no close frame. The checks are on the server's clock, a fake
+// the row moves a check at a time (driveHeartbeats). A check seen armed proves only the checks two
+// or more before it returned, so the row proves the socket open through every check but the last
+// one before roomReadInterval: a pace one check short of it can close the socket after the row
+// looks, and the row does not catch it.
+func TestADocumentSocketReadsItsProjectOncePerRoomReadInterval(t *testing.T) {
+	t.Parallel()
+	const check = time.Second
+	fake := clocktest.New(time.Now())
+	opened := fake.Now()
+	rig := newPrivateDocumentRig(t, testServerOptions{documentSocket: true, clock: fake, credentialCheck: check})
+	server := httptest.NewServer(rig.handler)
+	testcleanup.Add(t, server.Close)
+	version := strconv.Itoa(pmdoc.SchemaVersion())
+	room := rig.private.document
+	peer := docstest.Dial(t, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/doc/"+room+"?schema_version="+version,
+		http.Header{"X-Dispatch-User": {listedPerson}}, room, crdt.New())
+	if _, err := peer.AwaitAuthentication(t, version); err != nil {
+		t.Fatalf("authenticate the listed person's socket: %v", err)
+	}
+	by := model.Actor{Kind: "user", ID: brokerTestPerson}
+	accessWrite(t, rig.database, "take the listed person off the private project's list", func(tx pgx.Tx) error {
+		_, _, err := access.RemovePrincipal(context.Background(), tx, rig.deps.Events, privateTestProject, access.PrincipalPerson, listedPerson, by)
+		return err
+	})
+	between := int(roomReadInterval/check) - 1
+	reaching := driveHeartbeats(t, fake, opened.Add(check), between, check, 1)
+	select {
+	case <-peer.Ended:
+		t.Fatalf("the socket closed at one of the %d checks before %s had passed since its upgrade: a project read started before its interval", between-1, roomReadInterval)
+	default:
+	}
+	fake.Set(reaching)
+	select {
+	case <-peer.Ended:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("the socket stayed open past its check at %s after the upgrade, though its person no longer reads the project", roomReadInterval)
+	}
+	dropped, err := peer.DroppedWithoutCloseFrame()
+	if code := peer.CloseFrame(); code != 0 || !dropped {
+		t.Errorf("the socket closed with a close frame of %d (its last read: %v), want none, as a sign-in that no longer resolves closes it", code, err)
 	}
 }
 
