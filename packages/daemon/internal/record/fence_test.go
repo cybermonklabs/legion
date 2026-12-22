@@ -160,6 +160,7 @@ func TestCoreRowsFollowTheirIssueAndProjectTablesStayOpen(t *testing.T) {
 		{"core_events", `insert into core_events (core, subject, key, at, source_at, effects) values ('workflow', '%s', 'report', 0, 0, '[]')`},
 		{"core_effects", `insert into core_effects values ('workflow', '%s', 1, 'start', '{}')`},
 		{"core_live_obligations", `insert into core_live_obligations values ('workflow', 'TEST', '%s', 1, 'step', 'ref', 1)`},
+		{"core_issue_tables", `insert into core_issue_tables (core, project, issue, state) values ('workflow', 'TEST', '%s', '{}')`},
 		{"core_start_errors", `insert into core_start_errors (project, issue, generation, owed_effect, last_error) values ('TEST', '%s', 1, 1, 'refused')`},
 		{"core_point", outboxRow("core_point", "%s")},
 		{"core_outage", outboxRow("core_outage", "%s")},
@@ -170,9 +171,10 @@ func TestCoreRowsFollowTheirIssueAndProjectTablesStayOpen(t *testing.T) {
 			}
 		}
 	}
-	// Take the project row lock before recording the origin, as the composed apply does.
+	// Write the project's outage row and record an origin of another tree, as an outage step of the
+	// composed apply does under the row's own lock, whatever tree the apply holds.
 	if err := writeUnder(ctx, st, &scope, "",
-		`update core_obligation_tables set now = 1 where core = 'workflow' and project = 'TEST'`,
+		`update core_obligation_tables set state = state where core = 'workflow' and project = 'TEST'`,
 		`insert into core_outage_origins values ('workflow', 'TEST', 1, 'B-1')`); err != nil {
 		t.Fatalf("write the project row and an outage origin in another tree: %v", err)
 	}
@@ -378,8 +380,8 @@ var openTables = map[string]string{
 	"schema_version":              "the migrator's record of the migrations it applied",
 	"consumer_positions":          "each consumer's stream position, one row a consumer",
 	"intake_consumers":            "logical consumer names and their provisioning revisions",
-	"core_obligation_tables":      "the composed workflow's project row, locked before loading or carrying obligations",
-	"core_outage_origins":         "the originating issue of a project outage, serialized by the project obligation row's lock",
+	"core_obligation_tables":      "the composed workflow's one outage row of a project, which the project's first apply creates and an apply of any tree writes under the row's own lock only at an outage step (composed.NeedsOutage)",
+	"core_outage_origins":         "the issue whose obligation opened a project outage item, written under the outage row's lock",
 	"kept_pull_request_facts":     "intake stores a fact under the pull request identity lock before its issue may be known",
 	"agent_conversations":         "the answer loop's per-session conversation records",
 	"answer_questions":            "the answer loop's independently claimed question deliveries",
