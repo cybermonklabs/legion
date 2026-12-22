@@ -291,8 +291,8 @@ func jetStreamAs(t *testing.T, uri, seed, who string) jetstream.JetStream {
 // are want, earliest first as Armed reads them, moves clock to the earliest of them, and returns
 // call's answer; name names the call and armed says what want is, in each failure. An answer that
 // comes before want is armed fails t at once with that answer: a call that answers without arming
-// its bounds on clock would otherwise hold the wait until the test binary's deadline less 30 s,
-// and the failure would name the arm rather than what the call answered.
+// its bounds on clock would otherwise hold the wait until testwait.Until gives up, and the failure
+// would name the arm rather than what the call answered.
 func answerOnceArmed[T any](t *testing.T, clock *clocktest.Fake, name, armed string, want []time.Time, call func() T) T {
 	t.Helper()
 	answered := make(chan T, 1)
@@ -403,10 +403,10 @@ func publishStored(t *testing.T, js jetstream.JetStream, stream jetstream.Stream
 // in a goroutine of its own (drain_test.go's wait for its backlog says how), so a Lag read the
 // moment the publish returns can find nothing waiting yet: merge-group run 44087318326 and run
 // 45387283087 read the wake consumer Waiting 0. The wait, and each read in it, is bounded by the
-// row's hang guard alone (testwait.Remaining), never by a span of its own; its failure names the
-// last count read. A count past n is a message from outside the row, and fails at once, and so
-// does a read that fails. internal/daemon's nats_permissions_test.go holds a copy of it, which
-// that package's tests need and cannot import: keep the two in step.
+// row's hang guard alone (testwait.Remaining). Its failure names the last count read. A count past
+// n is a message from outside the row, and fails at once, and so does a read that fails.
+// internal/daemon's nats_permissions_test.go holds a copy of it, which that package's tests need
+// and cannot import: keep the two in step.
 func awaitWaiting(t *testing.T, stream jetstream.Stream, name string, n uint64) {
 	t.Helper()
 	requests, cancel := context.WithTimeout(context.Background(), testwait.Remaining(t))
