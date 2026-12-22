@@ -86,7 +86,7 @@ theorem moveBack_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Progr
     refine ProgressEntry.putTask_keeps (Or.inr hI) hi _ (by rw [hT0]) (by rw [hT0]) (by rw [hT0]) ?_ ?_ ?_
       (fun x hx _ => List.mem_cons_of_mem _ hx) (Or.inl ⟨List.mem_cons_self, by dsimp only; decide⟩)
     · intro _
-      refine ⟨?_, ?_, ?_, (hc.noHolds.2.2.2.2.1 T hTm).2.2.2⟩ <;> (dsimp only; rw [hrun]; decide)
+      refine ⟨?_, ?_⟩ <;> (dsimp only; rw [hrun]; decide)
     · exact ProgressEntry.always_of_ne (by dsimp only; rw [hrun]; decide)
     · intro _ _ _ _
       exact Or.inl ⟨⟨hrun, rfl⟩, htarget⟩
@@ -159,10 +159,6 @@ theorem retryJudge_run {s : State} {at_ : Core.Time} {r : Retry} {o : Owe} {lost
     ∃ u ∈ s.runs, u.task = o.task ∧ u.place = o.place ∧ u.role = o.role ∧ u.entry = o.entry := by
   unfold retryJudge at h
   dsimp only at h
-  split at h
-  · simp at h
-  split at h
-  · simp at h
   split at h
   · simp at h
   split at h
@@ -309,9 +305,8 @@ theorem rehold_keeps {P : List (String × Int64)} {s : State} {at_ : Core.Time} 
       { X with s.tasks := putTask X.s.tasks ti { t with wait := "" } } := by
     refine ProgressEntry.putTask_keeps K2 hiX _ (by rw [htX]) (by rw [htX]) (by rw [htX]) ?_ ?_ ?_
       (fun x hx _ => hx) (Or.inl ⟨List.mem_cons_self, by dsimp only; decide⟩)
-    · intro hI
-      refine ⟨?_, ?_, ?_, ((ProgressEntry.invAt_iff.mp hI).1.noHolds.2.2.2.2.1 t htmX).2.2.2⟩ <;>
-        (dsimp only; rw [hrun]; decide)
+    · intro _
+      refine ⟨?_, ?_⟩ <;> (dsimp only; rw [hrun]; decide)
     · exact ProgressEntry.always_of_ne (by dsimp only; rw [hrun]; decide)
     · intro _ _ _ _
       exact Or.inl ⟨⟨hrun, rfl⟩, hon⟩
@@ -375,7 +370,7 @@ theorem restartOut_keeps {P : List (String × Int64)} {s : State} {at_ : Core.Ti
   | stopped o lost limit =>
     rw [S6Judge.restartOut_stopped_eq] at hp ⊢
     exact (ProgressEntry.emit_keeps (h0.fr (fr_keepLost _ (some lost))) _).invAt hp
-  | awaitChildren ti reason => exact absurd (ProgressEntry.invAt_iff.mp h).1.noHolds.2.2.2.1 hf
+  | awaitChildren ti reason => exact absurd (ProgressEntry.invAt_iff.mp h).1.noHolds.2.1 hf
 
 /-- **A retry keeps the invariant within a fact** (`restartOut_keeps`, `retryJudge_fits`). -/
 theorem eventKeeps_retry : EventKeeps step EventRetry := by

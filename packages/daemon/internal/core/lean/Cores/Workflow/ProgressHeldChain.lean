@@ -168,7 +168,7 @@ theorem t_moves_only_held (reaches : Notice → Prop) (h : NextMove reaches s t)
   | needsWait hu' _ _ _ _ => exact absurd hu' hu
   | notice _ hn _ => cases hn <;> exact absurd ‹Idle t› hni
   | mergeQueued hm => exact absurd hm.1 hni
-  | startReady _ hu' _ => exact absurd hu' hu
+  | startReady hu' _ => exact absurd hu' hu
   | heldByVerifying hv _ => exact absurd (hw.symm.trans hv) (by decide)
 
 /-- `w`'s move: M5, it waits for its join. -/

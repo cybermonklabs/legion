@@ -196,7 +196,7 @@ instance (s s' : State) : Decidable (WaitersReadAgain s s') := by unfold Waiters
 - the merger's completion owed goes with the old generation (`admit/admit.go:2318`);
 - the status becomes `todo` (`:2319`), so whether the issue is in the workflow is read from the phase its carried plan
   puts it in (`record.InWorkflow`, `record/project.go:146-148`; `load.go:86`); the issue roots its own tree (`:2273`),
-  so its owner and what its tree holds of it (the linger, open children, issues beneath, resting roots and the tree's
+  so its owner and what its tree holds of it (open children, issues beneath, resting roots and the tree's
   wait) are read anew, and so are the time of its move (`:2355`), the marks told at its generation
   (`load.go:416-430`), its wait on its open children (cleared at `:2283-2284`, held again on its carried task at
   `:2467-2483`) and its running steps: the copy leaves these free. It keeps each task's state and children hold as
@@ -216,9 +216,8 @@ def Readmitted (s s' : State) : Prop :=
         t.pullState = PullRequestMerged ∧ t'.pullMergedIntoIssueBase = t.pullMergedIntoIssueBase)) ∧
     WaitersReadAgain s s' ∧
     s' = { s with generation := s'.generation, runs := [], tasks := s'.tasks, mergerOwed := false,
-                  outOfWorkflow := s'.outOfWorkflow, owner := s'.owner, lingers := s'.lingers,
-                  openChildren := s'.openChildren, beneath := s'.beneath, resting := s'.resting,
-                  treeWaits := s'.treeWaits, movedAt := s'.movedAt, told := s'.told,
+                  outOfWorkflow := s'.outOfWorkflow, owner := s'.owner,
+                  openChildren := s'.openChildren, beneath := s'.beneath, movedAt := s'.movedAt, told := s'.told,
                   childrenWait := s'.childrenWait, agentWaiters := s'.agentWaiters,
                   runningAgents := s'.runningAgents }
 
@@ -268,7 +267,7 @@ line and needs the plan's: it has not started. The plan's roles, and the rows an
 plan's; nothing else of the state changes (whether the run attests is its run row's, `record/plan.go:1049-1050`, which
 the run's first start writes, `runStarted`). The write owes no start: the gate's opening then starts
 each task whose needs are done (`engine_phase_start.go:441`, `startReady`, `workflow/tasks.go:96-105`), each the
-engine's move (`engineMove`), and none where the tree lingers or the issue left admitted (`:438-440`). -/
+engine's move (`engineMove`), and none where the issue left admitted. -/
 def FirstPlan (s s' : State) : Prop :=
   (∀ t ∈ s.tasks, t.id = "") ∧ (∀ t ∈ s'.tasks, Unstarted t) ∧
     s' = { s with

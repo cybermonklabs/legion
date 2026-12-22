@@ -44,7 +44,7 @@ def firstStartCase (head : String) : State :=
 
 /-- The copy's `settleAttestations` with its first rejoin clause as before the decision: no `t.«at» != 0`. -/
 def oldSettleAttestations (st : Stepping) : Stepping := Id.run do
-  if !st.s.attests || st.s.lingers then
+  if !st.s.attests then
     return st
   let mut st := finishAttested st
   let settled := st.s
@@ -81,7 +81,7 @@ def oldSettleAttestations (st : Stepping) : Stepping := Id.run do
 /-- The plant: the copy's settle, its attestation pass the one before the decision. -/
 def plant (s : State) (at_ : Core.Time) : State × List Effect :=
   let st : Stepping := { s, effects := [], «at» := at_ }
-  let st := returnLacking (joinCarried (releaseHeldRetro (endOverRuns (oldSettleAttestations st) none)))
+  let st := returnLacking (joinCarried (endOverRuns (oldSettleAttestations st) none))
   (st.s, st.effects)
 
 def taskIn (s : State) (id : String) : Task := (taskOf s.tasks id).1

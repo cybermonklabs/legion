@@ -73,7 +73,7 @@ def oldSettleAttestationOf (settled : State) (t : Task) (st : Stepping) : Steppi
 
 /-- The old pass's loop, and the ids of the tasks it moved (the copy's `signOffWalk` at 10fe4e16). -/
 def oldWalk (st : Stepping) : Stepping × List String := Id.run do
-  if st.s.lingers || signOffHeld st.s then
+  if signOffHeld st.s then
     return (st, [])
   let mut st := st
   let mut moved : List String := []

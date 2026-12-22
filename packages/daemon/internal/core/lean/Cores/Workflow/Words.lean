@@ -69,9 +69,6 @@ def behindClause (recordBacked : Bool) (commit head : String) (movedBack : Bool)
     clause := clause ++ ", and the move that handed the phase out again moved the issue back, which asks for this phase's work to be done again, so no verdict on either head answers for it"
   return clause
 
-def lingeringWords (tree role : String) (reported : Phase) (issue : String) : String :=
-  s!"the tree {tree} is lingering after it left the workflow, so the {role}'s completion of phase {reported} of {issue} changed nothing"
-
 /-- The engine's `record.PlanStep.Role` of a step, the word a refusal names it by in "step N (word)" (`returnStep`,
 `backwardRefusal`, `backwardReturn`): the role the plan names it with. The line's role of the owner's acceptance is its
 architect (`record.PlaceRole`), and the plan names it acceptance, the one role the key owner goes with
