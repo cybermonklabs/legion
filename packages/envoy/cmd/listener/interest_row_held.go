@@ -128,10 +128,32 @@ func (m *sessionDelivery) readRebuildRow(ctx context.Context, registry *store.Re
 	return topics, revision, rebuildStored, nil
 }
 
+// rebuildReader reads one session's interest row for a rebuild of its consumer's filter and
+// answers what it found, as readRebuildRow does. bucketRow and leaderRow build the two a fenced
+// filter write reads its rows with (storedFilterStep, fenceFilterWrite).
+type rebuildReader func(ctx context.Context) ([]string, uint64, rebuildRead, error)
+
+// bucketRow reads sessionID's row by a direct get, judging a row found missing from the leaders
+// (readRebuildRow): the reads of every writer that starts no pull.
+func (m *sessionDelivery) bucketRow(registry *store.Registry, sessions *session.SessionRegistry, sessionID, writer string) rebuildReader {
+	return func(ctx context.Context) ([]string, uint64, rebuildRead, error) {
+		return m.readRebuildRow(ctx, registry, sessions, sessionID, writer, false)
+	}
+}
+
+// leaderRow reads sessionID's row from the leaders alone (holdForMissingRow): the reads of the
+// relay restart's settle, which a pull follows, so that a copy one write behind cannot answer it a
+// row the leader lost (sessionRelays.settleFilter).
+func (m *sessionDelivery) leaderRow(registry *store.Registry, sessions *session.SessionRegistry, sessionID, writer string) rebuildReader {
+	return func(ctx context.Context) ([]string, uint64, rebuildRead, error) {
+		return m.holdForMissingRow(ctx, registry, sessions, sessionID, writer)
+	}
+}
+
 // holdForMissingRow judges a rebuild of sessionID's consumer filter whose read of the interest row
 // found it missing (errInterestRowMissing), a relay restart of a session this listener holds
-// (readRebuildRow), or a corrective pass of a relay restart's settle (storedFilterStep,
-// fenceBeforePull); writer names the rebuild, for the line and the count.
+// (readRebuildRow), or a read of the relay restart's settle (leaderRow); writer names the rebuild,
+// for the line and the count.
 // A removal that empties a session's row stores the row with no topics, and only the reaper deletes
 // the row of a session that is gone, save a row this build cannot decode, which a removal of every
 // topic deletes. So a row missing while the session is not gone is a row the bucket lost - an

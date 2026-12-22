@@ -164,7 +164,7 @@ func restartHeld(t *testing.T, rig *relayRig, _ string, run *relayRun, lose func
 // (afterStoredRowRead) and before its settle reads the bucket again. With newer set, a newer row
 // naming one more topic (heldAdded) is stored first, and it is that row the bucket loses: the
 // restart's consumer call lands the filter of the row it read, which lacks that topic, and a pull
-// under it would skip that topic's messages. The settle holds either way (fenceBeforePull).
+// under it would skip that topic's messages. The settle holds either way (fenceFilterWrite's judge).
 func restartSettleHeld(newer bool) func(t *testing.T, rig *relayRig, sessionID string, run *relayRun, lose func()) *bus.SessionPull {
 	return func(t *testing.T, rig *relayRig, sessionID string, run *relayRun, lose func()) *bus.SessionPull {
 		t.Helper()

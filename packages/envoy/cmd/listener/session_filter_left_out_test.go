@@ -197,7 +197,7 @@ func TestATopicTheFilterLeavesOutIsNamedLoggedAndKeptOutOfTheRow(t *testing.T) {
 		}
 		ctx := testwait.Context(t)
 		before := rig.harness.logs.Len()
-		if _, outcome, _ := rig.deps.consumers.storedFilterStep(ctx, registry, rig.deps.sessions, sesB, "left-out test", fenceNoPull); outcome != filterWriteLanded {
+		if _, outcome, _ := rig.deps.consumers.storedFilterStep(ctx, registry, sesB, "left-out test", rig.deps.consumers.bucketRow(registry, rig.deps.sessions, sesB, "left-out test")); outcome != filterWriteLanded {
 			t.Errorf("storedFilterStep for %s answered %v, want a write that landed", sesB, outcome)
 		}
 		logged(t, rig.harness.logs.String()[before:], sesB, "stored_row", leftOut...)
