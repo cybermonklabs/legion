@@ -93,7 +93,7 @@ func (p *deliveryRankProof) buildBaseAt(rev string) {
 		}
 		p.baseRoot = p.root
 		p.baseDispatch = filepath.Join(dir, "dispatch")
-		p.base = rankSuppliedDaemon(t, p.root, dir)
+		p.base = rankSuppliedDaemon(t, p.root, dir, t.TempDir())
 		return
 	}
 	started := time.Now()
@@ -171,13 +171,13 @@ type rankDaemonBuild struct {
 	legion, contract, standin, seedRepo, seedSHA string
 }
 
-func rankSuppliedDaemon(t *testing.T, root, dir string) rankDaemonBuild {
+func rankSuppliedDaemon(t *testing.T, root, dir, work string) rankDaemonBuild {
 	t.Helper()
 	contract, err := os.ReadFile(filepath.Join(dir, "contract"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	standin, repo, sha := rankStandinAndSeed(t, root, t.TempDir())
+	standin, repo, sha := rankStandinAndSeed(t, root, work)
 	return rankDaemonBuild{
 		legion: filepath.Join(dir, "legion"), contract: strings.TrimSpace(string(contract)),
 		standin: standin, seedRepo: repo, seedSHA: sha,

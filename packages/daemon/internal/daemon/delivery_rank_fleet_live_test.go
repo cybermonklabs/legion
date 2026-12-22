@@ -134,7 +134,8 @@ func (p *deliveryRankProof) earlierDaemon() rankDaemonBuild {
 	b, t := p.builds, p.t
 	t.Helper()
 	if dir := os.Getenv("RANK_READER"); dir != "" && b.daemon == nil {
-		daemon := rankSuppliedDaemon(t, p.root, dir)
+		// The cached daemon, including its origin, outlives the first step.
+		daemon := rankSuppliedDaemon(t, p.root, dir, b.work)
 		b.daemon = &daemon
 	}
 	if b.daemon == nil {
