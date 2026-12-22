@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  Every transaction of Dispatch's kept backlink counts worker, each unit, its read of the asks left to
+  fill and its idle poll, now runs under a 4.5 s `transaction_timeout` and a 3.5 s
+  `statement_timeout`, as the server's other background loops do, so none outlasts the 5 s every
+  transaction of the server keeps. They ran with no bound: measured cold at production's size, an
+  expansion of 1,000 pending rows took up to 1.04 s and a count of ten asks up to 1.59 s, and a unit
+  held on a lock or by a stalled client had no end. A unit a bound ends rolls back, is logged as a
+  failed unit, and its work is left for a later unit 5 s on.
+time: 2026-12-22T13:45:00Z
+custom:
+  Issue: LINUX-2878

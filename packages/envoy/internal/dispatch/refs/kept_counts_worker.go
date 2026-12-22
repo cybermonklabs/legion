@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -26,7 +27,10 @@ import (
 // stay for the next unit. After each unit it waits as long as the unit took, so it holds at most
 // half of one connection, as the comment lists' warm-up does. It stores nothing while the storage
 // identity is empty or the triggers are not this build's, says so once, and then runs a unit only
-// after keptCountRetry.
+// after keptCountRetry. Every transaction it opens, its idle poll's among them, runs under
+// keptCountBounds, so none outlasts the 5 s every transaction of the server keeps: a unit one of
+// them ends rolls back, its work is left for a later unit, and the worker runs that unit after
+// keptCountRetry.
 type KeptCounts struct {
 	Pool *store.Pool
 	// Clock is the clock its waits run on; nil is clock.Real().
@@ -63,7 +67,28 @@ const (
 	// write's count is stored about a second after its commit plus its units. The marking triggers
 	// send no notification, whose commit-time lock every notifying commit of the database queues on.
 	keptCountPoll = time.Second
+	// keptCountStatementBound is the statement_timeout of each statement of the worker's
+	// transactions, and keptCountTransactionBound their transaction_timeout, the bounds the meaning
+	// vector repair's batches keep. Measured cold at production's size, on a disk of 0.74 ms a read,
+	// an expansion of 1,000 pending rows took up to 1.04 s, and a count of ten asks with up to 59
+	// links each up to 1.59 s.
+	keptCountStatementBound   = 3500 * time.Millisecond
+	keptCountTransactionBound = 4500 * time.Millisecond
 )
+
+// keptCountBounds is the first statement of each of the worker's transactions: it ends the
+// transaction at keptCountTransactionBound ($1, in milliseconds), whatever holds it, a statement or
+// its client stalled between two, and each later statement at keptCountStatementBound ($2).
+// transaction_timeout is set to 0 first: PostgreSQL leaves running the timer a session default
+// armed at the begin when a positive value replaces it, and arms one anew only from 0.
+const keptCountBounds = `select set_config('transaction_timeout', '0', true), set_config('transaction_timeout', $1, true),
+	set_config('statement_timeout', $2, true)`
+
+// keptCountBoundArguments are keptCountBounds' arguments.
+var keptCountBoundArguments = []any{
+	strconv.FormatInt(keptCountTransactionBound.Milliseconds(), 10),
+	strconv.FormatInt(keptCountStatementBound.Milliseconds(), 10),
+}
 
 // errUnstored is a unit that found the storage identity empty, a marking trigger or a guard
 // missing or not in mode A, or the triggers and functions not this build's (keptCountManifest):
@@ -140,7 +165,12 @@ func (w *KeptCounts) wait(ctx context.Context, clk clock.Clock) {
 			return
 		}
 		var owed bool
-		if err := w.Pool.QueryRow(ctx, keptCountOwedSQL).Scan(&owed); err != nil || owed {
+		// The bounds and the read go in one batch, one implicit transaction, so the bounds hold the
+		// read and cost no round trip of their own.
+		batch := &pgx.Batch{}
+		batch.Queue(keptCountBounds, keptCountBoundArguments...)
+		batch.Queue(keptCountOwedSQL).QueryRow(func(row pgx.Row) error { return row.Scan(&owed) })
+		if err := w.Pool.SendBatch(ctx, batch).Close(); err != nil || owed {
 			return
 		}
 	}
@@ -189,13 +219,14 @@ func (w *KeptCounts) clock() clock.Clock {
 	return w.Clock
 }
 
-// begin opens a unit's transaction, as the worker that may change the count's own tables.
+// begin opens one of the worker's transactions under keptCountBounds, as the worker that may change
+// the count's own tables.
 func (w *KeptCounts) begin(ctx context.Context) (pgx.Tx, error) {
 	tx, err := w.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
 	if err != nil {
 		return nil, err
 	}
-	if _, err := tx.Exec(ctx, `set local dispatch.backlink_counts_worker = 'on'`); err != nil {
+	if _, err := tx.Exec(ctx, keptCountBounds+`, set_config('dispatch.backlink_counts_worker', 'on', true)`, keptCountBoundArguments...); err != nil {
 		_ = tx.Rollback(ctx)
 		return nil, err
 	}
@@ -283,8 +314,8 @@ func (w *KeptCounts) recount(ctx context.Context) (bool, error) {
 }
 
 // fillNext counts up to keptCountBatch asks that have no count under this build's definition and
-// the current storage, from the list one read of them gave, the newest first. With none left it
-// reads that list again after keptCountRoll.
+// the current storage, from the list one read of them gave (readFill), the newest first. With none
+// left it reads that list again after keptCountRoll.
 func (w *KeptCounts) fillNext(ctx context.Context) (bool, error) {
 	now := w.clock().Now()
 	if len(w.fill) == 0 {
@@ -292,25 +323,11 @@ func (w *KeptCounts) fillNext(ctx context.Context) (bool, error) {
 			return false, nil
 		}
 		w.fillAfter = now.Add(keptCountRoll)
-		storage, err := w.trustedStorage(ctx, w.Pool)
+		fill, err := w.readFill(ctx)
 		if err != nil {
 			return false, err
 		}
-		rows, err := w.Pool.Query(ctx, `
-			select a.id::text from asks a
-			where not exists (
-				select 1 from backlink_counts c
-				where c.target_kind = 'ask' and c.target_id = a.id::text and c.storage = $1
-					and (c.definition = $2 or c.counted_at > now() - $3::interval))
-			order by a.created_at desc, a.id
-			limit $4`, storage, keptAskCountDefinition(), keptCountRoll.String(), keptCountFillList)
-		if err != nil {
-			return false, fmt.Errorf("read the asks with no kept backlink count: %w", err)
-		}
-		if w.fill, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
-			return false, fmt.Errorf("read the asks with no kept backlink count: %w", err)
-		}
-		if len(w.fill) == 0 {
+		if w.fill = fill; len(w.fill) == 0 {
 			return false, nil
 		}
 		w.fillAfter = time.Time{}
@@ -343,6 +360,37 @@ func (w *KeptCounts) fillNext(ctx context.Context) (bool, error) {
 		}
 	}
 	return true, tx.Commit(ctx)
+}
+
+// readFill reads, in one transaction of the worker's, up to keptCountFillList asks that have no
+// count under this build's definition and the storage identity its snapshot reads, the newest
+// first.
+func (w *KeptCounts) readFill(ctx context.Context) ([]string, error) {
+	tx, err := w.begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	storage, err := w.trustedStorage(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := tx.Query(ctx, `
+		select a.id::text from asks a
+		where not exists (
+			select 1 from backlink_counts c
+			where c.target_kind = 'ask' and c.target_id = a.id::text and c.storage = $1
+				and (c.definition = $2 or c.counted_at > now() - $3::interval))
+		order by a.created_at desc, a.id
+		limit $4`, storage, keptAskCountDefinition(), keptCountRoll.String(), keptCountFillList)
+	if err != nil {
+		return nil, fmt.Errorf("read the asks with no kept backlink count: %w", err)
+	}
+	fill, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read the asks with no kept backlink count: %w", err)
+	}
+	return fill, nil
 }
 
 // count counts each of asks in tx's snapshot under the storage identity that snapshot reads,

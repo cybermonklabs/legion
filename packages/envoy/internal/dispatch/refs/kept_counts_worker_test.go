@@ -2,10 +2,13 @@ package refs
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 )
@@ -146,4 +149,127 @@ func TestAMarkedAskIsCountedWithinAPollOfItsWrite(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+}
+
+// keptUnitGuard is the deadline the test gives a unit it holds, and a wait of its own on what the
+// unit holds: far enough past keptCountTransactionBound that a unit under its bounds ends first on
+// a loaded machine, so only a unit with no bound reaches it.
+const keptUnitGuard = 10 * time.Second
+
+// Each of the worker's transactions runs under keptCountBounds, so a unit something holds ends at
+// a bound, leaves the ask's mark, and the worker's next unit counts the ask once nothing holds it.
+// In the first row a transaction of the test locks the ask's stored count, and the unit that counts
+// the ask again waits on that lock in its write of the count until its statement_timeout ends the
+// statement (57014). In the second the unit's client stalls in BeforeCommit, between two of its
+// statements, where no statement's timer runs, until a session of the test is granted the advisory
+// lock the unit took on the ask: only the end of the unit's transaction frees it, which its
+// transaction_timeout brings while the client stalls. Control: with no bound the first row's unit
+// waits on the lock and the second row's lock stays held, each until keptUnitGuard, and each row
+// fails on its own line.
+func TestAUnitHeldPastItsBoundEndsThereAndTheNextUnitCountsTheAsk(t *testing.T) {
+	t.Parallel()
+	t.Run("a statement past its statement_timeout", func(t *testing.T) {
+		t.Parallel()
+		w := newKeptWorld(t)
+		w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('message', 'a-held-writer', 'ask', $1, 'mentions')`, w.ids.ask)
+		holder, err := w.pools[1].Begin(w.ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = holder.Rollback(context.Background()) }()
+		if _, err := holder.Exec(w.ctx, `select from backlink_counts where target_kind = 'ask' and target_id = $1 for update`, w.ids.ask); err != nil {
+			t.Fatalf("lock the ask's stored count: %v", err)
+		}
+		worker := &KeptCounts{Pool: w.pools[0]}
+		took, err := passUntilHeld(t, w, worker, func() bool { return false })
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != "57014" || !strings.Contains(pgErr.Message, "statement timeout") {
+			t.Fatalf("the unit that waited on the count's lock ended after %s with %v, want its statement_timeout (57014) at %s", took, err, keptCountStatementBound)
+		}
+		t.Logf("the unit that waited on the count's lock ended after %s at its statement_timeout", took)
+		w.requireMarked("after the unit its statement_timeout ended")
+		if err := holder.Rollback(w.ctx); err != nil {
+			t.Fatal(err)
+		}
+		w.countOnward(worker, "once the count's lock was free")
+	})
+	t.Run("a client stall past its transaction_timeout", func(t *testing.T) {
+		t.Parallel()
+		w := newKeptWorld(t)
+		w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('message', 'a-stalled-writer', 'ask', $1, 'mentions')`, w.ids.ask)
+		worker := &KeptCounts{Pool: w.pools[0]}
+		var stalled bool
+		var stall time.Duration
+		var waited error
+		worker.BeforeCommit = func(asks []string) {
+			stalled = true
+			ctx, cancel := context.WithTimeout(w.ctx, keptUnitGuard)
+			defer cancel()
+			began := time.Now()
+			_, waited = w.pools[1].Exec(ctx, `select pg_advisory_xact_lock(hashtext('backlink_counts'), hashtext($1))`, asks[0])
+			stall = time.Since(began)
+		}
+		took, err := passUntilHeld(t, w, worker, func() bool { return stalled })
+		if waited != nil {
+			t.Fatalf("the unit's transaction held the ask's advisory lock through %s of its client's stall: the test's wait for it ended with %v", stall, waited)
+		}
+		if err == nil {
+			t.Fatalf("the unit whose transaction ended %s into its client's stall answered no error", stall)
+		}
+		t.Logf("the unit's transaction ended %s into its client's stall, and the unit answered after %s: %v", stall, took, err)
+		w.requireMarked("after the unit its transaction_timeout ended")
+		worker.BeforeCommit = nil
+		w.countOnward(worker, "once its client no longer stalled")
+	})
+}
+
+// passUntilHeld runs worker's units, each under keptUnitGuard, until one answers an error or held
+// says the unit the test holds ran, and answers how long that unit took and its error. A worker
+// that runs out of work first fails t.
+func passUntilHeld(t *testing.T, w *keptWorld, worker *KeptCounts, held func() bool) (time.Duration, error) {
+	t.Helper()
+	for range 10 {
+		ctx, cancel := context.WithTimeout(w.ctx, keptUnitGuard)
+		began := time.Now()
+		worked, err := worker.Pass(ctx)
+		cancel()
+		if err != nil || held() {
+			return time.Since(began), err
+		}
+		if !worked {
+			t.Fatal("the worker ran out of work before the unit the test holds")
+		}
+	}
+	t.Fatal("the worker ran 10 units, and none was the unit the test holds")
+	return 0, nil
+}
+
+// requireMarked holds the world's ask to a standing mark: a unit that a bound ended left it.
+func (w *keptWorld) requireMarked(when string) {
+	w.t.Helper()
+	var marked bool
+	if err := w.pools[0].QueryRow(w.ctx, `select exists (select from backlink_marks where target_kind = 'ask' and target_id = $1)`, w.ids.ask).Scan(&marked); err != nil {
+		w.t.Fatal(err)
+	}
+	if !marked {
+		w.t.Fatalf("%s, the ask holds no mark: %s", when, w.state())
+	}
+}
+
+// countOnward runs worker's units until it has no work, and then holds every read of the world's
+// asks to the live count, the world's ask's from its stored row.
+func (w *keptWorld) countOnward(worker *KeptCounts, when string) {
+	w.t.Helper()
+	for range 500 {
+		worked, err := worker.Pass(w.ctx)
+		if err != nil {
+			w.t.Fatalf("%s, a unit: %v", when, err)
+		}
+		if !worked {
+			w.requireStored(w.ids.ask, when)
+			w.requireAsLive(when)
+			return
+		}
+	}
+	w.t.Fatalf("%s, the worker still had work after 500 units", when)
 }
