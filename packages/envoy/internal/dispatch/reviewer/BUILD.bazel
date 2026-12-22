@@ -50,6 +50,7 @@ go_test(
         "record_test.go",
         "rewrite_test.go",
         "rules_test.go",
+        "session_test.go",
     ],
     embed = [":reviewer"],
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
