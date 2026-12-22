@@ -10,6 +10,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: user-event cannot send bare travel, a cancelled touch, or a move with its settle timer held.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { flushSync } from "react-dom";
 import { MemoryRouter } from "react-router-dom";
 
 import { answerInboxDismisses } from "../../__tests__/send-answers";
@@ -581,6 +582,61 @@ test("the column's own pick of its first row takes a new generation, and the nex
     await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
     expect(await shownGeneration("ask-b")).not.toBe(picked);
   } finally {
+    inbox.end();
+  }
+});
+
+/** The tagged holders the column draws for `askId`'s result. */
+function holdersOf(askId: string): HTMLElement[] {
+  return [...document.querySelectorAll<HTMLElement>(`#inbox-pane [elementtiming*=":${askId}:"]`)];
+}
+
+// A key moves the highlight at once and the column's pane only when its posted task runs
+// (`PaneSelection.paneId`). The generation follows the pane, so the pane the key leaves keeps the
+// holders it built, with their tags, and the pane it lands on draws under a new generation.
+//
+// Control: the generation minted on the selection (`id`) in place of `paneId` builds ask-a's
+// holders again under a new tag at the key, and the row fails on the holders it left.
+test("a key builds no tagged holder of the pane it leaves, and the pane it lands on draws under a new generation", async () => {
+  const inbox = inboxAt(["/?item=ask-a&assignee=everyone"]);
+  const savedScheduler = Object.getOwnPropertyDescriptor(window, "scheduler");
+  const posted: (() => void)[] = [];
+  Object.defineProperty(window, "scheduler", {
+    configurable: true,
+    value: {
+      postTask: (run: () => void) => {
+        posted.push(run);
+        return Promise.resolve();
+      },
+    },
+  });
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b"]));
+    await inbox.land([]);
+    await waitFor(() => expect(selectedIds()).toEqual(["ask-a"]));
+    const left = await shownGeneration("ask-a");
+    const holders = holdersOf("ask-a");
+    const tags = holders.map((holder) => holder.getAttribute("elementtiming"));
+    act(() => {
+      flushSync(() => fireEvent.keyDown(document.body, { key: "j" }));
+    });
+    expect(selectedIds()).toEqual(["ask-b"]);
+    await act(async () => {});
+    const kept = holdersOf("ask-a");
+    expect(kept.length).toBe(holders.length);
+    expect(kept.every((holder, index) => holder === holders[index])).toBe(true);
+    expect(kept.map((holder) => holder.getAttribute("elementtiming"))).toEqual(tags);
+    expect(posted.length).toBeGreaterThan(0);
+    act(() => {
+      for (const run of posted.splice(0)) run();
+    });
+    expect(await shownGeneration("ask-b")).not.toBe(left);
+  } finally {
+    if (savedScheduler === undefined) {
+      Reflect.deleteProperty(window, "scheduler");
+    } else {
+      Object.defineProperty(window, "scheduler", savedScheduler);
+    }
     inbox.end();
   }
 });
