@@ -2,21 +2,31 @@
 --
 -- 0113_repo_projects_default_and_issue_repo.up.sql — a project's default repository and an issue's own.
 --
--- A project maps many repositories (0005) and names at most one of them its default, which an issue
--- with no repository of its own and none on its parent chain resolves to. An issue's own repository
--- must be a mapping of its project: the composite foreign key makes that a database invariant, so a
--- mapping an issue names cannot be deleted or moved to another project (23503, which the API answers
--- REPO_PROJECT_IN_USE). Resolution through the parent chain is computed on read
--- (refs.IssueRepoTerms), as component attachments are (0038).
+-- A project maps many repositories (0005), and this migration let it name at most one of them its
+-- default (repo_projects.is_default). Since 20261119000230 the default is projects.default_repo,
+-- which need not be a repository the project maps; an issue with no repository of its own and none
+-- on its parent chain within its project resolves to it. This migration made an
+-- issue's own repository a mapping of its project with the composite foreign key
+-- issues_repo_mapped_to_project, so a mapping an issue named could be neither deleted nor moved to
+-- another project (23503, which the API answered REPO_PROJECT_IN_USE). 20261112004945 dropped that
+-- key, and an issue may now name a repository its project does not map. Resolution through the
+-- parent chain follows one rule (refs.IssueRepoTerms), as component attachments do (0038). The
+-- issue page walks the chain on read. A listing of the present that names an `advances` key, once
+-- the fills of priority_members and issue_resolved (20261205103100) are done, reads each issue's
+-- resolution through the chain from issue_resolved, which issue_resolved_recompute wrote by that
+-- rule; every other listing walks the chain.
 --
 -- An issue sits at most 32 links below its root (parentDepthCap, api/issue_parent.go). A release
--- before this one let a create build a chain of any depth; this one refuses to build one and fails
--- every read of an issue past the cap. So the migration first refuses while any issue sits deeper,
--- or in a parent loop, naming up to 20 of them and the repair, and applies nothing.
+-- before this one let a create build a chain of any depth; this one refuses to build one
+-- (refuseParentTooDeep). A chain past the cap fails the read of an issue whose repository walk
+-- reaches the cap with no repository named and links still above it (below). So the migration
+-- first refuses while any issue sits deeper, or in a parent loop, naming up to 20 of them and the
+-- repair, and applies nothing.
 -- replaces: 0113_repo_projects_default_and_issue_repo.up.sql sha256:639bf55a3122813650c267b3824c6d25104485ecff6a4f11124fa6f7d47f5860
 -- replaces: 0113_repo_projects_default_and_issue_repo.up.sql sha256:42860b1e475b759d2ab3af7540f558595cfc01da413e28f535d4991cabce2079
 -- replaces: 0113_repo_projects_default_and_issue_repo.up.sql sha256:5d59d49c63bbb3e94ccd21f5dbfbd6fcdb3e8506fdcbf04e9ccc1df9f92e9739
 -- replaces: 0113_repo_projects_default_and_issue_repo.up.sql sha256:352dc33bdf8f1a8f4ca320077baaf254face624e3173d811461d3e4750fe8c81
+-- replaces: 0113_repo_projects_default_and_issue_repo.up.sql sha256:c9ca2bb463bf7a6073cbe3627d4e5a838312e4c4b3ef807dc6eef9d4fda9d6f6
 --
 -- It takes both tables it changes in ACCESS EXCLUSIVE before it counts, and holds them to commit,
 -- so no earlier release's write commits between the count and the ALTERs: a create that commits
@@ -25,14 +35,18 @@
 -- read-then-write transaction on issues can deadlock with (the read granted beside EXCLUSIVE, the
 -- write then queued behind it). repo_projects first, as the earlier release's mapping writes
 -- touch it alone and its one read of it outside them holds no transaction. Reads of both tables
--- queue for as long as the count and the ALTERs take; the runner's lock_timeout
--- (pgmigrate.LockTimeout) bounds the wait for the lock, and fails the boot past it.
+-- queue for as long as the count and the ALTERs take. The runner's lock_timeout
+-- (pgmigrate.LockTimeout) bounds each attempt's wait for the lock. The runner retries a timed-out
+-- attempt within pgmigrate.LockTimeoutRetryBudget, and fails the boot only once that budget is
+-- spent.
 --
 -- Only this release's API holds the cap; nothing here does. An earlier release serving once this
 -- commits, left running or started again by a rollback, could build a chain past it again, so the
 -- earlier release stops before this one boots and a failed deploy recovers forward (the Compose
--- auto-deployer, below). A chain built anyway, or by direct SQL, fails the reads of its issues
--- (500) until it is repaired (the chain repair, below).
+-- auto-deployer, below). A chain built anyway, or by direct SQL, can fail the reads of its issues
+-- (500) until it is repaired (the chain repair, below): the read of an issue fails where its
+-- repository walk (refs.IssueRepoTerms) reaches the cap with no repository named and links still
+-- above it.
 --
 -- `0113` adds `repo_projects.is_default` and `issues.repo`. A write exceeding the
 -- parent-chain cap answers `409 PARENT_INPUT` on `/api/v1` and `409 PARENT_TOO_DEEP` on `/api/v2`.
@@ -53,7 +67,9 @@
 -- An acyclic chain can be repaired on the release still running: `PATCH /api/v1/issues/<ancestor>`
 -- with `{"parent": null}`. Pick an ancestor that still reads (its `GET` answers `200`). The patch
 -- reads the issue it changes first (`api/issue_patch.go`), so a parent loop none of whose members
--- reads, which only direct SQL can write, needs a database repair:
+-- reads needs a database repair. Direct SQL can write such a loop. So can two reparents that race
+-- when at least one is by a server of a build that does not take the deployment-wide dependency
+-- lock (lockDeploymentIssueDependencies in `api/issue_parent.go`). The repair:
 --
 --     update issues set parent_key = null where key = '<a member>';
 --

@@ -2,15 +2,16 @@
 -- replaces: 20261101182522_search_term_queue_triggers.up.sql sha256:36932cdb24e0c16b0cfca52e05021996e9d2ffaa9df11c1d1dd5626c119025d0
 -- replaces: 20261101182522_search_term_queue_triggers.up.sql sha256:12b47b98fef8bb002997eb10450c3df42c0c37f0713bce7989de1e86e15e1a02
 -- replaces: 20261101182522_search_term_queue_triggers.up.sql sha256:73d0e6eb4e104ab1a0cbf84ff95216a430701eb6ef8c80b3e3dac34fe66e7c46
+-- replaces: 20261101182522_search_term_queue_triggers.up.sql sha256:74edb7fbab6c8fdcffd90ff7c2a91ce5ea17a9c3c33287aef0fe53857085353c
 -- The five triggers that fill 20261101182508's search_term_queue: one for each kind of item the
 -- related-terms refresh counts.
 --
--- Each fires only when an item's search text changes, on the columns that item's search vector is
--- built from (0057-0061) and on the vector itself: issues on key, title and search, comments on
--- body and search, asks on question, options, answer and search, messages on body and search. The
--- event broker updates issues.last_seq and artifacts.last_seq on every event, and neither column
--- is in a list here, so an event append queues nothing. Inserts and deletes carry no column list,
--- because every one of them changes what the project holds.
+-- Each fires on every update that names one of the columns that item's search vector is built
+-- from (0057-0061) or the vector itself, whether or not the value changes: issues on key, title
+-- and search, comments on body and search, asks on question, options, answer and search, messages
+-- on body and search. The event broker updates issues.last_seq and artifacts.last_seq on every
+-- event, and neither column is in a list here, so an event append queues nothing. Inserts and
+-- deletes carry no column list, because every one of them changes what the project holds.
 --
 -- search is in each list for the reason 20261101182454 gives for artifact_versions: a write that
 -- sets the vector directly is a change to what the project holds, and nothing else would see it.
@@ -45,11 +46,11 @@
 -- issues, which takes ROW EXCLUSIVE there even when it matches no row.
 --
 -- Under pgmigrate.LockTimeout either side can lose that race, and the runner retries only 55P03
--- (store/store.go RetryLockTimeouts), so a deadlock either answers a request 500 or fails the
--- boot. Half a second, shorter than deadlock_timeout (1 s by default), makes this migration give
--- up first instead, before either deadlock check runs: it fails with 55P03 having applied
--- nothing, the writer finishes, and the runner retries within the run's shared budget
--- (`internal/pgmigrate/doc.go`), then at the next boot if exhausted. This is 0074's
+-- (pgmigrate.Locking.RetryLockTimeouts, which store/store.go calls), so a deadlock either answers
+-- a request 500 or fails the boot. Half a second, shorter than deadlock_timeout (1 s by default),
+-- makes this migration give up first instead, before either deadlock check runs: it fails with
+-- 55P03 having applied nothing, the writer finishes, and the runner retries within the run's
+-- shared budget (`internal/pgmigrate/doc.go`), then at the next boot if exhausted. This is 0074's
 -- rule - never hold one table's lock while waiting for another's - kept the way 0066 keeps it. It
 -- carries 0066's cost too: Postgres cancels an autovacuum that holds a lock only after the waiter
 -- has waited deadlock_timeout, so an autovacuum of asks, comments, issues, messages or

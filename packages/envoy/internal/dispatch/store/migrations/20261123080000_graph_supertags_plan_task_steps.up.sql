@@ -13,20 +13,25 @@
 --
 -- It is the first type migration written after the store's backfill. Every legion-envoy release
 -- from v34.11.0, the first that creates graph_nodes and graph_tuples (20261109013400), up to the
--- release that carries this migration holds every migration through 20261121060636 and none
--- after it: v34.11.0 to v34.11.4 on 2026-11-23. A deployment may have run `backfill-graph-store`
+-- release that carries this migration, v34.12.0, holds 20261121060636 as its newest migration and
+-- none after it, though not every migration numbered below it (backfillVersion in
+-- supertag_nodes_test.go): v34.11.0 to v34.11.8. A deployment may have run `backfill-graph-store`
 -- on any of them, which fills graph_nodes and graph_tuples with a node and its tuples for every
 -- comment, block and block reference it holds. This migration writes the node and its tuples as
 -- literal rows without `on conflict`, and updates each type's supertag by its primary key to a
 -- literal. Earlier type migrations read rows back with INSERT SELECT and upsert; these literal
 -- writes preserve everything the backfill added.
--- TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema runs it after a backfill
--- and holds the resulting schema to the file.
+-- TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema runs it, and every migration
+-- after it, over a backfilled store and holds the resulting schema to the file as it stands now.
 --
 -- It runs once, as the runner applies every file: its inserts are not repeatable, so it joins no
 -- second run (typeMigrations in cmd/dispatch/supertag_nodes_test.go). A second run all the same
--- (the file applied by hand) stops at its first insert, on graph_nodes' primary key (kind, id),
--- and the runner's one transaction takes back everything it wrote.
+-- (the file applied by hand) has no runner transaction around it. It fails at its first
+-- statement, the insert into graph_nodes, on that table's primary key (kind, id). With psql's
+-- ON_ERROR_STOP, or under its --single-transaction, it has written nothing. With neither, psql
+-- runs every statement after the failure: the tuples, which fall under no unique key at
+-- `source_event` 0, are added again, and each update below sets its type node back to this file's
+-- value, at version 5.
 --
 -- The way back is the image alone, and the store stays as it is. A build of v34.11.x leaves a
 -- version schema_migrations records and it has no file of as it is (pgmigrate.Reconcile), and
@@ -39,8 +44,12 @@
 -- The change is stated here as rows rather than read from the file, for the reason the seed
 -- copies its text in: a migration states what the database held at one version and must not
 -- change when the file does. What it leaves is what the seed would build from the file as it
--- stands at version 5, and TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt holds the two
--- together field by field.
+-- stands at version 5. TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt holds the store that
+-- every migration leaves to the file as it stands now, field by field. That check still covers the
+-- `plan_task/steps` node as this file writes it, since no later migration changes that node and
+-- the file still declares `steps` so. It does not cover the type nodes this file moves to version
+-- 5: each later type migration that moves the version writes them again, and no test holds them
+-- to the version-5 file.
 --
 -- The runner applies a migration in one transaction, so the commit is the one moment the schema
 -- changes: a server reads the new attribute and the new version together, or neither. The
@@ -53,8 +62,16 @@
 --
 -- Apply `20261115130000` first. Each update sets its type node's whole `attributes` to the
 -- earlier type migrations' values with the version moved to 5.
+--
+-- The body's comment "(the census says why)" above the updates of graph_nodes names the
+-- pre-deploy migration census, which held a migration to bounded writes when this file was
+-- written. Dispatch has no such census now, and no check holds this file to bounded writes. The
+-- runner's lock timeouts bound this migration's lock waits (internal/pgmigrate/doc.go, "Lock waits
+-- and retries"), and before merge pgmigrate.CheckEdits, which CI's edited_migrations test runs,
+-- refuses a change of its statements.
 -- replaces: 20261123080000_graph_supertags_plan_task_steps.up.sql sha256:bfed178763a3fee6a73fcc9022f57215c008cf501ef6d176e0190b9ce08d315f
 -- replaces: 20261123080000_graph_supertags_plan_task_steps.up.sql sha256:933b00f2b69abbc692934e8eb0786523801f2443791223cd6f3bedf356f4cec6
+-- replaces: 20261123080000_graph_supertags_plan_task_steps.up.sql sha256:153cf989916c706b624c711cb641f21bb9c353a914cee1907ecb0133c16356ac
 
 -- The attribute node. Its id is `<supertag>/<store name>`, and its attributes are what the seed
 -- builds for an attribute of the file: the attribute's own JSON, `{"kind": "string", "since": 5,

@@ -9,11 +9,13 @@
 -- (routes.AssetStore).
 --
 -- dashboard_builds is one row per build that has served: its build id (the hex of the first 16
--- bytes of sha256 of its index.html, the bytes the page's ETag hashes), the entry chunk its page
+-- bytes of sha256 of its compiled index.html, routes.DashboardBuild), the entry chunk its page
 -- names (`/assets/index-*.js`, which a tab compares to tell builds apart), the commit its image was
 -- stamped with ('' for an unstamped build), and when a process first and last started on it, on
--- the database clock. The boot's prune keeps the builds a live process runs and the 20 started most
--- recently (dashboard.Prune), so last_started_at is what a restart renews.
+-- the database clock. The page's ETag hashes those index.html bytes only when the server inserts
+-- no RUM head into the page: routes' servePage inserts that head before it hashes the page. The
+-- boot's prune keeps the builds a live process runs and the 20 started most recently
+-- (dashboard.Prune), so last_started_at is what a restart renews.
 --
 -- At this release dashboard_assets held each file once by its path below the dist
 -- (`assets/<relative path>`, the key the static handler asked for), with its size and sha256: Vite
@@ -21,7 +23,8 @@
 -- path's bytes were written once and never updated. A path stored with another hash was a
 -- collision the publish logged and left.
 --
--- dashboard_build_assets links each build to every file of its dist. A build row is written in the
+-- dashboard_build_assets links each build to every file below its dist's assets and source-maps
+-- directories (dashboard.Publish), not to its index.html. A build row is written in the
 -- transaction that writes its links, so a build row present is a build complete, and a restart on
 -- it writes no bytes. The cascade drops a pruned build's links; the prune then deletes every asset
 -- no build links, and the asset's foreign key refuses to delete one a build still holds.
@@ -34,6 +37,7 @@
 -- replaces: 0136_dashboard_assets.up.sql sha256:73b298f39e6b2c48a44f452158d436c9ade6fd94b0acf7becd52e4883b464df0
 -- replaces: 0136_dashboard_assets.up.sql sha256:b834477c101bf3615d628e3b13ecc826aa6b8d1ae2987e08f5c0351773e84a21
 -- replaces: 0136_dashboard_assets.up.sql sha256:7b35f616ece1d22a4e4189956693b9e9c72bd00bd1ce6ac8f8586bac05851c9a
+-- replaces: 0136_dashboard_assets.up.sql sha256:952bfd84dfa1052058c777e7926611ed33bf974f623f4a9ebe92aa1fd1e8380f
 -- The preceding release still served its own pages from its image. An image
 -- rollback leaves these tables in place for the next release that uses them; that release's boot
 -- prunes unused assets subject to `dashboard.Prune`'s build retention rule.

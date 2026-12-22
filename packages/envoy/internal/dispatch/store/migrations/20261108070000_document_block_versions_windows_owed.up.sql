@@ -16,10 +16,11 @@
 -- (refs.BlockIndexing.Queue), every edited document answers that read rather than none.
 --
 -- windows_owed_at is that question written down, in the shape the items already have: set
--- where the document's windows stop standing for its blocks, cleared only by the statement
--- that writes those windows (refs.WriteDocumentWindows, beside the stamp, so the clear and the
+-- where the document's windows stop standing for its blocks, cleared by the statement that
+-- writes those windows (refs.WriteDocumentWindows, beside the stamp, so the clear and the
 -- write cannot come apart), and read through the partial index below, so the arm reads the
--- owed rows rather than every row of the table.
+-- owed rows rather than every row of the table. The marker of a retired document that holds
+-- no block index is cleared with no window written (refs.SettleUnindexedDocumentWindows).
 --
 -- What sets it:
 --
@@ -27,37 +28,40 @@
 --     cover (refs.BlockIndexing.Queue, in the upsert of this row that records the version its
 --     blocks are indexed at). No trigger is needed for that path, and a crash between the two
 --     leaves the document owed rather than silently windowless.
---   - this migration's rewrite of 0122's document_block_versions_owe, on every version any
---     build inserts, for the reason 20261107194001 gives for the items' trigger: the release
---     before this one writes a version, indexes its blocks and clears nothing it does not
---     know, which is the rolling-deploy case, so the trigger marks the document for this
---     release's arm and that build's index cannot unmark it.
---   - rebuild-refs, which re-derives every document from its stored text (refs.RebuildAll
---     marks the block index owed by nulling the version, and the index that answers it marks
---     the windows owed here).
+--   - this migration's rewrite of 0122's document_block_versions_owe, on every version carrying
+--     markdown that any build inserts, for the reason 20261107194001 gives for the items'
+--     trigger: the release before this one writes a version, indexes its blocks and clears
+--     nothing it does not know, which is the rolling-deploy case, so the trigger marks the
+--     document for this release's arm and that build's index cannot unmark it.
+--   - rebuild-refs, which re-derives every document that is not retired from its stored text
+--     (refs.RebuildAll marks the block index owed by nulling the version, and the index that
+--     answers it marks the windows owed here).
 --   - 20261108070100, which marks once every document whose windows were already stale when
 --     this column arrived, and which no later write would have marked.
 --
 -- The version is no answer to this question on its own: that is what the stamp comparison was,
 -- the read this column replaces.
 --
--- Nothing else removes a document's window row: refs.writeWindows' own `dropped` is the
--- server's only delete of one, and it is in the statement that writes the new set and clears
--- this marker. A route that removes one later marks its owner here, or the arm will not see
--- it.
+-- The server deletes a document's window rows in two places: refs.writeWindows' own `dropped`,
+-- in the statement that writes the new set and clears this marker, and the removal of the
+-- document, which deletes them with the document (api's artifactRemovalClears). A route added
+-- later that removes one marks its owner here, or the arm will not see it.
 --
 -- Rolling deploy. The column is additive and nullable, no earlier release names it, and the
 -- release before this one reads and writes every column it knows as before: its insert of a
--- row through 0122's trigger leaves the new column null, and its own index of a version
--- leaves it as the trigger set it. A document that release windows itself is left marked and
--- this release's arm rewrites its windows once, which is a no-op upsert for every window whose
--- text did not move (refs.writeWindows).
+-- version carrying markdown fires 0122's trigger, whose function this migration rewrites to
+-- set the new column, and its own index of a version leaves it as the trigger set it. A
+-- document that release windows itself is left marked and this release's arm rewrites its
+-- windows once, which is a no-op upsert for every window whose text did not move
+-- (refs.writeWindows).
 --
 -- The ALTER takes ACCESS EXCLUSIVE on document_block_versions and the CREATE INDEX SHARE, both
 -- over a table of 9,881 rows on the load-test deployment and fewer in production; the index is
 -- built over a column that is null in every row, so it is built empty. The backfill is a
 -- migration of its own (20261108070100), as the items' is, so this transaction's ACCESS
--- EXCLUSIVE is not held for a read whose cost grows with the deployment.
+-- EXCLUSIVE is not held for the backfill's read and update, whose work grows faster with the
+-- deployment than the index build's read of every row.
+-- replaces: 20261108070000_document_block_versions_windows_owed.up.sql sha256:b5489cdaa929afd04d1391eba26703c860a9ccb1618c9bb87fed8e1bdddc8910
 alter table document_block_versions add column windows_owed_at timestamptz;
 
 create or replace function document_block_versions_owe() returns trigger language plpgsql as $$

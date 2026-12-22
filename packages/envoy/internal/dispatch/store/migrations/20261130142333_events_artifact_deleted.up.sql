@@ -1,17 +1,20 @@
 -- pgmigrate:non-transactional
 -- replaces: 20261130142333_events_artifact_deleted.up.sql sha256:519ac5d386e0f6da4230fa8f9150f5d804f9043e75afd5dd5487ee01b4802670
+-- replaces: 20261130142333_events_artifact_deleted.up.sql sha256:b4bb1396862147d64a5529b69beb01b58adfc91c7277c20f44fa488f7352b421
 -- 20261130142333_events_artifact_deleted.up.sql: the index on events through which a read at a
 -- cut finds whether each document was deleted at the cut, built concurrently.
 --
--- Why it exists. A document's delete marks it (its row of artifact_deletions,
--- 20261210055750_artifact_deletions) and appends artifact.removed, and its restore clears the mark
--- and appends artifact.restored; each names the document in its payload (artifact.id). A read at
--- a cut gives a document as deleted where the newest of those two events of it at or before the
--- cut is artifact.removed, with that event's time and actor as the mark
--- (internal/dispatch/asof, artifactDeletionsShadow). Without this index the only index that
--- narrows that read is the owner's, so each document's read would read every event of its issue
--- from the table, as the read of a document's renames did before
--- 20261120140007_events_artifact_renamed.
+-- Why it exists. The build that shipped this index marked a document's delete (its row of
+-- artifact_deletions, 20261210055750_artifact_deletions) and appended artifact.removed, and its
+-- restore cleared the mark and appended artifact.restored; each names the document in its payload
+-- (artifact.id). No route of later builds writes or clears such a row: their removal of a document
+-- appends artifact.removed and deletes the document's artifacts row, which takes its
+-- artifact_deletions row with it (api/artifact_removal.go). A read at a cut gives a document that
+-- holds a row of artifact_deletions as deleted where the newest of those two events of it at or
+-- before the cut is artifact.removed, with that event's time and actor as the mark
+-- (internal/dispatch/asof, artifactDeletionsShadow). That read names the document's id in the
+-- payload, the two types and the cut, and no owner. Without this index no index of events narrows
+-- it to the document's events: no other one holds that id for those two types.
 -- The index holds only the events of those two types, keyed by the document's id, in id order,
 -- so the read finds the newest one at or before the cut. The only artifact.removed events the log
 -- holds before this release are the removals of untouched documents, and no build before this
@@ -26,12 +29,15 @@
 -- uses Recreate, the build's time is downtime. dispatchStrategyFor picks Recreate at or below
 -- minDispatchReplicas and RollingUpdate above it (packages/envoy/infra/gcp/dispatch.go). During a
 -- rolling update, old replicas serve while a new replica migrates. The build reads all of
--- events two times, as the build of events_artifact_renamed, an index of the same key over one
--- type, did: that plain build took 1.0 s on the pod over a copy of production's event log whose
--- table and indexes were 1,459 MB.
+-- events two times, as the concurrent build of events_artifact_renamed, an index of the same key
+-- over one type, does. A plain build of that index reads the table once, and it took 1.0 s on the
+-- pod over a copy of production's event log whose table and indexes were 1,459 MB
+-- (20261120140007).
 --
 -- The build takes SHARE UPDATE EXCLUSIVE on events, which no ordinary read or write of events
--- waits on. It waits for each older snapshot between its two reads of the table.
+-- waits on. Before each of its two reads of the table it waits for the transactions that write
+-- events, and after the second read it waits for each transaction whose snapshot is older than its
+-- own.
 --
 -- What a failed build leaves. A build that fails, or that is cancelled or killed, leaves an index
 -- of this name that is marked invalid. The planner does not use an invalid index, and PostgreSQL

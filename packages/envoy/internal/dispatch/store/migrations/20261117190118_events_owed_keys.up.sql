@@ -1,14 +1,16 @@
 -- 20261117190118_events_owed_keys.up.sql
 -- replaces: 20261117190118_events_owed_keys.up.sql sha256:0175cb3f6de85538b4cac0ca88deff2cd173310eb8d96a9a43a3911522548c76
 -- replaces: 20261117190118_events_owed_keys.up.sql sha256:513aac55d5817d14577c76785350115d3a0e7790466247ad868612e4c99e8c82
+-- replaces: 20261117190118_events_owed_keys.up.sql sha256:94a310f702f7396419df0429366e70379e0643a684917353569dabd74630f00c
 --
 -- What an event still owes, as the outbox last recorded it (outbox.recordBatch, owedKeys).
 --
 --   owed_keys   the destination keys of the sends the event still owes once the outbox's last
 --               record of it was written: the key of every destination of its list that no
---               batch has reached, a copy that waits on a mention among them, and no copy a
---               comment_fallback_copies row owns. The owner's topic family is spelled
---               model.OwedTopicFamily, a session's own subject is that subject, and a role
+--               batch has reached, a copy that waits on a mention among them. It holds no
+--               destination NATS refused for good, no copy a comment_fallback_copies row owns
+--               and no role route reached with nothing to send. The owner's topic family is
+--               spelled model.OwedTopicFamily, a session's own subject is that subject, and a role
 --               route is its role topic whichever holder it resolved to, since the holder can
 --               change before the event's next record; an event whose list ends at a recipient
 --               read that failed owes model.OwedAnySession beside them. An event the record

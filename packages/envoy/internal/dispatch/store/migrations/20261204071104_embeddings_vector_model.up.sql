@@ -3,9 +3,11 @@
 -- vector, keyed by the identity that made it, so the coverage pass finds a vector of another
 -- identity from the first entry on either side of its own, built concurrently.
 --
--- Why it exists. At boot and every ten minutes after it, the coverage pass asks whether any row of
--- the five covered kinds holds a vector another identity made or is dead under another identity
--- (embedqueue's foreignRows), and does more only where one does. No index reads
+-- Why it exists. At boot, and after each wait of embedqueue's identityRecheckInterval (plus up to
+-- a tenth, duty.Jittered), the coverage loop asks whether any row of the five covered kinds holds
+-- a vector another identity made or is dead under another identity (embedqueue's foreignRows). It
+-- runs its identity steps (dropForeignVectors, readmitForeignDead) only where one does; the run's
+-- other steps run whatever foreignRows answers. No index reads
 -- `model is distinct from` the identity, so foreignRows asks the vector arm as three probes of
 -- this index: its first entry below the identity, its first above it, and its first with no
 -- model. Each is one descent of the index. 20261204071105_embeddings_dead_model is the dead
@@ -26,13 +28,17 @@
 -- a read of every row of their kind instead
 -- (docs.TestRetirementReachesEachWholeTextRowThroughItsPrimaryKey).
 --
--- Why it keys columns that change after insert. Rule 3 of section 4 of
--- dispatch://INFRA-4847/artifact/data-architecture-md says that a column that changes after insert
--- is not a key or a predicate of an index, so that an update of it stays HOT. No update of these
--- columns is HOT today. Each write of model also writes embedding (the embed commit in
--- embedqueue/queue.go writes the new vector, and dropForeignVectors drops it), which
--- embeddings_cosine indexes, and model is already a key of embeddings_window_embedded_since
--- (20261124011836); kind is a key of the primary key. Every column this index keys or tests is
+-- Why it keys columns that change after insert. This index keys model and tests embedding, two
+-- columns that change after a row's insert. Rule 3 of section 4 of Dispatch's data-architecture
+-- document, which is outside this repository (dispatch://INFRA-4847/artifact/data-architecture-md),
+-- says that a column that changes after insert is not a key or a predicate of an index, so that an
+-- update of it stays HOT. No update of these columns is HOT: each write of model also writes
+-- embedding (the embed commit in embedqueue/queue.go writes the new vector, and
+-- dropForeignVectors drops it). When this migration shipped, embeddings_cosine indexed embedding.
+-- Since it was retired (store.RetiredIndexes), the per-kind HNSW graphs (20261206023335 to
+-- 20261206023337) index it and embeddings_window_embedded_since's predicate tests it. model is
+-- already a key of embeddings_window_embedded_since (20261124011836); kind is a key of the
+-- primary key. Every column this index keys or tests is
 -- one an index of embeddings already keys or tests, so it adds one entry to a write that already
 -- makes a new row version and an entry in each index of embeddings: it makes no HOT update
 -- non-HOT.
@@ -52,8 +58,11 @@
 -- This marked single non-unique CREATE INDEX CONCURRENTLY IF NOT EXISTS runs outside the
 -- runner's transaction. The build takes SHARE UPDATE EXCLUSIVE on embeddings,
 -- which no ordinary read or write of the table waits on; what it costs instead is two passes
--- over the table and a wait for every older snapshot between them.
+-- over the table, each after a wait for every open transaction that has written the table, and
+-- after the second pass a wait for every snapshot older than it (PostgreSQL's CREATE INDEX
+-- documentation, "Building Indexes Concurrently").
 -- replaces: 20261204071104_embeddings_vector_model.up.sql sha256:d903aca00d24d15fffacf5dc8a53c80e11d03858dfc68735136432eaaad7b8cc
+-- replaces: 20261204071104_embeddings_vector_model.up.sql sha256:5ba31cbad8cd1ed68a177f01b1df08e1902ecc1346d8d042a2a5294e8ea06ecd
 --
 -- What a failed build leaves. CREATE INDEX CONCURRENTLY commits its catalog rows before it scans,
 -- so a build that fails, is cancelled or is killed leaves an index of this name marked invalid,

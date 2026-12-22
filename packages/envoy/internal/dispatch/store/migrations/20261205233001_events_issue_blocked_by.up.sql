@@ -6,10 +6,12 @@
 -- (issueBlocksStatementAtCut). That read reads issue_links by target_key, which the issue_links
 -- shadow takes from the text elements of the blocked_by array in the payload of each issue's
 -- newest whole-issue event at the cut. The shadow is a NOT MATERIALIZED member, and PostgreSQL
--- pushes no filter on a value that a member takes from a payload into it, so without this index
--- the read builds the state of every issue in the database to keep the few that name the target.
--- With it, the read first takes the keys of the issues whose whole-issue events name the target,
--- and builds the state of those issues alone; the shadow's own links still decide the answer.
+-- pushes no filter on a value that a member takes from a payload into it, so a read by target_key
+-- alone would build the state of every issue in the database to keep the few that name the target.
+-- So that read first takes the keys of the issues whose whole-issue events name the target
+-- (asof.IssuesNamingBlocker, through api's issueCandidates), and builds the state of those issues
+-- alone; the shadow's own links still decide the answer. This index serves that read of events;
+-- without it the read answers the same, slower.
 --
 -- The predicate names the type list of asof.IssueStateTypes word for word, in its order, and
 -- nothing else (asof.TestEachEventIndexNamesTheTypesItsShadowReads): the planner uses a partial
@@ -49,6 +51,7 @@
 -- with DROP INDEX CONCURRENTLY and builds again on the next attempt. Reads at a cut stay correct
 -- until then, and slower.
 -- replaces: 20261205233001_events_issue_blocked_by.up.sql sha256:e975f0129cd9d5b3a0ddd4be25c7fe0f755fafcf1099437016d0ca4914493e89
+-- replaces: 20261205233001_events_issue_blocked_by.up.sql sha256:739b7ae42f6507b4f6b293718aa2868fe5011e02987247051410b03c109463f1
 create index concurrently if not exists events_issue_blocked_by
     on events using gin ((payload->'blocked_by') jsonb_path_ops) with (fastupdate = off)
     where type in ('issue.created', 'issue.updated', 'issue.closed');

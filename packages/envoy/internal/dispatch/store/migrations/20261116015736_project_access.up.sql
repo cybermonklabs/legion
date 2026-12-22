@@ -1,16 +1,18 @@
 -- replaces: 20261116015736_project_access.up.sql sha256:9fc0b4afc227c7b201fa055981cc69b2f2353d64f71c067d0b7fc6100ab34564
 -- replaces: 20261116015736_project_access.up.sql sha256:cb5d1e2f09dadfdd9761e3254b2cf4a5cf1a38ab6b99655fed1e8b08d435a91f
+-- replaces: 20261116015736_project_access.up.sql sha256:acff990627086b498d51dbe3e1145499965939a5f809ab4d632dffa851cf363e
 --
 -- 20261116015736_project_access.up.sql — who may see a project: its owner, its access list, the
 -- groups that list names, and whether the project is public or private.
 --
--- A Dispatch project can be private, so its people and its agents see only that
--- project. This migration stores what that rule reads (internal/dispatch/access, access.go):
+-- A Dispatch project can be private, so that only its people and its agents see it. This
+-- migration stores what that rule reads (internal/dispatch/access, access.go):
 --
--- - projects.owner, the person who changes the project's access list and its visibility, a
--- non-empty lowercase login (its check). No foreign key holds it: a project is never left without
--- one by a write (projects_owner_kept, below), and a project the fill cannot give one is named at
--- boot by store.EnsureProjectOwners, which DISPATCH_PROJECT_OWNER_FALLBACK or `envoy-dispatch
+-- - projects.owner, a non-empty lowercase login (its check): the person who changes the project's
+-- access list and its visibility once a route serves those changes, which none does yet
+-- (model.ProjectAccess). No foreign key holds it: a project is never left without one by a write
+-- (projects_owner_kept, below), and a project the fill cannot give one is named at boot by
+-- projectowners.EnsureProjectOwners, which DISPATCH_PROJECT_OWNER_FALLBACK or `envoy-dispatch
 -- project-owner` repairs (`docs/site/src/content/docs/dispatch/server/project-ownership.md`). -
 -- projects.visibility, `public` (every full member sees the project, as today) or `private`. -
 -- project_access, the people and groups a project's owner lists. principal is a person's
@@ -24,29 +26,32 @@
 -- pairs are recorded. A later slice adds their writers: the record of a session's first event on
 -- a project, and the backfill that writes the marker. It has no unique key, on purpose: a unique
 -- key makes a write that records a pair wait for another open transaction that records the same
--- pair, inside two writers that may hold crossed issue locks, which is a deadlock. A writer
--- records a pair only where no committed row holds it, so two open at once may both record it;
--- every read asks whether a row exists. It has no foreign key to projects either, on purpose: the
--- key's check takes a share lock on the project row inside the event step of every session's
--- write, which the store's lock order (api's TestEveryApiStoreWriterTakesTheStoreLockOrder) puts
--- last, after the issue or document the write owns. A project's delete sweeps its rows instead
--- (projects_session_projects_swept, below), and a reader of the table only ever matches a row
--- against a project it read from projects, so a row of a project gone matches nothing.
+-- pair, inside two writers that may hold crossed issue locks, which is a deadlock. The writers the
+-- later slice adds must record a pair only where no committed row holds it, so two open at once
+-- may both record it; every read asks whether a row exists. It has no foreign key to projects
+-- either, on purpose: the key's check takes a share lock on the project row inside the event step
+-- of every session's write, which the store's lock order (api's
+-- TestEveryApiStoreWriterTakesTheStoreLockOrder) puts last, after the issue or document the write
+-- owns. A project's delete sweeps its rows instead (projects_session_projects_swept, below). The
+-- readers (session_clause_visible, session_content_visible) test a row's project_key against the
+-- projects the viewer sees. Only one arm of session_clause_visible joins a row to projects, and it
+-- counts only a private project's row against the session. Every other arm that looks for a row
+-- of a project the viewer does not see finds a gone project's row too, and some arms count any row
+-- the session has.
 --
 -- **Every project's owner.** The fill gives each project its default assignee as owner where a
 -- `people` row holds that email (the join 20261111210103 reads its defaults through): a person
 -- who has signed in. A project whose default names nobody who signed in keeps a null owner here;
 -- the boot names any left and fills them from DISPATCH_PROJECT_OWNER_FALLBACK, or refuses to
--- serve (store.EnsureProjectOwners). The project-ownership guide gives the diagnostic query and
--- both supported repairs. Two
--- triggers keep the rule from here on, in place of a not-null check: a NOT VALID check would still
--- refuse every later update of a project the fill left without an owner, and every issue create
--- moves projects.next_number and last_seq.
+-- serve (projectowners.EnsureProjectOwners). The project-ownership guide gives the diagnostic
+-- query and both supported repairs. Two triggers keep the rule from here on, in place of a
+-- not-null check: a NOT VALID check would still refuse every later update of a project the fill
+-- left without an owner, and every issue create moves projects.next_number.
 --
 --   - projects_owner_from_default, before insert: a project created with no owner takes its
 --     default assignee, which is never null (20261111210103). So every insert stores an owner,
 --     the seed's, the tests' and the release before this one's included, and no insert site of
---     the 93 files that write projects changes.
+--     the 93 files that wrote projects when this migration shipped had to change.
 --   - projects_owner_kept, before update of owner: a write that would clear a stored owner is
 --     refused with check_violation (23514).
 --

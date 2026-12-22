@@ -24,26 +24,28 @@
 -- row written from a `pull_request` envelope carries GitHub's own spelling (`Acme/Widgets`) while
 -- the read is passed the lowercased spelling an issue's own repository or a project's default
 -- repository is stored under, as every other comparison of a repository here allows for. The
--- state is left out of the key: pull_request_heads holds a row per pull request Dispatch has seen
--- an event for, so a commit's rows are one or two and the state is read from them.
+-- state is left out of the key: pull_request_heads holds a row per pull request Dispatch has
+-- learned of, from an event or from a GitHub read such as the results read-through
+-- (delivery.StoreCommitPulls), so a commit's rows are one or two and the state is read from them.
 --
 -- No index served that lookup. pull_request_heads_issue_head (20261102122300) is keyed
 -- (issue_key, head_sha) and partial on `issue_key is not null`, which answers the results read
 -- and no lookup by repository and head commit; the primary key is (repo, number). Without this
 -- index every results read of such a commit would scan the table.
 --
--- A pure addition: nothing existing is read, refused or rewritten, and the release before this
--- one neither reads nor writes it — an index decides a plan, never an answer — so it rolls beside
--- this one (`internal/dispatch/store/README.md`), and rolling back past
--- it is an image rollback alone. `create index` takes SHARE on pull_request_heads while it
--- builds, holding that table's writes — pull request events being recorded — for one read of a
--- table that holds a row per pull request Dispatch has seen an event for: thousands of rows, not
--- millions.
+-- A pure addition: no existing row is refused or rewritten, though the build reads each row of the
+-- table once, and the release before this one names the index in no statement — an index decides a
+-- plan, never an answer — so it rolls beside this one (`internal/dispatch/store/README.md`), and
+-- rolling back past it is an image rollback alone. `create index` takes SHARE on
+-- pull_request_heads while it builds, holding that table's writes — pull request events and
+-- read-through heads being recorded — for one read of a table that holds a row per pull request
+-- Dispatch has learned of: thousands of rows, not millions.
 -- replaces: 20261105112616_pull_request_heads_repo_head.up.sql sha256:fd7b07c096b9a3963dee80b7d1125d42193de5733d2b87778509588db38cd483
 -- replaces: 20261105112616_pull_request_heads_repo_head.up.sql sha256:a9769bcc29852cad4e52ee5c2dee29ff8ae5c384b81013138a8a6e14989a670e
 -- replaces: 20261105112616_pull_request_heads_repo_head.up.sql sha256:c959b4d016b19179a2f86c8e92959555db15114405c4d484b549434cd654bbb8
 -- replaces: 20261105112616_pull_request_heads_repo_head.up.sql sha256:bbb1e39efc09344f604c7df934d94dae9dd03f7ef1bb09ec949c036b66c569f9
 -- replaces: 20261105112616_pull_request_heads_repo_head.up.sql sha256:ddf302e621578fe916aebb3479aaa57b7648432265dd68b634cdcb0633f2ba80
+-- replaces: 20261105112616_pull_request_heads_repo_head.up.sql sha256:26e0e3b4903b82c6ed8e4ac5cd5d92c0ee0bbf68671e731ee4ed7d9ce58f5be4
 --
 -- The index is `pull_request_heads_repo_head`. Pull request events update the row. A
 -- closed-unmerged row is no basis for a result. Counting it would prevent a later pull request at

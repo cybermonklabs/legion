@@ -15,21 +15,28 @@
 -- which no ordinary read or write of the table waits on; what it costs instead is two passes
 -- over the table and a wait for every older snapshot between them.
 -- replaces: 20261110155257_embeddings_kind_project.up.sql sha256:3413c970e123ec633158a084c2307aa785e73b29f96a3f03c97e1bcd32e580ee
+-- replaces: 20261110155257_embeddings_kind_project.up.sql sha256:8777790a8f20902afb0522f69f00d76c7c1be36d0615f624a1531e5bc4ebdcfd
 --
 -- The version is this file's own creation time, as every version added since the numbered set is
 -- (`internal/dispatch/store/README.md`), so it sorts above 20261109120100's cursor row and
 -- 20261110064913's label trigger rather than between them. Nothing of the fill reads this index:
 -- the cursor is a one-row table of its own, the label trigger reads the row being inserted, and
 -- the pass walks embeddings_pkey by keyset (store/embedding_project_key_fill.go). Boot applies
--- every version schema_migrations lacks in version order, so a database that took the earlier
--- shape of 20261109120000, with the index built inside it, already holds a valid index of this
--- name and IF NOT EXISTS skips the build there.
+-- every version schema_migrations lacks in version order, so a database that ran a text of
+-- 20261109120000 from before that migration merged, one that built the index inside it, already
+-- holds a valid index of this name and IF NOT EXISTS skips the build there. No text a replaces
+-- line of 20261109120000 names builds the index. A database that ran a pre-merge text of it
+-- recorded the version before the runners recorded a file's identity, and the runner fills that
+-- row with the file's first identity and accepts it (pgmigrate/doc.go, "Judging recorded rows").
 --
 -- (kind, project_key) and in that order, because every arm names its kind as a literal and the
 -- project as $2, so one kind's rows of one project are a contiguous range of it. A btree, not
 -- an HNSW one: this index is what the planner uses when a small project's rows are few enough
--- to sort exactly, and the ordering by distance is embeddings_cosine's (0072) job, which the
--- LOOP row of 20261109120000's table is the planner choosing.
+-- to sort exactly, and the ordering by distance was embeddings_cosine's (0072) job when this
+-- migration shipped, which the LOOP row of 20261109120000's table is the planner choosing. Now
+-- the issue, ask and message arms each walk the HNSW graph of their own kind
+-- (embeddings_cosine_issue, embeddings_cosine_ask_part and embeddings_cosine_message_block,
+-- 20261206023335 to 20261206023337), and embeddings_cosine is retired (store.RetiredIndexes).
 --
 -- Partial over the five kinds meaning search reads, as embeddings_window_owner
 -- (20261102233630) is partial over the four window kinds, and for a sharper reason than its
@@ -49,10 +56,12 @@
 -- reached its second phase, so it costs the writes and buys no read.
 --
 -- A project-scoped search loses no row over that. Its predicate is `e.project_key = $2` on the
--- row itself, not on this index, so the arm answers the same rows through embeddings_cosine's
--- iterative scan with that predicate inside it - 20261109120000's LOOP plan, 289.7 ms for a
--- large project - where this index would have given a small project's rows an exact read at
--- 13.7 ms. That is the whole of what an invalid index costs the read path, and it is why this
+-- row itself, not on this index, so each arm answers the same rows without it: it walks the HNSW
+-- graph of its own kind with that predicate inside the walk, and sorts the rows that predicate
+-- keeps exactly where a short walk missed some (searchMeaningCandidates). When this migration
+-- shipped that walk was embeddings_cosine's iterative scan - 20261109120000's LOOP plan, 289.7 ms
+-- for a large project - where this index would have given a small project's rows an exact read
+-- at 13.7 ms. That is the whole of what an invalid index costs the read path, and it is why this
 -- build is safe to leave to the next boot.
 --
 -- Nothing has to be repaired by hand. The version is recorded only after a build that finished,

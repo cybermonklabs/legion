@@ -1,7 +1,7 @@
 // packages/envoy-client/src/dispatch-commands/job-result.ts
 //
-// `dispatch result --project`, a CI job's record of its result of a check of the spec files: the
-// one call of the `dispatch` command that runs as no session. `runDispatchCli` (dispatch-cli.ts)
+// `dispatch result --project`, a CI job's record of its result of a check of the spec files: a
+// call of the `dispatch` command that runs as no session. `runDispatchCli` (dispatch-cli.ts)
 // parses it and runs the local checks of its text, as for every command, and then hands it here
 // (`isJobResult`, `jobResultCommand`).
 

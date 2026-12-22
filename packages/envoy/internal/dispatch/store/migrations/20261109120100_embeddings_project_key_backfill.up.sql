@@ -4,9 +4,10 @@
 -- and whether the pass is finished.
 --
 -- 20261109120000 adds project_key and has both write functions set it from the row's owner from
--- then on. That labels nothing already stored, and an unlabelled row is a row no
--- project-scoped meaning search can return - which is the defect this change exists to end, so
--- the stored rows have to be labelled once. The pass itself is
+-- then on. That labels nothing already stored, and an unlabelled row is a row that the statement
+-- reading `e.project_key = $2` cannot return, so the stored rows have to be labelled once before a
+-- project-scoped meaning search can read the column; until then such a search reads the joined
+-- predicate (below). The pass itself is
 -- store.FillEmbeddingProjectKeys, which the boot starts in the background in committed batches
 -- under the lease embeddings-project-key-fill (api.RunEmbeddingProjectKeyFill,
 -- cmd/dispatch/startup_store_loops.go), so one process of a roll labels and the other skips, and this
@@ -39,18 +40,19 @@
 -- finished costs this one row and no read of embeddings at all.
 --
 -- One row, as 20261101182501's cursor is one row, and the same singleton primary key keeps it
--- one. Two processes filling at once - both releases of a rolling deploy at their boots - take
--- different batches rather than the same one: the fill reads this row `for update`, so the
--- second waits for the first's batch to commit and then reads the cursor it moved.
+-- one. Two processes filling at once - which the lease embeddings-project-key-fill prevents unless
+-- it has expired under a holder that stalled rather than stopped - take different batches rather
+-- than the same one: the fill reads this row `for update`, so the second waits for the first's
+-- batch to commit and then reads the cursor it moved.
 --
 -- Rolling deploy. The column is nullable, so until this pass has run an unlabelled row is
 -- invisible to the statement that reads `e.project_key = $2` - worse than the release before
 -- this one, which found that row through the owner each meaning arm joins. So a project-scoped
 -- meaning search takes that older, joined predicate unless it reads the done below as true, and
 -- the statement that tests the column when it does (api/search.go, meaningStatementFor,
--- meaningStatementForSeveral and meaningStatementAtACut). One of the present that narrows by
--- status, author or a date window takes the joined predicate without reading done. done is the
--- one column of this row a search reads.
+-- meaningStatementForSeveral and meaningStatementAtACut). A project-scoped meaning search of the
+-- present that narrows by any of the filters searchParameters.filtered tests takes the joined
+-- predicate without reading done. done is the one column of this row a search reads.
 --
 -- Two things that switch has to survive, both found when this change was measured (INFRA-988):
 --
@@ -72,6 +74,7 @@
 -- lock that grows with any table.
 -- replaces: 20261109120100_embeddings_project_key_backfill.up.sql sha256:c8e12a0103520cd6f4d2e5b77b6219e3faaf89471e5edf60ae55fe6636b813a1
 -- replaces: 20261109120100_embeddings_project_key_backfill.up.sql sha256:a268845c29b04c35fecfa024f14fe8cf2921931c0101c4805aaf6315a19151ad
+-- replaces: 20261109120100_embeddings_project_key_backfill.up.sql sha256:878b67e8301c0213a4e0e7524f7546d442b4a3556e7f7d31a37897b3ed1e239b
 create table embeddings_project_key_backfill (
   singleton boolean primary key default true check (singleton),
   kind text not null default '',

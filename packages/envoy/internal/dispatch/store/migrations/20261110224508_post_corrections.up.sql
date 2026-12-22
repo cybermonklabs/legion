@@ -1,9 +1,10 @@
 -- 20261110224508_post_corrections.up.sql
 -- replaces: 20261110224508_post_corrections.up.sql sha256:3bc7a28509f9403ecebd62ebe66fbe40fa74165fa1c607b3041a584be99c6fa1
+-- replaces: 20261110224508_post_corrections.up.sql sha256:a0f71501f8495c035d5d06d153d962afe066c92cf93454c0bba165cc47b59b99
 --
 -- The author of a comment or of an issue message replaces its body, or deletes it, and every
 -- body a replacement took the place of is kept. Six things the schema has no room for today:
--- a comment carries edited_at (0021) but no record of who withdrew it, a message carries
+-- a comment carries edited_at (0011) but no record of who withdrew it, a message carries
 -- neither, no table holds a body a write replaced, no version records the comment whose accepted
 -- suggestion named it, no version records that a delete renamed it, and nothing records which
 -- posts an answer run gave its model the text of.
@@ -11,8 +12,9 @@
 -- comments.deleted_at and comments.deleted_by, and messages.edited_at, messages.deleted_at and
 -- messages.deleted_by, are plain nullable adds with no default: a catalog change that reads and
 -- rewrites no row. A deleted post keeps its row and its place in its thread, with deleted_by
--- the actor that deleted it, in the jsonb every other actor column of this schema holds
--- (comments.author, comments.resolved_by).
+-- the actor that deleted it, in jsonb, the shape comments.author and comments.resolved_by hold.
+-- Some tables, such as write_suggestions, related_checks, near_copy_checks and
+-- writing_check_events, store an actor as actor_kind and actor_id text instead.
 --
 -- Neither body column loses its `not null`. A delete writes '', which is what clearing the body
 -- means everywhere in this change: the search triggers (0057-0061) rewrite the row's vector
@@ -23,8 +25,8 @@
 -- it and the time. One table serves both kinds, which is what a reader comparing a comment's
 -- history with a message's needs, and a polymorphic key cannot do that: two nullable columns
 -- with an exclusive check is this schema's own answer to one row with one owner of two kinds
--- (comments_one_owner, 0009_project_artifacts.up.sql:45). Each foreign key cascades, since a
--- history row is a part of its post and nothing without it. edited_at defaults to
+-- (comments_one_owner, the check 0009_project_artifacts adds to comments). Each foreign key
+-- cascades, since a history row is a part of its post and nothing without it. edited_at defaults to
 -- clock_timestamp() rather than now(), so two edits of one transaction order by it
 -- (0100_delivery_changes.up.sql:21 takes it for the same reason), and the id breaks a tie
 -- within one clock reading.
@@ -68,13 +70,13 @@
 -- when it was written. It becomes the comment twin of 0143, `after insert or update of body`,
 -- so an edited message is owed a block index as an edited comment is. The replacement needs no
 -- seed: every message stored carries a state row already (0144's own seed and its trigger), and
--- no release before this one updates a message's body. `create or replace trigger` keeps the
--- trigger's own lock, SHARE ROW EXCLUSIVE on messages, which blocks that table's writers for
--- the catalogue write and no reader, and reads no row; going_request_posts' foreign key takes
--- SHARE ROW EXCLUSIVE on going_requests for the same transaction, which holds back a question's
--- POST and the sweep's delete of old runs and no read and no frame's write; the column adds
--- above hold the stronger ACCESS EXCLUSIVE on comments, on messages and on artifact_versions for
--- the same transaction, each for the moment a catalog row is written.
+-- no release before this one updates a message's body. The migration runs in one transaction,
+-- so each lock it takes is held from its statement to the commit. The column adds take ACCESS
+-- EXCLUSIVE on comments, on messages and on artifact_versions, which holds back every read and
+-- write of those tables. `create or replace trigger` reads no row, and the SHARE ROW EXCLUSIVE
+-- it takes on messages adds nothing to the lock messages' column add already holds.
+-- going_request_posts' foreign key takes SHARE ROW EXCLUSIVE on going_requests, which holds back
+-- a question's POST and the sweep's delete of old runs and no read and no frame's write.
 --
 -- The release before this one names none of the new columns and none of the new tables in any
 -- statement, and every statement it sends to comments, to messages and to artifact_versions goes

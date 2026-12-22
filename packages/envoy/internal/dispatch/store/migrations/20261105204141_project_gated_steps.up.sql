@@ -1,13 +1,17 @@
 -- replaces: 20261105204141_project_gated_steps.up.sql sha256:7d990bd3d7e3c3171d56902e0ff73e6e755b9d553c4bf07f7d7ab778966545de
+-- replaces: 20261105204141_project_gated_steps.up.sql sha256:a7cdc7cbff22b1725998b87e422a3a842c16048c22b90f9611112a5651ded256
 --
 -- 20261105204141_project_gated_steps.up.sql — the design-gate steps a project's deployment gates.
 --
 -- INFRA-1272: a Legion deployment's design gate stops being one document and becomes a list of
--- steps, each naming one document of a root issue: `decisions` its decisions document, `criteria`
--- its Verification document, `spec` its primary document. The daemon publishes the list it is
--- configured with onto its project's row (PUT /api/v1/projects/{key}/gated-steps,
--- api/project_gated_steps.go), so a person reading Dispatch sees what that deployment gates
--- without reading its configuration.
+-- steps, each naming one document of a root issue. When this migration shipped there were three:
+-- `decisions` its decisions document, `criteria` its Verification document, `spec` its primary
+-- document. The daemon publishes the list it is configured with
+-- (PUT /api/v1/projects/{key}/gated-steps, api/project_gated_steps.go), and the route stores it
+-- on its project's row, so a person reading Dispatch sees what that deployment gates without
+-- reading its configuration. The `decisions` step has since been retired: the route admits it
+-- and stores the list without it, and a list of that step alone as [spec] (gatedStepsWithout).
+-- model.GatedStepsKnown names the steps Legion knows now.
 --
 -- The order the list is stored in is the order the deployment names, so `text[]` and not a set:
 -- the architect works the steps in that order and a reader of the row sees the same sequence.
@@ -20,10 +24,11 @@
 -- release before this one inserts a project naming its own columns alone, and that row reads as
 -- gating nothing.
 --
--- The check holds the elements to the three steps Legion knows, so a misspelt step is refused
--- where it is written rather than read as a step nobody gates. `<@` leaves the empty array and
--- any order of the three admitted, and a repeat as well: the route refuses a repeat, and the
--- database's job here is the shape, not the route's input rules.
+-- The check holds the elements to the three steps Legion knew when this migration shipped, so a
+-- misspelt step is refused where it is written rather than read as a step nobody gates. `<@`
+-- leaves the empty array and any order of the three admitted, and a repeat as well: the route
+-- refuses a repeat, and the database's job here is the shape, not the route's input rules. The
+-- check still admits the retired `decisions`, which the route drops before it writes.
 --
 -- Adding a column with a constant default writes the catalog alone (Postgres 11 on), so it holds
 -- projects' ACCESS EXCLUSIVE lock for milliseconds and rewrites no row; the check is on the new

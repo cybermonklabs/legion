@@ -1,21 +1,25 @@
 -- 20261130131133_pull_request_reads_owed_unreadable.up.sql
 --
--- Which owed read of a link is recorded as unreadable.
+-- A column meant to record which owed read of a link is unreadable.
 --
---   pull_request_reads_owed.unreadable_revision  the revision of the row when GitHub refused its
---                                                read because the App is not installed on the
---                                                repository and a link by hand alone owed the
---                                                read. Null on each other row, and on every row
---                                                stored before this migration.
+--   pull_request_reads_owed.unreadable_revision  meant to hold the revision of the row when GitHub
+--                                                refused its read because the App is not
+--                                                installed on the repository and a link by hand
+--                                                alone owed the read. No statement writes it: the
+--                                                triggers of pull_request_heads, the only writers
+--                                                of the table, leave it as it was. It is null on
+--                                                every row.
 --
--- A row whose unreadable_revision is its revision is one GitHub refused at that revision. Any
--- later owe gives the row a new revision (20261130131123), and a value of a sequence never comes
--- back, so after it the two columns differ. The row stays: the record of which pull request was
--- owed a read is kept.
+-- A row whose unreadable_revision is its revision would be one GitHub refused at that revision.
+-- Any later owe gives the row a new revision (20261130131123), and a value of a sequence never
+-- comes back, so after it the two columns differ. A reader that records a row unreadable is meant
+-- to keep the row, as the record of which pull request was owed a read. No statement deletes a
+-- row of the table.
 --
 -- No stored row can fail the statement: the column is nullable with no default, so the statement
 -- writes the catalog alone. The release before this migration names
 -- pull_request_reads_owed in none of its own statements. Rolling back past this migration is an
 -- image rollback alone.
 -- replaces: 20261130131133_pull_request_reads_owed_unreadable.up.sql sha256:767f4c7df39a3b78105d67811ac5ce16c1bde72282e661bed25a25c68a54a03d
+-- replaces: 20261130131133_pull_request_reads_owed_unreadable.up.sql sha256:4bcbe22b216917db11801174b7c4b54a1e4702c761936a16e4983895a16f9de0
 alter table pull_request_reads_owed add column unreadable_revision bigint;

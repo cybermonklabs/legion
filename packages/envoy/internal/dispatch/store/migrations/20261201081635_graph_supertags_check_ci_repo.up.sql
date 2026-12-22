@@ -1,14 +1,16 @@
 -- replaces: 20261201081635_graph_supertags_check_ci_repo.up.sql sha256:f9999474e1e1a60aee9eba8f5bff652ae61110bdd3ce704ffad1b4e27fff9e57
 -- replaces: 20261201081635_graph_supertags_check_ci_repo.up.sql sha256:a1ec6a4473548a8bec262b27c9607a70792009e01ee7aa34d94f3ca1095d3b48
 -- replaces: 20261201081635_graph_supertags_check_ci_repo.up.sql sha256:dab7220de45d8e4b21f19fa00330527fcdfa740323170b68081d73f84c3c4f57
+-- replaces: 20261201081635_graph_supertags_check_ci_repo.up.sql sha256:0cf41fce85d7b9f626faf69399eb5eb0fbfc5366c1a18d6b835023862ccf1e8c
 -- 20261201081635_graph_supertags_check_ci_repo.up.sql
 --
 -- The block schema moves from version 13 to 14. `pmdoc/schema/blocks.json` gave the type `check`
 -- one attribute after `program`: `ci_repo`, a string that names one GitHub repository as
 -- `owner/repo`, an attribute a build read from version 14 and created from version 15, and
 -- declared version 14. A build of this release reads and validates a stored check that carries
--- one and refuses to put one into a document that holds none (pmdoc's refuseUncreatable); later
--- raises moved its creation to version 17 (20261210181500) and then to 18 (20261211210457).
+-- one and refuses to put one into a document that holds none (pmdoc's refuseUncreatable). Later
+-- type migrations raised the version a build creates it from; `ci_repo`'s `creatable_since` in
+-- `pmdoc/schema/blocks.json` is the current one.
 --
 -- This migration requires 20261201075933_graph_supertags_plan_role applied first, for the order of
 -- the versions: that migration moves every block type from 12 to 13 and adds `plan_role`, the
@@ -40,33 +42,46 @@
 -- tuples as literal rows, with no `on conflict`, and each changed type or attribute node by an
 -- update of its primary key to a literal. No migration sorts between 20261201075933 and this one.
 -- The rows are stated here rather than read from the file, since a migration states what the
--- database held at one version and must not change when the file does;
--- TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt holds what it leaves to the file.
+-- database held at one version and must not change when the file does.
+-- TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt holds the store that the whole migration
+-- set leaves, this migration included, to the file as it stands.
 -- TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema runs this file after a
 -- backfill, and TestThePlanRoleTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema runs it after
 -- 20261201075933 over a backfilled store of the release before (releaseBeforePlanRole in
 -- cmd/dispatch/supertag_nodes_test.go). The runner applies the file once, in one transaction, and
 -- the triggers of 20261109051232 announce the change at its commit; its inserts are not
--- repeatable, so it joins no second run (typeMigrations in cmd/dispatch/supertag_nodes_test.go),
--- and a run by hand stops at its first insert, on graph_nodes' primary key (kind, id), and writes
--- nothing. Every row carries the transaction's time, the `source_event` sentinel 0, since the
--- migration records no event, and a writer of its own, so a reader of the store can tell its rows
--- from the seed's and from the earlier type migrations'. A reader at a moment
--- (graphstore.AsOfOut, in graphstore/read.go) orders a node's tuples by `at` first, and
--- 20261201075933 stamps its `version` and `creatable_since` tuples with now() at its own apply, so
--- this file's tuples, stamped with now() at a later apply, order after them.
+-- repeatable, so it joins no second run (typeMigrations in cmd/dispatch/supertag_nodes_test.go).
+-- A run by hand fails at its first insert, on graph_nodes' primary key (kind, id): under psql's
+-- ON_ERROR_STOP or --single-transaction it writes nothing, and with neither psql runs the
+-- statements after it, appending the tuples again (no unique key covers `source_event` 0) and
+-- setting each updated node's attributes to this file's literals again. Every row it inserts
+-- carries the transaction's time, the `source_event` sentinel 0, since the migration records no
+-- event, and a writer of its own, so a reader of the store can tell those rows from the seed's and
+-- from the earlier type migrations'. A node it updates keeps the
+-- `made_at` and `made_by` it had. 20261201075933 stamps its `version` and `creatable_since` tuples
+-- with now() at its own apply, so this file's tuples, stamped with now() at a later apply, carry a
+-- later `at`. A reader at a moment (graphstore.AsOfOut, in graphstore/read.go) keeps the newest
+-- tuple at or before that moment for each far end, so `at` orders only tuples that share a far end:
+-- the `version` tuples 13 and 14 have different far ends, and a read after this apply answers both.
 --
 -- The way back is the image alone, and the store stays as it is. A build of a release before this
 -- one leaves a version schema_migrations records and it has no file of as it is
 -- (pgmigrate.Reconcile), and installs a store schema above its own version at its own version
 -- (pmdoc.Install's asOfVersion), so it serves its own version, 13 or below, which leaves `ci_repo`
 -- out, and keeps serving. No build of this release puts `ci_repo` into a document that holds none,
--- so a document holds one only where a build that creates it, at version 18 or later, wrote it. A
+-- so a document holds one only where a build of a later release that creates it wrote it. A
 -- build of a release before reads such a document as holding an element it does not know
 -- (pmdoc.ErrUnknownElement), which the document routes answer 409 DOC_NEWER_CONTENT. It creates
 -- none of `decision`, `reading`, their attributes, `ask`'s `shaped` and `plan_role` at its version,
 -- whether their nodes hold `creatable_since` 14 or 15. A later return to this release finds the
 -- migration recorded and runs nothing.
+--
+-- The body's two comments "(the census says why)", above the updates of the staged attribute
+-- nodes and above the updates of the type nodes, name the pre-deploy migration census, which held
+-- a migration to bounded writes when this file was written. Dispatch has no such census now, and
+-- no check holds this file to bounded writes. The runner's lock timeouts bound this migration's
+-- lock waits (internal/pgmigrate/doc.go, "Lock waits and retries"), and before merge
+-- pgmigrate.CheckEdits, which CI's edited_migrations test runs, refuses a change of its statements.
 
 -- The attribute node. Its id is `<supertag>/<store name>`, and its attributes are what the seed
 -- builds for an attribute of the file: the attribute's own JSON, `{"kind": "string", "since": 14,

@@ -1077,8 +1077,9 @@ func isWithdrawnFrame(dedupeKey, msgID, role string) bool {
 // its own store of whichever comes first, which one stands:
 //   - A mark stored first leaves no copy of the frame to store while the stream remembers the id
 //     (contracts.DeliveryDuplicateWindow, 72 hours, longer than any takeover record's life,
-//     takeoverRecordLife): withdrawn. The sender's retry resolves the holder afresh and is the
-//     message's delivery; one that resolves holder again meets the withdrawn frame as a
+//     takeoverRecordLife): withdrawn. The send then forwards the frame past the withdrawal to the
+//     role's holder, resolved again (pastWithdrawn), and that forward is the message's delivery; a
+//     later send under the same key that resolves holder again meets the withdrawn frame as a
 //     duplicate, finds the mark and forwards the frame past it (lateFrameWithdrawn, sendToRole).
 //   - A copy stored first answers the mark as a duplicate. The copy is already on the kept lane,
 //     which the walk hands the role's holder: not withdrawn.

@@ -2,9 +2,11 @@
 -- 20261126050007_graph_edges_store_class_last.up.sql
 --
 -- `graph_edges` restated once more, with every change made to it since 20261109215947
--- restated it. Three migrations restated the view after that one, each from an arm list without
--- another's change, and a database runs each version once, in version order, so whichever of the
--- three ran last would leave the view without the others' changes:
+-- restated it. Four migrations restated the view after that one. One of them,
+-- 20261125163553_graph_edges_asks, is held whole by two of the others: 20261125163554 and
+-- 20261126050002 each state its arm list. The other three each restated the view from an arm list
+-- without another's change, and a database runs each version once, in version order, so whichever
+-- of the three ran last would leave the view without the others' changes:
 --
 --   20261126050002_graph_edges_asks_and_store_class: the tuple arm's class `store`, which
 --   consults no projection row and is tested before the class `block_ref`, and one arm after the
@@ -57,6 +59,7 @@
 -- migration's definition is the arm list a later migration re-states from.
 -- replaces: 20261126050007_graph_edges_store_class_last.up.sql sha256:cc1e1639a795af37071269688dbbc826a29110fa73ddeb17f8b397fb4321276c
 -- replaces: 20261126050007_graph_edges_store_class_last.up.sql sha256:f0d6e2118d438b012fa736150584dbaeda1b0467d85dd4062d3e88a01db93e71
+-- replaces: 20261126050007_graph_edges_store_class_last.up.sql sha256:5062e5da80056649f770a38ee163532c200614402d1ef39ab2cfdd6d62952d84
 
 create or replace view graph_edges (from_kind, from_id, kind, to_kind, to_id, created_at, source_seq) as
   select from_kind, from_id, kind, to_kind, to_id, created_at, source_seq from refs

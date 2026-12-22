@@ -17,7 +17,7 @@
 --                 answers.
 --
 -- A plain nullable add with no default is a catalog change that rewrites no row, so it holds
--- server_build_announcements (one row per announced build) ACCESS EXCLUSIVE for milliseconds. The
+-- server_build_announcements (one row per announcement) ACCESS EXCLUSIVE for milliseconds. The
 -- release before this one inserts naming `commit` alone and reads only `commit`, `seq`,
 -- `announced_at` and `published_at`, so the two roll side by side
 -- (`internal/dispatch/store/README.md`), and a row it inserts during a
@@ -27,4 +27,5 @@
 -- `server_build_announcements.tuple_kinds` has type `text[]`.
 -- replaces: 20261115051200_server_build_announcements_tuple_kinds.up.sql sha256:e9ca0b583731ce67ef4f8907360ce1d07c8122ae3b1bb9b8e24fecb633f9e104
 -- replaces: 20261115051200_server_build_announcements_tuple_kinds.up.sql sha256:004215ab69494b894759e8c46345d7b54adf5dca930049b58d55001c9615978b
+-- replaces: 20261115051200_server_build_announcements_tuple_kinds.up.sql sha256:080e22daf1e2184a608856ea55fc8553f9a2c23cf8e83e67cd7dd8f87d5faadc
 alter table server_build_announcements add column tuple_kinds text[];

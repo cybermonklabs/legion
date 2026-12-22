@@ -18,12 +18,15 @@
 -- Its body is access.sessionContentFunctionBody as that renders it:
 -- access.TestTheContentFunctionIsTheBodyGoRenders fails while the function a migrated database
 -- holds differs from that text. It declares no search_path and names each table by its schema, as
--- the function it replaces does.
+-- the function it replaces does. Migration 20261212064519 creates the function again with this
+-- select as its stored, parsed body, which is the body the test compares.
 --
 -- replaces: 20261121192718_session_content_restricted_credential.up.sql sha256:b2f464beed6c818a7aab3378eb71f2fe4f7f42fbae8876dd75f49bdea5b4601f
+-- replaces: 20261121192718_session_content_restricted_credential.up.sql sha256:2e9e2175fc20e1ed5e7b29d91aae7abc15d1693df92de1a390745a70940f730e
 -- This replaces a function. It neither reads, rewrites nor refuses any row.
--- The release before this one calls the function by the same name and arguments, so under an
--- image rollback it answers by this rule; rollback is an image rollback alone.
+-- The release before this one does not call the function: migration 20261121151307, which creates
+-- it, and access.SessionContentClause, which calls it, came in the same release as this migration.
+-- So rollback is an image rollback alone.
 create or replace function session_content_visible(session_id text, viewer jsonb) returns boolean
 language sql stable cost 0.0001
 as $$

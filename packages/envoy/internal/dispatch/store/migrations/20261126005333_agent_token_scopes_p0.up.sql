@@ -20,8 +20,9 @@
 -- when the last server of that release stops
 -- (`internal/dispatch/store/README.md`).
 --
--- The column's default stays `array['person','approve']`, and this release's mint that names no
--- scopes gives every scope its maker holds but `p0`. No row is backfilled and no row is rewritten,
+-- The column's default stays `array['person','approve']`, and a mint that names no scopes gives
+-- every scope its maker holds but `p0` and `issue-create` (api's defaultTokenScopes). No row is
+-- backfilled and no row is rewritten,
 -- so no stored token gains `p0`; a person gives it to a token in Settings. agent_read_tokens' check
 -- does not change: a read-only token holds `read`, and `person` where it reads as its person,
 -- never `p0`.
@@ -37,6 +38,7 @@
 -- as `migrationid` requires of every migration past the numbered series, which closed at 0161
 -- (`internal/dispatch/store/README.md`).
 -- replaces: 20261126005333_agent_token_scopes_p0.up.sql sha256:b080a74f44ca1ba556b876be323426163241940155a0fa73e64d4220d694f793
+-- replaces: 20261126005333_agent_token_scopes_p0.up.sql sha256:9b6cd0a963af4be9f96818e2ddda638012674d4c227c30aed6e465e4fe699b73
 alter table agent_tokens
     drop constraint agent_tokens_scopes_check,
     add constraint agent_tokens_scopes_check

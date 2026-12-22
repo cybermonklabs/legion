@@ -4,8 +4,10 @@
 -- The node and tuple store. A node is a thing Dispatch holds; a tuple is one fact stated about
 -- it at one moment, by one writer, caused by one event. Nothing updates a tuple and nothing
 -- deletes one: a relation that ends is a second tuple with `asserted` false, and an attribute
--- that changes is a second tuple carrying the new value. Every table Dispatch reads today stays
--- where it is and becomes the projection of these two.
+-- that changes is a second tuple carrying the new value. The tables Dispatch reads stay where
+-- they are. A table whose things this store comes to hold becomes their projection, as
+-- document_blocks, block_refs and comments do (20261109022248) and going_requests does for a run
+-- (api's going.go).
 --
 -- `source_event` holds an `events.id` and is `not null`. It holds 0 for a write no event
 -- recorded, the one sentinel this store has: `events.id` is a `bigserial` (`0001_init.up.sql`),
@@ -14,15 +16,19 @@
 -- `to_kind = 'value'` marks an attribute: `to_id` then holds the value itself rather than an
 -- address, and a value has no length bound (a block's text is one). A btree key is bounded at
 -- about 2,704 bytes on an 8 KiB page and an insert over that bound fails the statement, so no
--- index below keys a column that may hold a value. The two read indexes that carry `to_id` are
--- partial on `to_kind <> 'value'`, and the index that serves an attribute read keys the node and
--- the attribute name alone. A read of a current value binds `to_kind = 'value'`, so the planner
--- takes `graph_tuples_values` for it.
+-- index below keys a value. The two read indexes that carry `to_id` are partial on
+-- `to_kind <> 'value'`, and the index that serves an attribute read keys the node, the attribute
+-- name and `seq`, but not the value. A read of a current value binds `to_kind = 'value'`, so the
+-- planner takes `graph_tuples_values` for it.
 --
--- Four read indexes, and none keyed on the far end with the near end after it. A current read
--- into one node, and the backlink counts, read `graph_tuples_as_of_in`, which holds a node's
--- inbound tuples by kind; an index keyed on the far end and then the near end cost a
--- `delivered_to` tuple 8.1 WAL records where these four cost 6.1. `graph_tuples_current` leaves
+-- Four read indexes, and none keyed on the far end with the near end after it: when this
+-- migration shipped, an index keyed that way cost a `delivered_to` tuple 8.1 WAL records where
+-- these four cost 6.1. graphstore's current read into one node (CurrentIn) reads
+-- `graph_tuples_as_of_in`, which holds a node's inbound tuples by kind.
+-- 20261220000107_graph_tuples_current_in adds `graph_tuples_current_in`, keyed on the far end and
+-- then the near end under a partial predicate; the edge read into a node and the backlink counts
+-- (refs' currentRelations) can take it where the planner proves that predicate from their
+-- literals, and read `graph_tuples_as_of_in` otherwise. `graph_tuples_current` leaves
 -- `delivered_to` out too, the one kind written once for every delivery: a read of it out of a
 -- node takes `graph_tuples_as_of_out`, and every other current read out of one node walks
 -- `graph_tuples_current` where its own predicate proves that kind absent.
@@ -33,6 +39,7 @@
 -- range-partitioned log would prune nothing, because a current read out of a node constrains no
 -- `seq`, and PostgreSQL refuses a default partition on a hash-partitioned table.
 -- replaces: 20261109013400_graph_store.up.sql sha256:dc9850be5c749161ff06f5ff38b7af3c9ea736cdd240b41fb1b03e0dcfc5158b
+-- replaces: 20261109013400_graph_store.up.sql sha256:e4ef646605d4f42ad68526f49afc559f1fdd5c381f441b60acafd2cc566593d8
 
 create table graph_nodes (
   kind text not null,

@@ -4,13 +4,17 @@
 -- INFRA-450: the Dismissed view reads a person's dismissed threads
 -- (`GET /api/v1/me/replies?state=dismissed`), newest dismissal first, 200 at a time from a cursor.
 -- Neither user_threads_unread (0095) nor user_threads_inbox (20261105093502) covers a dismissed
--- row, and neither orders by the dismissal, so without this index that read is a scan of
--- user_threads and a sort of whatever it keeps. The column order is the read's own: the login it
--- narrows to, then the order it answers in and the cursor it resumes from, which is the same pair
--- (api/replies.go, myRepliesDismissed), so one index scan answers a page with no sort.
+-- row, and neither orders by the dismissal, so before this index that read took every one of the
+-- person's rows through user_threads_pkey (login, thread_id) and sorted the ones it kept. Since
+-- 20261221120305 the read uses user_threads_dismissed_covering, which has this index's key and
+-- predicate. The column order is the read's own: the login it narrows to, then the order it
+-- answers in and the cursor it resumes from, which is the same pair (api/replies.go,
+-- myRepliesDismissed), so one index scan answers a page with no sort.
 --
--- Building the index takes SHARE on user_threads, which blocks that table's writers - the triggers
--- of 0095-0097, so every comment, answer and issue message waits for the build - and no reader. A
+-- Building the index takes SHARE on user_threads, which blocks every writer of that table and no
+-- reader. The triggers of 0095-0097 write it, so every comment, answer and issue message and a
+-- person's new ask waits for the build, and so do the API's own writes of the read and dismissal
+-- marks (api/inbox_read.go, api/replies.go, api/inbox_dismiss.go, api/own_dismiss.go). A
 -- plain create index scans the table and sorts every row the predicate keeps, which is every row
 -- carrying a dismissal mark; the predicate is the read's own filter, and because 20261105093501
 -- clears the mark when somebody else writes again, those rows are exactly the dismissed threads.
@@ -34,5 +38,6 @@
 --
 -- Each up-file names the lock it takes and the measured row count.
 -- replaces: 20261105093503_user_threads_dismissed.up.sql sha256:0b4c9545470fa2fc1972bf3697e60c1f551845617d60b796f7d72bcf52882933
+-- replaces: 20261105093503_user_threads_dismissed.up.sql sha256:972719c9d9272c7a2107774bc3f97490d6c9c9f6c294b8b8972d7e29471df376
 create index user_threads_dismissed on user_threads (login, dismissed_at desc, thread_id desc)
   where dismissed_at is not null;
