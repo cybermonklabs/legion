@@ -613,7 +613,7 @@ func TestTwoTasksOfTwoRolesKeepTheirOwnCounts(t *testing.T) {
 	}
 }
 
-// A work-back hook on a plan of several tasks prompts a role the deployment defines where the task
+// A work-back hook on a plan of several tasks prompts a role the issue's plan defines where the task
 // whose return fired it has a step of that role: of tasks a, `implementer checker`, at the
 // checker's step, and b, `implementer tester`, at its test, with c needing both, the checker's fail
 // of a fires a hook on every move back that names the implementer, the checker and the tester. The
@@ -621,13 +621,13 @@ func TestTwoTasksOfTwoRolesKeepTheirOwnCounts(t *testing.T) {
 // tester step.
 //
 // The fault it catches is a hook that reads the role of a step on the phase the step runs as, which
-// for a role the deployment defines is step and names no role, so the checker is never prompted
+// for a role the issue's plan defines is step and names no role, so the checker is never prompted
 // (its control: taskWorks reading phase.RoleFor over the line, under which the implementer alone is
 // prompted).
 func TestAHookOnATaskOfSeveralPromptsTheDeploymentRoleOfItsStep(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	engine := withDeployment(stepEngine(nil))
+	engine := stepEngine(nil)
 	engine.cfg.Hooks = []Hook{{Name: "nudge", On: HookEventWorkBack, Every: 1,
 		Roles: []claim.Role{claim.RoleImplementer, "checker", claim.RoleTester}, Prompt: "Look again."}}
 	root := stepRoot(t, pool, phase.Step)

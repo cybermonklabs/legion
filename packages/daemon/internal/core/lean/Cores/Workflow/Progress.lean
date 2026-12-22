@@ -228,9 +228,8 @@ instance (s : State) (t : Task) : Decidable (MergeQueued s t) := by unfold Merge
 /-- The next move of a task (M1-M9). `reaches n` is the hypothesis that the notice `n` reaches its recipient. -/
 inductive NextMove (reaches : Notice → Prop) (s : State) : Task → Prop
   /-- M1: its start is owed. This counts a refused start's wait (`RefusedStart`): a start the engine refused because the
-  deployment no longer defines the step's role or model stays owed, the controller told once, and the step waits for
-  the deployment or a plan version to define its role again (`refuseLostStart`, `workflow/core_doors.go`;
-  doc.go:454-456). -/
+  deployment does not list the step's model stays owed, the controller told once, and the step waits until the deployment
+  lists the model or a plan version changes the step (`refuseLostStart`, `workflow/core_doors.go`; doc.go:454-456). -/
   | owed {t : Task} : Idle t → StartOwed s t → NextMove reaches s t
   /-- M2: the held start's agent is held (`Blocked`: an occupant of the running steps, or an earlier held start, holds
   it), and each task that holds it can move. A held start whose agent is free is no move a later fact must supply: where
@@ -263,13 +262,13 @@ inductive NextMove (reaches : Notice → Prop) (s : State) : Task → Prop
   | mergeQueued {t : Task} : MergeQueued s t → NextMove reaches s t
   /-- M9 (R7): a task that has not started, whose every need is done, in a tree that does not linger: the engine starts
   it (`startReady`, `workflow/tasks.go:96`), after each move of a task past its last step (`runReady`,
-  `corerun/workflowcore/carry.go`), at the gate's opening and at a new plan version. While the tree lingers the engine
-  starts nothing (the line skips a lingering member, `Waiting`, `record/project.go`; a new plan version is refused at
-  the check of `record.TreeLingers` in `versionRefusal`, `workflow/plan_given.go`; the core's work points do nothing,
-  `C5Points.lean`): its move is the linger's end, which the p-core-holds split takes (a linger is `NoHolds`' first
-  hold). `gateOpened`'s own early return on a lingering tree (`workflow/engine_phase_start.go`) never fires: its one
-  caller, admission's first-phase promotion, admits only an admitted, live, unlingering member with its gate open
-  (`firstPhaseStartsNow`, `record/project.go`; the same on main 6ad3bb3e, `engine_phase_start.go:425-427`,
+  `corerun/workflowcore/carry.go`), at the gate's opening and at a new plan version. While the tree lingers the
+  engine starts nothing (the line skips a lingering member, `Waiting`, `record/project.go`; a new plan version is
+  refused at the check of `record.TreeLingers` in `versionRefusal`, `workflow/plan_given.go`; the core's work points do
+  nothing, `C5Points.lean`): its move is the linger's end, which the p-core-holds split takes (a linger is `NoHolds`'
+  first hold). `gateOpened`'s own early return on a lingering tree (`workflow/engine_phase_start.go`) never fires:
+  its one caller, admission's first-phase promotion, admits only an admitted, live, unlingering member with its gate
+  open (`firstPhaseStartsNow`, `record/project.go`; the same on main 6ad3bb3e, `engine_phase_start.go:425-427`,
   `project.go:2074, 2078`). -/
   | startReady {t : Task} : s.lingers = false → Unstarted t → (∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n ∧ NeedDone s u) →
       NextMove reaches s t
@@ -589,12 +588,12 @@ def StartMatches (s : State) (start : Owe) : Prop :=
     (stepAt t start.place).2 = true ∧ (stepAt t start.place).1.role = start.role ∧
       (stepAt t start.place).1.phase = start.phase ∧ claimOf s t start.place = start.claim
 
-/-- A refused start's wait: the engine refuses the start of a step whose role or model the deployment no longer defines
+/-- A refused start's wait: the engine refuses the start of a step whose model the deployment does not list
 (`refuseLostStart`, from `StartStep` and `EnterStep`, `workflow/core_doors.go`, the controller told
 once); the owe stands, its task at its place, and no run of its task, place and entry is opened (`Core.start`,
-`corerun/workflowcore/carry.go`). The step waits for the deployment or a plan version to define its role again. Every
-other owed start opens its run in the transaction that applies its owe (`oweTask`, `carry.go`), and an owe of a place
-is mooted in the step its task leaves that place (`moveOn`, `Step.lean`). -/
+`corerun/workflowcore/carry.go`). The step waits until the deployment lists the model or a plan version changes the
+step. Every other owed start opens its run in the transaction that applies its owe (`oweTask`, `carry.go`), and an
+owe of a place is mooted in the step its task leaves that place (`moveOn`, `Step.lean`). -/
 def RefusedStart (s : State) (o : Owed) : Prop :=
   o.entry ≠ 0 ∧ (∃ t ∈ s.tasks, t.id = o.task ∧ t.«at» = o.place) ∧
     ∀ r ∈ s.runs, ¬ (r.task = o.task ∧ r.place = o.place ∧ r.entry = o.entry)
