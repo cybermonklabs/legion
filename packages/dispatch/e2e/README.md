@@ -1149,6 +1149,7 @@ Each content-measuring row asserts its classified result after attaching its rec
 With this release's writers, that is no loss, or exactly the word its order deletes on purpose.
 Cross-build rows assert their one-build result; merge-base rows use main's classification.
 Only a measured baseline loss belongs in `knownLoss`, with its record's link; such rows use `test.fixme` outside witness mode.
+In witness mode each row of such a case, at the head as at the merge base, is `lost as at main`: exactly the losses `measure-merge-base.ts` reads from the merge base's records of its case and order (`witness/merge-base-results.ts`), on every judged surface, citing its record, so the head loses exactly what main loses, and a fix of the case takes its entry out.
 The main-results table for the merge-base controls is separate (`witness/expectations.ts`), so it never skips a fixed case.
 
 The judge finds each word wherever a surface holds it, so a word carried into the wrong cell, text whose words changed places, and the header cell `AA1` that two promotions both wrote read as no loss.
@@ -1322,6 +1323,7 @@ The record's `expectation` and the list reporter's title (`[main: <class>]`) say
   for every other case and order, exactly the losses, the target's text, marks, boxes and list or table, the whole document around a list item, the runs of fixture words the judge reads inside other text (in `K-api-move-strong`, `K` and `LAST` within `KKEPTLAST`), and main's refusal of the API's write where it refused, that `witness/merge-base-results.ts` holds, which `bun e2e/witness/measure-merge-base.ts <merge-base records dir>...` reads from the merge base's records, single-build and cross-build alike, refusing a case and order whose records disagree;
   the marker-only producer's `page-before-api` rows, whose first read holds no typed word, are among them: `KEPT` lost;
   a case this release leaves as `main` gives it (`keepsMainResult`), such as `K-api-move-list-delete-second`, asserts that measured result at the head too;
+  a case `knownLoss` lists names no placement, so its rows, at the head too, assert the losses alone that the measurer reads from its records;
 
 - `doubled header`: `AA1` and `AA2` in the two-header-delete rows;
 

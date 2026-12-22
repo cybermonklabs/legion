@@ -82,3 +82,19 @@ test("main's result is read in the shape of the head's placement, and every reco
     ])
   ).toThrow("two records disagree");
 });
+
+test("a known loss's records give main's losses alone, and a case that names no placement and is no known loss gives none", () => {
+  const tree = fixture("witness-L-checked-bullet-list-only").pm_json;
+  const lost = ["mark strong of DELTA", "word CHARLIE", "word DELTA"];
+  const results = measureMergeBase([
+    baseRecord("L-checked-bullet-list-only", "a-first", tree, lost),
+    baseRecord("L-plain-none-only", "a-first", fixture("witness-L-plain-none-only").pm_json, []),
+  ]);
+  expect([...results]).toEqual([["L-checked-bullet-list-only a-first", { lost }]]);
+  expect(() =>
+    measureMergeBase([
+      baseRecord("L-checked-bullet-list-only", "a-first", tree, lost),
+      baseRecord("L-checked-bullet-list-only", "a-first", tree, ["word CHARLIE"]),
+    ])
+  ).toThrow("two records disagree");
+});

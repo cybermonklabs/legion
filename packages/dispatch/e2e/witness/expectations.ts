@@ -8,8 +8,10 @@
  *  A page promoter of this release removes matching duplicate runs (R2).
  *
  *  mainResults keeps the losses the witness child recorded at main, separate from knownLoss's
- *  skip list; a case's `atMergeBase` keeps main's result measured for a case it did not record,
- *  or one that names more than the measurer reads.
+ *  skip list; a case knownLoss lists asserts at the head, as at the merge base, the losses
+ *  measured in the merge base's records (`measuredAtMergeBase`); a case's `atMergeBase` keeps
+ *  main's result measured for a case it did not record, or one that names more than the
+ *  measurer reads.
  *  The marker-only producer's page-before-api row at the merge base asserts typed-word loss and
  *  records the rest.
  *  Merge-base mode asserts recorded and measured losses, doubled headers, deliberate deletes and
@@ -30,6 +32,7 @@ import {
 } from "./cases";
 import type { AnswerTaking } from "./doc-wire";
 import { type Judgement, netChange } from "./judge";
+import { knownLoss } from "./known-losses";
 import { measuredAtMergeBase } from "./merge-base-results";
 import type { PlacementExpectation } from "./placement";
 import type { RowExpectation } from "./row-expectation";
@@ -341,6 +344,16 @@ export function rowExpectation(row: RowPlace): RowExpectation {
     ...(result.duplicated === undefined ? {} : { duplicated: result.duplicated }),
     ...(result.refused ? { refused: true as const } : {}),
   });
+  const known = knownLoss.get(witnessCase.id);
+  if (known !== undefined && measured !== undefined) {
+    return {
+      class: "lost as at main",
+      why:
+        `as at main: knownLoss records this loss at main (${known}); this change does not fix ` +
+        "it, so the head loses exactly this",
+      ...asMeasured(measured),
+    };
+  }
   const promoters = witnessCase.steps
     .filter(({ edit }) => edit.kind === "row-removed" && edit.text === "H1")
     .map(({ writer }) => writer);

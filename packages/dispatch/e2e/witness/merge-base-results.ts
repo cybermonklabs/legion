@@ -2,35 +2,72 @@
  *  `bun e2e/witness/measure-merge-base.ts` from the merge base's records, single-build and
  *  cross-build, which agree on each.
  *
- *  The merge base: ed0d01bf81824b522e2e948778f0d7a65669313d, fc1cb8e5e8ba926a3186f79a3f8f0fa14b3b3ed0, the build process a
+ *  The merge base: 16c114567a3ccfe59a8850ad2d3a5793959e2a5b, the build process a
  *  served in the records measured.
- *  Measured from 1113 records, by the commits each names:
- *  - 50 records: source 26de74df5a3638aadb6f3cab3f58e46c5dd9593c,
- *    harness 26de74df5a3638aadb6f3cab3f58e46c5dd9593c,
- *    process a ed0d01bf81824b522e2e948778f0d7a65669313d,
- *    process b ed0d01bf81824b522e2e948778f0d7a65669313d
- *  - 560 records: source 77b314772f63004cb50bcaf04c666f225033882d,
- *    harness 77b314772f63004cb50bcaf04c666f225033882d,
- *    process a fc1cb8e5e8ba926a3186f79a3f8f0fa14b3b3ed0,
- *    process b d6e679c8b8210c99e2533c72925dae37894c6559
- *  - 16 records: source ed0d01bf81824b522e2e948778f0d7a65669313d,
- *    harness 26de74df5a3638aadb6f3cab3f58e46c5dd9593c,
- *    process a ed0d01bf81824b522e2e948778f0d7a65669313d
- *  - 52 records: source ed0d01bf81824b522e2e948778f0d7a65669313d,
- *    harness 26de74df5a3638aadb6f3cab3f58e46c5dd9593c,
- *    process a ed0d01bf81824b522e2e948778f0d7a65669313d,
- *    process b ed0d01bf81824b522e2e948778f0d7a65669313d
- *  - 94 records: source fc1cb8e5e8ba926a3186f79a3f8f0fa14b3b3ed0,
- *    harness 77b314772f63004cb50bcaf04c666f225033882d,
- *    process a fc1cb8e5e8ba926a3186f79a3f8f0fa14b3b3ed0
- *  - 341 records: source fc1cb8e5e8ba926a3186f79a3f8f0fa14b3b3ed0,
- *    harness 77b314772f63004cb50bcaf04c666f225033882d,
- *    process a fc1cb8e5e8ba926a3186f79a3f8f0fa14b3b3ed0,
- *    process b fc1cb8e5e8ba926a3186f79a3f8f0fa14b3b3ed0
+ *  Measured from 725 records, by the commits each names:
+ *  - 200 records: source 16c114567a3ccfe59a8850ad2d3a5793959e2a5b,
+ *    harness 7240ee503abfcfa07cddcc24eeea4569d6125958,
+ *    process a 16c114567a3ccfe59a8850ad2d3a5793959e2a5b
+ *  - 525 records: source 16c114567a3ccfe59a8850ad2d3a5793959e2a5b,
+ *    harness 7240ee503abfcfa07cddcc24eeea4569d6125958,
+ *    process a 16c114567a3ccfe59a8850ad2d3a5793959e2a5b,
+ *    process b 16c114567a3ccfe59a8850ad2d3a5793959e2a5b
  */
 import type { MeasuredResult } from "./cases";
 
 export const measuredAtMergeBase: ReadonlyMap<string, MeasuredResult> = new Map([
+  [
+    "A-checked-delete-p2 api-while-held",
+    {
+      lost: [
+        "box checked=true of the item holding CHARLIE DELTA",
+        "mark strong of DELTA",
+        "word CHARLIE",
+        "word DELTA",
+      ],
+    },
+  ],
+  [
+    "A-checked-delete-p2 page-before-api",
+    {
+      lost: [
+        "box checked=true of the item holding CHARLIE DELTA",
+        "mark strong of DELTA",
+        "word CHARLIE",
+        "word DELTA",
+      ],
+    },
+  ],
+  [
+    "A-plain-delete-p2 api-while-held",
+    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"] },
+  ],
+  [
+    "A-plain-delete-p2 page-before-api",
+    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"] },
+  ],
+  [
+    "A-unchecked-delete-p2 api-while-held",
+    {
+      lost: [
+        "box checked=false of the item holding CHARLIE DELTA",
+        "mark strong of DELTA",
+        "word CHARLIE",
+        "word DELTA",
+      ],
+    },
+  ],
+  [
+    "A-unchecked-delete-p2 page-before-api",
+    {
+      lost: [
+        "box checked=false of the item holding CHARLIE DELTA",
+        "mark strong of DELTA",
+        "word CHARLIE",
+        "word DELTA",
+      ],
+    },
+  ],
   [
     "K-api-move api-while-held",
     {
@@ -3970,6 +4007,894 @@ export const measuredAtMergeBase: ReadonlyMap<string, MeasuredResult> = new Map(
         },
         words: [{ marks: [], word: "KTARGET" }],
       },
+    },
+  ],
+  [
+    "L-checked-bullet-list-only a-first",
+    {
+      lost: [
+        "box checked=true of the item holding CHARLIE DELTA",
+        "mark strong of DELTA",
+        "word CHARLIE",
+        "word DELTA",
+      ],
+    },
+  ],
+  [
+    "L-checked-bullet-list-only b-first",
+    {
+      lost: [
+        "box checked=true of the item holding CHARLIE DELTA",
+        "mark strong of DELTA",
+        "word CHARLIE",
+        "word DELTA",
+      ],
+    },
+  ],
+  [
+    "L-checked-bullet-list-only both-local",
+    {
+      lost: [
+        "box checked=true of the item holding CHARLIE DELTA",
+        "mark strong of DELTA",
+        "word CHARLIE",
+        "word DELTA",
+      ],
+    },
+  ],
+  [
+    "L-checked-bullet-list-siblings a-first",
+    {
+      lost: [
+        "box checked=true of the item holding CHARLIE DELTA",
+        "mark strong of DELTA",
+        "word CHARLIE",
+        "word DELTA",
+      ],
+    },
+  ],
+  [
+    "L-checked-bullet-list-siblings b-first",
+    {
+      lost: [
+        "box checked=true of the item holding CHARLIE DELTA",
+        "mark strong of DELTA",
+        "word CHARLIE",
+        "word DELTA",
+      ],
+    },
+  ],
+  [
+    "L-checked-bullet-list-siblings both-local",
+    {
+      lost: [
+        "box checked=true of the item holding CHARLIE DELTA",
+        "mark strong of DELTA",
+        "word CHARLIE",
+        "word DELTA",
+      ],
+    },
+  ],
+  [
+    "L-checked-callout-only a-first",
+    {
+      lost: [
+        "box checked=true of the item holding CHARLIE DELTA",
+        "mark strong of DELTA",
+        "word CHARLIE",
+        "word DELTA",
+      ],
+    },
+  ],
+  [
+    "L-checked-callout-only b-first",
+    {
+      lost: [
+        "box checked=true of the item holding CHARLIE DELTA",
+        "mark strong of DELTA",
+        "word CHARLIE",
+        "word DELTA",
+      ],
+    },
+  ],
+  [
+    "L-checked-callout-only both-local",
+    {
+      lost: [
+        "box checked=true of the item holding CHARLIE DELTA",
+        "mark strong of DELTA",
+        "word CHARLIE",
+        "word DELTA",
+      ],
+    },
+  ],
+  [
+    "L-checked-callout-siblings a-first",
+    {
+      lost: [
+        "box checked=true of the item holding CHARLIE DELTA",
+        "mark strong of DELTA",
+        "word CHARLIE",
+        "word DELTA",
+      ],
+    },
+  ],
+  [
+    "L-checked-callout-siblings b-first",
+    {
+      lost: [
+        "box checked=true of the item holding CHARLIE DELTA",
+        "mark strong of DELTA",
+        "word CHARLIE",
+        "word DELTA",
+      ],
+    },
+  ],
+  [
+    "L-checked-callout-siblings both-local",
+    {
+      lost: [
+        "box checked=true of the item holding CHARLIE DELTA",
+        "mark strong of DELTA",
+        "word CHARLIE",
+        "word DELTA",
+      ],
+    },
+  ],
+  [
+    "L-checked-code-only a-first",
+    { lost: ["box checked=true of the item holding CHARLIE DELTA", "word CHARLIE", "word DELTA"] },
+  ],
+  [
+    "L-checked-code-only b-first",
+    { lost: ["box checked=true of the item holding CHARLIE DELTA", "word CHARLIE", "word DELTA"] },
+  ],
+  [
+    "L-checked-code-only both-local",
+    { lost: ["box checked=true of the item holding CHARLIE DELTA", "word CHARLIE", "word DELTA"] },
+  ],
+  [
+    "L-checked-code-siblings a-first",
+    { lost: ["box checked=true of the item holding CHARLIE DELTA", "word CHARLIE", "word DELTA"] },
+  ],
+  [
+    "L-checked-code-siblings b-first",
+    { lost: ["box checked=true of the item holding CHARLIE DELTA", "word CHARLIE", "word DELTA"] },
+  ],
+  [
+    "L-checked-code-siblings both-local",
+    { lost: ["box checked=true of the item holding CHARLIE DELTA", "word CHARLIE", "word DELTA"] },
+  ],
+  [
+    "L-checked-heading-only a-first",
+    {
+      lost: [
+        "box checked=true of the item holding CHARLIE DELTA",
+        "mark strong of DELTA",
+        "word CHARLIE",
+        "word DELTA",
+      ],
+    },
+  ],
+  [
+    "L-checked-heading-only b-first",
+    {
+      lost: [
+        "box checked=true of the item holding CHARLIE DELTA",
+        "mark strong of DELTA",
+        "word CHARLIE",
+        "word DELTA",
+      ],
+    },
+  ],
+  [
+    "L-checked-heading-only both-local",
+    {
+      lost: [
+        "box checked=true of the item holding CHARLIE DELTA",
+        "mark strong of DELTA",
+        "word CHARLIE",
+        "word DELTA",
+      ],
+    },
+  ],
+  [
+    "L-checked-heading-siblings a-first",
+    {
+      lost: [
+        "box checked=true of the item holding CHARLIE DELTA",
+        "mark strong of DELTA",
+        "word CHARLIE",
+        "word DELTA",
+      ],
+    },
+  ],
+  [
+    "L-checked-heading-siblings b-first",
+    {
+      lost: [
+        "box checked=true of the item holding CHARLIE DELTA",
+        "mark strong of DELTA",
+        "word CHARLIE",
+        "word DELTA",
+      ],
+    },
+  ],
+  [
+    "L-checked-heading-siblings both-local",
+    {
+      lost: [
+        "box checked=true of the item holding CHARLIE DELTA",
+        "mark strong of DELTA",
+        "word CHARLIE",
+        "word DELTA",
+      ],
+    },
+  ],
+  ["L-checked-none-only a-first", { lost: ["box checked=true of the item holding no word left"] }],
+  ["L-checked-none-only b-first", { lost: ["box checked=true of the item holding no word left"] }],
+  [
+    "L-checked-none-only both-local",
+    { lost: ["box checked=true of the item holding no word left"] },
+  ],
+  [
+    "L-checked-none-siblings a-first",
+    { lost: ["box checked=true of the item holding no word left"] },
+  ],
+  [
+    "L-checked-none-siblings b-first",
+    { lost: ["box checked=true of the item holding no word left"] },
+  ],
+  [
+    "L-checked-none-siblings both-local",
+    { lost: ["box checked=true of the item holding no word left"] },
+  ],
+  [
+    "L-checked-quote-only a-first",
+    {
+      lost: [
+        "box checked=true of the item holding CHARLIE DELTA",
+        "mark strong of DELTA",
+        "word CHARLIE",
+        "word DELTA",
+      ],
+    },
+  ],
+  [
+    "L-checked-quote-only b-first",
+    {
+      lost: [
+        "box checked=true of the item holding CHARLIE DELTA",
+        "mark strong of DELTA",
+        "word CHARLIE",
+        "word DELTA",
+      ],
+    },
+  ],
+  [
+    "L-checked-quote-only both-local",
+    {
+      lost: [
+        "box checked=true of the item holding CHARLIE DELTA",
+        "mark strong of DELTA",
+        "word CHARLIE",
+        "word DELTA",
+      ],
+    },
+  ],
+  [
+    "L-checked-quote-siblings a-first",
+    {
+      lost: [
+        "box checked=true of the item holding CHARLIE DELTA",
+        "mark strong of DELTA",
+        "word CHARLIE",
+        "word DELTA",
+      ],
+    },
+  ],
+  [
+    "L-checked-quote-siblings b-first",
+    {
+      lost: [
+        "box checked=true of the item holding CHARLIE DELTA",
+        "mark strong of DELTA",
+        "word CHARLIE",
+        "word DELTA",
+      ],
+    },
+  ],
+  [
+    "L-checked-quote-siblings both-local",
+    {
+      lost: [
+        "box checked=true of the item holding CHARLIE DELTA",
+        "mark strong of DELTA",
+        "word CHARLIE",
+        "word DELTA",
+      ],
+    },
+  ],
+  [
+    "L-checked-rule-siblings a-first",
+    { lost: ["box checked=true of the item holding no word left"] },
+  ],
+  [
+    "L-checked-rule-siblings b-first",
+    { lost: ["box checked=true of the item holding no word left"] },
+  ],
+  [
+    "L-checked-rule-siblings both-local",
+    { lost: ["box checked=true of the item holding no word left"] },
+  ],
+  [
+    "L-checked-table-only a-first",
+    {
+      lost: [
+        "box checked=true of the item holding CHARLIE DELTA",
+        "mark strong of DELTA",
+        "word CHARLIE",
+        "word DELTA",
+      ],
+    },
+  ],
+  [
+    "L-checked-table-only b-first",
+    {
+      lost: [
+        "box checked=true of the item holding CHARLIE DELTA",
+        "mark strong of DELTA",
+        "word CHARLIE",
+        "word DELTA",
+      ],
+    },
+  ],
+  [
+    "L-checked-table-only both-local",
+    {
+      lost: [
+        "box checked=true of the item holding CHARLIE DELTA",
+        "mark strong of DELTA",
+        "word CHARLIE",
+        "word DELTA",
+      ],
+    },
+  ],
+  [
+    "L-checked-table-siblings a-first",
+    {
+      lost: [
+        "box checked=true of the item holding CHARLIE DELTA",
+        "mark strong of DELTA",
+        "word CHARLIE",
+        "word DELTA",
+      ],
+    },
+  ],
+  [
+    "L-checked-table-siblings b-first",
+    {
+      lost: [
+        "box checked=true of the item holding CHARLIE DELTA",
+        "mark strong of DELTA",
+        "word CHARLIE",
+        "word DELTA",
+      ],
+    },
+  ],
+  [
+    "L-checked-table-siblings both-local",
+    {
+      lost: [
+        "box checked=true of the item holding CHARLIE DELTA",
+        "mark strong of DELTA",
+        "word CHARLIE",
+        "word DELTA",
+      ],
+    },
+  ],
+  [
+    "L-plain-bullet-list-only a-first",
+    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"] },
+  ],
+  [
+    "L-plain-bullet-list-only b-first",
+    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"] },
+  ],
+  [
+    "L-plain-bullet-list-only both-local",
+    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"] },
+  ],
+  [
+    "L-plain-bullet-list-siblings a-first",
+    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"] },
+  ],
+  [
+    "L-plain-bullet-list-siblings b-first",
+    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"] },
+  ],
+  [
+    "L-plain-bullet-list-siblings both-local",
+    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"] },
+  ],
+  [
+    "L-plain-callout-only a-first",
+    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"] },
+  ],
+  [
+    "L-plain-callout-only b-first",
+    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"] },
+  ],
+  [
+    "L-plain-callout-only both-local",
+    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"] },
+  ],
+  [
+    "L-plain-callout-siblings a-first",
+    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"] },
+  ],
+  [
+    "L-plain-callout-siblings b-first",
+    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"] },
+  ],
+  [
+    "L-plain-callout-siblings both-local",
+    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"] },
+  ],
+  ["L-plain-code-only a-first", { lost: ["word CHARLIE", "word DELTA"] }],
+  ["L-plain-code-only b-first", { lost: ["word CHARLIE", "word DELTA"] }],
+  ["L-plain-code-only both-local", { lost: ["word CHARLIE", "word DELTA"] }],
+  ["L-plain-code-siblings a-first", { lost: ["word CHARLIE", "word DELTA"] }],
+  ["L-plain-code-siblings b-first", { lost: ["word CHARLIE", "word DELTA"] }],
+  ["L-plain-code-siblings both-local", { lost: ["word CHARLIE", "word DELTA"] }],
+  [
+    "L-plain-heading-only a-first",
+    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"] },
+  ],
+  [
+    "L-plain-heading-only b-first",
+    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"] },
+  ],
+  [
+    "L-plain-heading-only both-local",
+    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"] },
+  ],
+  [
+    "L-plain-heading-siblings a-first",
+    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"] },
+  ],
+  [
+    "L-plain-heading-siblings b-first",
+    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"] },
+  ],
+  [
+    "L-plain-heading-siblings both-local",
+    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"] },
+  ],
+  ["L-plain-quote-only a-first", { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"] }],
+  ["L-plain-quote-only b-first", { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"] }],
+  [
+    "L-plain-quote-only both-local",
+    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"] },
+  ],
+  [
+    "L-plain-quote-siblings a-first",
+    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"] },
+  ],
+  [
+    "L-plain-quote-siblings b-first",
+    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"] },
+  ],
+  [
+    "L-plain-quote-siblings both-local",
+    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"] },
+  ],
+  ["L-plain-table-only a-first", { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"] }],
+  ["L-plain-table-only b-first", { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"] }],
+  [
+    "L-plain-table-only both-local",
+    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"] },
+  ],
+  [
+    "L-plain-table-siblings a-first",
+    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"] },
+  ],
+  [
+    "L-plain-table-siblings b-first",
+    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"] },
+  ],
+  [
+    "L-plain-table-siblings both-local",
+    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"] },
+  ],
+  [
+    "L-unchecked-bullet-list-only a-first",
+    {
+      lost: [
+        "box checked=false of the item holding CHARLIE DELTA",
+        "mark strong of DELTA",
+        "word CHARLIE",
+        "word DELTA",
+      ],
+    },
+  ],
+  [
+    "L-unchecked-bullet-list-only b-first",
+    {
+      lost: [
+        "box checked=false of the item holding CHARLIE DELTA",
+        "mark strong of DELTA",
+        "word CHARLIE",
+        "word DELTA",
+      ],
+    },
+  ],
+  [
+    "L-unchecked-bullet-list-only both-local",
+    {
+      lost: [
+        "box checked=false of the item holding CHARLIE DELTA",
+        "mark strong of DELTA",
+        "word CHARLIE",
+        "word DELTA",
+      ],
+    },
+  ],
+  [
+    "L-unchecked-bullet-list-siblings a-first",
+    {
+      lost: [
+        "box checked=false of the item holding CHARLIE DELTA",
+        "mark strong of DELTA",
+        "word CHARLIE",
+        "word DELTA",
+      ],
+    },
+  ],
+  [
+    "L-unchecked-bullet-list-siblings b-first",
+    {
+      lost: [
+        "box checked=false of the item holding CHARLIE DELTA",
+        "mark strong of DELTA",
+        "word CHARLIE",
+        "word DELTA",
+      ],
+    },
+  ],
+  [
+    "L-unchecked-bullet-list-siblings both-local",
+    {
+      lost: [
+        "box checked=false of the item holding CHARLIE DELTA",
+        "mark strong of DELTA",
+        "word CHARLIE",
+        "word DELTA",
+      ],
+    },
+  ],
+  [
+    "L-unchecked-callout-only a-first",
+    {
+      lost: [
+        "box checked=false of the item holding CHARLIE DELTA",
+        "mark strong of DELTA",
+        "word CHARLIE",
+        "word DELTA",
+      ],
+    },
+  ],
+  [
+    "L-unchecked-callout-only b-first",
+    {
+      lost: [
+        "box checked=false of the item holding CHARLIE DELTA",
+        "mark strong of DELTA",
+        "word CHARLIE",
+        "word DELTA",
+      ],
+    },
+  ],
+  [
+    "L-unchecked-callout-only both-local",
+    {
+      lost: [
+        "box checked=false of the item holding CHARLIE DELTA",
+        "mark strong of DELTA",
+        "word CHARLIE",
+        "word DELTA",
+      ],
+    },
+  ],
+  [
+    "L-unchecked-callout-siblings a-first",
+    {
+      lost: [
+        "box checked=false of the item holding CHARLIE DELTA",
+        "mark strong of DELTA",
+        "word CHARLIE",
+        "word DELTA",
+      ],
+    },
+  ],
+  [
+    "L-unchecked-callout-siblings b-first",
+    {
+      lost: [
+        "box checked=false of the item holding CHARLIE DELTA",
+        "mark strong of DELTA",
+        "word CHARLIE",
+        "word DELTA",
+      ],
+    },
+  ],
+  [
+    "L-unchecked-callout-siblings both-local",
+    {
+      lost: [
+        "box checked=false of the item holding CHARLIE DELTA",
+        "mark strong of DELTA",
+        "word CHARLIE",
+        "word DELTA",
+      ],
+    },
+  ],
+  [
+    "L-unchecked-code-only a-first",
+    { lost: ["box checked=false of the item holding CHARLIE DELTA", "word CHARLIE", "word DELTA"] },
+  ],
+  [
+    "L-unchecked-code-only b-first",
+    { lost: ["box checked=false of the item holding CHARLIE DELTA", "word CHARLIE", "word DELTA"] },
+  ],
+  [
+    "L-unchecked-code-only both-local",
+    { lost: ["box checked=false of the item holding CHARLIE DELTA", "word CHARLIE", "word DELTA"] },
+  ],
+  [
+    "L-unchecked-code-siblings a-first",
+    { lost: ["box checked=false of the item holding CHARLIE DELTA", "word CHARLIE", "word DELTA"] },
+  ],
+  [
+    "L-unchecked-code-siblings b-first",
+    { lost: ["box checked=false of the item holding CHARLIE DELTA", "word CHARLIE", "word DELTA"] },
+  ],
+  [
+    "L-unchecked-code-siblings both-local",
+    { lost: ["box checked=false of the item holding CHARLIE DELTA", "word CHARLIE", "word DELTA"] },
+  ],
+  [
+    "L-unchecked-heading-only a-first",
+    {
+      lost: [
+        "box checked=false of the item holding CHARLIE DELTA",
+        "mark strong of DELTA",
+        "word CHARLIE",
+        "word DELTA",
+      ],
+    },
+  ],
+  [
+    "L-unchecked-heading-only b-first",
+    {
+      lost: [
+        "box checked=false of the item holding CHARLIE DELTA",
+        "mark strong of DELTA",
+        "word CHARLIE",
+        "word DELTA",
+      ],
+    },
+  ],
+  [
+    "L-unchecked-heading-only both-local",
+    {
+      lost: [
+        "box checked=false of the item holding CHARLIE DELTA",
+        "mark strong of DELTA",
+        "word CHARLIE",
+        "word DELTA",
+      ],
+    },
+  ],
+  [
+    "L-unchecked-heading-siblings a-first",
+    {
+      lost: [
+        "box checked=false of the item holding CHARLIE DELTA",
+        "mark strong of DELTA",
+        "word CHARLIE",
+        "word DELTA",
+      ],
+    },
+  ],
+  [
+    "L-unchecked-heading-siblings b-first",
+    {
+      lost: [
+        "box checked=false of the item holding CHARLIE DELTA",
+        "mark strong of DELTA",
+        "word CHARLIE",
+        "word DELTA",
+      ],
+    },
+  ],
+  [
+    "L-unchecked-heading-siblings both-local",
+    {
+      lost: [
+        "box checked=false of the item holding CHARLIE DELTA",
+        "mark strong of DELTA",
+        "word CHARLIE",
+        "word DELTA",
+      ],
+    },
+  ],
+  [
+    "L-unchecked-none-only a-first",
+    { lost: ["box checked=false of the item holding no word left"] },
+  ],
+  [
+    "L-unchecked-none-only b-first",
+    { lost: ["box checked=false of the item holding no word left"] },
+  ],
+  [
+    "L-unchecked-none-only both-local",
+    { lost: ["box checked=false of the item holding no word left"] },
+  ],
+  [
+    "L-unchecked-none-siblings a-first",
+    { lost: ["box checked=false of the item holding no word left"] },
+  ],
+  [
+    "L-unchecked-none-siblings b-first",
+    { lost: ["box checked=false of the item holding no word left"] },
+  ],
+  [
+    "L-unchecked-none-siblings both-local",
+    { lost: ["box checked=false of the item holding no word left"] },
+  ],
+  [
+    "L-unchecked-quote-only a-first",
+    {
+      lost: [
+        "box checked=false of the item holding CHARLIE DELTA",
+        "mark strong of DELTA",
+        "word CHARLIE",
+        "word DELTA",
+      ],
+    },
+  ],
+  [
+    "L-unchecked-quote-only b-first",
+    {
+      lost: [
+        "box checked=false of the item holding CHARLIE DELTA",
+        "mark strong of DELTA",
+        "word CHARLIE",
+        "word DELTA",
+      ],
+    },
+  ],
+  [
+    "L-unchecked-quote-only both-local",
+    {
+      lost: [
+        "box checked=false of the item holding CHARLIE DELTA",
+        "mark strong of DELTA",
+        "word CHARLIE",
+        "word DELTA",
+      ],
+    },
+  ],
+  [
+    "L-unchecked-quote-siblings a-first",
+    {
+      lost: [
+        "box checked=false of the item holding CHARLIE DELTA",
+        "mark strong of DELTA",
+        "word CHARLIE",
+        "word DELTA",
+      ],
+    },
+  ],
+  [
+    "L-unchecked-quote-siblings b-first",
+    {
+      lost: [
+        "box checked=false of the item holding CHARLIE DELTA",
+        "mark strong of DELTA",
+        "word CHARLIE",
+        "word DELTA",
+      ],
+    },
+  ],
+  [
+    "L-unchecked-quote-siblings both-local",
+    {
+      lost: [
+        "box checked=false of the item holding CHARLIE DELTA",
+        "mark strong of DELTA",
+        "word CHARLIE",
+        "word DELTA",
+      ],
+    },
+  ],
+  [
+    "L-unchecked-rule-siblings a-first",
+    { lost: ["box checked=false of the item holding no word left"] },
+  ],
+  [
+    "L-unchecked-rule-siblings b-first",
+    { lost: ["box checked=false of the item holding no word left"] },
+  ],
+  [
+    "L-unchecked-rule-siblings both-local",
+    { lost: ["box checked=false of the item holding no word left"] },
+  ],
+  [
+    "L-unchecked-table-only a-first",
+    {
+      lost: [
+        "box checked=false of the item holding CHARLIE DELTA",
+        "mark strong of DELTA",
+        "word CHARLIE",
+        "word DELTA",
+      ],
+    },
+  ],
+  [
+    "L-unchecked-table-only b-first",
+    {
+      lost: [
+        "box checked=false of the item holding CHARLIE DELTA",
+        "mark strong of DELTA",
+        "word CHARLIE",
+        "word DELTA",
+      ],
+    },
+  ],
+  [
+    "L-unchecked-table-only both-local",
+    {
+      lost: [
+        "box checked=false of the item holding CHARLIE DELTA",
+        "mark strong of DELTA",
+        "word CHARLIE",
+        "word DELTA",
+      ],
+    },
+  ],
+  [
+    "L-unchecked-table-siblings a-first",
+    {
+      lost: [
+        "box checked=false of the item holding CHARLIE DELTA",
+        "mark strong of DELTA",
+        "word CHARLIE",
+        "word DELTA",
+      ],
+    },
+  ],
+  [
+    "L-unchecked-table-siblings b-first",
+    {
+      lost: [
+        "box checked=false of the item holding CHARLIE DELTA",
+        "mark strong of DELTA",
+        "word CHARLIE",
+        "word DELTA",
+      ],
+    },
+  ],
+  [
+    "L-unchecked-table-siblings both-local",
+    {
+      lost: [
+        "box checked=false of the item holding CHARLIE DELTA",
+        "mark strong of DELTA",
+        "word CHARLIE",
+        "word DELTA",
+      ],
     },
   ],
   [

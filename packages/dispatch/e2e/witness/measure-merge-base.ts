@@ -7,6 +7,9 @@
  *  the whole document around a list item, and whether main's server refused the API's write. A row
  *  of such a case then asserts that result at the merge base, single-build and cross-build alike,
  *  and so does a row of a limit that gives main's result (`rowExpectation`, `expectations.ts`).
+ *  For a case `knownLoss` lists, which names no placement, it writes the losses alone, and every
+ *  row of that case, at the head too, asserts them. A case that names no placement and is no known
+ *  loss asserts no result of main's, so it writes none for it.
  *  It refuses a case and order whose records disagree,
  *  across surfaces, topologies, process counts or builds, since one result per order must hold for
  *  every one of them, and it reads each record back through `placementOf` before it writes. */
@@ -17,6 +20,7 @@ import type { DocumentJSON } from "@legion/proof-editor/document-json";
 
 import { type MeasuredResult, type OrderId, witnessCases } from "./cases";
 import { textBlockOf } from "./judge";
+import { knownLoss } from "./known-losses";
 import {
   type DocumentBlock,
   type ItemShape,
@@ -233,15 +237,16 @@ const notMain: Readonly<Partial<Record<string, true>>> = {
 };
 
 /** A record `measureMergeBase` reads main's result from, with its order and its case's placement
- *  at the head for that order. */
+ *  at the head for that order, where the case names one. */
 interface MeasuredRecord {
   readonly record: WitnessRecord;
   readonly order: OrderId;
-  readonly head: PlacementExpectation;
+  readonly head?: PlacementExpectation;
 }
 
 /** The records of `records` that measure main's own result: a row of a class that asserts it,
- *  no control, no error, and a case and order that names no result of its own at main. */
+ *  no control, no error, and a case and order that names no result of its own at main: a case
+ *  that names where its text stands, or one `knownLoss` lists, whose losses alone are read. */
 function measuredRecords(records: readonly WitnessRecord[]): MeasuredRecord[] {
   return records.flatMap((record) => {
     const rowClass = record.expectation?.class;
@@ -250,6 +255,9 @@ function measuredRecords(records: readonly WitnessRecord[]): MeasuredRecord[] {
     if (record.errors.length > 0) return [];
     const witnessCase = witnessCases.find((candidate) => candidate.id === record.case.id);
     const order = record.order.id as OrderId;
+    if (witnessCase !== undefined && witnessCase.placement === undefined) {
+      return knownLoss.has(witnessCase.id) ? [{ order, record }] : [];
+    }
     const head = witnessCase?.placement?.[order];
     if (witnessCase === undefined || head === undefined) {
       throw new Error(`${record.case.id} ${order}: no placement at the head to read main's in`);
@@ -261,7 +269,7 @@ function measuredRecords(records: readonly WitnessRecord[]): MeasuredRecord[] {
 }
 
 /** `main`'s result for each case and order of `records`, keyed `<case> <order>`, read back from
- *  every record through `placementOf`. */
+ *  every record through `placementOf` where it names a placement. */
 export function measureMergeBase(records: readonly WitnessRecord[]): Map<string, MeasuredResult> {
   const results = new Map<string, { result: MeasuredResult; key: string }>();
   for (const { head, order, record } of measuredRecords(records)) {
@@ -271,10 +279,11 @@ export function measureMergeBase(records: readonly WitnessRecord[]): Map<string,
       ({ what }) => what === "the server refused the API write"
     );
     const duplicated = measuredDuplicates(record);
+    const placement = head === undefined ? undefined : measuredPlacement(tree, head);
     const result: MeasuredResult = {
       lost: measuredLosses(record),
       ...(duplicated.length > 0 ? { duplicated } : {}),
-      placement: measuredPlacement(tree, head),
+      ...(placement === undefined ? {} : { placement }),
       ...(refused ? { refused: true as const } : {}),
     };
     const id = `${record.case.id} ${order}`;
@@ -283,10 +292,12 @@ export function measureMergeBase(records: readonly WitnessRecord[]): Map<string,
     if (known !== undefined && known.key !== key) {
       throw new Error(`${id}: two records disagree on main's result:\n${known.key}\n${key}`);
     }
-    for (const [name, recorded] of recordedTrees(record)) {
-      const failures = placementOf(recorded, result.placement);
-      if (failures.length > 0) {
-        throw new Error(`${id} ${name}: ${JSON.stringify(failures)}`);
+    if (placement !== undefined) {
+      for (const [name, recorded] of recordedTrees(record)) {
+        const failures = placementOf(recorded, placement);
+        if (failures.length > 0) {
+          throw new Error(`${id} ${name}: ${JSON.stringify(failures)}`);
+        }
       }
     }
     results.set(id, { key, result });

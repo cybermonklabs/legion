@@ -10,6 +10,8 @@ import {
   witnessControls,
 } from "../witness/cases";
 import { resultFailures, rowExpectation } from "../witness/expectations";
+import { knownLoss } from "../witness/known-losses";
+import { measuredAtMergeBase } from "../witness/merge-base-results";
 import { judged, misplaced, named, rowsOf } from "./witness-rows";
 
 /** `tree` with the paragraph reading `text` taken out of the list item that holds it, and that
@@ -112,10 +114,11 @@ test("a classed list item that loses its box fails as at main: the head's rule-o
   }
 });
 
-test("every other list-item case keeps its class, and only the classed items and R7's deleted ASECOND keep main's result", () => {
+test("every other list-item case but a known loss keeps its class, and only the classed items and R7's deleted ASECOND keep main's result", () => {
   const classed = new Set(itemsAsAtMain.map(({ id }) => id));
   const others = witnessCases.filter(
-    (entry) => entry.className === "list-items" && !classed.has(entry.id)
+    (entry) =>
+      entry.className === "list-items" && !classed.has(entry.id) && !knownLoss.has(entry.id)
   );
   expect(others.map(({ id }) => id)).toContain("L-plain-rule-siblings");
   const controls = witnessControls.filter((entry) => classed.has(entry.control?.of ?? ""));
@@ -142,4 +145,41 @@ test("every other list-item case keeps its class, and only the classed items and
       .map(({ id }) => id)
       .sort()
   ).toEqual([...classed, "K-api-move-list-delete-second"].sort());
+});
+
+test("every case knownLoss lists names no placement and has main's measured losses in every order it runs", () => {
+  for (const id of knownLoss.keys()) {
+    const witnessCase = named(id);
+    expect(witnessCase.placement, id).toBeUndefined();
+    for (const { order } of rowsOf(witnessCase)) {
+      expect(measuredAtMergeBase.get(`${id} ${order}`)?.lost, `${id} ${order}`).toBeDefined();
+    }
+  }
+});
+
+test("a case knownLoss lists, which this change does not fix, keeps main's measured loss at the head as at the merge base, and fails where the head loses more", () => {
+  const witnessCase = named("L-checked-bullet-list-only");
+  const seed = fixture(witnessCase.seed).pm_json;
+  const [intro] = seed.content ?? [];
+  if (intro === undefined) throw new Error("the seed holds no Intro");
+  const itemLost: DocumentJSON = { ...seed, content: [intro] };
+  const introLostToo: DocumentJSON = { ...seed, content: [] };
+  for (const row of everyRow(witnessCase)) {
+    const wanted = rowExpectation(row);
+    const where = `${row.order} ${row.topology.processes} ${row.mergeBase}`;
+    expect({ class: wanted.class, why: wanted.why }, where).toEqual({
+      class: "lost as at main",
+      why:
+        `as at main: knownLoss records this loss at main (${knownLoss.get(witnessCase.id)}); ` +
+        "this change does not fix it, so the head loses exactly this",
+    });
+    expect(wanted.namedLosses, where).toEqual([
+      "box checked=true of the item holding CHARLIE DELTA",
+      "mark strong of DELTA",
+      "word CHARLIE",
+      "word DELTA",
+    ]);
+    expect(resultFailures(wanted, judged(witnessCase, itemLost)), where).toEqual([]);
+    expect(resultFailures(wanted, judged(witnessCase, introLostToo)), where).not.toEqual([]);
+  }
 });

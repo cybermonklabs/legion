@@ -15,7 +15,8 @@ import type { PlacementExpectation } from "./placement";
  *    the case names `main`'s measured result (`WitnessCase.atMergeBase`), or the merge base's
  *    records give one (`measuredAtMergeBase`), exactly its losses and its placement: at the merge
  *    base, in every run of a case this release leaves as `main` gives it
- *    (`WitnessCase.keepsMainResult`), and in each row of the no-marker limit, whose reconnecting
+ *    (`WitnessCase.keepsMainResult`), in every row of a case `knownLoss` lists, whose measured
+ *    result names its losses alone, and in each row of the no-marker limit, whose reconnecting
  *    page takes b's answer (`noMarkerLimited`, `expectations.ts`);
  *  - `deletion control`: the same delete as with the change: its placement, its deleted words, and
  *    no word a step deletes on purpose standing anywhere;

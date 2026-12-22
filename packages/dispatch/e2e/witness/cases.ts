@@ -375,13 +375,13 @@ export interface ResultAtMain {
 }
 
 /** A run's whole result: each loss every surface shows, named as `ResultAtMain.lost` names it,
- *  and where the text stands (`placementOf`). */
+ *  and where the text stands (`placementOf`), for a case that names where it stands. */
 export interface MeasuredResult {
   readonly lost: readonly string[];
   /** Each run of a fixture word every surface shows inside other text, `<kind> <text> within
    *  <text>` as the judge names it, where main's result has any. */
   readonly duplicated?: readonly string[];
-  readonly placement: PlacementExpectation;
+  readonly placement?: PlacementExpectation;
   /** Whether the server refuses the API's write, as `ResultAtMain.refused` says. */
   readonly refused?: true;
 }
@@ -1643,10 +1643,8 @@ function wholeListDeliberate(spec: {
 }): Scenario {
   const kept = uncheckedList(...spec.kept);
   const moved = uncheckedList(...spec.moved);
-  const atMain: MeasuredResult = {
-    lost: [],
-    placement: itemOf(moved, spec.target, [...listBAfterMiddle, moved]),
-  };
+  const placementAtMain = itemOf(moved, spec.target, [...listBAfterMiddle, moved]);
+  const atMain: MeasuredResult = { lost: [], placement: placementAtMain };
   return listScenario({
     alone: { api: itemOf(moved, "ATHIRD"), B: itemOf(kept, spec.target) },
     atMergeBase: atMain,
@@ -1655,7 +1653,7 @@ function wholeListDeliberate(spec: {
     placement:
       spec.keepsMainResult === undefined
         ? itemOf(kept, spec.target, [...listBAfterMiddle, kept])
-        : atMain.placement,
+        : placementAtMain,
     seed: spec.seed,
     steps: [apiMoveLongerList, spec.step],
   });

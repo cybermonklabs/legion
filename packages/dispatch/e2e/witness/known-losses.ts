@@ -1,7 +1,9 @@
 /** The cases whose one-process record on `main` is a measured loss, each with the link to the
  *  record document and the heading of its record there (`report.ts`), at ecd20586. A row of such a
- *  case is `test.fixme` outside witness mode; the fix that keeps a case's content takes its entry
- *  out. */
+ *  case is `test.fixme` outside witness mode; in witness mode every row of it, at the head as at
+ *  the merge base, asserts exactly the losses measured in the merge base's records of its case and
+ *  order (`measuredAtMergeBase`), citing this record (`rowExpectation`, `expectations.ts`). The fix
+ *  that keeps a case's content takes its entry out. */
 export const knownLoss: ReadonlyMap<string, string> = new Map([
   [
     "A-checked-delete-p2",
