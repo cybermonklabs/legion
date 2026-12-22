@@ -183,8 +183,15 @@ func TestStoredOrderChecker(t *testing.T) {
 			marks.Set(txn, "m1", map[string]any{"kind": "comment"})
 		}), false)
 		history.version(history.markdown(), marked)
-		// Version 2 is stored as a delta of version 3: the checker hashes the text it reconstructs
-		// (versions.TextOf), which a read of its null markdown would take for no text at all.
+		// Version 2 is stored as a delta of version 3, stamped as this renderer version's: the
+		// checker hashes the text it reconstructs (versions.TextOf), and a read of its null markdown
+		// would hash no text at all, a mismatch this build's own stamp leaves no respelled reading
+		// to excuse (judgeRespelledVersions reads only another renderer's or an unstamped version).
+		if _, err := history.database.Pool.Exec(context.Background(),
+			`update artifact_versions set renderer_version = $2 where artifact_id = $1 and number = 2`,
+			history.artifactID, pmdoc.RendererVersion); err != nil {
+			t.Fatalf("stamp version 2 with this renderer version: %v", err)
+		}
 		turnIntoDelta(t, history.database, history.artifactID, 2)
 		report := history.check(time.Time{})
 		if !report.Clean() || report.Base != 1 || report.UpdatesChecked != 2 || report.UpdatesSkipped != 0 || report.VersionsChecked != 2 || report.VersionsSkipped != 1 {
