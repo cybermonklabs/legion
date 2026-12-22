@@ -23,12 +23,13 @@ import ts from "typescript";
 export type ExportKind = "schema:strict" | "schema:tolerant" | "function" | "constant" | "type";
 
 /** One entry's names, and the entries of the package: `index.ts` is everything
- *  `@legion/contracts` re-exports, and `legion-api.ts` is the one subpath it does not. */
+ *  `@legion/contracts` re-exports; `legion-api.ts` and `envoy-native.ts` are two subpaths it does
+ *  not, which a caller must import by subpath. */
 export type EntrySurface = Readonly<Record<string, ExportKind>>;
 
 export type ExportSurface = Readonly<Record<string, EntrySurface>>;
 
-export const SURFACE_ENTRIES = ["index.ts", "legion-api.ts"] as const;
+export const SURFACE_ENTRIES = ["index.ts", "legion-api.ts", "envoy-native.ts"] as const;
 
 /** The key handed to every schema: a name no contract declares, so an answer that names it as
  *  unrecognized is a schema that refuses what it does not know. */

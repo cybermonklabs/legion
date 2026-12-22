@@ -22,7 +22,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -644,9 +643,10 @@ func dispatchEventBy(t *testing.T, id int64, project, issue, kind string, payloa
 	return telemetrytest.Publish{Route: "dispatch-outbox", Event: data}
 }
 
-// dispatchRecord is a step.recorded of project's issue as Dispatch publishes a record, the outbox's
-// envelope (outbox.Envelope) on notifications.dispatch.record.<PROJECT>.<KEY>.step.recorded alone,
-// written by the project's daemon (dispatchRecordBy names the writer).
+// dispatchRecord is a step.recorded of project's issue as Dispatch publishes a record: a
+// dispatch-outbox publish, which outbox.Envelope sends on
+// notifications.dispatch.record.<PROJECT>.<KEY>.step.recorded alone, written by the project's
+// daemon (dispatchRecordBy names the writer).
 func dispatchRecord(t *testing.T, id int64, project, issue string) telemetrytest.Publish {
 	t.Helper()
 	return dispatchRecordBy(t, id, project, issue, model.Actor{Kind: "session", ID: "legion-daemon:" + project})
@@ -655,17 +655,7 @@ func dispatchRecord(t *testing.T, id int64, project, issue string) telemetrytest
 // dispatchRecordBy is dispatchRecord written by actor.
 func dispatchRecordBy(t *testing.T, id int64, project, issue string, actor model.Actor) telemetrytest.Publish {
 	t.Helper()
-	item, err := outbox.Envelope(model.Event{ID: id, IssueKey: &issue, Project: project, Type: "step.recorded",
-		Actor: actor, CreatedAt: time.Now().UTC(),
-		Payload: map[string]any{"issue": issue, "role": "tester", "step": 1}}, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	body, err := json.Marshal(item)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return telemetrytest.Publish{Route: "stored", Subject: "notifications.dispatch.record." + project + "." + issue + ".step.recorded", Body: body}
+	return dispatchEventBy(t, id, project, issue, "step.recorded", map[string]any{"issue": issue, "role": "tester", "step": 1}, actor)
 }
 
 // privateRowsSeen counts what legion_reader reads of project PV and of the row of no project
@@ -1038,10 +1028,15 @@ func TestALaterBootsSnapshotOutranksAnEarlierOneAtTheSameEventID(t *testing.T) {
 	t.Logf("control: ranked by (event_id, is_snapshot) alone, legion_reader reads %d rows of PT over 1, 2 and 4 threads", shown)
 }
 
-// recordUnder is publish sent on subject.
-func recordUnder(subject string, publish telemetrytest.Publish) telemetrytest.Publish {
-	publish.Subject = subject
-	return publish
+// recordUnder is publish, a dispatch-outbox publish, stored on subject: the outbox's envelope of
+// its event, on a subject the outbox would not choose.
+func recordUnder(t *testing.T, subject string, publish telemetrytest.Publish) telemetrytest.Publish {
+	t.Helper()
+	messages, err := publish.Messages()
+	if err != nil || len(messages) != 1 {
+		t.Fatalf("the outbox's envelope of the publish to store on %s: %d messages, %v", subject, len(messages), err)
+	}
+	return telemetrytest.Publish{Route: "stored", Subject: subject, Body: messages[0].Data}
 }
 
 // A Dispatch row of no project carries its owner and parties as Dispatch's own rows of no project
@@ -1076,7 +1071,7 @@ func TestADispatchRowOfNoProjectCarriesItsOwnerAndParties(t *testing.T) {
 			"dispatch_events", "owner= parties=", 9705, "a system actor", "nobody"},
 		{dispatchEventBy(t, 9706, "PB", "PB-1", "issue.updated", issue, model.Actor{Kind: "user", ID: "olga@example.com"}),
 			"dispatch_events", "owner= parties=", 9706, "a person, on a row of a project", "its project"},
-		{recordUnder("notifications.dispatch.record.NOPROJECT.LEGACY-6.step.recorded",
+		{recordUnder(t, "notifications.dispatch.record.NOPROJECT.LEGACY-6.step.recorded",
 			dispatchRecordBy(t, 9707, "", "LEGACY-6", model.Actor{Kind: "session", ID: "ses_record"})),
 			"dispatch_records", "owner=session:ses_record parties=session:ses_record", 9707, "a session's record of no project", "its id"},
 		{dispatchRecordBy(t, 9708, "PB", "PB-1", model.Actor{Kind: "session", ID: "ses_record"}),
