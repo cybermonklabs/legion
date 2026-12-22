@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/modelreplay"
+	"github.com/sjawhar/envoy/topology"
 )
 
 func TestMain(m *testing.M) {
@@ -62,10 +63,11 @@ const seed = "0x51a7"
 var traceModules = []string{"deliveredTrace", "retentionTrace", "storeLossTrace", "contextRetiredTrace", "repositoryWithheldTrace", "restartTrace", "forcedRestartTrace"}
 
 // rowModules are the main modules of the model's manifest rows, whose sampled traces the replay
-// takes: deliveryPromise samples the profiles without a restore, and each other row one split of a
+// takes: deliveryPromise samples the profiles without a restore, notificationsRestoreAuthorityRow
+// the repository authority's restore of ENVOY_NOTIFICATIONS, and each other row one split of a
 // restore profile.
 var rowModules = []string{
-	"deliveryPromise",
+	"deliveryPromise", "notificationsRestoreAuthorityRow",
 	"restoreStreamsDirectUnregisteredRow", "restoreStreamsDirectRegisteredRow", "restoreStreamsTopicRow", "restoreFanoutRow",
 	"notificationsRestoreDirectRow", "notificationsRestoreTopicRow",
 	"restartRestoreDirectKeptRow", "restartRestoreDirectOlderUnregisteredRow",
@@ -268,6 +270,22 @@ type replay struct {
 	// deposed are the model terms whose stopped process the comparison took as the model's active
 	// one (deposedAgree), each logged once.
 	deposed map[int]bool
+	// copies are the arm's copy in ENVOY_CONTROL of each model copy, by its index there.
+	// controlFloor and passFloor are the last sequences of ENVOY_CONTROL and ENVOY_NOTIFICATIONS at
+	// the end of the setup, at or below which the comparison weighs no copy or pass, and
+	// firstIdentity is ENVOY_NOTIFICATIONS' identity then, the model's identity 1.
+	copies                  []uint64
+	controlFloor, passFloor uint64
+	firstIdentity           string
+	// turnPass are the router arm's copies and passes of a routed owner's turn that the comparison
+	// left out (turnPassLinks), each logged once.
+	turnPass map[streamSeq]bool
+}
+
+// streamSeq is a message of a stream, by the stream's name and the message's sequence.
+type streamSeq struct {
+	stream string
+	seq    uint64
 }
 
 // traceStates are trace's states as the replay reads them.
@@ -299,7 +317,7 @@ func replayStates(t *testing.T, kind, name string, states []modelState, rg *rig,
 		retired: map[int]bool{}, rebuilding: map[int]bool{}, starting: map[int]bool{}, mailboxSnaps: map[int]mailboxSnap{},
 		notificationSnaps: map[int]testnats.StreamSnapshot{}, stateSnaps: map[int]testnats.StreamSnapshot{},
 		restartedMailboxSnaps: map[int]mailboxSnap{}, restartedNotificationSnaps: map[int]testnats.StreamSnapshot{},
-		unrouted: unroutedSources(kind, states), excused: map[int]bool{}, deposed: map[int]bool{},
+		unrouted: unroutedSources(kind, states), excused: map[int]bool{}, deposed: map[int]bool{}, turnPass: map[streamSeq]bool{},
 	}
 	if kind == "router" {
 		r.arm = newRouterArm(w)
@@ -338,9 +356,9 @@ func initialTopics(profile, c string) []string {
 	switch {
 	case profile == "window" && c != "N":
 		return []string{"A"}
-	case profile == "authority" && c == "R":
+	case authorityProfile(profile) && c == "R":
 		return []string{"G"}
-	case profile != "window" && profile != "authority" && c == "O":
+	case profile != "window" && !authorityProfile(profile) && c == "O":
 		return []string{"A"}
 	}
 	return nil
@@ -356,14 +374,26 @@ func restoreProfile(profile string) bool {
 	return false
 }
 
+// authorityProfile reports whether profile has partition 0's repository authority, R following
+// the repository topic G (promise's authorityProfile).
+func authorityProfile(profile string) bool {
+	return profile == "authority" || profile == "notificationsRestoreAuthority"
+}
+
+// takesRestore reports whether profile takes a restore, for which the replay takes its snapshots
+// before it: a restore profile, or the repository authority's restore of ENVOY_NOTIFICATIONS.
+func takesRestore(profile string) bool {
+	return restoreProfile(profile) || profile == "notificationsRestoreAuthority"
+}
+
 // setup brings the arm to the model's initial state of the first state's profile: each context the
 // profile registers at the start registered as catch-up commits it, model term 1's owner acquired
-// in every step and its sources so far decided and committed; for the authority profile a pass of
+// in every step and its sources so far decided and committed; for an authority profile a pass of
 // the authority writer that makes the repository's set in force, stored a freshness window before
-// the trace; for a restore profile the two direct messages O handled, with the snapshots a restore
-// takes; for the absence profile the owner's first check of absence, which starts the absence
-// clocks. The mailbox messages the setup stored for none of these are the baseline the comparison
-// leaves out.
+// the trace; for a profile that takes a restore the snapshots it takes, and for a restore profile
+// the two direct messages O handled before them; for the absence profile the owner's first check
+// of absence, which starts the absence clocks. The mailbox messages the setup stored for none of
+// these are the baseline the comparison leaves out, and so are the copies and passes it stored.
 func (r *replay) setup() {
 	t := r.t
 	for _, c := range modelContexts {
@@ -378,9 +408,9 @@ func (r *replay) setup() {
 	}
 	r.must("acquire model term 1's owner", r.acquire(1))
 	r.must("decide the setup's sources", r.settleAll(1))
-	if r.profile == "authority" {
-		if _, ok := r.arm.(*scanArm); ok {
-			r.must("run the setup's authority pass", r.arm.pass(1))
+	if authorityProfile(r.profile) {
+		if sa, ok := r.arm.(*scanArm); ok {
+			r.must("run the setup's authority pass", sa.pass(1))
 		}
 		pass := r.w.awaitPass("the setup's authority pass", 0)
 		r.must("decide the setup's pass", r.settleAll(1))
@@ -408,6 +438,11 @@ func (r *replay) setup() {
 		}
 	}
 	r.addBaseline()
+	r.firstIdentity = r.identity()
+	r.controlFloor, r.passFloor = r.w.streamLast(topology.ControlStream), r.w.streamLast(bus.Stream)
+	if takesRestore(r.profile) && !restoreProfile(r.profile) {
+		r.snapshotAt(0, 0, 0)
+	}
 }
 
 // addBaseline adds each mailbox message of a model context that stands for no model mailbox
@@ -514,8 +549,8 @@ func (r *replay) takeMailboxSnap() mailboxSnap {
 	return mailboxSnap{snap: r.w.snapshot(native.MailboxStream), seqs: r.armItems(), expired: maps.Clone(r.expired)}
 }
 
-// snapshotAt takes, in the restore profile, the snapshots a restore of the model's counts items,
-// records and checkpoint takes.
+// snapshotAt takes, in a profile that takes a restore, the snapshots a restore of the model's
+// counts items, records and checkpoint takes.
 func (r *replay) snapshotAt(items, records, checkpoint int) {
 	if _, ok := r.mailboxSnaps[items]; !ok {
 		r.mailboxSnaps[items] = r.takeMailboxSnap()
@@ -528,9 +563,10 @@ func (r *replay) snapshotAt(items, records, checkpoint int) {
 	}
 }
 
-// snapshotAfter takes a restore profile's snapshots after a step, until its restore.
+// snapshotAfter takes the snapshots of a profile that takes a restore after a step, until its
+// restore.
 func (r *replay) snapshotAfter(after modelState) {
-	if !restoreProfile(r.profile) || len(r.links) > 0 || after.sid > 1 || after.fanout.rebuildTo > 0 {
+	if !takesRestore(r.profile) || len(r.links) > 0 || after.sid > 1 || after.fanout.rebuildTo > 0 {
 		return
 	}
 	r.snapshotAt(len(after.items), len(after.stream), after.fanout.cpSeq)
@@ -563,10 +599,10 @@ func (r *replay) armItems() []uint64 {
 func (r *replay) identity() string { return r.w.identity(bus.Stream) }
 
 // addRecord records seq, of ENVOY_NOTIFICATIONS now, as the arm's record of the model's next
-// record, and in the authority profile holds the record within its epoch's freshness window.
+// record, and in an authority profile holds the record within its epoch's freshness window.
 func (r *replay) addRecord(seq uint64) {
 	r.records = append(r.records, position{r.identity(), seq})
-	if r.profile != "authority" {
+	if !authorityProfile(r.profile) {
 		return
 	}
 	at := r.w.storedAt(seq)

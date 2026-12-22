@@ -28,7 +28,7 @@ var outcomes = []struct {
 	{"retentionTrace", "absence", "retention", nil},
 	{"storeLossTrace", "restore", "store_loss", nil},
 	{"contextRetiredTrace", "absence", "context_retired", nil},
-	{"repositoryWithheldTrace", "authority", "repository_withheld", nil},
+	{"repositoryWithheldTrace", "authority", "repository_withheld", []string{"writerCopy", "writerPass"}},
 	{"restartTrace", "restartRestore", "delivered", []string{"restartOwner", "restore", "rebuildStep"}},
 	{"forcedRestartTrace", "restartRestore", "delivered", []string{"restartOwner", "restore", "restartOwner", "rebuildStep"}},
 }
@@ -58,6 +58,9 @@ func TestEachOutcomeTraceDecodes(t *testing.T) {
 				}
 				found, err := hasOutcome(state, want.outcome)
 				if err != nil {
+					return err
+				}
+				if err := leadingCopyDecodes(state); err != nil {
 					return err
 				}
 				if took < len(want.takes) && state.Action == want.takes[took] {
@@ -141,6 +144,72 @@ func isMessage(record modelreplay.Value) error {
 	}
 	if kind, _ := src["kind"].(string); kind != "msg" {
 		return fmt.Errorf("stream record of kind %v is not a message", src["kind"])
+	}
+	return nil
+}
+
+// leadingCopyDecodes checks the state of the leading copy: each record of the stream and of
+// ENVOY_CONTROL's copies (fanout.control), and the pass in flight (fanout.passing), carry the
+// pass's decided fields and its chain fields; catch-up's witness names a copy and a stream length;
+// and each mailbox message names the identity of ENVOY_NOTIFICATIONS fan-out read it under.
+func leadingCopyDecodes(state modelreplay.State) error {
+	fanout, ok := state.Vars["fanout"].(modelreplay.Record)
+	if !ok {
+		return fmt.Errorf("expected an ITF record for fanout, got %v", state.Vars["fanout"])
+	}
+	stream, _ := state.Vars["stream"].(modelreplay.List)
+	control, ok := fanout["control"].(modelreplay.List)
+	if !ok {
+		return fmt.Errorf("expected an ITF list for fanout.control, got %v", fanout["control"])
+	}
+	records := append(append(modelreplay.List{fanout["passing"]}, stream...), control...)
+	for _, record := range records {
+		src, ok := record.(modelreplay.Record)
+		if !ok {
+			return fmt.Errorf("expected an ITF record of a pass's shape, got %v", record)
+		}
+		if _, ok := src["ok"].(bool); !ok {
+			return fmt.Errorf("expected a boolean ok in %v", src)
+		}
+		if err := hasInts(src, "covered", "nid", "pred", "copy", "newest"); err != nil {
+			return err
+		}
+	}
+	for _, copied := range control {
+		if kind, _ := copied.(modelreplay.Record)["kind"].(string); kind != "pass" {
+			return fmt.Errorf("ENVOY_CONTROL's copy %v is no pass", copied)
+		}
+	}
+	witness, ok := fanout["witness"].(modelreplay.Record)
+	if !ok {
+		return fmt.Errorf("expected an ITF record for fanout.witness, got %v", fanout["witness"])
+	}
+	if err := hasInts(witness, "copy", "through"); err != nil {
+		return err
+	}
+	mailbox, _ := state.Vars["mailbox"].(modelreplay.Record)
+	items, ok := mailbox["items"].(modelreplay.List)
+	if !ok {
+		return fmt.Errorf("expected an ITF list for mailbox.items, got %v", mailbox["items"])
+	}
+	for _, item := range items {
+		it, ok := item.(modelreplay.Record)
+		if !ok {
+			return fmt.Errorf("expected an ITF record in mailbox.items, got %v", item)
+		}
+		if err := hasInts(it, "nid"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// hasInts checks that record carries an integer in each of fields.
+func hasInts(record modelreplay.Record, fields ...string) error {
+	for _, field := range fields {
+		if _, ok := record[field].(*big.Int); !ok {
+			return fmt.Errorf("expected an integer %s in %v", field, record)
+		}
 	}
 	return nil
 }

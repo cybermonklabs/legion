@@ -670,7 +670,17 @@ func (w *world) awaitStored(what, stream, subject string, after uint64) bus.Subj
 // passAfter is the first pass record ENVOY_NOTIFICATIONS holds past after, read at the leader,
 // past each validation record of the pass subject, which is no pass; false with none.
 func (w *world) passAfter(after uint64) (bus.SubjectMessage, bool) {
-	for _, msg := range w.messagesOn(bus.Stream, native.AuthorityPassSubject) {
+	return w.recordAfter(bus.Stream, native.AuthorityPassSubject, after)
+}
+
+// copyAfter is the first pass copy ENVOY_CONTROL holds past after, as passAfter reads a pass.
+func (w *world) copyAfter(after uint64) (bus.SubjectMessage, bool) {
+	return w.recordAfter(topology.ControlStream, store.ControlPassSubject, after)
+}
+
+// recordAfter is the first message of stream on subject past after that is no validation record.
+func (w *world) recordAfter(stream, subject string, after uint64) (bus.SubjectMessage, bool) {
+	for _, msg := range w.messagesOn(stream, subject) {
 		if msg.Sequence > after && len(msg.Header[listenerwire.CatchupAuthorityValidationHeader]) == 0 {
 			return msg, true
 		}

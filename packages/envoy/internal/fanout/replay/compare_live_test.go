@@ -6,12 +6,19 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
+	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/store"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // The acknowledgement rule, where the arm's form differs from the model's. An owner acknowledges
@@ -30,12 +37,14 @@ import (
 // unrouted source that no routed one follows, so each side's checkpoint is weighed at the newest
 // routed record at or before it (routedThrough).
 
-// entry is one message of a context's mailbox as the comparison weighs it: its kind and the model
-// position of the source it names, 0 for a marker that names none. The model keys a copy by its
-// mailbox, kind and source, and the comparison does too, never by a copy id.
+// entry is one message of a context's mailbox as the comparison weighs it: its kind, the model
+// position of the source it names, 0 for a marker that names none, and, on a repository source's
+// copy or repository_withheld marker, the identity of ENVOY_NOTIFICATIONS fan-out read the source
+// under (nid). The model keys a copy by its mailbox, kind and source, and the comparison does too,
+// never by a copy id.
 type entry struct {
-	kind string
-	src  int
+	kind     string
+	src, nid int
 }
 
 // view is fan-out's state as the comparison weighs it, in the model's terms.
@@ -66,6 +75,9 @@ type view struct {
 	// each kind where the arm writes one for each stream's recovery record. The arm's term markers,
 	// which the model leaves out, are weighed by their own rule (termMarkerDiffs).
 	mailboxes map[string][]entry
+	// control and passes are the decided fields of ENVOY_CONTROL's pass copies and of
+	// ENVOY_NOTIFICATIONS' pass records past the setup, oldest first, a pass a restore lost aside.
+	control, passes []passFields
 }
 
 // compare is the difference between the model's state st and the arm's, "" where they agree.
@@ -104,6 +116,8 @@ func (r *replay) compare(st modelState) string {
 	add("mailbox fence (term, model messages before it)", m.mailboxFence, a.mailboxFence)
 	add("a rebuild runs", m.rebuilding, a.rebuilding)
 	add("processes", m.roles, a.roles)
+	add("ENVOY_CONTROL's pass copies (P read, covered epoch, identity)", m.control, a.control)
+	add("ENVOY_NOTIFICATIONS' passes (P read, covered epoch, identity)", m.passes, a.passes)
 	for _, c := range modelContexts {
 		for _, diff := range termMarkerDiffs(mailboxes[c]) {
 			diffs = append(diffs, fmt.Sprintf("  term markers of %s: %s", c, diff))
@@ -255,7 +269,7 @@ func (r *replay) excuse(st modelState, c string, arm []entry) ([]entry, []int) {
 		if it.ctx != c || it.expired {
 			continue
 		}
-		e := entry{it.kind, it.src}
+		e := entry{it.kind, it.src, it.nid}
 		if _, ok := excusable[i+1]; ok && !slices.Contains(arm, e) {
 			excused = append(excused, i+1)
 			continue
@@ -377,10 +391,18 @@ func (r *replay) modelView(st modelState) view {
 		var entries []entry
 		for _, it := range st.items {
 			if it.ctx == c && !it.expired {
-				entries = append(entries, entry{it.kind, it.src})
+				entries = append(entries, entry{it.kind, it.src, it.nid})
 			}
 		}
 		v.mailboxes[c] = weigh(entries)
+	}
+	for _, c := range f.control {
+		v.control = append(v.control, c.fields())
+	}
+	for _, e := range st.stream {
+		if e.kind == "pass" && !e.lost {
+			v.passes = append(v.passes, e.fields())
+		}
 	}
 	return v
 }
@@ -460,12 +482,140 @@ func (r *replay) armView(st modelState, mailboxes map[string][]mailboxMessage) v
 		var entries []entry
 		for _, m := range mailboxes[c] {
 			if !r.baseline[m.seq] && m.kind != native.MarkerTerm {
-				entries = append(entries, r.entryOf(c, m))
+				entries = append(entries, r.entryOf(st, c, m))
 			}
 		}
 		v.mailboxes[c] = weigh(entries)
 	}
+	v.control, v.passes = r.leadView(st)
 	return v
+}
+
+// leadView is the decided fields of ENVOY_CONTROL's pass copies and of ENVOY_NOTIFICATIONS' pass
+// records past the setup, in the model's terms (armFields), as fanouttest.CheckLead reads both
+// chains: it fails the test where a link of either chain does not decode or does not name the
+// message before it, where a copy but a leading newest one has no pass of its decided fields, or
+// where ENVOY_CONTROL leads by more than one pass. After a restore of ENVOY_NOTIFICATIONS, which
+// loses passes whose copies stay, it checks the lead alone, and only once the model's stream holds
+// a pass under the restored stream's identity, as the model's controlLeadsByOnePass does. It reads
+// every record of both chains, those turnPassLinks leaves out of the comparison among them.
+func (r *replay) leadView(st modelState) (control, passes []passFields) {
+	restored := len(r.links) > 0
+	lead := fanouttest.CheckLead(r.t, r.w.ops, fanouttest.LeadOptions{Restored: restored})
+	if restored && lead.Ahead > 1 && slices.ContainsFunc(st.stream, func(e modelSrc) bool { return e.kind == "pass" && !e.lost && e.nid == len(r.links)+1 }) {
+		r.t.Errorf("%s state %d: ENVOY_CONTROL's newest copy leads ENVOY_NOTIFICATIONS by %d passes once a pass is stored under its restored identity, want at most one: copies %+v, passes %+v",
+			r.name, st.index, lead.Ahead, lead.Control.Passes(), lead.Notifications.Passes())
+	}
+	copies := lead.Control.Passes()
+	leftOut := r.turnPassLinks(topology.ControlStream, copies, r.controlFloor, func(seq uint64) bool { return slices.Contains(r.copies, seq) })
+	for _, c := range copies {
+		if c.Seq > r.controlFloor && !leftOut[c.Seq] {
+			control = append(control, r.armFields(st, c.Record))
+		}
+	}
+	stored := lead.Notifications.Passes()
+	leftOut = r.turnPassLinks(bus.Stream, stored, r.passFloor, func(seq uint64) bool { return r.modelOf(lead.Notifications.Identity, seq) > 0 })
+	for _, p := range stored {
+		if p.Seq > r.passFloor && !leftOut[p.Seq] {
+			passes = append(passes, r.armFields(st, p.Record))
+		}
+	}
+	return control, passes
+}
+
+// turnPassLinks are the copies or passes of links, one stream's past floor, that the comparison
+// leaves out on the router arm alone: those that stand for no model copy or pass (mapped false)
+// and that a routed owner's run stored at a turn no writerCopy brought, as many of each term as
+// the router arm allowed it (routerArm.turnPasses). A routed owner's run passes at its first turn
+// and at its first turn after its clock moved past its pass interval (scan.Partition.passIfDue),
+// which a route, a tick or an absence check brings where the model, in which only writerCopy
+// stores a pass, stores none. The writer of each is the term of the fence version its write
+// expected (writerTerm). Nothing else is left out: every mailbox the model compares is compared
+// still, so a decision such a pass makes that the model does not fails the row, and both chains,
+// these records among them, are checked whole (leadView).
+func (r *replay) turnPassLinks(stream string, links []fanouttest.PassLink, floor uint64, mapped func(uint64) bool) map[uint64]bool {
+	ra, ok := r.arm.(*routerArm)
+	if !ok {
+		return nil
+	}
+	out := map[uint64]bool{}
+	taken := map[int]int{}
+	for _, l := range links {
+		if l.Seq <= floor || mapped(l.Seq) {
+			continue
+		}
+		term := r.writerTerm(stream, l.Seq)
+		if term <= 0 || taken[term] >= ra.turnPasses[term] {
+			continue
+		}
+		taken[term]++
+		out[l.Seq] = true
+		if key := (streamSeq{stream, l.Seq}); !r.turnPass[key] {
+			r.turnPass[key] = true
+			r.t.Logf("%s: left out the record at %d on %s's pass subject, a pass or its copy that a turn of term %d's run stored with no writerCopy behind it",
+				r.name, l.Seq, stream, term)
+		}
+	}
+	return out
+}
+
+// writerTerm is the model term that wrote the fenced record of stream at seq: the term of the
+// fence version its write expected, the copy fence's in ENVOY_NOTIFICATIONS or the control fence's
+// in ENVOY_CONTROL; 0 for a record that expected none, as a repair of the lead.
+func (r *replay) writerTerm(stream string, seq uint64) int {
+	ctx := testnats.Context(r.t)
+	leader := r.w.ops.Leader(stream)
+	msg, err := leader.MessageAt(ctx, stream, seq)
+	if err != nil {
+		r.t.Fatalf("read %s at %d: %v", stream, seq, err)
+	}
+	header := natsgo.Header(msg.Header)
+	if header.Get(jetstream.ExpectedLastSubjSeqSubjHeader) == "" {
+		return 0
+	}
+	at, err := strconv.ParseUint(header.Get(jetstream.ExpectedLastSubjSeqHeader), 10, 64)
+	if err != nil {
+		r.t.Fatalf("the record of %s at %d expects the fence at %q: %v", stream, seq, header.Get(jetstream.ExpectedLastSubjSeqHeader), err)
+	}
+	fence, err := leader.MessageAt(ctx, stream, at)
+	if err != nil {
+		r.t.Fatalf("read the fence version of %s at %d: %v", stream, at, err)
+	}
+	version, err := listenerwire.DecodeFanout[listenerwire.FanoutFence](fence.Data)
+	if err != nil {
+		r.t.Fatalf("decode the fence version of %s at %d: %v", stream, at, err)
+	}
+	return r.modelTerm(version.Term)
+}
+
+// armFields is pass record rec's decided fields in the model's terms: whether it names P read; the
+// model's epoch of the newest model record at or before its covered sequence, beforeRun where none
+// is; and the model's identity of the ENVOY_NOTIFICATIONS it names.
+func (r *replay) armFields(st modelState, rec listenerwire.CatchupPassRecord) passFields {
+	f := passFields{covered: beforeRun, nid: r.nid(rec.NotificationsStreamID)}
+	for _, line := range rec.Projects {
+		if line.Project == projectP {
+			f.ok = line.Outcome == listenerwire.CatchupPassSucceeded
+		}
+	}
+	if p := r.modelAt(rec.NotificationsStreamID, rec.CoveredSeq); p > 0 && p <= len(st.stream) {
+		f.covered = st.stream[p-1].at
+	}
+	return f
+}
+
+// nid is the model's identity of ENVOY_NOTIFICATIONS identity: 1 for the setup's, one more for
+// each restore of it the replay made after, and 0 for one the replay did not make.
+func (r *replay) nid(identity string) int {
+	if identity == r.firstIdentity {
+		return 1
+	}
+	for i, link := range r.links {
+		if link.To == identity {
+			return i + 2
+		}
+	}
+	return 0
 }
 
 // role is model term's process in the arm as the model names it: retired once a restart replaced
@@ -486,21 +636,28 @@ func (r *replay) modelTerm(term uint64) int {
 	return -int(term)
 }
 
-// entryOf is the arm's mailbox message m of context c in the model's terms.
-func (r *replay) entryOf(c string, m mailboxMessage) entry {
+// entryOf is the arm's mailbox message m of context c in the model's terms, beside the model's state
+// st, whose records name which source is a repository source.
+func (r *replay) entryOf(st modelState, c string, m mailboxMessage) entry {
 	switch m.kind {
 	case "copy", "register":
-		return entry{m.kind, r.modelOf(m.sourceStream, m.sourceSeq)}
+		p := r.modelOf(m.sourceStream, m.sourceSeq)
+		if m.kind == "copy" && p > 0 && p <= len(st.stream) && st.stream[p-1].topic == "G" {
+			return entry{m.kind, p, r.nid(m.sourceStream)}
+		}
+		return entry{m.kind, p, 0}
 	case native.GapKindRepositoryWithheld:
-		return entry{m.kind, r.withheldSource(c, m.msgID)}
+		p, identity := r.withheldSource(c, m.msgID)
+		return entry{m.kind, p, r.nid(identity)}
 	}
-	return entry{m.kind, 0}
+	return entry{m.kind, 0, 0}
 }
 
 // withheldSource is the model position of the source a repository_withheld marker of context c
-// withholds, read from its Nats-Msg-Id, the marker id of its kind, its mailbox and its source
-// (native.FanoutMarkerID); 0 where no model record's marker has that id.
-func (r *replay) withheldSource(c, msgID string) int {
+// withholds, and the identity of ENVOY_NOTIFICATIONS under which fan-out read it, read from its
+// Nats-Msg-Id, the marker id of its kind, its mailbox and its source (native.FanoutMarkerID); 0 and
+// "" where no model record's marker has that id.
+func (r *replay) withheldSource(c, msgID string) (int, string) {
 	for p := 1; p <= len(r.records); p++ {
 		rec := r.records[p-1]
 		identities := []string{rec.identity}
@@ -519,11 +676,11 @@ func (r *replay) withheldSource(c, msgID string) int {
 			}
 			rest, found := strings.CutPrefix(msgID, native.FanoutMsgIDPrefix+id)
 			if found && (rest == "" || strings.HasPrefix(rest, ":")) {
-				return p
+				return p, identity
 			}
 		}
 	}
-	return 0
+	return 0, ""
 }
 
 // weigh is a mailbox's entries as the comparison weighs them: a repeat of an earlier entry that

@@ -42,6 +42,8 @@ var actions = map[string]row{
 	"restoreFanout": {apply: (*replay).restoreFanout},
 	// A restore of ENVOY_NOTIFICATIONS alone, which only notificationsRestore traces take.
 	"restoreNotifications": {apply: (*replay).restoreNotifications},
+	// Catch-up's witness on ENVOY_CONTROL, which changes nothing of fan-out.
+	"catchupWitness": noArmEffect,
 	// Fan-out's processes.
 	"copyStep":            {apply: (*replay).copyStep},
 	"commitStep":          {apply: (*replay).commitStep},
@@ -49,6 +51,7 @@ var actions = map[string]row{
 	"installMailboxFence": {apply: (*replay).installMailboxFence},
 	"activate":            {apply: (*replay).activate},
 	"rebuildStep":         {apply: (*replay).rebuildStep},
+	"writerCopy":          {apply: (*replay).writerCopy},
 	"writerPass":          {apply: (*replay).writerPass},
 	// The clients. A heartbeat or a connection of a context whose record in force is a retirement
 	// registers it again, which catch-up commits.
