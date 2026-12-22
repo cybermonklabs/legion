@@ -12,7 +12,7 @@ import (
 var unsafe = regexp.MustCompile(`[^A-Za-z0-9_./:@-]`)
 
 func Word(s string) string {
-	if s != "" && !unsafe.MatchString(s) {
+	if !unsafe.MatchString(s) {
 		return s
 	}
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
