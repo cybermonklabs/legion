@@ -21,13 +21,14 @@ func TestALevelResumeDoesNotCarryDesignNews(t *testing.T) {
 	token := r.holder(reconcileChild, claim.RoleImplementer, supervise.StateIdle, "", 1)
 	request := record.SuperviseRequest{Op: "start", Tree: reconcileRoot, Role: claim.RoleImplementer,
 		Phase: phase.Implementing, Generation: 1, Entry: 2, Task: "Resume the work."}
-	row := record.PhaseRow{Issue: reconcileChild, Role: claim.RoleImplementer, Entry: 2}
-	entry, _, err := r.runner.startNewsOf(r.ctx, record.OutboxRow{}, child, request, row, nil, false, token)
+	run := seedEntryRun(t, r.pool, reconcileChild, claim.RoleImplementer, record.RunEntry{Entry: 2, Task: request.Task}, r.runner.now())
+	request.PlanTask, request.Claim = run.Ref.Task().String(), run.Claim
+	entry, _, err := r.runner.startNewsOf(r.ctx, record.OutboxRow{}, child, request, run, nil, false, token)
 	if err != nil || len(entry.news) == 0 {
 		t.Fatalf("the entry control carried %+v, error %v; want owed news", entry, err)
 	}
 	request.ResumeTask, request.ResendEntry = true, true
-	resume, finished, err := r.runner.startNewsOf(r.ctx, record.OutboxRow{}, child, request, row, nil, false, token)
+	resume, finished, err := r.runner.startNewsOf(r.ctx, record.OutboxRow{}, child, request, run, nil, false, token)
 	if err != nil || finished || resume.task != request.Task || len(resume.news) != 0 {
 		t.Fatalf("the level resume carried %+v, finished %v, error %v; want its text and no news", resume, finished, err)
 	}

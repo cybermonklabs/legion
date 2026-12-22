@@ -41,9 +41,15 @@ func (r *newsReconcileRig) planSteps(key string, position int, words ...string) 
 // plan `implementer reviewer acceptance:owner` reaches implementing and reviewing; and the plan
 // `implementer acceptance:owner tester`, whose tester follows the acceptance, reaches implementing
 // alone. The root architect's summary reads them for a member it answers itself
-// (workflow.NewsYouAnswer) and for no other member. A member in accepting whose task holds no step
-// before an acceptance is an error, so no news goes out whose answer names no move back. Read from
-// the default steps, the answer would name the first case's phases in every case.
+// (workflow.NewsYouAnswer) and for no other member. A task that runs `acceptance:owner` first, as a
+// task that needs other tasks and has no step of the type implementation may, reaches no phase,
+// and its draft carries that empty move back. A member in accepting whose task holds no
+// acceptance is an error. Read from the default steps, the answer would name the first case's
+// phases in every case.
+//
+// The fault the acceptance-first row catches is that task's news refused at its send (its
+// control: workflow.MoveBackTargets's `if at < 0 {` read as `if at < 1 {`, under which moveBackOf
+// answers an error for it).
 func TestTheAcceptingAnswerReadsTheTasksStepsBeforeTheAcceptance(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -57,6 +63,7 @@ func TestTheAcceptingAnswerReadsTheTasksStepsBeforeTheAcceptance(t *testing.T) {
 			want: []phase.Phase{phase.Implementing, phase.Reviewing}},
 		{name: "implementer acceptance:owner tester", position: 2, steps: []string{"implementer", "acceptance:owner", "tester"},
 			want: []phase.Phase{phase.Implementing}},
+		{name: "acceptance:owner first", position: 1, steps: []string{"acceptance:owner", "tester"}, want: []phase.Phase{}},
 		{name: "a task with no acceptance", position: 2, steps: []string{"implementer", "reviewer"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -64,12 +71,14 @@ func TestTheAcceptingAnswerReadsTheTasksStepsBeforeTheAcceptance(t *testing.T) {
 			r := newNewsReconcileRig(t)
 			r.member(reconcileRoot, "", phase.Implementing)
 			child := r.member(reconcileChild, reconcileRoot, phase.Accepting)
+			task := planwords.DefaultTask
 			if tc.steps != nil {
 				r.planSteps(reconcileChild, tc.position, tc.steps...)
+				task = "a"
 			}
 			if tc.want == nil {
 				r.inTx(func(tx pgx.Tx) error {
-					if back, err := moveBackOf(r.ctx, tx, r.records, child); err == nil {
+					if back, err := moveBackOf(r.ctx, tx, r.records, child, task); err == nil {
 						t.Errorf("the move back of %s in accepting on a task with no acceptance = %v, want an error", reconcileChild, back)
 					}
 					return nil
@@ -82,7 +91,7 @@ func TestTheAcceptingAnswerReadsTheTasksStepsBeforeTheAcceptance(t *testing.T) {
 
 			var drafts []memberDraft
 			r.inTx(func(tx pgx.Tx) error {
-				back, err := moveBackOf(r.ctx, tx, r.records, child)
+				back, err := moveBackOf(r.ctx, tx, r.records, child, task)
 				if err != nil {
 					return err
 				}

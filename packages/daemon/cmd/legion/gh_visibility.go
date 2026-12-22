@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -233,6 +234,24 @@ func ghGuardRead(env map[string]string, relays *ghRelays, onRead func(ghrepo.Rep
 	}
 }
 
+func ghPrivateNodes(gh, dir string, environ []string, relays *ghRelays) func(context.Context, []byte) ([]byte, error) {
+	return func(ctx context.Context, payload []byte) ([]byte, error) {
+		bounded, cancel := context.WithTimeout(ctx, programbound.Of(&visibilityAnswerBound))
+		defer cancel()
+		env, err := relays.child(ghChildEnviron(environ, map[string]string{
+			"GH_CONFIG_DIR": dir, "GH_PAGER": "cat", leakguard.RunByRealGhVar: gh,
+		}), ghKindGuardRead)
+		if err != nil {
+			return nil, err
+		}
+		cmd := exec.CommandContext(bounded, gh, "api", "graphql", "--input", "-")
+		cmd.Env = env
+		cmd.Stdin = bytes.NewReader(payload)
+		procgroup.Configure(cmd)
+		return cmd.Output()
+	}
+}
+
 // guardReads makes c the record of one of the guard's own visibility reads of repo, whose gh runs
 // with the environment childEnv: no line of the call log and the command `api`. Where childEnv
 // hands gh no caller's token it also names the repository by the owner lowercased, as `legion gh`
@@ -242,7 +261,12 @@ func ghGuardRead(env map[string]string, relays *ghRelays, onRead func(ghrepo.Rep
 // runGh's ghVisibilityCall mode and ghGuardRead's read, which the guard runs in this process, both
 // record the read here, so their lines never part.
 func (c *ghCallRecord) guardReads(repo ghrepo.Repository, childEnv []string) {
-	c.kind, c.command = ghKindGuardRead, "api"
+	// runGh records its read here after the read's relay serves, and the relay reads kind for every
+	// request it observes (countRequest), so kind is written under mu.
+	c.mu.Lock()
+	c.kind = ghKindGuardRead
+	c.mu.Unlock()
+	c.command = "api"
 	c.guardRepository(repo, childEnv)
 }
 
@@ -283,8 +307,19 @@ func (c *ghCallRecord) guardRepository(repo ghrepo.Repository, childEnv []string
 //
 // It prints what `gh api ... --jq .visibility` prints, the word public, private or internal and a
 // newline, and exits 0. Where no read answers, it prints nothing on standard output, says why on
-// standard error, and exits 1, which the check reads as an unknown visibility and refuses; the
-// check prints its own refusal. A signal that reached this command before or during the reads
+// standard error, and exits 1, which the check reads as a failed try of its read. After its second
+// failed try, the pinned check reads an example-org repository once more through the secrets
+// broker (`agent-secrets GITHUB_READ` and curl, not gh). Where none of its reads answers, it
+// answers from its own cache (a public of any age, a private or internal younger than an hour, and
+// nothing after a broker 404), and otherwise as an unknown visibility, which it never counts as
+// private; the fresh read of a push's other remote takes no cached answer and keeps nothing this
+// command says on standard error. Where the check refuses for an unknown visibility, its refusal
+// names a 404 or a spent rate limit by what this command said on standard error (notFoundText's
+// "GitHub answers 404", the "rate limit" of each rateLimitError). The check reads the destination
+// of a push made under an agent-secrets GitHub profile (CIPHER_GIT_PLACEHOLDER) once with the
+// push's own credential, through the broker's proxy, before gh: it asks this command for that
+// destination only where that read gave no visibility, and answerParentLookup only where it gave
+// no answer the lookup can read. A signal that reached this command before or during the reads
 // ends it with 128+<signal>, as it ends a call gh was never started for (runGhChild,
 // endedBySignal).
 func answerVisibilityRead(ctx context.Context, environ []string, repo ghrepo.Repository, stdout, stderr io.Writer, call *ghCallRecord) int {
@@ -301,10 +336,9 @@ func answerVisibilityRead(ctx context.Context, environ []string, repo ghrepo.Rep
 			call.startReporting()
 		})
 	}
-	visibility, err := leakguard.New(leakguard.Options{
-		Curl: leakguardCurl, BeforeCurl: call.curlRead(ghKindGuardRead),
-		GhRead: ghGuardRead(call.env, call.relays, onRead), Env: environ,
-	}).FreshVisibility(bounded, repo.String())
+	visibility, err := leakguard.New(leakguardOptions(leakguard.Options{
+		OnCurl: call.curlRead(ghKindGuardRead), GhRead: ghGuardRead(call.env, call.relays, onRead), Env: environ,
+	})).FreshVisibility(bounded, repo.String())
 	if status, ok := signalled(ctx); ok {
 		return status
 	}
@@ -330,11 +364,9 @@ func answerVisibilityRead(ctx context.Context, environ []string, repo ghrepo.Rep
 // gh reads /dev/null on standard input and writes stdout and stderr itself, which runGh hands it
 // as this process's own descriptors, as runGhChild hands them to gh. This exits with gh's status.
 //
-// gh's requests go through call's relay as the guard's reads do (ghVisibilityReadChild), under the
-// session's REST budget, and call counts them as the check's visibility read's are counted
-// (ghCallRecord.guardReads): no line of the call log, and its counts handed to the call whose
-// check runs it, or a line of its own. A request the budget refuses reaches gh as the relay's 429,
-// or 503 where the budget's state cannot be read (ghBudgetResponse), and gh's exit is the lookup's.
+// gh's requests go through call's relay as the guard's reads do (ghVisibilityReadChild), and call
+// counts them as the check's visibility read's are counted (ghCallRecord.guardReads): no line of
+// the call log, and its counts handed to the call whose check runs it, or a line of its own.
 //
 // gh runs in a process group of its own (procgroup.Configure), under visibilityAnswerBound
 // counted from started, the moment runGh started: the check gives a try of the lookup 20 s for the

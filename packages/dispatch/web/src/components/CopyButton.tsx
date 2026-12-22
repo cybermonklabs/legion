@@ -56,16 +56,16 @@ export function CopyButton({
   // Inside `NoTooltips` the clipboard write is the button's own write. From a press until `status`
   // leaves `idle` the copy is out: the button carries `aria-disabled` (never `disabled`, which
   // would drop the focus to the page's body in a browser) and a press of it does nothing. The
-  // press follows the focus meanwhile (`followFocus`). `copyText`'s fallback, which runs where
-  // the clipboard is missing or refuses, puts the focus in a temporary text box
-  // (`COPY_FALLBACK_ATTRIBUTE`) and gives it back to the element that had it once the box goes,
-  // or leaves it on the document (`focusOnDocument`) where that was the body or an element that
-  // had left the page. That move is the copy's own, so the focus then goes where `followFocus`
-  // says: right after `copy` returns, where the fallback ran at once, and once `status` leaves
-  // `idle`, where it ran after the clipboard refused. A press clears `status` first, so a copy
-  // that lands "Copied" while the last one still shows it changes `status` too. The copy is no
-  // longer out then and the press is forgotten, so the next press copies again. A focus anywhere
-  // else is left where it is.
+  // press follows the focus meanwhile (`followFocus`). `copyText` runs its fallback at once where
+  // the clipboard is missing. After a refusal, it runs only if no reader act cancelled the copy
+  // while the answer was out. Its temporary text box (`COPY_FALLBACK_ATTRIBUTE`) takes the focus
+  // and gives it back to the element that held it once the box goes, or leaves it on the document
+  // (`focusOnDocument`) where that was the body or an element that had left the page. That move
+  // is the copy's own, so the focus then goes where `followFocus` says: right after `copy` returns,
+  // where the fallback ran at once, and once `status` leaves `idle`, after the clipboard refused.
+  // A press clears `status` first, so a copy that lands "Copied" while the last one still shows it
+  // changes `status` too. The copy is no longer out then and the press is forgotten, so the next
+  // press copies again. A focus anywhere else is left where it is.
   const trail = useRef<FocusTrail | null>(null);
   const [copyOut, setCopyOut] = useState(false);
   useEffect(() => {
@@ -219,10 +219,10 @@ interface FocusTrail {
  *  it back to the button, since the press put it there: Safari's pointer press can leave the
  *  focus on an element that holds the button, or on the body (`focusIsLoose`). A box that took it
  *  from any other element, or from any element once the reader has moved, leaves it to
- *  `copyText`, which gives it back to that element. Once the reader has moved, a box that took it
- *  from the body gives none back: a live update that took away the control the reader moved to,
- *  or their click on plain text that nothing above takes a focus for, left it there, and it stays
- *  there. */
+ *  `copyText`, which gives it back to that element. After the focus moves outside the button
+ *  without a reader act, a box that takes it from the body gives none back: a live update can
+ *  remove the control the focus moved to, and the focus stays on the body. A reader act cancels
+ *  the copy before its fallback runs. */
 function followFocus(button: HTMLElement): FocusTrail {
   let box: HTMLElement | null = null;
   let from: HTMLElement | null = null;

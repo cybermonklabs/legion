@@ -11,6 +11,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
+	"strings"
 
 	"github.com/sjawhar/envoy/cipheraddr"
 )
@@ -52,6 +53,12 @@ const (
 	Length   = 32
 )
 
+// ProxyPasswordPrefix identifies proxy passwords for redaction.
+const ProxyPasswordPrefix = "airlock-"
+
+// Basic authentication must fit on one Base64 line in clients that wrap at 76 characters.
+var _ [57 - len(cipheraddr.AirlockProxyUser) - 1 - len(ProxyPasswordPrefix) - Length - len("-a-")]struct{}
+
 // Mint draws one placeholder opening with prefix, Prefix or a MintedPrefix, from crypto/rand.
 //
 // Each character takes its own uniform 64-bit draw reduced modulo 62. 62 does not divide 2^64, so
@@ -71,6 +78,32 @@ func Mint(prefix string) (string, error) {
 		out = append(out, Alphabet[binary.BigEndian.Uint64(draws[8*i:])%uint64(len(Alphabet))])
 	}
 	return string(out), nil
+}
+
+// Whole is whether text is a placeholder Mint(prefix) can draw and nothing more: prefix, then
+// Length characters of Alphabet.
+func Whole(text, prefix string) bool {
+	tail, ok := strings.CutPrefix(text, prefix)
+	return ok && len(tail) == Length && strings.Trim(tail, Alphabet) == ""
+}
+
+// MintedFromProxyPassword reads the kind and random part of a compact OAuth
+// password. The final hyphen distinguishes it from every application
+// placeholder, including those with custom prefixes, and from stored grants'
+// proxy passwords: they all end in a letter or digit.
+func MintedFromProxyPassword(password string) (word, random string) {
+	const bodyEnd = len(ProxyPasswordPrefix) + Length
+	if len(password) != bodyEnd+len("-a-") || !Whole(password[:bodyEnd], ProxyPasswordPrefix) {
+		return "", ""
+	}
+	switch password[bodyEnd:] {
+	case "-a-":
+		return "approve", password[len(ProxyPasswordPrefix):bodyEnd]
+	case "-r-":
+		return "result", password[len(ProxyPasswordPrefix):bodyEnd]
+	default:
+		return "", ""
+	}
 }
 
 // Hash is a placeholder's SHA-256 in hex: the key airlock_placeholders and result_grants hold it

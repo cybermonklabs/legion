@@ -11,12 +11,12 @@ import (
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The tests in this file start nats-server containers through testnats, so they run only under the
-// natslive tag: a plain `go test ./...`, as a release job runs it, needs no Docker. The
-// envoy-infra-go job runs them through Bazel (`--config=natslive`, with the configured plan's tag
-// `--test_filter` over //packages/envoy/infra/{core,seed,gcp}:*_test).
+// natslive tag: a plain `go test ./...`, as a release job runs it, needs no Docker. CI runs them
+// as //packages/envoy/infra/core:core_natslive_test, in a test leg of ci.yaml.
 
 // liveUsers is an authorization in the placeholder's shape with fresh keys, whose seeds the
 // real-server tests connect with; the fallback is grantable apart from everything else.
@@ -84,16 +84,20 @@ func connect(t *testing.T, uri, seed string, opts ...natsgo.Option) (*natsgo.Con
 // compared because the server's violations nest: a refused queue subscription is "Subscription to
 // "s" using queue "q"", which holds the plain subscription's text. Every allowed operation a test
 // makes comes before the refused one, so a violation for it would arrive first and fail here.
+//
+// The server sends the violation before the flush's PONG, and nats.go records it as the
+// connection's last error as it reads it, before it queues the error callback (nats.go v1.55.0
+// processTransientError). So once the flush returns, the last error says whether the violation
+// came, and a grant that let the operation through fails here at once rather than at the test's
+// deadline; the callback's delivery, which only a loaded machine delays, is then waited for.
 func requireViolation(t *testing.T, conn *natsgo.Conn, errs <-chan error, want string) {
 	t.Helper()
-	require.NoError(t, conn.Flush())
-	select {
-	case err := <-errs:
-		require.ErrorIs(t, err, natsgo.ErrPermissionViolation)
-		require.EqualError(t, err, "nats: permissions violation: Permissions Violation for "+want)
-	case <-time.After(5 * time.Second):
-		t.Fatalf("the server reported no permissions violation within 5s, want one for %s", want)
-	}
+	require.NoError(t, conn.FlushWithContext(testnats.Context(t)))
+	text := "nats: permissions violation: Permissions Violation for " + want
+	require.EqualError(t, conn.LastError(), text, "the server reported no permissions violation for %s by the flush's answer", want)
+	err := testwait.Receive(t, "the error callback's delivery of the permissions violation for "+want, errs)
+	require.ErrorIs(t, err, natsgo.ErrPermissionViolation)
+	require.EqualError(t, err, text)
 }
 
 // The rendered block, as a server's whole configuration, on both the plain image and the hub's.
@@ -109,7 +113,7 @@ func TestRenderedAuthorizationOnRealServers(t *testing.T) {
 
 				t.Run("a client with its user's seed connects", func(t *testing.T) {
 					conn, _ := connect(t, uri, users.listenerSeed)
-					require.NoError(t, conn.Flush())
+					require.NoError(t, conn.FlushWithContext(testnats.Context(t)))
 				})
 				t.Run("a client with no credential is refused", func(t *testing.T) {
 					_, err := testnats.ConnectSeed(t, uri, "")
@@ -199,8 +203,8 @@ func TestSubscribeDenyOnRealServers(t *testing.T) {
 			pub, _ := connect(t, uri, publisherSeed)
 			require.NoError(t, pub.Publish("secret.x", []byte("denied")))
 			require.NoError(t, pub.Publish("public.x", []byte("allowed")))
-			require.NoError(t, pub.Flush())
-			msg, err := allowed.NextMsg(5 * time.Second)
+			require.NoError(t, pub.FlushWithContext(testnats.Context(t)))
+			msg, err := allowed.NextMsgWithContext(testwait.Context(t))
 			require.NoError(t, err, "the allowed subscription receives what the publisher sent")
 			require.Equal(t, "allowed", string(msg.Data))
 			for _, sub := range []*natsgo.Subscription{queued, plain} {

@@ -25,6 +25,7 @@ import {
   seedReferenceWorld,
 } from "./reference-surfaces";
 import { settledState } from "./settled";
+import { readAnswered } from "./single-reads";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -246,11 +247,7 @@ for (const form of FORMS) {
         },
         missing === undefined
           ? undefined
-          : () =>
-              page.waitForResponse(
-                (response) =>
-                  new URL(response.url()).pathname === missing && response.status() === 404
-              )
+          : () => readAnswered(page, (read) => read.pathname === missing, 404)
       );
     } finally {
       await context.close();
@@ -260,8 +257,7 @@ for (const form of FORMS) {
 
 // SLOW(>=2s): seeds the shared world, writes five replies to each of four surfaces and reads
 // three pages.
-// @pr: The reference-card family's one row on the lane: a reply of several references draws them inline and no card, on all four surfaces, beside a reply of one reference that keeps its card.
-test("a reply made only of two issues and an ask draws each inline and no card, and a reply of one of them its card, in the margin, the Inbox thread, a Conversation comment and a Conversation message @pr", async ({
+test("a reply made only of two issues and an ask draws each inline and no card, and a reply of one of them its card, in the margin, the Inbox thread, a Conversation comment and a Conversation message", async ({
   browser,
 }, testInfo) => {
   const world = await seedReferenceWorld();

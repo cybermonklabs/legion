@@ -6,8 +6,8 @@ The Go server's guide: `packages/envoy/cmd/dispatch/AGENTS.md`.
 `e2e/README.md` has the end-to-end suite, its projects and its Playwright configuration.
 `e2e/acceptance/README.md` has the acceptance drivers.
 `e2e/stub/README.md` has the stubbed layer.
-`docs/testing.md` at the repository root has the rules a unit test follows, and its sections "A Dispatch browser row" and "What a spec costs the browser lane".
-`ARCHITECTURE.md` holds the app's dependencies, the modules every request, write and refresh goes through, and the one module that each kind of control, key, timestamp order and agent name goes through.
+The repository's `docs/testing/` directory holds the unit test rules; `docs/testing/a-dispatch-browser-row.md` and `docs/testing/what-a-spec-costs-the-browser-lane.md` cover browser tests.
+`ARCHITECTURE.md` holds the app's design: its parts, the one module each request, write, refresh, control, key, timestamp order and agent name goes through, what not to do with the editor, and how it is built and shipped.
 
 ## Code (paths under `web/src/`)
 
@@ -20,7 +20,7 @@ The Go server's guide: `packages/envoy/cmd/dispatch/AGENTS.md`.
   The chip mark's one exception is the contents panel's Focus branch switch in `features/issue-page/IssueContents.tsx`, a switch with a knob and not a chip, excepted as that one element (`CHIP_EXCEPTIONS`).
   It also refuses, with no exception, a page's own menu of radio or check items and its own radio group, the role `menuitemradio`, `menuitemcheckbox` or `radiogroup` wherever the page names it: a page draws `components/DisplayMenu.tsx` or `components/MultiSelect.tsx`.
   It reads an `<input>`'s or a `<button>`'s opening tag as text up to its first `<` or `>` outside a quoted string or a template literal, other than the `>` of an arrow (`=>`), so an attribute written after such a `<` or `>` inside a JSX expression is not seen.
-  In the seven features it names in `ADDRESS_FEATURES`, it also refuses every read or write of the address that goes round `lib/page-address.ts`.
+  In the features it names in `ADDRESS_FEATURES`, it also refuses every read or write of the address that goes round `lib/page-address.ts`.
 
 - One primary per screen, chrome after it; type 22px, 15px, `text-sm`, `text-xs`; spacing in 4px steps; colour means state.
 

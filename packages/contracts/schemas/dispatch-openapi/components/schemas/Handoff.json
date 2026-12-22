@@ -6,6 +6,9 @@
     "body": {
       "type": "string"
     },
+    "check_states_serial": {
+      "type": "integer"
+    },
     "created_at": {
       "format": "date-time",
       "type": "string"
@@ -33,6 +36,9 @@
       "type": "string"
     },
     "phase": {
+      "type": "string"
+    },
+    "step_session": {
       "type": "string"
     },
     "version": {

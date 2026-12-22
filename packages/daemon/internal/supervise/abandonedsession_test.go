@@ -67,6 +67,7 @@ func (h *harness) abandonSession() string {
 // start and do again what the abandoned session already pushed (dispatch://INFRA-714, item 4 of
 // the refusal section).
 func TestTheFreshSessionsFirstTaskNamesTheSessionItReplacedAndWhatOutlivedIt(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 
 	refusal := h.abandonSession()
@@ -115,6 +116,7 @@ func TestTheFreshSessionsFirstTaskNamesTheSessionItReplacedAndWhatOutlivedIt(t *
 // The negative control is forgottenBy answering the operator's sentence for every asker: the
 // controller's row then records that an operator cleared the session.
 func TestEveryAbandonmentIsRecordedWithItsOwnReason(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		event Event
@@ -153,6 +155,7 @@ func TestEveryAbandonmentIsRecordedWithItsOwnReason(t *testing.T) {
 // read without the branch, the handoffs and the sentence that says an older session existed at all
 // (dispatch://INFRA-714).
 func TestARefusedPromptLeavesTheAbandonedSessionStillToBeTold(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	refusal := h.abandonSession()
 	h.registerFresh()
@@ -203,6 +206,7 @@ func TestARefusedPromptLeavesTheAbandonedSessionStillToBeTold(t *testing.T) {
 // confirmation goes back, and the telling with it, so the next prompt names the session again,
 // and the turn that takes it tells it.
 func TestAnAbandonedSessionsSentenceIsToldAtConfirmation(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	refusal := h.abandonSession()
 	h.registerFresh()

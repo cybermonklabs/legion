@@ -1,6 +1,7 @@
 package supervise
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"log/slog"
@@ -10,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -35,8 +35,8 @@ const (
 // and the end of the write window a refused write's read opens (testProbe after that read). A row
 // moves the clock past it by boundSlack and no further: the prompt that goes out at the bound arms
 // the wait for its turn (TimerTurn, testRPC), and a clock moved past that wait would take the task
-// back again under another id (noTurn), so the row's reading of the resend would depend on when its
-// acknowledgement reached the machine.
+// back again (noTurn), so the row's reading of the resend would depend on when its acknowledgement
+// reached the machine.
 const (
 	boundSlack = testRPC / 2
 	// pastARestartsBound is past the bound of a machine with no write window: testRPC after the
@@ -217,14 +217,6 @@ func wantNoLine(h *harness, message string) {
 	}
 }
 
-// wantSentAs is the resend line's sentAs: the id the task holds once the take-back returns.
-func wantSentAs(h *harness, line loggedRecord, want string) {
-	h.t.Helper()
-	if got := attrOf(line, "sentAs"); got != want {
-		h.t.Fatalf("%q names sentAs %q, want %q, the id the task holds once the take-back returns", line.message, got, want)
-	}
-}
-
 // wantResentInDoubt is wantResentAfterBuilds for a task the machine found in doubt once: each of
 // the doubt's two lines was logged once, naming event. It answers the id the task went out under.
 func wantResentInDoubt(h *harness, doubt string, before int, event string) string {
@@ -233,12 +225,12 @@ func wantResentInDoubt(h *harness, doubt string, before int, event string) strin
 }
 
 // wantResentAfterBuilds is the end of a task in doubt whose result never came, read once the clock
-// has passed the bound: the store never retired the delivery in doubt, one prompt of the task went
-// out after the first before prompts, under the id the stored row holds now and not the id in
-// doubt, the resend line was logged once, naming resendEvent and, as its sentAs, that id, and the
-// waits line once for each of waitsEvents, in order: once for each time the machine found the task
-// in doubt, at a build from the store or at the restart question's confirmation. It answers the id
-// the task went out under.
+// has passed the bound: the store never retired the delivery in doubt and holds it taken back,
+// unconfirmed, under the id it keeps, one prompt of the task went out after the first before
+// prompts under that id, the resend line was logged once, naming resendEvent, and the waits line
+// once for each of waitsEvents, in order: once for each time the machine found the task in doubt,
+// at a build from the store or at the restart question's confirmation. It answers the id the task
+// went out under.
 func wantResentAfterBuilds(h *harness, doubt string, before int, resendEvent string, waitsEvents ...string) string {
 	h.t.Helper()
 	if deliveryRetired(h, doubt) {
@@ -246,14 +238,13 @@ func wantResentAfterBuilds(h *harness, doubt string, before int, resendEvent str
 			doubt, h.store.deliveryLog())
 	}
 	stored, ok := h.store.delivery(h.token)
-	if !ok || stored.ID == doubt {
-		h.t.Fatalf("past the bound the store holds the delivery %+v (held %t), want the task taken back under a new id", stored, ok)
+	if !ok || stored.ID != doubt || !stored.ConfirmedAt.IsZero() {
+		h.t.Fatalf("past the bound the store holds the delivery %+v (held %t), want the task %s taken back under its id, unconfirmed", stored, ok, doubt)
 	}
-	if sent := h.prompts()[before:]; len(sent) != 1 || sent[0].DeliveryID != stored.ID {
-		h.t.Fatalf("past the bound the task was sent %+v, want one prompt of it under the id the store holds, %s, not the id in doubt %s",
-			sent, stored.ID, doubt)
+	if sent := h.prompts()[before:]; len(sent) != 1 || sent[0].DeliveryID != doubt {
+		h.t.Fatalf("past the bound the task was sent %+v, want one prompt of it under its id %s", sent, doubt)
 	}
-	wantSentAs(h, wantDoubtLines(h, ResentInDoubtLine, doubt, resendEvent)[0], stored.ID)
+	wantDoubtLines(h, ResentInDoubtLine, doubt, resendEvent)
 	wantDoubtLines(h, AwaitsResultLine, doubt, waitsEvents...)
 	return stored.ID
 }
@@ -272,53 +263,49 @@ func wantRetiredOnce(h *harness, id string, prompts int) {
 	wantNoLine(h, ResentInDoubtLine)
 }
 
-// firstAdoptionGate holds the first adoption of the working copy until the test answers it, and
-// lets every later one through, where gatedAdoption holds each: the send a rebuild forgets waits
-// at its adoption, and the send after the bound adopts at once. The answer is the held adoption's
-// error, nil to let it through to the runtime.
-type firstAdoptionGate struct {
-	*fake.Runtime
+// firstPromptGate holds the first prompt written to its connection until the test answers it, and
+// lets every later one through, where gatedConn holds each: the send a rebuild forgets waits at its
+// prompt, and the send after the bound goes at once. The answer is the held prompt's fate: an
+// error loses it on the way, before the connection takes it, and nil lets it through to the
+// connection. The hold outlasts the prompt's own wait, as long as the test does (done).
+type firstPromptGate struct {
+	runtime.Conn
 	entered chan string
 	answer  chan error
+	done    <-chan struct{}
 	calls   atomic.Int32
 }
 
-func (g *firstAdoptionGate) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator, id runtime.GitIdentity, branch string) error {
+func (g *firstPromptGate) Prompt(ctx context.Context, deliveryID, message string) (string, error) {
 	if g.calls.Add(1) == 1 {
-		g.entered <- string(loc.Claim)
+		g.entered <- deliveryID
 		select {
 		case err := <-g.answer:
 			if err != nil {
-				return err
+				return "", err
 			}
-		case <-ctx.Done():
-			return ctx.Err()
+		case <-g.done:
+			return "", context.Canceled
 		}
 	}
-	return g.Runtime.AdoptWorkingCopy(ctx, loc, id, branch)
+	return g.Conn.Prompt(ctx, deliveryID, message)
 }
 
-// adoptingInDoubt is a phase task whose send waits at its adoption of the working copy
-// (firstAdoptionGate) when a turn starts: the turn is taken for the task's and confirms it with the
-// send in flight, and then a claim write of another decision is refused (refuseAReady), so the
-// machine is built again over the stored row, which holds the confirmation, with the send
-// forgotten (giveBackHeld). The adoption is still held. It answers the delivery in doubt.
-func adoptingInDoubt(t *testing.T) (*harness, *firstAdoptionGate, string) {
+// heldInDoubt is a task whose send waits at its prompt (firstPromptGate, before h's own connection
+// takes it) when a turn starts: the turn is taken for the task's and confirms it with the send in
+// flight, and then a claim write of another decision is refused (refuseAReady), so the machine is
+// built again over the stored row, which holds the confirmation, with the send forgotten
+// (giveBackHeld). The prompt is still held. It answers the delivery in doubt.
+func heldInDoubt(t *testing.T) (*harness, *firstPromptGate, string) {
 	t.Helper()
-	gate := &firstAdoptionGate{entered: make(chan string, 1), answer: make(chan error, 1)}
-	h, s := refusingHarness(t, queuedClaim(), func(h *harness) {
-		h.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) {
-			return runtime.GitIdentity{Name: "legion-implementer[bot]", Email: "7+legion-implementer[bot]@users.noreply.github.com"}, nil
-		}
-		gate.Runtime = h.rt
-		h.deps.Runtime = gate
-	})
+	h, s := refusingHarness(t, queuedClaim())
 	h.reach(StateReady)
+	gate := &firstPromptGate{Conn: h.conn, entered: make(chan string, 1), answer: make(chan error, 1), done: h.ctx.Done()}
+	h.conns.Register(h.token, gate)
 	if err := h.m.Handle(h.ctx, RequestDeliver{Claim: h.token, Task: "implement the plan", Phase: phase.Implementing, Generation: 7}); err != nil {
 		t.Fatalf("queue the phase task: %v", err)
 	}
-	waitFor(t, "the task's adoption of the working copy", gate.entered)
-	doubt := h.pending().ID
+	doubt := waitFor(t, "the task's prompt", gate.entered)
 	if err := h.m.Handle(h.ctx, StreamTurnStart{Claim: h.token}); err != nil {
 		t.Fatalf("the turn's start: %v", err)
 	}
@@ -345,19 +332,18 @@ func restartedInDoubt(h *harness, deliver RequestDeliver) string {
 // deletes it before it goes out. There is one row for each build from the store, and each reads
 // the resend line and the waits line.
 //
-//   - refused take-back: a turn starts while the task's send waits for its answer; the send's busy
-//     answer takes the confirmation back and that write is refused, so the reread builds the
-//     machine over the row that still holds the confirmation; the foreign turn ends with no result.
-//   - a deferred read: the same, but the first read after the refused write fails, and the read at
-//     the probe interval (TimerReread) builds the machine.
+//   - a deferred read: a turn starts while the task's send waits for its answer; the send's busy
+//     answer takes the confirmation back and that write is refused, and the first read after it
+//     fails, so the read at the probe interval (TimerReread) builds the machine over the row that
+//     still holds the confirmation; the foreign turn ends with no result.
 //   - restart in the turn: the same confirmation, the send's acknowledgement then lands, and the
 //     daemon restarts while the turn runs (boot, the claim working); the turn ends after the hello.
 //   - restart after the turn: the turn ends before its prompt's result, so the row is idle and
 //     confirmed at the restart; nothing is sent before the hello, and the bound runs from the
 //     hello.
-//   - refused write while the send adopts: a turn starts while a phase task's send adopts the
-//     working copy, and an unrelated claim write is refused, so the send is forgotten; the turn
-//     ends and the adoption stays held past the bound.
+//   - refused write while the send is on its way: a turn starts while a task's send waits ahead of
+//     its prompt, and an unrelated claim write is refused, so the send is forgotten; the turn ends
+//     and the prompt stays held past the bound, and is lost on the way then.
 //   - the forgotten send lands inside the bound, the control of the row above: the forgotten
 //     send's acknowledgement adds a real wait, and its result retires the task, one prompt in all.
 //
@@ -367,24 +353,8 @@ func restartedInDoubt(h *harness, deliver RequestDeliver) string {
 // confirmation leaves the row unconfirmed, as TestARebuiltClaimAsksBeforeItSends, and a new claim
 // holds no confirmation, so neither logs either line.
 func TestARestoredDoubtGoesOutAgainWhenNoResultComes(t *testing.T) {
+	t.Parallel()
 	deliver := RequestDeliver{Claim: testToken, Task: "implement the plan"}
-
-	t.Run("refused take-back", func(t *testing.T) {
-		h, s := refusingHarness(t, queuedClaim())
-		h.reach(StateReady)
-		gated := gateConn(h)
-		doubt := confirmWhileTheSendWaits(h, gated, deliver)
-		refuseTheBusyTakeBack(h, s, gated)
-		wantReread(h)
-		wantStoredConfirmed(h, doubt)
-		before := len(h.prompts())
-
-		wantWindowAnswer(t, "the foreign turn's end", h.handleQuiet(StreamTurnEnd{Claim: h.token}))
-		wantStillInDoubt(h, doubt, "the foreign turn's end")
-		h.advance(pastTheWindowsBound)
-
-		wantResentInDoubt(h, doubt, before, doubtByRefusedWrite)
-	})
 
 	t.Run("a deferred read", func(t *testing.T) {
 		h, s := refusingHarness(t, queuedClaim())
@@ -452,26 +422,26 @@ func TestARestoredDoubtGoesOutAgainWhenNoResultComes(t *testing.T) {
 		wantResentInDoubt(h, doubt, before, doubtByRestart)
 	})
 
-	t.Run("refused write while the send adopts", func(t *testing.T) {
-		h, gate, doubt := adoptingInDoubt(t)
+	t.Run("refused write while the send is on its way", func(t *testing.T) {
+		h, gate, doubt := heldInDoubt(t)
 		before := len(h.prompts())
 
-		// The forgotten send still waits at its adoption, so no decision here waits for it.
+		// The forgotten send still waits ahead of its prompt, so no decision here waits for it.
 		wantWindowAnswer(t, "the turn's end", h.m.Handle(h.ctx, StreamTurnEnd{Claim: h.token}))
 		wantStillInDoubt(h, doubt, "the turn's end")
 		h.clock.Advance(pastTheWindowsBound)
-		gate.answer <- adoptRefusal("the adoption held past the bound is answered at last")
+		gate.answer <- errBoom // the prompt held past the bound is lost on the way at last
 		h.settle(h.m)
 
 		wantResentInDoubt(h, doubt, before, doubtByRefusedWrite)
 	})
 
 	t.Run("the forgotten send lands inside the bound", func(t *testing.T) {
-		h, gate, doubt := adoptingInDoubt(t)
+		h, gate, doubt := heldInDoubt(t)
 
 		wantWindowAnswer(t, "the turn's end", h.m.Handle(h.ctx, StreamTurnEnd{Claim: h.token}))
 		wantStillInDoubt(h, doubt, "the turn's end")
-		gate.answer <- nil // the forgotten send's adoption goes through, and its prompt is acknowledged
+		gate.answer <- nil // the forgotten send's prompt goes through, and is acknowledged
 		h.settle(h.m)
 		if sent := h.wantPrompts(1)[0]; sent.DeliveryID != doubt {
 			t.Fatalf("fixture: the forgotten send went out as %+v, want under the delivery in doubt %s", sent, doubt)
@@ -588,6 +558,7 @@ func storedResultThroughARestart(t *testing.T, deliver RequestDeliver) {
 // result's write of the mark, so the rebuilt machine reads no result, and after the turn's end and
 // the bound the task goes out again, with both lines once.
 func TestAResultStoredBeforeTheRebuildRetiresTheTaskOnce(t *testing.T) {
+	t.Parallel()
 	withNews := RequestDeliver{Claim: testToken, Task: queuedTask, News: []byte(queuedNews)}
 	withoutNews := RequestDeliver{Claim: testToken, Task: "implement the plan"}
 
@@ -639,10 +610,11 @@ func TestAResultStoredBeforeTheRebuildRetiresTheTaskOnce(t *testing.T) {
 // an earlier confirmation's result left never backs a later confirmation. Here a clean result
 // while the claim still works stores Ran; a refusal of the pending prompt that a newer connection's
 // backlog replays then takes the confirmation back (takesBackConfirmed), and the stored row holds
-// Ran false; the task goes out under a new id and a later turn confirms it; the daemon restarts in
-// that turn, which then ends with no result: that confirmation reads as in doubt, the waits line is
+// Ran false; the task goes out again and a later turn confirms it; the daemon restarts in that
+// turn, which then ends with no result: that confirmation reads as in doubt, the waits line is
 // logged once, and the task goes out again after the bound.
 func TestATakeBackClearsAStoredResult(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: h.token, Task: queuedTask, News: []byte(queuedNews)})
@@ -660,15 +632,15 @@ func TestATakeBackClearsAStoredResult(t *testing.T) {
 	h.must(StreamLateRefusal{Claim: h.token, DeliveryID: first, Error: busyWords, Outcome: runtime.OutcomeAgentBusy, Replayed: true,
 		ConnSequence: h.conn.Sequence()})
 	taken := h.store.load(h.token).Pending
-	if taken == nil || taken.ID == first || !taken.ConfirmedAt.IsZero() || taken.Ran {
-		t.Fatalf("the stored row holds %+v after the take-back, want the task under a new id, unconfirmed, and no result recorded: a take-back clears Ran", taken)
+	if taken == nil || taken.ID != first || !taken.ConfirmedAt.IsZero() || taken.Ran {
+		t.Fatalf("the stored row holds %+v after the take-back, want the task %s under its id, unconfirmed, and no result recorded: a take-back clears Ran", taken, first)
 	}
 
-	// The foreign turn ends, the task goes out under its new id, and that prompt's turn confirms it.
+	// The foreign turn ends, the task goes out again, and that prompt's turn confirms it.
 	h.mustQuiet(StreamTurnEnd{Claim: h.token})
 	doubt := h.wantPrompts(2)[1].DeliveryID
 	if doubt != taken.ID {
-		t.Fatalf("fixture: the task went out again as %s, want its new id %s", doubt, taken.ID)
+		t.Fatalf("fixture: the task went out again as %s, want its id %s", doubt, taken.ID)
 	}
 	h.must(StreamTurnStart{Claim: h.token})
 	if stored := wantStoredConfirmed(h, doubt); stored.Ran {
@@ -697,6 +669,7 @@ func TestATakeBackClearsAStoredResult(t *testing.T) {
 //   - refused write: end then result: an unrelated claim write is refused in the turn, which then
 //     ends, and its result follows.
 func TestARestoredDoubtEndsAtItsOwnResult(t *testing.T) {
+	t.Parallel()
 	deliver := RequestDeliver{Claim: testToken, Task: "implement the plan"}
 
 	t.Run("restart: live end then result", func(t *testing.T) {
@@ -800,6 +773,7 @@ func theAgentsWord(h *harness, id string) {
 //     turn is that prompt's and the confirmation is not in doubt: the turn's end retires the task,
 //     and neither line is logged.
 func TestTheRestartQuestionsConfirmationWaitsForItsResult(t *testing.T) {
+	t.Parallel()
 	// aStartNamingNoDelivery confirms the task by a turn start the question takes for the task's.
 	aStartNamingNoDelivery := func(h *harness, id string) {
 		h.t.Helper()
@@ -856,23 +830,24 @@ func TestTheRestartQuestionsConfirmationWaitsForItsResult(t *testing.T) {
 }
 
 // The resend line records the bound's decision to take the task back, not the send that follows:
-// it is logged once for each take-back the bound decides, naming the id that take-back gave the
-// task, and the send keeps its own rules. Each row is a task in doubt after a daemon restart whose
-// turn ended with no result (restartedInDoubt).
+// it is logged once for each take-back the bound decides, naming the delivery in doubt, which keeps
+// its id, and the send keeps its own rules. Each row is a task in doubt after a daemon restart
+// whose turn ended with no result (restartedInDoubt).
 //
 //   - a pause holds the send: the line once at the bound; nothing is sent while the project's
 //     pause holds the claim; after the resume one prompt of the task goes out, and no second line.
-//   - the news is written again at the send: the line names the take-back's id; the send renders
-//     the task's news again and sends it under the rewritten id; no second line.
-//   - a busy answer to the resend: the line names id A; the resend under A is answered busy, which
-//     takes the task back under id B and records the claim working; after that busy turn ends the
-//     task goes out under B; the line still names A, and the busy answer adds no resend line.
+//   - the news is written again at the send: the line once; the send renders the task's news
+//     again and sends it under its id; no second line.
+//   - a busy answer to the resend: the line once; the resend is answered busy, which takes the
+//     task back and records the claim working; after that busy turn ends the task goes out again,
+//     and the busy answer adds no resend line.
 //   - a refused take-back write: the store refuses the bound's take-back, which builds the machine
 //     again with the doubt; the line comes twice for the same delivery, once per take-back
 //     decided, and then one prompt of the task goes out.
 //   - dropped for its phase before any send: the line once; the send drops the task, since its
 //     issue left the task's phase, and no prompt goes out.
 func TestTheResendLineRecordsTheBoundsDecision(t *testing.T) {
+	t.Parallel()
 	deliver := RequestDeliver{Claim: testToken, Task: "implement the plan"}
 
 	t.Run("a pause holds the send", func(t *testing.T) {
@@ -885,19 +860,17 @@ func TestTheResendLineRecordsTheBoundsDecision(t *testing.T) {
 
 		pause.set(7)
 		h.advance(pastARestartsBound)
-		resent := wantDoubtLines(h, ResentInDoubtLine, doubt, doubtByRestart)
-		stored, ok := h.store.delivery(h.token)
-		if !ok || stored.ID == doubt {
-			t.Fatalf("past the bound the store holds %+v (held %t), want the task taken back under a new id", stored, ok)
+		wantDoubtLines(h, ResentInDoubtLine, doubt, doubtByRestart)
+		if stored, ok := h.store.delivery(h.token); !ok || stored.ID != doubt || !stored.ConfirmedAt.IsZero() {
+			t.Fatalf("past the bound the store holds %+v (held %t), want the task %s taken back under its id", stored, ok, doubt)
 		}
-		wantSentAs(h, resent[0], stored.ID)
 		h.wantPrompts(before)
 
 		pause.set(0)
 		h.must(ResumePause{Claim: h.token, Pause: 7})
 
-		if sent := h.wantPrompts(before + 1)[before]; sent.DeliveryID != stored.ID {
-			t.Fatalf("after the resume the task went out as %+v, want under %s, the take-back's id", sent, stored.ID)
+		if sent := h.wantPrompts(before + 1)[before]; sent.DeliveryID != doubt {
+			t.Fatalf("after the resume the task went out as %+v, want under its id %s", sent, doubt)
 		}
 		if deliveryRetired(h, doubt) {
 			t.Fatalf("the store retired the delivery in doubt %s (delivery writes %v), want it never deleted", doubt, h.store.deliveryLog())
@@ -919,21 +892,15 @@ func TestTheResendLineRecordsTheBoundsDecision(t *testing.T) {
 			`"items":[{"issue":"LEGION-209","audience":"holder","step":"spec","artifact":"artifact-spec","from":3,"to":5}]}`)
 		h.advance(pastARestartsBound)
 
-		resent := wantDoubtLines(h, ResentInDoubtLine, doubt, doubtByRestart)
-		sentAs := attrOf(resent[0], "sentAs")
+		wantDoubtLines(h, ResentInDoubtLine, doubt, doubtByRestart)
 		stored, ok := h.store.delivery(h.token)
-		if !ok || stored.ID == doubt || stored.ID == sentAs {
-			t.Fatalf("past the bound the store holds %+v (held %t), want the task under the id its news was rendered at, apart from the take-back's %q and from %s",
-				stored, ok, sentAs, doubt)
+		if !ok || stored.ID != doubt || !bytes.Equal(stored.News, answer.news) {
+			t.Fatalf("past the bound the store holds %+v (held %t), want the task %s under its id carrying the news rendered at the send, %s",
+				stored, ok, doubt, answer.news)
 		}
 		writes := h.store.deliveryLog()
-		took, rendered := slices.Index(writes, "put "+sentAs), slices.Index(writes, "put "+stored.ID)
-		if sentAs == "" || sentAs == doubt || took < 0 || rendered < took {
-			t.Fatalf("the resend line names sentAs %q; want the id the take-back wrote before the send's rendering, %s (delivery writes %v)",
-				sentAs, stored.ID, writes)
-		}
-		if sent := h.prompts()[before:]; len(sent) != 1 || sent[0].DeliveryID != stored.ID {
-			t.Fatalf("past the bound the task was sent %+v, want one prompt under the rewritten id %s", sent, stored.ID)
+		if sent := h.prompts()[before:]; len(sent) != 1 || sent[0].DeliveryID != doubt || sent[0].Message != answer.task {
+			t.Fatalf("past the bound the task was sent %+v, want one prompt of the rewritten task under its id %s", sent, doubt)
 		}
 		if deliveryRetired(h, doubt) {
 			t.Fatalf("the store retired the delivery in doubt %s (delivery writes %v), want it never deleted", doubt, writes)
@@ -948,22 +915,20 @@ func TestTheResendLineRecordsTheBoundsDecision(t *testing.T) {
 		before := len(h.prompts())
 
 		h.advance(pastARestartsBound)
-		a := wantResentInDoubt(h, doubt, before, doubtByRestart)
-		h.must(StreamLateRefusal{Claim: h.token, DeliveryID: a, Error: busyWords, Outcome: runtime.OutcomeAgentBusy})
+		wantResentInDoubt(h, doubt, before, doubtByRestart)
+		h.must(StreamLateRefusal{Claim: h.token, DeliveryID: doubt, Error: busyWords, Outcome: runtime.OutcomeAgentBusy})
 		h.wantState(StateWorking)
-		b := h.pending().ID
-		if b == a || b == doubt {
-			t.Fatalf("after the busy answer the task is held under %s, want an id apart from the resend's %s", b, a)
+		if p := h.pending(); p.ID != doubt || !p.ConfirmedAt.IsZero() {
+			t.Fatalf("after the busy answer the task is %+v, want %s taken back under its id", p, doubt)
 		}
 		h.wantPrompts(before + 1)
 
 		h.mustQuiet(StreamTurnEnd{Claim: h.token})
 
-		if sent := h.wantPrompts(before + 2)[before+1]; sent.DeliveryID != b {
-			t.Fatalf("after the busy turn the task went out as %+v, want under %s", sent, b)
+		if sent := h.wantPrompts(before + 2)[before+1]; sent.DeliveryID != doubt {
+			t.Fatalf("after the busy turn the task went out as %+v, want under its id %s", sent, doubt)
 		}
-		resent := wantDoubtLines(h, ResentInDoubtLine, doubt, doubtByRestart)
-		wantSentAs(h, resent[0], a)
+		wantDoubtLines(h, ResentInDoubtLine, doubt, doubtByRestart)
 	})
 
 	t.Run("a refused take-back write", func(t *testing.T) {
@@ -988,21 +953,18 @@ func TestTheResendLineRecordsTheBoundsDecision(t *testing.T) {
 			t.Fatalf("the store retired the delivery in doubt %s (delivery writes %v), want it never deleted", doubt, h.store.deliveryLog())
 		}
 		stored, ok := h.store.delivery(h.token)
-		if sent := h.prompts()[before:]; !ok || len(sent) != 1 || sent[0].DeliveryID != stored.ID || stored.ID == doubt {
-			t.Fatalf("past the second bound the task was sent %+v and the store holds %+v (held %t), want one prompt under the stored id, not %s",
+		if sent := h.prompts()[before:]; !ok || len(sent) != 1 || sent[0].DeliveryID != doubt || stored.ID != doubt {
+			t.Fatalf("past the second bound the task was sent %+v and the store holds %+v (held %t), want one prompt under its id %s",
 				sent, stored, ok, doubt)
 		}
-		resent := wantDoubtLines(h, ResentInDoubtLine, doubt, doubtByRestart, doubtByRefusedWrite)
-		// The first take-back's write was refused, so the task kept the id in doubt.
-		wantSentAs(h, resent[0], doubt)
-		wantSentAs(h, resent[1], stored.ID)
+		wantDoubtLines(h, ResentInDoubtLine, doubt, doubtByRestart, doubtByRefusedWrite)
 		wantDoubtLines(h, AwaitsResultLine, doubt, doubtByRestart, doubtByRefusedWrite)
 	})
 
 	t.Run("dropped for its phase before any send", func(t *testing.T) {
 		h := newHarness(t)
 		var left atomic.Bool
-		h.deps.PhaseHolds = func(context.Context, Claim, Delivery) (bool, error) { return !left.Load(), nil }
+		h.deps.StepStands = func(context.Context, Claim, Delivery) (bool, error) { return !left.Load(), nil }
 		h.reach(StateReady)
 		doubt := restartedInDoubt(h, RequestDeliver{Claim: testToken, Task: "implement the plan", Phase: phase.Implementing, Generation: 7})
 		before := len(h.prompts())
@@ -1010,10 +972,9 @@ func TestTheResendLineRecordsTheBoundsDecision(t *testing.T) {
 		left.Store(true) // the issue leaves the task's phase
 		h.advance(pastARestartsBound)
 
-		resent := wantDoubtLines(h, ResentInDoubtLine, doubt, doubtByRestart)
-		sentAs := attrOf(resent[0], "sentAs")
-		if sentAs == "" || sentAs == doubt || !deliveryRetired(h, sentAs) {
-			t.Fatalf("the resend line names sentAs %q; want the take-back's id, which the drop then retired (delivery writes %v)", sentAs, h.store.deliveryLog())
+		wantDoubtLines(h, ResentInDoubtLine, doubt, doubtByRestart)
+		if !deliveryRetired(h, doubt) {
+			t.Fatalf("delivery writes %v, want the task in doubt retired by the drop", h.store.deliveryLog())
 		}
 		if p := h.claim().Pending; p != nil {
 			t.Fatalf("the claim holds %+v, want the task dropped for its phase", p)
@@ -1062,40 +1023,11 @@ func wantTakeBackRefused(h *harness, doubt string, generation uint64) {
 	}
 }
 
-// wantNeverRetiredUnsent is the end of a take-back that kept the confirmation for a prompt still
-// outstanding (takeBackPending's kept branch) and whose write the store refused, read once the
-// clock has passed the bound. The machine built again over the row waits on no prompt of the task,
-// and the task is never retired unsent: the store never retired the delivery in doubt, the claim
-// and the store still hold the task, and it went out at most once after the first before prompts,
-// under the id the store holds and not the id in doubt, with the resend line once where it went
-// out and never more than once. The waits line was logged once, at the read after the refusal.
-func wantNeverRetiredUnsent(h *harness, doubt string, before int) {
-	h.t.Helper()
-	if deliveryRetired(h, doubt) {
-		h.t.Fatalf("the store retired the delivery in doubt %s (delivery writes %v), want it never retired unsent: no result of the task came",
-			doubt, h.store.deliveryLog())
-	}
-	stored, ok := h.store.delivery(h.token)
-	if p := h.claim().Pending; !ok || p == nil || p.ID != stored.ID {
-		h.t.Fatalf("past the bound the claim holds %+v and the store %+v (held %t), want both still holding the task", p, stored, ok)
-	}
-	sent := h.prompts()[before:]
-	if len(sent) > 1 || (len(sent) == 1 && (sent[0].DeliveryID != stored.ID || stored.ID == doubt)) {
-		h.t.Fatalf("past the bound the task was sent %+v, want it sent at most once, under the id the store holds, not the id in doubt %s", sent, doubt)
-	}
-	if len(sent) == 1 {
-		wantSentAs(h, wantDoubtLines(h, ResentInDoubtLine, doubt, doubtByRefusedWrite)[0], stored.ID)
-	} else if lines := h.records.of(ResentInDoubtLine); len(lines) > 1 {
-		h.t.Fatalf("%q was logged %d times (%+v), want at most once", ResentInDoubtLine, len(lines), lines)
-	}
-	wantDoubtLines(h, AwaitsResultLine, doubt, doubtByRefusedWrite)
-}
-
 // Every path that takes a confirmation back with a claim write leaves the task to go out again
 // when the store refuses that write while the task's turn still runs. The read after the refusal
 // builds the machine over the stored row, which still holds the confirmation and no result of the
 // task (Delivery.Ran), and the process and its turn run on; so the task is not retired at that
-// turn's end, and with no result within the bound it goes out once under a new id, with the resend
+// turn's end, and with no result within the bound it goes out once under its id, with the resend
 // line once and the waits line once, each naming the event "refused claim write". There is one row
 // for each path below that has one.
 //
@@ -1117,21 +1049,16 @@ func wantNeverRetiredUnsent(h *harness, doubt string, before int) {
 //   - takeBackPending from waitedOutAnswer, the no-turn answer of a prompt whose wait for its turn
 //     ran out, which takes back the confirmation a late start took for it (from promptResulted
 //     here, and from refusedElsewhere): row "waitedOutAnswer".
-//   - takeBackPending's kept branch, where a prompt of the task is still outstanding once the
-//     answered one is dropped: it keeps the confirmation and moves the id and the telling, here
-//     at a busy refusal of the resend while the first prompt's late turn runs. Row
-//     "takeBackPending kept" holds that the task is never retired unsent and goes out at most once
-//     after the bound (wantNeverRetiredUnsent).
-//   - takeBackPending from sendPending, the take-back of an id a prompt's result answered: no
-//     row, since sendPending sends no confirmed task, so the task it takes back is unconfirmed.
+//   - takeBackPending's branch for a prompt of the task still outstanding once the answered one is
+//     dropped: no row, since it writes nothing: the task keeps its id, its confirmation and its
+//     telling for that prompt.
 //   - takeBackPending from refusedUnprompted: no row, since that row answers a refusal only while
 //     the claim cannot be prompted, relaunching after its process died or stopped, so no turn
 //     runs.
 //   - takeBackConfirmation from letGo, for a confirmation that rests on its own send
 //     (sendUnproven): no row, since that is a let-go's own write, made once the process is stopped
-//     or released, and the next observation recovers the claim (docs/kubernetes.md, on a claim
-//     write the store refused); TestALetGoTakesARestoredDoubtBack holds the let-go of a restored
-//     doubt.
+//     or released, and the next observation recovers the claim (docs/rollbacks/20261116165926_role_holders_publish.md);
+//     TestALetGoTakesARestoredDoubtBack holds the let-go of a restored doubt.
 //   - interrupted from suspendAtTimeout (suspend.go), the held suspension's deadline in the turn:
 //     row "suspendAtTimeout".
 //   - interrupted from replaceNow (repoint.go), the first step of replaceProcess: for a stale
@@ -1169,13 +1096,11 @@ func wantNeverRetiredUnsent(h *harness, doubt string, before int) {
 // send's refusal) and holds the fixture first: the refusal met, the read again logged once, the
 // stored row still holding the delivery confirmed, and the claim still working in that turn.
 func TestEveryTakeBackWhoseWriteIsRefusedLeavesTheTaskToGoOutAgain(t *testing.T) {
+	t.Parallel()
 	deliver := RequestDeliver{Claim: testToken, Task: "implement the plan"}
 
 	for _, row := range []struct {
 		name string
-		// kept is a take-back that keeps the confirmation for a prompt still outstanding, whose
-		// end wantNeverRetiredUnsent reads.
-		kept bool
 		// drive brings a claim to its task's turn and makes the row's take-back with its write
 		// refused, answering the harness and the delivery in doubt.
 		drive func(t *testing.T) (*harness, string)
@@ -1236,33 +1161,15 @@ func TestEveryTakeBackWhoseWriteIsRefusedLeavesTheTaskToGoOutAgain(t *testing.T)
 			h, s := refusingHarness(t, queuedClaim())
 			h.reach(StateReady)
 			h.must(deliver)
-			first := h.wantPrompts(1)[0].DeliveryID
-			h.advance(testRPC) // the wait for its turn runs out: the task goes back under a new id, the prompt still outstanding (noTurn)
+			doubt := h.wantPrompts(1)[0].DeliveryID
+			h.advance(testRPC) // the wait for its turn runs out: the task goes back, the prompt still outstanding (noTurn)
 			h.must(StreamTurnStart{Claim: h.token})
 			h.wantState(StateWorking)
-			doubt := h.pending().ID
-			if doubt == first {
-				t.Fatalf("fixture: the late turn confirmed the task under %s, want the id the wait's take-back gave it", doubt)
+			if p := h.pending(); p.ID != doubt || p.ConfirmedAt.IsZero() {
+				t.Fatalf("fixture: the late turn left the task %+v, want %s confirmed by it", p, doubt)
 			}
 			refuseTheTakeBack(h, s, doubt, func() error {
-				return h.handle(StreamPromptResult{Claim: h.token, DeliveryID: first, Outcome: runtime.OutcomeNoTurnRun})
-			})
-			return h, doubt
-		}},
-		{name: "takeBackPending kept", kept: true, drive: func(t *testing.T) (*harness, string) {
-			h, s := refusingHarness(t, queuedClaim())
-			h.reach(StateReady)
-			h.must(deliver)
-			h.wantPrompts(1)
-			h.advance(testRPC)       // the first prompt's wait runs out: the task goes back under a new id (noTurn)
-			h.observe(runtime.Alive) // and the sweep sends it again: both prompts are outstanding
-			doubt := h.wantPrompts(2)[1].DeliveryID
-			h.must(StreamTurnStart{Claim: h.token}) // the first prompt's turn, late, confirms the task
-			h.wantState(StateWorking)
-			// The resend is answered busy: the agent is in the first prompt's turn, which keeps the
-			// confirmation and moves the id (takeBackPending's kept branch).
-			refuseTheTakeBack(h, s, doubt, func() error {
-				return h.handle(StreamLateRefusal{Claim: h.token, DeliveryID: doubt, Error: busyWords, Outcome: runtime.OutcomeAgentBusy})
+				return h.handle(StreamPromptResult{Claim: h.token, DeliveryID: doubt, Outcome: runtime.OutcomeNoTurnRun})
 			})
 			return h, doubt
 		}},
@@ -1356,10 +1263,6 @@ func TestEveryTakeBackWhoseWriteIsRefusedLeavesTheTaskToGoOutAgain(t *testing.T)
 				row.after(h)
 			}
 
-			if row.kept {
-				wantNeverRetiredUnsent(h, doubt, before)
-				return
-			}
 			wantResentInDoubt(h, doubt, before, doubtByRefusedWrite)
 		})
 	}
@@ -1396,6 +1299,7 @@ func wantTaskSentToTheNextProcess(h *harness, doubt, task string, before int) {
 // Each row asserts the waits line once, at the restart's build, and no resend line: the task goes
 // out again through the let-go's take-back, not the bound's.
 func TestALetGoTakesARestoredDoubtBack(t *testing.T) {
+	t.Parallel()
 	deliver := RequestDeliver{Claim: testToken, Task: "implement the plan"}
 
 	t.Run("operator suspension, then resume", func(t *testing.T) {
@@ -1444,8 +1348,7 @@ func TestALetGoTakesARestoredDoubtBack(t *testing.T) {
 // starts while the send waits there and confirms the task (confirmWhileTheSendWaits); the task's
 // clean result comes while the claim still works, so the stored row holds Ran; and then a claim
 // write of another decision is refused (refuseAReady), so the machine is built again over that row
-// with the send forgotten, as adoptingInDoubt forgets its gated adoption. Then the forgotten send
-// lands.
+// with the send forgotten, as heldInDoubt forgets its held prompt. Then the forgotten send lands.
 //
 //   - late acknowledgement: the send's acknowledgement adds no wait: the turn's end retires the
 //     task, and one prompt went out in all.
@@ -1454,6 +1357,7 @@ func TestALetGoTakesARestoredDoubtBack(t *testing.T) {
 //
 // Neither row logs either of the doubt's two lines: the stored result backs the confirmation.
 func TestAForgottenSendsLateOutcomeIsMootForADeliveryThatRan(t *testing.T) {
+	t.Parallel()
 	withNews := RequestDeliver{Claim: testToken, Task: queuedTask, News: []byte(queuedNews)}
 	// ranWithItsSendForgotten is the fixture each row starts from. It answers the harness, the
 	// gate the forgotten send still waits at, and the task's delivery id.
@@ -1589,13 +1493,13 @@ func toldInDoubt(h *harness, deliver RequestDeliver) (string, EndedWork) {
 
 // Each state a confirmation in doubt can be in, with each event that reaches it, is a subtest
 // here, named by its state and event: W is the claim working and the turn running, I0 the claim
-// idle after a restart and before the shim's hello, I the claim idle or ready with the turn over
-// and a shim connected, and any a stored delivery that holds Ran. Each asserts the outcome from
-// outside the machine: the prompts the connection took, the stored row, the claim's state, the
-// doubt's two lines where the row implies them, and, at the newer task's arrival and at
-// RetireStoppedTask, the record of the earlier let-go (EndedWork) gone back to untold with the
-// next prompt carrying its sentence.
+// idle after a restart and before the shim's hello, and I the claim idle or ready with the turn
+// over and a shim connected. Each asserts the outcome from outside the machine: the prompts the
+// connection took, the stored row, the claim's state, the doubt's two lines where the row implies
+// them, and, at the newer task's arrival and at RetireStoppedTask, the record of the earlier let-go
+// (EndedWork) gone back to untold with the next prompt carrying its sentence.
 func TestARestoredDoubtInEveryState(t *testing.T) {
+	t.Parallel()
 	deliver := RequestDeliver{Claim: testToken, Task: "implement the plan"}
 
 	// forgottenSendInDoubt confirms deliver's task while its gated send waits at the door, then
@@ -1627,17 +1531,6 @@ func TestARestoredDoubtInEveryState(t *testing.T) {
 		}
 	}
 
-	t.Run("W/agent_end, no result, the bound", func(t *testing.T) {
-		h := newHarness(t)
-		h.reach(StateReady)
-		doubt := restartedInDoubt(h, deliver)
-		before := len(h.prompts())
-
-		h.advance(pastARestartsBound)
-
-		wantResentInDoubt(h, doubt, before, doubtByRestart)
-	})
-
 	t.Run("W/the pending id's result that ran no turn (busy)", func(t *testing.T) {
 		h := newHarness(t)
 		doubt := workingInDoubt(h, deliver)
@@ -1645,8 +1538,8 @@ func TestARestoredDoubtInEveryState(t *testing.T) {
 
 		h.must(StreamPromptResult{Claim: h.token, DeliveryID: doubt, Error: busyWords, Outcome: runtime.OutcomeAgentBusy})
 		taken, ok := h.store.delivery(h.token)
-		if !ok || taken.ID == doubt || !taken.ConfirmedAt.IsZero() {
-			t.Fatalf("after the busy result the store holds %+v (held %t), want the task taken back under a new id, unconfirmed", taken, ok)
+		if !ok || taken.ID != doubt || !taken.ConfirmedAt.IsZero() {
+			t.Fatalf("after the busy result the store holds %+v (held %t), want the task %s taken back under its id, unconfirmed", taken, ok, doubt)
 		}
 		h.wantPrompts(before)
 
@@ -1672,8 +1565,8 @@ func TestARestoredDoubtInEveryState(t *testing.T) {
 
 		h.must(StreamPromptResult{Claim: h.token, DeliveryID: doubt, AgentInvoked: true, Error: "overloaded_error", HTTPStatus: 529})
 		taken, ok := h.store.delivery(h.token)
-		if !ok || taken.ID == doubt || !taken.ConfirmedAt.IsZero() {
-			t.Fatalf("after the provider error the store holds %+v (held %t), want the task taken back under a new id, unconfirmed", taken, ok)
+		if !ok || taken.ID != doubt || !taken.ConfirmedAt.IsZero() {
+			t.Fatalf("after the provider error the store holds %+v (held %t), want the task %s taken back under its id, unconfirmed", taken, ok, doubt)
 		}
 		h.mustQuiet(StreamTurnEnd{Claim: h.token})
 
@@ -1691,37 +1584,6 @@ func TestARestoredDoubtInEveryState(t *testing.T) {
 		}
 		wantDoubtLines(h, AwaitsResultLine, doubt, doubtByRestart)
 		wantNoLine(h, ResentInDoubtLine)
-	})
-
-	t.Run("W/a clean result naming an id the task held before a kept rotation", func(t *testing.T) {
-		h := newHarness(t)
-		h.reach(StateReady)
-		h.must(deliver)
-		first := h.wantPrompts(1)[0].DeliveryID
-		// The first prompt's wait runs out and the sweep sends the task again; the first prompt's
-		// late turn confirms the task; the resend's busy refusal keeps that confirmation and moves
-		// the id again (takeBackPending's kept branch).
-		h.advance(testRPC)
-		h.observe(runtime.Alive)
-		resend := h.wantPrompts(2)[1].DeliveryID
-		h.must(StreamTurnStart{Claim: h.token})
-		h.wantState(StateWorking)
-		h.must(StreamLateRefusal{Claim: h.token, DeliveryID: resend, Error: busyWords, Outcome: runtime.OutcomeAgentBusy})
-		doubt := h.pending().ID
-		if doubt == first || doubt == resend {
-			t.Fatalf("fixture: the kept rotation left the id %s, want one apart from %s and %s", doubt, first, resend)
-		}
-		wantStoredConfirmed(h, doubt)
-		restartInTheTurn(h)
-		before := len(h.prompts())
-
-		h.mustQuiet(StreamTurnEnd{Claim: h.token})
-		wantStillInDoubt(h, doubt, "the turn's end")
-		h.mustQuiet(StreamPromptResult{Claim: h.token, DeliveryID: first, AgentInvoked: true})
-		wantStillInDoubt(h, doubt, "a clean result naming the id before the rotation")
-		h.advance(pastARestartsBound)
-
-		wantResentInDoubt(h, doubt, before, doubtByRestart)
 	})
 
 	t.Run("W/a second refused write", func(t *testing.T) {
@@ -1965,7 +1827,7 @@ func TestARestoredDoubtInEveryState(t *testing.T) {
 		wantStillInDoubt(h, doubt, "the bound's length inside the write window")
 		wantNoLine(h, ResentInDoubtLine)
 
-		// At the window's end the take-back's write lands and the task goes out under the new id.
+		// At the window's end the take-back's write lands and the task goes out again.
 		h.advance(testProbe - pastARestartsBound + boundSlack)
 
 		wantResentInDoubt(h, doubt, before, doubtByRefusedWrite)
@@ -1992,11 +1854,11 @@ func TestARestoredDoubtInEveryState(t *testing.T) {
 		// pause's hold.
 		h.advance(pastARestartsBound)
 		stored, ok := h.store.delivery(h.token)
-		if !ok || stored.ID == doubt || !stored.ConfirmedAt.IsZero() || deliveryRetired(h, doubt) {
-			t.Fatalf("past the bound the store holds %+v (held %t, delivery writes %v), want %s taken back under a new id, unconfirmed",
+		if !ok || stored.ID != doubt || !stored.ConfirmedAt.IsZero() || deliveryRetired(h, doubt) {
+			t.Fatalf("past the bound the store holds %+v (held %t, delivery writes %v), want %s taken back under its id, unconfirmed",
 				stored, ok, h.store.deliveryLog(), doubt)
 		}
-		wantSentAs(h, wantDoubtLines(h, ResentInDoubtLine, doubt, doubtByRestart)[0], stored.ID)
+		wantDoubtLines(h, ResentInDoubtLine, doubt, doubtByRestart)
 		h.wantPrompts(before)
 		h.wantState(StateIdle)
 
@@ -2052,11 +1914,11 @@ func TestARestoredDoubtInEveryState(t *testing.T) {
 
 		h.advance(pastARestartsBound)
 		stored, ok := h.store.delivery(h.token)
-		if !ok || stored.ID == doubt || !stored.ConfirmedAt.IsZero() || deliveryRetired(h, doubt) {
-			t.Fatalf("past the bound the store holds %+v (held %t, delivery writes %v), want %s taken back under a new id, unconfirmed",
+		if !ok || stored.ID != doubt || !stored.ConfirmedAt.IsZero() || deliveryRetired(h, doubt) {
+			t.Fatalf("past the bound the store holds %+v (held %t, delivery writes %v), want %s taken back under its id, unconfirmed",
 				stored, ok, h.store.deliveryLog(), doubt)
 		}
-		wantSentAs(h, wantDoubtLines(h, ResentInDoubtLine, doubt, doubtByRestart)[0], stored.ID)
+		wantDoubtLines(h, ResentInDoubtLine, doubt, doubtByRestart)
 		h.wantPrompts(before)
 
 		h.must(PodUpdateEnded{Claim: h.token, Round: testRound})
@@ -2127,20 +1989,6 @@ func TestARestoredDoubtInEveryState(t *testing.T) {
 		h.wantPrompts(before + 1)
 		wantDoubtLines(h, AwaitsResultLine, doubt, doubtByRestart)
 		wantNoLine(h, ResentInDoubtLine)
-	})
-
-	t.Run("any/the stored delivery holds Ran", func(t *testing.T) {
-		tasks := []struct {
-			name    string
-			deliver RequestDeliver
-		}{
-			{"with news", RequestDeliver{Claim: testToken, Task: queuedTask, News: []byte(queuedNews)}},
-			{"without news", deliver},
-		}
-		for _, task := range tasks {
-			t.Run(task.name+"/restart", func(t *testing.T) { storedResultThroughARestart(t, task.deliver) })
-			t.Run(task.name+"/refused write", func(t *testing.T) { storedResultThroughARefusedWrite(t, task.deliver) })
-		}
 	})
 }
 
@@ -2219,7 +2067,7 @@ func wantTheRecordToldAgain(h *harness, ended EndedWork, before int, returned Re
 // A retirement of a pending task whose confirmation is in doubt takes back what that confirmation
 // told: each record of what became of the agent's earlier work that it marked told
 // (confirmCarrying) — the record of the last let-go (EndedWork) and the abandoned session
-// (Abandoned) — goes back to untold, as at a let-go (untellInFlight, moveTelling), so the next
+// (Abandoned) — goes back to untold, as at a let-go (untellInFlight, untellBy), so the next
 // prompt of the claim carries its sentence again. A confirmation a successful result of its prompt
 // backs keeps the record told, and so does a record another delivery's confirmation told. The two
 // retirements are queue's of a task a turn has taken, when a newer task arrives, and
@@ -2253,6 +2101,7 @@ func wantTheRecordToldAgain(h *harness, ended EndedWork, before int, returned Re
 //     lands at its end, and settle's suspended branch retires the phase's task; the let-go untells
 //     first (recordEnd), and the first prompt of the claim's next task carries the sentence.
 func TestARetirementOfADoubtfulConfirmationTellsTheEarlierEndAgain(t *testing.T) {
+	t.Parallel()
 	const run, stoppedEntry = 5, 3
 	deliver := RequestDeliver{Claim: testToken, Task: "implement the plan"}
 	newer := RequestDeliver{Claim: testToken, Task: "review the change", ID: "outbox:newer"}
@@ -2514,6 +2363,7 @@ func TestARetirementOfADoubtfulConfirmationTellsTheEarlierEndAgain(t *testing.T)
 // waits on its result, or while the retirement of a dropped task is still owed, queue refuses
 // ErrDeliveryPending and writes no newer task.
 func TestAStoppedClaimDropsALeftPhaseTaskInDoubtForANewerStart(t *testing.T) {
+	t.Parallel()
 	phaseTask := RequestDeliver{Claim: testToken, Task: "test the change", Phase: phase.Testing, Generation: 1}
 	opened := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
 	lookTask := RequestDeliver{
@@ -2525,7 +2375,7 @@ func TestAStoppedClaimDropsALeftPhaseTaskInDoubtForANewerStart(t *testing.T) {
 	stopInDoubt := func(t *testing.T, holds *atomic.Bool) (*harness, string) {
 		t.Helper()
 		h := newBareHarness(t)
-		h.deps.PhaseHolds = func(context.Context, Claim, Delivery) (bool, error) { return holds.Load(), nil }
+		h.deps.StepStands = func(context.Context, Claim, Delivery) (bool, error) { return holds.Load(), nil }
 		if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 			t.Fatal(err)
 		}
@@ -2581,7 +2431,7 @@ func TestAStoppedClaimDropsALeftPhaseTaskInDoubtForANewerStart(t *testing.T) {
 		var holds atomic.Bool
 		holds.Store(true)
 		h := newBareHarness(t)
-		h.deps.PhaseHolds = func(context.Context, Claim, Delivery) (bool, error) { return holds.Load(), nil }
+		h.deps.StepStands = func(context.Context, Claim, Delivery) (bool, error) { return holds.Load(), nil }
 		if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 			t.Fatal(err)
 		}

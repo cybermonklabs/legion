@@ -15,6 +15,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -77,6 +78,18 @@ func (c *loopClock) settle(t *testing.T, store *cistore.Store, conn *natsgo.Conn
 		}
 	}
 	cistore.RunSummaryLoopAt(t, c.fake, c.passes, due, "the summary loop's pass at the head's debounce")
+}
+
+// settleAt runs the summary loop over a head whose last write landed at wrote, where settle runs
+// it over one whose writes all landed at start: once store's cache holds key's record as the
+// bucket does, it runs each pass the loop arms up to just before that write's debounce runs out,
+// and then the pass at that instant, which publishes the head's settlement.
+func (c *loopClock) settleAt(t *testing.T, store *cistore.Store, conn *natsgo.Conn, key string, wrote time.Time) {
+	t.Helper()
+	awaitCachedAsStored(t, store, conn, key)
+	due := wrote.Add(loopDebounce)
+	c.runTo(t, due.Add(-time.Nanosecond))
+	cistore.RunSummaryLoopAt(t, c.fake, c.passes, due, "the summary loop's pass at the head's debounce after its later write")
 }
 
 // runTo runs the summary loop through each pass it arms up to until (cistore.RunSummaryLoopTo): it
@@ -162,7 +175,7 @@ func TestEndToEndCheckRunToChecks(t *testing.T) {
 		secret = "s"
 		sha    = "abcdef1234567890abcdef1234567890abcdef12"
 	)
-	handler := webhook.GitHubHandler(secret, "@legion", "", client, store, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
+	handler := webhook.GitHubHandler(secret, "@legion", "", client, store, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 	loopCtx, loopCancel := context.WithCancel(ctx)
 	defer loopCancel()
 	cistore.StartSummaryLoop(loopCtx, store, client, loopDebounce, loopTick, metrics.New().NewGauge("held", ""), logging.New("e2e"))
@@ -244,7 +257,7 @@ func TestEndToEndACheckRunWithNoPullRequestIsAttributedByItsSuiteHeadBranch(t *t
 		secret = "s"
 		sha    = "abcdef1234567890abcdef1234567890abcdef12"
 	)
-	handler := webhook.GitHubHandler(secret, "@legion", "", client, store, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
+	handler := webhook.GitHubHandler(secret, "@legion", "", client, store, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 	loopCtx, loopCancel := context.WithCancel(ctx)
 	defer loopCancel()
 	cistore.StartSummaryLoop(loopCtx, store, client, loopDebounce, loopTick, metrics.New().NewGauge("held", ""), logging.New("e2e"))
@@ -331,7 +344,7 @@ func TestEndToEndACodeHeadSettlesAfterASkippedHandoffHead(t *testing.T) {
 		code    = "c0de000000000000000000000000000000000000"
 		handoff = "4a4d0ff000000000000000000000000000000000"
 	)
-	handler := webhook.GitHubHandler(secret, "@legion", "", client, store, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
+	handler := webhook.GitHubHandler(secret, "@legion", "", client, store, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 	loopCtx, loopCancel := context.WithCancel(ctx)
 	defer loopCancel()
 	cistore.StartSummaryLoop(loopCtx, store, client, loopDebounce, loopTick, metrics.New().NewGauge("held", ""), logging.New("e2e"))
@@ -388,6 +401,168 @@ func TestEndToEndACodeHeadSettlesAfterASkippedHandoffHead(t *testing.T) {
 	}
 	if sum.SHA != code || sum.Passed.Count != 1 || sum.Failed.Count != 0 {
 		t.Fatalf("settlement = %+v, want the code head %s passing", sum, code)
+	}
+}
+
+// heldE2E is the listener's real webhook, CI store and summary loop of a row that drives a CI
+// delivery naming no pull request: the handler posts signed deliveries, the loop runs on the row's
+// fake clock (loopClock), and checks is every settlement published for example-org/example-repo.
+type heldE2E struct {
+	c      *loopClock
+	store  *cistore.Store
+	conn   *natsgo.Conn
+	checks *natsgo.Subscription
+	post   func(event, body, delivery string)
+}
+
+// startHeldE2E starts that rig on a NATS server of the test's own.
+func startHeldE2E(t *testing.T) *heldE2E {
+	t.Helper()
+	_, uri := testnats.Start(t)
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+	if err != nil {
+		t.Fatalf("bus connect: %v", err)
+	}
+	t.Cleanup(client.Close)
+	c := newLoopClock()
+	store := openListener(t, client.Conn, c.options()...)
+	const secret = "s"
+	handler := webhook.GitHubHandler(secret, "@legion", "", client, store, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
+	loopCtx, loopCancel := context.WithCancel(context.Background())
+	t.Cleanup(loopCancel)
+	cistore.StartSummaryLoop(loopCtx, store, client, loopDebounce, loopTick, metrics.New().NewGauge("held", ""), logging.New("e2e"))
+	checks, err := client.Conn.SubscribeSync("notifications.github.example-org.example-repo.pr.*.checks")
+	if err != nil {
+		t.Fatalf("subscribe: %v", err)
+	}
+	t.Cleanup(func() { _ = checks.Unsubscribe() })
+	return &heldE2E{c: c, store: store, conn: client.Conn, checks: checks, post: func(event, body, delivery string) {
+		t.Helper()
+		req := httptest.NewRequest("POST", "/webhook/github", strings.NewReader(body))
+		req.Header.Set("X-GitHub-Delivery", delivery)
+		req.Header.Set("X-GitHub-Event", event)
+		req.Header.Set("X-Hub-Signature-256", sign(secret, []byte(body)))
+		rr := httptest.NewRecorder()
+		handler.ServeHTTP(rr, req)
+		if rr.Code != 200 {
+			t.Fatalf("handler status = %d, body=%s", rr.Code, rr.Body.String())
+		}
+	}}
+}
+
+// openPullRequest posts the pull request's opened delivery and the completed check run of name at
+// sha that lists it.
+func (r *heldE2E) openPullRequest(t *testing.T, number, sha, name string, runID int, delivery string) {
+	t.Helper()
+	r.post("pull_request", fmt.Sprintf(`{
+		"action": "opened", "number": %s,
+		"pull_request": {"head": {"sha": %q}, "updated_at": "2026-09-07T03:00:00Z"},
+		"repository": {"name": "example-repo", "owner": {"login": "example-org"}}
+	}`, number, sha), delivery+"-pr")
+	r.post("check_run", fmt.Sprintf(`{
+		"action": "completed",
+		"check_run": {"id": %d, "name": %q, "status": "completed", "conclusion": "success",
+			"completed_at": "2026-09-07T03:01:00Z", "head_sha": %q,
+			"check_suite": {"id": 900, "head_branch": "feature/x"},
+			"pull_requests": [{"number": %s}]},
+		"sender": {"login": "ci", "type": "Bot"},
+		"repository": {"name": "example-repo", "owner": {"login": "example-org"}, "default_branch": "main"}
+	}`, runID, name, sha, number), delivery)
+}
+
+// postUnattributed posts the completed check run of name at sha as GitHub sends one of a merged
+// pull request's head: no pull request listed, and the check suite's head branch the branch's own.
+func (r *heldE2E) postUnattributed(name, sha string, runID int, delivery string) {
+	r.post("check_run", fmt.Sprintf(`{
+		"action": "completed",
+		"check_run": {"id": %d, "name": %q, "status": "completed", "conclusion": "failure",
+			"completed_at": "2026-09-07T03:02:00Z", "head_sha": %q,
+			"check_suite": {"id": 901, "head_branch": "feature/x"},
+			"pull_requests": []},
+		"sender": {"login": "ci", "type": "Bot"},
+		"repository": {"name": "example-repo", "owner": {"login": "example-org"}, "default_branch": "main"}
+	}`, runID, name, sha), delivery)
+}
+
+// settlement is the subject and the summary of the next settlement on the rig's subscription.
+func (r *heldE2E) settlement(t *testing.T, what string) (string, cistore.Summary) {
+	t.Helper()
+	msg := nextMsg(t, r.checks, what)
+	var env contracts.Envelope
+	if err := json.Unmarshal(msg.Data, &env); err != nil {
+		t.Fatalf("checks envelope not JSON: %v", err)
+	}
+	var sum cistore.Summary
+	if err := json.Unmarshal([]byte(env.Payload), &sum); err != nil {
+		t.Fatalf("checks payload not JSON: %v\n%s", err, env.Payload)
+	}
+	return msg.Subject, sum
+}
+
+// GitHub lists only open pull requests on a check run, so a run that ends, or is rerun, after its
+// pull request merges arrives with no pull request named. The listener records it onto the record
+// it holds of that commit, and the summary loop settles that record again, on the pull request's
+// own subject, naming the run. The head is a SHA-256 repository's commit, 64 hexadecimal digits,
+// which some of Legion's repositories use: every key the listener writes takes it as it takes a
+// SHA-1 repository's 40.
+func TestEndToEndACheckRunNamingNoPullRequestSettlesTheRecordHeldForItsCommit(t *testing.T) {
+	r := startHeldE2E(t)
+	const (
+		sha     = "0f1e2d3c4b5a69780f1e2d3c4b5a69780f1e2d3c4b5a69780f1e2d3c4b5a6978"
+		subject = "notifications.github.example-org.example-repo.pr.42.checks"
+	)
+	key := cistore.Key("example-org", "example-repo", "42", sha)
+	r.openPullRequest(t, "42", sha, "build", 1, "d1")
+	r.c.settle(t, r.store, r.conn, key)
+	if got, sum := r.settlement(t, "the settlement of pull request 42"); got != subject || sum.Number != "42" || sum.Passed.Count != 1 {
+		t.Fatalf("the first settlement on %s = %+v, want pull request 42 passing build on %s", got, sum, subject)
+	}
+	r.postUnattributed("lint", sha, 2, "d2")
+	posted := r.c.fake.Now()
+	r.c.settleAt(t, r.store, r.conn, key, posted)
+	got, sum := r.settlement(t, "the settlement of pull request 42 after the run that named no pull request")
+	if got != subject || sum.Number != "42" || sum.SHA != sha || sum.Failed.Count != 1 || len(sum.FailingChecks) != 1 || sum.FailingChecks[0].Name != "lint" {
+		t.Fatalf("the second settlement on %s = %+v, want pull request 42 at %s failing lint, the run that named no pull request, on %s", got, sum, sha, subject)
+	}
+	runs := map[string]cistore.CheckRunRef{}
+	for _, run := range sum.CheckRuns {
+		runs[run.Name] = run
+	}
+	if lint := runs["lint"]; lint.ID != 2 || lint.Conclusion != "failure" || runs["build"].ID != 1 {
+		t.Fatalf("the second settlement names the runs %+v, want lint's run 2 failed beside build's run 1", sum.CheckRuns)
+	}
+}
+
+// A CI delivery that names no pull request, at a commit the listener holds no record of, records
+// nothing and settles nothing: the listener makes no record keyed by no pull request, which the
+// summary loop could never settle on a pull request's subject and which would hold every push and
+// merge-queue commit for the bucket's whole age. The settlement of another pull request's own
+// commit, which the same rig publishes first, is the control.
+func TestEndToEndACheckRunNamingNoPullRequestAtAnUnheldCommitRecordsNothing(t *testing.T) {
+	r := startHeldE2E(t)
+	const (
+		held   = "abcdef1234567890abcdef1234567890abcdef12"
+		unheld = "1234567890abcdef1234567890abcdef12345678"
+	)
+	r.openPullRequest(t, "42", held, "build", 1, "d1")
+	r.c.settle(t, r.store, r.conn, cistore.Key("example-org", "example-repo", "42", held))
+	if _, sum := r.settlement(t, "the settlement of pull request 42"); sum.Number != "42" || sum.Passed.Count != 1 {
+		t.Fatalf("the settlement of the held commit = %+v, want pull request 42 passing build", sum)
+	}
+	r.postUnattributed("lint", unheld, 2, "d2")
+	posted := r.c.fake.Now()
+	keys, err := ciBucket(t, r.conn).Keys(testnats.Context(t))
+	if err != nil {
+		t.Fatalf("list the bucket's keys: %v", err)
+	}
+	for _, key := range keys {
+		if strings.Contains(key, unheld) {
+			t.Fatalf("the bucket holds %q after a delivery at a commit no record names, want no record of %s", key, unheld)
+		}
+	}
+	r.c.runTo(t, posted.Add(2*loopDebounce))
+	if msg, err := r.checks.NextMsg(10 * time.Millisecond); err == nil {
+		t.Fatalf("the loop published %s after a delivery at a commit no record names, want no settlement", msg.Subject)
 	}
 }
 

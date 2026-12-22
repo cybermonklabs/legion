@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -71,11 +72,14 @@ func TestMigrationPlanRolesRefusesABadRoleAndGoesWithItsVersion(t *testing.T) {
 	}
 }
 
-// Existing rows keep their legacy head and get an empty, non-null object. The map round-trips
-// across a restart. The way back removes it, and roll-forward recovers only the current owner.
+// Matching a migrated run's entry does not prove who reviewed a retained head. Explicit history
+// survives a restart, but rollback discards it and roll-forward cannot recreate its attribution.
 func TestMigrationPlanRolesKeepsReviewHeadsAndDropsThemOnTheWayBack(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
+	const own claim.Token = "legion-legion-legion-208-critic-2"
+	const second claim.Token = "legion-legion-legion-208-critic-3"
+	records := record.NewStore()
 	st := emptyStore(t)
 	migrateThrough(t, st, planRolesVersion-1)
 	if columnStands(t, st, "reviewed_heads") {
@@ -86,6 +90,15 @@ func TestMigrationPlanRolesKeepsReviewHeadsAndDropsThemOnTheWayBack(t *testing.T
 			values ('LEGION-208', 'LEGION-208', 'LEGION', 'Review history', 'step', 1, 'in_progress', 'A', 1)`,
 		`insert into phases (issue, role, claim, handoff_commit, rounds, verdict, reviewed_head, entry, step_task, step_place)
 			values ('LEGION-208', 'critic', '', '', 0, '', 'legacy', 7, 'a', 2)`,
+		`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
+			values ('LEGION-208', 1, 1, 'owner', 'review-plan', 'legion-legion-legion-208-architect', '2026-12-05T06:00:00Z')`,
+		`insert into plan_tasks (issue, generation, task, plan_version, block_text, state, running_kind, position)
+			values ('LEGION-208', 1, 'a', 1, 'Review the change.', 'running', 'step', 2)`,
+		`insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent)
+			values ('LEGION-208', 1, 'a', 2, 'critic', 'review', '', 'critic-2')`,
+		`insert into step_starts (issue, task, kind, place, starts, agent, started_at, run, record)
+			values ('LEGION-208', 'a', 'step', 2, 1, '` + string(own) + `', '2026-12-05T06:00:00Z', 'open',
+				jsonb_build_object('task', 'a', 'kind', 'step', 'step', 2, 'agent', '` + string(own) + `', 'generation', 1))`,
 	} {
 		if _, err := st.Pool().Exec(ctx, statement); err != nil {
 			t.Fatalf("seed the earlier release's review row: %v", err)
@@ -95,8 +108,8 @@ func TestMigrationPlanRolesKeepsReviewHeadsAndDropsThemOnTheWayBack(t *testing.T
 		t.Fatal(err)
 	}
 	row := phaseRowOf(t, st, "LEGION-208", "critic")
-	if row.ReviewedHead != "legacy" || row.Reviews != nil {
-		t.Fatalf("upgraded row = %+v, want the legacy head and an empty map", row)
+	if row.Claim != "" || row.Entry != 7 || row.ReviewedHead != "legacy" || row.Reviews != nil {
+		t.Fatalf("upgraded row = %+v, want its missing owner, original entry, legacy head and empty map", row)
 	}
 	var columnDefault, nullable string
 	if err := st.Pool().QueryRow(ctx, `select column_default, is_nullable from information_schema.columns
@@ -119,24 +132,66 @@ func TestMigrationPlanRolesKeepsReviewHeadsAndDropsThemOnTheWayBack(t *testing.T
 			t.Fatalf("reviewed_heads = %s: %v, want SQLSTATE %s, constraint %q", tc.value, err, tc.code, tc.constraint)
 		}
 	}
-	history, err := record.ReviewHistory("legion", row)
-	if err != nil {
+	if history, err := record.ReviewHistory("legion", row); err != nil || history != nil {
+		t.Fatalf("the legacy head acquired an owner without provenance: %v, %v", history, err)
+	}
+	readRun := func() record.Run {
+		t.Helper()
+		var run record.Run
+		if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			var found bool
+			var err error
+			run, found, err = records.LatestRun(ctx, tx, row.Issue,
+				record.StepPlace{Task: row.StepTask, Kind: record.PlaceStep, Place: row.StepPlace})
+			if err != nil {
+				return err
+			}
+			if !found {
+				return errors.New("the stored reviewing run is missing")
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return run
+	}
+	prior := readRun()
+	if prior.Claim != own || prior.Entry.Entry != 7 {
+		t.Fatalf("the migrated reviewing run = %+v, want recorded owner %s at entry 7", prior, own)
+	}
+	row.Claim, row.Entry = prior.Claim, prior.Entry.Entry
+	if history, err := record.ReviewHistory("legion", row); err != nil || history != nil {
+		t.Fatalf("matching the current run's claim and entry attributed the retained head: %v, %v", history, err)
+	}
+	if err := record.RecordReview("legion", &row, "first"); err != nil {
 		t.Fatal(err)
 	}
-	const own claim.Token = "legion-legion-legion-208-critic"
-	const second claim.Token = "legion-legion-legion-208-critic-2"
-	row.Reviews, row.Claim, row.Entry = history, second, 8
-	if err := record.RecordReview("legion", &row, "second"); err != nil {
-		t.Fatal(err)
-	}
-	want := map[claim.Token]record.ReviewRead{own: {Head: "legacy", Entry: 7}, second: {Head: "second", Entry: 8}}
 	if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return record.NewStore().PutPhase(ctx, tx, row)
+		if _, _, err := records.EndRun(ctx, tx, prior.Ref, ""); err != nil {
+			return err
+		}
+		at := time.Date(2026, 12, 5, 6, 1, 0, 0, time.UTC)
+		run, err := records.StartRun(ctx, tx, prior.Ref.Task(), prior.Ref.Place().TaskPlace(), record.RunStart{
+			Claim: second, StartedAt: at, Entry: record.RunEntry{Entry: 8, Task: "Review the change again."},
+			Record: func(record.StepRef) record.StepRecord {
+				return record.StepRecord{Task: row.StepTask, Kind: record.PlaceStep, Step: row.StepPlace,
+					Role: string(row.Role), Agent: string(second), Generation: 1, StartedAt: &at}
+			},
+		})
+		if err != nil {
+			return err
+		}
+		row.Claim, row.Entry = run.Claim, run.Entry.Entry
+		if err := record.RecordReview("legion", &row, "second"); err != nil {
+			return err
+		}
+		return records.PutPhase(ctx, tx, row)
 	}); err != nil {
 		t.Fatal(err)
 	}
+	want := map[claim.Token]record.ReviewRead{own: {Head: "first", Entry: 7}, second: {Head: "second", Entry: 8}}
 	for _, current := range []*Store{st, reopenStore(t, st)} {
-		if got := phaseRowOf(t, current, row.Issue, row.Role); got.ReviewedHead != "second" || !maps.Equal(got.Reviews, want) {
+		if got := phaseRowOf(t, current, row.Issue, row.Role); got.Entry != 7 || got.ReviewedHead != "second" || !maps.Equal(got.Reviews, want) {
 			t.Fatalf("stored history = %+v, want second and %v", got, want)
 		}
 	}
@@ -154,11 +209,16 @@ func TestMigrationPlanRolesKeepsReviewHeadsAndDropsThemOnTheWayBack(t *testing.T
 		t.Fatalf("roll-forward applied %d migrations, %v; want this migration alone", applied, err)
 	}
 	row = phaseRowOf(t, st, row.Issue, row.Role)
-	if row.Reviews != nil || row.ReviewedHead != "second" {
-		t.Fatalf("roll-forward history = %+v, want an empty map and the current owner's legacy head", row)
+	if row.Entry != 7 || row.Reviews != nil || row.ReviewedHead != "second" {
+		t.Fatalf("roll-forward history = %+v, want the stale phase entry, empty map and current run's head", row)
 	}
-	fallback, err := record.ReviewHistory("legion", row)
-	if want := (map[claim.Token]record.ReviewRead{second: {Head: "second", Entry: 8}}); err != nil || !maps.Equal(fallback, want) {
-		t.Fatalf("roll-forward fallback = %v, %v; want %v", fallback, err, want)
+	current := readRun()
+	if current.Claim != second || current.Entry.Entry != 8 {
+		t.Fatalf("the reviewing run after roll-forward = %+v, want owner %s at entry 8", current, second)
+	}
+	row.Claim, row.Entry = current.Claim, current.Entry.Entry
+	history, err := record.ReviewHistory("legion", row)
+	if err != nil || history != nil {
+		t.Fatalf("roll-forward fabricated history from a current run and stale phase entry: %v, %v", history, err)
 	}
 }

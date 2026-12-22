@@ -35,7 +35,7 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import type { AgentNames } from "../conversation/CachedAuthor";
-import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";
+import { MentionField } from "../conversation/MentionField";
 import { type AskAnswerActions, AskAnswerArea } from "../inbox/AskAnswerArea";
 import { askDocumentProject, askUploadOwner, UnsentBox } from "../inbox/AskThread";
 import { clarificationFailure } from "../inbox/answer-failure";
@@ -46,10 +46,10 @@ import { askUrgency } from "../inbox/ask-urgency";
 import { useBlockQuestion } from "../inbox/block-question";
 import { RewriteBadge } from "../inbox/RewriteBadge";
 import { handOffFocus, useAnswerFormFocus } from "../inbox/useAnswerFormFocus";
-import type { AskAnswerForm } from "../inbox/useAskAnswerForm";
+import { type AskAnswerForm, useAnswerWords } from "../inbox/useAskAnswerForm";
 import { REF_PICKER_ASK_ANSWER_WORDS } from "../refs/ref-picker";
 import type { DocumentOwner } from "../refs/routes";
-import { textSourceOf } from "../refs/text-references";
+import { askTextSource } from "../refs/text-references";
 import type { DwellRef } from "../shell/useDwell";
 import type { QuoteRef } from "../threads/quote-reply";
 import { KeptWriteNotice } from "../writes/KeptWriteNotice";
@@ -72,7 +72,7 @@ import {
 } from "./ask-body-words";
 import { type AskPalette, type AskTextRenderer, ownPart, type TextMarks } from "./ask-text";
 import { EarlierApproval } from "./EarlierApproval";
-import { useAnswerQuote } from "./useAnswerQuote";
+import { type AnswerQuote, useAnswerQuote } from "./useAnswerQuote";
 import { useAskCardMenu } from "./useAskCardMenu";
 import { useAskCardScope } from "./useAskCardScope";
 import { useAskRewrite } from "./useAskRewrite";
@@ -126,6 +126,23 @@ export function answerTakesQuote(form: AskAnswerForm, frame: AskFrame): boolean 
     !form.answerOut &&
     !form.questionBackOut
   );
+}
+
+/** The body's answer box, the one part of the body that draws the words typed in it
+ *  (`useAnswerWords`): a keystroke draws the box, the lines under it and its sends again, and
+ *  nothing else of the body or of the card around it. Its Quote reply is here, since a quote's
+ *  placement waits for the render of the box that holds it (`useAnswerQuote`). */
+function AnswerBox({
+  children,
+  quote,
+}: {
+  /** The answer area, drawn over the words as this render reads them. */
+  children: (text: string) => ReactNode;
+  quote: Omit<AnswerQuote, "text">;
+}): ReactNode {
+  const text = useAnswerWords(quote.form.words);
+  useAnswerQuote({ ...quote, text });
+  return children(text);
 }
 
 export interface AskBodyProps {
@@ -272,11 +289,11 @@ export function AskBody({
   // left. The body holds nothing of its own but its handles on the elements it draws.
   const {
     answerFailure,
+    answerFieldRef,
     answerOut,
     answerPlaceholder,
     answerRefusal,
     answers,
-    answerText,
     askChanged,
     askedBack,
     canChangeAnswer,
@@ -307,8 +324,8 @@ export function AskBody({
     selected,
     sendAnswer,
     sendClarification,
-    setAnswerText,
     setQuestionChoice,
+    sharedDraft,
     startChanging,
     submit,
     takeChangeFocus,
@@ -319,16 +336,18 @@ export function AskBody({
     threadQuery,
     unsentAnswer,
     upload,
+    words,
   } = form;
   const inBlock = frame === "block";
   // Where a `#id` in the ask's own text resolves: the document the server scopes this ask to -
   // the one its block is on, the one it is anchored to, else its issue's spec (`refs.ScopeOf`).
-  const source = textSourceOf("ask", displayedAsk.id, displayedAsk.issue_key);
+  // The block's document, where the ask names one, is that scope's first answer, so its map is
+  // read with no read of the ask's own (`TextSource.document`).
+  const source = askTextSource(displayedAsk);
   // The document the ask was asked on: the Inbox row's `document`, else the caller's `owner`.
   const askOwner = ask.document ?? owner;
   const uploadOwner = askUploadOwner(displayedAsk, askOwner);
   const uploading = upload.pending > 0;
-  const answerFieldRef = useRef<MentionFieldHandle | null>(null);
   // `b` has no button to describe why Ask back refuses what the box holds, so it says it under the
   // box through the area's own refusal press, which the area hands this body each render.
   const askBackRefusedRef = useRef<(() => void) | undefined>(undefined);
@@ -438,17 +457,6 @@ export function AskBody({
     root,
     uploading,
   });
-  // Quote reply into the answer box: of the question and the options, and of the replies of the
-  // thread the caller hands the body (`AskBodyProps.quote`, `AskBodyProps.thread`).
-  useAnswerQuote({
-    actionsRef: menu.actionsRef,
-    answerFieldRef,
-    define: menu.define,
-    form,
-    name: quote?.answer,
-    root,
-    takesAnswer: answerTakesQuote(form, frame),
-  });
   const keyRoot = useAskCardScope(root, menu.actions, inInbox);
 
   // Inside `NoTooltips` the actions the body draws itself are the page's (`ON_PAGE`): Ask back
@@ -507,7 +515,7 @@ export function AskBody({
           }
           held={refusing}
           look="secondary"
-          onPress={() => sendAnswer(answerText, answerPress.take())}
+          onPress={() => sendAnswer(words.read(), answerPress.take())}
           onRefusedPress={refusedPress.anyway}
           refusal={answerRefusal}
           refusalShownBy={reasonId.anyway}
@@ -578,65 +586,82 @@ export function AskBody({
    *  its lines tall at least, the area's `rows` as the reply box draws them, which `growingField`
    *  gives it. */
   const answerArea = (
-    <AskAnswerArea
-      actions={answerActions}
-      draft={answerText}
-      field={(props) => (
-        <MentionField
-          {...props}
-          askAnswer={true}
-          className={`font-normal ${growingField}`}
-          fieldRef={answerFieldRef}
-          issueKey={displayedAsk.issue_key ?? undefined}
-          // The box is named for what it holds now: a question back while the action asks one,
-          // a reason while Request changes asks for one, an approval's note by its placeholder
-          // (Approve's "Note (optional)"), else the answer.
-          label={
-            menu.asksBack
-              ? ASK_FORM_WORDS.placeholder.ask_back
-              : reasonRequired
-                ? ASK_FORM_WORDS.reason_required
-                : isApproval
-                  ? answerPlaceholder
-                  : ASK_FORM_WORDS.your_answer
+    <AnswerBox
+      // Quote reply into the answer box: of the question and the options, and of the replies of
+      // the thread the caller hands the body (`AskBodyProps.quote`, `AskBodyProps.thread`).
+      quote={{
+        actionsRef: menu.actionsRef,
+        answerFieldRef,
+        define: menu.define,
+        form,
+        name: quote?.answer,
+        root,
+        takesAnswer: answerTakesQuote(form, frame),
+      }}
+    >
+      {(answerText) => (
+        <AskAnswerArea
+          actions={answerActions}
+          draft={answerText}
+          field={(props) => (
+            <MentionField
+              {...props}
+              askAnswer={true}
+              className={`font-normal ${growingField}`}
+              fieldRef={answerFieldRef}
+              issueKey={displayedAsk.issue_key ?? undefined}
+              // The box is named for what it holds now: a question back while the action asks
+              // one, a reason while Request changes asks for one, an approval's note by its
+              // placeholder (Approve's "Note (optional)"), else the answer.
+              label={
+                menu.asksBack
+                  ? ASK_FORM_WORDS.placeholder.ask_back
+                  : reasonRequired
+                    ? ASK_FORM_WORDS.reason_required
+                    : isApproval
+                      ? answerPlaceholder
+                      : ASK_FORM_WORDS.your_answer
+              }
+              labelHidden={menu.asksBack || !reasonRequired}
+              onKeyDown={props.onKeyDown}
+              pickerWords={REF_PICKER_ASK_ANSWER_WORDS}
+              placeholder={menu.asksBack ? ASK_FORM_WORDS.placeholder.ask_back : answerPlaceholder}
+              project={askDocumentProject(displayedAsk, askOwner)}
+              sharedDraft={sharedDraft}
+              writing={dispatchWritingBox("ask-answer", "ask-answer")}
+            />
+          )}
+          // Ctrl/Cmd+Enter submits the form, which is Answer's (Save answer's) or Ask back's send.
+          keySends={choiceShown ? undefined : menu.asksBack ? "askBack" : "answer"}
+          onDraftChange={(text) => {
+            words.set(text);
+            setQuestionChoice(false);
+          }}
+          readOnly={refusedWhileOut === true}
+          reasonMark={marks?.pageChrome}
+          // Every name the body's buttons know, whichever send is drawn: a reason that is null
+          // shows no line, so the ones not drawn cost the body nothing.
+          refusals={
+            choiceShown
+              ? { answer: null, anyway: answerRefusal, askBack: null }
+              : changing
+                ? { answer: answerRefusal, anyway: null, askBack: null }
+                : {
+                    answer: menu.asksBack ? null : answerRefusal,
+                    anyway: null,
+                    // `b` and the menu's Ask back send a question back wherever the action reads
+                    // Answer, so the box's Ask back reason stands either way.
+                    askBack: clarificationRefusal,
+                  }
           }
-          labelHidden={menu.asksBack || !reasonRequired}
-          onKeyDown={props.onKeyDown}
-          pickerWords={REF_PICKER_ASK_ANSWER_WORDS}
-          placeholder={menu.asksBack ? ASK_FORM_WORDS.placeholder.ask_back : answerPlaceholder}
-          project={askDocumentProject(displayedAsk, askOwner)}
-          writing={dispatchWritingBox("ask-answer", "ask-answer")}
+          // An approval's reason, which its pick asked for, stands under the box while it holds.
+          shownAtOnce={reasonRequired && !menu.asksBack ? ["answer"] : []}
+          upload={upload}
+          uploadDraft={ask.id}
+          uploadOwner={uploadOwner}
         />
       )}
-      // Ctrl/Cmd+Enter submits the form, which is Answer's (Save answer's) or Ask back's send.
-      keySends={choiceShown ? undefined : menu.asksBack ? "askBack" : "answer"}
-      onDraftChange={(text) => {
-        setAnswerText(text);
-        setQuestionChoice(false);
-      }}
-      readOnly={refusedWhileOut === true}
-      reasonMark={marks?.pageChrome}
-      // Every name the body's buttons know, whichever send is drawn: a reason that is null shows
-      // no line, so the ones not drawn cost the body nothing.
-      refusals={
-        choiceShown
-          ? { answer: null, anyway: answerRefusal, askBack: null }
-          : changing
-            ? { answer: answerRefusal, anyway: null, askBack: null }
-            : {
-                answer: menu.asksBack ? null : answerRefusal,
-                anyway: null,
-                // `b` and the menu's Ask back send a question back wherever the action reads
-                // Answer, so the box's Ask back reason stands either way.
-                askBack: clarificationRefusal,
-              }
-      }
-      // An approval's reason, which its pick asked for, stands under the box while it holds.
-      shownAtOnce={reasonRequired && !menu.asksBack ? ["answer"] : []}
-      upload={upload}
-      uploadDraft={ask.id}
-      uploadOwner={uploadOwner}
-    />
+    </AnswerBox>
   );
 
   // A question back a reload ended without Dispatch's verdict, which the form takes up from

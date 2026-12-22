@@ -158,12 +158,15 @@ function scriptCommands(text: string): string[][] {
 }
 
 /** The arguments a command hands tsc, or null where its program is no tsc: `tsc`, `bunx tsc`,
- *  `npx tsc` or `bun x tsc`. */
+ *  `npx tsc` or `bun x tsc`, and Bun's two with `--bun` before `tsc` (tsc on Bun's runtime). */
 function tscArguments(words: readonly string[]): readonly string[] | null {
   if (words[0] === "tsc") return words.slice(1);
-  if ((words[0] === "bunx" || words[0] === "npx") && words[1] === "tsc") return words.slice(2);
-  if (words[0] === "bun" && words[1] === "x" && words[2] === "tsc") return words.slice(3);
-  return null;
+  let at: number;
+  if (words[0] === "npx") at = 1;
+  else if (words[0] === "bunx") at = words[1] === "--bun" ? 2 : 1;
+  else if (words[0] === "bun" && words[1] === "x") at = words[2] === "--bun" ? 3 : 2;
+  else return null;
+  return words[at] === "tsc" ? words.slice(at + 1) : null;
 }
 
 /** The `scripts` of the manifest in `dir`, or null where it has none. */
@@ -191,12 +194,14 @@ function manifestScripts(dir: string): Record<string, unknown> | null {
  *  targets, and says why CI runs every one of them. A `tsc -b` (`--build`) compiles each project
  *  it names, else the `tsconfig.json` of its directory, and each project those reference, in
  *  turn; a solution among them, a project with references and no root file of its own, stands
- *  for its references alone. A `tsc -b --clean` deletes outputs and compiles nothing. Any other
- *  `tsc` compiles the project of its `-p` (`--project`), else the `tsconfig.json` of its
- *  directory, but where it names files of its own, `--showConfig` or `--listFilesOnly`. A
- *  `bun run` whose next word is an option is followed no further. Each package with no
- *  BUILD.bazel, and each script a target runs that its manifest does not hold, is said as
- *  UNKNOWN through `say`. */
+ *  for its references alone. A `tsc -b --clean` deletes outputs and compiles nothing, and a `tsc`
+ *  given `--noCheck` (in any case, as tsc reads its options) writes outputs and checks nothing,
+ *  so neither compiles a program here; nor does a project whose own options, with every `extends`
+ *  read, set `noCheck`. Any other `tsc` compiles the project of its `-p` (`--project`), else the
+ *  `tsconfig.json` of its directory, but where it names files of its own, `--showConfig` or
+ *  `--listFilesOnly`. A `bun run` whose next word is an option is followed no further. Each
+ *  package with no BUILD.bazel, and each script a target runs that its manifest does not hold, is
+ *  said as UNKNOWN through `say`. */
 function ciCompiled(root: string, say: (line: string) => void): Compiled[] {
   const { steps, missing } = bazelSteps(root);
   for (const pkg of missing) {
@@ -204,6 +209,7 @@ function ciCompiled(root: string, say: (line: string) => void): Compiled[] {
   }
   const compiled: Compiled[] = [];
   const compile = (cwd: string, args: readonly string[], target: string): void => {
+    if (args.some((arg) => arg.toLowerCase() === "--nocheck")) return;
     if (args.includes("-b") || args.includes("--build")) {
       if (args.includes("--clean")) return;
       const named = args.filter((arg) => !arg.startsWith("-"));
@@ -212,9 +218,8 @@ function ciCompiled(root: string, say: (line: string) => void): Compiled[] {
         if (walked.has(config)) return;
         walked.add(config);
         const parsed = parseProgram(config);
-        if (parsed.references.length === 0 || parsed.roots.length > 0) {
-          compiled.push({ project: config, target });
-        }
+        const stands = parsed.references.length === 0 || parsed.roots.length > 0;
+        if (stands && parsed.options.noCheck !== true) compiled.push({ project: config, target });
         for (const reference of parsed.references) walk(reference);
       };
       for (const project of named.length > 0 ? named : ["."]) walk(projectFile(cwd, project));
@@ -223,10 +228,8 @@ function ciCompiled(root: string, say: (line: string) => void): Compiled[] {
     if (args.some((arg) => arg === "--showConfig" || arg === "--listFilesOnly")) return;
     const flag = args.findIndex((arg) => arg === "-p" || arg === "--project");
     if (flag === -1 && args.some((arg) => !arg.startsWith("-"))) return;
-    compiled.push({
-      project: projectFile(cwd, flag === -1 ? "." : (args[flag + 1] ?? ".")),
-      target,
-    });
+    const project = projectFile(cwd, flag === -1 ? "." : (args[flag + 1] ?? "."));
+    if (parseProgram(project).options.noCheck !== true) compiled.push({ project, target });
   };
   const follow = (
     dir: string,

@@ -36,7 +36,8 @@ type SlotRule struct {
 	BindsPastReview bool
 	// LinkWaitGivesBack says whether a started issue that waits on an unfinished Dispatch
 	// blocked_by link gives its slot back for the wait (blockers.waitsOf). A started parent that
-	// waits on its open Dispatch children gives its slot back for the wait under every rule.
+	// waits on its open Dispatch children, and a started issue whose worker's declared wait stands,
+	// give their slots back for the wait under every rule.
 	LinkWaitGivesBack bool
 	// Order is the order of the waiting line (Waiting) within each priority's band.
 	Order LineOrder
@@ -103,12 +104,13 @@ func (r SlotRule) OrMain() SlotRule {
 // design and a started child waits to be entered again; awaiting_person; the phases a step's
 // worker runs besides the owner's acceptance — planning, implementing, testing, reviewing, and
 // step, where a role of the deployment or of the issue's plan works; and held, which is reached
-// here only where the record names no earlier phase for the hold (StandsAt). It also lists
-// accepting, retro and merging, which require a live binding (KeepsSlotAt). Every other phase
-// holds none, including verifying, where a merged issue's close waits for its checks and for the
-// issues beneath it; done, which has finished; and awaiting_children, a parent waiting on its open
-// children, which work under slots of their own. A step after accepting whose phase keeps a slot
-// waits for one (workflow.StartOrOwe).
+// here only where the record names no earlier phase for the hold (StandsAt): a hold an earlier
+// release left with no phase, whose origin the step-run upgrade keeps unknown
+// (PlanTask.HoldOriginUnknown), never read as admitted. It also lists accepting, retro and merging,
+// which require a live binding (KeepsSlotAt). Every other phase holds none, including verifying,
+// where a merged issue's close waits for its checks and the issues beneath it; done, which has
+// finished; and awaiting_children, whose open children work under their own slots. A step after
+// accepting whose phase keeps a slot waits for one (workflow.StartOrOwe).
 //
 // It is written as one list, in the rule value, so that a later change adds or removes one entry
 // and every reader of the rule moves with it. Two read it through KeepsSlotAt, and a difference

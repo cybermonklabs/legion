@@ -1,0 +1,30 @@
+kind: Added
+body: |-
+  Dispatch serves `GET /api/v2/access/projects/{key}/repositories`, at `/api/v2` alone:
+  `{"project": "<KEY>", "repositories": [...]}`, the repository each issue of the project
+  resolves to, of any status (the issue's own repository, else the nearest one above it in its
+  project, else the project's default), and the repository of each pull request a stored pull
+  request row attributes to one of those issues or a link of one names
+  (`https://github.com/<owner>/<repo>/pull/<n>`), each as `owner/name` in lower case, once each,
+  sorted byte by byte, and `[]` where there is none. The secrets broker reads it to hold a GitHub
+  credential to the project's repositories. An issue whose parent chain is deeper than 32 links or
+  loops makes the whole answer `500 INTERNAL_ERROR`, never a shorter list, and a project Dispatch
+  does not hold is `404 PROJECT_NOT_FOUND`.
+
+  The new setting `DISPATCH_PROJECT_REPOSITORY_READERS` lists, separated by whitespace, the
+  subjects of the verified service-account tokens that may read it, such as
+  `system:serviceaccount:<namespace>:<name>`. Every other caller with a credential gets the new
+  code `403 PROJECT_REPOSITORY_READER_REQUIRED` there, before anything is read, a broker token
+  whose service is a listed subject included; with the setting unset, every caller does. While the
+  setting lists any subject, a verified service-account token is accepted as a listed subject on
+  that route alone: every other route of the API, public ones and the test hooks included, and
+  `GET /ws/live` answer a listed subject's token `401 UNAUTHORIZED` before anything is read, as a
+  bearer Dispatch does not know, and every route, that one included, answers so the token of a
+  subject the setting does not list. The paths that read no credential (`/healthz`, `/livez`,
+  `/metrics`, `/auth/*`, the dashboard's files) answer such a token as they answer any request.
+  Unset, the setting narrows no service-account token.
+
+  The broker's client of the route (`internal/cipher/projectrepos`) reads it at `/api/v2`.
+time: 2026-12-16T09:22:33Z
+custom:
+  Issue: INFRA-4192

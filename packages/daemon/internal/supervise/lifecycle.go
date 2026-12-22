@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -24,53 +25,70 @@ import (
 // whose process a retirement already stopped (relaunchRefused); the start that met it retries once
 // the cleanup confirmed and a fresh admission opened the next epoch.
 
-// StartWork is the work a workflow start brings its claim back for: the phase and the run its
-// outbox row was queued for (record.SuperviseRequest's Phase and Generation), which the spawn, the
+// StartObligation is the exact open episode whose work raised a launch. It remains bound to
+// that work across parks and restarts, even when the claim normally serves a different issue.
+type StartObligation struct {
+	Project    string `json:"project,omitempty"`
+	Issue      string `json:"issue,omitempty"`
+	Generation uint64 `json:"generation,omitempty"`
+	Kind       string `json:"kind,omitempty"`
+	Subject    string `json:"subject,omitempty"`
+	Episode    int64  `json:"episode,omitempty"`
+}
+
+// Valid reports whether the complete identity names one durable obligation episode.
+func (o StartObligation) Valid() bool {
+	return strings.TrimSpace(o.Project) != "" && strings.TrimSpace(o.Issue) != "" &&
+		o.Generation > 0 && o.Generation <= uint64(1<<63-1) &&
+		strings.TrimSpace(o.Kind) != "" && strings.TrimSpace(o.Subject) != "" && o.Episode > 0
+}
+
+// StartWork is the work a workflow start brings its claim back for: the phase, run and optional
+// task its outbox row was queued for (record.SuperviseRequest), which the spawn, the
 // rule's resume and the retry it asks for carry (RequestSpawn, RequestRuleResume, RequestRetry).
-// The start's runner judges it on its own read of the issue, which the workflow's move of the
+// The start's runner judges it on its own read of the record, which the workflow's move of the
 // issue does not wait on: a move that commits after that read and before the claim is brought back
 // would leave a process started for work the issue has left, which nothing then stops, since no
 // move stops a worker. So the machine judges it again under its own lock, with the one answer a
-// queued task is judged by (Deps.PhaseHolds): where the request brings the claim back (startHolds),
-// and where each wait of the launch it raised ends (startLeftWhileParked), for which the claim
-// keeps it, written with its launching write (Claim.Start). The zero StartWork — an operator's
-// request, a start of no phase — is judged by nothing. A start that brings a role back and hands
-// it nothing (BringsBack, record.SuperviseRequest.BringsBack) is judged by its phase and run alone,
-// never by the role of the step, since at the phase step the role it brings back ran another step
-// of the task (record.BroughtBackHolds).
+// queued task is judged by (Deps.StepStands: the claim's run of that phase and run still stands):
+// where the request brings the claim back (startHolds), and where each wait of the launch it
+// raised ends (startLeftWhileParked), for which the claim keeps it, written with its launching
+// write (Claim.Start). The zero StartWork — an operator's request, a start of no phase — is judged
+// by nothing.
 //
 // Agent is the agent of the step the start is a run of (record.SuperviseRequest.Agent,
 // plan.Agent.ID), "" for a start of no step's agent. The admission that brings the claim back
 // leaves the claim's session behind first where it is another agent's, and records Agent as the
 // agent of the session it begins or takes (Claim.SessionAgent, revive). The claim keeps the
-// start's phase and run (Claim.Start) and not its agent, which that record holds: a launch's wait
-// judges the work, and the session's agent is decided at the admission alone.
+// start's phase, run, plan task and original obligation, but not its agent: the wait judges the
+// work and retains the obligation identity, while admission chooses the session's agent.
 type StartWork struct {
 	Phase      phase.Phase
 	Generation uint64
-	BringsBack bool
+	PlanTask   string
 	Agent      plan.AgentID
+	Obligation StartObligation
 }
 
-// kept is start as the claim keeps it (Claim.Start): its phase and run, with no agent.
+// kept is the start as the claim keeps it, without its admission-only agent.
 func (start StartWork) kept() StartWork {
 	start.Agent = ""
 	return start
 }
 
 // ErrStartLeft is a start the machine judged no longer the work of its claim's issue
-// (startHolds): the issue has left the phase, the step or the run the start was queued for. The
+// (startHolds): the step of the phase and the run the start was queued for no longer stands. The
 // decision changes nothing of the claim and starts no process; the start's runner starts no
 // process either, and finishes its row once the claim has taken any re-admission the row carries
 // (Machine.TakeReadmission), which can end a hold of its failed launches (internal/daemon's
 // outbox).
-var ErrStartLeft = errors.New("the issue has left the phase, the step or the run this start was queued for")
+var ErrStartLeft = errors.New("this start's step no longer stands: its run ended, its task is held, or its phase or generation changed")
 
-// startHolds is ErrStartLeft where start's work is not the work of the claim's issue now, nil where
-// it is or names none, and the read's error where the record could not be read. It runs under the
-// machine's lock, before anything of the claim changes.
+// startHolds is ErrStartLeft where start's work is not the work of the claim's issue now
+// (stepStands), nil where it is or names none, and the read's error where the record could not be
+// read. It runs under the machine's lock, before anything of the claim changes.
 func (m *Machine) startHolds(ctx context.Context, start StartWork) error {
-	holds, err := m.phaseHolds(ctx, Delivery{Phase: start.Phase, Generation: start.Generation, BringsBack: start.BringsBack})
+	holds, err := m.stepStands(ctx, Delivery{Phase: start.Phase, Generation: start.Generation, PlanTask: start.PlanTask})
 	if err != nil {
 		return err
 	}
@@ -190,7 +208,11 @@ func (m *Machine) revive(ctx context.Context, request string, exempt bool, place
 		m.settleOwedWrite(ctx, "AdmitClaim")
 	}
 	m.recorded(ctx, nil)
-	m.claim.TreeEpoch, m.claim.Start, m.claim.StepSuspended = bound.TreeEpoch, start.kept(), false
+	if m.claim.Tree != bound.Tree {
+		m.log.Info("supervise: the claim's issue moved to another tree", "from", m.claim.Tree, "to", bound.Tree)
+	}
+	m.claim.Tree, m.claim.TreeEpoch = bound.Tree, bound.TreeEpoch
+	m.claim.Start, m.claim.StepSuspended = start.kept(), false
 	if another {
 		m.log.Info("supervise: the step this start is for is another agent's than the one whose session the claim holds, so it starts in a new session",
 			"request", request, "agent", start.Agent, "sessionAgent", held, "session", m.claim.Session)

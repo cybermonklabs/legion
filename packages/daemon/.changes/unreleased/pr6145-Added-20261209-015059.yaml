@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+    Phase workers can declare a wait on their own current stored step run, from one minute through 24 hours ahead. State, issue records and the CLI expose the wait's run identity, text, times and taken work. The wait suppresses ordinary reminders, silence repair and backstop wakes. New work, actual session news, its time, a fresh session or the run's end ends it, without allowing an old event to cancel a replacement. Same-session restarts, releases and pod updates preserve it. Migration 20261208231848_step_run_waits has its documented way back in docs/rollbacks/20261208231848_step_run_waits.md. Contract entry 20261209015059 adds the wait routes and fields for current clients and preserves older response shapes.
+time: 2026-12-09T01:50:59Z
+custom:
+    Issue: pr6145

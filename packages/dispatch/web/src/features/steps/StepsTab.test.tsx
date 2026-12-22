@@ -45,6 +45,7 @@ test("the Steps tab draws each task's runs as a table, a running run as running"
     issue: "CORE-1",
     tasks: [
       {
+        document: null,
         needs: null,
         steps: [
           defaultRuns.implement1,
@@ -111,6 +112,7 @@ test("the Steps tab names each run's last model, its set model and the models th
     issue: "CORE-1",
     tasks: [
       {
+        document: null,
         needs: null,
         steps: [
           record({ id: "last-model-only", model: "X" }),
@@ -155,6 +157,7 @@ test("the Steps tab breaks the models that answered only after a comma", async (
     issue: "CORE-1",
     tasks: [
       {
+        document: null,
         needs: null,
         steps: [
           record({
@@ -199,6 +202,7 @@ test("the Steps tab draws each run's commits, and marks a fix with the check it 
     issue: "CORE-1",
     tasks: [
       {
+        document: null,
         needs: null,
         steps: [
           defaultRuns.implement1,
@@ -245,6 +249,7 @@ test("the Steps tab draws each of two tasks as its own table, with its own runs"
     issue: "CORE-1",
     tasks: [
       {
+        document: null,
         needs: null,
         steps: [
           record({ id: "docs-implement-1", task: "docs" }),
@@ -261,6 +266,7 @@ test("the Steps tab draws each of two tasks as its own table, with its own runs"
         task: "docs",
       },
       {
+        document: null,
         needs: null,
         steps: [record({ id: "default-plan-1", role: "planner", step: 1, type: "plan" })],
         task: "default",
@@ -302,6 +308,7 @@ test("the Steps tab shows the variant of the issue above its tasks, and none whe
     issue: "CORE-1",
     tasks: [
       {
+        document: null,
         needs: null,
         steps: [
           record({ experiment: "planning", id: "implement-1", variant: "b" }),
@@ -328,7 +335,9 @@ test("the Steps tab shows the variant of the issue above its tasks, and none whe
 
   const plain = renderTab(async () => ({
     issue: "CORE-1",
-    tasks: [{ needs: null, steps: [record({ id: "implement-1" })], task: "default" }],
+    tasks: [
+      { document: null, needs: null, steps: [record({ id: "implement-1" })], task: "default" },
+    ],
   }));
   try {
     await screen.findByRole("table");
@@ -347,6 +356,7 @@ test("the Steps tab shows each run's own start and end, as a clock and calendar 
     issue: "CORE-1",
     tasks: [
       {
+        document: null,
         needs: null,
         steps: [
           record({
@@ -377,6 +387,7 @@ test("the Steps tab keeps the step a run returned to whole, with its number", as
     issue: "CORE-1",
     tasks: [
       {
+        document: null,
         needs: null,
         steps: [record({ id: "docs-1", result: "stopped", returned_to: 1, step: 1 })],
         task: "docs",
@@ -400,6 +411,7 @@ test("the Steps tab never leaves a number or a single letter of an id on a line 
     issue: "CORE-1",
     tasks: [
       {
+        document: null,
         needs: null,
         steps: [
           record({
@@ -437,6 +449,7 @@ test("the Steps tab draws each step of the plan with its state, and each task's 
     issue: "CORE-1",
     tasks: [
       {
+        document: null,
         needs: [],
         planned: [
           { name: "implementer", state: "running", step: 1 },
@@ -446,12 +459,14 @@ test("the Steps tab draws each step of the plan with its state, and each task's 
         task: "a",
       },
       {
+        document: null,
         needs: ["a"],
         planned: [{ name: "tester", state: "not started", step: 1 }],
         steps: [],
         task: "b",
       },
       {
+        document: null,
         needs: null,
         planned: [{ name: "tester", state: "not started", step: 1 }],
         steps: [],
@@ -495,7 +510,9 @@ test("a Steps table wider than its box wears the trailing fade, and one that fit
   const sizes = installResizeObserver();
   const tab = renderTab(async () => ({
     issue: "CORE-1",
-    tasks: [{ needs: null, steps: [record({ id: "implement-1" })], task: "default" }],
+    tasks: [
+      { document: null, needs: null, steps: [record({ id: "implement-1" })], task: "default" },
+    ],
   }));
   try {
     const table = await screen.findByRole("table", { name: "Steps of task default" });
@@ -565,7 +582,9 @@ test("the Steps tab says what failed when the read fails, and reads again on Ret
 
       answer = async () => ({
         issue: "CORE-1",
-        tasks: [{ needs: null, steps: [record({ id: "implement-1" })], task: "default" }],
+        tasks: [
+          { document: null, needs: null, steps: [record({ id: "implement-1" })], task: "default" },
+        ],
       });
       await user.click(within(alert).getByRole("button", { name: "Retry" }));
       await tick(0);

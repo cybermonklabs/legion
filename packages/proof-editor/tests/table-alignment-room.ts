@@ -5,10 +5,10 @@
  * writes, each change of a cell's alignment the shared document records, and the steps of an
  * editor's local Redo. What both suites write into a room: the table they start from, the word an
  * editor types and relays (`typeAndRelay`), and a table's cells as a writer with no live editor
- * stores them (`storeNone`, `seedParsedTable`). And the rows both suites run over a table whose
- * shared cells store no alignment, as an editor of an earlier release writes one it loaded from
- * Markdown: its parser gives a column that aligns nowhere `null`, and y-prosemirror stores no
- * `null` attribute.
+ * stores them (`storeNone`, `seedParsedTable`). And the rows tests/table-alignment-paths.test.ts
+ * runs over a table whose shared cells store no alignment, as an editor of an earlier release
+ * writes one it loaded from Markdown: its parser gives a column that aligns nowhere `null`, and
+ * y-prosemirror stores no `null` attribute.
  */
 
 import { expect } from "bun:test";

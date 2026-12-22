@@ -1,9 +1,10 @@
 // Codex's pre-approved `dispatch` MCP tool (`src/codex/codex-server.ts`):
 // - runs only subcommands explicitly allowed in `DISPATCH_TOOL_COMMANDS`, refusing unknown
 //   subcommands by default and refusing any subcommand or option that starts a caller-named host
-//   process, replaces the shared sign-in, writes a caller-named host file, or acts as another
-//   session; the configured sign-in's routine refresh still uses the CLI's own lock and save path;
-// - classifies every subcommand the bundled `dispatch.js` exposes under all three host-boundary
+//   process, replaces the shared sign-in, writes a caller-named host file, prints a live
+//   credential, or acts as another session; the configured sign-in's routine refresh still uses
+//   the CLI's own lock and save path;
+// - classifies every subcommand the bundled `dispatch.js` exposes under all four host-boundary
 //   rules, so a newly added subcommand fails the suite until classified;
 // - attributes every call only to Codex's calling thread (`_meta.threadId`), so no tool argument,
 //   stdin, file or `dispatch api` call can write as another session.
@@ -32,7 +33,11 @@ import {
 } from "@legion/envoy-client/dispatch-command"
 import { SESSION_VARIABLES } from "@legion/envoy-client/dispatch-session-directory"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
-import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
+import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
+import {
+  temporaryDirectories,
+  temporaryDirectory,
+} from "@legion/test-fixtures/temporary-directories"
 import { settled } from "@legion/test-fixtures/wait"
 import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
@@ -246,7 +251,7 @@ const OTHER_THREAD = "thread-victim-9999"
 describe("Codex dispatch tool subcommand classification", () => {
   const scratch = temporaryDirectory("codex-dispatch-classify")
 
-  test("classifies every subcommand of bundled dispatch.js under process, sign-in, and host-file rules", async () => {
+  test("classifies every subcommand of bundled dispatch.js under process, sign-in, host-file and secret rules", async () => {
     const cliSubcommands = await readBundledDispatchSubcommands(scratch)
     const specSubcommands = [
       ...dispatchToolSpecs.map((spec) => commandName(spec.name)),
@@ -258,8 +263,8 @@ describe("Codex dispatch tool subcommand classification", () => {
     expect([...cliSubcommands].sort()).toEqual([...specSubcommands].sort())
     expect(Object.keys(DISPATCH_TOOL_COMMANDS).sort()).toEqual([...cliSubcommands].sort())
 
-    // Each of the three rules is null or a stated reason, and the tool runs exactly the commands
-    // whose three rules are all null. Each refused option is a flag its command really takes,
+    // Each of the four rules is null or a stated reason, and the tool runs exactly the commands
+    // whose four rules are all null. Each refused option is a flag its command really takes,
     // refused in both spellings.
     for (const [name, entry] of Object.entries(DISPATCH_TOOL_COMMANDS)) {
       const argv = name.split(" ")
@@ -275,6 +280,12 @@ describe("Codex dispatch tool subcommand classification", () => {
         expect(dispatchToolRefusal([...argv, `${flag}=x`])).toContain(flag)
       }
     }
+
+    // The two predicates above read one table, so a command both read wrongly passes them: the
+    // command that prints a live credential is refused by name, in its own reason.
+    expect(
+      dispatchToolRefusal(["envoy-credential", "--method", "GET", "--url", "http://x.test/"]),
+    ).toContain("prints this machine's live Envoy credential")
   })
 
   test("no allowed spec command exposes a flag that writes to a caller-named host path", () => {
@@ -516,6 +527,17 @@ describe("dispatchToolRefusal and dispatchCommandEnv", () => {
 
 describe("Codex MCP server dispatch tool end-to-end", () => {
   const root = temporaryDirectory("codex-dispatch-e2e")
+  // A proxy row's socket path must fit the 107 bytes a unix socket path holds on Linux, or the
+  // row's check that the refused proxy made no socket would hold of a path no socket could have;
+  // a long TMPDIR passes that. So the row's sockets go in a directory of its own, made under
+  // TMPDIR when its longest path fits there and under /tmp otherwise, which says so
+  // (`socketRoot`). The maker names a directory <prefix>-XXXXXX.
+  const proxySocketPrefix = "codex-dispatch-sock"
+  const proxySockets = temporaryDirectories(proxySocketPrefix, {
+    root: socketRoot("codex-dispatch-tool.test.ts's proxy sockets", (parent) =>
+      socketPathRefusal(join(parent, `${proxySocketPrefix}-XXXXXX`, "a1.sock")),
+    ),
+  })
   const brokerTrades: RecordedBrokerTrade[] = []
   const brokerOtherRequests: { method: string; path: string }[] = []
   const dispatchRequests: RecordedDispatchRequest[] = []
@@ -531,7 +553,6 @@ describe("Codex MCP server dispatch tool end-to-end", () => {
   let workDir = ""
   let runsFile = ""
   let loginFile = ""
-  let socketDir = ""
 
   beforeAll(async () => {
     pluginRoot = join(root, "plugin")
@@ -540,7 +561,6 @@ describe("Codex MCP server dispatch tool end-to-end", () => {
     workDir = join(root, "work")
     runsFile = join(root, "child-runs.jsonl")
     loginFile = join(root, "shared-signin", "device-login.json")
-    socketDir = join(root, "s")
     const podTokenFile = join(root, "pod-token")
 
     await Promise.all([
@@ -548,7 +568,6 @@ describe("Codex MCP server dispatch tool end-to-end", () => {
       mkdir(join(homeDir, ".config", "legion"), { recursive: true }),
       mkdir(stateDir, { recursive: true }),
       mkdir(workDir, { recursive: true }),
-      mkdir(socketDir, { recursive: true }),
     ])
     await writeFile(podTokenFile, `${fixtureSecret("pod")}\n`)
 
@@ -845,7 +864,7 @@ describe("Codex MCP server dispatch tool end-to-end", () => {
 
   test("refuses dispatch proxy (host-process rule) and starts no host process", async () => {
     const marker = join(workDir, "proxy-ran")
-    const socket = join(socketDir, "p.sock")
+    const socket = join(proxySockets(), "p.sock")
     expect(Buffer.byteLength(socket)).toBeLessThanOrEqual(107)
 
     const result = await dispatchAnswer(server?.client, [
@@ -867,7 +886,7 @@ describe("Codex MCP server dispatch tool end-to-end", () => {
 
   test("refuses dispatch proxy (host-file rule) and creates no caller-named host socket", async () => {
     const socketSeen = join(workDir, "socket-created")
-    const socket = join(socketDir, "f.sock")
+    const socket = join(proxySockets(), "f.sock")
     expect(Buffer.byteLength(socket)).toBeLessThanOrEqual(107)
 
     const result = await dispatchAnswer(server?.client, [
@@ -916,6 +935,7 @@ describe("Codex MCP server dispatch tool end-to-end", () => {
 
   test("attribution: no proxy argument, stdin, or file can override CODEX_THREAD_ID to post as another session", async () => {
     const scriptFile = join(workDir, "spoof.sh")
+    const socketDir = proxySockets()
     await writeFile(
       scriptFile,
       `#!/bin/sh

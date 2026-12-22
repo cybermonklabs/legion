@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  `dispatch issue --help` and `dispatch issue-update --help` say that an issue title describes the
+  work or the problem, and names a person only when the work is about that person, never to say who
+  asked for it.
+time: 2026-12-21T04:05:59Z
+custom:
+  Issue: INFRA-9400

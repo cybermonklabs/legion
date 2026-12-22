@@ -57,7 +57,7 @@ func (s *Service) revokeDispatchSignIn(ctx context.Context, id string) (bool, er
 		return false, err
 	}
 	defer tx.Rollback(ctx)
-	ended, err := endLiveCredential(ctx, tx, id, DispatchSignInsActor, "the broker revoked every Dispatch sign-in")
+	ended, err := s.endLiveCredential(ctx, tx, id, DispatchSignInsActor, "the broker revoked every Dispatch sign-in")
 	if err != nil || !ended {
 		return false, err
 	}

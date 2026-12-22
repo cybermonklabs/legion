@@ -10,6 +10,7 @@ import (
 // A forced operator drain ends a long task turn without StreamTurnEnd. Its confirmed phase task is
 // interrupted, not retired as finished, so the operator's resume re-sends it to the same owner.
 func TestAnOperatorStopTimeoutTakesBackTheConfirmedPhaseTask(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: testToken, Task: "Continue testing.", ID: "outbox:7", Phase: phase.Testing, Generation: 1})
@@ -20,8 +21,8 @@ func TestAnOperatorStopTimeoutTakesBackTheConfirmedPhaseTask(t *testing.T) {
 	h.advance(testStop)
 	h.wantState(StateSuspended)
 	pending := h.pending()
-	if !pending.Interrupted || !pending.ConfirmedAt.IsZero() || pending.ID == "outbox:7" {
-		t.Fatalf("after the forced stop pending %+v, want an interrupted, unconfirmed replacement", pending)
+	if !pending.Interrupted || !pending.ConfirmedAt.IsZero() || pending.ID != "outbox:7" {
+		t.Fatalf("after the forced stop pending %+v, want outbox:7 interrupted and unconfirmed", pending)
 	}
 	h.must(RequestResume{Claim: testToken, By: SuspendedByOperator})
 	h.reach(StateReady)

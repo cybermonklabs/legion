@@ -15,7 +15,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/podsafety"
@@ -152,6 +151,7 @@ func runReviewRunner(t *testing.T, shape func(state string, plan *reviewRunnerPl
 // namespace, which runs in the helper's own user namespace: it reads a map of its parent's, not the
 // role's, so the row can tell the two apart.
 func TestTheReviewersLaunchCommitGitRunsInTheRolesOwnUserNamespace(t *testing.T) {
+	t.Parallel()
 	_, recorded, output := runReviewRunner(t, func(_ string, plan *reviewRunnerPlan) { plan.Plain = true })
 	// One line for the preparation's first git, which stops it, then one for the control.
 	lines := strings.Split(strings.TrimSuffix(recorded, "\n"), "\n")
@@ -180,6 +180,7 @@ func TestTheReviewersLaunchCommitGitRunsInTheRolesOwnUserNamespace(t *testing.T)
 // in the role's own namespace, and makes no TMPDIR on the way. The helper first reads that the
 // TMPDIR is not there, so the row cannot pass on a directory something else made.
 func TestAReviewerFirstOnANewVolumeReachesItsLaunchCommitGitWithNoScratch(t *testing.T) {
+	t.Parallel()
 	plan, recorded, output := runReviewRunner(t, func(state string, plan *reviewRunnerPlan) {
 		plan.TempDir = filepath.Join(state, "scratch", "tmp")
 	})
@@ -195,10 +196,12 @@ func TestAReviewerFirstOnANewVolumeReachesItsLaunchCommitGitWithNoScratch(t *tes
 	}
 }
 
-// TestReviewRunnerHelper is the reviewer's role-init as far as its launch-commit preparation, in
-// user and mount namespaces where it is uid 0: roleWorkspace for a reviewer told a recorded head,
-// whose first git is the probe, then, where the plan asks for it, the probe under a runner with no
+// TestReviewRunnerHelper is a review role's role-init as far as its launch-commit preparation, in
+// user and mount namespaces where it is uid 0: roleWorkspace for a role told a recorded head, whose
+// first git is the probe, then, where the plan asks for it, the probe under a runner with no
 // namespace. It reports roleWorkspace's error and exits.
+//
+//nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestReviewRunnerHelper(t *testing.T) {
 	encoded := os.Getenv(reviewRunnerEnv)
 	if encoded == "" {
@@ -241,7 +244,7 @@ func TestReviewRunnerHelper(t *testing.T) {
 			os.Exit(2)
 		}
 	}
-	err := roleWorkspace(context.Background(), RoleInitConfig{Role: string(claim.RoleReviewer)})
+	err := roleWorkspace(context.Background())
 	fmt.Println("helper role-init:", err)
 	if plan.Plain {
 		_, err = workspace.NewRunner(procgroup.NoReaper, time.Minute, map[string]string{"git": filepath.Join(plan.Bin, "git")}).Run(context.Background(),

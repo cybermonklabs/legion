@@ -3,18 +3,11 @@ type Route = readonly [method: string, path: string, ...unknown[]];
 type TextRoute = readonly [method: string, path: string, scope: Scope, fields: readonly string[]];
 
 // POST creates a new key, so it is in the inventory but cannot target an existing X or Y.
-export const PRIORITY_WRITE_ROUTES = [
+const PRIORITY_WRITE_ROUTES = [
   ["POST", "/api/v1/issues"],
   ["PATCH", "/api/v1/issues/{key}"],
   ["POST", "/api/v2/issues"],
   ["PATCH", "/api/v2/issues/{key}"],
-] as const;
-// These inbox operations use priority as a filter; none writes an issue's priority.
-export const PRIORITY_FILTER_ROUTES = [
-  ["POST", "/api/v1/me/inbox/read"],
-  ["POST", "/api/v1/me/inbox/read-by-type"],
-  ["POST", "/api/v1/me/inbox/dismiss"],
-  ["POST", "/api/v1/me/inbox/dismiss-by-type"],
 ] as const;
 
 export const CREDENTIAL_ROUTES = [
@@ -130,6 +123,7 @@ const OTHER_TEXT_ROUTES: readonly TextRoute[] = [
   ["POST", "/api/v2/artifacts/{id}/rebuilds", "none", ["markdown"]],
   ["PUT", "/api/v2/asks/{id}/state", "none", ["reason", "text"]],
   ["POST", "/api/v2/going-requests", "none", ["words"]],
+  ["POST", "/api/v2/projects/{key}/legion-outages", "none", ["last_error"]],
   ["PUT", "/api/v2/results/{id}/state", "none", ["reason"]],
   ["POST", "/api/v2/session-groups", "none", ["name"]],
   ["PATCH", "/api/v2/session-groups/{id}", "none", ["name"]],

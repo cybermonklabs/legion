@@ -63,7 +63,7 @@ import (
 //
 // Whether that architect can hear what the rule would send is a question of its own
 // (ArchitectHears), and whether a start is already on its way is a third (ArchitectStartPending).
-// entry and run are what the caller read for the whole pass (record.Store.PhaseEntries,
+// entry and run are what the caller read for the whole pass (record.Store.ArchitectEntries,
 // record.Store.RoleRuns). The store read is made for a slotted tree root past phase.Admitted that
 // no resume's entry keeps alone: a child, a root at phase.Admitted and a root owed a resume are
 // answered from the record in hand.
@@ -89,7 +89,8 @@ func ArchitectAtWork(ctx context.Context, tx pgx.Tx, store record.Store, root re
 // resumeOwed is the third root of ArchitectAtWork, asked of a root that stands in a phase that
 // carries a run (record.Issue.CarriesRun), which its caller has already answered: the root is not
 // waiting on a person, and the entry of its architect's row was raised by a resume that the claim
-// of run has not been given.
+// of run has not been given, an entry of the architect's own that the claim's given entry of the
+// architect's role is weighed against (GivenEntry).
 //
 // The wait is read as record.Issue.AwaitingPerson, the reading the second stall arm makes (admit's
 // architectClaimUnreachable), rather than as the phase alone. The two answer alike for every
@@ -101,7 +102,7 @@ func resumeOwed(root record.Issue, entry record.PhaseEntry, run record.RoleRun) 
 	if !entry.Resumed || root.AwaitingPerson() {
 		return false
 	}
-	return GivenEntry(run) < entry.Entry
+	return GivenEntry(run, claim.RoleArchitect) < entry.Entry
 }
 
 // ArchitectCarried is the record of a hand-over that created root at the generation it stands at
@@ -145,7 +146,10 @@ func ArchitectCarried(ctx context.Context, tx pgx.Tx, store record.Store, root r
 // entry left the claim with only that task, and the relaunch of the claim would send it first
 // (dispatch://INFRA-2614 R4, R5). Any other task of no run or of no entry is superseded by
 // nothing: an operator's own, and a wake's (wakeRow), which says why the pod came back and is no
-// entry's work. The machine refuses the start's task behind it and sends it first, so it holds
+// entry's work. Nor is a task of a role other than the claim's own, the architect's
+// (supervise.Delivery.Role): its entry is numbered among that role's, so no entry of the
+// architect's row supersedes it (supervise's Machine.supersedes asks the same of the role). The
+// machine refuses the start's task behind each such task and sends it first, so it holds
 // the row back as owed answers. owed's other arms hold as they are: a start still queued, and a
 // claim still starting. A start still queued is any start row of the architect at the root's
 // generation that brings it work (startsWork), a wake's and the resume of a cancelled idle release
@@ -161,7 +165,7 @@ func ArchitectStartPending(root record.Issue, entry int64, run record.RoleRun) (
 		}
 		return "", false
 	}
-	if p := run.Claim.Pending; p != nil && p.SupersededBy(root.TreeRun(), entry) {
+	if p := run.Claim.Pending; p != nil && p.Role == "" && p.SupersededBy(root.TreeRun(), entry) {
 		held := *run.Claim
 		held.Pending = nil
 		run.Claim = &held
@@ -321,6 +325,13 @@ func (e *Engine) SendArchitectStart(ctx context.Context, tx pgx.Tx, root record.
 // The start waits for no admission slot, so it is enqueued directly rather than through
 // StartOrOwe, and it marks no movement of its own: the promotion marks the movement of the tree it
 // opens, and the sweep's raise is the daemon sending work the record already owes.
+//
+// A root on its next change whose architect still has the work of its phases row's entry to take
+// (architectWorkStands) has its standing run resumed instead (D17, "The tree generation and the
+// architect"): the start only launches the claim, raises no entry and carries no task, so the
+// pending task stands, and the admission pass sends the entry's own work as for any role. The
+// next-change notice tells it of the change. Any other root on a next change gets the ordinary
+// start, whose derived task leads with the request where one started the change.
 func (e *Engine) StartArchitect(ctx context.Context, tx pgx.Tx, root record.Issue) error {
 	return e.startArchitect(ctx, tx, root, false)
 }
@@ -341,6 +352,15 @@ func (e *Engine) StartPromotedArchitect(ctx context.Context, tx pgx.Tx, root rec
 // startArchitect is StartArchitect's and StartPromotedArchitect's one body, promoted being whether
 // the start names the root's re-admission.
 func (e *Engine) startArchitect(ctx context.Context, tx pgx.Tx, root record.Issue, promoted bool) error {
+	if record.OnNextChange(root) {
+		stands, err := e.architectWorkStands(ctx, tx, root)
+		if err != nil {
+			return err
+		}
+		if stands {
+			return e.enqueueArchitectStart(ctx, tx, root, "", nil, 0, promoted)
+		}
+	}
 	task, kept, err := e.architectStartWork(ctx, tx, root)
 	if err != nil {
 		return err
@@ -352,6 +372,32 @@ func (e *Engine) startArchitect(ctx context.Context, tx pgx.Tx, root record.Issu
 		}
 	}
 	return e.enqueueArchitectStart(ctx, tx, root, task, kept, entry, promoted)
+}
+
+// architectWorkStands says whether root's architect has not yet been given the work of the entry
+// its phases row names: the row names an entry, and the claim was given an earlier one or none.
+func (e *Engine) architectWorkStands(ctx context.Context, tx pgx.Tx, root record.Issue) (bool, error) {
+	rows, err := e.store.Phases(ctx, tx, root.Key)
+	if err != nil {
+		return false, err
+	}
+	row := record.ArchitectRow(rows)
+	if row.Entry == 0 {
+		return false, nil
+	}
+	project, err := claim.ProjectToken(root.Project)
+	if err != nil {
+		return false, err
+	}
+	token, err := claim.NewToken(project, root.Key, claim.RoleArchitect)
+	if err != nil {
+		return false, err
+	}
+	run, err := e.store.RoleRun(ctx, tx, token, root, claim.RoleArchitect)
+	if err != nil {
+		return false, err
+	}
+	return GivenEntry(run, claim.RoleArchitect) < row.Entry, nil
 }
 
 // architectStartWork is the task a root architect's start carries, derived from the record as it

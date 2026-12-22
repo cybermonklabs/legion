@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -75,7 +76,7 @@ func TestTheBootsReplayOfAppliedTerminalFactsWaitsBehindNoLiveFact(t *testing.T)
 		t.Fatalf("the first replay applied %d facts, want %d", got, len(claims))
 	}
 
-	live, err := pool.BeginTx(context.Background(), pgx.TxOptions{})
+	live, err := pool.BeginTx(pg.InClass(context.Background(), pg.ClassFacts), pgx.TxOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,7 +137,7 @@ func TestTheBootsReplayWaitingInThePoolsQueueIsNotCutForTheWait(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	const budget, held = 500 * time.Millisecond, 1500 * time.Millisecond
-	config, err := store.PoolConfig(testpg.ClonePool(t, "legion_replay_queue_test").Config().ConnString())
+	config, err := pg.PoolConfig(testpg.ClonePool(t, "legion_replay_queue_test").Config().ConnString())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,7 +154,7 @@ func TestTheBootsReplayWaitingInThePoolsQueueIsNotCutForTheWait(t *testing.T) {
 
 	holding, ended := make(chan time.Time, 1), make(chan error, 1)
 	go func() {
-		ended <- store.Transact(store.ForConcurrentWorker(ctx), pool, func(ctx context.Context, tx pgx.Tx) error {
+		ended <- store.Transact(pg.Worker(ctx, pg.ClassSupervise), pool, func(ctx context.Context, tx pgx.Tx) error {
 			holding <- time.Now()
 			_, err := tx.Exec(ctx, "select pg_sleep($1)", held.Seconds())
 			return err
@@ -365,13 +366,13 @@ func TestABootReplaysEveryTerminalFactBeforeItAdmitsAnyHello(t *testing.T) {
 	}
 	results := make(chan acked, n)
 	// The daemon builds its worker stream and answers each hello as its boot runs, which takes what
-	// the machine's load makes it take, so no wait here has a span of its own. The bounds are read
-	// once, here on the test's goroutine before any goroutine of the test starts: answerBy, halfway
-	// to where testwait.Remaining says the test's waits give up, is where the shims stop waiting for
-	// the stream's address and for their hello's answer, and the wait for the shims' answers
-	// (testwait.Receive) gives up only at its margin before the test binary's deadline, after
-	// answerBy. So a hello the daemon never answers fails the test by the shim's own error, and the
-	// two bounds never end at one moment.
+	// the machine's load makes it take, so every wait here takes its bound from testwait. The
+	// bounds are read once, here on the test's goroutine before any goroutine of the test starts:
+	// answerBy, halfway to where testwait.Remaining says the test's waits give up, is where the
+	// shims stop waiting for the stream's address and for their hello's answer. The wait for the
+	// shims' answers (testwait.Receive) begins later, with the same span and a margin no larger, so
+	// it gives up no sooner than Remaining's end, after answerBy. So a hello the daemon never
+	// answers fails the test by the shim's own error, and the two bounds never end at one moment.
 	rem := testwait.Remaining(t)
 	answerBy := time.Now().Add(rem / 2)
 	var said sync.WaitGroup

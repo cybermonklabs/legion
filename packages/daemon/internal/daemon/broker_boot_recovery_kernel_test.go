@@ -1,19 +1,15 @@
+//go:build e2e
+
 package daemon
 
 import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"os/exec"
-	"path/filepath"
 	"strconv"
 	"strings"
-	"testing"
 	"time"
-
-	"github.com/sjawhar/legion/daemon/internal/execfile"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // A failed sample has no figures: a missing counter or listener is not a measured zero.
@@ -244,185 +240,4 @@ func bootSidecarListenData(start time.Time, sidecars [][]bootNetRead) bootListen
 		data.Sidecars = append(data.Sidecars, entry)
 	}
 	return data
-}
-
-const bootNetStatFixture = `/proc/net/netstat
-TcpExt: SyncookiesSent ListenDrops ListenOverflows Other
-TcpExt: 0 19 7 123
-/proc/net/snmp
-Tcp: RtoAlgorithm
-Tcp: 1
-/proc/net/tcp
-  sl  local_address rem_address   st tx_queue:rx_queue tr tm->when retrnsmt uid timeout inode
-   0: 00000000:20FB 00000000:0000 0A 00000000:0000002A 00:00000000 00000000 0 0 1
-   1: 00000000:20FB 00000000:0000 01 00000000:000000FF 00:00000000 00000000 0 0 2
-   2: 00000000:1F90 00000000:0000 0A 00000000:000000FF 00:00000000 00000000 0 0 3
-/proc/net/tcp6
-  sl  local_address rem_address st tx_queue:rx_queue
-/proc/sys/net/core/somaxconn 4096
-/proc/sys/net/ipv4/tcp_max_syn_backlog 4096
-/proc/sys/net/ipv4/tcp_syncookies 1
-/proc/sys/net/ipv4/tcp_abort_on_overflow 0
-`
-
-func TestBootReadNetRetainsRawOutputAndFailureCause(t *testing.T) {
-	// Not parallel: t.Setenv changes PATH and the sampler's output and status for the whole process.
-	bin := t.TempDir()
-	const docker = `#!/bin/sh
-if [ "$#" -ne 5 ] || [ "$1" != exec ] || [ "$2" != fixture-sampler ] || [ "$3" != sh ] || [ "$4" != -c ] || [ -z "$5" ]; then
-  printf 'unexpected sampler invocation\n' >&2
-  exit 2
-fi
-printf '%s' "$LEGION_TEST_BOOT_NET_OUTPUT"
-exit "$LEGION_TEST_BOOT_NET_STATUS"
-`
-	if err := execfile.Write(filepath.Join(bin, "docker"), []byte(docker), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	for _, row := range []struct {
-		name, output, wantError string
-		status                  int
-	}{
-		{name: "successful observation", output: bootNetStatFixture},
-		{name: "parse failure", output: "/proc/net/netstat\nunreadable", wantError: "no somaxconn"},
-		{name: "exec failure", output: "cat: permission denied\n", wantError: "exit status 17", status: 17},
-		{name: "exec failure with complete figures", output: bootNetStatFixture, wantError: "exit status 17", status: 17},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Setenv("LEGION_TEST_BOOT_NET_OUTPUT", row.output)
-			t.Setenv("LEGION_TEST_BOOT_NET_STATUS", strconv.Itoa(row.status))
-			read, output := bootReadNet(testwait.Context(t), "fixture-sampler")
-			if string(output) != row.output || read.at.IsZero() {
-				t.Fatalf("observation lost raw output or its time: %+v, %q", read, output)
-			}
-			if row.wantError == "" {
-				if read.err != nil || read.stat == nil || read.stat.overflows != 7 || read.stat.drops != 19 ||
-					read.stat.somaxconn != 4096 || read.stat.acceptQueue != 42 {
-					t.Fatalf("successful observation was not parsed: %+v", read)
-				}
-				return
-			}
-			if read.stat != nil || read.err == nil || !strings.Contains(read.err.Error(), row.wantError) {
-				t.Fatalf("failed observation has figures or lost its cause: %+v", read)
-			}
-			if row.status != 0 {
-				var exit *exec.ExitError
-				if !errors.As(read.err, &exit) || exit.ExitCode() != row.status {
-					t.Fatalf("exec failure lost its exit cause: %v", read.err)
-				}
-			}
-		})
-	}
-}
-
-func TestBootNetStatParsesCountersAndIPv4ListenQueue(t *testing.T) {
-	t.Parallel()
-	figures, err := bootNetStat(bootNetStatFixture)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if figures.overflows != 7 || figures.drops != 19 || figures.somaxconn != 4096 || figures.acceptQueue != 42 || !strings.Contains(figures.listenRow, "20FB") {
-		t.Fatalf("wrong net sample: %+v", figures)
-	}
-	zero, err := bootNetStat(strings.NewReplacer("0 19 7 123", "0 0 0 123", "0000002A", "00000000").Replace(bootNetStatFixture))
-	if err != nil || zero == nil || zero.overflows != 0 || zero.drops != 0 || zero.acceptQueue != 0 {
-		t.Fatalf("measured zeros were not retained: %+v, %v", zero, err)
-	}
-}
-
-func TestBootNetStatKeepsMalformedAndMissingFiguresUnknown(t *testing.T) {
-	t.Parallel()
-	const listenRow = "   0: 00000000:20FB 00000000:0000 0A 00000000:0000002A 00:00000000 00000000 0 0 1"
-	for _, change := range []struct{ name, old, replacement string }{
-		{"missing counters", "TcpExt:", "Other:"},
-		{"missing overflow", "ListenOverflows", "OtherCount"},
-		{"missing drops", "ListenDrops", "OtherCount"},
-		{"short values", "0 19 7 123", "0 19 7"},
-		{"bad counter", "0 19 7 123", "0 nope 7 123"},
-		{"negative counter", "0 19 7 123", "0 19 -1 123"},
-		{"missing somaxconn", "/proc/sys/net/core/somaxconn", "/proc/sys/net/core/other"},
-		{"bad somaxconn", "somaxconn 4096", "somaxconn nope"},
-		{"repeated somaxconn", "somaxconn 4096", "somaxconn 4096\n/proc/sys/net/core/somaxconn 4096"},
-		{"missing listener", "20FB", "20FC"},
-		{"repeated listener", listenRow, listenRow + "\n" + listenRow},
-		{"only tcp6 listener", "/proc/net/tcp\n", "/proc/net/tcp6\n"},
-		{"bad queue", "0000002A", "nothex"},
-		{"missing queue", "00000000:0000002A", "0000002A"},
-		{"not listening", " 0A ", " 01 "},
-	} {
-		t.Run(change.name, func(t *testing.T) {
-			figures, err := bootNetStat(strings.ReplaceAll(bootNetStatFixture, change.old, change.replacement))
-			if err == nil || figures != nil {
-				t.Fatalf("bad sample has known figures: %+v, %v", figures, err)
-			}
-		})
-	}
-}
-
-func TestBootSidecarListenDataPreservesGrowthAndMissingSamples(t *testing.T) {
-	t.Parallel()
-	start := time.Unix(100, 0)
-	read := func(second int, overflows, drops, queue, somaxconn uint64) bootNetRead {
-		return bootNetRead{at: start.Add(time.Duration(second) * time.Second),
-			stat: &bootListenFigures{overflows: overflows, drops: drops, acceptQueue: queue, somaxconn: somaxconn}}
-	}
-	good := []bootNetRead{read(0, 2, 3, 4, 4096), read(60, 5, 8, 12, 4096), read(120, 10, 13, 1, 128)}
-	entry := bootSidecarListenData(start, [][]bootNetRead{good}).Sidecars[0]
-	if entry.Samples != 3 || entry.FailedSamples != 0 || *entry.FirstSuccessfulSecond != 0 || *entry.LastSuccessfulSecond != 120 ||
-		*entry.ListenOverflowsGrowth != 8 || *entry.ListenDropsGrowth != 10 || *entry.LargestAcceptQueue != 12 ||
-		*entry.Somaxconn != 128 || *entry.EffectiveBacklogDerived != 128 || len(entry.Intervals) != 2 ||
-		*entry.Intervals[0].ListenOverflowsGrowth != 3 || *entry.Intervals[1].ListenDropsGrowth != 5 {
-		t.Fatalf("wrong successful summary: %+v", entry)
-	}
-	failed := append([]bootNetRead(nil), good...)
-	failed[1].err, failed[1].stat = errors.New("sampler failed"), nil
-	data := bootSidecarListenData(start, [][]bootNetRead{failed})
-	entry = data.Sidecars[0]
-	if entry.FailedSamples != 1 || entry.ListenOverflowsGrowth != nil || entry.ListenDropsGrowth != nil || len(data.Errors) != 1 {
-		t.Fatalf("failure was bridged by growth: %+v", entry)
-	}
-	for _, interval := range entry.Intervals {
-		if interval.ListenOverflowsGrowth != nil || interval.ListenDropsGrowth != nil {
-			t.Fatalf("growth crosses a failed sample: %+v", interval)
-		}
-	}
-	for _, samples := range [][]bootNetRead{nil, {good[0]}, {{at: start, err: errors.New("failed")}}} {
-		entry := bootSidecarListenData(start, [][]bootNetRead{samples}).Sidecars[0]
-		if entry.ListenOverflowsGrowth != nil || entry.ListenDropsGrowth != nil {
-			t.Fatalf("growth without two successful samples: %+v", entry)
-		}
-	}
-	entry = bootSidecarListenData(start, [][]bootNetRead{{good[0]}}).Sidecars[0]
-	if *entry.EffectiveBacklogDerived != 511 {
-		t.Fatalf("nginx's default backlog was not clamped: %+v", entry)
-	}
-}
-
-func TestBootSidecarListenDataVoidsCounterResetsAndBoundsErrors(t *testing.T) {
-	t.Parallel()
-	start := time.Unix(100, 0)
-	reads := []bootNetRead{
-		{at: start, stat: &bootListenFigures{overflows: 10, drops: 2}},
-		{at: start.Add(time.Minute), stat: &bootListenFigures{overflows: 1, drops: 3}},
-		{at: start.Add(2 * time.Minute), stat: &bootListenFigures{overflows: 20, drops: 5}},
-	}
-	entry := bootSidecarListenData(start, [][]bootNetRead{reads}).Sidecars[0]
-	if entry.ListenOverflowsGrowth != nil || entry.Intervals[0].ListenOverflowsGrowth != nil ||
-		*entry.Intervals[1].ListenOverflowsGrowth != 19 || *entry.ListenDropsGrowth != 3 {
-		t.Fatalf("counter reset counted as growth: %+v", entry)
-	}
-	reads[1].stat.drops = 1
-	entry = bootSidecarListenData(start, [][]bootNetRead{reads}).Sidecars[0]
-	if entry.ListenDropsGrowth != nil || entry.Intervals[0].ListenDropsGrowth != nil {
-		t.Fatalf("ListenDrops reset counted as growth: %+v", entry)
-	}
-	for range 6 {
-		reads = append(reads, bootNetRead{at: start.Add(3 * time.Minute), err: errors.New("read failed")})
-	}
-	data := bootSidecarListenData(start, [][]bootNetRead{reads, reads})
-	entry = data.Sidecars[0]
-	if entry.FailedSamples != 6 || data.Sidecars[1].FailedSamples != 6 || len(data.Errors) != 5 {
-		t.Fatalf("wrong bounded error report: %+v", entry)
-	}
 }

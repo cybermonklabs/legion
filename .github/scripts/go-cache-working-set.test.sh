@@ -12,7 +12,7 @@
 # and the module zips `end` and `zips` delete.
 #
 # Run from anywhere: .github/scripts/go-cache-working-set.test.sh
-# CI runs it in ci.yaml's test job, after its setup-go.
+# CI runs it as //.github/scripts:go_cache_working_set_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 

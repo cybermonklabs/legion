@@ -1,0 +1,6 @@
+{
+  "name": "client",
+  "scripts": {
+    "test": "bun test --timeout 5000"
+  }
+}

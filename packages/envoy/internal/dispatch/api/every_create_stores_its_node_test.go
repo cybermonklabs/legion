@@ -364,6 +364,8 @@ var postCalls = map[string]postCall{
 	"POST /api/v1/artifacts/{id}/_test/outside-schema":                     noObject,
 	"POST /api/v1/artifacts/{id}/_test/newer-content":                      noObject,
 	"POST /api/v1/artifacts/{id}/_test/emptied-task":                       noObject,
+	"POST /api/v1/artifacts/{id}/_test/stored-version":                     noObject,
+	"POST /api/v1/artifacts/{id}/_test/block-cut":                          noObject,
 	"POST /api/v1/artifacts/{id}/_test/hold-persistence":                   noObject,
 	"POST /api/v1/asks/{id}/answer":                                        noObject,
 	"POST /api/v1/asks/{id}/resolve":                                       noObject,
@@ -387,6 +389,7 @@ var postCalls = map[string]postCall{
 	"POST /api/v1/priorities":                                              noObject,
 	"POST /api/v1/deploys":                                                 noObject,
 	"POST /api/v1/delivery/session-groups":                                 noObject,
+	"POST /api/v1/delivery-rank":                                           noObject, // Reads a rank order across projects; creates no object.
 	"POST /api/v1/credential-requests/{id}/approve":                        noObject,
 	"POST /api/v1/credential-requests/{id}/deny":                           noObject,
 	"POST /api/v1/credential-requests/{id}/dismiss":                        noObject,
@@ -400,6 +403,7 @@ var postCalls = map[string]postCall{
 	"POST /api/v1/issues/{key}/_test/ask-repair":                           noObject,
 	"POST /api/v1/settings/new-issue/_test":                                noObject,
 	"POST /api/v1/writes/_test/slow":                                       noObject,
+	"POST /api/v1/github/_test/age":                                        noObject,
 	"POST /api/v1/markdown/round-trip":                                     noObject,
 	"POST /api/v1/markdown/file-round-trip":                                noObject,
 }

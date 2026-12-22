@@ -5,9 +5,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"log/slog"
+	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -17,8 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -218,7 +217,8 @@ func TestNearCopyChecksRecordACheckNotMadeAndNoneForAnExternalCreate(t *testing.
 }
 
 // gateTermReadWaiting is the backend of this test's database whose term pick (relatedTermsSQL)
-// waits for a lock on search_term_stats, or 0 when none does.
+// waits for a lock on search_term_stats, or 0 when none does. It matches any term pick, the
+// related-item check's too, so it names the gate's only before the gate's pick is cancelled.
 func gateTermReadWaiting(t *testing.T, ctx context.Context, database *store.Store) int {
 	t.Helper()
 	var pid int
@@ -240,11 +240,13 @@ func gateTermReadWaiting(t *testing.T, ctx context.Context, database *store.Stor
 // A read that does not answer names the step it was waiting at. The server clock is held and
 // the test keeps its long statement_timeout so it can cancel the statement itself.
 // It holds search_term_stats, sees the term pick wait for it, and cancels that statement
-// (SQLSTATE 57014, nearCopyBoundHit). It releases the lock before the related-item check needs it.
+// (SQLSTATE 57014, nearCopyBoundHit). It releases the lock once the cancelled term pick has
+// ended; the related-item check's term pick waits for the lock until then.
 func TestNearCopyChecksRecordTheStepAReadWaitedAt(t *testing.T) {
 	t.Parallel()
+	trace := &statementTrace{}
 	handler, database, _ := newTestServer(t, testServerOptions{
-		clock: clocktest.Held(), duplicateBound: nearCopyVerdictBound(t),
+		clock: clocktest.Held(), duplicateBound: nearCopyVerdictBound(t), tracer: trace,
 	})
 	createDuplicateTestProject(t, handler, "STEP")
 	lockTx, err := database.Pool.Begin(context.Background())
@@ -255,6 +257,7 @@ func TestNearCopyChecksRecordTheStepAReadWaitedAt(t *testing.T) {
 	if _, err := lockTx.Exec(context.Background(), "lock table search_term_stats in access exclusive mode"); err != nil {
 		t.Fatalf("lock search_term_stats: %v", err)
 	}
+	mark := len(trace.recorded())
 	answered := createIssueOnTheSide(t, handler, map[string]any{
 		"project": "STEP", "title": "Astrolabe calibration drifts after a reseat", "spec": duplicateSpecAstrolabe,
 	})
@@ -267,11 +270,15 @@ func TestNearCopyChecksRecordTheStepAReadWaitedAt(t *testing.T) {
 	if err := database.Pool.QueryRow(ctx, `select pg_cancel_backend($1)`, reader).Scan(&cancelled); err != nil || !cancelled {
 		t.Fatalf("cancel the gate's term pick on backend %d: cancelled %t, %v", reader, cancelled, err)
 	}
-	// The lock is let go only once the cancelled statement waits no more, so the read cannot take
-	// the lock and answer instead.
-	testwait.Until(t, "the cancelled term pick to stop waiting", func() (int, bool) {
-		pid := gateTermReadWaiting(t, ctx, database)
-		return pid, pid != reader
+	// The lock is let go only once the cancelled statement has ended, so the read cannot take
+	// the lock and answer instead. The test waits for that statement's end (statementTrace), not
+	// for its backend to stop waiting: the related-item check's term pick can take the same backend
+	// back from the pool and wait on the same lock, and it waits until the lock is let go.
+	testwait.Until(t, "the cancelled term pick to end", func() (string, bool) {
+		ended := slices.ContainsFunc(trace.recorded()[mark:], func(event statementTraceEvent) bool {
+			return event.ended && event.err != nil && int(event.pid) == reader && event.sql == relatedTermsSQL
+		})
+		return fmt.Sprintf("the term pick on backend %d has ended with an error: %t", reader, ended), ended
 	})
 	if err := lockTx.Rollback(context.Background()); err != nil {
 		t.Fatalf("release search_term_stats: %v", err)
@@ -701,8 +708,9 @@ func TestNearCopyChecksAWriteThatFindsItsOwnRowHasLanded(t *testing.T) {
 // A create's row that cannot be written for a reason no retry cures is logged and dropped: the
 // create still answers 201 and stands, with no row and no retry.
 func TestNearCopyChecksARowThatCannotBeWrittenIsLoggedAndTheCreateStands(t *testing.T) {
-	// Not parallel: it swaps the default logger.
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	t.Parallel()
+	logs, logger := serverLog()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{logger: logger})
 	createDuplicateTestProject(t, handler, "TEST")
 	for _, statement := range []string{
 		`create function near_copy_checks_refuse_rows() returns trigger language plpgsql as $$
@@ -714,8 +722,6 @@ func TestNearCopyChecksARowThatCannotBeWrittenIsLoggedAndTheCreateStands(t *test
 			t.Fatalf("make near_copy_checks refuse every row: %v", err)
 		}
 	}
-	logs := &storetest.LockedLog{}
-	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
 
 	created := requireCreatedIssue(t, createIssueRequest(t, handler, map[string]any{
 		"project": "TEST", "title": "Orchard pickers cannot log a crate", "spec": duplicateSpecHarvest,

@@ -19,8 +19,7 @@
 // with no go.sum of this module to read.
 //
 // What it answers is what Cloud Storage and IAM answer, in the fields and the JSON types a client
-// reads, as the fixtures in testdata hold them (testdata/README.md says where each came from). What
-// it checks, as they do:
+// reads. What it checks, as they do:
 //
 //   - An object is visible to a list, a metadata read and a download only once its upload
 //     completed: its bytes go to a temporary file, which is renamed into place once the last byte
@@ -145,7 +144,7 @@ type Request struct {
 
 // Server is the double, an http.Handler. New makes one, and Serve serves it on a listener the
 // caller holds: a test passes a loopback listener from the module's own helper
-// (testnats.ListenLoopback), and cmd/fakegcs one it binds itself.
+// (testport.ListenLoopback), and cmd/fakegcs one it binds itself.
 //
 // Its fault switches are for tests of the cache's and the fetch's own refusals: FailUpload and
 // FailDelete make a later request answer an error, HoldNext stops an upload before its object
@@ -513,7 +512,7 @@ func (r *Running) Wait() error {
 
 // Close stops the double: it ends every request's context, then stops the server with Shutdown, on
 // a context already ended so that it waits for no request, before Close, so that no handler starts
-// on a connection the stop closed after reading its request's headers (docs/testing.md, "A fake HTTP
+// on a connection the stop closed after reading its request's headers (docs/testing/a-fake-http-server-whose-client-gives-up-on-requests.md, "A fake HTTP
 // server whose client gives up on requests"), and waits for the serving goroutine to return.
 func (r *Running) Close() error {
 	r.cancel()

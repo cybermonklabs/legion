@@ -13,8 +13,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/nettimeout"
-	"github.com/sjawhar/envoy/internal/serverwait"
 )
 
 // Delivery is one attempt GitHub recorded for the App's webhook
@@ -32,57 +32,93 @@ type Delivery struct {
 	RepositoryID int64  `json:"repository_id"`
 }
 
-// Deliveries lists every attempt the App webhook made at or after since, newest first, whatever
-// its status: GitHub's own redelivery script needs them all, since a GUID with an OK attempt is
+// DeliveryPage is one page of the App webhook's attempts, newest first, and the link of the page
+// after it, empty at the last page.
+type DeliveryPage struct {
+	Attempts []Delivery
+	Next     string
+}
+
+// deliveriesPath is the App webhook's listing, under the client's API base.
+const deliveriesPath = "/app/hook/deliveries"
+
+// deliveriesPerPage is GitHub's largest page of the listing.
+const deliveriesPerPage = 100
+
+// ErrPageLink is a page link DeliveryPage does not follow: one it cannot parse, one that names
+// anything but the deliveries listing at the client's own API origin, or one that names no cursor.
+var ErrPageLink = errors.New("not a link to this API's webhook delivery listing")
+
+// DeliveryPage reads one page of up to 100 attempts the App webhook made, newest first, whatever
+// their status: GitHub's own redelivery script needs them all, since a GUID with an OK attempt is
 // delivered whatever its failures, and GitHub's status=failure filter takes only status codes from
-// 400 to 599, which leaves out an attempt that got no HTTP answer. It follows the Link header's
-// cursor from page to page and stops at the first attempt older than since. GitHub keeps three
-// days of attempts; nothing older is listed whatever since says. A rate-limited answer is a
-// *RateLimitError. before, when set, runs ahead of each page's request, and its error ends the
-// listing: the sweep uses it to check a shared rate limit before every request.
-func (c *Client) Deliveries(ctx context.Context, since time.Time, before func() error) ([]Delivery, error) {
+// 400 to 599, which leaves out an attempt that got no HTTP answer. It reads the first page when
+// link is empty, and otherwise the page at the cursor link names, as an earlier page's Next gave
+// it. A caller may have kept the link since, and the page is read with the App's JWT, so a link
+// that names anything but the deliveries listing at the client's API origin, or names no cursor, is
+// refused as ErrPageLink before any request. The request is never the link itself: it is the
+// listing's own path with the link's cursor, as every listing reads the page a Link names. Next is
+// that request for the cursor of the next page GitHub's Link names. GitHub keeps three days of
+// attempts. A rate-limited answer is a *RateLimitError, and any other answer but 200 a
+// *StatusError, so a caller tells GitHub's refusal of a link from a failure of the network.
+func (c *Client) DeliveryPage(ctx context.Context, link string) (DeliveryPage, error) {
 	if c == nil {
-		return nil, ErrNoAppKey
+		return DeliveryPage{}, ErrNoAppKey
 	}
-	var listed []Delivery
-	target := c.base + "/app/hook/deliveries?per_page=100"
-	for target != "" {
-		if before != nil {
-			if err := before(); err != nil {
-				return nil, err
-			}
-		}
-		jwt, err := c.appJWT()
-		if err != nil {
-			return nil, err
-		}
-		body, status, header, err := c.request(ctx, c.appScope, http.MethodGet, target, "Bearer "+jwt, mediaTypeJSON, "", nil, responseLimit)
-		if err != nil {
-			return nil, err
-		}
-		if limited := rateLimitAt(status, header, body, c.limitNow()); limited != nil {
-			return nil, limited
-		}
-		if status != http.StatusOK {
-			return nil, fmt.Errorf("GET %s: %s", ShownBody(target), StatusText(status, body))
-		}
-		next, err := nextLink(header.Get("Link"), c.base)
-		if err != nil {
-			return nil, err
-		}
-		var page []Delivery
-		if err := json.Unmarshal(body, &page); err != nil {
-			return nil, fmt.Errorf("decode webhook deliveries: %w", ShownErr(err))
-		}
-		for _, delivery := range page {
-			if delivery.DeliveredAt.Before(since) {
-				return listed, nil
-			}
-			listed = append(listed, delivery)
-		}
-		target = next
+	target, q, err := c.pageTarget(deliveriesPath, deliveriesPerPage)
+	if err != nil {
+		return DeliveryPage{}, err
 	}
-	return listed, nil
+	if link != "" {
+		cursor, err := c.deliveriesCursor(link)
+		if err != nil {
+			return DeliveryPage{}, err
+		}
+		q.Set("cursor", cursor)
+	}
+	target.RawQuery = q.Encode()
+	jwt, err := c.appJWT()
+	if err != nil {
+		return DeliveryPage{}, err
+	}
+	body, status, _, response, err := c.readListPage(ctx, jwt, target.String(), restOptions{scope: c.appScope}, nil)
+	if err != nil {
+		return DeliveryPage{}, err
+	}
+	if status != http.StatusOK {
+		return DeliveryPage{}, fmt.Errorf("GET %s: %w", ShownBody(target.String()), &StatusError{Status: status, Body: string(body)})
+	}
+	var page DeliveryPage
+	next, err := c.checkPageRelation(response.Header, "next")
+	if err != nil {
+		return DeliveryPage{}, err
+	}
+	if next {
+		if response.Cursor == "" {
+			return DeliveryPage{}, errors.New("the next page link names no cursor")
+		}
+		q.Set("cursor", response.Cursor)
+		target.RawQuery = q.Encode()
+		page.Next = target.String()
+	}
+	if err := json.Unmarshal(body, &page.Attempts); err != nil {
+		return DeliveryPage{}, fmt.Errorf("decode webhook deliveries: %w", ShownErr(err))
+	}
+	return page, nil
+}
+
+// deliveriesCursor is the cursor link names, refused as ErrPageLink naming the link unless the
+// link names the deliveries listing at the client's API origin and base path, and a cursor.
+func (c *Client) deliveriesCursor(link string) (string, error) {
+	parsed, err := url.Parse(link)
+	if err != nil || !c.isAPIOrigin(parsed) || parsed.Path != strings.TrimSuffix(c.apiOrigin.Path, "/")+deliveriesPath {
+		return "", fmt.Errorf("%w: %q", ErrPageLink, ShownBody(link))
+	}
+	cursor := parsed.Query().Get("cursor")
+	if cursor == "" {
+		return "", fmt.Errorf("%w: %q names no cursor", ErrPageLink, ShownBody(link))
+	}
+	return cursor, nil
 }
 
 // ErrNoDelivery is GitHub's 404 for a redelivery request: it no longer has the delivery (GitHub
@@ -102,12 +138,9 @@ func (c *Client) Redeliver(ctx context.Context, deliveryID int64) error {
 		return err
 	}
 	target := c.base + "/app/hook/deliveries/" + strconv.FormatInt(deliveryID, 10) + "/attempts"
-	body, status, header, err := c.request(ctx, c.appScope, http.MethodPost, target, "Bearer "+jwt, mediaTypeJSON, "", nil, responseLimit)
+	body, status, _, err := c.readREST(ctx, http.MethodPost, target, jwt, restOptions{scope: c.appScope})
 	if err != nil {
 		return err
-	}
-	if limited := rateLimitAt(status, header, body, c.limitNow()); limited != nil {
-		return limited
 	}
 	if status == http.StatusNotFound {
 		return fmt.Errorf("POST %s: status %d: %w", ShownBody(target), status, ErrNoDelivery)
@@ -126,7 +159,7 @@ func (c *Client) Redeliver(ctx context.Context, deliveryID int64) error {
 // it only at a status other than 2xx, as StatusText does: a 2xx body is the data the request asked
 // for, which can be a private repository's, and the text reaches GET /healthz as a cause however a
 // loop wraps it. At a 2xx the text carries wording in Body's place, whoever builds the error:
-// GitHub's wording of the limit, which answeredLimit alone sets, leaving Body empty there.
+// GitHub's limit wording or headers, leaving Body empty there.
 //
 // A held error is a limit already recorded for Scope in the limits every process shares
 // (Limits): the request was never sent, Status and Body are empty, Wait is what the recorded
@@ -143,8 +176,7 @@ type RateLimitError struct {
 	Scope    string
 	Held     bool
 	Recorded time.Time
-	// wording is GitHub's wording of a limit answered at a 2xx status (graphQLLimitWording),
-	// which answeredLimit alone sets.
+	// Wording from the provider's GraphQL error envelope or headers, never from query data.
 	wording string
 }
 
@@ -168,7 +200,7 @@ func limitAnswered(status int, wait time.Duration) string {
 
 // Message is the `message` of Body, the JSON GitHub answers a refused request with, and "" for a
 // body that is not JSON or names none, as a held error's empty Body does, and so does the empty
-// Body of a 2xx limit that answeredLimit built (responseMessage).
+// Body of a 2xx GraphQL limit (responseMessage).
 func (e *RateLimitError) Message() string {
 	return responseMessage([]byte(e.Body))
 }
@@ -182,49 +214,24 @@ func AsRateLimit(err error) (*RateLimitError, bool) {
 	return limited, ok
 }
 
-// RateLimit reads a rate-limited answer, as GitHub's REST rate-limit documentation describes one:
-// a 429, or a 403 with no requests remaining, a Retry-After, or a message naming a rate limit
-// (any other 403 is a refusal of that request). The wait is Retry-After's, in seconds or as an
-// HTTP date, else the time until x-ratelimit-reset when no requests remain, else the one minute
-// GitHub asks for when it gives neither (rateLimitWait). Exported so other GitHub-calling packages
-// (delivery's reconcile) can reuse the same detection this client already has, instead of treating
-// every non-2xx the same. The wait is read against time.Now; a Client reads it against its own
-// clock (WithRateLimitClock, rateLimitAt).
+// RateLimit reads a GitHub REST rate limit and its wait against the wall clock.
+// A Client uses its own clock instead.
 func RateLimit(status int, header http.Header, body []byte) *RateLimitError {
 	return rateLimitAt(status, header, body, time.Now())
 }
 
 // rateLimitAt is RateLimit with the wait read against now.
 func rateLimitAt(status int, header http.Header, body []byte, now time.Time) *RateLimitError {
-	if status != http.StatusTooManyRequests && status != http.StatusForbidden {
+	kind, wait := githubrate.ClassifyLimit(status, header, body, now)
+	if kind == githubrate.NoLimit {
 		return nil
 	}
-	exhausted := header.Get("X-Ratelimit-Remaining") == "0"
-	if status == http.StatusForbidden && header.Get("Retry-After") == "" && !exhausted && !containsFold(body, rateLimitPhrase) {
-		return nil
-	}
-	return answeredLimit(status, header, body, now)
+	return &RateLimitError{Status: status, Wait: wait, Body: string(body)}
 }
 
-// answeredLimit is the RateLimitError of a limit GitHub answered with status, header and body, its
-// wait read against now, and the one constructor of such an error (RateLimit, GraphQLRateLimit).
-// Its Body is body, GitHub's refusal, at every status but a 2xx, and at a 2xx it is empty and
-// wording is GitHub's wording of the limit read from the envelope around the data or from header
-// (graphQLLimitWording), since such a body is the data the request asked for and no text of the
-// error may carry it.
-func answeredLimit(status int, header http.Header, body []byte, now time.Time) *RateLimitError {
-	limited := &RateLimitError{Status: status, Wait: rateLimitWait(header, now)}
-	if status/100 == 2 {
-		limited.wording = graphQLLimitWording(header, body)
-	} else {
-		limited.Body = string(body)
-	}
-	return limited
-}
-
-// GraphQLRateLimit reads a rate-limited answer to a GraphQL query, which GitHub spells several
-// ways and none of them the way it spells a rate-limited REST call, and says which of GitHub's
-// two limits it is. A query past its installation's primary GraphQL budget is answered HTTP 200
+// GraphQLRateLimit reads whether the response asks Dispatch to wait before the next query and
+// whether that wait is secondary. A delivered answer can ask for a wait without being refused.
+// A query past its installation's primary GraphQL budget is answered HTTP 200
 // with an `errors` entry of type RATE_LIMITED and a null `data`, so a caller reading the status
 // alone sees a good answer and a caller reading `data` alone sees an empty one. The request that
 // spends the last point is answered with its data and `x-ratelimit-remaining: 0`. A secondary
@@ -232,21 +239,21 @@ func answeredLimit(status int, header http.Header, body []byte, now time.Time) *
 // with a `retry-after` header, or with GitHub's wording about a secondary rate limit and no
 // header at all. That wording comes in an `errors` entry, and at 403 in the REST-shaped body
 // whose top-level `message` carries it, which GitHub answers a query with as readily as it
-// answers a REST call with one (graphQLLimitErrors).
+// answers a REST call with one.
 //
 // Every one of them is read here, at either status, and the wait is Retry-After's when GitHub
 // gives one, else the time until x-ratelimit-reset when no requests remain, else the minute GitHub
-// asks for when it gives neither (rateLimitWait).
+// asks for when it gives neither (githubrate.LimitWait).
 //
-// RateLimit reads the answer first: it covers the two statuses GitHub answers a REST-style
-// limit with, 403 and 429, and answers nil at every other status, 200 among them. What it
-// cannot see is a limit GitHub spells in the envelope alone -- the RATE_LIMITED entry, or the
-// secondary wording with no header beside it -- so the error is built here, once, for an answer
-// it read as no limit that the query's own signals say is one. A header alone counts only at
+// githubrate.ClassifyLimit reads the answer first: it covers the two statuses GitHub answers a
+// REST-style limit with, 403 and 429, and reads no limit at every other status, 200 among them.
+// What it cannot see is a limit GitHub spells in the envelope alone -- the RATE_LIMITED
+// entry, or the secondary wording with no header beside it -- so the error is built here for an
+// answer it read as no limit that the query's own signals say is one. A header alone counts only at
 // 200, the status GitHub answers the query itself with: at any other status GitHub is refusing
 // the request rather than answering it, and the headers on that refusal say nothing about the
-// budget. Either way answeredLimit builds the error, so a limit read in a 200 has an empty Body
-// and a text that carries GitHub's wording of the limit and nothing of the query's data.
+// budget. A limit read in a 200 has an empty Body and a text that carries GitHub's wording of
+// the limit and nothing of the query's data.
 //
 // Nothing here is read from a repository's own data. The answer to a query is the data GitHub
 // holds, and that data is the names people give their check runs and their pull requests: a body
@@ -258,149 +265,110 @@ func answeredLimit(status int, header http.Header, body []byte, now time.Time) *
 //
 // secondary tells the two limits apart, which the caller records under different scopes
 // (Client.GraphQL): GitHub budgets each installation's GraphQL points apart from its REST calls,
-// while the secondary limits are shared between the two. GitHub's own wording decides it wherever
-// the answer carries it, since GitHub writes that sentence for nothing else; then the two
-// statements that the primary budget is spent, the RATE_LIMITED entry and no requests remaining;
-// and a `retry-after`, or the 429 GitHub answers too many requests with, where neither of those
-// says the budget is spent.
+// while the secondary limits are shared between the two. GitHub's own wording in the envelope makes
+// the limit secondary wherever the answer carries it, since GitHub writes that sentence for nothing
+// else. Otherwise, for an answer githubrate.ClassifyLimit reads as a limit, its kind decides, as it
+// does for the rate counter (githubrate.Counter), unless a RATE_LIMITED entry says the GraphQL
+// budget is spent, which the classifier cannot read. For an answer it does not read, the two
+// statements that the primary budget is spent, the RATE_LIMITED entry and no requests remaining,
+// make it primary, and a `retry-after` at 200 makes it secondary.
 func GraphQLRateLimit(status int, header http.Header, body []byte) (limited *RateLimitError, secondary bool) {
 	return graphQLRateLimitAt(status, header, body, time.Now())
 }
 
 // graphQLRateLimitAt is GraphQLRateLimit with the wait read against now.
-func graphQLRateLimitAt(status int, header http.Header, body []byte, now time.Time) (limited *RateLimitError, secondary bool) {
-	spent, worded := graphQLLimitErrors(body)
+func graphQLRateLimitAt(status int, header http.Header, body []byte, now time.Time) (*RateLimitError, bool) {
+	return readGraphQLLimitEvidence(body, status/100 == 2).pacingLimit(status, header, body, now)
+}
+
+func (e graphQLLimitEvidence) pacingLimit(status int, header http.Header, body []byte, now time.Time) (limited *RateLimitError, secondary bool) {
+	spent, worded := e.kind == githubrate.PrimaryLimit, e.kind == githubrate.SecondaryLimit
+	if kind, wait := githubrate.ClassifyLimit(status, header, body, now); kind != githubrate.NoLimit {
+		return &RateLimitError{Status: status, Wait: wait, Body: string(body)}, worded || (kind == githubrate.SecondaryLimit && !spent)
+	}
 	exhausted := header.Get("X-Ratelimit-Remaining") == "0"
 	retryAfter := header.Get("Retry-After") != ""
-	limited = rateLimitAt(status, header, body, now)
-	if limited == nil {
-		if !spent && !worded && (status != http.StatusOK || (!exhausted && !retryAfter)) {
-			return nil, false
-		}
-		limited = answeredLimit(status, header, body, now)
+	if !spent && !worded && (status != http.StatusOK || (!exhausted && !retryAfter)) {
+		return nil, false
+	}
+	limited = &RateLimitError{Status: status, Wait: githubrate.LimitWait(header, now)}
+	if status/100 == 2 {
+		limited.wording = e.limitWording(header)
+	} else {
+		limited.Body = string(body)
 	}
 	switch {
 	case worded:
 		return limited, true
 	case spent || exhausted:
 		return limited, false
-	default:
-		return limited, retryAfter || status == http.StatusTooManyRequests
+	default: // a Retry-After at 200, the one way past the check above with neither of those
+		return limited, true
 	}
 }
 
-// graphQLLimitErrors reads a GraphQL answer for the two things GitHub says a rate limit with in
-// its own envelope: an entry of `errors` whose type is RATE_LIMITED, which is the installation's
-// GraphQL budget spent, and GitHub's secondary-limit wording, "You have exceeded a secondary rate
-// limit", which is all a secondary limit gives when it comes with no header and no error type.
-// The wording is read from an entry's message and from the body's own top-level `message`,
-// because GitHub answers a secondary limit at 403 with the REST-shaped body that carries it
-// there and no `errors` at all, and a reader of the entries alone takes such an answer for the
-// installation's spent GraphQL budget and records it under the wrong scope. It is matched on the
-// phrase alone, since GitHub has worded the rest of the sentence more than one way.
-//
-// `data` is a repository's own, and is read for neither: a body that is not the envelope at all
-// -- which cannot be a 200 from GitHub's GraphQL endpoint -- holds no such entry and no such
-// message, and is no limit, so the caller's own decode reports it as the malformed answer it is.
-//
-// The bytes are searched for the two before the body is parsed at all, because every good
-// answer comes through here and a good answer is a page of up to the megabyte this client
-// reads. A body neither of them is anywhere in holds no such entry and no such message, and a
-// body one of them is in is parsed, since only GitHub's own envelope says whether GitHub wrote
-// the words or a repository did.
-func graphQLLimitErrors(body []byte) (spent, secondary bool) {
-	answer, ok := readLimitEnvelope(body)
-	if !ok {
-		return false, false
+type graphQLLimitEvidence struct {
+	kind    githubrate.LimitKind
+	wording string
+}
+
+// Decode only when there is a possible rate-limit marker, and classify only the provider's
+// error envelope. A repository can name those same markers under data.
+func readGraphQLLimitEvidence(body []byte, keepWording bool) graphQLLimitEvidence {
+	if !bytes.Contains(body, []byte(graphQLRateLimitedType)) && !githubrate.NamesSecondaryLimit(body) {
+		return graphQLLimitEvidence{}
 	}
-	// The message and the entries of one answer are a handful of short strings, which this
-	// copies to search; the megabyte of data beside them is what the check before the parse
-	// spares.
-	secondary = secondaryWording(answer.Message)
-	for _, entry := range answer.Errors {
-		spent = spent || entry.spent()
-		secondary = secondary || secondaryWording(entry.Message)
+	var envelope struct {
+		Message string `json:"message"`
+		Errors  []struct {
+			Type    string `json:"type"`
+			Message string `json:"message"`
+		} `json:"errors"`
 	}
-	return spent, secondary
-}
-
-// limitEnvelope is GitHub's own envelope of an answer, the whole of what is read from a body a
-// GraphQL limit may be spelled in: the top-level message of the body GitHub refuses a request
-// with, which no answer to a query carries, and the entries of `errors`. A repository's own data
-// is under `data` and is read for nothing.
-type limitEnvelope struct {
-	Message string       `json:"message"`
-	Errors  []limitEntry `json:"errors"`
-}
-
-// limitEntry is one entry of an answer's `errors`.
-type limitEntry struct {
-	Type    string `json:"type"`
-	Message string `json:"message"`
-}
-
-// spent is whether the entry says the installation's GraphQL budget is spent: its type is
-// RATE_LIMITED.
-func (e limitEntry) spent() bool { return e.Type == "RATE_LIMITED" }
-
-// secondaryWording is whether message, an entry's or the envelope's own, holds GitHub's wording of
-// a secondary limit.
-func secondaryWording(message string) bool {
-	return containsFold([]byte(message), secondaryRateLimitPhrase)
-}
-
-// readLimitEnvelope parses body's envelope when GitHub's RATE_LIMITED type or its secondary-limit
-// phrase is anywhere in it (graphQLLimitErrors), and answers false for a body that holds neither
-// or is no JSON.
-func readLimitEnvelope(body []byte) (limitEnvelope, bool) {
-	if !bytes.Contains(body, graphQLRateLimitedType) && !containsFold(body, secondaryRateLimitPhrase) {
-		return limitEnvelope{}, false
+	if json.Unmarshal(body, &envelope) != nil {
+		return graphQLLimitEvidence{}
 	}
-	var answer limitEnvelope
-	if err := json.Unmarshal(body, &answer); err != nil {
-		return limitEnvelope{}, false
-	}
-	return answer, true
-}
-
-// graphQLLimitWording is GitHub's own wording of a limit it answered a query with at a 2xx status:
-// the wording answeredLimit gives that limit's RateLimitError in place of the answer's body, which
-// is the query's data, and so the detail of every text the error or the client's note of it makes.
-// It is what of the envelope names the limit, read where GitHub's type or phrase for a limit is
-// anywhere in the body (readLimitEnvelope): the top-level message where it holds GitHub's
-// secondary-limit wording, and each `errors` entry of type RATE_LIMITED or whose message holds that
-// wording, as "<type>: <message>", joined by "; ". Any other entry -- an error GitHub answers
-// beside its data, about a repository the query names -- is not the limit, and a cause that named
-// it would name another failure than the one the request met. Where nothing names the limit --
-// the answer that spends the last point carries its data and no error, and the type or phrase can
-// be in that data -- it names the limit by the headers GitHub read it from instead,
-// X-RateLimit-Remaining, X-RateLimit-Reset and Retry-After, each "<name>: <value>" as GitHub sent
-// it, joined the same way. Nothing of `data` is read.
-func graphQLLimitWording(header http.Header, body []byte) string {
+	var evidence graphQLLimitEvidence
 	var parts []string
-	if answer, ok := readLimitEnvelope(body); ok {
-		if secondaryWording(answer.Message) {
-			parts = append(parts, answer.Message)
-		}
-		for _, entry := range answer.Errors {
-			if !entry.spent() && !secondaryWording(entry.Message) {
-				continue
-			}
-			switch {
-			case entry.Type != "" && entry.Message != "":
-				parts = append(parts, entry.Type+": "+entry.Message)
-			case entry.Type != "":
-				parts = append(parts, entry.Type)
-			default:
-				parts = append(parts, entry.Message)
-			}
+	if githubrate.NamesSecondaryLimit([]byte(envelope.Message)) {
+		evidence.kind = githubrate.SecondaryLimit
+		if keepWording {
+			parts = append(parts, envelope.Message)
 		}
 	}
-	if len(parts) == 0 {
-		for _, name := range limitHeaders {
-			if value := header.Get(name); value != "" {
-				parts = append(parts, name+": "+value)
-			}
+	for _, entry := range envelope.Errors {
+		secondary := githubrate.NamesSecondaryLimit([]byte(entry.Message))
+		spent := entry.Type == graphQLRateLimitedType
+		switch {
+		case secondary:
+			evidence.kind = githubrate.SecondaryLimit
+		case spent && evidence.kind == githubrate.NoLimit:
+			evidence.kind = githubrate.PrimaryLimit
+		}
+		if !keepWording || (!spent && !secondary) {
+			continue
+		}
+		switch {
+		case entry.Type != "" && entry.Message != "":
+			parts = append(parts, entry.Type+": "+entry.Message)
+		case entry.Type != "":
+			parts = append(parts, entry.Type)
+		default:
+			parts = append(parts, entry.Message)
+		}
+	}
+	evidence.wording = strings.Join(parts, "; ")
+	return evidence
+}
+
+func (e graphQLLimitEvidence) limitWording(header http.Header) string {
+	if e.wording != "" {
+		return e.wording
+	}
+	var parts []string
+	for _, name := range limitHeaders {
+		if value := header.Get(name); value != "" {
+			parts = append(parts, name+": "+value)
 		}
 	}
 	return strings.Join(parts, "; ")
@@ -410,47 +378,7 @@ func graphQLLimitWording(header http.Header, body []byte) string {
 // them.
 var limitHeaders = []string{"X-RateLimit-Remaining", "X-RateLimit-Reset", "Retry-After"}
 
-// What the readers above look for: the two phrases GitHub writes in a sentence of its own
-// wording, each lower case and each matched in whatever case it is spelled, and the enum an
-// errors entry carries verbatim.
-var (
-	rateLimitPhrase          = []byte("rate limit")
-	secondaryRateLimitPhrase = []byte("secondary rate limit")
-	graphQLRateLimitedType   = []byte("RATE_LIMITED")
-)
-
-// containsFold reports whether body holds phrase, which must be lower-case ASCII, in whatever
-// case it is written, and copies nothing. Every answer a limit is read from runs through it,
-// most of them good ones of up to this client's megabyte, and bytes.ToLower over such a body
-// allocated and copied the whole of it to find a phrase that is almost never there. The body is
-// scanned for the phrase's first byte in either case instead and only those windows compared,
-// which on a megabyte of answer measured about half the time the copy alone took.
-func containsFold(body, phrase []byte) bool {
-	first := string([]byte{phrase[0], phrase[0] - 'a' + 'A'})
-	for from := 0; from+len(phrase) <= len(body); from++ {
-		at := bytes.IndexAny(body[from:len(body)-len(phrase)+1], first)
-		if at < 0 {
-			return false
-		}
-		from += at
-		if bytes.EqualFold(body[from:from+len(phrase)], phrase) {
-			return true
-		}
-	}
-	return false
-}
-
-// rateLimitWait is how long GitHub asks for before the next request under a limit it answered
-// with, read at now through serverwait.Read, else the one minute GitHub asks for when the answer
-// names no wait. Client.request records it in github_rate_limits under the call's scope, so a wait
-// of an hour stops every Dispatch process's calls under that scope for that hour: every App-JWT
-// call, for a limit an App-JWT call met.
-func rateLimitWait(header http.Header, now time.Time) time.Duration {
-	if wait, named := serverwait.Read(header, now); named {
-		return wait
-	}
-	return time.Minute
-}
+const graphQLRateLimitedType = "RATE_LIMITED"
 
 // limitNow is the moment the client reads a rate-limited answer's wait against: limitClock's
 // reading.
@@ -483,10 +411,10 @@ const shownBodyRunes = 512
 // ShownBody is body, text GitHub gave, as a line or an error shows it: whole where it is at most
 // shownBodyRunes runes long, and otherwise its first shownBodyRunes runes and `… (<n> bytes)`, n
 // the length of the whole body. A line that logs an error writes the error's text whole, and a
-// body may be as long as a response may be (responseLimit, 1 MiB), which put 1,048,697 bytes into
-// one field of a WARN line (review of cybermonklabs/legion#4209 at def907052c, H3). So the errors
-// of this package cut each text of GitHub's once, where it enters an error, and n is the size of
-// the text that was cut:
+// body may be as long as its call's bound (1 MiB by responseLimit, 16 MiB for a token mint or a
+// polled read), which put 1,048,697 bytes into one field of a WARN line. So the errors of this
+// package cut each text of GitHub's once, where it enters an error, and n is the size of the text
+// that was cut:
 //
 //   - A refusal's body is cut alone, with the body's size. Every error of this package whose text
 //     holds a body GitHub answered holds it as this shows it (withBody). A reader that finds the
@@ -499,9 +427,7 @@ const shownBodyRunes = 512
 //     line the cause quotes is cut with the cause's text, with the size of the cause's text.
 //   - Any other error that quotes GitHub's text, such as a bucket error that quotes a key
 //     (redeliver's bucketErr), is cut whole, with the size of its text (ShownErr).
-//   - A request's target, which a status error names, is cut alone, with the target's size. So is
-//     a next page link in nextLink's refusal. A target holds names Dispatch keeps and text GitHub
-//     gave (a next page link).
+//   - A request target or a rejected pagination link is cut alone, with its size.
 //   - A time parse error, a JSON type error or a transport error whose text is still longer than
 //     shownErrMost (4,414 bytes) after the cuts above is cut whole, with the size of that text
 //     (ShownErr).
@@ -688,72 +614,19 @@ func withBody[Body string | []byte](head string, body Body) string {
 	return head + ": " + ShownBody(body)
 }
 
-// CheckResponse turns a response's status/header/body into an error only when status is not 200:
-// RateLimit's own *RateLimitError when the response is a GitHub rate limit, else a *StatusError
-// carrying the status and the raw body. Factors the identical "check rate limit, then check
-// status" three lines delivery's GitHub fetchers (github_prs.go, github_runs.go, client.go's own
-// ListInstallationRepositoriesByID) all repeated at every call site. A rate limit's wait is read
-// against time.Now; the client's own reads take it against its clock (checkResponseAt,
-// limitNow).
+// CheckResponse turns a raw response into a *RateLimitError or *StatusError when
+// GitHub returns a status other than 200. It reads rate-limit waits against time.Now.
 func CheckResponse(status int, header http.Header, body []byte) error {
-	return checkResponseAt(status, header, body, time.Now())
+	if limited := RateLimit(status, header, body); limited != nil {
+		return limited
+	}
+	return checkStatus(status, body)
 }
 
-// checkResponseAt is CheckResponse with a rate limit's wait read against now.
-func checkResponseAt(status int, header http.Header, body []byte, now time.Time) error {
+// checkStatus checks a response that has already been classified for rate limits.
+func checkStatus(status int, body []byte) error {
 	if status == http.StatusOK {
 		return nil
 	}
-	if limited := rateLimitAt(status, header, body, now); limited != nil {
-		return limited
-	}
 	return &StatusError{Status: status, Body: string(body)}
-}
-
-// nextLinkMaxBytes is the longest next page link nextLink follows. GitHub's links of the deliveries
-// listing are about a hundred bytes. A link is GitHub's text, and once followed it is the target of
-// the next request and of each error that names that request, so a longer one is refused and shown
-// as ShownBody shows GitHub's text.
-const nextLinkMaxBytes = 2048
-
-// nextLink returns the rel="next" target of an RFC 8288 Link header, refusing one outside the
-// client's API origin, since the next page is fetched with the App's JWT, and one longer than
-// nextLinkMaxBytes. Each refusal names the link as ShownBody shows it, and the error of a link
-// that url.Parse cannot parse as ShownErr shows it, since that error quotes the link again.
-func nextLink(header, base string) (string, error) {
-	return pageLink(header, base, "next")
-}
-
-func pageLink(header, base, relation string) (string, error) {
-	rel := `rel="` + relation + `"`
-	for part := range strings.SplitSeq(header, ",") {
-		link, params, _ := strings.Cut(part, ";")
-		matches := false
-		for param := range strings.SplitSeq(params, ";") {
-			if strings.TrimSpace(param) == rel {
-				matches = true
-				break
-			}
-		}
-		if !matches {
-			continue
-		}
-		target := strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(link), "<"), ">")
-		if len(target) > nextLinkMaxBytes {
-			return "", fmt.Errorf("%s page link %q is longer than %d bytes", relation, ShownBody(target), nextLinkMaxBytes)
-		}
-		parsed, err := url.Parse(target)
-		if err != nil {
-			return "", fmt.Errorf("parse %s page link %q: %w", relation, ShownBody(target), ShownErr(err))
-		}
-		origin, err := url.Parse(base)
-		if err != nil {
-			return "", fmt.Errorf("parse API base %q: %w", base, err)
-		}
-		if parsed.Scheme != origin.Scheme || parsed.Host != origin.Host {
-			return "", fmt.Errorf("%s page link %q leaves the API origin %s", relation, ShownBody(target), base)
-		}
-		return target, nil
-	}
-	return "", nil
 }

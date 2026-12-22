@@ -1,8 +1,5 @@
 package main
 
-//ci:reads packages/envoy/scripts/fixtures/github/recorded/** sharedCorpus, sharedReadCorpus, TestTheSameMixAndSeedGiveTheSameCorpus, TestAProvisionalMixIsNamedSoInTheManifest and the refusal tests generate corpora from the recorded GitHub payloads; TestADerivedPayloadThatFailsItsSchemaIsRefused and TestTheManifestNamesEachDerivedPayload derive from them
-//ci:reads packages/envoy/scripts/fixtures/slack/** sharedCorpus, sharedReadCorpus, TestTheSameMixAndSeedGiveTheSameCorpus, TestAProvisionalMixIsNamedSoInTheManifest and TestTheGeneratorRefusesATokenShapedString generate the corpus's Slack deliveries from Slack's published bodies
-
 import (
 	"bufio"
 	"bytes"
@@ -19,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/internal/verify"
 )
 
@@ -45,7 +43,7 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	shared.root = root
-	code := m.Run()
+	code := testwait.Run(m)
 	if err := os.RemoveAll(root); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 	}

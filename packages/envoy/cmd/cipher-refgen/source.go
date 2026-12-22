@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"go/ast"
+	"go/build"
 	"go/parser"
 	"go/token"
 	"iter"
@@ -23,12 +24,36 @@ const (
 	envoyDir    = "packages/envoy"
 )
 
-// source is one Go package's non-test files, parsed with their comments.
+// source is one Go package's non-test files that a release build compiles, parsed with their
+// comments.
 type source struct {
 	root  string // the repository root
 	dir   string // the package's directory, relative to root
 	fset  *token.FileSet
 	files []*ast.File
+}
+
+// releasePlatforms are the platforms the broker and agent-secrets are released for.
+var releasePlatforms = [][2]string{
+	{"darwin", "amd64"}, {"darwin", "arm64"},
+	{"linux", "amd64"}, {"linux", "arm64"},
+	{"windows", "amd64"}, {"windows", "arm64"},
+}
+
+// releaseBuilt reports whether a plain build (no tags of its own, no cgo) for one of
+// releasePlatforms compiles the Go file name of dir, by its //go:build line and file name
+// (go/build's MatchFile). A file only a build with a tag of its own compiles, as the exec tests'
+// hooked build of agent-secrets (cmd/cipher/backoff_test_hook.go) is, is no part of the released
+// program refgen documents.
+func releaseBuilt(dir, name string) (bool, error) {
+	for _, platform := range releasePlatforms {
+		ctx := build.Default
+		ctx.GOOS, ctx.GOARCH, ctx.CgoEnabled, ctx.BuildTags = platform[0], platform[1], false, nil
+		if ok, err := ctx.MatchFile(dir, name); err != nil || ok {
+			return ok, err
+		}
+	}
+	return false, nil
 }
 
 func parseDir(root, dir string) (*source, error) {
@@ -40,6 +65,11 @@ func parseDir(root, dir string) (*source, error) {
 	for _, e := range entries {
 		name := e.Name()
 		if e.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		if built, err := releaseBuilt(filepath.Join(root, dir), name); err != nil {
+			return nil, err
+		} else if !built {
 			continue
 		}
 		f, err := parser.ParseFile(s.fset, filepath.Join(root, dir, name), nil, parser.ParseComments)

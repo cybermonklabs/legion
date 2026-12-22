@@ -47,12 +47,11 @@ func (pull MergedPullRequest) MergeTime() MergeTime {
 // mergedColumns are the columns every read of merged rows here takes, in readMerged's order.
 const mergedColumns = `repo, number, base_ref, head_sha, merge_commit_sha, merged_at, attribution_rule`
 
-// newestMergeFirst is the order of every list of merged rows here: the latest merge first, a row
-// whose time no write has carried after every row whose time one has, and the higher number
-// first where two share a time, so a list does not turn on the order the planner returned rows
-// in. It is not event_at, the newest event's updated_at, which an edit of a pull request that
-// merged earlier moves past a later merge.
-const newestMergeFirst = `merged_at desc nulls last, number desc`
+// NewestMergeFirst orders merged rows by merge time, latest first, with missing times last.
+// A higher pull request number breaks a time tie, then the repository breaks a number tie,
+// so the result does not depend on the planner's row order. It is not event_at, the newest
+// event's updated_at, which an edit of a pull request that merged earlier moves past a later merge.
+const NewestMergeFirst = `merged_at desc nulls last, number desc, repo`
 
 // readMerged runs query, which selects mergedColumns, and reads its rows; what names them in an
 // error.
@@ -79,7 +78,7 @@ func readMerged(ctx context.Context, q store.Queryer, answers HeadAnswers, what 
 }
 
 // MergeOfIssue is every merged pull request attributed to issueKey, newest merge first
-// (newestMergeFirst): the merges of the issue's work in the repository it resolves to, each on
+// (NewestMergeFirst): the merges of the issue's work in the repository it resolves to, each on
 // the branch it merged into. The rows are read through pull_request_heads_issue_head's leading
 // column.
 func (a *Attributor) MergeOfIssue(ctx context.Context, q store.Queryer, issueKey string, answers HeadAnswers) ([]MergedPullRequest, error) {
@@ -89,7 +88,7 @@ func (a *Attributor) MergeOfIssue(ctx context.Context, q store.Queryer, issueKey
 var mergeOfIssueQuery = `
 	select ` + mergedColumns + ` from pull_request_heads
 	where issue_key = $1 and state = 'merged'
-	order by ` + newestMergeFirst
+	order by ` + NewestMergeFirst
 
 var mergeOfIssueRead = newHeadsStatement("", mergeOfIssueQuery, 1, "")
 
@@ -116,7 +115,7 @@ func LandingOf(ctx context.Context, q store.Queryer, repo, branch string, answer
 var landingQuery = `
 	select ` + mergedColumns + ` from pull_request_heads
 	where lower(repo) = lower($1) and head_ref = $2 and state = 'merged'
-	order by ` + newestMergeFirst
+	order by ` + NewestMergeFirst
 
 var landingRead = newHeadsStatement("", landingQuery, 2, "")
 

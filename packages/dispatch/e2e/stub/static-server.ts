@@ -1,9 +1,10 @@
 /** `bun e2e/stub/static-server.ts`: the one server the stubbed layer runs, which
  *  e2e/playwright.config.ts starts as the `stub` project's `webServer`.
  *
- *  It serves `packages/dispatch/web/dist` - the build under test, freshly built by the command
- *  that runs the suite - the way the Go router serves it (`packages/envoy/internal/dispatch/
- *  routes/router.go`, `servePage`): a file that exists is answered verbatim, and every other
+ *  It serves this tree's web dist (`webDistOf("a")`, e2e/harness-processes.ts) - the build under
+ *  test, built fresh by Bazel (`//packages/dispatch:web_dist`) or by the command that runs the
+ *  suite - the way the Go router serves it (`packages/envoy/internal/dispatch/routes/router.go`,
+ *  `servePage`): a file that exists is answered verbatim, and every other
  *  path is answered with `index.html`, which is the SPA fallback every route of the dashboard
  *  relies on. It sends no `ETag`, and the comment at the answer below says why.
  *
@@ -17,12 +18,12 @@
  *  It serves no API route at all: a stub row's API answers come from its recording, and a request
  *  the recording has none of is aborted by the fixture rather than answered here. */
 import { existsSync, statSync } from "node:fs";
-import { basename, extname, join, normalize, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { basename, extname, join, normalize } from "node:path";
 
+import { webDistOf } from "../harness-processes";
 import { stubPort } from "./origin";
 
-const dist = resolve(fileURLToPath(new URL("../../web/dist", import.meta.url)));
+const dist = webDistOf("a");
 
 /** The content types the built SPA holds. A file whose extension is none of these is answered as
  *  bytes. */
@@ -36,6 +37,7 @@ const contentTypes: Readonly<Record<string, string>> = {
   ".png": "image/png",
   ".svg": "image/svg+xml",
   ".txt": "text/plain; charset=utf-8",
+  ".webmanifest": "application/manifest+json",
   ".woff": "font/woff",
   ".woff2": "font/woff2",
 };
@@ -43,7 +45,7 @@ const contentTypes: Readonly<Record<string, string>> = {
 if (!existsSync(join(dist, "index.html"))) {
   throw new Error(
     `The stubbed layer serves ${dist}, which holds no index.html. Build the SPA first: ` +
-      "`bun run build:web` in packages/dispatch, which `bun run e2e:stub` does for you."
+      "`bun run build:web:test` in packages/dispatch, which `bun run e2e:stub` does for you."
   );
 }
 

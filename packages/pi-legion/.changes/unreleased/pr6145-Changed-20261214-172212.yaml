@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The `legion` tool's `sign_off` and `request_backward_move` say that an architect's call that names no `task` is refused `TASK_REQUIRED`, naming the tasks, where two or more tasks of the issue each have a step that started and has not ended, as the daemon at contract entry `20261214162916` (`open-steps-task-required`) refuses it, or where two or more tasks stand in accepting.
+  The `task` field says that `retry_or_escalate` needs it where two or more tasks are held.
+time: 2026-12-14T17:22:12Z
+custom:
+    Issue: pr6145

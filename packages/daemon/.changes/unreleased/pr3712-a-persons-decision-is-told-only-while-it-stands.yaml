@@ -31,5 +31,5 @@ body: |-
   value to its answer. The resume names the answering document even if the step the resume speaks of
   is different or later holds another document. An answer an earlier release wrote is asked as
   before. The kept approval now records the document approved (store migration 20261122212816 adds
-  `readmitted_approvals.artifact`); a rollback takes the steps docs/kubernetes.md gives under the
+  `readmitted_approvals.artifact`); a rollback takes the steps docs/kubernetes/pinning-a-release-that-drops-what-a-running-pod-still-uses.md gives under the
   daemon API contract entry 20261125181104.

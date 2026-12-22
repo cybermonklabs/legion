@@ -1,7 +1,6 @@
 package bus
 
 import (
-	"context"
 	"testing"
 
 	"github.com/nats-io/nats.go/jetstream"
@@ -9,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // In the fresh mode KeepListed keeps a listed consumer only when the session's record names it as
@@ -22,7 +22,7 @@ import (
 func TestTheFreshModeKeepsOnlyTheRecordsCurrentListed(t *testing.T) {
 	t.Parallel()
 	_, consumers, store := freshSessionConsumersOnStream(t)
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	const session = "ses_fresh_keep_listed"
 	filters := []string{contracts.LegacyAgentSubject(session)}
 	start, err := consumers.Ensure(ctx, session, filters, 0)
@@ -31,13 +31,16 @@ func TestTheFreshModeKeepsOnlyTheRecordsCurrentListed(t *testing.T) {
 	}
 	conn := testnats.Connect(t, testnats.URL(t))
 	t.Cleanup(conn.Close)
-	js, err := jetstream.New(conn)
+	js, err := jetstream.New(conn, testnats.RequestTimeout(t))
 	if err != nil {
 		t.Fatal(err)
 	}
 	current, err := js.Consumer(ctx, Stream, start.Name)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !start.CreatedAt.Equal(current.CachedInfo().Created) {
+		t.Fatalf("the fresh create reported creation time %s, want the server's %s", start.CreatedAt, current.CachedInfo().Created)
 	}
 	config := current.CachedInfo().Config
 	config.Name = consumernames.FreshName(consumernames.SessionPrefix)
@@ -57,7 +60,7 @@ func TestTheFreshModeKeepsOnlyTheRecordsCurrentListed(t *testing.T) {
 	if _, kept, err := consumers.KeepListed(ctx, session, filters, retired.CachedInfo()); err != nil || kept {
 		t.Fatalf("KeepListed of the retired %s, made after the current %s = kept %t, %v; want not kept", config.Name, start.Name, kept, err)
 	}
-	if got, kept, err := consumers.KeepListed(ctx, session, filters, current.CachedInfo()); err != nil || !kept || got.Name != start.Name {
+	if got, kept, err := consumers.KeepListed(ctx, session, filters, current.CachedInfo()); err != nil || !kept || got.Name != start.Name || !got.CreatedAt.Equal(current.CachedInfo().Created) {
 		t.Fatalf("control: KeepListed of the current %s = %+v, kept %t, %v; want it kept", start.Name, got, kept, err)
 	}
 }

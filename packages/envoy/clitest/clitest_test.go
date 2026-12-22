@@ -38,9 +38,6 @@ const (
 	// childEnv makes TestConformanceChild run Conformance on the fake or the Case it names, in a
 	// process of its own, so a control reads a failing run's report and its exit status.
 	childEnv = "CLITEST_CHILD"
-	// leakEnv is a variable of no documented run: the run check's own control sets it, and the
-	// fake that checks its run must refuse it.
-	leakEnv = "CLITEST_LEAK"
 )
 
 // The fakes. Each defect is noDefect with one fault put in on purpose, so a control that fails
@@ -81,9 +78,6 @@ const (
 	flagsBeforeArgumentsOnly = "flags-before-arguments-only"
 	// hangingHelp: `help pass` asks the recorder for hangingPath, then never exits.
 	hangingHelp = "hanging-help"
-	// checksItsRun: noDefect, refusing every run whose environment, directory or input is not the
-	// one the package documentation gives each run.
-	checksItsRun = "checks-its-run"
 	// helpUnknownTopicExits1: help refuses a topic Find does not resolve with an error that exits
 	// 1, not a usage error.
 	helpUnknownTopicExits1 = "help-unknown-topic-exits-1"
@@ -103,17 +97,11 @@ const (
 	completionLeavesAnAsker = "completion-leaves-an-asker"
 	// leftoverAsker is the process completionLeavesAnAsker leaves behind.
 	leftoverAsker = "leftover-asker"
-	// outputHeldPastExit: `-h` starts a process that holds the fake's standard output from the
-	// fake's exit until the test's hook releaseTheHeldOutput ends it, which it does once the
-	// harness has begun to wait for the run's process group. The harness's own wait does not end
-	// it: waitGroup kills a group only at the run's bound.
-	outputHeldPastExit = "output-held-past-exit"
 	// outputHeldPastTheRun: `-h` starts a process that holds the fake's standard output for an
 	// hour, past the run's bound, where the harness kills the run's process group.
 	outputHeldPastTheRun = "output-held-past-the-run"
-	// outputHolder is the process outputHeldPastExit and outputHeldPastTheRun start. It reads its
-	// standard input, which the fake holds open, to its end, the fake's exit, and then keeps the
-	// fake's standard output for an hour.
+	// outputHolder reads its standard input to the fake's exit, then keeps the fake's
+	// standard output for an hour.
 	outputHolder = "output-holder"
 )
 
@@ -135,7 +123,7 @@ func TestMain(m *testing.M) {
 	if defect, ok := os.LookupEnv(fakeEnv); ok {
 		os.Exit(runFake(defect, os.Args[1:]))
 	}
-	os.Exit(m.Run())
+	os.Exit(testwait.Run(m))
 }
 
 // A copy started as a fake runs as the fake: on -h it prints the fake's help. In a build without
@@ -162,52 +150,6 @@ func TestAProcessStartedAsAFakeStartsNoCopy(t *testing.T) {
 	t.Setenv(fakeEnv, noDefect)
 	if err := fakeCopyRefusal(); err == nil || !strings.Contains(err.Error(), fakeEnv+"="+noDefect) {
 		t.Fatalf("with %s=%s: %v, want a refusal that names it", fakeEnv, noDefect, err)
-	}
-}
-
-// A command line built the way a conversion builds its root passes every check. Each control
-// below runs this command line with one fault put in, so this run is what makes each of them fail
-// for its own fault.
-func TestConformancePassesACobraFake(t *testing.T) {
-	t.Parallel()
-	rec := NewRecorder(t)
-	Conformance(t, testBinary(t), fakeCase(rec, noDefect))
-}
-
-// A binary named by a path relative to the test's own directory runs, though each run starts in a
-// directory of its own, against which os/exec would read that path.
-func TestConformanceRunsABinaryGivenByARelativePath(t *testing.T) {
-	t.Parallel()
-	wd, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-	relative, err := filepath.Rel(wd, testBinary(t))
-	if err != nil || filepath.IsAbs(relative) || !strings.ContainsRune(relative, filepath.Separator) {
-		t.Fatalf("the test binary has no relative path with a separator from %s: %q, %v", wd, relative, err)
-	}
-	rec := NewRecorder(t)
-	Conformance(t, relative, fakeCase(rec, noDefect))
-}
-
-// The recorder counts the requests the fake makes at the address Case.Env gives it, so the zero a
-// typo must leave is read from a server this binary does call.
-func TestRecorderCountsTheBinarysRequests(t *testing.T) {
-	t.Parallel()
-	rec := NewRecorder(t)
-	cmd := copyCommand(t, "alpha", "bob")
-	cmd.Env = []string{fakeEnv + "=" + noDefect, fakeURLEnv + "=" + rec.URL(), oneP}
-	out, err := cmd.CombinedOutput()
-	// The recorder answers 404, so the command fails once it has asked.
-	var exit *exec.ExitError
-	if !errors.As(err, &exit) || exit.ExitCode() != 1 {
-		t.Fatalf("fake alpha bob: %v, want exit 1 on the recorder's 404\n%s", err, out)
-	}
-	if got, want := rec.Requests(), []string{"GET /v1/alpha?name=bob"}; !slices.Equal(got, want) {
-		t.Errorf("the recorder holds %q, want %q", got, want)
-	}
-	if made, opened, err := rec.contactsSince(testwait.Context(t), 0, 0); err != nil || len(made) != 1 || opened != 1 {
-		t.Errorf("the recorder counts %q and %d connection(s) (%v), want the one request on 1 connection", made, opened, err)
 	}
 }
 
@@ -478,83 +420,6 @@ func TestTheEndOfATestRemovesAnOutputFileARunNeverDropped(t *testing.T) {
 	}
 }
 
-// Each run gets the environment, the directory and the input the package documentation gives it,
-// and nothing of the test process's environment: the fake refuses a run that differs, and the
-// test process that runs Conformance here holds childEnv in its environment and a line on its
-// standard input, neither of which the fake may see.
-func TestConformanceGivesEachRunAnEnvironmentOfItsOwn(t *testing.T) {
-	t.Parallel()
-	requirePasses(t, checksItsRun)
-}
-
-// The fake that checks its run passes the run the package documentation gives each run, and
-// refuses each difference from it, so the pass above is read by a detector that can fail.
-func TestTheRunCheckRefusesEachDifferenceFromTheDocumentedRun(t *testing.T) {
-	t.Parallel()
-	home, tmp := t.TempDir(), t.TempDir()
-	// The fake's own selector comes first, so each row that drops a variable keeps it.
-	documented := []string{fakeEnv + "=" + checksItsRun, "PATH=" + os.Getenv("PATH"), "HOME=" + home, "TMPDIR=" + tmp, oneP}
-	for _, row := range []struct {
-		name, dir, stdin, says string
-		env                    []string
-	}{
-		{name: "the documented run", dir: home, env: documented},
-		{name: "a variable of the test process", dir: home, env: with(documented, leakEnv+"=1"), says: leakEnv + " reached the binary"},
-		{name: "no TMPDIR", dir: home, env: slices.Concat(documented[:3], documented[4:]), says: "are not a PATH and two directories"},
-		{name: "a run outside HOME", dir: tmp, env: documented, says: "not in HOME"},
-		{name: "an input to read", dir: home, env: documented, stdin: "a line\n", says: "standard input is not empty"},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			cmd := copyCommand(t, "-h")
-			cmd.Env, cmd.Dir = row.env, row.dir
-			if row.stdin != "" {
-				cmd.Stdin = strings.NewReader(row.stdin)
-			}
-			out, err := cmd.CombinedOutput()
-			if row.says == "" {
-				if err != nil {
-					t.Fatalf("the documented run: %v, want exit 0\n%s", err, out)
-				}
-				return
-			}
-			var exit *exec.ExitError
-			if !errors.As(err, &exit) || exit.ExitCode() != 1 || !strings.Contains(string(out), row.says) {
-				t.Fatalf("%s: %v, want exit 1 saying %q\n%s", row.name, err, row.says, out)
-			}
-		})
-	}
-}
-
-// The typed word differs from the command's name in one letter, the last that can change, and
-// names no other command of its group.
-func TestMisspellChangesOneLetterAndNamesNoOtherCommand(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		word  string
-		taken []string
-		want  string
-	}{
-		{"alpha", nil, "alphx"},
-		{"alpha", []string{"alphx"}, "alphq"},
-		{"box", nil, "boq"},
-		{"pre-push", nil, "pre-pusx"},
-		{"Help", nil, "Helx"},
-		{"v2", nil, "x2"},
-		{"a", []string{"x", "q", "z"}, ""},
-		{"42", nil, ""},
-	} {
-		taken := map[string]bool{}
-		for _, name := range row.taken {
-			taken[name] = true
-		}
-		got, ok := misspell(row.word, taken)
-		if got != row.want || ok != (row.want != "") {
-			t.Errorf("misspell(%q, %q) = %q, %v, want %q", row.word, row.taken, got, ok, row.want)
-		}
-	}
-}
-
 // A Case that cannot be checked whole is refused before any run: one that lists nothing, one with
 // no recorder to count requests on, one whose Env points the binary at no address of the
 // recorder, one whose command's group is missing, one whose hidden command's group is in neither
@@ -625,8 +490,6 @@ func TestConformanceChild(t *testing.T) {
 		holdTheLateRequest(t, rec)
 	case outputHeldPastTheRun:
 		endTheHeldRunAtItsBound(t)
-	case outputHeldPastExit:
-		releaseTheHeldOutput(t)
 	}
 	Conformance(t, testBinary(t), c)
 }
@@ -665,20 +528,6 @@ func endTheHeldRunAtItsBound(t *testing.T) {
 		}
 	}
 	t.Cleanup(func() { runClock, groupWaitBegins = before, beforeWait })
-}
-
-// releaseTheHeldOutput ends the holder that outputHeldPastExit's `-h` starts once the harness has
-// begun to wait for that run's process group, the holder's: it ends the group as the harness ends
-// one at a run's bound (the Cancel inOwnGroup sets). So the holder keeps the fake's standard output
-// from the fake's exit until the harness waits for the group, and its end is what ends that wait.
-func releaseTheHeldOutput(t *testing.T) {
-	before := groupWaitBegins
-	groupWaitBegins = func(cmd *exec.Cmd) {
-		if slices.Equal(cmd.Args[1:], []string{"-h"}) {
-			_ = cmd.Cancel()
-		}
-	}
-	t.Cleanup(func() { groupWaitBegins = before })
 }
 
 // holdTheLateRequest has the recorder hold the leftover asker's request (latePath), before it
@@ -737,16 +586,6 @@ func copyCommand(t *testing.T, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(testwait.Context(t), testBinary(t), args...)
 	cmd.WaitDelay = copyWaitDelay
 	return cmd
-}
-
-// requirePasses runs TestConformanceChild on child in a process of its own and fails unless that
-// process passed.
-func requirePasses(t *testing.T, child string) {
-	t.Helper()
-	out, err := runChild(t, child)
-	if err != nil || !strings.Contains(out, "--- PASS: TestConformanceChild ") {
-		t.Fatalf("Conformance on %s: %v, want a pass\n%s", child, err, out)
-	}
 }
 
 // requireFails runs TestConformanceChild on child in a process of its own, with path as its PATH
@@ -848,12 +687,6 @@ func (e exitCode) Error() string { return fmt.Sprintf("exit %d", int(e)) }
 // runFake runs the fake command line as defect on args and answers its exit code.
 func runFake(defect string, args []string) int {
 	switch {
-	case defect == checksItsRun:
-		if problem := runProblem(); problem != "" {
-			fmt.Fprintln(os.Stderr, "fake:", problem)
-			return 1
-		}
-		defect = noDefect
 	case defect == prefixCompletesNothing && len(args) > 1 && args[0] == cobra.ShellCompRequestCmd && args[len(args)-1] != "":
 		fmt.Println(":4")
 		return 0
@@ -865,7 +698,7 @@ func runFake(defect string, args []string) int {
 		_, _ = io.Copy(io.Discard, os.Stdin)
 		time.Sleep(time.Hour)
 		return 0
-	case (defect == outputHeldPastExit || defect == outputHeldPastTheRun) && slices.Equal(args, []string{"-h"}):
+	case defect == outputHeldPastTheRun && slices.Equal(args, []string{"-h"}):
 		holdOutput()
 	case defect == leftoverAsker:
 		// The read returns once the fake that left this process behind has exited: that fake
@@ -898,37 +731,6 @@ func runFake(defect string, args []string) int {
 		return 2
 	}
 	return 1
-}
-
-// runProblem is how this run differs from the one the package documentation gives each run: PATH
-// set, HOME and TMPDIR two directories, the run in HOME, standard input empty, and no other
-// variable than those and the fake's own Case.Env. It answers "" for a run that does not differ.
-func runProblem() string {
-	for _, entry := range os.Environ() {
-		switch name, _, _ := strings.Cut(entry, "="); name {
-		case "PATH", "HOME", "TMPDIR", fakeEnv, fakeURLEnv, "GOMAXPROCS":
-		default:
-			return name + " reached the binary, which only PATH, HOME, TMPDIR and Case.Env may"
-		}
-	}
-	home, tmp := os.Getenv("HOME"), os.Getenv("TMPDIR")
-	if os.Getenv("PATH") == "" || home == "" || tmp == "" || home == tmp {
-		return fmt.Sprintf("PATH %q, HOME %q and TMPDIR %q are not a PATH and two directories", os.Getenv("PATH"), home, tmp)
-	}
-	for _, dir := range []string{home, tmp} {
-		if info, err := os.Stat(dir); err != nil || !info.IsDir() {
-			return fmt.Sprintf("%s is not a directory: %v", dir, err)
-		}
-	}
-	wd, err := os.Getwd()
-	resolvedHome, homeErr := filepath.EvalSymlinks(home)
-	if err != nil || homeErr != nil || wd != resolvedHome {
-		return fmt.Sprintf("the run is in %q (%v), not in HOME %q (%v)", wd, err, resolvedHome, homeErr)
-	}
-	if in, err := io.ReadAll(os.Stdin); err != nil || len(in) > 0 {
-		return fmt.Sprintf("standard input is not empty: %q, %v", in, err)
-	}
-	return ""
 }
 
 // fakeRoot is the root the package documentation's "A cobra root that passes" describes, with

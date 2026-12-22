@@ -15,8 +15,9 @@ import (
 // everyProjectViewer is the server's viewer, which sees every project.
 var everyProjectViewer = *model.ServerViewer
 
-// withoutViewer removes the caller's viewer, the last search statement argument.
-func withoutViewer(arguments []any) []any {
+// withoutViewer removes the caller's viewer, the last argument of a search statement once its
+// snippet-origin flag and cut are removed (searchArgumentsWithoutOrigins).
+func withoutViewer[T any](arguments []T) []T {
 	return slices.Clone(arguments[:len(arguments)-1])
 }
 

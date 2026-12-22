@@ -166,12 +166,13 @@ func TestARootWaitingOnAPersonKeepsItsRow(t *testing.T) {
 	}
 }
 
-// A person's answer resumes the root in the pass that reads it, with the cap full. The root
-// stands in the line within its band of Dispatch's delivery rank, among the issues whose work came back, oldest first, holding the row it
+// A person's answer resumes the root, with the cap full, on the first pass whose decision ranks
+// it. The root stands in the line within its band of Dispatch's delivery rank, among the issues
+// whose work came back, oldest first, holding the row it
 // took at its admission and kept through the wait, so its promotion takes no second row and
 // the cap holds it back for nothing. The resume is a handout: what it handed back before is
 // cleared, so only its next hand-back starts the next wait.
-func TestAnAnsweredRootResumesAtOnceAndKeepsItsRow(t *testing.T) {
+func TestAnAnsweredRootResumesOnTheNextReadAndKeepsItsRow(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	// Two rows and two holders: the waiting root's own, and another issue's that fills the cap,
@@ -188,7 +189,9 @@ func TestAnAnsweredRootResumesAtOnceAndKeepsItsRow(t *testing.T) {
 	}
 
 	answerWait(t, pool, "LEGION-208", record.AnsweredByAsk, "ask-q")
-	assertWaiting(t, pool, []string{"LEGION-208", "LEGION-300"})
+	// The decision read while the root held its slot ranks the issue waiting in line and not the root, which
+	// stands behind it until the next pass reads Dispatch again.
+	assertWaiting(t, pool, []string{"LEGION-300", "LEGION-208"})
 
 	tick(t, pool, admission, "tick-2")
 	root := issue(t, pool, "LEGION-208")
@@ -329,12 +332,15 @@ func TestAHandBackNoLongerWithThePersonIsTakenIn(t *testing.T) {
 }
 
 // A root the Dispatch consumer has not caught up to decides nothing: its listing is ahead of the
-// record, so a question it shows may already be answered. The hold's release decides it.
+// record, so a question it shows may already be answered. The hold's release decides it. The held
+// summary is the root's whole listing — its title, rank and legion label as seeded — since a newer
+// listing records the label it shows, as the event that moved it would.
 func TestAHeldRootIsNotDecidedBeforeTheConsumerCatchesUp(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := awaitingRig(t, pool, 1)
-	admission.holdDeferred(map[string]intake.DispatchIssue{"LEGION-208": {Key: "LEGION-208", Status: "todo", Seq: 20}}, 100)
+	admission.holdDeferred(map[string]intake.DispatchIssue{"LEGION-208": {Key: "LEGION-208", Title: "LEGION-208", Status: "todo", Rank: "U",
+		HandedOver: true, Seq: 20}}, 100)
 	tick(t, pool, admission, "tick-held")
 	if got := issue(t, pool, "LEGION-208").Phase; got != phase.Admitted {
 		t.Fatalf("phase = %s, want the held root left where it stands", got)

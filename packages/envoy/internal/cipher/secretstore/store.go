@@ -128,10 +128,19 @@ type Store interface {
 	// one past its length limit, or outside its character set. The error names the rule and never
 	// wraps a lookup's failure.
 	ValidName(id string) error
-	// ListLag is how long the store documents its metadata reads may answer a write's previous
-	// state: the policy keeps what a single-name read settled, and re-describes it on every
-	// reload, for that long.
+	// ListLag is the driver's operational window for keeping and re-describing single-name
+	// reread anchors. It is not a provider-order guarantee; a provider may state no maximum
+	// convergence time.
 	ListLag() time.Duration
+}
+
+// HeldLister is a Store that keeps a last result (1Password). ListHeld is its List, and answers
+// beside the listings whether they are that result rather than what the store lists now (held),
+// as when its request budget holds a List or the reads it needs: an empty answer included, which
+// no listing's mark could carry. A held List is no listing of the store as it is now, so the
+// policy's full load that meets one validates nothing (policy.Current).
+type HeldLister interface {
+	ListHeld(ctx context.Context, prefix string, opts ReadOptions) (listings []Listing, held bool, err error)
 }
 
 // Listing is one secret's metadata, the same shape from List and Describe.
@@ -144,11 +153,16 @@ type Listing struct {
 	Source string
 	// Tags carry the policy's owner and tier, and every other tag the policy reads.
 	Tags map[string]string
+	// KeyReference is the key evidence already returned with this metadata: AWS's KmsKeyId,
+	// GCP's current version's key-version name (or replication key without a version), or the
+	// memory store's OffKey state. It causes no key lookup. The loader separately records the
+	// actual lazy OnKey result, since an AWS alias can retarget without changing this string.
+	KeyReference string
 	// OnKey answers whether the secret is encrypted with the agent-secrets key the store was
 	// built with; a store with no key of its own answers true but for a secret its writer marked
 	// off the key. It may make a call (the AWS store resolves the key's aliases, at most once per
-	// List or Describe), so the policy asks it only after every tag check, and a failed call fails
-	// the whole load.
+	// List or Describe). The policy asks after its name, owner, namespace and tier checks and
+	// before later tag rules; a failed call fails the whole load.
 	OnKey func(ctx context.Context) (bool, error)
 	// HasCurrentValue is whether a read would answer a value.
 	HasCurrentValue bool
@@ -185,4 +199,13 @@ type Listing struct {
 	// one title) lists such a name once, with this mark, and the policy refuses it naming each
 	// (policy.ReasonNameDuplicated). It is nil where one secret holds the ID.
 	Duplicates []string
+	// Held marks a Describe answer the store gave from its last result rather than from what it
+	// holds now: one its request budget held, or one asked with ReadOptions.FromLastList. A
+	// Describe that answers ErrNotFound from its last result answers a Listing with Held set
+	// beside that error.
+	// Only a store that keeps a last result marks one (on 1Password); a held answer is no evidence
+	// that the store changed, so the policy keeps the committed head's entry for its source
+	// (policy.Current). A List answer is not marked here, since an empty one has no listing to
+	// carry the mark: such a store answers whether its List was held through HeldLister.
+	Held bool
 }

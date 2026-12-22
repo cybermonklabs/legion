@@ -65,6 +65,16 @@ This option gives both sessions a logging proxy in front of the model gateway th
 The proxy writes one JSON line per request to `logs/model-requests.jsonl` in the evidence directory.
 It records header names, the model, and the thinking configuration, but no header values or messages.
 
+The printed `kill -USR2 <pid>` restarts only Oh My Pi: a SIGKILL, then `omp --resume <session file>` under the same session ID, done at `Oh My Pi restart complete:`.
+Under `--conversation-fixtures`, each restart writes `conversation.json` again, with the restarted session's new logs, the bridge's inbox and each session's launch count, which a driver waits on.
+A Claude Code restart names the new bridge's inbox and never again a socket an earlier bridge left behind; an Oh My Pi restart leaves the bridge running and names its inbox unchanged.
+
+`--codex`, which only `--conversation-fixtures` takes, adds a Codex CLI session with no model.
+The plugins tree's codex-envoy is packed as the release packs it ([`codex_pack`](./lib/codex-host.md#libcodex-hostsh)) and installed where Codex installs it, under this checkout's stand-in `codex` (`packages/pi-envoy/scripts/role-takeover/codex-client.ts`), whose first prompt opens a session under an ID the script chose.
+Its `envoy.json` names listener `shared`, natsd and the run's own Dispatch with its agent token.
+`conversation.json` names the session's ID, its rollout, its Codex home, the installed plugin and the plugin's state directory, and the stand-in's input, output and logs, so a driver can write rollout lines and run the plugin's `PostToolUse` hook as Codex does.
+The stand-in stops with the other sessions.
+
 It runs in an issue pod: no Docker, tmux or root.
 It needs `go` (only to build a Go part that no prebuilt input below names), `bun`, `jq`, `curl`, `socat` 1.8.0 or later (its `ACCEPT-FD` address), `setsid`, `psql`, `git`, `tar`, `mkfifo` and `python3` (for [`lib/held-port.py`](./lib/held-port.md#libheld-portpy)), and the checkout's `node_modules` (`bun install`).
 Everything is built from the checkout, by the script itself unless a prebuilt input in the table below names its caller's build of that part:
@@ -201,7 +211,7 @@ It says so only on the evidence of its own `events.jsonl`, read back and holding
 | `LEGION_TEST_PG_DSN` | required | a loopback Postgres with pgvector; the run creates and force-drops a database of its own there with `psql`, gives Dispatch the connection string [`lib/loopback-dsn.sh`](./lib/loopback-dsn.md#libloopback-dsnsh)'s `run_database_url` rebuilds for that database, and refuses the DSN in `setup`, before any build or service, when [`lib/loopback-dsn.py`](./lib/loopback-dsn.md#libloopback-dsnpy) refuses the host or the rebuild |
 | `SESSION_DELIVERY_MODEL_KEY_FILE` | `/var/run/model-gateway-key/key` | the file holding the sessions' model key, handed to Oh My Pi and Claude Code alone as their `ANTHROPIC_API_KEY` and never printed; the default is where every role pod mounts its model gateway's key |
 | `ANTHROPIC_BASE_URL` | unset | when set, passed to Oh My Pi and Claude Code only, beside the key: a model gateway whose key the key file holds; an issue pod has no Anthropic key of its own; its `ANTHROPIC_BASE_URL` names its model gateway, and `/var/run/model-gateway-key/key` holds that gateway's key |
-| `SESSION_DELIVERY_OMP` | `omp` on `PATH`, else `/opt/omp/bin/omp` | the Oh My Pi to run |
+| `SESSION_DELIVERY_OMP` | `omp` on `PATH`, else `/opt/omp/bin/omp` | the Oh My Pi executable to run; `host_tool` resolves it to a file without shell functions or builtins and replaces a mise shim, then the script makes the path absolute |
 | `SESSION_DELIVERY_MODEL` | `claude-haiku-4-5` | both sessions' model (Oh My Pi gets `anthropic/<model>`) |
 | `SESSION_DELIVERY_CLAUDE_CODE` | the worker image's pin (`packages/daemon/docker/claude-code/package.json`) | the Claude Code version `bunx` runs |
 | `SESSION_DELIVERY_HEARTBEAT_MS` | `10000` | the sessions' `ENVOY_HEARTBEAT_MS` |
@@ -209,7 +219,7 @@ It says so only on the evidence of its own `events.jsonl`, read back and holding
 | `SESSION_DELIVERY_EVIDENCE_DIR` | a fresh directory under `TMPDIR` | kept and printed: `table.txt` (its first line names the listener tree and the plugins' tree, and, when a prebuilt input is given, each part's source, an input by its path and SHA-256), `events.jsonl` (each event's marker, window, kind, the publisher's answer and the expected count), `logs/` (the builds, natsd, fixturebuckets, both listeners, Dispatch, `dev-oidc-issuer`, the proxies and each port's keeper, `keep-<server>.log`), `ports/` (the keepers' port files) and `sessions/<pi\|cc>/` (each launch's RPC output and stderr, and the transcripts) |
 | `SESSION_DELIVERY_NATSD_BIN` | built here | a prebuilt natsd, which its caller builds from this checkout (`packages/envoy`, `./internal/testnats/cmd/natsd`) |
 | `SESSION_DELIVERY_FIXTUREBUCKETS_BIN` | built here | a prebuilt `fixturebuckets`, which its caller builds from this checkout (`packages/envoy`, `./internal/testnats/cmd/fixturebuckets`); it provisions the run's NATS before either listener starts |
-| `SESSION_DELIVERY_DISPATCH_BIN` | built here | a prebuilt envoy-dispatch, which its caller builds from this checkout (`packages/envoy`, `./cmd/dispatch`) |
+| `SESSION_DELIVERY_DISPATCH_BIN` | built here | a prebuilt envoy-dispatch, which its caller builds from this checkout as the test server (`packages/envoy`, `go build -tags testhooks ./cmd/dispatch`) |
 | `SESSION_DELIVERY_OIDC_ISSUER_BIN` | built here | a prebuilt `dev-oidc-issuer`, which its caller builds from this checkout (`packages/envoy`, `./cmd/dev-oidc-issuer`) |
 | `SESSION_DELIVERY_LISTENER_BIN` | built here | a prebuilt envoy-listener, which its caller builds from the listener tree, the commit `--build-from` names, else this checkout (`packages/envoy`, `./cmd/listener`) |
 | `SESSION_DELIVERY_LEGION_BIN` | built here | a prebuilt `legion`, the bridge, which its caller builds from the listener tree, the commit `--build-from` names, else this checkout (`packages/daemon`, `./cmd/legion`) |

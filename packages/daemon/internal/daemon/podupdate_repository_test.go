@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 const (
@@ -299,7 +300,7 @@ func TestTheRenamePassAndTheEventAfterItNamingTheOldNameCorrectNothingAndReplace
 	rig.podRepository(podUpdateRepo)
 
 	engine := workflow.New(rig.records, workflow.Config{Project: "LEGION", Repositories: testRepositories, RepositoryRenames: renames,
-		Steps: config.DesignGateOff.Steps(), Clock: rig.clock.Now}, quietLogger())
+		Steps: config.DesignGateOff.Steps(), Clock: rig.clock.Now}, quietLogger(), workflowtest.Core)
 	stillOld := intake.DispatchIssue{Key: podUpdateIssue, ResolvedRepo: podUpdateRepo,
 		RepositoryRead: &ghbranch.Repository{Name: ghrepo.MustParse(podUpdateRepo), DefaultBranch: "main"}}
 	if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -602,11 +603,12 @@ func TestAReplacementOverAPassedOverRoleNamesThePodsRepositoryWhereTheIssueMoved
 			rig.settleAll()
 			rig.awaitReplacement(1, "once the implementer answered")
 
-			notice := wantToldTaken(t, rig, "planner (suspended)")
+			planner := holdName(t, claim.RolePlanner) + " (suspended)"
+			notice := wantToldTaken(t, rig, planner)
 			want := "The daemon replaced the pod of " + podUpdateIssue + " (pod " + podUpdatePod + ") for the update round " + podUpdateRound + ". " +
 				"The reasons were: " + roundBreakingDrift + ". " +
 				"The round was over a drift that breaks the pod, so no role could keep working in the pod. " + tc.gone + " " +
-				toldTakenRoles + "planner (suspended). " +
+				toldTakenRoles + planner + ". " +
 				read + " " + tc.work + " " + tc.pushed + " You are told this once for this replacement."
 			if notice != want {
 				t.Fatalf("the architect's notice =\n%s\nwant\n%s", notice, want)
@@ -704,11 +706,12 @@ func TestAReplacementWhileTheRecordCannotBeReadNamesThePodsRepository(t *testing
 	rig.settleAll()
 	rig.awaitReplacement(1, "once the implementer answered")
 
-	notice := wantToldTaken(t, rig, "planner (suspended)")
+	planner := holdName(t, claim.RolePlanner) + " (suspended)"
+	notice := wantToldTaken(t, rig, planner)
 	want := "The daemon replaced the pod of " + podUpdateIssue + " (pod " + podUpdatePod + ") for the update round " + podUpdateRound + ". " +
 		"The reasons were: " + roundBreakingDrift + ". " +
 		"The round was over a drift that breaks the pod, so no role could keep working in the pod. The pod and its disk are gone. " +
-		toldTakenRoles + "planner (suspended). " +
+		toldTakenRoles + planner + ". " +
 		"Before the replacement, the daemon read the issue workspace. " +
 		"The read found work that " + held + ". " +
 		"The workspace held one commit that " + held + ": " + passedOverCommit + ". " +

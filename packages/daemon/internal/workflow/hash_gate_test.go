@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -128,11 +129,11 @@ func gateSeedRead(key, document string, version, latest int, review record.Event
 // tester and the root's architect are each told a move of the root's gate.
 func hashTree(t *testing.T, pool *pgxpool.Pool, took int) {
 	t.Helper()
-	seedIssue(t, pool, record.Issue{Key: gatedRoot, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-		Tree: gatedRoot, Project: "LEGION", Title: "root", Phase: phase.Planning, Generation: 4, Status: "in_progress", Rank: "U"})
-	seedIssue(t, pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+	seedAt(t, pool, record.Issue{Key: gatedRoot, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+		Tree: gatedRoot, Project: "LEGION", Title: "root", Phase: phase.Planning, Generation: 4, Status: "in_progress", Rank: "U"}, phase.Planning)
+	seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: gatedRoot, Project: "LEGION", Title: "a child under test", Parent: new(gatedRoot), Phase: phase.Testing,
-		Generation: 4, Status: "testing", Rank: "V"})
+		Generation: 4, Status: "testing", Rank: "V"}, phase.Testing)
 	seedSlot(t, pool, record.Slot{Issue: gatedRoot, Index: 0, AdmittedAt: time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)})
 	versions := map[record.DesignStep]int{record.DesignStepSpec: took}
 	seedTold(t, pool, gatedRoot, record.AudienceHolder, versions)
@@ -147,7 +148,7 @@ func hashWaitingRoot(t *testing.T, pool *pgxpool.Pool, waited int, since int64) 
 	root := askRoot()
 	root.Phase = phase.AwaitingPerson
 	root.Awaiting = &record.Awaiting{GateVersion: waited, Artifact: gateDoc, Since: hashMark(since)}
-	seedIssue(t, pool, root)
+	seedAt(t, pool, root, root.Phase)
 }
 
 // editClosed is the row of LEGION-208's spec closed by a requirement edit: in hash mode, the person's
@@ -811,8 +812,8 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 	carriedRig := func(t *testing.T, copy record.DesignGate) (*pgxpool.Pool, func(string, intake.Fact)) {
 		t.Helper()
 		pool, apply := rig(t)
-		seedIssue(t, pool, record.Issue{Key: gatedRoot, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-			Tree: gatedRoot, Project: "LEGION", Title: "the old root", Phase: phase.Done, Generation: 1, Status: "done", Rank: "U"})
+		seedAt(t, pool, record.Issue{Key: gatedRoot, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+			Tree: gatedRoot, Project: "LEGION", Title: "the old root", Phase: phase.Done, Generation: 1, Status: "done", Rank: "U"}, phase.Done)
 		seedIssue(t, pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 			Tree: "LEGION-209", Project: "LEGION", Title: "the carried root", Parent: new(gatedRoot), Phase: phase.Admitted, Generation: 2,
 			Status: "in_progress", Rank: "V", HandedOver: true, HandedOverFrom: gatedRoot, LastDispatchSeq: 1})
@@ -1538,8 +1539,10 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 	// applies any fact (record.ResetGatesAfterEarlierRelease), and tells nothing: the columns
 	// cannot show what the earlier release did, and the standing version mode reads is the one the
 	// earlier release left. The gate seed the reset queues then reads Dispatch, and its verdict
-	// tells the change from that standing, as any seed's verdict does. The earlier release's boot
-	// is a daemon_boot row with no row of design_gate_verdict_boots.
+	// tells the change from that standing, as any seed's verdict does. The reset answers the spec
+	// step's move from open to closed (record.GateReset.Moved), which the boot publishes after its
+	// boot event. The earlier release's boot is a daemon_boot row with no row of
+	// design_gate_verdict_boots.
 	t.Run("W29", func(t *testing.T) {
 		t.Parallel()
 		pool, apply := rig(t)
@@ -1559,8 +1562,10 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("the boot's reset: %v", err)
 		}
-		if want := (record.GateReset{EarlierBoot: earlier, Rows: 1, Seeds: 1}); reset != want {
-			t.Fatalf("the reset answered %+v, want %+v: the spec row put in version mode, and its seed queued", reset, want)
+		want := record.GateReset{EarlierBoot: earlier, Rows: 1, Seeds: 1, Moved: []record.GatesMoved{{Issue: gatedRoot, Changes: []record.StateFieldChange{
+			{Field: record.StateFieldDesignGate, Step: string(record.DesignStepSpec), Old: json.RawMessage(`"open"`), New: json.RawMessage(`"closed"`)}}}}}
+		if !reflect.DeepEqual(reset, want) {
+			t.Fatalf("the reset answered %+v, want %+v: the spec row put in version mode, its move from open to closed, and its seed queued", reset, want)
 		}
 		// Version mode reads no approval of the latest version 5, so the row reads closed, and so
 		// does the standing it was last told, and the reset told nobody anything.

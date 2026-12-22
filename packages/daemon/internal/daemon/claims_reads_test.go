@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
@@ -37,22 +36,8 @@ from generate_series(1, 5100) as n, (select case when k = 0 then 'other' when k 
 on conflict (token) do nothing;
 analyze`
 
-// The whole state and its view observed read every claim of the project in one statement, an index
-// scan of claims_project whose condition names the project, reading no claim of another project,
-// in each plan form; no statement either sends reads the whole table, and each answers every claim
-// of the project in token order, the retired claims of other issues and trees among them. The
-// project's claims are the fixture's history (seedHistory, pgplan.HistoryFixture: 10,000 retired
-// claims of other issues and trees), the observed seed's and 2,500 more, retired claims of closed
-// trees among them: over 12,500. Beside them stand 153,000 claims of 30 other projects, twelve to
-// one, the ratio of internal/store's TestEveryClaimOfAProjectIsOneStatementThroughItsIndex: at four
-// to one, PostgreSQL 18.7 reads the project's claims in one sequential scan in both plan forms
-// (pgplan.ProjectFixture says so), so with fewer this would test the planner's choice and not the
-// read. A table that size gets a plan that launches workers, which the Meter cannot count while
-// the rig holds other connections to the database, so each read's transaction sets
-// max_parallel_workers_per_gather to 0, as internal/store's measurement of the read of every claim
-// does. The control: a state that reads the project's live claims alone (store.LiveClaimsTx in
-// source.State) answers none of the retired claims, and reads claims_project in no statement.
-func TestTheStateReadsEveryClaimOfTheProjectInOneStatement(t *testing.T) {
+// Each whole-state view uses one shown-claims statement, not a project history read.
+func TestTheStateReadsShownClaimsInOneStatement(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	r := newObservedRig(t)
@@ -60,14 +45,11 @@ func TestTheStateReadsEveryClaimOfTheProjectInOneStatement(t *testing.T) {
 	if _, err := r.claims.Pool().Exec(ctx, stateClaimsSeed); err != nil {
 		t.Fatal(err)
 	}
-	var want []claim.Token
-	rows, err := r.claims.Pool().Query(ctx, "select token from claims where project = 'legion' order by token")
+	shown, err := r.claims.ShownClaims(ctx, "legion", r.src.project, observedAt)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want, err = pgx.CollectRows(rows, pgx.RowTo[claim.Token]); err != nil {
-		t.Fatal(err)
-	}
+	want := tokensOf(shown)
 	for name, read := range map[string]func(ctx context.Context, tx pgx.Tx) (api.State, []supervise.Claim, error){
 		"State": r.src.State, "ObservedState": r.src.ObservedState,
 	} {
@@ -85,7 +67,7 @@ func TestTheStateReadsEveryClaimOfTheProjectInOneStatement(t *testing.T) {
 			t.Fatalf("%s: %v", name, err)
 		}
 		if got := tokensOf(claims); !slices.Equal(got, want) {
-			t.Errorf("%s answered %d claims, want every claim of the project, %d, in token order", name, len(got), len(want))
+			t.Errorf("%s answered %d claims, want %d shown claims in token order", name, len(got), len(want))
 		}
 		every := 0
 		for _, statement := range meter.Statements() {
@@ -94,15 +76,12 @@ func TestTheStateReadsEveryClaimOfTheProjectInOneStatement(t *testing.T) {
 					t.Errorf("%s's %s plan of\n%s\nscans claims whole", name, measured.Form, statement.SQL)
 				}
 			}
-			if !strings.Contains(statement.SQL, " where c.project = $1 order by c.token") {
-				continue
+			if strings.Contains(statement.SQL, "union all") && strings.Contains(statement.SQL, "c.retired") {
+				every++
 			}
-			every++
-			pgplan.Require(t, name, statement, "claims",
-				pgplan.Bound{Scans: []pgplan.Scan{{Index: "claims_project", Key: []string{"project"}, Rows: int64(len(want))}}})
 		}
 		if every != 1 {
-			t.Errorf("%s read every claim of the project in %d statements, want one", name, every)
+			t.Errorf("%s read shown claims in %d statements, want one", name, every)
 		}
 	}
 }

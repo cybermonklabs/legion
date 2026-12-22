@@ -23,17 +23,22 @@ import (
 // the github-app minter reads and every other type leaves nil; that minter refuses a request
 // without one, since every GitHub App token the broker mints is a profile's or access word's
 // (policy.ReasonGitHubAppByName).
-// GoogleScopes is a google-service-account secret's scopes as the whole OAuth scope URLs
-// policy.Secret.ScopeURLs answers (a profile's google.scopes, or else its source's scopes tag),
-// and nil both for such a secret that names no scopes and for every other type; the
-// service-account minter then asks Google for the cloud-platform scope alone, which is what it
-// asked for before the tag existed.
+// GoogleScopes is the secret's scopes tag as the whole OAuth scope URLs
+// policy.Secret.ScopeURLs answers (for a google-service-account secret, a profile's google.scopes,
+// or else its source's scopes tag), and nil for a secret that names no scopes and for every type
+// that reads none. The service-account minter asks Google for these scopes, and for the
+// cloud-platform scope alone where there are none, which is what it asked for before the tag
+// existed; the google-login minter holds each token it mints to exactly these scopes, and checks
+// nothing where there are none.
+// Owner is the secret's owner tag as the policy serves it, a profile's its source's: the account
+// the google-login minter holds each token of a login that declares its scopes to.
 type MintRequest struct {
 	Name         string
 	Source       string
 	Type         string
 	HumanTier    bool
 	Value        string
+	Owner        string
 	GoogleScopes []string
 	GitHub       *GitHubScope
 
@@ -100,6 +105,10 @@ type Minted struct {
 	Expires  time.Time
 	Accounts []string
 	LeftOut  map[string][]string
+	// Scopes is, by account (lower-cased, as Accounts writes it), the installation each account's
+	// token is of (TokenScope), for a github-app, github-app-kms or github-installations release;
+	// nil for every other type and for an App's own JSON Web Token, which is of no installation.
+	Scopes map[string]TokenScope
 }
 
 // The classes of a minter's failure. Every error a minter returns wraps exactly one, so the
@@ -140,13 +149,15 @@ var (
 	// The broker's operator looks at the projected volume, the pod's own ServiceAccount token and
 	// CA, egress and the upstream's status.
 	ErrMintUpstream = errors.New("the upstream could not be asked")
-	// ErrMintNotBound: the google-service-account secret this release names is not bound to the
-	// account its stored value holds — the deployment's BROKER_SERVICE_ACCOUNT_SECRETS names
-	// another account for this secret, or names the secret not at all. Unlike ErrMintStoredValue,
-	// which the secret's owner fixes by storing a new value, this one is the deployment
-	// operator's to fix in that setting, which is why it is a class of its own; the mint is
-	// refused before any credential is resolved and before any call reaches Google.
-	ErrMintNotBound = errors.New("the deployment binds no such account to this secret")
+	// ErrMintNotBound: the secret this release names is not bound to what its stored value holds:
+	// for a google-service-account or anthropic-federation secret, the deployment's
+	// BROKER_SERVICE_ACCOUNT_SECRETS names another account for it, or names it not at all; for a
+	// github-app-kms secret, BROKER_KMS_APP_SECRETS names another Cloud KMS key version, or none.
+	// Unlike ErrMintStoredValue, which the secret's owner fixes by storing a new value, this one is
+	// the deployment operator's to fix in that setting, which is why it is a class of its own; the
+	// mint is refused before any credential is resolved and before any call reaches Google or Cloud
+	// KMS.
+	ErrMintNotBound = errors.New("the deployment binds no such account or Cloud KMS key version to this secret")
 )
 
 // ErrMintEmptyCut is the refusal of a profile whose permissions, cut to what an installation holds,

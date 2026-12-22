@@ -86,7 +86,7 @@ func TestAFailedSubArchitectIsRetriedWithFreshBudgetsAtTheChildsNextPhaseStart(t
 	rig.sup.deps.Clock.(*hourClock).pass(time.Hour)
 	called := len(rig.rt.Calls())
 	child := readIssue(t, rig.pool, doorChild)
-	rig.apply("planned", intake.HandoffComplete{Issue: doorChild, Role: claim.RolePlanner, Claim: mustClaimToken(t, doorChild, claim.RolePlanner),
+	rig.complete("planned", intake.HandoffComplete{Issue: doorChild, Role: claim.RolePlanner, Claim: mustClaimToken(t, doorChild, claim.RolePlanner),
 		Generation: child.Generation, Summary: "the plan", HandoffRecord: "plan-1", HandoffVersion: 1})
 	if got := readIssue(t, rig.pool, doorChild); got.Phase != phase.Implementing {
 		t.Fatalf("the child = %s after its planner's completion, want implementing", got.Phase)

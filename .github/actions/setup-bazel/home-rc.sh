@@ -9,7 +9,7 @@ set -euo pipefail
 
 config="${RUNNER_TEMP:?RUNNER_TEMP must name the temporary directory of the job}/bazel-downloader.cfg"
 # Bazel resolves a relative --downloader_config against each command's workspace, and
-# `bazel-shards plan` hashes the base commit in a worktree of its own.
+# .github/scripts/ci-targets/impacted.sh hashes the base commit in a worktree of its own.
 case "$config" in
   /*) ;;
   *)
@@ -33,8 +33,11 @@ CFG
 # the runner gives a container job's steps $RUNNER_TEMP as /__w/_temp, and the action's restore
 # hashes the cache's path into the entry's version, so a path under it would miss in a container
 # every entry a bare fill saved (.github/ci-notes/ci-caches.md#why-the-caches-are-at-tmplegion-bazel).
+# Cache lookups can wait in parallel; keep the default local CPU and RAM scheduling budgets.
+# why: .github/ci-notes/ci-caches.md#how-many-actions-bazel-runs-at-once
 {
   echo "common --repository_cache=/tmp/legion-bazel/repository-cache"
   echo "common --downloader_config=$config"
+  echo "common --jobs=64"
 } > "$HOME/.bazelrc"
 echo "$config"

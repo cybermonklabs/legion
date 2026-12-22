@@ -24,10 +24,10 @@ const (
 	// leaves the deleted document out, and which lists it with its metadata and no text where a
 	// list is asked include_deleted=true.
 	answerListed
-	// answerDelete is the delete itself: the first marks the document deleted, and a second
-	// answers 204 and appends no event.
+	// answerDelete is the delete itself, which answers a document a database holds marked 204 and
+	// changes nothing (removeArtifact).
 	answerDelete
-	// answerRestore is the restore, which clears the mark and answers 200 with the document.
+	// answerRestore is the restore, which this Dispatch refuses 409 RESTORE_NOT_AVAILABLE.
 	answerRestore
 )
 

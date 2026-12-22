@@ -1,8 +1,8 @@
-import type { ReactNode } from "react";
-
+import { memo, type ReactNode } from "react";
 import type { DisplayTree } from "../../api/types";
 import type { PageWords } from "../../components/tooltips";
 import { MarkdownBody } from "../refs/MarkdownBody";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import type { TextSource } from "../refs/text-references";
 
 /** The rows of the reading list (`DISPATCH_READING_SURFACES`) the ask body's texts are drawn on:
@@ -45,24 +45,56 @@ export type AskTextRenderer = (text: AskText) => ReactNode;
  *  they are, so it is drawn with the props `main` draws that text with. Each text of an ask is a
  *  whole stored text (`MarkdownBody`'s `wholeText`). Each row is a mount of its own, which is how
  *  the reading list's unit test ties it to this file (`features/refs/surface-lists.test.ts`). */
-export const markdownText: AskTextRenderer = (text) => {
+function DrawAskText(text: AskText): ReactNode {
   switch (text.surface) {
     case "answered-ask":
-      return <MarkdownBody {...text} surface="answered-ask" wholeText />;
+      return <MarkdownBody {...text} surface="answered-ask" taskComments={WHOLE_TEXT} wholeText />;
     case "ask-answer-history":
-      return <MarkdownBody {...text} surface="ask-answer-history" wholeText />;
+      return (
+        <MarkdownBody {...text} surface="ask-answer-history" taskComments={WHOLE_TEXT} wholeText />
+      );
     case "ask-card-question":
-      return <MarkdownBody {...text} surface="ask-card-question" wholeText />;
+      return (
+        <MarkdownBody {...text} surface="ask-card-question" taskComments={WHOLE_TEXT} wholeText />
+      );
     case "ask-edit-history":
-      return <MarkdownBody {...text} surface="ask-edit-history" wholeText />;
+      return (
+        <MarkdownBody {...text} surface="ask-edit-history" taskComments={WHOLE_TEXT} wholeText />
+      );
     case "ask-option-text":
-      return <MarkdownBody {...text} surface="ask-option-text" wholeText />;
+      return (
+        <MarkdownBody {...text} surface="ask-option-text" taskComments={WHOLE_TEXT} wholeText />
+      );
     case "earlier-chosen-option":
-      return <MarkdownBody {...text} surface="earlier-chosen-option" wholeText />;
+      return (
+        <MarkdownBody
+          {...text}
+          surface="earlier-chosen-option"
+          taskComments={WHOLE_TEXT}
+          wholeText
+        />
+      );
     case "resolved-ask":
-      return <MarkdownBody {...text} surface="resolved-ask" wholeText />;
+      return <MarkdownBody {...text} surface="resolved-ask" taskComments={WHOLE_TEXT} wholeText />;
   }
-};
+}
+
+// A pick changes controls, not the surrounding words. Their reference source is a value:
+// a new object naming the same record must not rerun the Markdown and its query observers.
+const StableAskText = memo(
+  DrawAskText,
+  (before, after) =>
+    before.markdown === after.markdown &&
+    before.tree === after.tree &&
+    before.surface === after.surface &&
+    before.variant === after.variant &&
+    before.source?.kind === after.source?.kind &&
+    before.source?.id === after.source?.id &&
+    before.source?.issue === after.source?.issue &&
+    before.source?.document === after.source?.document
+);
+
+export const markdownText: AskTextRenderer = (text) => <StableAskText {...text} />;
 
 /** The two marks a host that divides its own words from what a person or an agent wrote hands
  *  the ask body (`AskBodyProps.marks`): the mark of the body's own words and the mark of a

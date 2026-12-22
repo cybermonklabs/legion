@@ -195,7 +195,7 @@ const (
 // is never called for it.
 //
 // What this test reaches of the google-service-account type, and what it does not:
-// cmd/cipherd/main.go builds secrets.GoogleServiceAccount{Accounts: cfg.ServiceAccountSecrets}
+// cmd/cipherd/main.go builds secrets.GoogleServiceAccount{Accounts: cfg.PolicyConfiguration.ServiceAccounts}
 // with no BaseURL and no HTTP client, so the one BROKER_* setting the minter reads binds each
 // secret to its account and none points the compiled binary at another IAM endpoint, and this
 // test adds none of the latter. It reaches one instead through seams every Go program already
@@ -961,7 +961,7 @@ func (s *requesterStore) reread(t *testing.T, broker *brokerProcess, databaseURL
 // Service Account Credentials API.
 //
 // The IAM endpoint has to be reached by name, because the compiled binary holds that name:
-// cmd/cipherd/main.go builds secrets.GoogleServiceAccount{Accounts: cfg.ServiceAccountSecrets}
+// cmd/cipherd/main.go builds secrets.GoogleServiceAccount{Accounts: cfg.PolicyConfiguration.ServiceAccounts}
 // with no BaseURL, so the one BROKER_* setting the minter reads binds each secret to its account
 // and none points the minter anywhere else, and this test adds none of the latter. It is reached instead through
 // seams every Go program already honours and a deployment may already set — HTTPS_PROXY for the
@@ -1096,8 +1096,10 @@ func startFakeGoogle(t *testing.T) *fakeGoogle {
 		if strings.Contains(r.URL.Path, requesterGCPAdminAccount) {
 			minted = requesterGCPAdminToken
 		}
+		// An expireTime as IAM answers one: the group reader's and the cluster reader's token
+		// sources refuse a mint with none.
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]string{"accessToken": minted})
+		_ = json.NewEncoder(w).Encode(map[string]string{"accessToken": minted, "expireTime": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)})
 	}))
 	iam.TLS = &tls.Config{Certificates: []tls.Certificate{leaf}}
 	iam.StartTLS()

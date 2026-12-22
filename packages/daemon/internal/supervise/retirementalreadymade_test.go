@@ -19,6 +19,7 @@ import (
 //
 // The row holds the claim written by that transaction. Later claim changes remain owed.
 func TestARetirementAlreadyMadeIsReadAsTheStoresOwnRatherThanAFailure(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateWorking)
 	delivery := h.pending().ID
@@ -67,6 +68,7 @@ func TestARetirementAlreadyMadeIsReadAsTheStoresOwnRatherThanAFailure(t *testing
 
 // An ordinary claim write must preserve the completion the committed retirement wrote.
 func TestARetirementAlreadyMadeKeepsItsCompletedPhase(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateWorking)
 	want := PhaseCompletion{Session: "ses-worker", Generation: 1, Phase: "testing", Entry: 4}
@@ -92,6 +94,7 @@ func TestARetirementAlreadyMadeKeepsItsCompletedPhase(t *testing.T) {
 
 // A retirement whose reply was lost is marked owed. Its retry preserves the completion.
 func TestAnOwedRetirementAlreadyMadeKeepsItsCompletedPhase(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateWorking)
 	h.store.fail("RetireDelivery", errBoom)
@@ -144,6 +147,7 @@ func TestACommittedRetirementKeepsOwedActionsAndTheNextEvent(t *testing.T) {
 // A pause stop can be owed beside a retirement. It must not write an older completion over the
 // retirement that committed while its answer was lost.
 func TestAnOwedPauseDoesNotEraseACommittedRetirement(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: h.token, Task: "test the change", Phase: "testing", Generation: 1,
@@ -189,6 +193,7 @@ func TestAnOwedPauseDoesNotEraseACommittedRetirement(t *testing.T) {
 // A pause repair does not own completion fields even when the owed retirement had no new
 // completion evidence of its own. Another committed write's evidence stays in the row.
 func TestAnOwedPauseDoesNotEraseOtherStoredCompletion(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateWorking)
 	h.store.fail("RetireDelivery", errBoom)
@@ -220,10 +225,10 @@ func TestAnOwedPauseDoesNotEraseOtherStoredCompletion(t *testing.T) {
 }
 
 // The store's other refusal of a delete that removed no row is no retirement already made, and
-// must never be read as one. The claim's row holds a delivery under another id: a write that
-// rotated the id (interrupted, takeBackPending) had its answer cut off by the claim-write bound
-// and committed all the same, so the store holds B where memory holds A, and the retirement of
-// A deletes nothing because the table is keyed on the claim rather than on the delivery.
+// must never be read as one. The claim's row holds a delivery under another id: a write of another
+// delivery had its answer cut off by the claim-write bound and committed all the same, so the
+// store holds B where memory holds A, and the retirement of A deletes nothing because the table is
+// keyed on the claim rather than on the delivery.
 //
 // Read as a retirement the store has already made, this would drop the delivery memory holds and
 // move the claim on as though nothing were pending, while the stored delivery stays behind:
@@ -232,7 +237,7 @@ func TestAnOwedPauseDoesNotEraseOtherStoredCompletion(t *testing.T) {
 //
 // That decision is the only one lost. The refusal says exactly what the row is missing — the
 // delivery memory holds — so that delivery is marked unsaved, and the settle that follows writes
-// it over the row the rotation left and retires it there. Here that happens inside the decision
+// it over the row the other write left and retires it there. Here that happens inside the decision
 // that met the refusal, because a prompt's result settles twice: once in its own row, which is
 // where the refusal is met, and once at the end of Handle, which is where the mark is read. The
 // claim then takes every event after it, which is what the count below holds.
@@ -241,17 +246,18 @@ func TestAnOwedPauseDoesNotEraseOtherStoredCompletion(t *testing.T) {
 // since this path owes no claim write and no repair makes one, so the settle at the head of
 // every decision meets the same refusal and the claim's later events are never applied at all.
 func TestARetirementUnderAnotherIdLeavesTheClaimDeciding(t *testing.T) {
+	t.Parallel()
 	h, counted := newCountedHarness(t)
 	h.reach(StateWorking)
 	delivery := h.pending().ID
 
-	// The rotation's own write committed after its answer was lost: the row holds the new
-	// delivery, and memory still holds the old one the turn ran. The harness has no route to
-	// that state — every write it makes writes both sides — so the map is written directly, as
-	// the retirement already made above is.
-	rotated := Delivery{ID: "delivery-rotated", Task: "the task, sent again", QueuedAt: h.clock.Now()}
+	// The other write committed after its answer was lost: the row holds that delivery, and
+	// memory still holds the one the turn ran. The harness has no route to that state — every
+	// write it makes writes both sides — so the map is written directly, as the retirement
+	// already made above is.
+	other := Delivery{ID: "delivery-other", Task: "another task", QueuedAt: h.clock.Now()}
 	h.store.mu.Lock()
-	h.store.deliveries[testToken] = rotated
+	h.store.deliveries[testToken] = other
 	h.store.mu.Unlock()
 
 	// The turn ends, and the settle behind it retires the task the turn ran.
@@ -264,14 +270,14 @@ func TestARetirementUnderAnotherIdLeavesTheClaimDeciding(t *testing.T) {
 	if errors.Is(err, ErrNoSuchDelivery) {
 		t.Fatal("the refusal reads as a retirement already made; the two are opposite answers and the sentinels must not wrap")
 	}
-	for _, id := range []string{delivery, rotated.ID} {
+	for _, id := range []string{delivery, other.ID} {
 		if !strings.Contains(err.Error(), id) {
 			t.Errorf("the refusal does not name %s: %v", id, err)
 		}
 	}
 	// The retirement was asked for and refused: the answer came from the store's own delete
 	// rather than from a guard ahead of it. What the mark then does is the two writes behind it:
-	// the delivery memory holds written over the row the rotation left, and the retirement that
+	// the delivery memory holds written over the row the other write left, and the retirement that
 	// now finds the delivery it is of.
 	asked := counted.writes()[attempted:]
 	refused := slices.Index(asked, "RetireDelivery")
@@ -284,14 +290,14 @@ func TestARetirementUnderAnotherIdLeavesTheClaimDeciding(t *testing.T) {
 		t.Errorf("the refusal was followed by %v, want %v: the row lacks exactly the delivery memory holds", asked[refused:], want)
 	}
 
-	// Memory and the row agree again, and on memory's own delivery: the rotation's row was
+	// Memory and the row agree again, and on memory's own delivery: the other write's row was
 	// written over with it and then retired with it. Dropped instead, nothing would ever retire
 	// the stored one.
 	if p := h.claim().Pending; p != nil {
 		t.Errorf("pending = %+v, want none: %s was written to the row and retired there", p, delivery)
 	}
 	if stored, ok := h.store.delivery(testToken); ok {
-		t.Errorf("the store holds %+v, want none: %s was written over %s and retired with it", stored, delivery, rotated.ID)
+		t.Errorf("the store holds %+v, want none: %s was written over %s and retired with it", stored, delivery, other.ID)
 	}
 	if h.m.unsaved {
 		t.Error("the delivery reads unsaved after the write that put it on the row and the retirement that followed")

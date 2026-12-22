@@ -11,13 +11,10 @@ import (
 	"github.com/reearth/ygo/persistence"
 	"github.com/reearth/ygo/provider/websocket"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
-
-// documentRebuiltCloseReason is the reason refuseRetiredClients closes a browser with. The editor
-// reads only the close's code (DocumentSchemaCloseCode).
-const documentRebuiltCloseReason = "the document was rebuilt after this page loaded it"
 
 // rebuildUpload stores op as a fresh history of the document in place of an append when
 // refuseUndecodable refuses its live state and recordLiveOperation permits the rebuild: one seed
@@ -32,6 +29,8 @@ const documentRebuiltCloseReason = "the document was rebuilt after this page loa
 // store. It returns the seed and the version RebuildTx stores it at, which the record keeps as
 // the operation's update and version, so the write's version, its credit and its publish follow
 // as an append's do, and it seats the write on the fresh history (liveWrite.reseatRebuilt).
+// An edit of such a document is refused for the same items, and is rebuilt the same way
+// (TestAnEditPastTheDecodeCapRebuildsTheDocument).
 //
 // It is a rebuild, so it first takes what a person's rebuild takes (holdRoomForRebuild), with
 // roomHeld as its test of this process and every live process required to answer: a room
@@ -54,6 +53,15 @@ const documentRebuiltCloseReason = "the document was rebuilt after this page loa
 // A rebuild deletes the document's stored edit history, which on the rebuild route only a person
 // may ask for. This automatic rebuild needs no person: every saved version stays, as do the tree's
 // block ids, anchors and margin records. api's rebuildArtifact says on what that rests.
+//
+// The write's record of the text it inserted (liveWrite.loss), which an edit's batch leaves, names
+// the replaced history's client and clocks, which the seed no longer holds, so a check against the
+// rebuilt document would find every run lost. It goes with the history it described: no room held
+// the document when the rebuild was taken, in this process or in another that answered, so no
+// concurrent change is there for the check before the commit (refuseLostWrite) to find. The check
+// after the publish (recordPublishedLoss) then has no record to read either: it answers that the
+// write lost nothing without reading the document, so a change that removes the edit's text
+// between the commit and the publish goes unreported for a rebuilt edit.
 func (s *Service) rebuildUpload(ctx context.Context, op *liveOperation, tree *pmdoc.Node) ([]byte, persistence.Version, error) {
 	artifactID := op.write.artifactID
 	if !op.write.cold {
@@ -99,6 +107,7 @@ func (s *Service) rebuildUpload(ctx context.Context, op *liveOperation, tree *pm
 		return nil, 0, err
 	}
 	op.fork = fork
+	op.write.loss = nil
 	// kept for one release: decisions-step
 	if op.decisionsStep {
 		// A later write of the step's pass can still roll this rebuild back, so the step logs it
@@ -110,24 +119,43 @@ func (s *Service) rebuildUpload(ctx context.Context, op *liveOperation, tree *pm
 		})
 		return seed, persistence.Version(report.Head), nil
 	}
-	s.log().Info("dispatch: an upload past the decode cap rebuilt its document's history",
+	s.log().Info("dispatch: an "+op.capRebuild.words().noun+" past the decode cap rebuilt its document's history",
 		"room", artifactID, "removed_updates", report.RemovedUpdates, "removed_snapshots", report.RemovedSnapshots,
 		"head", report.Head, "replaced_history_clients", len(retired))
 	return seed, persistence.Version(report.Head), nil
 }
 
-func uploadRebuildRefused(cause string) error {
-	next := closeThenUpload
+// capRebuildWords is what capRebuildRefused says in the words of the write it refuses, and the
+// next step it names for each cause.
+type capRebuildWords struct {
+	noun                                          string
+	closeThen, afterAnswer, afterDeploy, readThen string
+}
+
+// words is the wording of a rebuild refusal of a write of this kind, an upload's unless it is an
+// edit's: only a write that may rebuild is refused by one.
+func (kind capRebuildKind) words() capRebuildWords {
+	if kind == capRebuildEdit {
+		return capRebuildWords{"edit", closeThenEdit, editAfterAnswer, editAfterDeploy, readThenEdit}
+	}
+	return capRebuildWords{"upload", closeThenUpload, uploadAfterAnswer, uploadAfterDeploy, readThenUpload}
+}
+
+// capRebuildRefused is the decode cap's refusal of a write (kind) whose rebuild a room of the
+// document may hold off, for cause, with the next step that cause calls for.
+func capRebuildRefused(kind capRebuildKind, cause string) error {
+	words := kind.words()
+	next := words.closeThen
 	switch cause {
 	case roomUnanswered:
-		next = uploadAfterAnswer
+		next = words.afterAnswer
 	case roomOtherBuild:
-		next = uploadAfterDeploy
+		next = words.afterDeploy
 	case roomRebuilding:
-		next = readThenUpload
+		next = words.readThen
 	}
-	return fmt.Errorf("%w: this upload would leave the document's live state past the %d items ygo decodes in one update, because that state keeps every item the document's earlier versions deleted. An upload removes those items only while no Dispatch process may hold a room of the document, and the document %s. %s",
-		ErrDocumentTooLarge, maxUpdateItems, cause, next)
+	return fmt.Errorf("%w: this %s would leave the document's live state past the %d items ygo decodes in one update, because that state keeps every item the document's earlier versions deleted. An %s removes those items only while no Dispatch process may hold a room of the document, and the document %s. %s",
+		ErrDocumentTooLarge, words.noun, maxUpdateItems, words.noun, cause, next)
 }
 
 func readRetiredClients(ctx context.Context, q store.Queryer, artifactID string) (map[crdt.ClientID]struct{}, error) {
@@ -189,7 +217,7 @@ func (s *Service) refuseRetiredClients(info websocket.PeerUpdateInfo) error {
 			if _, retired := instance.retired[client]; retired {
 				s.log().Info("dispatch: refused a browser's update carrying the history its document's rebuild replaced",
 					"room", info.Room, "update_bytes", len(info.Update), "client", uint64(client))
-				return &websocket.PeerClose{Code: documentSchemaCloseCode, Reason: documentRebuiltCloseReason}
+				return &websocket.PeerClose{Code: documentSchemaCloseCode, Reason: contracts.DocumentRebuiltCloseReason}
 			}
 		}
 	}

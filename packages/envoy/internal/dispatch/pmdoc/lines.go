@@ -79,10 +79,10 @@ func (reader markdownReader) read(source []byte, unclosedFrontmatter bool, budge
 
 // readContext is the context one parse of a document's markdown with reader runs in - the
 // front-matter opener no line closes (frontmatterAttempt), the write's budget, the mark of a
-// display or a stored version's reader, and the count of what the parse makes on it, nil for a
-// budget that counts no elements - with that count. Every read of a document's markdown starts
-// here, the read-only reader of a body the parse refuses included (FindDecisionCard), so each of
-// them hands goldmark the same context and reads the same tree.
+// display, a stored version's or a write's reader, and the count of what the parse makes on it,
+// nil for a budget that counts no elements - with that count. Every read of a document's markdown
+// starts here, the read-only reader of a body the parse refuses included (FindDecisionCard), so
+// each of them hands goldmark the same context and reads the same tree.
 func (reader markdownReader) readContext(unclosedFrontmatter bool, budget *WriteBudget, server int) (parser.Context, *parseCount) {
 	pc := parser.NewContext()
 	if unclosedFrontmatter {
@@ -96,6 +96,9 @@ func (reader markdownReader) readContext(unclosedFrontmatter bool, budget *Write
 	// A stored version's reader's parse is marked as one (parseStoredDirectiveOpen).
 	if reader.stored {
 		pc.Set(storedOpeningKey, true)
+	}
+	if reader.written {
+		pc.Set(writtenTextKey, true)
 	}
 	pc.Set(writeBudgetKey, budget)
 	return pc, budget.elements.countParse(pc, server)
@@ -548,11 +551,16 @@ func columnOf(text []byte) int {
 }
 
 // taskList reads a task list item's marker as the browser editor's parser does: `[ ]`, `[x]` or
-// `[X]` opening a list item's first paragraph, followed by a space or a tab and then more text on
-// the line, or by a line ending, after any spaces and tabs, that the paragraph continues past. The
-// marker takes the one space or tab after it, or the line ending when the line holds nothing more
-// but a hard break's spaces, which stay a hard break. Goldmark's reads a marker with anything after it, and takes every space
-// after it, so it read a link opening a list item (`- [x](https://…)`) as a checked task.
+// `[X]` opening a list item's first child when that child is a paragraph (a tight item's text
+// block included), followed by a space or a tab and then more text on the line, or by a line
+// ending, after any spaces and tabs, that the paragraph continues past. The marker takes the one
+// space or tab after it, or the line ending when the line holds nothing more but a hard break's
+// spaces, which stay a hard break. A box that opens a heading, ATX or setext, stays the heading's
+// text (`- # [x] words`), also where the heading is the item's first child. A box followed only by
+// spaces and tabs, with no line ending after them, is no marker either: it stays text and the
+// reader stays where it was. Goldmark's own task list extension reads a marker with anything
+// after it, and takes every space after it, so it read a link opening a list item
+// (`- [x](https://…)`) as a checked task.
 type taskList struct{}
 
 func (taskList) Extend(m goldmark.Markdown) {
@@ -564,6 +572,9 @@ type taskMarkerParser struct{}
 func (taskMarkerParser) Trigger() []byte { return []byte{'['} }
 
 func (taskMarkerParser) Parse(parent ast.Node, block gmtext.Reader, _ parser.Context) ast.Node {
+	if kind := parent.Kind(); kind != ast.KindParagraph && kind != ast.KindTextBlock {
+		return nil
+	}
 	if _, ok := parent.Parent().(*ast.ListItem); !ok || parent.Parent().FirstChild() != parent || parent.HasChildren() {
 		return nil
 	}
@@ -576,6 +587,8 @@ func (taskMarkerParser) Parse(parent ast.Node, block gmtext.Reader, _ parser.Con
 	width := 4
 	switch {
 	case blank > 0 && !util.IsBlank(rest):
+	case blank == len(rest):
+		return nil
 	case rest[blank] == '\n':
 		row, segment := block.Position()
 		block.AdvanceLine()
@@ -822,7 +835,7 @@ func multilineCodeSpanTextPieces(span *ast.CodeSpan, source []byte, pieces *[]so
 		}
 	}
 	text = content.String()
-	if !endsSplit && (codeSpanPadded(text) || split && len(text) >= 2 && isCodePadding(text[0]) && isCodePadding(text[len(text)-1])) {
+	if !endsSplit && (CodeSpanPadded(text) || split && len(text) >= 2 && isCodePadding(text[0]) && isCodePadding(text[len(text)-1])) {
 		text = text[1 : len(text)-1]
 		if pieces != nil {
 			*pieces = piecesWithin(*pieces, 1, len(text)+1)
@@ -831,9 +844,10 @@ func multilineCodeSpanTextPieces(span *ast.CodeSpan, source []byte, pieces *[]so
 	return text, true
 }
 
-// codeSpanPadded reports whether a code span's text is one the parser takes a character off each
-// end of: both ends a space or a line feed, and something else between.
-func codeSpanPadded(text string) bool {
+// CodeSpanPadded reports whether text, a code span's as written between its backtick runs, is one
+// the parser takes a character off each end of: both ends a space or a line feed, and something
+// else between.
+func CodeSpanPadded(text string) bool {
 	return len(text) >= 2 && isCodePadding(text[0]) && isCodePadding(text[len(text)-1]) && strings.Trim(text, " \n") != ""
 }
 

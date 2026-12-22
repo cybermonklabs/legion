@@ -119,15 +119,27 @@ func (s conditionalQuestionMapServer) pollAsAgent(t *testing.T, kind, id string,
 
 var qmSQLTablePattern = regexp.MustCompile(`(?i)\b(?:from|join)\s+([a-z_][a-z0-9_]*)`)
 
+// requireOnlyRevisionTablesSQL: a 304 reads the three revision tables in one statement, and
+// nothing else of the question map. Beside it the read makes the one access read every question
+// map makes now, the caller's own projects (access.VisibleProjectsSQL), which decides whether the
+// caller may see the document the tag seals (checkQuestionMapNotModified): a tag of a document
+// whose project the caller no longer reads answers as a missing document, not 304.
 func requireOnlyRevisionTablesSQL(t *testing.T, stmts []storetest.SentStatement, what string) {
 	t.Helper()
-	if len(stmts) != 1 {
+	var revisions []storetest.SentStatement
+	for _, st := range stmts {
+		if !strings.Contains(st.SQL, "visible_projects") && !strings.Contains(st.SQL, "from public.projects") {
+			revisions = append(revisions, st)
+		}
+	}
+	if len(stmts)-len(revisions) > 1 || len(revisions) != 1 {
 		var sqls []string
 		for _, st := range stmts {
 			sqls = append(sqls, st.SQL)
 		}
-		t.Fatalf("%s: 304 sent %d statements, want exactly 1: %q", what, len(stmts), sqls)
+		t.Fatalf("%s: 304 sent %d statements, want the revisions read and at most the caller's project read: %q", what, len(stmts), sqls)
 	}
+	stmts = revisions
 	allowed := map[string]bool{
 		"question_document_revisions": true,
 		"question_owner_revisions":    true,
@@ -777,9 +789,13 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 		seedExec(t, db, "other project visibility", `update projects set visibility = 'private', owner = 'alice' where key = 'STAY2'`)
 		require304(t, srv, "alice", "artifact", issueStayA.PrimaryArtifactID, tagSpecA, "other project access & visibility")
 
-		// 3c. PutGroup removing reader from the one group a private project lists -> stays 304.
+		// 3c. PutGroup removing the reader from the one group a private project lists: the reader
+		// no longer sees the project, so their tag of its document answers as a document that does
+		// not exist does, with no 304 (readQuestionMapWithTag,
+		// TestAQuestionMapTagAnswersAsAMissingDocumentOnceItsReaderLeavesTheProject). The owner's
+		// own tag still answers 304, so the removal moved no revision a tag seals.
 		seedPeople(t, db, "alice@example.com", "bob@example.com")
-		seedExec(t, db, "private project STAY1", `update projects set visibility = 'private', owner = 'alice@example.com' where key = 'STAY1'`)
+		seedExec(t, db, "private project STAY1", `update projects set visibility = 'private', owner = 'alice' where key = 'STAY1'`)
 		ctx := context.Background()
 		if err := pgx.BeginFunc(ctx, db.Pool, func(tx pgx.Tx) error {
 			_, _, err := access.PutGroup(ctx, tx, srv.served.deps.Events, "stay1-team", "alice@example.com", []string{"bob@example.com"}, model.Actor{Kind: "user", ID: "alice@example.com"})
@@ -788,17 +804,22 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 			t.Fatalf("PutGroup add bob: %v", err)
 		}
 		seedExec(t, db, "list stay1-team on STAY1", `insert into project_access (project_key, principal_kind, principal, added_by) values ('STAY1', 'group', 'stay1-team', '{"kind":"user","id":"alice@example.com"}'::jsonb)`)
-		bobPrivTag, bobBefore := requireFreshTag(t, srv, "bob@example.com", "artifact", issueStayA.PrimaryArtifactID, "bob before PutGroup removal")
+		bobPrivTag, _ := requireFreshTag(t, srv, "bob@example.com", "artifact", issueStayA.PrimaryArtifactID, "bob before PutGroup removal")
+		aliceTag, _ := requireFreshTag(t, srv, "alice", "artifact", issueStayA.PrimaryArtifactID, "the owner before PutGroup removal")
 		if err := pgx.BeginFunc(ctx, db.Pool, func(tx pgx.Tx) error {
 			_, _, err := access.PutGroup(ctx, tx, srv.served.deps.Events, "stay1-team", "alice@example.com", []string{}, model.Actor{Kind: "user", ID: "alice@example.com"})
 			return err
 		}); err != nil {
 			t.Fatalf("PutGroup remove bob: %v", err)
 		}
-		require304(t, srv, "bob@example.com", "artifact", issueStayA.PrimaryArtifactID, bobPrivTag, "PutGroup removes reader from private project's group")
-		_, bobAfter := requireFreshTag(t, srv, "bob@example.com", "artifact", issueStayA.PrimaryArtifactID, "bob tagless after PutGroup")
-		if bobBefore.Document != bobAfter.Document || !slices.Equal(bobBefore.Questions, bobAfter.Questions) {
-			t.Fatalf("PutGroup changed tagless map: before=%+v after=%+v", bobBefore, bobAfter)
+		require304(t, srv, "alice", "artifact", issueStayA.PrimaryArtifactID, aliceTag, "the owner's tag after PutGroup removes another reader")
+		gone := uuid.NewString()
+		removed, _ := srv.poll(t, "bob@example.com", "artifact", issueStayA.PrimaryArtifactID, bobPrivTag)
+		missing, _ := srv.poll(t, "bob@example.com", "artifact", gone, bobPrivTag)
+		want := strings.ReplaceAll(missing.Body.String(), gone, issueStayA.PrimaryArtifactID)
+		if removed.Code != missing.Code || removed.Body.String() != want {
+			t.Fatalf("bob's tag of the private project's document after PutGroup removes him answers %d %s, want the answer for a document that does not exist, %d %s",
+				removed.Code, removed.Body.String(), missing.Code, want)
 		}
 
 		// 3d. Non-primary doc of issueStayA moved to issueStayB: unrelated docs & messages of both stay 304, moved doc answers 200.
@@ -1820,61 +1841,6 @@ func TestADocumentsRenameAndVisibilityInvalidateItsTag(t *testing.T) {
 	}
 }
 
-// TestADocumentsDeleteAndRestoreInvalidateItsTag holds the map route to the delete's rule that
-// every read of a deleted document answers 410 ARTIFACT_DELETED, for a document whose delete
-// rewrites no ask: its one question's ask is answered, so neither the delete nor the restore moves
-// the ask, and no ask's trigger moves the document's question-map revision for them. The delete's
-// write of the mark moves that revision through the triggers of artifact_deletions (migration
-// 20261210055750), so a poll that holds a tag sealed before the delete is refused 410, as a poll
-// with no tag is, and not answered 304 from the revision tables. Once the restore has cleared the
-// mark, which those triggers answer with a move of the revision too, and the settlement it arms
-// has run, the map answers with its question again: the tag from before the delete answers no 304,
-// and the restored map's own tag does.
-func TestADocumentsDeleteAndRestoreInvalidateItsTag(t *testing.T) {
-	t.Parallel()
-	srv := newConditionalQuestionMapServer(t, testServerOptions{})
-	db := srv.database
-	handler := srv.handler
-
-	issue := qmCreateIssue(t, handler, db, "DELQ", "A deleted document's question map", "# Spec")
-	doc := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "doc.md", documentOf("Doc", askBlockText("q1", "Q?"))).Artifact.ID
-	awaitSettled(t, db, doc)
-	q1 := requireBlockAsk(t, handler, issue.Key, doc, "q1")
-	answerPostgres(t, handler, q1)
-	awaitSettled(t, db, doc)
-	before, answer := requireFreshTag(t, srv, "alice", "artifact", doc, "before the delete")
-	if len(answer.Questions) != 1 || answer.Questions[0].BlockID != "q1" || answer.Questions[0].Ask != q1 {
-		t.Fatalf("the map before the delete = %+v, want q1 and its ask %s", answer.Questions, q1)
-	}
-
-	asked := askRowTexts(t, db, q1)
-	if deleted := dispatchRequest(t, handler, http.MethodDelete, "/api/v1/artifacts/"+doc, nil, "alice"); deleted.Code != http.StatusNoContent {
-		t.Fatalf("delete the document: status=%d body=%s, want 204", deleted.Code, deleted.Body.String())
-	}
-	if after := askRowTexts(t, db, q1); !slices.Equal(after, asked) {
-		t.Fatalf("control: the delete rewrote the answered ask:\nbefore %v\nafter  %v", asked, after)
-	}
-	withTag, _ := srv.poll(t, "alice", "artifact", doc, before)
-	requireDeletedAnswer(t, "a poll holding the tag from before the delete", withTag)
-	if etag := withTag.Header().Get("ETag"); etag != "" {
-		t.Errorf("the refusal of the deleted document carries ETag %q, want none", etag)
-	}
-	noTag, _ := srv.poll(t, "alice", "artifact", doc)
-	requireDeletedAnswer(t, "a poll holding no tag", noTag)
-
-	if restored := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+doc+"/restores", nil, "alice"); restored.Code != http.StatusOK {
-		t.Fatalf("restore the document: status=%d body=%s, want 200", restored.Code, restored.Body.String())
-	}
-	awaitSettled(t, db, doc)
-	if _, restored := requireFreshTag(t, srv, "alice", "artifact", doc, "after the restore"); len(restored.Questions) != 1 ||
-		restored.Questions[0].BlockID != "q1" || restored.Questions[0].Ask != q1 {
-		t.Fatalf("the map after the restore = %+v, want q1 and its ask %s", restored.Questions, q1)
-	}
-	if after := requireInvalidatedMatchesNoTag(t, srv, "alice", "artifact", doc, before, "after the restore"); after == "" {
-		t.Fatal("the restored document's map answered no ETag, want a tag that answers 304")
-	}
-}
-
 // TestAHiddenDocumentsQuestionMapAnswersAsAMissingOnesDoes holds the map route to its rule for a
 // document the reader may not see, here one reserved for its author. Read as a document
 // (kind=artifact) by its whole id, it answers as a document no row holds does, 200 with its id, no
@@ -1885,9 +1851,7 @@ func TestADocumentsDeleteAndRestoreInvalidateItsTag(t *testing.T) {
 // the reader took while it could see the document answers no 304 once the document is hidden, nor
 // after those writes; the author reads the map with a tag all along; and once the reader may see
 // the document again, the map answers with its questions and a tag that answers 304, where the tag
-// from before it was hidden still answers none. A document reserved for its author that its author
-// deleted answers the reader as one no row holds does too, and not 410 ARTIFACT_DELETED, whose body
-// names the document and says who deleted it and when; its author is refused 410.
+// from before it was hidden still answers none.
 func TestAHiddenDocumentsQuestionMapAnswersAsAMissingOnesDoes(t *testing.T) {
 	t.Parallel()
 	srv := newConditionalQuestionMapServer(t, testServerOptions{})
@@ -1967,19 +1931,6 @@ func TestAHiddenDocumentsQuestionMapAnswersAsAMissingOnesDoes(t *testing.T) {
 	if res, _ := srv.poll(t, "bob", "artifact", doc, visibleTag); res.Code != http.StatusOK || res.Header().Get("ETag") == "" {
 		t.Errorf("bob's tag from before the document was hidden: status=%d ETag=%q, want 200 with a fresh ETag", res.Code, res.Header().Get("ETag"))
 	}
-
-	// The delete's refusal would name the document and say who deleted it and when, so bob, who may
-	// not see the document, is answered as for a document no row holds; alice, who may, is refused.
-	deletedDoc := qmNewDocument(t, handler, db, issue.Key, "hidden-deleted")
-	qmSetNodeVisibility(t, db, graphstore.KindArtifact, qmArtifactRefKey(t, db, deletedDoc), graphstore.VisibilityAuthor, `{"kind":"user","id":"alice"}`)
-	if removed := dispatchRequest(t, handler, http.MethodDelete, "/api/v1/artifacts/"+deletedDoc, nil, "alice"); removed.Code != http.StatusNoContent {
-		t.Fatalf("alice deletes her document hidden from bob: status=%d body=%s, want 204", removed.Code, removed.Body.String())
-	}
-	if got := answer(deletedDoc); got != missingAnswer {
-		t.Errorf("bob's read of the deleted document hidden from him answers %s, want %s, as a document no row holds answers", got, missingAnswer)
-	}
-	own, _ := srv.poll(t, "alice", "artifact", deletedDoc)
-	requireDeletedAnswer(t, "alice's read of her deleted document hidden from bob", own)
 
 	// requireNotFound holds bob's read of the map of the source kind and id names, with the tags
 	// given, to the answer of a source whose text belongs to no document he may see: 404 NOT_FOUND

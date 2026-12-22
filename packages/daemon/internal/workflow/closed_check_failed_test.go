@@ -23,8 +23,8 @@ const closedBefore = "LEGION-210"
 func TestAFailAfterACloseOnChecksTellsTheControllerOnce(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, claim.RoleTester)
-	seedIssue(t, rig.pool, record.Issue{Key: closedBefore, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: closedBefore,
-		Project: "LEGION", Title: "closed before", Phase: phase.Done, Generation: 1, Status: "done", DispatchStatus: "done", Rank: "W", LastDispatchSeq: 1})
+	seedAt(t, rig.pool, record.Issue{Key: closedBefore, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: closedBefore,
+		Project: "LEGION", Title: "closed before", Phase: phase.Done, Generation: 1, Status: "done", DispatchStatus: "done", Rank: "W", LastDispatchSeq: 1}, phase.Done)
 	rig.seedRoot(phase.Merging, "retro")
 	rig.mergeRoot()
 	rig.seedCheck(waitRoot, waitGeneration, waitRootMerge, record.CheckRecorded)

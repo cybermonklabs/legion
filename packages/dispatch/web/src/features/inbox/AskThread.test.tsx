@@ -9,14 +9,29 @@ import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { correction, correctionFeed, DELETION, EDITED_AT } from "../../__tests__/correction-feed";
 import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
 import { answerIssueComments } from "../../__tests__/send-answers";
+import {
+  answerStoppedRolePicker,
+  KEPT_ROLE_ROW,
+  stoppedReviewerRow,
+} from "../../__tests__/stopped-role-picker";
 import { ApiError, api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { askThreadQuery, whoAmIQuery } from "../../api/queries";
-import type { Ask, AskRead, Comment, CreateCommentInput, IssueAskRow } from "../../api/types";
+import type {
+  Ask,
+  AskRead,
+  Comment,
+  CreateCommentInput,
+  IssueAskRow,
+  MyReplyRow,
+} from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import * as routes from "../refs/routes";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/write-store";
-import { AskThread, type AskThreadQuery } from "./AskThread";
+import { AskThread, type AskThreadQuery, useUnsentReply } from "./AskThread";
+import { threadOwner } from "./list-row";
+import { setReplyDraft } from "./reply-drafts";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -370,6 +385,49 @@ async function pressReply(view: RenderResult, text: string): Promise<void> {
   await user.click(view.getByRole("button", { name: "Reply" }));
 }
 
+// The reply is a comment of the ask's issue (`askCommentRequest`), so its mention of the issue's
+// own role nobody holds is kept for the role's next session (`keptForIssueRole` in the Go API):
+// the picker's row says so, as every box that writes a comment of the issue does.
+test("the reply box says a mention of the issue's stopped role waits for its next session", async () => {
+  const restore = answerStoppedRolePicker();
+  const view = render(replyPage(signedInClient()));
+  try {
+    const field = view.getByRole("textbox", { name: "Reply" }) as HTMLTextAreaElement;
+    const row = await stoppedReviewerRow(userEvent.setup(), field);
+    expect(row).toContain(KEPT_ROLE_ROW);
+    expect(row).not.toContain("not told");
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
+// A reply goes as the reader wrote it, so the indented code it opens with stays code, and its
+// landing lets the ask's draft go, since the draft is the very text it sent. A box of whitespace
+// alone sends nothing.
+test("a reply goes as written and its landing empties the box, and whitespace alone sends nothing", async () => {
+  const posted = answerIssueComments().mockImplementation(async (_issueKey, input) => ({
+    ...reply,
+    body: input.body ?? "",
+  }));
+  const client = signedInClient();
+  const view = render(replyPage(client));
+  const box = () => view.getByRole("textbox", { name: "Reply" }) as HTMLTextAreaElement;
+  try {
+    await pressReply(view, " \n\t\n ");
+    await userEvent.setup().clear(box());
+    await pressReply(view, "\n    code\n1) b  \n");
+    await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
+    expect(posted.mock.calls.map(([issueKey, input]) => [issueKey, input])).toEqual([
+      ["CORE-1", { ask_id: "ask-1", body: "\n    code\n1) b  \n" }],
+    ]);
+    await waitFor(() => expect(box().value).toBe(""));
+  } finally {
+    view.unmount();
+    writesOf(client).clear();
+  }
+});
+
 // A reply a reload interrupted before any request of it went out reached nothing: the composer
 // drawn for its ask after the reload says it was not sent, as plain text, beside one Pending
 // changes row of the same write with no alert of its own, and its Retry sends it under its key,
@@ -481,6 +539,49 @@ test("unknown outcome: a reply a reload interrupted after its request went out s
   }
 });
 
+// The build before this one sent a reply trimmed, so a reply it kept carries the reader's draft
+// trimmed. A reload of this build that lands its Retry lets the draft go all the same: the draft
+// and the text sent are each read without whitespace at their ends.
+test("a reply the build before kept, which it sent trimmed, lets its draft go once its Retry lands", async () => {
+  const posted = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
+  const before = signedInClient();
+  const first = render(replyPage(before));
+  const draft = "Shipped on Friday.\n";
+  let key = "";
+  let kept: Record<string, unknown> = {};
+  try {
+    await pressReply(first, draft);
+    await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
+    key = posted.mock.calls[0]?.[2].key ?? "";
+    const own = keptWriteOf(key);
+    const request = own.request as { body: CreateCommentInput };
+    kept = { ...own, request: { ...request, body: { ...request.body, body: draft.trim() } } };
+  } finally {
+    first.unmount();
+    writesOf(before).clear();
+  }
+
+  const { client, writes } = reloadWith(key, kept);
+  const second = render(replyPage(client));
+  try {
+    const note = await screen.findByText(S3_REPLY);
+    const field = screen.getByRole("textbox", { name: "Reply" }) as HTMLTextAreaElement;
+    expect(field.value).toBe(draft);
+    const landed = Promise.withResolvers<Comment>();
+    posted.mockImplementation(() => landed.promise);
+    await userEvent
+      .setup()
+      .click(within(note.parentElement as HTMLElement).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(posted).toHaveBeenCalledTimes(2));
+    expect(posted.mock.calls[1]?.[1]).toEqual({ ask_id: "ask-1", body: draft.trim() });
+    await act(async () => landed.resolve({ ...reply, body: draft.trim() }));
+    await waitFor(() => expect(field.value).toBe(""));
+  } finally {
+    second.unmount();
+    writes.clear();
+  }
+});
+
 // A kept reply the composer made again is the composer's own send in all but name while it is
 // out: the field is held (read-only, `aria-disabled`, never `disabled`, as for the composer's own
 // send) and Reply says Replying… and takes no press, so the same words never go out a second time
@@ -585,5 +686,71 @@ test("a kept reply's refused own Retry is the composer's one alert, in Dispatch'
   } finally {
     second.unmount();
     writes.clear();
+  }
+});
+
+// The thread says whether it holds a reply that was not sent, from the draft its own composer
+// writes at each keystroke, and draws every reply it shows: it reads only the text it says, so a
+// keystroke draws it again only when that text changes.
+test("the thread's read of its unsent reply draws again only when that text changes, not at each keystroke", () => {
+  const drawn: string[] = [];
+  function Thread({ ask }: { ask: Ask }): ReactNode {
+    drawn.push(useUnsentReply(ask));
+    return null;
+  }
+  const view = render(<Thread ask={answeredAsk} />);
+  for (const typed of ["S", "Sh", "Shi", "Ship"]) {
+    act(() => setReplyDraft(answeredAsk.id, { text: typed, writtenSettled: true }));
+  }
+  view.rerender(<Thread ask={{ ...answeredAsk, answer: null, state: "open" }} />);
+  act(() => setReplyDraft(answeredAsk.id, { text: "Ship it", writtenSettled: true }));
+  expect(drawn).toEqual(["", "Ship", "Ship it"]);
+});
+
+// The Inbox's reading column draws an ask's whole thread, and the column draws again whenever the
+// thread's row is read again - a reply elsewhere, a read mark, a row added above it - and the read
+// hands back the row's unchanged issue as a new object of the same value. A reply already on
+// screen is not drawn again then, since a long thread drawn whole at each read holds the page
+// while it draws.
+test("a thread row read again with its issue unchanged draws none of the thread's replies again", () => {
+  const row = {
+    issue: { key: "CORE-1", title: "Ship it" },
+    kind: "ask",
+    last_reply_at: "2026-09-09T02:00:00Z",
+    thread_id: answeredAsk.id,
+  } as unknown as MyReplyRow;
+  const replies = ["comment-1", "comment-2", "comment-3"].map((id) => ({
+    ...reply,
+    body: "Looks right.",
+    id,
+  }));
+  const thread = { data: { ...read, replies } } as unknown as AskThreadQuery;
+  const drawnReplies = spyOn(routes, "itemRoute");
+  const queryClient = new QueryClient();
+  const page = (shown: MyReplyRow) => (
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>
+        <AskThread
+          ask={answeredAsk}
+          order="oldest"
+          showComposer={false}
+          thread={thread}
+          threadOn={threadOwner(shown)}
+        />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const view = render(page(row));
+  try {
+    // The newest two show; the oldest is folded behind its control.
+    const shown = view.container.querySelectorAll("[data-reply]").length;
+    expect(shown).toBe(2);
+    expect(drawnReplies).toHaveBeenCalledTimes(shown);
+    const readAgain = { ...row, issue: { key: "CORE-1", title: "Ship it" } };
+    view.rerender(page({ ...readAgain, last_reply_at: "2026-09-09T03:00:00Z" } as MyReplyRow));
+    expect(drawnReplies).toHaveBeenCalledTimes(shown);
+  } finally {
+    view.unmount();
+    drawnReplies.mockRestore();
   }
 });

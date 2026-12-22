@@ -15,6 +15,7 @@ import {
 } from "./api";
 import { expectUncovered } from "./layout";
 import { isLiveSocketUrl } from "./live-socket-watch";
+import { PHONE_WIDTH } from "./reading-pane";
 import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
 import { answeredPost, holdPosts, refusePosts, WRITE_REFUSED, WRITE_REFUSED_TEXT } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
@@ -54,19 +55,32 @@ async function pauseClock(page: Page): Promise<void> {
   await page.clock.pauseAt(Date.now() + 1000);
 }
 
-/** Spends a paused clock a millisecond at a time until `locator` matches `count` elements. A
- *  page whose clock is paused draws no answer of its own accord: TanStack batches every query's
- *  delivery on a zero-delay page timer, and a paused clock fires no timer at all. A millisecond
- *  of page time fires those and leaves the dwell's second, which is what the rows below hold
- *  still, as good as unspent: a page that needs thirty of these steps to draw has spent 30 ms. */
-async function drawn(locator: Locator, count: number): Promise<void> {
+/** Spends a paused clock `step` milliseconds at a time, one by default, until `locator` matches
+ *  `count` elements. A page whose clock is paused draws no answer of its own accord: TanStack
+ *  batches every query's delivery on a zero-delay page timer, and a paused clock fires no timer at
+ *  all. A millisecond of page time fires those and leaves the dwell's second, which is what the
+ *  rows below hold still, as good as unspent: a page that needs thirty of these steps to draw has
+ *  spent 30 ms. */
+async function drawn(locator: Locator, count: number, step = 1): Promise<void> {
   await expect
     .poll(async () => {
-      await locator.page().clock.runFor(1);
+      await locator.page().clock.runFor(step);
       return locator.count();
     }, PROBE)
     .toBe(count);
 }
+
+/** How long React may hold a route's content back after its loading view was drawn, once the
+ *  route's code has loaded. react-dom 19 throttles a render that only retries a suspended
+ *  boundary: when more than 10 ms remain until 300 ms after the last loading view was drawn, it
+ *  commits that render on a page timer at that mark (`globalMostRecentFallbackTime + 300` in its
+ *  work loop), and any other render commits at once. It is a retry throttle, not a minimum every
+ *  reveal waits for. Under a paused clock the throttle outlasts the polling guard at millisecond
+ *  steps: `PROBE`'s ladder polls a few dozen times in the guard's 15 s, which spends a few dozen
+ *  milliseconds of page time. So a row waiting on a page reached by `goto` into a lazy route,
+ *  while nothing else re-renders it and the row arms nothing it holds still, spends the throttle
+ *  whole at each step. */
+const LAZY_ROUTE_REVEAL_MS = 300;
 
 function commentTurn(page: Page, commentId: string): Locator {
   return page.locator(`[data-turn="comment:${commentId}"]`);
@@ -86,6 +100,33 @@ async function openThread(page: Page, commentId: string): Promise<Locator> {
 async function leaveThread(page: Page): Promise<void> {
   await threadView(page).getByRole("button", { name: "Back" }).click();
   await expect(threadView(page)).toHaveCount(0);
+}
+
+/**
+ * Sets the viewport to `size`, on the other side of the phone layout's width from where it was, and
+ * returns once the page has taken the change in. `setViewportSize` returns before that: the page
+ * reads a new width in its next rendering step, which fires the `change` event of each width query
+ * whose answer changed, oldest query first (HTML, "evaluate media queries and report changes").
+ * The query this wait makes is newer than the app's (`useMediaQuery`), so its event comes after
+ * theirs and after the microtask checkpoint that follows each of their listeners, where React
+ * renders the state they set (an update from a native `change` event is synchronous) and runs that
+ * render's effects. One page timer more is what the wait adds for anything those queue.
+ */
+async function resizeAcrossPhoneWidth(
+  page: Page,
+  size: { readonly height: number; readonly width: number }
+): Promise<void> {
+  // The phone layout's query as the app writes it (`PHONE_VIEWPORT_QUERY`, `(max-width: 767px)`).
+  const query = `(max-width: ${PHONE_WIDTH - 1}px)`;
+  // A handle on an object, not on the promise, which `evaluateHandle` would wait for.
+  const change = await page.evaluateHandle((query) => {
+    const list = window.matchMedia(query);
+    const seen = Promise.withResolvers<void>();
+    list.addEventListener("change", () => setTimeout(seen.resolve, 0), { once: true });
+    return { list, seen: seen.promise };
+  }, query);
+  await page.setViewportSize(size);
+  await change.evaluate(({ seen }) => seen);
 }
 
 /** The page's network, taken away and given back. While it is away every opening of the live
@@ -581,7 +622,11 @@ test("on a phone, a thread's own reply out when the viewport widens keeps its th
     await form.getByRole("button", { exact: true, name: "Send" }).click();
     await expect(field).toBeDisabled();
 
-    await page.setViewportSize({ height: 900, width: 1280 });
+    // The send must still be out when the page takes in the new width: a widening it takes in with
+    // no send out closes the view, as Back does (`usePhoneThread`'s `outlived`). The three checks
+    // below hold at the phone width too, so they cannot tell whether it has, and without the wait
+    // the refusal can reach the page first.
+    await resizeAcrossPhoneWidth(page, { height: 900, width: 1280 });
     await expect(thread).toBeVisible();
     await expect(field).toHaveValue("Reply through a widening");
     await expect(back).toBeDisabled();
@@ -1152,7 +1197,9 @@ test("on a phone, a comment link to the newest conversation marks the issue read
     const issueLink = page
       .getByRole("table", { name: "Project issues table" })
       .getByRole("link", { name: issue.key, exact: true });
-    await drawn(issueLink, 1);
+    // The projects page is a lazy route, held back for React's reveal throttle, and it arms
+    // nothing this row holds still: the dwell is the issue page's, armed after the goto below.
+    await drawn(issueLink, 1, LAZY_ROUTE_REVEAL_MS);
     await expect(issueLink).toBeVisible();
 
     await page.goto(`/issues/${issue.key}/comments/${newest.id}`);

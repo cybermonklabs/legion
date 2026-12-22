@@ -3,11 +3,12 @@
 // An Envoy call hands its credential the call's own deadline, so a credential that is still
 // waiting (a pod whose session's registration has not landed) fails the call at that deadline
 // instead of holding it. broker-credential-registration.test.ts covers what the broker credential
-// does with the deadline; this covers that the transport gives it one, and that a real broker
+// does with the deadline; this covers that the transport gives it one, that a real broker
 // credential fails fast where its broker cannot answer, so a listener that asks for no credential
-// keeps its calls (`transport.ts`, `attemptOnce`).
+// keeps its calls, and that a trade still under way holds back every attempt of a call but its
+// last (`transport.ts`, `attemptOnce`).
 
-import { afterEach, expect, mock, setSystemTime, test } from "bun:test";
+import { afterEach, expect, mock, setSystemTime, spyOn, test } from "bun:test";
 import { LISTENER_CALL_TIMEOUT_MS } from "@legion/contracts";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { holdDeadlines } from "@legion/test-fixtures/held-deadlines";
@@ -217,6 +218,8 @@ test.each([
     // The credential waits the attempt less the request's reserve (4 s of the listener's 5), then
     // stops, and the call goes without it in that last second and stands on the listener's own
     // answer. The row holds that share (`holdDeadlines`): until it ends, the call sends nothing.
+    // Its one attempt is the call's last (`retry: false`); with a retry left, a trade still
+    // unanswered would send nothing on the first.
     const share = holdDeadlines(shareOf(LISTENER_CALL_TIMEOUT_MS));
     const fetched: (string | null)[] = [];
     const client = createEnvoyClient({
@@ -243,32 +246,98 @@ test.each([
   }
 );
 
-test("a fresh process's first trade that outlasts the first attempt's share: the call is answered with the token, after one 401", async () => {
-  // Every hook and command line call is a fresh process, so its first listener call waits on
-  // its first trade. Each attempt's credential waits 4 s of the attempt's 5; the first ends
-  // without a token, goes without it, and a listener that wants one answers 401, which the
-  // call tries again; the next attempt's credential is waiting on the same trade when it lands.
-  // The row holds each share (`holdDeadlines`) and the broker's answer (`release`), and ends the
-  // first share, then answers the trade inside the second: no real time passes between them.
-  const share = holdDeadlines(shareOf(LISTENER_CALL_TIMEOUT_MS));
-  const release = Promise.withResolvers<void>();
-  let trades = 0;
-  const broker = brokerAt(async () => {
-    trades += 1;
-    await release.promise;
-    return granted();
-  });
+/** A listener that answers a request without a credential as `bare` says, and one with it as a
+ *  role's live holder; it records each request's `Authorization`. */
+function listener(bare: "401" | "open") {
   const fetched: (string | null)[] = [];
+  const fetch = async (_url: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    if (init?.signal?.aborted) throw init.signal.reason;
+    const authorization = new Headers(init?.headers).get("Authorization");
+    fetched.push(authorization);
+    return authorization === null && bare === "401"
+      ? Response.json({ error: "this listener wants a credential" }, { status: 401 })
+      : Response.json({ role: "implementer", holder: "ses_holder", last_seen: 1, state: "live" });
+  };
+  return { fetched, fetch };
+}
+
+/** The reasons `withoutCredential` was told, as each request left, and the notices given. */
+function notices() {
+  const asked: string[] = [];
+  const told: string[] = [];
+  const withoutCredential = (why: string) => {
+    asked.push(why);
+    return () => {
+      told.push(why);
+    };
+  };
+  return { asked, told, withoutCredential };
+}
+
+test.each([
+  ["wants a credential", "401"],
+  ["asks for none", "open"],
+] as const)(
+  "a first trade that outlasts the first attempt's share: the attempt sends nothing, and the retry carries the token to a listener that %s",
+  async (_, bare) => {
+    // A process's first listener call waits on its first trade, and so does a worker's whose
+    // token lapsed. Each attempt's credential waits 4 s of the attempt's 5. The first share ends
+    // with the trade still out, so that attempt sends nothing, and the next attempt's credential
+    // waits on the same trade, which lands inside its share. No request goes without the
+    // credential, to a listener that would take one as to one that would refuse it. The row
+    // holds each share (`holdDeadlines`) and the broker's answer (`release`); only the retry's own
+    // wait passes in real time.
+    const share = holdDeadlines(shareOf(LISTENER_CALL_TIMEOUT_MS));
+    const release = Promise.withResolvers<void>();
+    let trades = 0;
+    const broker = brokerAt(async () => {
+      trades += 1;
+      await release.promise;
+      return granted();
+    });
+    const { fetched, fetch } = listener(bare);
+    const { asked, withoutCredential } = notices();
+    const client = createEnvoyClient({
+      baseUrl: "http://listener.test",
+      fetch,
+      withoutCredential,
+      credential: brokerCredential(podEnvironment(broker, "http://dispatch.test"), POD_SESSION),
+    });
+    const call = client.getRole("implementer");
+    await until(
+      "the first trade under way and its share armed",
+      () => trades > 0 && share.held.length > 0
+    );
+    share.end();
+    await until(
+      "the second attempt's share armed, or a request sent",
+      () => share.held.length > 1 || fetched.length > 0
+    );
+    expect(fetched, "the first attempt went without the credential").toEqual([]);
+    release.resolve();
+    await settled("the call answered with the token", call);
+    expect(fetched).toHaveLength(1);
+    expect(fetched[0]).toStartWith("DPoP ");
+    expect(asked).toEqual([]);
+    expect(trades).toBe(1);
+  }
+);
+
+test("a trade that never answers holds back every attempt but the call's last, which goes without the credential and says why", async () => {
+  // A broker that hangs for the whole call must not take a listener that asks for no credential
+  // down: the last attempt goes without the credential, and its notice names the trade still out.
+  const share = holdDeadlines(shareOf(LISTENER_CALL_TIMEOUT_MS));
+  let trades = 0;
+  const broker = brokerAt(() => {
+    trades += 1;
+    return new Promise<Response>(() => {});
+  });
+  const { fetched, fetch } = listener("open");
+  const { asked, told, withoutCredential } = notices();
   const client = createEnvoyClient({
     baseUrl: "http://listener.test",
-    fetch: async (_url, init) => {
-      if (init?.signal?.aborted) throw init.signal.reason;
-      const authorization = new Headers(init?.headers).get("Authorization");
-      fetched.push(authorization);
-      return authorization === null
-        ? Response.json({ error: "this listener wants a credential" }, { status: 401 })
-        : Response.json({ role: "implementer", holder: "ses_holder", last_seen: 1, state: "live" });
-    },
+    fetch,
+    withoutCredential,
     credential: brokerCredential(podEnvironment(broker, "http://dispatch.test"), POD_SESSION),
   });
   const call = client.getRole("implementer");
@@ -278,13 +347,211 @@ test("a fresh process's first trade that outlasts the first attempt's share: the
   );
   share.end();
   await until(
-    "the second attempt's share armed, after one call without the credential",
-    () => fetched.length === 1 && share.held.length > 1
+    "the last attempt's share armed, or a request sent",
+    () => share.held.length > 1 || fetched.length > 0
   );
+  expect(fetched, "the first attempt went without the credential").toEqual([]);
+  share.end();
+  await settled("the call once its last share ended", call);
+  expect(fetched).toEqual([null]);
+  expect(asked).toHaveLength(1);
+  expect(asked[0]).toContain("this machine has received no response headers");
+  expect(told).toEqual(asked);
+});
+
+/** A listener that grants every role claim, recording each claim's `Authorization`. */
+function claimListener() {
+  const claimed: (string | null)[] = [];
+  const fetch = async (_url: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    if (init?.signal?.aborted) throw init.signal.reason;
+    claimed.push(new Headers(init?.headers).get("Authorization"));
+    return Response.json({ session_id: POD_SESSION, machine_id: "host", dir: "/work", topics: [] });
+  };
+  return { claimed, fetch };
+}
+
+test("a conditional role claim whose trade outlasts a round's share sends nothing in that round, and claims with the token in the next", async () => {
+  // Each round of the claim is one attempt (`retry: false`), and the claim makes the next round
+  // itself: a round held for a trade still unanswered sends nothing, and the next waits on it.
+  const share = holdDeadlines(shareOf(LISTENER_CALL_TIMEOUT_MS));
+  const release = Promise.withResolvers<void>();
+  let trades = 0;
+  const broker = brokerAt(async () => {
+    trades += 1;
+    await release.promise;
+    return granted();
+  });
+  const { claimed, fetch } = claimListener();
+  const client = createEnvoyClient({
+    baseUrl: "http://listener.test",
+    fetch,
+    credential: brokerCredential(podEnvironment(broker, "http://dispatch.test"), POD_SESSION),
+  });
+  const claim = client.setRole({
+    sessionID: POD_SESSION,
+    role: "implementer",
+    retryUnansweredConditionally: true,
+  });
+  await until(
+    "the first round's trade under way and its share armed",
+    () => trades > 0 && share.held.length > 0
+  );
+  share.end();
+  await until(
+    "the next round's share armed, or a claim sent",
+    () => share.held.length > 1 || claimed.length > 0
+  );
+  expect(claimed, "the first round went without the credential").toEqual([]);
   release.resolve();
-  await settled("the call answered with the token", call);
-  expect(fetched.at(-1)).toStartWith("DPoP ");
-  expect(fetched.filter((one) => one === null)).toHaveLength(1);
+  const result = await settled("the claim with the token", claim);
+  expect(claimed).toHaveLength(1);
+  expect(claimed[0]).toStartWith("DPoP ");
+  expect(result.claimed).toBe(true);
+});
+
+test("a conditional role claim against a broker that never answers holds its rounds while more than 12 s is left, then claims without the credential", async () => {
+  // The claim's 30 s budget is read on `performance.now`, which the row moves 5 s ahead at each
+  // held round, so the rounds reach the last-word round in a few real seconds. Each round's share
+  // is ended as it arms, once the one trade is out (its first round's credential still being made
+  // would end with no trade under way, which is no trade still unanswered).
+  const share = holdDeadlines(shareOf(LISTENER_CALL_TIMEOUT_MS));
+  const realNow = performance.now.bind(performance);
+  let skew = 0;
+  const clock = spyOn(performance, "now").mockImplementation(() => realNow() + skew);
+  try {
+    let trades = 0;
+    const broker = brokerAt(() => {
+      trades += 1;
+      return new Promise<Response>(() => {});
+    });
+    const claimed: (string | null)[] = [];
+    const leftAtArm: number[] = [];
+    let started = 0;
+    const client = createEnvoyClient({
+      baseUrl: "http://listener.test",
+      fetch: async (_url, init) => {
+        if (init?.signal?.aborted) throw init.signal.reason;
+        claimed.push(new Headers(init?.headers).get("Authorization"));
+        return Response.json({
+          session_id: POD_SESSION,
+          machine_id: "host",
+          dir: "/work",
+          topics: [],
+        });
+      },
+      credential: brokerCredential(podEnvironment(broker, "http://dispatch.test"), POD_SESSION),
+    });
+    started = performance.now();
+    const claim = client.setRole({
+      sessionID: POD_SESSION,
+      role: "implementer",
+      retryUnansweredConditionally: true,
+    });
+    let over = false;
+    claim.then(
+      () => {
+        over = true;
+      },
+      () => {
+        over = true;
+      }
+    );
+    let ended = 0;
+    for (;;) {
+      await until(
+        "the next round's share armed with the trade under way, or the claim sent or over",
+        () => (trades > 0 && share.held.length > ended) || claimed.length > 0 || over
+      );
+      if (claimed.length > 0 || over) break;
+      leftAtArm.push(30_000 - (performance.now() - started));
+      skew += 5_000;
+      ended = share.held.length;
+      share.end();
+    }
+    const result = await settled("the claim on its last-word round", claim);
+    expect(claimed).toEqual([null]);
+    expect(leftAtArm.at(-1), "the bare round started with more than 12 s left").toBeLessThanOrEqual(
+      12_000
+    );
+    expect(leftAtArm.at(-2), "a round with 12 s or less left was held").toBeGreaterThan(12_000);
+    expect(ended, "the claim's rounds were not held back").toBeGreaterThan(1);
+    expect(result.claimed).toBe(true);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+test("a conditional role claim whose trade failed sends its first round without the credential, at once", async () => {
+  // Control: a failed trade holds no round back; the row never ends the credential's share, and
+  // reads how many rounds armed one.
+  const share = holdDeadlines(shareOf(LISTENER_CALL_TIMEOUT_MS));
+  const broker = brokerAt(async () => new Response("the broker is away", { status: 503 }));
+  const { claimed, fetch } = claimListener();
+  const client = createEnvoyClient({
+    baseUrl: "http://listener.test",
+    fetch,
+    credential: brokerCredential(podEnvironment(broker, "http://dispatch.test"), POD_SESSION),
+  });
+  const result = await settled(
+    "the claim with the credential's share held",
+    client.setRole({
+      sessionID: POD_SESSION,
+      role: "implementer",
+      retryUnansweredConditionally: true,
+    })
+  );
+  expect(claimed).toEqual([null]);
+  expect(share.held, "a round was held back and the claim made another").toHaveLength(1);
+  expect(result.claimed).toBe(true);
+});
+
+test("a trade that failed still sends the call's first attempt without the credential, at once", async () => {
+  // Control: a broker that answered with a failure is no credential on its way, so the first
+  // attempt goes without it at once; the row never ends the credential's share, and counts the
+  // retries (`retryDraw` is drawn only before one).
+  holdDeadlines(shareOf(LISTENER_CALL_TIMEOUT_MS));
+  const broker = brokerAt(async () => new Response("the broker is away", { status: 503 }));
+  const { fetched, fetch } = listener("open");
+  const { asked, withoutCredential } = notices();
+  let retries = 0;
+  const client = createEnvoyClient({
+    baseUrl: "http://listener.test",
+    fetch,
+    withoutCredential,
+    retryDraw: () => {
+      retries += 1;
+      return 0;
+    },
+    credential: brokerCredential(podEnvironment(broker, "http://dispatch.test"), POD_SESSION),
+  });
+  await settled("the call with the credential's share held", client.getRole("implementer"));
+  expect(fetched).toEqual([null]);
+  expect(retries, "the first attempt sent nothing and the call retried").toBe(0);
+  expect(asked).toHaveLength(1);
+  expect(asked[0]).toContain("and the trade is being retried in the background");
+});
+
+test("a machine with no broker route sends the call's first attempt without a credential, and says why", async () => {
+  // Control: a machine with no credential at all sends the first attempt at once.
+  const why = "AGENT_SECRETS_URL names no secrets broker to trade it at";
+  const { fetched, fetch } = listener("open");
+  const { asked, told, withoutCredential } = notices();
+  let retries = 0;
+  const client = createEnvoyClient({
+    baseUrl: "http://listener.test",
+    fetch,
+    noCredential: why,
+    withoutCredential,
+    retryDraw: () => {
+      retries += 1;
+      return 0;
+    },
+  });
+  await client.getRole("implementer");
+  expect(fetched).toEqual([null]);
+  expect(retries, "the first attempt sent nothing and the call retried").toBe(0);
+  expect(asked).toEqual([why]);
+  expect(told).toEqual(asked);
 });
 
 test("inside the renewal window, a broker that hangs leaves the call its live token and the time to send it", async () => {

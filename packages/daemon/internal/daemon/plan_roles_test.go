@@ -15,24 +15,13 @@
 // boots it over the rig of an earlier release's store (newEarlierReleaseRig,
 // deployment_roles_test.go), stopped below the migration of the roles a plan defines.
 //
-// Dispatch's block-schema manifest reads plan_role from version 13, its since, and creates it only
-// from its creatable_since, above the manifest's own version (pmdoc/schema/blocks.json), so the
-// release ships the daemon's read of the roles a stored plan defines, and Dispatch refuses a write
-// that adds a role block. Each test that writes one first has that write refused (planRoleRefused:
-// 400 INVALID_MARKDOWN saying planRoleRefusal), then writes creatable_since at the version Dispatch
-// serves, on the plan_role node of Dispatch's store and waits until Dispatch serves plan_role as
-// creatable (makePlanRoleCreatable), and runs its own assertions on that store. This models a
-// store whose manifest creates plan_role at its own version, not a real build that creates it. The
-// refusal's control, run by hand: set plan_role's creatable_since to the manifest's own version in
-// the newest migration that writes it (20261201193844_graph_supertags_version_15.up.sql or a
-// later one), in place of the value it writes on the node the server installs its schema from;
-// the upload is then taken 201 and planRoleRefused fails naming that answer.
+// Dispatch's block-schema manifest reads plan_role from version 13, its since, and this build
+// creates it (pmdoc/schema/blocks.json), so each test that defines a role writes the role block
+// through Dispatch's own routes.
 package daemon
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
@@ -40,9 +29,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -108,85 +94,6 @@ func planWithProber(model string, block bool) string {
 	return ":::plan_role{#prober type=\"testing\" model=\"" + model + "\"}\n" + planProberPrompt + "\n:::\n\n" + text
 }
 
-// planRoleRefusal is what this build's Dispatch says of a write that adds a plan_role block to a
-// document that holds none. Its manifest reads plan_role from block schema version 13 and creates
-// it only from its creatable_since (pmdoc/schema/blocks.json), so the write is refused
-// (pmdoc.refuseUncreatable), and an upload route answers that refusal 400 INVALID_MARKDOWN
-// (docs.uploadedInput).
-const planRoleRefusal = `this Dispatch build reads typed block "plan_role" but cannot write it yet`
-
-// planRoleRefused is a person uploading markdown, which adds a plan_role block, as the document
-// name onto the walk's issue through Dispatch's route (POST /api/v1/issues/{key}/artifacts), as
-// document uploads one, and Dispatch refusing it at this build: 400 INVALID_MARKDOWN saying
-// planRoleRefusal. It answers what Dispatch answered.
-func (r *planRolesRig) planRoleRefused(name, markdown string) string {
-	t := r.t
-	t.Helper()
-	encoded, err := json.Marshal(map[string]string{"name": name, "content": markdown})
-	if err != nil {
-		t.Fatal(err)
-	}
-	path := "/api/v1/issues/" + r.key + "/artifacts"
-	request, err := http.NewRequest(http.MethodPost, r.dispatch.base+path, bytes.NewReader(encoded))
-	if err != nil {
-		t.Fatal(err)
-	}
-	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("X-Dispatch-User", "step-records")
-	status, answer := r.send(request)
-	var refusal struct {
-		Code  string `json:"code"`
-		Error string `json:"error"`
-	}
-	if status == http.StatusBadRequest {
-		if err := json.Unmarshal(answer, &refusal); err != nil {
-			t.Fatalf("decode Dispatch's refusal of %s on %s %q: %v", name, r.key, answer, err)
-		}
-	}
-	if status != http.StatusBadRequest || refusal.Code != "INVALID_MARKDOWN" || !strings.Contains(refusal.Error, planRoleRefusal) {
-		t.Fatalf("POST %s of %s, which adds a plan_role block, at this build = %d %s, want 400 INVALID_MARKDOWN saying %q",
-			path, name, status, answer, planRoleRefusal)
-	}
-	return string(answer)
-}
-
-// makePlanRoleCreatable writes, on the plan_role supertag node of Dispatch's own store, the node the
-// server builds its block schema from (pmdoc/schemanodes.Read), creatable_since at the version of
-// schema Dispatch serves (GET /api/v1/schema/blocks), its embedded manifest's own version, and
-// waits until Dispatch serves plan_role as a type this build creates. The write
-// fires the store's trigger on the channel dispatch_block_schema (migration 20261109051232), on
-// which the server's installer reads the nodes again (schemanodes.Installer) and installs them at
-// that version (pmdoc.Install), where a creatable_since of that version is one this build creates;
-// no restart and no interval is waited for. It answers the version it wrote. The version is read
-// from Dispatch, since the daemon's module cannot import Dispatch's manifest.
-func (r *planRolesRig) makePlanRoleCreatable() int {
-	t := r.t
-	t.Helper()
-	var installed servedBlockSchema
-	if err := r.personRead("/api/v1/schema/blocks", &installed); err != nil {
-		t.Fatalf("read Dispatch's served block schema: %v", err)
-	}
-	ctx := context.Background()
-	conn, err := pgx.Connect(ctx, r.dispatch.database)
-	if err != nil {
-		t.Fatalf("connect to Dispatch's database: %v", err)
-	}
-	defer conn.Close(ctx)
-	// This models a store whose manifest creates plan_role at its own version, not a real build that creates it.
-	tag, err := conn.Exec(ctx, `update graph_nodes set attributes = jsonb_set(attributes, '{creatable_since}', to_jsonb($1::int))
-		where kind = 'supertag' and id = 'plan_role'`, installed.Version)
-	if err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("write creatable_since %d on Dispatch's plan_role supertag node: %d rows, %v", installed.Version, tag.RowsAffected(), err)
-	}
-	waitRead(r.stepRecordsRig, "plan_role created from version "+fmt.Sprint(installed.Version), "Dispatch's served block schema",
-		50*time.Millisecond, func() (servedBlockSchema, error) {
-			var served servedBlockSchema
-			err := r.personRead("/api/v1/schema/blocks", &served)
-			return served, err
-		}, servedBlockSchema.planRoleCreatable)
-	return installed.Version
-}
-
 // servedBlockSchema is what GET /api/v1/schema/blocks answers of the schema Dispatch installed:
 // its version and, of each typed block, its name and from which version a build creates it.
 type servedBlockSchema struct {
@@ -197,20 +104,28 @@ type servedBlockSchema struct {
 	} `json:"types"`
 }
 
-// planRoleCreatable says whether served is a schema that creates plan_role: it declares the type,
-// with a creatable_since (1 where it names none, as pmdoc's normalizeVersions reads it) at or
-// below its version. The error names what it serves.
-func (served servedBlockSchema) planRoleCreatable() error {
+// requirePlanRoleCreatable fails the test unless the schema Dispatch serves creates plan_role: it
+// declares the type, with a creatable_since (1 where it names none, as pmdoc's normalizeVersions
+// reads it) at or below its version. Every test below writes a role block through Dispatch, so a
+// build or a store that stages the type fails here, naming what Dispatch serves, rather than on
+// the write's refusal.
+func (r *planRolesRig) requirePlanRoleCreatable() {
+	t := r.t
+	t.Helper()
+	var served servedBlockSchema
+	if err := r.personRead("/api/v1/schema/blocks", &served); err != nil {
+		t.Fatalf("read Dispatch's served block schema: %v", err)
+	}
 	for _, typ := range served.Types {
 		if typ.Name != "plan_role" {
 			continue
 		}
 		if creatable := max(typ.CreatableSince, 1); creatable > served.Version {
-			return fmt.Errorf("the schema at version %d creates plan_role only from version %d", served.Version, creatable)
+			t.Fatalf("Dispatch serves a schema at version %d that creates plan_role only from version %d", served.Version, creatable)
 		}
-		return nil
+		return
 	}
-	return fmt.Errorf("the schema at version %d declares no plan_role", served.Version)
+	t.Fatalf("Dispatch serves a schema at version %d that declares no plan_role", served.Version)
 }
 
 // The deployment lists prober-model; the owner's plan defines prober (type testing,
@@ -232,8 +147,7 @@ func TestARoleThePlanDefinesRunsWithItsPromptAndModel(t *testing.T) {
 	runs, otherModel, noBlock := r.issues[0].key, r.issues[1].key, r.issues[2].key
 
 	r.on(runs)
-	r.planRoleRefused("plan.md", planWithProber(planProberModel, true))
-	r.makePlanRoleCreatable()
+	r.requirePlanRoleCreatable()
 	if status, body := r.registerPlan(r.document("plan.md", planWithProber(planProberModel, true)), 1); status != http.StatusOK {
 		t.Fatalf("register_plan of %s's plan with the role block prober = %d %s, want 200", runs, status, body)
 	}
@@ -281,8 +195,7 @@ func TestARoleOfTheDeploymentListsItsModel(t *testing.T) {
 	}
 
 	r.on(listed)
-	r.planRoleRefused("plan.md", critic(deploymentCheckerModel))
-	r.makePlanRoleCreatable()
+	r.requirePlanRoleCreatable()
 	addressing := lastLaunch(t, r.rt, r.token(claim.RoleArchitect)).Prompt.Addressing
 	if want := ModelsFragment([]string{deploymentCheckerModel}); !strings.Contains(addressing, want) {
 		t.Errorf("the architect of %s is told %q, want it to hold %q", listed, addressing, want)
@@ -321,8 +234,7 @@ func TestARoleOfAPlanInForceKeepsItsDefinitionWhenTheDeploymentTakesItsName(t *t
 	kept, other := r.issues[0].key, r.issues[1].key
 
 	r.on(kept)
-	r.planRoleRefused("plan.md", planWithProber(planProberModel, true))
-	r.makePlanRoleCreatable()
+	r.requirePlanRoleCreatable()
 	if status, body := r.registerPlan(r.document("plan.md", planWithProber(planProberModel, true)), 1); status != http.StatusOK {
 		t.Fatalf("register_plan of %s's plan with the role block prober = %d %s, want 200", kept, status, body)
 	}
@@ -405,7 +317,7 @@ func (r *planRolesRig) proberLaunched(model, prompt, bot string, planRole bool) 
 func TestAnIssueThatRanBeforePlanRolesGoesOn(t *testing.T) {
 	t.Parallel()
 	r := newEarlierReleaseRig(t, planRolesMigration)
-	r.work(claim.RoleTester, "test", testCompletion, phase.Reviewing)
+	r.work(claim.RoleTester, "test", testCompletion(stepRecordsHead), phase.Reviewing)
 	if kind, position := r.taskPlace(); kind != "step" || position != 3 {
 		t.Fatalf("after the tester's pass %s's task a stands at %s %d, want step 3", r.key, kind, position)
 	}

@@ -23,7 +23,12 @@
  * is the fake embedder's (`e2e/fake-embedder.ts`), started only by a run whose server embeds
  * there (`e2e/harness-embedder.ts`), so it takes part in the collision check only then.
  * `FAKE_MODEL_PORT` is the stand-in model's (`e2e/fake-model.ts`), which every model group of the
- * server calls (DISPATCH_TEST_MODEL_URL).
+ * server calls (DISPATCH_TEST_MODEL_URL). `DISPATCH_E2E_GITHUB_LISTENER_PORT` is the real GitHub
+ * webhook listener's, started only by a `DISPATCH_E2E_GITHUB_EVENTS=1` run
+ * (`e2e/harness-github-events.ts`), on a port the OS chooses: `e2e/run-github-listener.sh` refuses
+ * it set, and it takes part in the collision check only in such a run. `DISPATCH_E2E_PG_RELAY_PORT`
+ * is the Postgres notification relay's (`e2e/pg-notify-relay.ts`), which such a run puts between
+ * both Dispatch processes and Postgres, on a port the OS chooses, under the same rule.
  *
  * A set value that is not a port in canonical decimal is refused naming its variable, because
  * every later consumer turns it into something that names nothing: `net.connect` raises
@@ -58,6 +63,7 @@
  */
 
 import { usesFakeEmbedder } from "./harness-embedder";
+import { githubEventsRun } from "./harness-github-events";
 import { harnessProcessCount } from "./harness-processes";
 import { usesRealBroker } from "./harness-real-broker";
 import { harnessSignIn } from "./harness-signin";
@@ -144,6 +150,8 @@ export const harnessVariables = {
   fakeEmbedder: "FAKE_EMBEDDER_PORT",
   fakeEnvoy: "FAKE_ENVOY_PORT",
   fakeGithub: "FAKE_GITHUB_PORT",
+  githubListener: "DISPATCH_E2E_GITHUB_LISTENER_PORT",
+  pgRelay: "DISPATCH_E2E_PG_RELAY_PORT",
   fakeModel: "FAKE_MODEL_PORT",
   plainHttp: "PLAIN_HTTP_PORT",
   realBroker: "REAL_BROKER_PORT",
@@ -232,6 +240,8 @@ export function harnessPorts(
     fakeEnvoy: harnessPort(env, harnessVariables.fakeEnvoy),
     fakeGithub: harnessPort(env, harnessVariables.fakeGithub),
     fakeModel: harnessPort(env, harnessVariables.fakeModel),
+    githubListener: harnessPort(env, harnessVariables.githubListener),
+    pgRelay: harnessPort(env, harnessVariables.pgRelay),
     plainHttp: harnessPort(env, harnessVariables.plainHttp),
     realBroker: harnessPort(env, harnessVariables.realBroker),
     signinIssuer: harnessPort(env, harnessVariables.signinIssuer),
@@ -242,7 +252,8 @@ export function harnessPorts(
       (harnessProcessCount === 2 || (entry !== ports.dispatchA && entry !== ports.dispatchB)) &&
       (harnessSignIn === "oidc" || entry !== ports.signinIssuer) &&
       (usesRealBroker || (entry !== ports.devIssuer && entry !== ports.realBroker)) &&
-      (usesFakeEmbedder || entry !== ports.fakeEmbedder)
+      (usesFakeEmbedder || entry !== ports.fakeEmbedder) &&
+      (githubEventsRun || (entry !== ports.githubListener && entry !== ports.pgRelay))
   );
   const collisions = [...new Set(given.map((entry) => entry.port))]
     .map((port) => ({

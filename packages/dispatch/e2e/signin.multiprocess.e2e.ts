@@ -79,14 +79,29 @@ test("a sign-in started on Dispatch A completes on Dispatch B", async ({ browser
     return { body: await response.json(), status: response.status() };
   };
   // Every answer carries the event log's head as a decimal id, the cursor a page's event feed
-  // starts from (`AuthenticatedUser.event_head`).
+  // starts from (`AuthenticatedUser.event_head`). A two-process OIDC run also serves the
+  // proxy's port at localhost (`e2e/run-server.sh`), so the answer names both origins, the
+  // canonical one first; and the issuer's verified sign-in binds a browser principal, which the
+  // answer names by its keyed hash, the same on both processes.
+  const canonical = new URL(baseUrl);
   const signedIn = {
-    body: { event_head: expect.stringMatching(/^\d+$/), kind: "user", login: oidcSignIn.person },
+    body: {
+      event_head: expect.stringMatching(/^\d+$/),
+      kind: "user",
+      login: oidcSignIn.person,
+      origins: [canonical.origin, `${canonical.protocol}//localhost:${canonical.port}`],
+      principal_key: expect.stringMatching(/^[0-9a-f]{64}$/),
+    },
     status: 200,
   };
-  expect(await whoami(), "GET /auth/whoami").toEqual(signedIn);
-  expect(await whoami("a"), "GET /auth/whoami pinned to Dispatch A").toEqual(signedIn);
-  expect(await whoami("b"), "GET /auth/whoami pinned to Dispatch B").toEqual(signedIn);
+  const answers = [await whoami(), await whoami("a"), await whoami("b")];
+  expect(answers[0], "GET /auth/whoami").toEqual(signedIn);
+  expect(answers[1], "GET /auth/whoami pinned to Dispatch A").toEqual(signedIn);
+  expect(answers[2], "GET /auth/whoami pinned to Dispatch B").toEqual(signedIn);
+  expect(
+    new Set(answers.map(({ body }) => body.principal_key)).size,
+    "the principal key both processes answer"
+  ).toBe(1);
 
   await context.close();
 });

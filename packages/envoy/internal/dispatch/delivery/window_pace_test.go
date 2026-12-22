@@ -138,7 +138,7 @@ func windowHeavyPass(t *testing.T, share time.Duration) windowHeavyRead {
 // (WindowReconcile.query, githubapp.GraphQLWait) once the reconcile has armed it. So each query's
 // time is a move of the reconcile's own clock, and each wait is a timer the pace armed on it. The
 // reconcile's GitHub client ends each call only at the test's give-up
-// (githubapptest.RequestDeadlineAtTheGiveUp: windowHeavyPass's newHoldingClient, a row's
+// (githubtest.RequestDeadlineAtTheGiveUp: windowHeavyPass's newHoldingClient, a row's
 // newWindowTestReconcile), because query holds each call until run takes its step, which on a
 // loaded machine can come later than the client's own 20 s (githubapp.RequestTimeout) and would
 // end the call as GitHub's own failure.

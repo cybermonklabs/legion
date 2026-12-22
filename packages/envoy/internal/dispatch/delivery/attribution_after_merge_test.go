@@ -44,7 +44,7 @@ func TestAnEditAfterTheMergeMovesTheDeliveryRowWithTheHeadRow(t *testing.T) {
 	if err := reconcile.reconcileAttributionInputs(ctx); err != nil {
 		t.Fatalf("read the unread attribution inputs: %v", err)
 	}
-	if _, err := NewAttributor().AttributePullRequests(ctx, pool, AttributionResolveBatch); err != nil {
+	if _, err := NewAttributor().AttributePullRequests(ctx, pool, nil, AttributionResolveBatch); err != nil {
 		t.Fatalf("attribute the stored rows: %v", err)
 	}
 	head := creditedTo(readHead(t, ctx, pool, "acme/gadgets", number).IssueKey)

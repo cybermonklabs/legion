@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
@@ -23,7 +24,8 @@ func newAirlockFixture(t *testing.T, file string) (m *Machine, enrollmentID stri
 	enrollmentID, requesterKey = newEnrollment(t, st, "session", "box-a-"+t.Name(), new(fixtureOperator), nil)
 	m = &Machine{
 		Store:             st,
-		Policy:            policytest.ProfiledCurrent(t, local, file, fixtureService),
+		Persons:           &enroll.Service{},
+		Policy:            policytest.BoundProfiled(t, local, st, file, fixtureService),
 		Secrets:           local,
 		PendingTTL:        12 * time.Hour,
 		Audience:          testAudience,
@@ -40,7 +42,7 @@ func newAirlockFixture(t *testing.T, file string) (m *Machine, enrollmentID stri
 // broker no other way.
 func rollProfiles(t *testing.T, m *Machine, file string) {
 	t.Helper()
-	m.Policy = policytest.ProfiledCurrent(t, fixtureStore(m), file, fixtureService)
+	m.Policy = policytest.Roll(t, m.Policy, fixtureStore(m), m.Store, file, fixtureService)
 }
 
 // proxied is the profiles file of policytest.Kinds holding, for each of names, a profile of that

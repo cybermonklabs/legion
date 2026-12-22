@@ -11,8 +11,9 @@
  * That sum is the route of a `!` token credential. A broker credential (envoy-client's
  * `brokerCredential`) runs no token command: `DispatchClient` awaits the credential's headers, the
  * broker's token trade among them, before the fetch, and gives them the client's own deadline,
- * which is `OPEN_ASKS_TIMEOUT_MS` here, less the request's reserve (`credentialDeadline`). So on
- * that route the trade and the read share the read's 3 s, and the sum covers both.
+ * which is `OPEN_ASKS_TIMEOUT_MS` here, less the request's reserve (`credentialDeadline`). A trade
+ * of this machine's device login is the detached reader's (`./detached-reader`), and the hook waits
+ * on the reader's outcome within that same `OPEN_ASKS_TIMEOUT_MS`.
  */
 
 /** The bound on resolving jj's own user config chain for the overlay. Not

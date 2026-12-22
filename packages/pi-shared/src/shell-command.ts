@@ -24,8 +24,7 @@ const REFUSED_DOUBLE_QUOTED = "$`\\";
 
 /** A `dispatch` command's first line, without its trailing comment and its here-document opener,
  * when the command is one `dispatch` command, optionally fed one quoted here-document on stdin;
- * undefined for any other command. A comment there is how AskGate keeps an override flag in the
- * agent's record of a call (`keepOverrideVisible` in pi-envoy's `askgate-core.ts`). */
+ * undefined for any other command. */
 export function dispatchCommandHead(command: unknown): string | undefined {
   if (typeof command !== "string" || hasControlCharacter(command)) return undefined;
   // Blank lines before the head and after the command's last line run as no command, so they are

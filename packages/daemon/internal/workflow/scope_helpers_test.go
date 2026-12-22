@@ -38,26 +38,26 @@ func (e *Engine) startPromotedOn(ctx context.Context, tx pgx.Tx, issue record.Is
 	return err
 }
 
-// sendOwedOn sends role of issue the work of row's entry as admission's sweep does, on the scope
-// of role's step's task (PromotedScope, SendOwedEntry).
-func (e *Engine) sendOwedOn(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, row record.PhaseRow) error {
+// sendOwedOn sends role of issue the work of the entry entry, the run of role's entry, raised, as
+// admission's sweep does, on the scope of role's step's task (PromotedScope, SendOwedEntry).
+func (e *Engine) sendOwedOn(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, entry record.Run) error {
 	s, err := e.PromotedScope(ctx, tx, issue, role)
 	if err != nil {
 		return err
 	}
-	return e.SendOwedEntry(ctx, tx, s, role, row)
+	return e.SendOwedEntry(ctx, tx, s, role, entry)
 }
 
 // repairSilenceOn is the silence repair of issue, its own root, for fact's role, on the scope of
-// that role's step's task (PromotedScope, repairSilence).
-func (e *Engine) repairSilenceOn(ctx context.Context, tx pgx.Tx, issue record.Issue, run record.RoleRun, row record.PhaseRow,
+// that role's step's task (PromotedScope, repairSilence), entry being the run of the role's entry.
+func (e *Engine) repairSilenceOn(ctx context.Context, tx pgx.Tx, issue record.Issue, run record.RoleRun, entry record.Run,
 	fact intake.WorkerSilent, now time.Time,
 ) error {
 	s, err := e.PromotedScope(ctx, tx, issue, fact.Role)
 	if err != nil {
 		return err
 	}
-	return e.repairSilence(ctx, tx, s, issue, run, row, fact, now)
+	return e.repairSilence(ctx, tx, s, issue, run, entry, fact, now)
 }
 
 // ownerOn is the suspended owner role of issue, its own root, whose claim's run is run, on the

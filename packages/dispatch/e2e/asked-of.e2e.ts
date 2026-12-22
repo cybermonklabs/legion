@@ -78,19 +78,17 @@ async function handsOff(page: Page): Promise<void> {
 }
 
 /** The issue page's own ask card for an unanchored question, which the page draws on its
- *  Conversation turn; the page is opened on the issue here, so every reader of it starts the
- *  same way. */
+ *  Conversation turn; the page is opened on the Conversation's own address here, so every reader
+ *  of it starts the same way. That is where the tab's click goes as well (`IssueTabs`). */
 async function conversationCard(page: Page, issueKey: string, askId: string): Promise<Locator> {
-  await page.goto(`/issues/${issueKey}`);
-  await page.getByRole("tab", { name: "Conversation" }).click();
+  await page.goto(`/issues/${issueKey}/conversation`);
   return page.locator("#issue-conversation-panel").getByTestId(`ask-${askId}`);
 }
 
 // SLOW(>=2s): one hand-on read on nine surfaces at once - two Inboxes, two Agents pages, two
 // issue pages, two Replies lists and a document - each of which must follow the move with no
 // reload, so the row pays for every one of those pages and the four hand-ons it drives.
-// WebKit: a pointer press opens Hand on's shared listbox and a press on a person picks them.
-test("a person hands an ask to another person and it moves between the two Inboxes @webkit", async ({
+test("a person hands an ask to another person and it moves between the two Inboxes", async ({
   browser,
 }, testInfo) => {
   test.setTimeout(240_000);
@@ -329,7 +327,7 @@ test("a person hands an ask to another person and it moves between the two Inbox
   }
 });
 
-// SLOW(>=2s): four cold `bun` starts of the real `dispatch` command, each its own process,
+// SLOW(>=2s): four `bun` starts of the real `dispatch` command, each its own process,
 // against a page that must follow every one of them.
 test("an agent sets and clears the issue assignee from the command", async ({
   browser,

@@ -13,7 +13,7 @@ Copy entries only for pull requests in this repository.
 Do not include terms that the repository's leak check forbids.
 
 **The worker stream holds no such ask.**
-The daemon publishes the ask only to the role's own Envoy topic (`packages/daemon/internal/record/outbox.go`'s `MergeForwardAsk`, published by `packages/daemon/internal/daemon/merge_forward.go`).
+The daemon publishes the ask only to the role's own Envoy topic (`packages/daemon/internal/record/outbox_pull_requests.go`'s `MergeForwardAsk`, published by `packages/daemon/internal/daemon/merge_forward.go`).
 The reading on 2026-11-26 at 02:30Z covered every host the store holds since 2026-11-01.
 The ask's sentence `a second read of GitHub confirmed it` appears in 2,372 `custom:envoy-message` rows, 427 tool results, 6 assistant messages and 1 `user:agent` row (an IRC relay inside a development session).
 It appears in no `kind = 'user'`, `role = 'user'` row, which is the row type for a worker-stream task.

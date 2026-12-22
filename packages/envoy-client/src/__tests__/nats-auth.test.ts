@@ -71,7 +71,7 @@ async function settleAll(steps: readonly Promise<void>[]): Promise<void> {
   if (failures.length > 0) throw new Error(failures.join("; "));
 }
 
-// Docker-backed: CI runs this package's tests with LEGION_E2E=1 after pulling the image.
+// Docker-backed: this package's Bazel target runs it with LEGION_E2E=1 on the NATS image it loads.
 describe.skipIf(process.env.LEGION_E2E !== "1")("natsAuthOptions against a real NATS", () => {
   const user = createUser();
   const open = natsServer(serverDirectory);

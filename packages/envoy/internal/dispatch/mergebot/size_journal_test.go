@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -24,24 +23,31 @@ type maximumEntriesReads struct {
 
 func (r maximumEntriesReads) MaximumEntries() int { return r.maximum }
 
-func TestMergeBotGroupSizeStaysFourAcrossJournalFailuresAndGitHubCapacity(t *testing.T) {
+// Through the store and the bot, a group holds the first N ready heads before and after a journal
+// of 100 failed heads, while GitHub's maximum is 4 or 50: with N = 8, eleven ready heads make a
+// group of 8; with N = 12, thirteen make a group of 12. A size read from GitHub's maximum, a size
+// fixed at 4 or 10, and a size that follows the failure rate each fail a case.
+func TestMergeBotGroupSizeStaysNAcrossJournalFailuresAndGitHubCapacity(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
-	for _, maximum := range []int{4, 50} {
-		t.Run(fmt.Sprintf("GitHub_maximum_%d", maximum), func(t *testing.T) {
+	for _, row := range []struct {
+		n, heads, maximum int
+	}{
+		{8, 11, 4},
+		{8, 11, 50},
+		{12, 13, 50},
+	} {
+		t.Run(fmt.Sprintf("N_%d_GitHub_maximum_%d", row.n, row.maximum), func(t *testing.T) {
 			pool := storetest.Open(t).Pool
 			s := mergebotstore.New(pool)
 			now := &clock{now: botPassAt}
-			bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: s,
-				GitHub: maximumEntriesReads{fakeReads: newFakeReads(t), maximum: maximum}, Now: now.Now,
-				Results: func(context.Context, string, string, string, string) (mergebot.IssueResults, error) {
+			bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint}, GroupSizes: mergebot.GroupSizes{botRepo: row.n}, Store: s,
+				GitHub: maximumEntriesReads{fakeReads: newFakeReads(t), maximum: row.maximum}, Now: now.Now,
+				Results: func(context.Context, string, string, string, string, int, mergebot.SnapshotChecks) (mergebot.IssueResults, error) {
 					return mergebot.IssueResults{Read: true}, nil
 				}}
-			var prs []mergewindow.PullRequest
-			for number := 1; number <= 7; number++ {
-				prs = append(prs, readyPull(number, 1))
-			}
-			in := botInput(prs, 4)
+			prs := readyPulls(row.heads)
+			in := botInput(prs, row.n)
 			for _, failed := range []bool{false, true} {
 				t.Run(fmt.Sprintf("failed_history_%t", failed), func(t *testing.T) {
 					if failed {
@@ -52,7 +58,7 @@ func TestMergeBotGroupSizeStaysFourAcrossJournalFailuresAndGitHubCapacity(t *tes
 						if err := s.RecordOutcomes(t.Context(), outcomes); err != nil {
 							t.Fatal(err)
 						}
-						if _, err := s.RecordGroup(t.Context(), mergebot.Group{Repo: botRepo, ID: uuid.Must(uuid.NewV7()), Judgement: storetest.Judgement(t, pool, botPassAt.Add(-time.Hour)), PassAt: botPassAt.Add(-time.Hour), BaseSHA: "failed-base", Size: 4, Mode: mergebot.ModePrint, Members: []mergebot.Member{{Number: 1000, Head: botHead(1000)}}}); err != nil {
+						if _, err := s.RecordGroup(t.Context(), mergebot.Group{Repo: botRepo, ID: uuid.Must(uuid.NewV7()), Judgement: storetest.Judgement(t, pool, botPassAt.Add(-time.Hour)), PassAt: botPassAt.Add(-time.Hour), BaseSHA: "failed-base", Size: row.n, Mode: mergebot.ModePrint, Members: []mergebot.Member{{Number: 1000, Head: botHead(1000)}}}); err != nil {
 							t.Fatal(err)
 						}
 						if got, err := s.OutcomesBetween(t.Context(), botRepo, botPassAt.Add(-2*time.Hour), botPassAt); err != nil || len(got) != 100 {
@@ -67,12 +73,15 @@ func TestMergeBotGroupSizeStaysFourAcrossJournalFailuresAndGitHubCapacity(t *tes
 					if err != nil || !held {
 						t.Fatalf("recorded group = %t, %v", held, err)
 					}
-					if g.Size != 4 || !slices.Equal(botMembers(g), []int{1, 2, 3, 4}) {
-						t.Fatalf("group size=%d members=%v; want N=4 and [1 2 3 4]", g.Size, botMembers(g))
+					want := make([]int, row.n)
+					for i := range want {
+						want[i] = i + 1
 					}
-					want := []mergebot.LeftOut{{Number: 5, Rank: prs[4].Rank, Reason: mergebot.LeftOutBeyondSize}, {Number: 6, Rank: prs[5].Rank, Reason: mergebot.LeftOutBeyondSize}, {Number: 7, Rank: prs[6].Rank, Reason: mergebot.LeftOutBeyondSize}}
-					if !leftOutEqual(g.LeftOut, want) {
-						t.Fatalf("left out:\n%s\nwant:\n%s", leftOutText(g.LeftOut), leftOutText(want))
+					if g.Size != row.n || g.BaseSHA != in.Snapshot.BaseSHA || !slices.Equal(botMembers(g), want) {
+						t.Fatalf("group size=%d base=%s members=%v; want N=%d on %s and %v", g.Size, g.BaseSHA, botMembers(g), row.n, in.Snapshot.BaseSHA, want)
+					}
+					if rows := beyondSize(prs, row.n); !leftOutEqual(g.LeftOut, rows) {
+						t.Fatalf("left out:\n%s\nwant:\n%s", leftOutText(g.LeftOut), leftOutText(rows))
 					}
 				})
 			}

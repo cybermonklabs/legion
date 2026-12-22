@@ -69,6 +69,7 @@ func displacedTurn(h *harness) {
 // internal/daemon's test of the same name holds the keeper's half, and internal/config's the
 // default of 90. The control: on main no such event exists, so the test cannot compile there.
 func TestAControllerTurnOpenPastItsBoundIsEnded(t *testing.T) {
+	t.Parallel()
 	t.Run("a: a turn open one minute past the bound, steps still arriving, is ended and counted, and the session resumed", func(t *testing.T) {
 		h := controllerUp(t)
 		start := h.inATurn()

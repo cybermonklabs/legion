@@ -13,13 +13,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // priorityEngine is the real workflow engine these tests apply their facts through, which sees
 // every fact before admission, as the daemon's own chain does.
 func priorityEngine() *workflow.Engine {
 	return workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
-		Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil)
+		Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 }
 
 // A root admission records and a child its tree records each take the issue's own Dispatch
@@ -105,6 +106,9 @@ func TestAReadmittedRootTakesThePriorityItsTodoShows(t *testing.T) {
 	until := fixedNow.Add(time.Hour)
 	putIssue(t, pool, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "lingering",
 		Tree: key, Phase: phase.Done, Generation: 1, Status: "done", Rank: "A", Priority: record.P2, LingerUntil: &until, LastDispatchSeq: 1})
+	// The root closed with no merge in its record: a person confirmed that its work never merged
+	// (D17), so the todo re-admits it as today.
+	confirmNeverMerged(t, pool, key)
 
 	apply(t, pool, admission, "readmit", intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo",
 		Title: "lingering", Rank: "A", Priority: record.P0, HandedOver: handed}, engine)

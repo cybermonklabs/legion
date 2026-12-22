@@ -65,12 +65,13 @@ func TestARestorationRefusesAnAskAnsweredSinceItsPlan(t *testing.T) {
 	}
 }
 
-// On a closed issue, the delete of a document rewrites each ask the close withdrew to
-// document_deleted, and the document's restore rewrites it back to withdrawn, each with an
-// ask.resolved marked quiet (api's withdrawDocumentAsks and restoreDocumentAsks). That rewrite
-// decides nothing, so the repair weighs no edit against it: an ask the close withdrew, reworded
-// after that by a task of an earlier release and then rewritten by the delete, gets back the
-// wording the close withdrew it on, and keeps the resolution the delete wrote.
+// On a closed issue, an earlier build's delete of a document rewrote each ask the close withdrew
+// to document_deleted, and the document's restore rewrote it back to withdrawn, each with an
+// ask.resolved marked quiet; no route of this build writes such a rewrite, but a database that
+// build served can hold one. That rewrite decides nothing, so the repair weighs no edit against
+// it: an ask the close withdrew, reworded after that by a task of an earlier release and then
+// rewritten by the delete, gets back the wording the close withdrew it on, and keeps the
+// resolution the delete wrote.
 func TestARestorationTakesNoQuietResolutionForADecision(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -98,10 +99,10 @@ func TestARestorationTakesNoQuietResolutionForADecision(t *testing.T) {
 
 // resolveAsTheServer resolves ask, a block ask of document, with kind and reason, as alice, the
 // way the close of the document's issue withdraws an open ask (api's recordWithdrawnAsksTx) and,
-// quiet, the way the delete of the document rewrites an ask the close withdrew
-// (withdrawDocumentAsks): through the one writer of an ask's answer state (WriteAskResolution),
-// then one ask.resolved event, marked quiet with thread_logins [] when quiet, and what the
-// resolution states on the ask's node under it.
+// quiet, the way an earlier build's delete of the document rewrote an ask the close withdrew:
+// through the one writer of an ask's answer state (WriteAskResolution), then one ask.resolved
+// event, marked quiet with thread_logins [] when quiet, and what the resolution states on the
+// ask's node under it.
 func resolveAsTheServer(t *testing.T, service *Service, document string, ask model.Ask, kind, reason string, quiet bool) {
 	t.Helper()
 	ctx := context.Background()

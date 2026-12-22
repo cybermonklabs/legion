@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -70,8 +71,8 @@ func newFreshSessionRig(t *testing.T) *freshSessionRig {
 	// The operator's claim route answers the claim's step record, which the supervisor reads from
 	// the store itself (supervisor.Step), so this rig's supervisor holds the test database's own.
 	sup.store = openOutboxStore(t, pool)
-	sup.deps.PhaseHolds = (&workflowRuntime{pool: pool, records: records}).phaseHolds
-	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger())
+	sup.deps.StepStands = (&workflowRuntime{pool: pool, records: records}).stepStands
+	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 	sup.OnDurableState((&workflowRuntime{pool: pool, records: records, handlers: []intake.Handler{engine}, log: quietLogger()}).terminal)
 	rig := &freshSessionRig{t: t, pool: pool, records: records, issue: issue, sup: sup, rt: rt, engine: engine}
 	trees := outboxTreeStore(t, pool, issue.Key)
@@ -82,7 +83,7 @@ func newFreshSessionRig(t *testing.T) *freshSessionRig {
 		// A retired claim's start provisions its workspace again, as it does for a re-admitted tree.
 		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: workspaceDir, Bookmark: "legion/" + issue.Key}, nil
-		}}}
+		}}, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	// The operator's own routes, wired as the daemon wires them: what `legion claims` talks to.
 	rig.operatorAPI = api.NewServer("127.0.0.1", 8437, api.Options{
 		Supervisor: sup, BootTokens: api.NewBootTokens(trees), Project: "legion", DispatchProject: "LEGION",
@@ -90,7 +91,7 @@ func newFreshSessionRig(t *testing.T) *freshSessionRig {
 		Handlers: []intake.Handler{engine}, Log: quietLogger(),
 	}).Handler
 	rig.implementer = mustClaimToken(t, issue.Key, claim.RoleImplementer)
-	machine, _, err := sup.Create(ctx, supervise.Claim{Token: rig.implementer, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
+	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: rig.implementer, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
 		Role: claim.RoleImplementer, State: supervise.StateQueued}, "")
 	if err != nil {
 		t.Fatalf("create the implementer: %v", err)

@@ -83,7 +83,7 @@ func approverProfileFixture(t *testing.T, approver, approverKind string) (*profi
 	f := newProfileFixture(t, map[string]int64{standInOwner: 7}, nil)
 	local := memory.New(policytest.TypeSecret("APP_KEY", approver, policy.TierHuman, policy.TypeGitHubApp, standInAppValue(t)))
 	const block = `{"accounts": ["ada"], "permissions": {"contents": "read", "metadata": "read"}}`
-	f.Policy = policytest.ProfiledCurrent(t, local, policytest.ProfilesFile(
+	f.Policy = policytest.Roll(t, f.Policy, local, f.Store, policytest.ProfilesFile(
 		`{"name": "APP_KEY", "github": `+block+`}`,
 		`{"name": "APP_READ", "source": "APP_KEY", "github": `+block+`}`,
 	))

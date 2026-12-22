@@ -87,6 +87,14 @@ type liveStore struct {
 	family jsFamily
 }
 
+// connRequester is a Requester over a test's own connection, nats.go's request as it is: this
+// package's tests cannot build the bus's (bus.ConnRequester), which imports this package.
+type connRequester struct{ conn *natsgo.Conn }
+
+func (r connRequester) Request(ctx context.Context, msg *natsgo.Msg) (*natsgo.Msg, error) {
+	return r.conn.RequestMsgWithContext(ctx, msg)
+}
+
 func newLiveStore(t *testing.T, uri string, state *StoreState) *liveStore {
 	t.Helper()
 	return newLiveStoreAt(t, uri, state, 1)
@@ -109,14 +117,14 @@ func newLiveStoreAt(t *testing.T, uri string, state *StoreState, replicas int) *
 	if _, err := js.CreateStream(ctx, jetstream.StreamConfig{Name: testStream, Subjects: []string{"names.>"}, Replicas: replicas}); err != nil {
 		t.Fatalf("create %s: %v", testStream, err)
 	}
-	live := &liveStore{conn: conn, js: js, store: NewKVStore(ConnRequester{conn}), family: jsFamily{js}}
+	live := &liveStore{conn: conn, js: js, store: NewKVStore(connRequester{conn}), family: jsFamily{js}}
 	if state == nil {
 		if _, err := js.CreateKeyValue(ctx, SessionBucketConfig(replicas)); err != nil {
 			t.Fatalf("create %s: %v", SessionBucket, err)
 		}
 		return live
 	}
-	if _, err := CreateSessionBucket(ctx, conn, replicas, *state); err != nil {
+	if _, err := CreateSessionBucket(ctx, conn, connRequester{conn}, replicas, *state); err != nil {
 		t.Fatalf("create %s and its sentinel: %v", SessionBucket, err)
 	}
 	return live
@@ -139,7 +147,7 @@ func TestTheKVStoreRefusesAMissingBucketAndAMissingSentinel(t *testing.T) {
 	uri := testnats.URL(t)
 	conn := testnats.Connect(t, uri)
 	t.Cleanup(conn.Close)
-	store := NewKVStore(ConnRequester{conn})
+	store := NewKVStore(connRequester{conn})
 	if _, err := store.State(context.Background()); !errors.Is(err, ErrNoStore) {
 		t.Fatalf("State with no bucket = %v, want ErrNoStore", err)
 	}
@@ -164,7 +172,7 @@ func TestTheKVStoreRefusesAMissingBucketAndAMissingSentinel(t *testing.T) {
 func TestAReadNoServerAnswersIsNoMissingStore(t *testing.T) {
 	conn := testnats.Connect(t, testnats.URL(t))
 	t.Cleanup(conn.Close)
-	if _, err := NewKVStore(ConnRequester{conn}).State(context.Background()); !errors.Is(err, ErrNoStore) {
+	if _, err := NewKVStore(connRequester{conn}).State(context.Background()); !errors.Is(err, ErrNoStore) {
 		t.Fatalf("control: State with no bucket = %v, want ErrNoStore", err)
 	}
 	_, uri := testnats.StartConfig(t, "", nil, true)
@@ -173,7 +181,7 @@ func TestAReadNoServerAnswersIsNoMissingStore(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(silent.Close)
-	_, err = NewKVStore(ConnRequester{silent}).State(context.Background())
+	_, err = NewKVStore(connRequester{silent}).State(context.Background())
 	if !errors.Is(err, natsgo.ErrNoResponders) || errors.Is(err, ErrNoStore) || IsSelectionStateLost(err) {
 		t.Fatalf("State that no server answered = %v, want a failed read wrapping nats.ErrNoResponders, no missing store", err)
 	}
@@ -195,7 +203,7 @@ func TestAWriteNoServerAnswersIsNoMissingStore(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(silent.Close)
-	store := NewKVStore(ConnRequester{silent})
+	store := NewKVStore(connRequester{silent})
 	for name, write := range map[string]func() error{
 		"Write": func() error { _, err := store.Write(context.Background(), "ses-1", Record{Start: 1}, 0); return err },
 		"WriteSentinel": func() error {
@@ -438,7 +446,7 @@ func TestTheKVStoreRacesOnAGrantWithNoDirectGet(t *testing.T) {
 	admin := testnats.Connect(t, uri)
 	t.Cleanup(admin.Close)
 	ctx := context.Background()
-	if _, err := CreateSessionBucket(ctx, admin, 1, StoreState{Cutover: CutoverDone}); err != nil {
+	if _, err := CreateSessionBucket(ctx, admin, connRequester{admin}, 1, StoreState{Cutover: CutoverDone}); err != nil {
 		t.Fatal(err)
 	}
 	writer := func() *KVStore {
@@ -447,7 +455,7 @@ func TestTheKVStoreRacesOnAGrantWithNoDirectGet(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(conn.Close)
-		return NewKVStore(ConnRequester{conn})
+		return NewKVStore(connRequester{conn})
 	}
 	first, second := writer(), writer()
 	if _, err := first.Write(ctx, "ses-race", Record{Start: 1}, 0); err != nil {
@@ -558,7 +566,7 @@ func TestTheKVStoreReadsAReplicatedBucketsWrongLastSequenceAsAConflict(t *testin
 			}
 			testnats.AwaitStreamCopies(t, streams, "KV_"+SessionBucket, replicas)
 			cluster.AwaitBucket(t, SessionBucket)
-			store := NewKVStore(ConnRequester{conn})
+			store := NewKVStore(connRequester{conn})
 			first, err := store.Write(ctx, "ses-1", Record{Start: 1}, 0)
 			if err != nil {
 				t.Fatal(err)
@@ -611,13 +619,13 @@ func TestTwoWritersRacingOnAThreeCopyBucketEndWithOneWriteAndOneConflict(t *test
 	ctx := context.Background()
 	admin := testnats.Connect(t, cluster.URL())
 	t.Cleanup(admin.Close)
-	if _, err := CreateSessionBucket(ctx, admin, 3, StoreState{Cutover: CutoverDone}); err != nil {
+	if _, err := CreateSessionBucket(ctx, admin, connRequester{admin}, 3, StoreState{Cutover: CutoverDone}); err != nil {
 		t.Fatal(err)
 	}
 	writer := func() *KVStore {
 		conn := testnats.Connect(t, cluster.URL())
 		t.Cleanup(conn.Close)
-		return NewKVStore(ConnRequester{conn})
+		return NewKVStore(connRequester{conn})
 	}
 	first, second := writer(), writer()
 	if _, err := first.Write(ctx, "ses-race", Record{Start: 1}, 0); err != nil {
@@ -717,7 +725,7 @@ func TestCreatingTheSessionBucketOnAClusterWritesItsSentinel(t *testing.T) {
 				config := SessionBucketConfig(replicas)
 				config.Bucket = fmt.Sprintf("%s_round_%d", SessionBucket, round)
 				ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-				store, err := createBucket(ctx, conn, config, StoreState{Family: SessionFamily, Cutover: CutoverDone, Boundary: 7})
+				store, err := createBucket(ctx, conn, connRequester{conn}, config, StoreState{Family: SessionFamily, Cutover: CutoverDone, Boundary: 7})
 				if err != nil {
 					cancel()
 					t.Fatalf("round %d: the create on a three-server cluster at %d copies = %v", round, replicas, err)

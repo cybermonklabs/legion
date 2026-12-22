@@ -12,14 +12,14 @@
 // Nothing of the branch's path or of the completion's is stood in for. Dispatch is the real server
 // this checkout builds (startHandoffDispatch), on a database of its own on LEGION_TEST_PG_DSN's
 // server. The daemon is the whole daemon (run, through startDaemonLogging) with dispatch_url at that
-// server, booted on the owner's rig (newOwnerStepsRigSeeded) over four issues of one project. GitHub's
+// server, booted on the owner's rig (seededOwnerStepsRig) over four issues of one project. GitHub's
 // acme/widgets is a real bare git repository (githubtest.GitRepo): the daemon's branch rows read and
 // write its refs through GitHub's REST routes, which the GitHub stand-in answers through that
 // repository's own Handler (stepRecordsGitHub.serveRepository). Each implementer's workspace is a
 // colocated clone of that repository, made with the real jj and git. Each completion is one run of
 // scripts/e2e/issue-branch-after-merge.ts under bun as the implementer's session: the plugin's own
-// daemon client and phase op (executePhaseOp), whose report is the real paneHandoffReport and
-// findHandoffReport over that workspace and the run's Dispatch, as
+// daemon client and phase op (executePhaseOp), with the implementer's report, whose completion is
+// the real paneHandoffReport and findHandoffReport over that workspace, as
 // packages/pi-legion/extensions/legion.ts composes them.
 //
 // What is stood in for lies outside that path: the rest of GitHub's REST API (stepRecordsGitHub,
@@ -36,6 +36,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -47,11 +48,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // afterMergePlan is the plan each arm's issue is given: one task a, the implementer then the
@@ -97,8 +101,9 @@ type afterMergeOutcome struct {
 // branch was deleted. Each arm gives its issue a plan and opens its gate, which starts the issue's
 // task again: the first step's start queues the issue's branch row, and the implementer's start
 // waits for it.
+//
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, in newIssueBranchAfterMergeLive).
 func TestIssueBranchAfterMergeLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, in newIssueBranchAfterMergeLive).
 	l := newIssueBranchAfterMergeLive(t)
 	l.note("Dispatch %s, project %s, issues %s (its own merge), %s (merged into %s's branch), %s (a next change) and %s; daemon at %s; origin %s",
 		l.dispatch.base, l.cfg.Project, l.issues[0].key, l.issues[1].key, l.issues[3].key, l.issues[2].key, l.issues[3].key, l.d.base, l.origin.Dir())
@@ -119,11 +124,15 @@ func newIssueBranchAfterMergeLive(t *testing.T) *issueBranchAfterMergeLive {
 	owner, name, _ := strings.Cut(liveRepo, "/")
 	l := &issueBranchAfterMergeLive{root: root, origin: githubtest.GitRepository(t, owner, name, "main"),
 		fixture: fixturegit.Isolated(t, t.TempDir()), shell: t.TempDir(), merges: map[string]priorMerge{}}
-	l.ownerStepsRig = newOwnerStepsRigSeeded(t, proof, startHandoffDispatch(t, root).scratchDispatch, 4, config.Project{}, l.seedHistory)
+	r := seededOwnerStepsRig(t, proof, startHandoffDispatch(t, root).scratchDispatch, 4, config.Project{}, newStepRecordsGitHub(t))
+	l.seedHistory(r)
+	r.boot()
+	r.registerArchitects()
+	l.ownerStepsRig = r
 	return l
 }
 
-// seedHistory builds, once newOwnerStepsRigSeeded has recorded the four issues, what each arm's
+// seedHistory builds, once seededOwnerStepsRig has recorded the four issues, what each arm's
 // issue holds before the daemon boots, on origin with git and in the store, and has the GitHub
 // stand-in serve origin as acme/widgets and each of the three pull requests merged at its real head
 // and merge commit:
@@ -136,9 +145,9 @@ func newIssueBranchAfterMergeLive(t *testing.T) *issueBranchAfterMergeLive {
 //   - the third: as the first on origin, and in the store as the start of a next change leaves it
 //     (workflow's StartNextChange): generation 2, its next change open at it, the merge its branch
 //     starts from (Issue.NextChangeStart) and the merge snapshot (Issue.Merge) naming its pull
-//     request merged into main at its head, the change following that merge, and no pull request
-//     row, since the start's clear deletes the merged one. Its status stays the in_progress
-//     Dispatch holds for it.
+//     request merged into main at its head, the change following that merge, an open request
+//     carried by the change, and no pull request row. Its status stays the in_progress Dispatch
+//     holds for it.
 func (l *issueBranchAfterMergeLive) seedHistory(r *ownerStepsRig) {
 	t := r.t
 	t.Helper()
@@ -164,7 +173,7 @@ func (l *issueBranchAfterMergeLive) seedHistory(r *ownerStepsRig) {
 		}
 		issue.Generation, issue.NextChange, issue.NextChanges = 2, 2, 1
 		issue.NextChangeFollows, issue.NextChangeFollowsRepo = start.Number, start.Repo
-		if err := r.records.PutIssue(ctx, tx, *issue); err != nil {
+		if err := recordtest.WriteIssue(ctx, tx, r.records, *issue); err != nil {
 			return err
 		}
 		if err := r.records.PutNextChangeStart(ctx, tx, nextChange.key, start); err != nil {
@@ -172,6 +181,11 @@ func (l *issueBranchAfterMergeLive) seedHistory(r *ownerStepsRig) {
 		}
 		if wrote, err := r.records.PutMergeSnapshot(ctx, tx, nextChange.key, start); err != nil || !wrote {
 			return fmt.Errorf("the merge snapshot of %s: written %t, %v", nextChange.key, wrote, err)
+		}
+		if _, err := r.records.PutDefect(ctx, tx, record.Defect{Issue: nextChange.key, Generation: 1,
+			Kind: record.DefectKindRequest, Role: claim.RoleController, Text: "Continue the work after the merge.",
+			ReportedAt: at, CarriedBy: 2}); err != nil {
+			return err
 		}
 		return nil
 	}); err != nil {
@@ -237,9 +251,9 @@ func (l *issueBranchAfterMergeLive) mergedRow(issue walkIssue, at time.Time) rec
 // ownMerge is arm one, on the first issue, whose pull request merged into main and whose branch
 // GitHub deleted. Once its task starts again and the branch row has settled (startTask), origin
 // holds no legion/<KEY>. The implementer stands on the merged head as the plugin tells it to
-// (standOnMergedHead), writes its record at that head, refreshes jj's remote state and completes
-// through the plugin's code (completeAsPlugin): the report carries the merged head, and the daemon
-// takes the completion, which moves the issue into testing. Every observation is noted before the
+// (standOnMergedHead), refreshes jj's remote state and completes through the plugin's code with a
+// report naming that head (completeAsPlugin): the completion carries the merged head, and the
+// daemon takes it, which moves the issue into testing. Every observation is noted before the
 // check judges any, so a run whose branch row made the branch again shows both the branch and the
 // reporter's refusal.
 func (l *issueBranchAfterMergeLive) ownMerge() {
@@ -255,17 +269,17 @@ func (l *issueBranchAfterMergeLive) ownMerge() {
 		issue.key, issue.key, l.originBranches())
 	workspace := l.workspace(issue.key)
 	l.standOnMergedHead(workspace, issue.key, merged.head)
-	id, version := l.writeHandoffBodyOf(issue.key, implementer.session, "implement", string(headBody(issue.key, "implement", merged.head)))
+	report := string(headBody(issue.key, "implement", merged.head))
 	l.fixture.Run(workspace, "jj", "-R", workspace, "git", "fetch")
-	l.note("workspace %s, a colocated clone of origin, stands on @- %s after the fetch of the merged head into a tag, jj git import and jj new; the implement handoff version %d (id %s) names head %s; jj git fetch run",
-		workspace, l.standing(workspace), version, id, merged.head)
-	outcome, line := l.completeAsPlugin(implementer, workspace)
+	l.note("workspace %s, a colocated clone of origin, stands on @- %s after the fetch of the merged head into a tag, jj git import and jj new; the implement report names head %s; jj git fetch run",
+		workspace, l.standing(workspace), merged.head)
+	outcome, line := l.completeAsPlugin(implementer, workspace, report)
 	l.note("issue-branch-after-merge.ts as %s printed %s", implementer.session, line)
 	var failures []string
 	if tip != "" {
 		failures = append(failures, fmt.Sprintf("origin holds %s at %s once the branch row settled (main's tip is %s), want no such branch", branch, tip, main))
 	}
-	if err := reportsAt(outcome, merged.head, id, version); err != nil {
+	if err := reportsAt(outcome, merged.head, report); err != nil {
 		failures = append(failures, err.Error())
 	}
 	if !outcome.OK {
@@ -285,8 +299,8 @@ func (l *issueBranchAfterMergeLive) ownMerge() {
 // mergeIntoAnotherIssue is arm two, on the second issue, whose pull request merged into the fourth
 // issue's branch, which is no merge of the second issue, and whose own branch stays on origin at
 // the merged head. Once its task starts again and the branch row has settled, that branch still
-// stands at the head. The implementer stands on it, writes its record there and completes through
-// the plugin's code: the report carries that head, and the daemon refuses the completion
+// stands at the head. The implementer stands on it and completes through the plugin's code with a
+// report naming it: the completion carries that head, and the daemon refuses it
 // 409 HANDOFF_NO_PULL_REQUEST, the issue staying in implementing.
 func (l *issueBranchAfterMergeLive) mergeIntoAnotherIssue() {
 	t := l.t
@@ -302,10 +316,10 @@ func (l *issueBranchAfterMergeLive) mergeIntoAnotherIssue() {
 	workspace := l.workspace(issue.key)
 	l.fixture.Run(workspace, "jj", "-R", workspace, "git", "fetch")
 	l.fixture.Run(workspace, "jj", "-R", workspace, "new", branch+"@origin")
-	id, version := l.writeHandoffBodyOf(issue.key, implementer.session, "implement", string(headBody(issue.key, "implement", merged.head)))
-	l.note("workspace %s, a colocated clone of origin, stands on @- %s after jj git fetch and jj new %s@origin; the implement handoff version %d (id %s) names head %s",
-		workspace, l.standing(workspace), branch, version, id, merged.head)
-	outcome, line := l.completeAsPlugin(implementer, workspace)
+	report := string(headBody(issue.key, "implement", merged.head))
+	l.note("workspace %s, a colocated clone of origin, stands on @- %s after jj git fetch and jj new %s@origin; the implement report names head %s",
+		workspace, l.standing(workspace), branch, merged.head)
+	outcome, line := l.completeAsPlugin(implementer, workspace, report)
 	l.note("issue-branch-after-merge.ts as %s printed %s", implementer.session, line)
 	stands := l.holdsIn(issue.key, phase.Implementing)
 	l.note("%s stands in %s for %s after the answer", issue.key, stands, liveSettle)
@@ -313,7 +327,7 @@ func (l *issueBranchAfterMergeLive) mergeIntoAnotherIssue() {
 	if tip != merged.head {
 		failures = append(failures, fmt.Sprintf("origin holds %s at %q once the branch row settled, want it still at the merged head %s", branch, tip, merged.head))
 	}
-	if err := reportsAt(outcome, merged.head, id, version); err != nil {
+	if err := reportsAt(outcome, merged.head, report); err != nil {
 		failures = append(failures, err.Error())
 	}
 	if err := refused(outcome.clientOutcome, http.StatusConflict, "HANDOFF_NO_PULL_REQUEST"); err != nil {
@@ -364,13 +378,20 @@ func (l *issueBranchAfterMergeLive) startTask() *stepClaimant {
 }
 
 // workspace is the implementer's workspace of issue: a colocated jj clone of origin, made by the
-// real jj under an environment of the test's own (fixturegit.Isolated), in a directory of its own.
+// real jj under an environment of the test's own (fixturegit.Isolated), at the canonical location
+// workspace.Location gives the issue in its own temporary state directory.
 func (l *issueBranchAfterMergeLive) workspace(issue string) string {
 	l.t.Helper()
-	parent := l.t.TempDir()
-	workspace := filepath.Join(parent, strings.ToLower(issue))
-	l.fixture.Run(parent, "jj", "git", "clone", "--colocate", l.origin.Dir(), workspace)
-	return workspace
+	state := l.t.TempDir()
+	located, err := workspace.Location(state, ghrepo.MustParse(liveRepo), issue)
+	if err != nil {
+		l.t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(located.Dir), 0o755); err != nil {
+		l.t.Fatal(err)
+	}
+	l.fixture.Run(state, "jj", "git", "clone", "--colocate", l.origin.Dir(), located.Dir)
+	return located.Dir
 }
 
 // standOnMergedHead stands workspace on head, the merged head of issue's pull request, as the
@@ -399,16 +420,17 @@ func (l *issueBranchAfterMergeLive) originBranches() string {
 
 // completeAsPlugin runs issue-branch-after-merge.ts under bun as c's session, in the shell an omp
 // session runs a program of its pane's in (cliShell), with the issue and the workspace a pane
-// carries (LEGION_ISSUE, LEGION_WORKSPACE): the `legion` tool's handoff_complete as the plugin
-// makes it. It answers what the script printed, decoded and as the line it printed.
-func (l *issueBranchAfterMergeLive) completeAsPlugin(c *stepClaimant, workspace string) (afterMergeOutcome, string) {
+// carries (LEGION_ISSUE, LEGION_WORKSPACE): the `legion` tool's handoff_complete with report as
+// the plugin makes it. It answers what the script printed, decoded and as the line it printed.
+func (l *issueBranchAfterMergeLive) completeAsPlugin(c *stepClaimant, workspace, report string) (afterMergeOutcome, string) {
 	t := l.t
 	t.Helper()
 	request, err := json.Marshal(map[string]any{
 		"daemon": l.d.base,
 		"claim": map[string]any{"sessionID": c.session, "tree": c.tree, "issue": c.issue, "role": string(c.role), "secret": c.secret,
 			"claimToken": string(c.token), "generation": lastLaunch(t, l.rt, c.token).Generation},
-		"summary": "the change, at the head its handoff names",
+		"summary": "the change, at the head its report names",
+		"report":  report,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -432,16 +454,16 @@ func (l *issueBranchAfterMergeLive) completeAsPlugin(c *stepClaimant, workspace 
 	return outcome, line
 }
 
-// reportsAt is nil when outcome's report, the one the real reporter built, carries head as its
-// commit beside the record of id and version.
-func reportsAt(outcome afterMergeOutcome, head, id string, version int) error {
-	report := outcome.Report
-	if report == nil {
-		return fmt.Errorf("the reporter built no report, refusing: %s", outcome.ReportError)
+// reportsAt is nil when outcome's completion, the one the real reporter built, carries head as its
+// commit beside report.
+func reportsAt(outcome afterMergeOutcome, head, report string) error {
+	built := outcome.Report
+	if built == nil {
+		return fmt.Errorf("the reporter built no completion, refusing: %s", outcome.ReportError)
 	}
-	if report.Commit == nil || *report.Commit != head || report.HandoffID != id || report.HandoffVersion != version {
-		built, _ := json.Marshal(report)
-		return fmt.Errorf("the reporter built %s, want commit %s beside handoff %s version %d", built, head, id, version)
+	if built.Commit == nil || *built.Commit != head || built.Report == nil || *built.Report != report {
+		printed, _ := json.Marshal(built)
+		return fmt.Errorf("the reporter built %s, want commit %s beside the report %q", printed, head, report)
 	}
 	return nil
 }

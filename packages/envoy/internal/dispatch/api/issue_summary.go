@@ -97,14 +97,14 @@ func (s *server) getProjectDocumentSummary(w http.ResponseWriter, r *http.Reques
 	}
 	ctx := r.Context()
 	q := s.deps.Store.Pool
-	read := func(predicate string, value string) (documentSummary, error) {
+	read := func(predicate string, args ...any) (documentSummary, error) {
 		var summary documentSummary
 		var deletedAt *time.Time
 		var deletedBy []byte
 		err := q.QueryRow(ctx, `
 			select a.id::text, coalesce(a.project_key, ''), a.slug, a.name, a.kind, `+summaryLatestVersion+`,
 			       ad.deleted_at, ad.deleted_by
-			from artifacts a left join artifact_deletions ad on ad.artifact_id = a.id where `+predicate, value).Scan(
+			from artifacts a left join artifact_deletions ad on ad.artifact_id = a.id where `+predicate, args...).Scan(
 			&summary.ID, &summary.Project, &summary.Slug, &summary.Name, &summary.Kind, &summary.LatestVersion,
 			&deletedAt, &deletedBy,
 		)
@@ -123,8 +123,12 @@ func (s *server) getProjectDocumentSummary(w http.ResponseWriter, r *http.Reques
 		}
 		return summary, nil
 	}
-	summary, err := resolveDocumentReference(ctx, s, q, artifactTarget{Project: r.PathValue("key")}, r.PathValue("slug"),
-		func(refKey string) (documentSummary, error) { return read(`a.ref_key = $1`, refKey) },
+	target := artifactTarget{Project: r.PathValue("key")}
+	summary, err := resolveDocumentReference(ctx, s, q, target, r.PathValue("slug"),
+		func(slug string) (documentSummary, error) {
+			where, args := target.atSlug(slug)
+			return read(where, args...)
+		},
 		func(id string) (documentSummary, error) { return read(`a.id = $1::uuid`, id) },
 	)
 	if err != nil {

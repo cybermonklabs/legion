@@ -11,14 +11,10 @@ import (
 	"strings"
 
 	"github.com/bazelbuild/buildtools/build"
-	"gopkg.in/yaml.v3"
 )
 
-// uploadAction is the composite action the authorized measurement overlay adds to a job.
-const uploadAction = "./.github/actions/go-test-events-upload"
-
 // measurementFile is one file a measurement commit changes against its base, with the class the
-// provider gives it: external-tag, upload-overlay or other, and why a file is other.
+// provider gives it: external-tag or other, and why a file is other.
 type measurementFile struct {
 	Path   string `json:"path"`
 	Class  string `json:"class"`
@@ -38,8 +34,7 @@ func otherPaths(files []measurementFile) []string {
 
 // measurementFiles reads every file the measurement commit changes against base, with no rename
 // or copy detection, and classifies each from its parsed contents at both commits. Only a
-// modification of a regular, non-executable file keeps its kind; any other status, type or mode
-// change is other.
+// modification of a regular, non-executable BUILD file is read; any other file is other.
 func (r *sourceRepo) measurementFiles(ctx context.Context, base, commit string) ([]measurementFile, error) {
 	for _, sha := range []string{base, commit} {
 		if err := r.have(ctx, sha); err != nil {
@@ -55,7 +50,7 @@ func (r *sourceRepo) measurementFiles(ctx context.Context, base, commit string) 
 		return nil, errors.New("unexpected diff-tree output")
 	}
 	var files []measurementFile
-	var blobs [][2]string // each file's base and measured blob, where its kind is read
+	var blobs [][2]string // each file's base and measured blob, where a BUILD file is read
 	for i := 0; i+1 < len(fields); i += 2 {
 		// ":<old mode> <new mode> <old blob> <new blob> <status>", then the path.
 		meta := strings.Fields(strings.TrimPrefix(fields[i], ":"))
@@ -63,16 +58,7 @@ func (r *sourceRepo) measurementFiles(ctx context.Context, base, commit string) 
 			return nil, fmt.Errorf("unexpected diff-tree record %q", fields[i])
 		}
 		f := measurementFile{Path: fields[i+1], Class: "other"}
-		switch oldMode, newMode, status := meta[0], meta[1], meta[4]; {
-		case status != "M":
-			f.Reason = "status " + status + ", not a modification"
-		case oldMode != newMode:
-			f.Reason = "mode " + oldMode + " becomes " + newMode
-		case oldMode != "100644":
-			f.Reason = "mode " + oldMode + ", not a regular file"
-		case measuredKind(f.Path) == "":
-			f.Reason = "neither a BUILD file nor a workflow"
-		default:
+		if f.Reason = otherReason(meta[0], meta[1], meta[4], f.Path); f.Reason == "" {
 			f.Class = ""
 		}
 		files = append(files, f)
@@ -87,7 +73,6 @@ func (r *sourceRepo) measurementFiles(ctx context.Context, base, commit string) 
 	if err := r.prefetch(ctx, oids); err != nil {
 		return nil, err
 	}
-	var uploads []any
 	for i := range files {
 		f := &files[i]
 		if f.Class != "" {
@@ -101,26 +86,24 @@ func (r *sourceRepo) measurementFiles(ctx context.Context, base, commit string) 
 		if err != nil {
 			return nil, err
 		}
-		if measuredKind(f.Path) == "build" {
-			f.Class, f.Reason = classifyBuild(f.Path, before, after)
-			continue
-		}
-		if uploads == nil {
-			if uploads, err = r.uploadSteps(ctx, base); err != nil {
-				return nil, err
-			}
-		}
-		f.Class, f.Reason = classifyWorkflow(before, after, uploads)
+		f.Class, f.Reason = classifyBuild(f.Path, before, after)
 	}
 	return files, nil
 }
 
-func measuredKind(p string) string {
+// otherReason names why one diff-tree record of a measurement commit is other before its contents
+// are read: its status, its modes and its path. It is empty only for a modification of a regular,
+// non-executable BUILD.bazel or BUILD file, the one file classifyBuild reads.
+func otherReason(oldMode, newMode, status, p string) string {
 	switch name := path.Base(p); {
-	case name == "BUILD.bazel" || name == "BUILD":
-		return "build"
-	case path.Dir(p) == ".github/workflows" && (strings.HasSuffix(name, ".yaml") || strings.HasSuffix(name, ".yml")):
-		return "workflow"
+	case status != "M":
+		return "status " + status + ", not a modification"
+	case oldMode != newMode:
+		return "mode " + oldMode + " becomes " + newMode
+	case oldMode != "100644":
+		return "mode " + oldMode + ", not a regular file"
+	case name != "BUILD.bazel" && name != "BUILD":
+		return "not a BUILD file"
 	}
 	return ""
 }
@@ -363,104 +346,4 @@ func describeStatement(stmt build.Expr) string {
 		return fmt.Sprintf("rule %s %q at line %d", r.Kind(), r.Name(), start.Line)
 	}
 	return fmt.Sprintf("the statement at line %d", start.Line)
-}
-
-// classifyWorkflow compares a workflow's parsed YAML at both commits. It is upload-overlay only
-// when one job's step list gains exactly one step, that step is a go-test-events-upload step as a
-// workflow at the base declares one, and every other key and step is identical. Comments and
-// layout are not keys.
-func classifyWorkflow(before, after []byte, uploads []any) (class, reason string) {
-	var b, h map[string]any
-	if err := yaml.Unmarshal(before, &b); err != nil {
-		return "other", "the base workflow does not parse: " + err.Error()
-	}
-	if err := yaml.Unmarshal(after, &h); err != nil {
-		return "other", "the measured workflow does not parse: " + err.Error()
-	}
-	bj, ok := b["jobs"].(map[string]any)
-	hj, ok2 := h["jobs"].(map[string]any)
-	if !ok || !ok2 || !reflect.DeepEqual(without(b, "jobs"), without(h, "jobs")) || len(bj) != len(hj) {
-		return "other", "a key outside one job's steps changes"
-	}
-	changed := ""
-	for name, job := range bj {
-		if !reflect.DeepEqual(job, hj[name]) {
-			if changed != "" {
-				return "other", "more than one job changes"
-			}
-			changed = name
-		}
-	}
-	if changed == "" {
-		return "other", "only comments or layout change"
-	}
-	bjob, ok := bj[changed].(map[string]any)
-	hjob, ok2 := hj[changed].(map[string]any)
-	if !ok || !ok2 || !reflect.DeepEqual(without(bjob, "steps"), without(hjob, "steps")) {
-		return "other", "job " + changed + " changes outside its steps"
-	}
-	bs, ok := bjob["steps"].([]any)
-	hs, ok2 := hjob["steps"].([]any)
-	if !ok || !ok2 || len(hs) != len(bs)+1 {
-		return "other", "job " + changed + " does not gain exactly one step"
-	}
-	for i := range hs {
-		if reflect.DeepEqual(bs, slices.Delete(slices.Clone(hs), i, i+1)) {
-			if !slices.ContainsFunc(uploads, func(u any) bool { return reflect.DeepEqual(u, hs[i]) }) {
-				return "other", "job " + changed + " gains a step that is no go-test-events-upload step a base workflow declares"
-			}
-			return "upload-overlay", ""
-		}
-	}
-	return "other", "job " + changed + " changes a step it had"
-}
-
-func without(m map[string]any, key string) map[string]any {
-	out := make(map[string]any, len(m))
-	for k, v := range m {
-		if k != key {
-			out[k] = v
-		}
-	}
-	return out
-}
-
-// uploadSteps reads every go-test-events-upload step the workflows at the commit declare.
-func (r *sourceRepo) uploadSteps(ctx context.Context, sha string) ([]any, error) {
-	entries, err := r.entries(ctx, sha, ".github/workflows")
-	if err != nil {
-		return nil, err
-	}
-	entries = slices.DeleteFunc(entries, func(e treeEntry) bool { return e.Type != "blob" || measuredKind(e.Path) != "workflow" })
-	var oids []string
-	for _, e := range entries {
-		oids = append(oids, e.OID)
-	}
-	if err := r.prefetch(ctx, oids); err != nil {
-		return nil, err
-	}
-	var uploads []any
-	for _, e := range entries {
-		content, err := r.blob(ctx, e.OID)
-		if err != nil {
-			return nil, err
-		}
-		var w struct {
-			Jobs map[string]struct {
-				Steps []any `yaml:"steps"`
-			} `yaml:"jobs"`
-		}
-		// A workflow that does not parse declares no step a measurement may copy.
-		if yaml.Unmarshal(content, &w) != nil {
-			continue
-		}
-		for _, job := range w.Jobs {
-			for _, step := range job.Steps {
-				if s, ok := step.(map[string]any); ok && s["uses"] == uploadAction {
-					uploads = append(uploads, step)
-				}
-			}
-		}
-	}
-	return uploads, nil
 }

@@ -17,7 +17,6 @@ go_library(
     importpath = "github.com/sjawhar/legion/daemon/internal/shimwire",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
-        "//packages/daemon/internal/claim",
         "//packages/daemon/internal/redact",
         "//packages/envoy/steprecord",
     ],
@@ -37,7 +36,9 @@ go_test(
         "workspace_work_test.go",
         "writer_test.go",
     ],
+    deadline = 900,  # keep
     embed = [":shimwire"],
+    race = "on",  # keep
     tags = ["x86_64"],
     deps = ["//packages/daemon/internal/testtmp"],
 )

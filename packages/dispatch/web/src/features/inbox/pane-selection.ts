@@ -1,4 +1,5 @@
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 
 import { focusLost, scrollToNearest } from "../../components/focus-place";
 import type { LandingTarget } from "../../components/SelectionBar";
@@ -104,6 +105,10 @@ export interface PaneSelectionOptions {
   bulkSnoozing: ReadonlySet<string>;
   /** Every row the list could hold before its five fields narrow it (`Inbox`'s `candidates`). */
   candidates: readonly InboxListRow[];
+  /** Whether the reader is changing this row's recorded answer: its Change answer is open
+   *  (`answer-changes.ts`). Read at every commit, not held: a change sent or cancelled lets the
+   *  row go, since its words leave with the form that held them. */
+  changeUnderWay: (row: InboxListRow) => boolean;
   /** Whether the reading column stands beside the list (`READING_PANE_QUERY`, 1280 px). There a
    *  row is always selected - the first one the reader can see, until they pick another - and
    *  the address follows the selection. Below it the address is the selection: no `?item=` is
@@ -125,7 +130,7 @@ export interface PaneSelectionOptions {
    *  without the reader's own write, and the list is back at that place. */
   onOpenRowLeft: (id: string) => void;
   /** Whether the reader's own Send on the row with this id has landed: the column keeps its
-   *  departed question for no unsent answer any more, and the row leaves the selection. */
+   *  departed row for no unsent answer or reply any more, and the row leaves the selection. */
   ownSendLanded: (id: string) => boolean;
   /** Only the matching local send keeps a selected row through its early removal. */
   ownSendHeld: (row: InboxListRow) => boolean;
@@ -144,6 +149,10 @@ export interface PaneSelectionOptions {
    *  the column's width - where a hand-off's target is looked up, so the drawer's list never
    *  reaches into the page under it. */
   region: RefObject<HTMLElement | null>;
+  /** Whether a reply is under way in the column on this thread or answered row: its box holds
+   *  words not sent, or the focus is in a field of the column that takes text. Asked at the
+   *  commit that drops the row, as `answerDraft` is asked of a question (`paneRow`). */
+  replyUnderWay: (row: InboxListRow) => boolean;
   /** Whether the list holds every row it will draw from this read: the asks' read has landed, and
    *  either the list can hold no thread row at all (`canListThreadRows`) or the thread side is
    *  ready too (`useInboxThreadRows`'s `ready`: its read has settled and the pointer hold has
@@ -165,9 +174,12 @@ export interface PaneSelection {
    *  history entry `open` pushed where the entry says it did, else to the address with no
    *  `?item=`. The list then hands the focus to the row the reader left, scrolled into view. */
   close: () => void;
-  /** The row the column or the reading view is showing, by its `rowId`, or undefined while it
-   *  shows none. */
+  /** The row selected by the reader, whether or not its pane has drawn. */
   id: string | undefined;
+  /** The row the column or reading view has committed to drawing. */
+  paneId: string | undefined;
+  /** Selects the row now; the address follows the reading pane. */
+  selectByKey: (id: string) => void;
   /** The reader's own pick of a row, by a click or Enter: from the column's width it is
    *  `select`; below it, it opens the row's reading view in place of the list as a new history
    *  entry, so the browser's Back returns to the list as the view's own Inbox control does. */
@@ -182,7 +194,7 @@ export interface PaneSelection {
   /** Returns the destination's `rowId` in display order: `1` moves down and `-1` moves up.
    *  If the selected row is gone, step from its last place. If that place is unknown, choose
    *  the first row when moving down or the last when moving up. No destination returns undefined. */
-  neighbour: (delta: 1 | -1) => string | undefined;
+  neighbour: (delta: 1 | -1, from?: string) => string | undefined;
   /** The selected row's own element, or null while the list holds none. */
   selectedRow: () => HTMLElement | null;
   /**
@@ -193,6 +205,10 @@ export interface PaneSelection {
    */
   showing: (listed: readonly PlacedRow[]) => InboxListRow | undefined;
   retained: () => InboxListRow | undefined;
+  /** Whether the column keeps the row it shows past the list for the reader's writing - their
+   *  unsent answer, or a reply under way in a thread's box (`paneRow`) - rather than for a send of
+   *  theirs still settling. */
+  keptForWriting: () => boolean;
   /** Where the selection goes when the row it is on leaves the bands: the row below where that
    *  one stood, else the row above it, read off the list as it stood while it still held it. */
   nextAfterSelected: () => string | undefined;
@@ -246,6 +262,7 @@ export interface PaneSelection {
 export function usePaneSelection({
   bulkSnoozing,
   candidates,
+  changeUnderWay,
   columns,
   drawUndrawnRow,
   filter,
@@ -259,6 +276,7 @@ export function usePaneSelection({
   pane,
   presented,
   region,
+  replyUnderWay,
   rowsReady,
   snoozeRefused,
   snoozing,
@@ -266,7 +284,14 @@ export function usePaneSelection({
   const go = useAddressNavigate();
   const historyEntry = useHistoryEntry();
   const entry = inboxEntryState(historyEntry.state);
-  const [selectedId, setSelectedId] = useState<string | undefined>(undefined);
+  const [picked, setPicked] = useState<{ id: string | undefined; entry?: string }>({
+    id: undefined,
+  });
+  const stepOnEntry = picked.entry === historyEntry.key;
+  const abandonedStep = picked.entry !== undefined && !stepOnEntry;
+  const selectedId = abandonedStep ? filter.item : picked.id;
+  const setSelectedId = (id: string | undefined) =>
+    setPicked((current) => (current.entry === undefined && current.id === id ? current : { id }));
   const selectedNow = useRef<string | undefined>(undefined);
   selectedNow.current = selectedId;
   /** The `?item=` this list has already answered: without it, writing the selection to the
@@ -277,9 +302,11 @@ export function usePaneSelection({
   /** Every row this list holds, a folded band's included: what `?item=` is answered against. */
   const listedRows = useRef<readonly PlacedRow[]>([]);
   /** The row the column is showing, as the Inbox last held it, and whether it is being kept
-   *  there past its row. */
+   *  there past its row, and for the reader's writing (`keptForWriting`), of which what holds
+   *  until they move (`writing`: an answer or a reply under way at the commit that dropped it)
+   *  rather than for as long as a change of a recorded answer is under way. */
   const paneSubject = useRef<
-    { row: InboxListRow; kept: boolean; keptForAnswer: boolean } | undefined
+    { row: InboxListRow; kept: boolean; keptForWriting: boolean; writing: boolean } | undefined
   >(undefined);
   // The rows the selected one stood between when the list last held it, either of them
   // undefined where it stood at that end: where it stood, rather than the one row the
@@ -293,7 +320,7 @@ export function usePaneSelection({
   // than when it is wanted, because by then the row has gone. While the selected row's snooze
   // write is out the read is held, so where they are sent is read off the list as it stood when
   // they deferred; the list keeps that row where it stood until the write lands, and moves it
-  // into `Later` in the commit it lets go of it. The commit that drops the row holds it for the
+  // into `Snoozed` in the commit it lets go of it. The commit that drops the row holds it for the
   // same reason: the row is gone from that commit's list, and where it was heading is exactly
   // what the settling effect is about to read this for.
   const stoodBetween = useRef<Neighbours>({ above: undefined, below: undefined });
@@ -319,6 +346,14 @@ export function usePaneSelection({
     revealNext.current = true;
     setSelectedId(id);
     selectedNow.current = id;
+    writeAddress(id, mode);
+  };
+  const selectByKey = (id: string) => {
+    revealNext.current = true;
+    selectedNow.current = id;
+    setPicked({ entry: historyEntry.key, id });
+  };
+  const writeAddress = (id: string | undefined, mode: SelectMode = "replace") => {
     shownItem.current = id;
     const written: InboxEntryState =
       mode === "push"
@@ -364,18 +399,18 @@ export function usePaneSelection({
     }
   };
 
-  const neighbour = (delta: 1 | -1): string | undefined => {
+  const neighbour = (delta: 1 | -1, from = selectedId): string | undefined => {
     const visible = presented.current;
-    const at = visible.findIndex((placed) => rowId(placed.row) === selectedId);
+    const at = visible.findIndex((placed) => rowId(placed.row) === from);
     if (at !== -1) {
       const next = visible[at + delta];
       return next === undefined ? undefined : rowId(next.row);
     }
-    // The column is holding a question past its row (their unsent answer), so there is no row to
-    // step from: the place that row held is read off the rows it stood between, and the step runs
-    // from there rather than from the top of the list. The row it stood above took its place;
-    // where it stood last there is no such row, and the row it stood below is the one before the
-    // place it held.
+    // The column is holding a row past the list (their unsent answer, or a reply under way), so
+    // there is no row to step from: the place that row held is read off the rows it stood between,
+    // and the step runs from there rather than from the top of the list. The row it stood above
+    // took its place; where it stood last there is no such row, and the row it stood below is the
+    // one before the place it held.
     const { above, below } = stoodBetween.current;
     const belowAt = visible.findIndex((placed) => rowId(placed.row) === below);
     const aboveAt = visible.findIndex((placed) => rowId(placed.row) === above);
@@ -404,6 +439,41 @@ export function usePaneSelection({
    *  the selection. Below it, a row the column picked by itself is no row the reader opened:
    *  nothing is drawn for it, not even for the one commit before `settleReadingView` clears it. */
   const openId = columns || entry.inboxDefaultPick !== true ? selectedId : undefined;
+  const shownPane = useRef<string | undefined>(undefined);
+  const paneId = columns && stepOnEntry ? shownPane.current : openId;
+  useLayoutEffect(() => {
+    shownPane.current = paneId;
+  }, [paneId]);
+  useLayoutEffect(() => {
+    if (!columns || !stepOnEntry || selectedId === paneId) return;
+    // The highlight already committed. Land its pane without waiting behind background renders.
+    const promote = () => {
+      flushSync(() => {
+        setPicked((current) => (current === picked ? { id: current.id } : current));
+      });
+    };
+    const scheduler = (
+      window as Window & {
+        scheduler?: {
+          postTask(
+            task: () => void,
+            options: { priority: "user-blocking"; signal: AbortSignal }
+          ): Promise<void>;
+        };
+      }
+    ).scheduler;
+    if (scheduler === undefined) {
+      const timer = window.setTimeout(promote, 0);
+      return () => window.clearTimeout(timer);
+    }
+    const cancellation = new AbortController();
+    void scheduler
+      .postTask(promote, { priority: "user-blocking", signal: cancellation.signal })
+      .catch((error: unknown) => {
+        if (!cancellation.signal.aborted) reportError(error);
+      });
+    return () => cancellation.abort();
+  }, [columns, paneId, picked, selectedId, stepOnEntry]);
   /** Whether the bar's hand-off acts on the row shown rather than on the row holding the focus:
    *  beside the column, and below it while a reading view is open. */
   const onShownRow = (): boolean => pane && (columns || openId !== undefined);
@@ -623,43 +693,58 @@ export function usePaneSelection({
   /**
    * What the column shows this commit, given the selected row among the ones the list renders
    * (none, where it renders none at all). Normally that row, which leaves the column as it
-   * leaves the list. The reader's unsent answer to a question outlives its row: a question whose
-   * row the server dropped while they had typed one into its box stays in the column - the card
-   * draws its closed state, with that text under it - until they select another row, so an
-   * answer they are in the middle of writing is never taken off the screen under their hands.
+   * leaves the list. The reader's writing outlives its row. A question whose row the server
+   * dropped while they had typed an answer into its box stays in the column - the card draws its
+   * closed state with that text under it where the question closed, and its answer form where it
+   * is still open. So does a thread whose row left while its reply was under way in the column
+   * (`replyUnderWay`): Dispatch takes a thread out of the Inbox when the reader dismisses it in
+   * another tab or answers or declines its ask there, and its box still takes the reply, so the
+   * box, its words and the focus in it stay, and the letters they type next land there rather
+   * than on the Inbox's single-key bindings. Either stays until they select another row, so an
+   * answer or a reply they are in the middle of writing is never taken off the screen under their
+   * hands. A thread their own write took out - their Dismiss, the bar's, their landed Send
+   * (`leftByReader`) - leaves as they asked. A change the reader is making to their recorded
+   * answer (`changeUnderWay`) keeps the row too, but only while the change is open, and not past
+   * their own write: its words are the change form's own, so once it is sent or cancelled, or the
+   * row is gone by their own Dismiss, nothing is left to keep the row for, and the row goes.
    *
    * Their own send. An answer's row may leave before the write's response, since Dispatch takes
    * the ask and its thread out of the Inbox as it records the answer, and any row may leave by a
    * read another write brought; a reply keeps its row. Either way the pane stays until the reply
    * or answer and its read-back settle (`ownSendHeld`). Once an own send has landed
-   * (`ownSendLanded`), its unsent answer no longer keeps the question.
+   * (`ownSendLanded`), the reader's writing no longer keeps the row.
    *
    * A kept row is drawn as its row among `candidates` where it is one, else as last seen.
    *
-   * Any other row - an ask they have typed no answer into, and every thread row no send of
-   * theirs holds, which a dismiss takes out of the list under its own optimistic update - leaves
-   * the column as it leaves the list, the first row this list selected for them included.
+   * Any other row - an ask they have typed no answer into, and every thread row with no reply
+   * under way that no send of theirs holds - leaves the column as it leaves the list, the first
+   * row this list selected for them included.
    */
   const paneRow = (listed: InboxListRow | undefined): InboxListRow | undefined => {
     const subject = paneSubject.current;
-    if (!pane || openId === undefined) {
+    if (!pane || paneId === undefined) {
       paneSubject.current = undefined;
       return undefined;
     }
     if (listed !== undefined) {
-      paneSubject.current = { kept: false, keptForAnswer: false, row: listed };
+      paneSubject.current = { kept: false, keptForWriting: false, row: listed, writing: false };
       return listed;
     }
-    if (subject === undefined || rowId(subject.row) !== openId) {
+    if (subject === undefined || rowId(subject.row) !== paneId) {
       paneSubject.current = undefined;
       return undefined;
     }
-    const keptForAnswer =
-      !ownSendLanded(openId) &&
-      (subject.keptForAnswer || (subject.row.kind === "ask" && answerDraft(openId) !== ""));
-    const kept = ownSendHeld(subject.row) || keptForAnswer;
-    const row = candidates.find((candidate) => rowId(candidate) === openId) ?? subject.row;
-    paneSubject.current = kept ? { kept: true, keptForAnswer, row } : undefined;
+    const writing =
+      !ownSendLanded(paneId) &&
+      (subject.writing ||
+        (subject.row.kind === "ask" && answerDraft(paneId) !== "") ||
+        ((subject.row.kind === "thread" || subject.row.kind === "answered") &&
+          !leftByReader(paneId) &&
+          replyUnderWay(subject.row)));
+    const keptForWriting = writing || (!leftByReader(paneId) && changeUnderWay(subject.row));
+    const kept = ownSendHeld(subject.row) || keptForWriting;
+    const row = candidates.find((candidate) => rowId(candidate) === paneId) ?? subject.row;
+    paneSubject.current = kept ? { kept: true, keptForWriting, row, writing } : undefined;
     return kept ? row : undefined;
   };
 
@@ -669,7 +754,7 @@ export function usePaneSelection({
     const visible = presented.current;
     // Read here, where the rows stand as the reader sees them, and held while a snooze of the
     // selected row is out, so the answer is the one taken as the reader deferred: the list keeps
-    // that row where it stood until the write lands, and moves it into `Later` in the commit it
+    // that row where it stood until the write lands, and moves it into `Snoozed` in the commit it
     // lets go of it. Held too on a commit whose list no longer holds the selected row at all: that
     // is the commit the settling effect reads this on, and the answer it wants is the one taken
     // while the row was still there.
@@ -684,7 +769,7 @@ export function usePaneSelection({
         };
       }
     }
-    return paneRow(visible.find(({ row }) => rowId(row) === selectedId)?.row);
+    return paneRow(visible.find(({ row }) => rowId(row) === paneId)?.row);
   };
 
   /** Where the selection goes once the row it is on has left the bands: where a press of the
@@ -755,10 +840,12 @@ export function usePaneSelection({
       return;
     }
     if (shown(visible, selectedId)) {
-      if (selectedId !== filter.item) select(selectedId);
+      if (selectedId !== filter.item && (!stepOnEntry || paneId === selectedId)) {
+        writeAddress(selectedId);
+      }
       return;
     }
-    // A row kept for the reader's draft or send keeps its selection too.
+    // A row kept for the reader's writing or send keeps its selection too.
     if (paneSubject.current?.kept === true) return;
     // The row the selection was on has left the bands - the reader deferred it, a press of theirs
     // took it with others, the server took it away - so the selection goes where that row was
@@ -798,7 +885,7 @@ export function usePaneSelection({
     // Before the Inbox's read has landed there are no rows to read `?item=` against, so it is
     // left unread. Once the list has answered and holds nothing, the row the address names
     // cannot be shown: the view gives way to the list - saying so when the row left on its own -
-    // unless it is keeping a question for an unsent answer.
+    // unless it is keeping that row for the reader's writing or send.
     if (listedRows.current.length === 0) {
       if (listAnswered.current && paneSubject.current?.kept !== true) {
         if (selectedId !== undefined && !leftByReader(selectedId)) {
@@ -849,6 +936,8 @@ export function usePaneSelection({
   // whatever in the column held the focus; the next row's column is then drawn in the same task,
   // and the Inbox hands the focus to the new column's own focus stop in that commit (`Inbox.tsx`).
   useLayoutEffect(() => {
+    // Returning to this entry later must read its address, not resurrect an unfinished step.
+    if (abandonedStep) setSelectedId(selectedId);
     if (!pane || !rowsReady) {
       return;
     }
@@ -881,16 +970,16 @@ export function usePaneSelection({
     revealNext.current = true;
     const handed = selectedByHandOff.current;
     selectedByHandOff.current = undefined;
-    if (!columns || selectedId === undefined || selectedId === handed) {
+    if (!columns || paneId === undefined || paneId === handed) {
       return;
     }
     if (reveal) {
-      const row = selectedRow();
+      const row = rowElement(paneId);
       if (row !== null) {
         scrollToNearest(row);
       } else {
         let cancelled = false;
-        const abandon = drawUndrawnRow(selectedId, (drawn) => {
+        const abandon = drawUndrawnRow(paneId, (drawn) => {
           queueMicrotask(() => {
             if (!cancelled && drawn.isConnected) scrollToNearest(drawn);
           });
@@ -901,7 +990,7 @@ export function usePaneSelection({
         };
       }
     }
-  }, [columns, drawUndrawnRow, selectedId, selectedRow]);
+  }, [columns, drawUndrawnRow, paneId, rowElement]);
 
   // Below the column's width, the commit that closes a row's reading view brings the list back
   // at that row: it takes the focus, so the keys walk on from it, and is scrolled to the middle
@@ -938,12 +1027,15 @@ export function usePaneSelection({
     close: leaveView,
     dismissFromBar,
     id: openId,
+    paneId,
     neighbour,
     nextAfterSelected,
     open: (id) => select(id, columns ? "replace" : "push"),
     retained: () => paneSubject.current?.row,
+    keptForWriting: () => paneSubject.current?.keptForWriting === true,
     // Below the column's width, nothing selected is the way back to the list.
     select: (id) => (id === undefined && !columns ? leaveView() : select(id)),
+    selectByKey,
     selectedNow,
     selectedRow,
     settleBarSnooze,

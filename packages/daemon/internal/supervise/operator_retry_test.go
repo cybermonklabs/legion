@@ -20,6 +20,7 @@ func subArchitectClaim() Claim {
 // with the daemon stopped. The retry now relaunches it on the session it recorded, with fresh
 // budgets, for a phase worker and for an architect alike.
 func TestTheOperatorsRetryRelaunchesAStoppedClaim(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		claim Claim
@@ -55,6 +56,7 @@ func TestTheOperatorsRetryRelaunchesAStoppedClaim(t *testing.T) {
 // new agent, which is what a claim whose provider refused its session needs, since resuming it
 // would be refused again.
 func TestTheOperatorsRetryStartsTheSessionTheClaimRecords(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		fresh bool

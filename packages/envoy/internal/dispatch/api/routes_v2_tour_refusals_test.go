@@ -101,6 +101,10 @@ var tourRefusals = map[string][]tourRefusal{
 		{Name: "an owner that is no GitHub owner", Change: refusalPath("owner", "bad owner"), Code: apicode.InvalidRepository},
 		{Name: "a from commit that is no full SHA", Change: refusalQueryReplaced("from", "not-a-sha"), Code: apicode.InvalidQuery},
 	},
+	"GET /api/v2/repositories/{owner}/{repo}/snippet": {
+		{Name: "an owner that is no GitHub owner", Change: refusalPath("owner", "bad owner"), Code: apicode.InvalidRepository},
+		{Name: "a blob that climbs out of the repository", Change: refusalQuery("blob", "main/../main.go"), Code: apicode.InvalidQuery},
+	},
 	"GET /api/v2/reference-targets": {
 		{Name: "a ref that is no reference", Change: refusalQuery("ref", "not a ref"), Code: apicode.InvalidReference},
 	},
@@ -272,14 +276,17 @@ func TestV2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T) {
 		}
 		t.Run(step.name(), func(t *testing.T) {
 			route := tour.stepRoute(t, step)
+			// A refusal below changes nothing it names, so the step's refusals send what one setup
+			// made, where a send that changes its objects needs a setup of its own.
+			setup := step.Setup(t, tour)
 			t.Run("an undeclared query key", func(t *testing.T) {
-				request := step.Setup(t, tour)
+				request := setup
 				request.Query = withQueryValue(request.Query, "zz_undeclared", "1")
 				contract.holdRefusal(t, route, tour, request, apicode.QueryKeyUnknown)
 			})
 			for _, missing := range step.Missing {
 				t.Run("{"+missing.Param+"} naming no stored object", func(t *testing.T) {
-					request := step.Setup(t, tour)
+					request := setup
 					request.Path = maps.Clone(request.Path)
 					request.Path[missing.Param] = missing.Value
 					contract.holdRefusal(t, route, tour, request, missing.Code)
@@ -287,7 +294,7 @@ func TestV2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T) {
 			}
 			if route.Auth != authPublic {
 				t.Run("no credential", func(t *testing.T) {
-					request := step.Setup(t, tour)
+					request := setup
 					request.As = tourCaller{}
 					contract.holdRefusal(t, route, tour, request, cmp.Or(step.NoCredential, apicode.NoIdentity))
 				})

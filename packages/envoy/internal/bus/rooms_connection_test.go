@@ -103,7 +103,7 @@ func (rig roomConnectionTest) replace(t *testing.T, old *nats.Conn) {
 	changed := rig.rooms.ConnectionChanged()
 	old.Close()
 	testwait.Receive(t, "the close's connection event", changed)
-	testwait.Eventually(t, "a replacement connection", func() bool { return rig.client.Connection() != old })
+	waitFor(t, "a replacement connection", func() bool { return rig.client.Connection() != old })
 }
 
 func settledRoomEvents(t *testing.T, client *bus.Client) uint64 {
@@ -193,7 +193,10 @@ func TestARoomLossIsSignalledAtEachConnectionEvent(t *testing.T) {
 		require.Equal(t, "1", testwait.Receive(t, "the held handler call", got))
 		rig.publish(t, roomRelay, "2")
 		mark()
-		testwait.Eventually(t, "message 2 in the room queue", func() bool { return sub.Retained().QueueMessages == 1 })
+		testwait.Until(t, "message 2 in the room queue", func() (bus.RoomRetained, bool) {
+			retained := sub.Retained()
+			return retained, retained.QueueMessages == 1
+		})
 		rig.publish(t, roomRelay, "3")
 		require.Equal(t, "3", testwait.Receive(t, "the held drop function", dropped))
 		for _, body := range []string{"4", "5", "6"} {
@@ -214,8 +217,9 @@ func TestARoomLossIsSignalledAtEachConnectionEvent(t *testing.T) {
 		mark()
 		close(dropRelease)
 		close(handlerRelease)
-		testwait.Eventually(t, "each held message to be handled or queue-dropped", func() bool {
-			return handled.Load()+sub.Dropped().Queue == 5 // P0 and messages 1 through 4.
+		testwait.Until(t, "each held message to be handled or queue-dropped (the last read is how many were)", func() (uint64, bool) {
+			taken := handled.Load() + sub.Dropped().Queue
+			return taken, taken == 5 // P0 and messages 1 through 4.
 		})
 		rig.publish(t, roomRelay, "P1")
 		for value := testwait.Receive(t, "probe P1", got); value != "P1"; value = testwait.Receive(t, "probe P1", got) {
@@ -374,8 +378,10 @@ func TestARoomRequestAcrossAConnectionEvent(t *testing.T) {
 			require.NoError(t, err)
 			flushRoomConnection(t, rig.admin)
 
-			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-			defer cancel()
+			// The request's bound is the shared wait's (testwait.Context), not a span of the row's
+			// own: the row waits for steps the machine can delay while the request is out, and a
+			// request whose bound ended first would answer that end.
+			ctx := testwait.Context(t)
 			type result struct {
 				replies bus.RoomReplies
 				err     error
@@ -413,19 +419,20 @@ func TestARoomRequestAcrossAConnectionEvent(t *testing.T) {
 			flushRoomConnection(t, rig.admin)
 			var got result
 			if row.replace {
-				got = testwait.Receive(t, "the request deadline after replacement", end)
-				require.ErrorIs(t, got.err, context.DeadlineExceeded)
-				require.ErrorIs(t, ctx.Err(), context.DeadlineExceeded)
+				// The replacement does not carry the request's reply subscription, so the
+				// named reply sent on it cannot reach the request. The request goes through the
+				// client's confirmed publish and ends with ErrRequestLostWithConnection at the close
+				// of the connection it went out on, the client still running, rather than waiting
+				// out its deadline; the loss does not match nats.ErrConnectionClosed.
+				got = testwait.Receive(t, "the request's loss at the replacement", end)
+				require.ErrorIs(t, got.err, bus.ErrRequestLostWithConnection)
+				require.NotErrorIs(t, got.err, nats.ErrConnectionClosed)
+				require.NotErrorIs(t, got.err, context.DeadlineExceeded)
+				require.NoError(t, ctx.Err(), "the request ended only at its deadline")
 				require.Zero(t, got.replies.Read)
 				require.Empty(t, answers)
 			} else {
-				timer := time.NewTimer(2 * time.Second)
-				defer timer.Stop()
-				select {
-				case got = <-end:
-				case <-timer.C:
-					t.Fatal("no reply within 2s of reconnecting in place")
-				}
+				got = testwait.Receive(t, "the named reply once the connection reconnected in place", end)
 				require.NoError(t, got.err)
 				require.Equal(t, 1, got.replies.Read)
 				require.Equal(t, named, testwait.Receive(t, "the named reply", answers))

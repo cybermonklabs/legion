@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -186,8 +187,11 @@ func TestAMemberThatLeftAcceptingBeforeItsArchitectsSendIsToldByItsMerger(t *tes
 	// the route reads them (api's signOff).
 	var entry record.StepEntry
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		entry, err = record.NewStore().OpenStep(r.ctx, tx, pathChild)
+		recorded, err := record.NewStore().Issue(r.ctx, tx, pathChild)
+		if err != nil || recorded == nil {
+			return fmt.Errorf("read %s: %v (recorded %t)", pathChild, err, recorded != nil)
+		}
+		entry, err = record.NewStore().OpenStep(r.ctx, tx, pathChild, recorded.Generation, "")
 		return err
 	}); err != nil {
 		t.Fatalf("read %s's run of accepting: %v", pathChild, err)

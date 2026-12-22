@@ -12,6 +12,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 )
 
@@ -44,6 +45,12 @@ type Settings struct {
 	// a broker from before it, and empty where the broker declares no kind, which it writes back
 	// as [].
 	Kinds []SettingsKind `json:"kinds,omitzero"`
+	// PersonDomain and PersonContainers are the domain whose people store their own containers
+	// and the kinds of container the broker declares (api.settingsResponse.PersonContainers):
+	// what `container set` reads to name the container a person stores in. Both are absent on a
+	// broker that writes no container.
+	PersonDomain     string                 `json:"person_domain,omitempty"`
+	PersonContainers []policy.ContainerKind `json:"person_containers,omitempty"`
 	// Fields is every other string member of the body, by its JSON name: the store's own fields,
 	// which its registry entry reads (store).
 	Fields map[string]string `json:"-"`
@@ -57,7 +64,7 @@ type Settings struct {
 type settingsJSON Settings
 
 // settingsFixedNames are the fixed fields' JSON names, which Fields never holds.
-var settingsFixedNames = map[string]bool{"store": true, "secrets_prefix": true, "google_exchange_audience": true, "secret_type_tag": true, "judge_keys": true, "approver_fields": true, "kinds": true}
+var settingsFixedNames = map[string]bool{"store": true, "secrets_prefix": true, "google_exchange_audience": true, "secret_type_tag": true, "judge_keys": true, "approver_fields": true, "kinds": true, "person_domain": true, "person_containers": true}
 
 // UnmarshalJSON reads the fixed fields, and puts every other member whose value is a JSON string
 // into Fields; a member of any other kind is no store field, and is left out.

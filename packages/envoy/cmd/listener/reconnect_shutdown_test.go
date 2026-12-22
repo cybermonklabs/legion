@@ -293,7 +293,19 @@ func (r *listenerRelay) close() {
 
 // During a deploy, the replacement reconnects while its durable lookup is held. Recovery
 // must leave the bind in flight while the role lane forwards messages. After a recovery
-// attempt leaves the bind alone, SIGTERM and the released lookup let startup shut down in order.
+// attempt leaves the bind alone, SIGTERM starts an ordered shutdown; the release answers the held
+// lookup while the stop runs. Every later durable lookup is kept from the server, so no recovery's
+// bind of the durable the old task holds is refused before the drain stops the client.
+//
+// The listener holds its request wait (heldRequestWaitListenerBinary), as drain_test.go's lost
+// lookup does, so no bind's lookup the row holds ends at the main client's 10 s JetStream wait
+// however late a loaded runner reaches the next step: neither the startup bind's, which
+// holdNextBind holds until the release, nor a recovery's, which the proxy keeps from the server
+// after the signal while the stop may spend up to stopHTTPGrace and stopLaneGrace (15 s) before
+// the drain. A lookup that ended there would end its bind, and the next recovery attempt would
+// bind the durable the old task holds, which the server refuses and the bus logs at ERROR. Its
+// bucket reads keep their 10 s: held too, a watcher's stream read the server answered late stayed
+// in flight into the drain, which logs that at ERROR (4 of 192 runs on a loaded machine).
 func TestListenerReconnectWithBindInFlightShutsDownAfterForwardingRoles(t *testing.T) {
 	t.Parallel()
 	const (
@@ -303,14 +315,17 @@ func TestListenerReconnectWithBindInFlightShutsDownAfterForwardingRoles(t *testi
 		messages  = 2
 	)
 	uri := testnats.URL(t)
-	relay := startListenerRelay(t, uri)
+	// The listener reaches NATS through the relay and proxy; the replay publisher bypasses both.
+	// Dropping the relay reconnects the listener through the proxy before withholding starts.
+	proxy := testnats.StartProxy(t, uri)
+	relay := startListenerRelay(t, proxy.URL())
 	old, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("connect the old task: %v", err)
 	}
 	t.Cleanup(old.Close)
 	consumer := "listener-" + machineID
-	durable, err := startListenerSubscription(old, consumer, func(*natsgo.Msg) {})
+	durable, err := startListenerSubscription(t.Context(), old, consumer, func(*natsgo.Msg) {})
 	if err != nil {
 		t.Fatalf("bind the durable as the old task: %v", err)
 	}
@@ -323,7 +338,12 @@ func TestListenerReconnectWithBindInFlightShutsDownAfterForwardingRoles(t *testi
 		return "consumer is not push-bound", info.PushBound
 	})
 	relay.watchDurable(consumer)
-	listener := startListenerProcess(t, promptListenerBinary(t), relay.relayed, machineID)
+	listener := startListenerProcess(t, heldRequestWaitListenerBinary(t), relay.relayed, machineID)
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the listener's output:\n%s", listener.Output.String())
+		}
+	})
 	listener.WaitForOutput(t, "subscribe failed, retrying")
 
 	holder, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
@@ -416,9 +436,7 @@ func TestListenerReconnectWithBindInFlightShutsDownAfterForwardingRoles(t *testi
 		}
 	}
 
-	// Wait for a new recovery attempt to leave the bind in flight. Sending SIGTERM and
-	// releasing just after that restore gives shutdown the full backoff before recovery can
-	// try to bind the durable itself in the gap between the lookup returning and client close.
+	// Wait for a new recovery attempt to leave the bind in flight, as the reconnect's restore did.
 	const recoveryAttempt = `envoy nats recovery attempt name="envoy-listener `
 	attempts := strings.Count(listener.Output.String(), recoveryAttempt)
 	testwait.Until(t, "the next main client recovery attempt to finish its restore", func() (string, bool) {
@@ -429,6 +447,22 @@ func TestListenerReconnectWithBindInFlightShutsDownAfterForwardingRoles(t *testi
 		tail := out[strings.LastIndex(out, recoveryAttempt):]
 		return out, strings.Contains(tail, leftToBind+` name="envoy-listener `) || firstErrorLine(out) != ""
 	})
+	// The released lookup ends the bind, and the main client's recovery keeps its attempts until the
+	// shutdown's drain stops the client (bus.Client.Drain), seconds later on a loaded runner. An
+	// attempt in that gap binds the durable itself; the old task holds it, so the server refuses the
+	// bind and the bus logs that at ERROR (recoverUntilHealthy), as it does for every refused restore.
+	// From here the proxy keeps every durable lookup from the server, so such a bind is still in
+	// flight when the drain closes the connection, after the stop, and the bus logs its end at INFO.
+	// Such a bind waits for its lookup's answer as long as the listener's held request wait, which
+	// outlasts the test binary, so it ends at the drain however long the stop takes: the row reads
+	// the shutdown, not whether the shutdown beat the recovery's backoff or a request's wait.
+	//
+	// A late signal decides nothing either: the startup bind loop waits 100 ms after the released
+	// lookup's refusal (durableBindIntervalBuild) before it tries again, and a listener that handles
+	// the signal after the loop sends its next attempt, whose check of the durable the proxy
+	// withholds too, ends that attempt at the signal (startListenerSubscriptionWithin) and shuts
+	// down at once; the recoveries' binds are still in flight at the drain as above.
+	proxy.Withhold("$JS.API.CONSUMER.INFO."+bus.Stream+"."+consumer, "")
 	listener.Terminate(t)
 	relay.release(t, publisher)
 	listener.WaitExit(t, "SIGTERM with the bind held until after the signal")
@@ -440,6 +474,11 @@ func TestListenerReconnectWithBindInFlightShutsDownAfterForwardingRoles(t *testi
 	}
 	if line := firstErrorLine(output); line != "" {
 		t.Fatalf("the ordered SIGTERM shutdown logged ERROR: %s", line)
+	}
+	// The proxy keeps the durable lookup alone from the server. A hold of the drain's own traffic
+	// would end the drain on a reconnecting connection, which the listener reports at WARN only.
+	if strings.Contains(output, "nats drain error") {
+		t.Fatalf("the ordered SIGTERM shutdown did not drain the main client:\n%s", output)
 	}
 	if !durable.IsValid() {
 		t.Fatal("the old task's durable subscription was lost when the replacement stopped")

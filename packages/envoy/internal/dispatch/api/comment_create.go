@@ -704,7 +704,7 @@ type commentWrite struct {
 // contracts.MaxCommentMentions.
 // The lookups share the request's tracking mark because they call only the listener and never
 // take a pooled connection; one that read the database would need a mark of its own, as each
-// send on the mention sender's lanes takes (store.WithTransactionTracking in sendCommentMention).
+// send on the mention sender's lanes takes (poolguard.WithTransactionTracking in sendCommentMention).
 func (s *server) resolveCommentDeliveries(
 	ctx context.Context, owner owner, input commentInput, targets []string, delivery string,
 ) (commentResolution, error) {
@@ -727,7 +727,9 @@ func (s *server) resolveCommentDeliveries(
 	var lookups sync.WaitGroup
 	for index, target := range targets {
 		lookups.Go(func() {
-			resolved.mentions[index], resolved.takeovers[index] = s.resolveThroughTakeover(ctx, target, delivery, wait)
+			found, takeover := s.resolveThroughTakeover(ctx, target, delivery, wait)
+			found, _ = keptForIssueRole(found, owner.IssueKey)
+			resolved.mentions[index], resolved.takeovers[index] = found, takeover
 		})
 	}
 	if route.route != "" && mentioned < 0 {
@@ -1000,15 +1002,21 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	if input.Suggestion != nil {
 		markKind = docs.MarkSuggestion
 	}
-	// Everything up to Commit is the read phase (Docs.Join): the document operations and this
-	// route queue their writes on the ledger, in the order made, and Commit sends them as one
-	// batch. Write advice is read here, before the first write is queued, so its queries hold no
-	// transaction id, and counts the comment.created this comment appends (writeAdvice).
+	// Advice is read before the queued event exists, so ordinary comments count the event the
+	// write will append. A record line is for a program, not a person, and has no cadence advice.
 	var advice *writeAdvice
 	if owner.IssueKey != nil && status != nil {
+		appending := "comment.created"
+		record := isCadenceRecord(input.Body)
+		if record {
+			appending = ""
+		}
 		advice = s.writeAdvice(
-			r.Context(), tx, routeName(r.Context()), *owner.IssueKey, actor, adviceAsks{}, *status, "comment.created", false,
+			r.Context(), tx, routeName(r.Context()), *owner.IssueKey, actor, adviceAsks{}, *status, appending, false,
 		)
+		if record && advice != nil {
+			advice.SessionWritesSinceHuman = nil
+		}
 	}
 	anchor, artifactName, snapshot, err := s.resolveAnchor(documentCtx, tx, owner, input.Anchor, markKind, rowID, actor)
 	if err != nil {
@@ -1340,10 +1348,8 @@ type commentReads struct {
 // (asks.QueueFollowers).
 //
 // Its caller holds the owner's lock that every comment insert takes (lockCommentOwner, or the
-// issue write's lockIssueOwners) and sends this batch once that lock is taken, never in the batch
-// that takes it: beside an earlier build in the fleet, store.LockOwnerAndRead drops the answer of
-// the read it guards and runs that read again behind the owner's row, so a clock read in that batch
-// would run before the row is locked. Sent after it, the clock runs under the lock and the row.
+// issue write's lockIssueOwners) and sends this batch once that lock is taken, so the clock runs
+// under the lock.
 //
 // The comment's row is only queued, so its block index and its references hold nothing yet, and
 // both reads answer as much. The index's blocks and their mentions are read after the batch, and

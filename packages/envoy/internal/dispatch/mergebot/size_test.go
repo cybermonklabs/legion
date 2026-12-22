@@ -45,3 +45,30 @@ func TestMergeBotGroupSizesParse(t *testing.T) {
 		})
 	}
 }
+
+func TestMergeBotGroupSizesRequireNForStageAndLand(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{mergebot.ModeStage, mergebot.ModeLand} {
+		t.Run(mode, func(t *testing.T) {
+			modes := mergebot.Modes{"acme/widgets": mode}
+			if _, err := mergebot.ParseGroupSizes("", []string{"acme/widgets"}, modes); err == nil {
+				t.Fatal("active repository without N was admitted")
+			}
+			sizes, err := mergebot.ParseGroupSizes("acme/widgets=4", []string{"acme/widgets"}, modes)
+			if err != nil || sizes["acme/widgets"] != 4 {
+				t.Fatalf("configured N = %v, %v; want 4", sizes, err)
+			}
+		})
+		t.Run(mode+" bound", func(t *testing.T) {
+			modes := mergebot.Modes{"acme/widgets": mode}
+			// A unit takes a group to N plus half of N: 64 at N = 43, the staging worker's most
+			// members, and 66 at N = 44.
+			if _, err := mergebot.ParseGroupSizes("acme/widgets=43", []string{"acme/widgets"}, modes); err != nil {
+				t.Fatalf("N = 43 refused: %v", err)
+			}
+			if _, err := mergebot.ParseGroupSizes("acme/widgets=44", []string{"acme/widgets"}, modes); err == nil {
+				t.Fatal("N = 44 admitted: a unit's room of N plus half of N passes the staging worker's 64 members")
+			}
+		})
+	}
+}

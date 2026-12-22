@@ -1,0 +1,19 @@
+The schema-admission re-check never runs a pass: RunSchemaAdmission waits for its context to end
+and returns. Every concurrent-witness row that reaches the re-check then fails its wait for one, at
+three live windows, with "a schema-admission re-check ran on every process" (e2e/witness/recheck.ts);
+the 5 rows that reach none pass: `witness control:observer`, `witness control:store-gate`,
+`witness C-programmatic a-first`, `witness control:C-programmatic:A-alone` and
+`witness control:C-programmatic:B-alone`. In Go, TestTheServersOwnRecheckRaisesTheServedCount
+(docs/testhooks_schema_admission_test.go) fails: its wait for two counted passes gives up.
+
+--- a/packages/envoy/internal/dispatch/docs/schema_admission.go
++++ b/packages/envoy/internal/dispatch/docs/schema_admission.go
+@@ -178,6 +178,8 @@
+ // a window. Each pass is counted (schemaRecheckCounts), which a test reads through the test hooks
+ // (SchemaRechecks) where it would otherwise wait out a window it cannot see end.
+ func (s *Service) RunSchemaAdmission(ctx context.Context) {
++	<-ctx.Done()
++	return
+ 	ticker := time.NewTicker(s.schemaRecheckPeriod())
+ 	defer ticker.Stop()
+ 	for {

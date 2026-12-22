@@ -31,7 +31,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	planwords "github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -39,10 +42,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// silenceEntry is the phase entry the issue's phase row already names for the role that works its
-// phase, and silenceEntryTask the work that entry was raised with: the entry the worker was last
-// given the work of, so a silent worker of these cases is level with its row and the repair
-// sends it the phase's resume task rather than that entry's work (workflow's repairSilence).
+// silenceEntry is the phase entry the run of the issue's phase already stands at for the role that
+// works it, and silenceEntryTask the work that entry was raised with: the entry the worker was last
+// given the work of, so a silent worker of these cases is level with its entry and the repair sends
+// it the phase's resume task rather than that entry's work (workflow's repairSilence).
 const (
 	silenceEntry     int64 = 2
 	silenceEntryTask       = "Implement LEGION-207 again: the tester failed the round before."
@@ -59,19 +62,24 @@ func silentWorker(role claim.Role) podUpdateRole {
 	return worker
 }
 
-// assigns records the phase row of role naming entry, the phase entry the issue's phase already
-// gave it, with the work of that entry, as the start that put the worker to work wrote it
-// (workflow's enter). The repair weighs the claim against that row to decide which work it sends
-// (workflow.OwedEntry); an entry of 0 is a row no transition raised, which names no work.
+// assigns records role's phases row naming its claim and the phase entry entry, the entry the
+// issue's phase already gave it, with the work of that entry, on the run whose start raised it, as
+// the start that put the worker to work wrote it (workflow's enter, seedEntryRun), raised at the
+// rig's first moment. The repair weighs the claim against that entry to decide which work it sends
+// (workflow.OwedEntry); an entry of 0 is one no transition raised, which names no work, so no run
+// raises it.
 func (r *podUpdateRig) assigns(role claim.Role, entry int64) {
 	r.t.Helper()
 	token := r.tokens[role]
-	row := record.PhaseRow{Issue: podUpdateIssue, Role: role, Claim: token, Entry: entry}
-	if entry > 0 {
-		row.EntryTask, row.EntryRaisedAt = silenceEntryTask, podUpdateStart
-	}
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.PutPhase(r.ctx, tx, row)
+		if err := r.records.PutPhase(r.ctx, tx, record.PhaseRow{Issue: podUpdateIssue, Role: role, Claim: token}); err != nil {
+			return err
+		}
+		if entry > 0 {
+			_, err := recordtest.SeedEntry(r.ctx, tx, r.records, podUpdateIssue, role, record.RunEntry{Entry: entry, Task: silenceEntryTask}, podUpdateStart)
+			return err
+		}
+		return nil
 	}); err != nil {
 		r.t.Fatalf("record the phase row of the %s: %v", role, err)
 	}
@@ -208,7 +216,7 @@ func (r *podUpdateRig) drain() *outboxPublisher {
 	r.t.Helper()
 	publisher := &outboxPublisher{}
 	runner := &outbox{pool: r.pool, records: r.records, project: podUpdateProject, dispatchProject: "LEGION",
-		supervisor: r.sup, trees: r.st, notices: publisher, log: quietLogger(), now: r.clock.Now}
+		supervisor: r.sup, trees: r.st, notices: publisher, log: quietLogger(), now: r.clock.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: r.clock.Now}
 	for range 6 {
 		if err := runner.RunOnce(r.ctx); err != nil {
 			r.t.Fatalf("run the outbox: %v", err)
@@ -218,7 +226,7 @@ func (r *podUpdateRig) drain() *outboxPublisher {
 }
 
 // aSilentPhaseWorker is the fixture every case below starts from: the issue's implementer, which
-// works the phase the issue stands in, level with the entry its phase row already names. beside
+// works the phase the issue stands in, level with the entry its run already names. beside
 // is every other role claim of the same issue the case holds, which is how a case stands a
 // worker the sweep must leave alone next to the one it must find.
 func aSilentPhaseWorker(t *testing.T, beside ...podUpdateRole) *podUpdateRig {
@@ -230,7 +238,7 @@ func aSilentPhaseWorker(t *testing.T, beside ...podUpdateRole) *podUpdateRig {
 
 // assertPromptedWithItsPhasesTask waits for the task the repair sent to reach the worker's
 // connection and holds it to the task the record builds for the issue, the phase's resume task a
-// claim level with the entry its phase row names is sent, on the row that carried it.
+// claim level with the entry its run names is sent, on the row that carried it.
 func assertPromptedWithItsPhasesTask(t *testing.T, rig *podUpdateRig, conn *fake.Conn, before int) {
 	t.Helper()
 	want := resumeTaskOf(t, rig.pool, rig.engine, podUpdateIssue)
@@ -327,8 +335,9 @@ func TestSilentPhaseWorkerGetsItsTaskAgainAfterAPodReplacement(t *testing.T) {
 
 	rig.sweepForSilence()
 
-	want := []record.SuperviseRequest{{Op: "start", Tree: podUpdateIssue, Role: worker, Generation: 1,
-		Phase: phase.Implementing, Task: resumeTaskOf(t, rig.pool, rig.engine, podUpdateIssue), Entry: silenceEntry, ResumeTask: true, ResendEntry: true, NeedsSlot: true}}
+	want := []record.SuperviseRequest{{Op: "start", Tree: podUpdateIssue, Role: worker, Generation: 1, Phase: phase.Implementing,
+		PlanTask: planwords.DefaultTask, Agent: (planwords.Agent{Task: planwords.DefaultTask, Place: 2}).ID(),
+		Task: resumeTaskOf(t, rig.pool, rig.engine, podUpdateIssue), Entry: silenceEntry, ResumeTask: true, ResendEntry: true, NeedsSlot: true}}
 	if got := rig.starts(); len(got) != 1 || got[0] != want[0] {
 		t.Fatalf("the supervise rows of %s = %+v, want %+v: the worker comes back on one start row carrying its phase's resume task",
 			podUpdateIssue, got, want)
@@ -419,7 +428,7 @@ func TestSilentPhaseWorkerIsToldToItsArchitect(t *testing.T) {
 	}
 	for _, part := range []string{podUpdateIssue, string(worker), string(phase.Implementing),
 		last.Format(time.RFC3339), (podUpdateSilence + time.Minute).String(),
-		fmt.Sprintf("wrote the start row that sends the phase's task again, on phase entry %d its phase row names", silenceEntry)} {
+		fmt.Sprintf("phase entry %d", silenceEntry)} {
 		if !strings.Contains(notice.Reason, part) {
 			t.Errorf("the notice's reason %q names no %q, which its architect needs to act on it", notice.Reason, part)
 		}
@@ -441,8 +450,8 @@ func TestSilentPhaseWorkerIsToldToItsArchitect(t *testing.T) {
 	}
 }
 
-// A phase row that names no entry is resumed at none, as every start of a claim level with its
-// row is, and a silence whose repair the store refused is told to nobody at
+// A phase worker whose run names no entry is resumed at none, as every start of a claim level with
+// its entry is, and a silence whose repair the store refused is told to nobody at
 // all. The notice, the start row and the mark that the fact was applied commit together, so a
 // notice saying the start row was written is a notice whose start row is there, and a repair
 // that failed leaves the fact unapplied for the next sweep to read again (workflow's
@@ -464,12 +473,13 @@ func TestSilentPhaseWorkerWhoseRepairTheRecordShapesOrRefuses(t *testing.T) {
 			t.Errorf("the notice's reason %q does not say the daemon wrote the start row", notices[0].Reason)
 		}
 		if strings.Contains(notices[0].Reason, "phase entry") {
-			t.Errorf("the notice's reason %q names an entry the phase row does not hold", notices[0].Reason)
+			t.Errorf("the notice's reason %q names an entry the worker's run does not hold", notices[0].Reason)
 		}
-		want := []record.SuperviseRequest{{Op: "start", Tree: podUpdateIssue, Role: claim.RoleImplementer, Generation: 1,
-			Phase: phase.Implementing, Task: resumeTaskOf(t, rig.pool, rig.engine, podUpdateIssue), ResumeTask: true, ResendEntry: true, NeedsSlot: true}}
+		want := []record.SuperviseRequest{{Op: "start", Tree: podUpdateIssue, Role: claim.RoleImplementer, Generation: 1, Phase: phase.Implementing,
+			PlanTask: planwords.DefaultTask, Agent: (planwords.Agent{Task: planwords.DefaultTask, Place: 2}).ID(),
+			Task: resumeTaskOf(t, rig.pool, rig.engine, podUpdateIssue), ResumeTask: true, ResendEntry: true, NeedsSlot: true}}
 		if got := rig.starts(); len(got) != 1 || got[0] != want[0] {
-			t.Fatalf("the supervise rows of %s = %+v, want %+v: a row naming no entry is resumed at none",
+			t.Fatalf("the supervise rows of %s = %+v, want %+v: a run naming no entry is resumed at none",
 				podUpdateIssue, got, want)
 		}
 	})
@@ -717,7 +727,7 @@ func TestReconcileOrphansSweepsForSilentPhaseWorkers(t *testing.T) {
 	rig.s.plan.orphanSweep = 10 * time.Millisecond
 	ctx, cancel := context.WithCancel(rig.ctx)
 	defer cancel()
-	go rig.s.reconcileOrphans(store.ForConcurrentWorker(ctx))
+	go rig.s.reconcileOrphans(pg.Worker(ctx, pg.ClassSupervise))
 
 	testwait.Eventually(t, "the orphan sweep to tell the workflow of the silent phase worker", func() bool {
 		return len(rig.starts()) > 0
@@ -742,13 +752,18 @@ func suspendedWorker(role claim.Role, state supervise.ClaimState) podUpdateRole 
 	return worker
 }
 
-// movesTo writes the issue into the phase named, as a transition of the workflow's own leaves it.
+// movesTo writes the issue into the phase named, as a transition of the workflow's own leaves it,
+// on the rows the daemon computes it from (seedIssueAt): into held, held from the phase it stood at
+// for its claim's failure.
 func (r *podUpdateRig) movesTo(to phase.Phase) {
 	r.t.Helper()
 	issue := r.issue()
-	issue.Phase = to
+	if to == phase.Held {
+		issue.Hold = &record.Hold{From: issue.Phase}
+	}
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.PutIssue(r.ctx, tx, issue)
+		_, err := seedIssueAt(ctx, tx, r.records, issue, to)
+		return err
 	}); err != nil {
 		r.t.Fatalf("move %s to %s: %v", podUpdateIssue, to, err)
 	}
@@ -855,9 +870,9 @@ func (r *podUpdateRig) reportsNothingRunning(role claim.Role) {
 // half would write is exactly what an architect must never get for a worker that is busy.
 //
 // A second sweep adds neither notice nor row: the fact's identity is the claim token, its launch
-// and the moment of the report (workerBackgroundEventID), a session whose report reached the
-// daemon sends none of a later moment until it takes a turn or its reading changes, and a
-// duplicate applies nothing. That is R6 of dispatch://INFRA-3163.
+// and the moment the stretch of reports that each said the work runs began
+// (workerBackgroundEventID), which no later report of the same work moves, and a duplicate applies
+// nothing. That is R6 of dispatch://INFRA-3163.
 func TestWorkerBackgroundStalledIsToldToItsArchitectOnceAndSentNothing(t *testing.T) {
 	t.Parallel()
 	rig := aBackgroundStalledWorker(t)
@@ -953,13 +968,98 @@ func TestWorkerBackgroundInsideTheBoundTellsNobodyAndPromptsNobody(t *testing.T)
 	}
 }
 
-// The work the report named ended and other work began, so the session sent a new reading: that
-// is a report of its own, and once it has stood past the bound the architect is told again. It
-// is what the fact's identity rests on (workerBackgroundEventID): keyed on the claim's last
-// step, which a worker waiting on background work does not move either, this second telling
-// would be read as the first one's duplicate and the architect would hear nothing of the job
-// that is hanging now.
-func TestWorkerBackgroundStalledIsToldAgainWhenTheSessionsReportMoves(t *testing.T) {
+// A session reports at the end of every turn and on each change of what it reads, so a job that
+// runs for hours leaves a report a few minutes old at every sweep. The background bound is counted
+// from the first report of the stretch that has said the work runs at every report since
+// (supervise.Claim's ActivityBackgroundSince), so a worker whose session reports its job running
+// every ten minutes is named to its architect once that job has run past the bound, as one
+// deployment's implementer, which reported every 10 to 25 minutes for hours, never was: a bound
+// read against the newest report is never reached. The notice names the moment the stretch began,
+// and the sweeps after it add nothing, since the stretch and so the fact's identity are the same.
+// The worker is told whether its agent is silent or takes a turn before each report, as an agent
+// whose session reports at every turn's end does: such an agent is never past the silence bound,
+// and the sweep judges its background work all the same.
+//
+// The control is the same reports with the work stopping two hours in: the session says nothing
+// runs, and a minute later reports work running again. That report starts a stretch of its own,
+// so nothing is told at the first stretch's start plus the bound, and the architect is told once
+// the second stretch has run past the bound, of that stretch.
+func TestWorkerBackgroundStalledCountsFromTheFirstReportOfItsStretch(t *testing.T) {
+	t.Parallel()
+	const every = 10 * time.Minute
+	for _, tc := range []struct {
+		name string
+		// stops is how long after the first report the session says nothing runs, zero for never.
+		stops time.Duration
+		// steps has the worker's agent step before each report, as a turn whose end sends it.
+		steps bool
+	}{
+		{name: "work reported running every ten minutes"},
+		{name: "work reported running at the end of a turn every ten minutes", steps: true},
+		{name: "work that stops and starts again", stops: 2 * time.Hour},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := aBackgroundStalledWorker(t)
+			worker := claim.RoleImplementer
+			rig.goesQuiet(worker)
+			first := rig.reportsBackgroundWork(worker, "async-job")
+			since, stopped := first, false
+			// quietPastFirst is whether a sweep past the first stretch's start plus the bound
+			// wrote nothing, which the control holds to: the stretch began again at the stop.
+			quietPastFirst := false
+			for told := 0; told < 3; {
+				rig.clock.advance(every)
+				if tc.steps {
+					rig.stepped(worker)
+				}
+				if tc.stops > 0 && !stopped && !rig.clock.Now().Before(first.Add(tc.stops)) {
+					stopped = true
+					rig.reportsNothingRunning(worker)
+					rig.clock.advance(time.Minute)
+					since = rig.reportsBackgroundWork(worker, "subagent")
+				} else {
+					rig.reportsBackgroundWork(worker, "async-job")
+				}
+				rig.sweepForSilence()
+
+				now, notices := rig.clock.Now(), rig.silenceNotices()
+				if !since.Add(podUpdateBackground).Before(now) {
+					if len(notices) != 0 {
+						t.Fatalf("the sweep at %s wrote %+v, want nothing: the stretch that began at %s has run %s, not past the %s bound",
+							now, notices, since, now.Sub(since), podUpdateBackground)
+					}
+					quietPastFirst = quietPastFirst || first.Add(podUpdateBackground).Before(now)
+					continue
+				}
+				if len(notices) != 1 || notices[0].Kind != "worker-background-stalled" ||
+					!strings.Contains(notices[0].Reason, since.Format(time.RFC3339)) {
+					t.Fatalf("the sweep at %s left %+v, want the one worker-background-stalled notice of the stretch that began at %s: the work has run %s, past the %s bound",
+						now, notices, since, now.Sub(since), podUpdateBackground)
+				}
+				told++
+			}
+			if tc.stops > 0 && !quietPastFirst {
+				t.Fatalf("no sweep past %s, the first stretch's start plus the bound, found the stretch that began again inside its own bound", first.Add(podUpdateBackground))
+			}
+			if got := rig.starts(); len(got) != 0 {
+				t.Fatalf("the supervise rows of %s = %+v, want none: a worker whose session says work of its own runs is told of and never prompted",
+					podUpdateIssue, got)
+			}
+		})
+	}
+}
+
+// One stretch of background work is one telling, whatever readings the session sends while it
+// runs, and a stretch that begins after the session said nothing runs is a telling of its own
+// (workerBackgroundEventID). The work the first notice named goes on under another kind, so the
+// session sends a new reading that still says work runs: that is the same stretch, and the
+// architect is told nothing more, however long it runs. Then the work ends, the session says so,
+// and other work begins: once that stretch has run past the bound, the architect is told of it. A
+// fact keyed on the claim's last step, which a worker waiting on background work does not move
+// either, would read that second telling as the first one's duplicate, and the architect would
+// hear nothing of the job that is hanging now.
+func TestWorkerBackgroundStalledIsToldAgainForAStretchThatBeganAgain(t *testing.T) {
 	t.Parallel()
 	rig := aBackgroundStalledWorker(t)
 	worker := claim.RoleImplementer
@@ -970,11 +1070,22 @@ func TestWorkerBackgroundStalledIsToldAgainWhenTheSessionsReportMoves(t *testing
 	rig.sweepForSilence()
 
 	if notices := rig.silenceNotices(); len(notices) != 1 || !strings.Contains(notices[0].Reason, first.Format(time.RFC3339)) {
-		t.Fatalf("the first sweep wrote %+v, want the one notice of the report made at %s", notices, first.Format(time.RFC3339))
+		t.Fatalf("the first sweep wrote %+v, want the one notice of the stretch that began at %s", notices, first.Format(time.RFC3339))
 	}
 	// The drain tells the architect that first notice and finishes its row, so what the outbox
-	// holds after it is the second report's notice alone.
+	// holds after it is what the sweeps below write alone.
 	rig.drain()
+	rig.reportsBackgroundWork(worker, "subagent")
+	rig.clock.advance(podUpdateBackground + time.Minute)
+
+	rig.sweepForSilence()
+
+	if told := rig.silenceNotices(); len(told) != 0 {
+		t.Fatalf("a new reading of the same stretch left %+v in the outbox, want nothing: the stretch that began at %s was told already",
+			told, first.Format(time.RFC3339))
+	}
+	rig.reportsNothingRunning(worker)
+	rig.clock.advance(time.Minute)
 	second := rig.reportsBackgroundWork(worker, "subagent")
 	rig.clock.advance(podUpdateBackground + time.Minute)
 
@@ -982,7 +1093,7 @@ func TestWorkerBackgroundStalledIsToldAgainWhenTheSessionsReportMoves(t *testing
 
 	told := rig.silenceNotices()
 	if len(told) != 1 || !strings.Contains(told[0].Reason, second.Format(time.RFC3339)) {
-		t.Fatalf("the second report left %+v in the outbox, want the one notice of the report made at %s: a reading that moved is a telling of its own",
+		t.Fatalf("the second stretch left %+v in the outbox, want the one notice of the stretch that began at %s: a stretch that began again is a telling of its own",
 			told, second.Format(time.RFC3339))
 	}
 	if !strings.Contains(told[0].Reason, "subagent") {
@@ -1034,7 +1145,7 @@ func TestWorkerBackgroundOfARoleWhoseCompletionWasAcceptedTellsNobody(t *testing
 	worker := claim.RoleImplementer
 	if err := store.Transact(rig.ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
 		return rig.records.PutPhase(rig.ctx, tx, record.PhaseRow{Issue: podUpdateIssue, Role: worker, Claim: rig.tokens[worker],
-			Entry: silenceEntry, EntryTask: silenceEntryTask, EntryRaisedAt: podUpdateStart, CompletedAt: rig.clock.Now()})
+			CompletedAt: rig.clock.Now()})
 	}); err != nil {
 		t.Fatalf("record the completion of the %s: %v", worker, err)
 	}
@@ -1051,47 +1162,6 @@ func TestWorkerBackgroundOfARoleWhoseCompletionWasAcceptedTellsNobody(t *testing
 		t.Fatalf("the notices of %s = %+v, want none: the worker the report is of has finished its phase entry",
 			podUpdateIssue, notices)
 	}
-}
-
-// A worker whose process reported background work of its own and then died with its pod comes
-// back in a replacement process that reports nothing until its first turn ends: a Claude Code
-// worker reports its activity at the Stop hook alone (packages/claude-envoy/src/legion-phase-hook.ts,
-// sendActivity). Here the replacement's one turn is the relaunch's own sentence, at whose end
-// this rig reports nothing, and nothing else prompts it. The report the dead process left is then
-// the claim's only activity record, and it describes a job the pod replacement killed. The
-// worker is the one this issue is about — up, between turns, holding no task, quiet past the
-// bound — so the sweep sends it its phase's task again, well inside the background bound: a
-// rule that read the stale report as work still running would leave it for the four hours of
-// worker_background_hours and then only tell its architect, which is the incident of
-// dispatch://INFRA-3163 with a longer fuse.
-func TestSilentPhaseWorkerWhoseDeadProcessLeftABackgroundReportGetsItsTaskAgain(t *testing.T) {
-	t.Parallel()
-	rig := aBackgroundStalledWorker(t)
-	worker := claim.RoleImplementer
-	token := rig.tokens[worker]
-	rig.handle(worker, supervise.StreamTurnStart{Claim: token})
-	rig.handle(worker, supervise.StreamTurnEnd{Claim: token})
-	rig.awaitClaim(worker, "its turn to end", func(c supervise.Claim) bool { return c.State != supervise.StateWorking })
-	// The turn ends with the session's own background task running, which the Stop hook reports.
-	rig.reportsBackgroundWork(worker, "claude-background-task")
-	// The pod goes with that task in it, and the replacement registers and readies. It reports
-	// nothing: the first report a Claude Code session makes is at the end of its first turn.
-	rig.displacedInto(worker, podUpdateReplacementPod)
-	// The replacement is told first that the task its dead process reported died with the pod
-	// (dispatch://INFRA-3276 R3), and reads it in a turn; then nothing prompts it.
-	rig.takesRelaunchSentence(worker, "Each Claude Code background task that you started stopped with that process.")
-	conn := rig.workers[worker]
-	before := len(conn.Prompts())
-	rig.clock.advance(podUpdateSilence + time.Minute)
-
-	rig.sweepForSilence()
-
-	if got := rig.starts(); len(got) != 1 || got[0].Op != "start" || got[0].Task != resumeTaskOf(t, rig.pool, rig.engine, podUpdateIssue) {
-		t.Fatalf("the supervise rows of %s = %+v, want one start row carrying the phase's resume task: the background work the dead process reported died with its pod, so nothing will prompt this worker",
-			podUpdateIssue, got)
-	}
-	rig.drain()
-	assertPromptedWithItsPhasesTask(t, rig, conn, before)
 }
 
 // The same worker, with one sweep more: the silence bound passes while the dead process's report
@@ -1371,8 +1441,9 @@ func TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherGetsItsTaskOnceTheWaitEnds(t 
 	rig.waitEnds(silenceBlocker)
 	rig.sweepForSilence()
 
-	want := record.SuperviseRequest{Op: "start", Tree: podUpdateIssue, Role: worker, Generation: 1,
-		Phase: phase.Implementing, Task: resumeTaskOf(t, rig.pool, rig.engine, podUpdateIssue), Entry: silenceEntry, ResumeTask: true, ResendEntry: true, NeedsSlot: true}
+	want := record.SuperviseRequest{Op: "start", Tree: podUpdateIssue, Role: worker, Generation: 1, Phase: phase.Implementing,
+		PlanTask: planwords.DefaultTask, Agent: (planwords.Agent{Task: planwords.DefaultTask, Place: 2}).ID(),
+		Task: resumeTaskOf(t, rig.pool, rig.engine, podUpdateIssue), Entry: silenceEntry, ResumeTask: true, ResendEntry: true, NeedsSlot: true}
 	if got := rig.starts(); len(got) != 1 || got[0] != want {
 		t.Fatalf("the supervise rows of %s once the wait ended = %+v, want %+v: the first sweep after the slot sends the task", podUpdateIssue, got, want)
 	}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -25,8 +26,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/issuelock"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // acceptanceJudge is a stand-in for the workflow's judgement of sign_off and close_root
@@ -151,8 +154,14 @@ func TestAnAcceptanceIsWrittenInDispatchBeforeItsFact(t *testing.T) {
 	if want := []string{"LEGION-208 retro with "}; !reflect.DeepEqual(seen, want) {
 		t.Fatalf("the seam saw %q, want Dispatch at retro and no fact applied yet: %q", seen, want)
 	}
-	if got := facts.recorded(); len(got) != 1 || got[0] != (intake.SignOff{Issue: "LEGION-208", By: architect.token}) {
-		t.Fatalf("facts = %#v, want the sign-off", got)
+	// The fact names the run of the step the record stands the issue in (openStep), the planner's
+	// open run of planning, which the seed's start opened (seedTree, recordtest.SeedAt).
+	entry := openStepOf(t.Context(), t, h, "LEGION-208")
+	if entry == (record.StepEntry{}) {
+		t.Fatal("the record of LEGION-208 holds no open run of a step; the sign-off names none and this proves nothing of it")
+	}
+	if got := facts.recorded(); len(got) != 1 || got[0] != (intake.SignOff{Issue: "LEGION-208", By: architect.token, Generation: treeGeneration, Entry: entry}) {
+		t.Fatalf("facts = %#v, want the sign-off naming the run %+v", got, entry)
 	}
 
 	// close_root is judged as its own act and refused by Dispatch the same way, naming its act.
@@ -182,12 +191,7 @@ func TestAnAcceptanceWhoseFactDoesNotTakeWritesTheStatusBack(t *testing.T) {
 		t.Fatalf("Dispatch writes = %+v, want retro and then needs_review written back: %+v", statuses.writes, want)
 	}
 
-	if err := store.Transact(context.Background(), h.store.Pool(), func(_ context.Context, tx pgx.Tx) error {
-		_, err := tx.Exec(context.Background(), "update issues set phase = $2, status = 'done' where key = $1", "LEGION-208", string(phase.Done))
-		return err
-	}); err != nil {
-		t.Fatalf("take LEGION-208 out of the workflow: %v", err)
-	}
+	setIssue(t, h, "LEGION-208", func(issue *record.Issue) { issue.Phase, issue.Status = phase.Done, "done" })
 	statuses.writes = nil
 	refused(t, h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208"}, nil),
 		http.StatusConflict, "SIGNOFF_RESTING_ROOT_IN_WORKFLOW")
@@ -455,13 +459,11 @@ func newWorkflowAcceptanceHarness(t *testing.T, written func(ctx context.Context
 	t.Helper()
 	h := newHarness(t)
 	records := record.NewStore()
-	engine := workflow.New(records, workflow.Config{Project: testDispatchProject}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	engine := workflow.New(records, workflow.Config{Project: testDispatchProject}, slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)
 	statuses := &statusRecorder{issues: map[string]dispatch.Issue{"LEGION-208": {Key: "LEGION-208", Status: "needs_review", LastSeq: 7}}}
 	seedTree(t, h, "LEGION-208")
-	if _, err := h.store.Pool().Exec(t.Context(), "update issues set phase = $1, generation = 1, status = 'needs_review', dispatch_status = 'needs_review', last_dispatch_seq = 7 where key = 'LEGION-208'",
-		string(phase.Accepting)); err != nil {
-		t.Fatalf("put LEGION-208 in accepting: %v", err)
-	}
+	setIssue(t, h, "LEGION-208", func(issue *record.Issue) { issue.Phase = phase.Accepting })
+	recordSaw(t, h, "LEGION-208", "needs_review", "needs_review", 7)
 	h.handler = NewServer("127.0.0.1", 8437, Options{
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken, Controller: h.store,
 		Grants: credential.New(nil), Pool: h.store.Pool(), Record: records, Handlers: []intake.Handler{engine}, Dispatch: statuses,
@@ -480,6 +482,24 @@ func recordedPhase(t *testing.T, h *harness, issue string) phase.Phase {
 	return phase.Phase(at)
 }
 
+// openStepOf is the run of the step issue stands in, read as the routes of an architect's request
+// about that step read it (openStep, record.Store.OpenStep), in a read-only transaction of its own.
+func openStepOf(ctx context.Context, t *testing.T, h *harness, issue string) record.StepEntry {
+	t.Helper()
+	var entry record.StepEntry
+	if err := store.TransactWith(ctx, h.store.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		recorded, err := record.NewStore().Issue(ctx, tx, issue)
+		if err != nil || recorded == nil {
+			return fmt.Errorf("read %s: %v (recorded %t)", issue, err, recorded != nil)
+		}
+		entry, err = record.NewStore().OpenStep(ctx, tx, issue, recorded.Generation, "")
+		return err
+	}); err != nil {
+		t.Fatalf("read the run %s stands in: %v", issue, err)
+	}
+	return entry
+}
+
 // Two sign-offs of one issue can both pass the judgement before either records. Here the other
 // one's fact takes the issue to retro while this one waits between its Dispatch write and its own
 // fact, which the workflow then refuses: the run of accepting it read no longer stands
@@ -489,14 +509,7 @@ func TestASignOffThatLosesToAnotherLeavesTheAcceptanceInDispatch(t *testing.T) {
 	h, statuses := newWorkflowAcceptanceHarness(t, func(ctx context.Context, h *harness, engine *workflow.Engine) {
 		// The other sign-off is built as the route builds it: its architect's claim and the run of
 		// accepting it read (openStep).
-		var entry record.StepEntry
-		if err := store.TransactWith(ctx, h.store.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-			var err error
-			entry, err = record.NewStore().OpenStep(ctx, tx, "LEGION-208")
-			return err
-		}); err != nil {
-			t.Fatalf("read the run LEGION-208 stands in: %v", err)
-		}
+		entry := openStepOf(ctx, t, h, "LEGION-208")
 		result, err := intake.ApplyFact(ctx, h.store.Pool(), "api", "the-other-sign-off",
 			intake.SignOff{Issue: "LEGION-208", By: rootArchitect208, Entry: entry}, engine)
 		if err != nil || result.Refusal != nil {
@@ -520,12 +533,8 @@ func TestASignOffThatLosesToAnotherLeavesTheAcceptanceInDispatch(t *testing.T) {
 func TestASignOffRefusedInPlaceWritesBackTheStatusItReplaced(t *testing.T) {
 	h, statuses := newWorkflowAcceptanceHarness(t, func(ctx context.Context, h *harness, _ *workflow.Engine) {
 		parent := "LEGION-208"
-		if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			return record.NewStore().PutIssue(ctx, tx, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-				Tree: "LEGION-208", Project: testProject, Title: "LEGION-209", Parent: &parent, Phase: phase.Planning, Status: "in_progress"})
-		}); err != nil {
-			t.Fatalf("record LEGION-209 beneath LEGION-208: %v", err)
-		}
+		recordtest.Seed(t, h.store.Pool(), record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+			Tree: "LEGION-208", Project: testProject, Title: "LEGION-209", Parent: &parent, Generation: 1, Status: "in_progress"}, phase.Planning)
 	})
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	refused(t, h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208"}, nil),
@@ -545,10 +554,10 @@ func TestASignOffRefusedInPlaceWritesBackTheStatusItReplaced(t *testing.T) {
 func TestASignOffRefusedAfterAnotherMoveWritesBackTheStatusItReplaced(t *testing.T) {
 	var h *harness
 	h, facts, statuses := newAcceptanceHarness(t, nil, func(ctx context.Context, issue string) {
-		if _, err := h.store.Pool().Exec(ctx, `update issues set phase = $2, children_wait_start = 'testing', children_wait_task = 'Run the tests.',
-			children_wait_reason = 'OTHR-5 is open', children_wait_since = now() where key = $1`, issue, string(phase.AwaitingChildren)); err != nil {
-			t.Fatalf("move %s to awaiting_children: %v", issue, err)
-		}
+		setIssue(t, h, issue, func(stands *record.Issue) {
+			stands.Phase = phase.AwaitingChildren
+			stands.ChildrenWait = &record.ChildrenWait{Start: phase.Testing, Task: "Run the tests.", Reason: "OTHR-5 is open", Since: time.Now()}
+		})
 	})
 	facts.refusal = &intake.Refusal{Status: http.StatusConflict, Code: "WAITING_ON_CHILDREN", Message: "LEGION-208 waits on its children"}
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
@@ -953,5 +962,110 @@ func TestACloseRootRefusedByTheParentStatusRuleNamesTheChildrenThatHoldIt(t *tes
 	if err := h.store.Pool().QueryRow(t.Context(), "select status, dispatch_status, last_dispatch_seq from issues where key = 'LEGION-208'").Scan(&status, &shown, &seq); err != nil ||
 		status != "todo" || shown != "todo" || seq != 7 {
 		t.Fatalf("the record of LEGION-208 = %s, %s at %d (%v), want todo, todo at 7 as it was", status, shown, seq, err)
+	}
+}
+
+// seedSinksPlan replaces the plan rows of LEGION-208 at treeGeneration with tasks a and b, each
+// waiting at no act, and, for oneSink, a third task z that needs both, so the plan has one task
+// that no task needs; without it a and b are two such tasks, which holds the issue
+// (record.SinksHold). The rows are written directly, since no writer of a plan stores two such
+// tasks.
+func seedSinksPlan(t *testing.T, h *harness, oneSink bool) {
+	t.Helper()
+	const key = "LEGION-208"
+	version := record.PlanVersion{Issue: key, Generation: treeGeneration, Version: 5, ArtifactID: "plan-" + key, Source: record.PlanSourceOwner,
+		GivenBy: rootArchitect208, GivenAt: time.Date(2026, 12, 20, 6, 0, 0, 0, time.UTC)}
+	tasks := []record.PlanTask{
+		{Issue: key, Generation: treeGeneration, Task: "a", PlanVersion: 5, BlockText: "Task a.", State: record.TaskWaiting},
+		{Issue: key, Generation: treeGeneration, Task: "b", PlanVersion: 5, BlockText: "Task b.", State: record.TaskWaiting},
+	}
+	steps := []record.PlanStep{
+		{Issue: key, Generation: treeGeneration, Task: "a", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer-a"},
+		{Issue: key, Generation: treeGeneration, Task: "b", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer-b"},
+	}
+	if oneSink {
+		tasks = append(tasks, record.PlanTask{Issue: key, Generation: treeGeneration, Task: "z", PlanVersion: 5, BlockText: "Task z.",
+			Needs: []string{"a", "b"}, State: record.TaskWaiting})
+		steps = append(steps, record.PlanStep{Issue: key, Generation: treeGeneration, Task: "z", Position: 1, Role: "implementer",
+			Type: "implementation", Agent: "implementer-z"})
+	}
+	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "delete from plan_tasks where issue = $1 and generation = $2", key, int64(treeGeneration)); err != nil {
+			return err
+		}
+		return record.NewStore().PutPlan(ctx, tx, version, tasks, steps)
+	}); err != nil {
+		t.Fatalf("seed the plan of %s: %v", key, err)
+	}
+}
+
+// The two routes whose judgement runs before the fact (SignOffRefusal, CloseRootRefusal) answer
+// the hold of an issue for its plan's tasks that no task needs right after the request's fences,
+// as the fact does (Engine.apply), so the owning architect's sign_off and close_root of a held
+// issue are answered 409 PLAN_SINKS_HELD with the words that name the version that ends the hold,
+// and nothing is written in Dispatch or the outbox. Before, each route's judgement went on past
+// the fences to its own refusals, which read the plan's tasks without the hold: a sign-off was
+// refused for the step the issue stands in, and the close of a held root went on to read its
+// branches from GitHub. The close runs on heldRootWorkflowHarness, whose GitHub answers every
+// compare 500, so the held root is answered before its branches are read, and GitHub is asked
+// nothing. The control of each is the same call on a plan of one such task, which the hold does
+// not answer: its close reads GitHub and is answered 502 CLOSE_BRANCHES_UNREAD, as
+// TestTheRecordsRefusalOfAHeldRootComesBeforeTheReadOfItsBranches's control is.
+func TestTheSignOffAndCloseRoutesOfAHeldPlanAnswerTheHold(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		oneSink bool
+	}{
+		{name: "held"},
+		{name: "control: one sink", oneSink: true},
+	} {
+		t.Run("sign_off: "+tc.name, func(t *testing.T) {
+			h, statuses := newWorkflowAcceptanceHarness(t, func(context.Context, *harness, *workflow.Engine) {})
+			seedSinksPlan(t, h, tc.oneSink)
+			rows := outboxRowsOf(t, h, "LEGION-208")
+			architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
+			answer := h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208"}, nil)
+			heldAnswer := answer.Code == http.StatusConflict && strings.Contains(answer.Body.String(), "PLAN_SINKS_HELD")
+			switch {
+			case !tc.oneSink && (!heldAnswer || !strings.Contains(answer.Body.String(), "registers a new version of the plan (register_plan)")):
+				t.Fatalf("the owning architect's sign_off of the held LEGION-208 = %d %s, want 409 PLAN_SINKS_HELD with the words that name the version",
+					answer.Code, answer.Body)
+			case tc.oneSink && heldAnswer:
+				t.Fatalf("the sign_off of the one-sink LEGION-208 = %d %s, want no answer of the hold", answer.Code, answer.Body)
+			}
+			if !tc.oneSink && (len(statuses.writes) != 0 || outboxRowsOf(t, h, "LEGION-208") != rows) {
+				t.Fatalf("Dispatch writes %+v and %d outbox rows (%d before), want none written: the hold is answered before anything is written",
+					statuses.writes, outboxRowsOf(t, h, "LEGION-208"), rows)
+			}
+		})
+		t.Run("close_root: "+tc.name, func(t *testing.T) {
+			github := newHeldRootGitHub(t)
+			github.compareStatus = http.StatusInternalServerError
+			h, statuses, architect := heldRootWorkflowHarness(t, github)
+			seedSinksPlan(t, h, tc.oneSink)
+			rows := outboxRowsOf(t, h, "LEGION-208")
+			answer := h.request(http.MethodPost, "/legion/v1/roots/close", map[string]any{
+				"grantId": architect.grant(t), "issue": "LEGION-208", "reason": "The person answered: close it.",
+			}, nil)
+			if tc.oneSink {
+				refused(t, answer, http.StatusBadGateway, "CLOSE_BRANCHES_UNREAD")
+				if len(github.paths()) == 0 {
+					t.Fatalf("the close of the one-sink LEGION-208 asked GitHub nothing, want its branches read")
+				}
+			} else {
+				if answer.Code != http.StatusConflict || !strings.Contains(answer.Body.String(), "PLAN_SINKS_HELD") ||
+					!strings.Contains(answer.Body.String(), "registers a new version of the plan (register_plan)") {
+					t.Fatalf("the owning architect's close_root of the held LEGION-208 = %d %s, want 409 PLAN_SINKS_HELD with the words that name the version",
+						answer.Code, answer.Body)
+				}
+				if paths := github.paths(); len(paths) != 0 {
+					t.Fatalf("the close of the held LEGION-208 asked GitHub for %q, want nothing: the hold is answered before the branches are read", paths)
+				}
+			}
+			if len(statuses.writes) != 0 || len(statuses.acceptances) != 0 || outboxRowsOf(t, h, "LEGION-208") != rows {
+				t.Fatalf("Dispatch writes %+v, acceptances %q and %d outbox rows (%d before), want none written", statuses.writes, statuses.acceptances,
+					outboxRowsOf(t, h, "LEGION-208"), rows)
+			}
+		})
 	}
 }

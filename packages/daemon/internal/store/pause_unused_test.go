@@ -140,9 +140,10 @@ func TestTheUnusedPodReadsAClaimThatMayRunAsClaimMayRunDoes(t *testing.T) {
 // pause's end (ClaimsOnlySince), each once. That is what lets a round tell a pod that only its own
 // waiting launch keeps (internal/daemon's podHolds.awaited). Another claim of the owed launch's
 // role is none of them where it may not run and no launch is owed to it: two claims of one issue
-// can hold one role (record.WorkerClaim). Anything else that needs the pod leaves both unset: a row
-// a pause held, or a launch owed to a claim with no row, whether its role has no claim or another
-// claim of its role stands. A pod nothing needs reads unused, with neither set.
+// can hold one role, as a plan's numbered agent `implementer-2` does (record.StepRunClaim).
+// Anything else that needs the pod leaves both unset: a row a pause held, or a launch owed to a
+// claim with no row, whether its role has no claim or another claim of its role stands. A pod
+// nothing needs reads unused, with neither set.
 func TestAHeldPodThatOnlyClaimsNeedIsReadWithThoseClaims(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)

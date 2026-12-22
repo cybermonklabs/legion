@@ -31,6 +31,7 @@ var podLocator = runtime.Locator{
 // store, nothing charged. The fresh agent's registration, a session the claim never recorded, is
 // accepted.
 func TestATakenOverResumeOfASessionFoundNowhereSpawnsAFreshSessionUncharged(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.rt.ScriptSpawn(fake.SpawnResult{Locator: podLocator})
 	h.reach(StateReady)
@@ -69,6 +70,7 @@ func TestATakenOverResumeOfASessionFoundNowhereSpawnsAFreshSessionUncharged(t *t
 // takeover key is off, and a refusal for another reason alike. Nothing is
 // spawned in the session's place.
 func TestAResumeRefusedForAnyOtherReasonIsChargedAndKeepsTheSession(t *testing.T) {
+	t.Parallel()
 	for name, refusal := range map[string]error{
 		"a session file missing without a takeover": fmt.Errorf("Refusing to start LEGION-209 fresh while respawning: recorded OMP session file is missing: %s, and no other folder of /state/sessions holds that session", sessionFile),
 		"another reason": fmt.Errorf("resume %s: tmux new-window failed", testToken),

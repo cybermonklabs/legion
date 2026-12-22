@@ -1,9 +1,6 @@
 // packages/envoy/internal/cipher/requests/target.go
-// A request's target (record.Target) against the GitHub profile it narrows: the scope a release
-// of the profile mints for it (gitHubScope), the refusal Create and an approval make of a target
-// the profile cannot serve (checkTarget), and the words such a refusal names the profile in
-// (profileWords). The release (machine_read.go), Create and an approval (machine_state.go) and
-// Create's check mint (profile_check.go) all read a target through these.
+// A request's target against the GitHub profile it narrows. Create, approval and release use
+// the same scope and refusal rules.
 package requests
 
 import (
@@ -114,14 +111,7 @@ func gitHubScope(name string, served policy.Secret, target record.Target) (*secr
 	return scope, nil
 }
 
-// checkTarget is the refusal of a request's target (ErrTargetRefused) that Create makes, and an
-// approval that would grant makes again (applyDecisionAttempt), nil where every name can be
-// served with it. target is the target the request's signed locations name, the zero
-// record.Target for none; set is the snapshot Create or the approval evaluates names against. A
-// name set does not serve is passed over, since the evaluation answers it with the policy's own
-// error. Every refusal is gitHubScope's, the rule the release mints by: a target outside a name's
-// profile, a target on a name with no github block or on an app profile, and no target on a
-// value-token profile of several accounts. Nobody is asked to approve a release that rule refuses.
+// checkTarget refuses a target that a requested profile cannot serve.
 func checkTarget(set *policy.Set, names []string, target record.Target) error {
 	for _, name := range names {
 		served, ok := set.Secrets[name]
@@ -135,9 +125,7 @@ func checkTarget(set *policy.Set, names []string, target record.Target) error {
 	return nil
 }
 
-// profileWords is a GitHub profile's scope as a refusal of a target names it, so the caller reads
-// what a target may name: its accounts, and its repositories or every repository its
-// installations reach. It holds nothing but the profiles file's own words.
+// profileWords describes a GitHub profile's accounts and repositories.
 func profileWords(block *policy.GitHubBlock) string {
 	words := "the accounts " + strings.Join(block.Accounts, ", ")
 	if len(block.Accounts) == 1 {

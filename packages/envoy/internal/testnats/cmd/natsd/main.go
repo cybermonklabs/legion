@@ -1,8 +1,8 @@
 // Command natsd runs one nats-server in this process, in the foreground, until it is signalled.
 // It is the bus of packages/envoy/scripts/e2e-local.sh and packages/envoy/scripts/e2e-refill.sh,
-// each of which builds it beside the listener it builds: an agent's machine has no container
-// runtime, so neither script can run the NATS image. e2e-refill.sh also stops, kills and restarts
-// it under a running listener, and a restart reads back the JetStream store the directory holds.
+// each of which builds it beside the listener it builds, or takes both prebuilt (e2e-refill.sh's
+// --binaries): an agent's machine has no container runtime, so neither can run the NATS image.
+// e2e-refill.sh stops, kills and restarts it under a live listener; a restart reloads its store.
 //
 // With -envoy-stream it provisions ENVOY_NOTIFICATIONS with one replica and no byte limit
 // after NATS accepts connections. Wait for "natsd: provisioned ENVOY_NOTIFICATIONS" before

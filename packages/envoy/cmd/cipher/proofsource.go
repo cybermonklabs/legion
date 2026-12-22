@@ -99,6 +99,7 @@ func (f *fileSigner) SignRequestObject(audience cipheraddr.Address, names []stri
 // peer names in the request itself.
 type helperSigner struct {
 	sock string
+	ctx  context.Context
 }
 
 var errNoCredential = errors.New("this machine's agent-secrets-helper holds no credential at the secrets broker")
@@ -182,8 +183,17 @@ func helperFailure(socket string, err error, refused bool) error {
 	return &helperError{socket: socket, err: err, refused: refused}
 }
 
+func (h *helperSigner) call(r helper.Request) (helper.Response, error) {
+	if h.ctx == nil {
+		return helper.Call(h.sock, r, 5*time.Second)
+	}
+	bounded, cancel := context.WithTimeout(h.ctx, 5*time.Second)
+	defer cancel()
+	return helper.CallContext(bounded, h.sock, r)
+}
+
 func (h *helperSigner) Sign(method, url string) (string, error) {
-	resp, err := helper.Call(h.sock, helper.Request{Op: "sign", Method: method, URL: url}, 5*time.Second)
+	resp, err := h.call(helper.Request{Op: "sign", Method: method, URL: url})
 	if err != nil {
 		return "", helperFailure(h.sock, err, false)
 	}
@@ -203,7 +213,7 @@ func (h *helperSigner) Sign(method, url string) (string, error) {
 // object it signed is read back here, and one that does not carry the target is refused before
 // it is sent.
 func (h *helperSigner) SignRequestObject(audience cipheraddr.Address, names []string, reason string, lifetimeSeconds *int, locations []string) (string, error) {
-	resp, err := helper.Call(h.sock, helper.Request{Op: "sign-request", Secrets: names, Reason: reason, LifetimeSeconds: lifetimeSeconds, Locations: locations}, 5*time.Second)
+	resp, err := h.call(helper.Request{Op: "sign-request", Secrets: names, Reason: reason, LifetimeSeconds: lifetimeSeconds, Locations: locations})
 	if err != nil {
 		return "", helperFailure(h.sock, err, false)
 	}
@@ -227,7 +237,7 @@ type launcherRefusal struct{ message string }
 func (e *launcherRefusal) Error() string { return e.message }
 
 // launcherSigner signs broker calls with the machine credential through the helper's
-// sign-launcher op: the key never leaves the helper, which signs only the four operator routes of
+// sign-launcher op: the key never leaves the helper, which signs only the five operator routes of
 // its own broker, for a process it can show is outside every registered session's process tree.
 // credentialID is the credential the last proof named, as the helper answered it, and failure the
 // class of that helper's mode (helper.Response.NoCredentialFailure), which names what cures the

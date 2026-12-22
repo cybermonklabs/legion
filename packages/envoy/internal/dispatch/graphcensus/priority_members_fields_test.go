@@ -3,15 +3,14 @@ package graphcensus
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -187,9 +186,8 @@ func TestPriorityMembersKeepTheirIssueFieldsAfterEveryWriteKind(t *testing.T) {
 		t.Fatalf("status move under REPEATABLE READ: %v", err)
 	}
 	err = rrStatus.Commit(ctx)
-	var pgErr *pgconn.PgError
-	if err == nil || !errors.As(err, &pgErr) || pgErr.Code != "55000" || !strings.Contains(err.Error(), "READ COMMITTED") {
-		t.Fatalf("commit a status move under REPEATABLE READ = %v, want SQLSTATE 55000 naming READ COMMITTED", err)
+	if err == nil || !store.ReadSQLState(err).Is(pgerrcode.ObjectNotInPrerequisiteState) || !strings.Contains(err.Error(), "READ COMMITTED") {
+		t.Fatalf("commit a status move under REPEATABLE READ = %v, want SQLSTATE %s naming READ COMMITTED", err, pgerrcode.ObjectNotInPrerequisiteState)
 	}
 	requirePriorityMembersEqual(t, database, "after a refused REPEATABLE READ status move")
 
@@ -212,8 +210,8 @@ func TestPriorityMembersKeepTheirIssueFieldsAfterEveryWriteKind(t *testing.T) {
 		t.Fatalf("event-append update under REPEATABLE READ: %v", err)
 	}
 	err = rrAppend.Commit(ctx)
-	if err == nil || !errors.As(err, &pgErr) || pgErr.Code != "55000" || !strings.Contains(err.Error(), "READ COMMITTED") {
-		t.Fatalf("commit an event append under REPEATABLE READ = %v, want SQLSTATE 55000 naming READ COMMITTED", err)
+	if err == nil || !store.ReadSQLState(err).Is(pgerrcode.ObjectNotInPrerequisiteState) || !strings.Contains(err.Error(), "READ COMMITTED") {
+		t.Fatalf("commit an event append under REPEATABLE READ = %v, want SQLSTATE %s naming READ COMMITTED", err, pgerrcode.ObjectNotInPrerequisiteState)
 	}
 	// An update that names no value the table stores fires no trigger and commits under
 	// REPEATABLE READ.
@@ -285,9 +283,9 @@ func TestTheCensusNamesARowWhoseFieldsAreNotItsIssues(t *testing.T) {
 // Negative control: a FillPriorityMembersFields that skips its wait records itself done while the
 // older transaction is still open, and the test fails with
 // `PriorityMembersFieldsFillDone = true (<nil>) while a transaction older than the migration was still open, want false`.
+//
+//nolint:paralleltest // it reads the fill's log through the default logger (logtest.SetDefault), which a fill in another test of this package writes to as well.
 func TestPriorityMembersFieldsFillWritesTheRowsStoredBeforeItsMigration(t *testing.T) {
-	// Not parallel: it reads the fill's log through the default logger (logtest.SetDefault), which a
-	// fill in another test of this package writes to as well.
 	ctx := context.Background()
 	database := openBefore(t, firstPriorityMembersFieldsMigration, "TestPriorityMembersFieldsFillWritesTheRowsStoredBeforeItsMigration")
 

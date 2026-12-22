@@ -7,6 +7,7 @@ import {
   answerBtw,
   postThenRecordTake,
   replyWarning,
+  routerWrites,
   type UserTurnRouter,
   type UserTurnRouterOptions,
 } from "../user-turn-router"
@@ -22,7 +23,8 @@ import type { CodexInboxItem } from "./codex-inbox"
  *   left as it was.
  * - A person's Send or Aside is accepted through the step both other hosts take
  *   (`acceptUserTurn`, `@legion/pi-shared/accept-user-turn`), and the body Dispatch stored is put
- *   into the session as the person's own words (`deliver`, `./codex-delivery`).
+ *   into the session as the person's own words, with the Dispatch message it is
+ *   (`deliver`, `./codex-delivery`), which the session's inbox keeps for the live view.
  * - A `/` message is answered that it was not run: Codex runs no command it did not read from its
  *   own terminal.
  *
@@ -52,6 +54,7 @@ export const CODEX_COMMAND_REFUSAL =
 
 export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTurnRouter {
   const { state, warn } = options
+  const writes = routerWrites(options.taken, state, warn)
 
   return {
     async prepare(rendered, checkRecipient, startHandoff, frame) {
@@ -66,7 +69,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
               options.ask,
               (target, result) => options.reply(target, result, acceptingSessionId),
               warn,
-              () => options.taken({ sessionId: acceptingSessionId, messageId: btw.id }),
+              () => writes.take({ sessionId: acceptingSessionId, messageId: btw.id }),
             )
           },
         }
@@ -104,7 +107,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
                     { body: said, command_outcome: "refused" },
                     acceptingSessionId,
                   ),
-                () => options.taken({ sessionId: acceptingSessionId, messageId: delivery.id }),
+                () => writes.take({ sessionId: acceptingSessionId, messageId: delivery.id }),
               ).catch((error: unknown) => {
                 warn(replyWarning(delivery.id, error))
               })
@@ -127,6 +130,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
         },
       }
     },
+    idle: writes.idle,
     observe() {
       // Codex reports no mod events: the live view tags a person's row from the transcript.
     },

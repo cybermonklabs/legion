@@ -5,8 +5,7 @@
  * with the rules of pmdoc's own parsers where pmdoc changes goldmark's
  * (packages/envoy/internal/dispatch/pmdoc), and Dispatch's typed blocks (pmdoc's directive.go).
  * Each function names the goldmark or pmdoc rule it follows. `askOpenerLines`
- * (dispatch-block-ref.ts) reads ask block openers here for the web and the CLI, and
- * packages/envoy-client's askgate-new-asks.ts reads ask blocks here for the ask gate. So a change
+ * (dispatch-block-ref.ts) reads ask block openers here for the web and the CLI. So a change
  * to how a block opens or closes is made here once, and both read it.
  */
 

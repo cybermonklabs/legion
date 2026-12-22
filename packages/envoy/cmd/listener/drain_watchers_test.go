@@ -121,7 +121,7 @@ func TestTheListenerShutdownEndsItsKVWatchersBeforeTheDrain(t *testing.T) {
 
 			admin := testnats.Connect(t, uri)
 			t.Cleanup(admin.Close)
-			js, err := jetstream.New(admin)
+			js, err := jetstream.New(admin, testnats.RequestTimeout(t))
 			if err != nil {
 				t.Fatalf("admin JetStream: %v", err)
 			}
@@ -371,29 +371,17 @@ func TestTheShutdownTestReadsTheMainConnectionAtTheDrain(t *testing.T) {
 	}
 }
 
-// streamConsumerInfos is every consumer the stream name carries, as the server reports them
-// (consumerInfos).
+// streamConsumerInfos is every consumer the stream name carries, as the server reports them, each
+// once: bus.ListConsumers reads the consumer list until its pages add up, where nats.go's lister
+// (jetstream.Stream.ListConsumers) answers a consumer twice when another closes while the server
+// reads the page, as the consumer of the interest marker collector's scan does at the scan's end
+// (store/interest_markers.go). A listing that fails fails the test, so one that read nothing is
+// never taken for an empty stream.
 func streamConsumerInfos(t *testing.T, js jetstream.JetStream, name string) []*jetstream.ConsumerInfo {
 	t.Helper()
-	stream, err := js.Stream(t.Context(), name)
+	infos, err := bus.ListConsumers(testwait.Context(t), js.Conn(), name)
 	if err != nil {
-		t.Fatalf("read stream %s: %v", name, err)
-	}
-	return consumerInfos(t, stream)
-}
-
-// consumerInfos is every consumer stream carries, as the server reports them. A listing that
-// fails fails the test (jetstream's lister reports its error, where nats.go's older one closes its
-// channel and says nothing), so a listing that read nothing is never taken for an empty stream.
-func consumerInfos(t *testing.T, stream jetstream.Stream) []*jetstream.ConsumerInfo {
-	t.Helper()
-	lister := stream.ListConsumers(t.Context())
-	var infos []*jetstream.ConsumerInfo
-	for info := range lister.Info() {
-		infos = append(infos, info)
-	}
-	if err := lister.Err(); err != nil {
-		t.Fatalf("list %s's consumers: %v", stream.CachedInfo().Config.Name, err)
+		t.Fatalf("list %s's consumers: %v", name, err)
 	}
 	return infos
 }
@@ -441,13 +429,9 @@ func cacheWatcherConsumer(t *testing.T, js jetstream.JetStream, stream string) s
 // the deleted one.
 func awaitReplacedConsumer(t *testing.T, js jetstream.JetStream, listener *listenerProcess, instance, stream, deleted string) {
 	t.Helper()
-	handle, err := js.Stream(testwait.Context(t), stream)
-	if err != nil {
-		t.Fatalf("read stream %s: %v", stream, err)
-	}
 	by := testwait.Until(t, "a consumer on "+stream+" in the place of the watcher consumer "+deleted+" deleted from it: one of nats.go's, or the watcher's own under a new name once the listener's main connection was made again", func() (string, bool) {
 		_, remade := mainConnection(listener.Output.String(), instance)
-		for _, consumer := range consumerInfos(t, handle) {
+		for _, consumer := range streamConsumerInfos(t, js, stream) {
 			switch {
 			case replacedByNATS(consumer):
 				return "nats.go's ordered consumer " + consumer.Name, true

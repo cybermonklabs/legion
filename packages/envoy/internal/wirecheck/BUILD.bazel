@@ -11,12 +11,13 @@ go_library(
 go_test(
     name = "wirecheck_test",
     srcs = ["wirecheck_test.go"],
-    # Its tests run the host go (go build and go list with its build cache), with the runner's
-    # module and build caches, which the sandbox mounts read-only.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
+    deadline = 600,  # keep
+    # Its tests run the declared go and module proxy (go list -deps -export) over fixture modules
+    # they write in their temporary directories, with go's caches there too, in the sandbox.
+    tags = ["x86_64"],  # keep
+    tools = [
+        "go",
+        "source_tree",
     ],  # keep
     deps = [":wirecheck"],
 )

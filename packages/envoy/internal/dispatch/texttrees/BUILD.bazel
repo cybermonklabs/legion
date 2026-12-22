@@ -12,19 +12,26 @@ go_library(
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/poolguard",
         "@com_github_jackc_pgx_v5//pgtype",
     ],
 )
 
 go_test(
     name = "texttrees_test",
-    srcs = ["texttrees_test.go"],
-    # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
-    # input of the test's action holds that server's state, so no pass of it is reused.
-    tags = ["external"],  # keep
+    srcs = [
+        "generic_plan_locks_test.go",
+        "texttrees_test.go",
+    ],
+    embed = [":texttrees"],
+    # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
+    services = ["postgres"],
     deps = [
-        ":texttrees",
         "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
+        "@com_github_jackc_pgx_v5//:pgx",
     ],
 )

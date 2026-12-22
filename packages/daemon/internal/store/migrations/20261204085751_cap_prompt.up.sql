@@ -13,7 +13,7 @@
 -- this header, its last paragraph (migrations.WayBack). Run it with every project's daemon on that
 -- database stopped and before the earlier image is pinned, in its place among the ways back of a
 -- rollback to a release that does not hold this migration ("The ways back a rollback runs" in
--- docs/kubernetes.md). It deletes from outbox_kinds, which the way back of
+-- docs/kubernetes/the-ways-back-a-rollback-runs.md). It deletes from outbox_kinds, which the way back of
 -- 20261207062440_drop_outbox_kinds puts back and the way back of 20261203030347_outbox_kinds drops:
 -- the store applied the one after this migration and the other before it, so this way back runs
 -- between the two. It deletes the queued cap_prompt rows first, since the foreign key from

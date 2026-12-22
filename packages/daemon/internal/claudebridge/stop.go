@@ -97,7 +97,7 @@ func (b *bridge) sendFirstInterrupt() {
 		return
 	}
 	p.deferred = false
-	p.retry = b.stepping && (!b.stepInitialized || b.commandInit || b.commandResult)
+	p.retry = b.stepping() && (!b.native.initialized || b.commandInit || b.commandResult)
 	b.interrupt()
 }
 

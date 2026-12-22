@@ -151,7 +151,7 @@ export function queryTyped(query: string): boolean {
  * - **One commit, drawn once.** The summary names the commit the issue's results are read
  *   against; no result draws a commit of its own, on its line or in its opened facts, and a
  *   result recorded against another commit says so in its check's word, "Out of date".
- * - **Seven states, each a word and a shape.** A check's state is the page's own
+ * - **Each state has a word and a shape.** A check's state is the page's own
  *   (`NODE_STATE_WORDS.check`), drawn with the shape its token carries (`NodeGlyph`), so no
  *   state is told from another by colour alone.
  * - **Covered, never proven.** The summary counts the statements that carry a check as
@@ -768,7 +768,7 @@ const UNREADABLE_LINES: Readonly<Record<VerificationRead, string>> = {
   results: STATE_LINES.results_unreadable,
 };
 
-/** The seven states a check can be in, in the order the page declares them. */
+/** The states a check can be in, in the order the page declares them. */
 const CHECK_STATES = Object.keys(NODE_STATE_WORDS.check) as CheckState[];
 /** A column heading, in the prototype's `.cap`. */
 export const CAP = `text-xs leading-4 font-semibold tracking-[0.08em] uppercase ${pageQuietText}`;
@@ -895,7 +895,7 @@ const STATEMENT_FILLS: Readonly<Record<StatementState, string>> = {
 };
 
 /** How a check's state is coloured: the passed green and the failed red the page already draws
- *  a check in, and the quiet grey for the five that are neither. */
+ *  a check in, and the quiet grey for the states that are neither. */
 function checkTone(state: CheckState): string {
   if (state === "passed") return pageStateText.passed;
   return state === "failed" ? pageStateText.failed : pageStateText.quiet;
@@ -905,7 +905,7 @@ function checkTone(state: CheckState): string {
  * How the issue stands, in one card over the table (the prototype's `.vsum`): how many
  * statements carry a check, the bar of how they stand, the count in each state, the one commit
  * the page names for the issue's results, drawn here and nowhere else, and how many of the
- * issue's checks stand in each of the seven states a check can be in, each by its word and its
+ * issue's checks stand in each state a check can be in, each by its word and its
  * shape, so the shapes the table draws are named once over it. It is the issue's whatever a
  * words query left of it.
  */

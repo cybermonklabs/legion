@@ -74,7 +74,7 @@ func TestMergeBotKeepsEveryPendingEvaluationUntilRecorded(t *testing.T) {
 
 func TestMergeBotUnreadChangesNeverNameAnOwnFailure(t *testing.T) {
 	t.Parallel()
-	cause := mergebot.FindCause([][]byte{failedTargets(t, true, aTest)}, []mergebot.MemberChange{{Number: 1, Truncated: true}})
+	cause := mergebot.FindCause(failureEntries(failedTargets(t, true, aTest)), []mergebot.MemberChange{{Number: 1, Truncated: true}})
 	verdict, named := cause.Verdict()
 	if cause.Unknown == "" || verdict != mergebot.CauseSplits || len(named) != 0 {
 		t.Fatalf("unread historical change blamed: %+v, verdict=%s named=%v", cause, verdict, named)

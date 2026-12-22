@@ -138,7 +138,8 @@ if [[ $reused == false ]]; then
     cd -- "$source_dir"
     # The compiler whose version the identity records. No -g: debug info would hold this run's
     # random build directory, and the build-id hashes it, so two builds of one recipe would differ
-    # and change every daemon-go-legs test's key (LEGION_RUNNER_TOOLS hashes this binary).
+    # and change the key of every test of ci.yaml's test-x86_64 legs (LEGION_RUNNER_TOOLS hashes
+    # this binary).
     CC=gcc CFLAGS=-O2 ./configure --prefix="$stage" --enable-mpers=no --enable-stacktrace=no --with-libselinux=no
     make -j2 SUBDIRS="bundled src"
     install -D -m 0755 src/strace "$stage/bin/strace"

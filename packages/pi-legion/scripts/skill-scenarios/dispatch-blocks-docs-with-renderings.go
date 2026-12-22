@@ -10,7 +10,11 @@
 
 package docs
 
-import "github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+import (
+	"fmt"
+
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+)
 
 // SkillScenariosDocsGlue names this form of the docs glue (`dispatch-blocks built`).
 const SkillScenariosDocsGlue = "SeedRendering and ReplacementRendering"
@@ -38,7 +42,17 @@ func skillScenariosReplaceRefusal(err error) error {
 // skillScenariosCheckText is applyLiveWritten's check of the text alone after refuseGrowth's
 // weigh, which dispatch-blocks-docs.go's refuseWrittenText runs first: the rule of a check block's
 // own attributes (refuseCICheckText) over the check blocks the write introduced into tree, its
-// tree after, from prior (introducedCIChecks).
+// tree after, from prior (introducedCIChecks). A served commit's docs package declares
+// introducedCIChecks over the tree, as every commit before #6335 does, or over the tree's check
+// blocks (checkBlockNodes, which every such commit declares), so the call takes the shape the
+// package declares, and a package that declares neither is refused rather than checked by nothing.
 func skillScenariosCheckText(prior, tree *pmdoc.Node) error {
-	return refuseCICheckText(introducedCIChecks(tree, prior))
+	switch introduced := any(introducedCIChecks).(type) {
+	case func(tree, prior *pmdoc.Node) []introducedCICheck:
+		return refuseCICheckText(introduced(tree, prior))
+	case func(nodes []*pmdoc.Node, prior *pmdoc.Node) []introducedCICheck:
+		return refuseCICheckText(introduced(checkBlockNodes(tree), prior))
+	default:
+		return fmt.Errorf("the docs glue knows no shape of introducedCIChecks %T", introducedCIChecks)
+	}
 }

@@ -74,6 +74,7 @@ func retiredOfEpoch(epoch uint64) Claim {
 // opened the next epoch binds that epoch before it launches; a machine that kept the retired
 // claim's epoch would be refused as stale and the re-admitted tree's role would never start.
 func TestARevivedClaimBindsTheTreesOpenEpochBeforeItLaunches(t *testing.T) {
+	t.Parallel()
 	store := &epochStore{epoch: 2}
 	h := lifecycleHarness(t, store, retiredOfEpoch(1))
 	h.must(RequestRetry{Claim: h.token})
@@ -88,6 +89,7 @@ func TestARevivedClaimBindsTheTreesOpenEpochBeforeItLaunches(t *testing.T) {
 // While the tree's cleanup is reserved, a revival is the named wait: nothing launches, the claim
 // keeps its state, and its stored launch-failure budget is not charged, so the start retries.
 func TestARevivalDuringAReservedCleanupLaunchesNothingAndChargesNoBudget(t *testing.T) {
+	t.Parallel()
 	store := &epochStore{epoch: 1, reserved: true}
 	h := lifecycleHarness(t, store, retiredOfEpoch(1))
 	if err := h.handle(RequestRetry{Claim: h.token}); !errors.Is(err, treelifecycle.ErrCleanupReserved) {
@@ -107,6 +109,7 @@ func TestARevivalDuringAReservedCleanupLaunchesNothingAndChargesNoBudget(t *test
 // relaunch charges no launch failure: the close retires the claim, and a budget spent here would
 // follow the claim into its tree's next run.
 func TestADeathDuringAReservedCleanupRelaunchesNothingAndChargesNoBudget(t *testing.T) {
+	t.Parallel()
 	store := &epochStore{epoch: 1}
 	h := lifecycleHarness(t, store, queuedClaim())
 	h.reach(StateReady)
@@ -160,6 +163,7 @@ func refuseLate(h *harness) error {
 // Either way the operator's suspend, the root's exit, and a stale plugin found once launches are
 // allowed again are handled as on any claim in that state.
 func TestARetirementWhoseRelaunchTheTreeLifecycleRefusesLeavesNoLiveClaimWithoutAProcess(t *testing.T) {
+	t.Parallel()
 	retirements := []struct {
 		name string
 		// reach brings the claim to the moment its retirement is decided, and retire decides it.
@@ -292,6 +296,7 @@ func TestARetirementWhoseRelaunchTheTreeLifecycleRefusesLeavesNoLiveClaimWithout
 // interval, as one whose stop fails is: once launches are allowed again, the next try retires the
 // process and relaunches the same session.
 func TestARegistrationDeadlineTheTreeLifecycleRefusesIsTriedAgainAtTheProbeInterval(t *testing.T) {
+	t.Parallel()
 	store := &epochStore{epoch: 1}
 	h := lifecycleHarness(t, store, queuedClaim())
 	h.reach(StateRegistered)
@@ -316,6 +321,7 @@ func TestARegistrationDeadlineTheTreeLifecycleRefusesIsTriedAgainAtTheProbeInter
 // check passes; a registration deadline's relaunch is charged its launch failure then, a prompt
 // retirement's is not. The relaunched agent is handed the task once it is ready.
 func TestARetirementWhoseRelaunchTheStoreDoesNotCheckKeepsItsTaskAndRelaunchesAtTheProbeInterval(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name          string
 		reach, retire func(h *harness)
@@ -406,6 +412,7 @@ func TestARetirementWhoseRelaunchTheStoreDoesNotCheckKeepsItsTaskAndRelaunchesAt
 // any launching claim is, and the retry ends the wait in that suspension rather than a relaunch,
 // with no process left to stop. An operator's suspension keeps the phase's task for its resume.
 func TestASuspensionOfARelaunchWaitingForTheStoreSuspendsTheClaimAtItsRetry(t *testing.T) {
+	t.Parallel()
 	store := &epochStore{epoch: 1}
 	h := lifecycleHarness(t, store, queuedClaim())
 	h.reach(StateRegistered)
@@ -435,6 +442,7 @@ func TestASuspensionOfARelaunchWaitingForTheStoreSuspendsTheClaimAtItsRetry(t *t
 // it: the phase's task is retired, in memory as in the store, so the next start hands the session
 // its new phase's task. Nothing is launched.
 func TestADaemonSuspensionOfARelaunchWaitingForTheStoreRetiresThePhasesTask(t *testing.T) {
+	t.Parallel()
 	store := &epochStore{epoch: 1}
 	h := lifecycleHarness(t, store, queuedClaim())
 	h.reach(StateRegistered)
@@ -468,6 +476,7 @@ func TestADaemonSuspensionOfARelaunchWaitingForTheStoreRetiresThePhasesTask(t *t
 // relaunch does, until the write lands: nothing else would launch a claim that records no process
 // before a restart. The relaunched agent is handed the task once it is ready.
 func TestARetirementWhoseRelaunchTheStoreDoesNotWriteKeepsItsTaskAndRelaunchesAtTheProbeInterval(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateRegistered)
 	h.must(RequestDeliver{Claim: h.token, Task: "the task", Phase: phase.Implementing})
@@ -526,6 +535,7 @@ func (r *failingWritesSuspend) Suspend(ctx context.Context, loc runtime.Locator)
 // A waiting relaunch lives exactly as long as its timer: whatever lets the claim's process go
 // disarms the retry and drops the relaunch with it, so nothing can run it afterwards.
 func TestWhatLetsAWaitingRelaunchsClaimGoDropsTheRelaunchWithItsTimer(t *testing.T) {
+	t.Parallel()
 	store := &epochStore{epoch: 1}
 	h := lifecycleHarness(t, store, queuedClaim())
 	h.reach(StateRegistered)
@@ -547,6 +557,7 @@ func TestWhatLetsAWaitingRelaunchsClaimGoDropsTheRelaunchWithItsTimer(t *testing
 // prompt count one short of the limit (chargePrompt), so once launches are allowed again the next
 // prompt failure retires the process and relaunches the same session.
 func TestAPromptRetirementTheTreeLifecycleRefusesIsTriedAgainAtTheNextPromptFailure(t *testing.T) {
+	t.Parallel()
 	store := &epochStore{epoch: 1}
 	h := lifecycleHarness(t, store, queuedClaim())
 	h.reach(StateReady)

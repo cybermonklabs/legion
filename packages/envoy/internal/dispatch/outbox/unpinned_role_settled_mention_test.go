@@ -7,8 +7,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // A comment with two mentions this read can name no holder for, one settled and one live, keys
@@ -31,7 +31,7 @@ func TestAForwardCarriesTheKeyOfALiveUnnamedMentionBesideASettledOne(t *testing.
 	const settled = "mentioned-first-whose-attempt-has-settled"
 	const live = "mentioned-second-whose-attempt-is-live"
 	const holder = "ses_holds_the_routed_role"
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	settledTarget, liveTarget := "role:"+settled, "role:"+live
 	route := "role:" + routed
 
@@ -93,7 +93,7 @@ func TestAForwardCarriesTheKeyOfALapsedUnnamedMentionBesideASettledOne(t *testin
 	const settled = "mentioned-first-whose-attempt-has-settled"
 	const lapsed = "mentioned-second-whose-attempt-is-past-its-lease"
 	const holder = "ses_holds_the_routed_role"
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	settledTarget, lapsedTarget := "role:"+settled, "role:"+lapsed
 	route := "role:" + routed
 
@@ -154,7 +154,7 @@ func TestAForwardGoesUnkeyedOnceTheOneUnnamedMentionHasSettled(t *testing.T) {
 	const routed = "routed-to-a-session-no-mention-of-the-comment-reaches"
 	const mentioned = "mentioned-and-settled-before-the-outbox-read-it"
 	const holder = "ses_holds_the_routed_role"
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	target := "role:" + mentioned
 	route := "role:" + routed
 

@@ -5,8 +5,10 @@
 // incident takes in a private alert channel: a bot's message, no mention of the app, which Envoy
 // publishes on `notifications.slack.<team>.<channel>.message`. Every id in it is invented.
 //
-// The rows run only with LEGION_E2E_ENVOY_STACK=1, which the envoy-session-stall job sets
-// (`.github/workflows/ci-job-envoy-session-stall.yaml`): they build the stack with Go.
+// The rows run only with LEGION_E2E_ENVOY_STACK=1, which the env of the Bazel target
+// //packages/pi-envoy:bun_test_role_topics sets, in the test-arm64 leg: they start the natsd and
+// listener that leg's prepare step builds once (LEGION_ENVOY_STACK_BIN), or build them with Go
+// where that variable is unset.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createHmac, randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -18,6 +20,7 @@ import {
   startEnvoyStack,
   useEnvoyStackDirectory,
 } from "@legion/envoy-client/test/envoy-stack";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { settled, span, until } from "@legion/test-fixtures/wait";
@@ -146,7 +149,6 @@ class OmpClient {
       JSON.stringify({
         envoy: { url: stack.envoyUrl, natsUrls: [stack.natsUrl] },
         dispatch: { enabled: false },
-        askgate: { enabled: false },
       })
     );
     const log = path.join(work, `${label}.err`);
@@ -352,6 +354,7 @@ describe.skipIf(!envoyStackEnabled)("a role's topics across a relaunch", () => {
   };
 
   beforeAll(async () => {
+    useRowGuard(180_000);
     stack = await startEnvoyStack({
       work: stackDirectory,
       listenerEnv: {
@@ -406,6 +409,7 @@ describe.skipIf(!envoyStackEnabled)("a role's topics across a relaunch", () => {
   };
 
   test("a session pod's role keeps its topic when the pod is killed and its session relaunched", async () => {
+    useRowGuard(240_000);
     const live = requireStack();
     const owner = `ses_rt_owner_${RUN}`;
     const launch = {
@@ -473,6 +477,7 @@ describe.skipIf(!envoyStackEnabled)("a role's topics across a relaunch", () => {
   }, 240_000);
 
   test("a claim on a new session after a relaunch follows the role's topic again", async () => {
+    useRowGuard(240_000);
     const live = requireStack();
     const before = `ses_rt_controller_a_${RUN}`;
     const after = `ses_rt_controller_b_${RUN}`;
@@ -506,6 +511,7 @@ describe.skipIf(!envoyStackEnabled)("a role's topics across a relaunch", () => {
   }, 240_000);
 
   test("a session that resumes while another session holds its role is shown none of the role's backlog", async () => {
+    useRowGuard(240_000);
     const live = requireStack();
     const holder = `ses_rt_left_${RUN}`;
     const taker = `ses_rt_taker_${RUN}`;
@@ -564,6 +570,7 @@ describe.skipIf(!envoyStackEnabled)("a role's topics across a relaunch", () => {
   }, 240_000);
 
   test("a session resumed from its transcript is shown what the stream kept while it was down", async () => {
+    useRowGuard(240_000);
     const live = requireStack();
     const owner = `ses_rt_transcript_${RUN}`;
     const launch = {
@@ -609,6 +616,7 @@ describe.skipIf(!envoyStackEnabled)("a role's topics across a relaunch", () => {
   }, 240_000);
 
   test("a post sent after the relaunch, while the killed process's claim still stands, reaches the session once its claim lands", async () => {
+    useRowGuard(240_000);
     const live = requireStack();
     const owner = `ses_rt_standing_${RUN}`;
     const env = { ENVOY_ROLE_TOPICS: ROLE_TOPICS };

@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // release suspends the architect's claim with the source an idle release's role stop gives it
@@ -51,7 +52,7 @@ func (r *mainPathRig) wakeByRoleMessage(report string) string {
 		r.t.Fatalf("read the pod tables: %v", err)
 	}
 	engine := workflow.New(r.records, workflow.Config{Project: mainPathProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), Pods: tables}, quietLogger())
+		Steps: config.DesignGateRootIssues.Steps(), Pods: tables}, quietLogger(), workflowtest.Core)
 	result, err := intake.ApplyFact(r.ctx, r.pool, "wake", report, intake.ListenerWake{Kind: intake.ListenerWakeRole,
 		Role: string(r.token), At: time.Now().UTC(), Report: report}, engine)
 	if err != nil || result.Refusal != nil {
@@ -68,7 +69,8 @@ func (r *mainPathRig) wakeByRoleMessage(report string) string {
 func (r *mainPathRig) queueReleaseResume() entryStartRow {
 	r.t.Helper()
 	root := r.issue()
-	row, err := r.runner.releaseResume(r.key, r.key)(r.token, claim.RoleArchitect,
+	token := mustClaimToken(r.t, r.key, claim.RoleArchitect)
+	row, err := r.runner.releaseResume(r.key, r.key)(token, claim.RoleArchitect,
 		store.IssueRun{Tree: root.Tree, Generation: root.Generation, TreeGeneration: root.TreeGeneration}, store.DroppedWake{})
 	if err != nil {
 		r.t.Fatalf("build the release's resume: %v", err)
@@ -83,6 +85,7 @@ func (r *mainPathRig) queueReleaseResume() entryStartRow {
 			if got := start.request; got.Task != "" || got.Entry != 0 || got.Phase != "" {
 				r.t.Fatalf("the release's resume = %+v, want a start of no task, no entry and no phase", got)
 			}
+			assertClaimTarget(r.t, r.key, start.request, "", token)
 			return start
 		}
 	}

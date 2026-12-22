@@ -1261,7 +1261,12 @@ test("a search held after 503 SEARCH_TIMEOUT that a value is put into with no re
 /**
  * When each request of one read went out, in ms after the first, through main.tsx's retry options
  * and the real API client, with every response a 503 refusal carrying `headers`. The clock is
- * fake and moves in 10 ms steps until `ms` have passed.
+ * fake and moves in 1 ms steps until `ms` have passed, so each request reads its retry's due time
+ * whether Bun runs the retry inside `jest.advanceTimersByTime` or after it returns, as long as the
+ * request goes out within the turns `settle` gives it before the next step. Which of the two Bun
+ * does depends on whether anything earlier in the file's run awaited a real event-loop task, such
+ * as a real timer, `setImmediate` or file read
+ * (docs/testing/a-dispatch-unit-test-runs-in-random-order.md).
  */
 async function refusedReadStarts(
   headers: Record<string, string>,
@@ -1289,9 +1294,9 @@ async function refusedReadStarts(
         queryKey: ["search", "navigation"],
       })
       .catch(() => undefined);
-    for (let elapsed = 0; elapsed < ms; elapsed += 10) {
+    for (let elapsed = 0; elapsed < ms; elapsed += 1) {
       await settle();
-      jest.advanceTimersByTime(10);
+      jest.advanceTimersByTime(1);
     }
     await settle();
   } finally {
@@ -1327,8 +1332,7 @@ test("a busy search honors Retry-After and stops after two retries", async () =>
 
 test("a read refused without Retry-After is retried at 500 ms", async () => {
   const starts = await refusedReadStarts({}, 700);
-  expect(starts[1]).toBeGreaterThanOrEqual(500);
-  expect(starts[1]).toBeLessThan(510);
+  expect(starts[1]).toBe(500);
 });
 
 test("a read refused with a Retry-After longer than a minute still retries within a minute", () => {

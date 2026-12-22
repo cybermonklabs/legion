@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -42,7 +43,11 @@ type FetchedPullRequest struct {
 	Deletions      *int
 	Body           string // for issue attribution
 	HeadRef        string // the head branch's name, for issue attribution; empty on a search result
-	FirstCommitAt  *time.Time
+	// HeadRepo is the repository GitHub names for the head branch, "" where it names none (a
+	// deleted fork) and on a search result, which reads no head: the attribution holds a fork's
+	// head to nobody by it (AttributionInputs.HeadRepo).
+	HeadRepo      string
+	FirstCommitAt *time.Time
 }
 
 type githubLabel struct {
@@ -93,6 +98,10 @@ type pullRequestPayload struct {
 		Repo struct {
 			// Archived reports whether GitHub made the base repository read-only.
 			Archived bool `json:"archived"`
+			// FullName is the pull request's own repository as GitHub names it now, which a
+			// rename or a transfer changes. The attribution reads the head against it, not
+			// against the name Dispatch stores (headRepositoryOf).
+			FullName string `json:"full_name"`
 		} `json:"repo"`
 	} `json:"base"`
 }
@@ -163,6 +172,7 @@ func FetchPullRequest(ctx context.Context, waits pageClock, client *githubapp.Cl
 		Deletions:      &deletions,
 		Body:           payload.Body,
 		HeadRef:        payload.Head.Ref,
+		HeadRepo:       headRepositoryOf(payload, owner+"/"+repo),
 		FirstCommitAt:  &firstCommitAt,
 	}, nil
 }
@@ -180,9 +190,12 @@ func fetchPullRequestPayload(ctx context.Context, waits pageClock, client *githu
 		return pullRequestPayload{}, fmt.Errorf("fetch %s/%s PR #%d: %w", owner, repo, number, err)
 	}
 	if status == http.StatusNotFound || status == http.StatusGone {
-		return pullRequestPayload{}, fmt.Errorf("fetch %s/%s PR #%d: %w (status %d)", owner, repo, number, ErrPullRequestNotFound, status)
+		return pullRequestPayload{}, fmt.Errorf("fetch %s/%s PR #%d: %w: %w", owner, repo, number, ErrPullRequestNotFound, &githubapp.StatusError{Status: status, Body: string(body)})
 	}
 	if err := githubapp.CheckRepositoryResponse(status, header, body, owner+"/"+repo, pullPath); err != nil {
+		if errors.Is(err, githubapp.ErrRepositoryUnreadable) {
+			err = fmt.Errorf("%w: %w", err, &githubapp.StatusError{Status: status, Body: string(body)})
+		}
 		return pullRequestPayload{}, fmt.Errorf("fetch %s/%s PR #%d: %w", owner, repo, number, err)
 	}
 	var payload pullRequestPayload
@@ -192,61 +205,64 @@ func fetchPullRequestPayload(ctx context.Context, waits pageClock, client *githu
 	return payload, nil
 }
 
+// commitPullPages bounds the pages of one commit's pull requests: a commit is in few pull
+// requests, and one GitHub lists in more pages fails its read rather than standing at a part of
+// them.
+const commitPullPages = 10
+
 // fetchCommitPullPayloads is every pull request GitHub associates with one commit
-// (`GET /repos/{owner}/{repo}/commits/{sha}/pulls`) under token, through readGitHubPage's
-// bounded retry, decoded as the same pullRequestPayload the single-pull-request read answers, so
-// both of the head row's GitHub readers build it from one type. Dispatch reads this when a
-// result names a commit that is the head of no pull request it has an event for, so a pull
-// request opened while Dispatch was not listening is known at once.
+// (`GET /repos/{owner}/{repo}/commits/{sha}/pulls`), every page GitHub's Link names up to
+// commitPullPages, each page through pageRetry's bounded retry under a token of its own and read
+// within githubapp.CommitPullRequestsResponseLimit, decoded as the same pullRequestPayload the
+// single-pull-request read answers, so both of the head row's GitHub readers build it from one
+// type. Dispatch reads this when a result names a commit that is the head of no pull request it has
+// an event for, so a pull request opened while Dispatch was not listening is known at once.
 //
 // A commit the repository does not have answers an empty list, as GitHub's own 422 for it
 // does. Every other answer is githubapp.CheckRepositoryResponse's, so a 403 or 404 is
 // githubapp.ErrRepositoryUnreadable, which the results read takes as unknown, never as a
-// commit it placed elsewhere.
-func fetchCommitPullPayloads(ctx context.Context, waits pageClock, client *githubapp.Client, token, owner, repo, sha string) ([]pullRequestPayload, error) {
-	pullsPath := fmt.Sprintf("/repos/%s/%s/commits/%s/pulls", url.PathEscape(owner), url.PathEscape(repo), url.PathEscape(sha))
-	body, status, header, err := readGitHubPage(ctx, waits, client, token, pullsPath)
-	if err != nil {
-		return nil, fmt.Errorf("fetch the pull requests of %s/%s@%s: %w", owner, repo, sha, err)
-	}
-	repoFull := owner + "/" + repo
-	if err := githubapp.CheckRepositoryResponse(status, header, body, repoFull, pullsPath, http.StatusUnprocessableEntity); err != nil {
-		return nil, fmt.Errorf("fetch the pull requests of %s@%s: %w", repoFull, sha, err)
-	}
-	if status == http.StatusUnprocessableEntity {
-		return nil, nil
-	}
+// commit it placed elsewhere. A page past the bound is a *githubapp.ResponseTooLargeError and
+// answers no pull request, so the results read takes it as a failed read too.
+func fetchCommitPullPayloads(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo, sha string) ([]pullRequestPayload, error) {
 	var payloads []pullRequestPayload
-	if err := json.Unmarshal(body, &payloads); err != nil {
-		return nil, fmt.Errorf("decode the pull requests of %s@%s: %w", repoFull, sha, err)
+	err := client.ListCommitPullRequests(ctx, owner, repo, sha, commitPullPages, pageRetry(waits), func(body []byte) error {
+		var page []pullRequestPayload
+		if err := json.Unmarshal(body, &page); err != nil {
+			return err
+		}
+		payloads = appendPage(payloads, page)
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return payloads, nil
 }
 
 // fetchAttributionFacts reads what the issue attribution needs of a pull request already stored
-// complete, and nothing else: the pull request (its title, body and head branch) and then its
-// commits' messages, one page of 100 at a time. A complete row already holds every other fact
-// FetchPullRequest reads, its first commit's time included, so the backfill makes one call plus
-// one per commits page rather than FetchPullRequest's two plus fetchCommitMessages' pages. It
-// answers how many calls it made, a failed one included (retries inside readGitHubPage aside),
-// for the backfill's call budget.
-func fetchAttributionFacts(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo, repoFull string, number int) (attributionFacts, int, error) {
+// complete, and nothing else: the pull request (its title, body, head branch and the repository
+// that branch lives in, "" where GitHub names none) and then its commits' messages, one page of
+// 100 at a time. A complete row already holds every other fact FetchPullRequest reads, its first
+// commit's time included, so the backfill makes one call plus one per commits page rather than
+// FetchPullRequest's two plus fetchCommitMessages' pages. It answers how many calls it made, a
+// failed one included (retries inside readGitHubPage aside), for the backfill's call budget.
+func fetchAttributionFacts(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo, repoFull string, number int) (attributionFacts, string, int, error) {
 	tokenSource := func() (string, error) { return client.RepositoryToken(ctx, owner, repo) }
 	token, err := tokenSource()
 	if err != nil {
-		return attributionFacts{}, 0, fmt.Errorf("mint installation token for %s PR #%d: %w", repoFull, number, err)
+		return attributionFacts{}, "", 0, fmt.Errorf("mint installation token for %s PR #%d: %w", repoFull, number, err)
 	}
 	payload, err := fetchPullRequestPayload(ctx, waits, client, token, owner, repo, number)
 	if err != nil {
-		return attributionFacts{}, 1, err
+		return attributionFacts{}, "", 1, err
 	}
 	messages, pages, err := fetchCommitMessagesWithToken(ctx, waits, client, tokenSource, owner, repo, number)
 	if err != nil {
-		return attributionFacts{}, 1 + pages, err
+		return attributionFacts{}, "", 1 + pages, err
 	}
 	facts := payloadFacts(repoFull, payload)
 	facts.CommitMessages = messages
-	return facts, 1 + pages, nil
+	return facts, headRepositoryOf(payload, repoFull), 1 + pages, nil
 }
 
 // commitDate reads one commit's authored time: commit.author.date, or commit.committer.date when
@@ -442,6 +458,9 @@ func SearchMergedPullRequestsAcrossInstallation(
 	var mu sync.Mutex
 	var failures []string
 	fanErr := boundedFanOut(ctx, installationSearchConcurrency, installations, func(ctx context.Context, installation githubapp.Installation) error {
+		if !installation.Live() {
+			return nil
+		}
 		windowStart, err := since(installation.ID)
 		if err != nil {
 			mu.Lock()
@@ -492,28 +511,80 @@ func searchOneInstallation(ctx context.Context, waits pageClock, client *githuba
 // window is its pages and no more.
 const searchMergedPullRequestsWindow = githubResultCap
 
-// searchMergedPullRequests walks a GraphQL search query over [since, until] through walkWindowed
-// (windowed.go), handing each completed window to visit. newFetcher builds a fresh query string
-// and a fresh (nil) cursor for every window walkWindowed asks for -- the original call and each
-// recursive half -- so GitHub's own cursor, not a REST page number, is this fetcher's only
-// pagination state. Each page asks token for its own installation token, by readGitHubPage's
-// rule; walkWindowed's error names the scope and the window, and each page's names its cursor.
+// searchQueryRepositories bounds the repo: qualifiers of one search query. GitHub searches at most
+// 4,000 repositories of a query (REST search documentation, "Search scope limits"). On 2026-12-15
+// its GraphQL search answered a query of 7,000 repo: qualifiers and answered 502 to one of 8,000;
+// 2,000 of the longest names GitHub allows make 292 KB, under a 390 KB query it answered.
+const searchQueryRepositories = 2000
+
+type mergedSearch struct {
+	query, cursor string
+	listed, total int
+	started, done bool
+}
+
+// searchMergedPullRequests walks GraphQL search queries over [since, until] through walkWindowed
+// (windowed.go), handing each completed window to visit. newFetcher builds fresh queries, each of
+// at most searchQueryRepositories of repos, with fresh (nil) cursors for every window walkWindowed
+// asks for -- the original call and each recursive half -- so GitHub's own cursors, not a REST page
+// number, are this fetcher's only pagination state. A window's first fetch reads the first page of
+// every query and answers the sum of their totals, so walkWindowed halves a window that any one
+// query could not read whole, and visits a window once with what every query found in it. Each
+// page asks token for its own installation token, by readGitHubPage's rule; walkWindowed's error
+// names the scope and the window, and each page's names its cursor.
 func searchMergedPullRequests(ctx context.Context, waits pageClock, client *githubapp.Client, token func() (string, error), repos, authors []string, since, until time.Time, visit func(time.Time, []FetchedPullRequest) error) error {
 	scope := searchScopeLabel(repos)
 	newFetcher := func(since, until time.Time) func() ([]FetchedPullRequest, int, error) {
-		query := mergedPullRequestQuery(repos, authors, since, until)
-		var cursor string
-		return func() ([]FetchedPullRequest, int, error) {
+		searches := make([]mergedSearch, 0, (len(repos)+searchQueryRepositories-1)/searchQueryRepositories)
+		for part := range slices.Chunk(repos, searchQueryRepositories) {
+			searches = append(searches, mergedSearch{query: mergedPullRequestQuery(part, authors, since, until)})
+		}
+		page := func(i int) ([]FetchedPullRequest, error) {
+			search := &searches[i]
 			current, err := token()
 			if err != nil {
-				return nil, 0, fmt.Errorf("page after %q: mint installation token: %w", cursor, err)
+				return nil, fmt.Errorf("page after %q: mint installation token: %w", search.cursor, err)
 			}
-			result, err := fetchSearchPage(ctx, waits, client, current, query, cursor)
+			result, err := fetchSearchPage(ctx, waits, client, current, search.query, search.cursor)
 			if err != nil {
-				return nil, 0, err
+				if len(searches) > 1 {
+					err = fmt.Errorf("query %d of %d: %w", i+1, len(searches), err)
+				}
+				return nil, err
 			}
-			cursor = result.endCursor
-			return result.items, result.issueCount, nil
+			if !search.started {
+				search.started, search.total = true, result.issueCount
+			}
+			search.cursor = result.endCursor
+			search.listed += len(result.items)
+			search.done = len(result.items) == 0 || search.listed >= search.total
+			return result.items, nil
+		}
+		begun := false
+		return func() ([]FetchedPullRequest, int, error) {
+			if !begun {
+				begun = true
+				var items []FetchedPullRequest
+				total := 0
+				for i := range searches {
+					found, err := page(i)
+					if err != nil {
+						return nil, 0, err
+					}
+					items = appendPage(items, found)
+					total += searches[i].total
+				}
+				return items, total, nil
+			}
+			for i := range searches {
+				if searches[i].done {
+					continue
+				}
+				if found, err := page(i); err != nil || len(found) > 0 {
+					return found, 0, err
+				}
+			}
+			return nil, 0, nil
 		}
 	}
 	return walkWindowed(since, until, "search merged PRs for "+scope, searchMergedPullRequestsWindow, newFetcher, visit)

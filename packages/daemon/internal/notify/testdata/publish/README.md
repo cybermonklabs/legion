@@ -133,8 +133,9 @@ every answer of a listener that confirms a role message before it answers, which
 but `504-receipt-timeout`. It builds `packages/envoy/cmd/listener` at that commit in a worktree of
 its own, and in the same worktree that commit's `fixturebuckets` where its tree holds one (below),
 `nats-server` at the version that commit's `packages/envoy/go.mod` requires (v2.15.1 for both
-listeners), natscli v0.5.2, and, at the checkout's own commit, the capture program and the notify
-package's test binary (`go test -c`). Every listener and NATS server it starts listens on loopback
+listeners), and, at the checkout's own commit, the capture program and the notify package's test
+binary (`go test -c`); it fetches natscli v0.5.2, the `natscli` row of `.github/ci-tools.yaml`, with
+`.github/scripts/fetch-ci-tool.sh`. Every listener and NATS server it starts listens on loopback
 alone, and each listener starts under `env -i`, with an explicit `PATH`, a `HOME` of its own and
 the settings the script gives it. The capture program reads each bearer from a file in
 `CAPTURE_WORK` (`-token-file`).

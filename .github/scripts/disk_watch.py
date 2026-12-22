@@ -2,12 +2,12 @@
 """Measure what a CI job ran on - the free disk of the path it writes to, the memory the machine
 had left, and its one-minute load - second by second, and print the worst each of them reached.
 
-Two kinds of job drive it. envoy-smoke (dispatch://INFRA-1085), whose live tests build container
-images on the runner's disk, asks how close a step came to filling it: nothing else in that job's
-log says how much room the step ever had, so a run that fails for space says only that it ran
-out, never how much it was short by. The tool-fallback jobs (dispatch://INFRA-2605) ask what the
-machine was doing while each of their steps ran: one of them lost its hosted runner in the middle
-of a run and recorded nothing at all about the machine it had been running on.
+The tool-fallback jobs of .github/workflows/tool-fallback.yaml (dispatch://INFRA-2605) drive it.
+They ask what the machine was doing while each of their steps ran: one of them lost its hosted
+runner in the middle of a run and recorded nothing at all about the machine it had been running
+on. The disk reading (dispatch://INFRA-1085) says how close a step came to filling the runner's
+disk: nothing else in a job's log says how much room the step ever had, so a run that fails for
+space says only that it ran out, never how much it was short by.
 
 Two steps of the job run it, around the steps being measured:
 

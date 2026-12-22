@@ -24,6 +24,8 @@ import (
 // literal-upstream-default-LEGION-578.md). PI_CONFIG_FILES is the operator's overlay and the
 // role's own exactly: an overlay of Legion's reads both keys off under this pin, so one in that
 // list would fail both the value and the list.
+//
+//nolint:paralleltest // testbin.OMPDir points the process's TMPDIR at its directory (t.Setenv).
 func TestEveryRolesOhMyPiHasAsyncAndAutoBackgroundOnInAPodAndInAPane(t *testing.T) {
 	omp := testbin.OMP(t)
 	dir := testbin.OMPDir(t)

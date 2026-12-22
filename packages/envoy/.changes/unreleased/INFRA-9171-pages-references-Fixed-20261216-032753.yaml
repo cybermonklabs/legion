@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  While a release rolls out, a page answered by a Dispatch from before this one reads its
+  `dispatch://` references as their targets' names again. The page reads the records its
+  references name in one request, which such a Dispatch does not serve, and every reference on
+  the page stayed the address its writer typed. The page now reads each record at its own route,
+  which every build serves, and asks the one request no more.
+time: 2026-12-16T03:27:53.000000000Z
+custom:
+    Issue: INFRA-9171

@@ -53,6 +53,8 @@ type scanCancelTx struct {
 	once sync.Once
 }
 
+func (tx *scanCancelTx) Unwrap() pgx.Tx { return tx.Tx }
+
 func (tx *scanCancelTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	row := tx.Tx.QueryRow(ctx, sql, args...)
 	if !strings.Contains(sql, tx.pool.match) {

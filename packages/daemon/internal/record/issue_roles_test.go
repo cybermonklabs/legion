@@ -1,4 +1,4 @@
-package record
+package record_test
 
 import (
 	"context"
@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	. "github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // A role of the deployment that stands at two steps of a task has a row for each under the key by
@@ -19,10 +20,10 @@ func TestIssueRolesNameARoleAtTwoStepsOnce(t *testing.T) {
 	records := NewStore()
 	issue := issueFixture("LEGION-296")
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issue))
+		seedAt(t, tx, issue, issue.Phase)
 		for _, place := range []int{2, 4} {
 			must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: issue.Key, Role: "checker", Claim: "legion-legion-legion-296-checker",
-				StepTask: "a", StepPlace: place, Entry: int64(place)}))
+				StepTask: "a", StepPlace: place}))
 		}
 		rows, err := records.Phases(ctx, tx, issue.Key)
 		must(t, err)

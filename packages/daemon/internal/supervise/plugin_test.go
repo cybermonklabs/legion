@@ -12,9 +12,13 @@ package supervise
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -24,13 +28,18 @@ import (
 // already registered one, at the next generation. A claim in a turn is the one state this is not
 // true of — its relaunch waits for that turn
 // (TestAStalePluginBelowTheUpdateContractIsRelaunchedWhenItsTurnEnds) — so it is not in this list.
+// The fake refuses a Resume over a process nothing stopped, as the tmux runtime does once its stop
+// grace is spent (fake.Runtime.RefuseRunningPrevious), so the relaunch's one resume comes up only
+// because the relaunch stopped the stale process first.
 func TestAStalePluginRelaunchesTheClaimChargingNothing(t *testing.T) {
+	t.Parallel()
 	for _, state := range []ClaimState{StateRegistered, StateReady, StateIdle} {
 		t.Run(string(state), func(t *testing.T) {
 			h := newHarness(t)
 			h.reach(state)
 			stale := h.locator()
 			h.m.deps.PluginContract = 25
+			h.rt.RefuseRunningPrevious = true
 
 			if err := h.handle(StalePlugin{Claim: h.token}); err != nil {
 				t.Fatalf("StalePlugin while %s = %v, want nil", state, err)
@@ -45,6 +54,12 @@ func TestAStalePluginRelaunchesTheClaimChargingNothing(t *testing.T) {
 			if resume.Previous == nil || *resume.Previous != stale || resume.Spec.ResumeSessionFile != sessionFile || resume.Spec.Generation != 2 {
 				t.Fatalf("resumed %+v from %+v, want the recorded session after the stale incarnation, at generation 2", resume.Spec, resume.Previous)
 			}
+			if suspend := h.wantCalls("Suspend", 1)[0]; suspend.Locator != stale {
+				t.Fatalf("suspended %+v, want the stale process %+v", suspend.Locator, stale)
+			}
+			if methods := h.rt.Methods(); slices.Index(methods, "Suspend") > slices.Index(methods, "Resume") {
+				t.Fatalf("the runtime saw %v, want the stale process suspended before the resume", methods)
+			}
 		})
 	}
 }
@@ -53,6 +68,7 @@ func TestAStalePluginRelaunchesTheClaimChargingNothing(t *testing.T) {
 // that landed between the boot's post and this decision is left alone: the recheck inside
 // refreshPlugin is exactly what makes that safe.
 func TestAStalePluginAlreadyCurrentDoesNothing(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	// m.deps.PluginContract stays at the harness default, which register() above already recorded
@@ -76,6 +92,7 @@ func TestAStalePluginAlreadyCurrentDoesNothing(t *testing.T) {
 // it could answer does not exist for it, so waiting would only leave it on a plugin whose
 // `legion` tool this daemon does not speak.
 func TestAStaleControllerPluginMidTurnInterruptsTheTaskChargingNothing(t *testing.T) {
+	t.Parallel()
 	h := newBareHarness(t)
 	c := controllerClaim()
 	h.token = c.Token
@@ -95,8 +112,8 @@ func TestAStaleControllerPluginMidTurnInterruptsTheTaskChargingNothing(t *testin
 
 	h.wantState(StateLaunching)
 	h.wantBudgets(Budgets{})
-	if p := h.pending(); !p.Interrupted || p.ID == sent || !p.ConfirmedAt.IsZero() {
-		t.Fatalf("pending after the stale-plugin relaunch = %+v, want the task taken back, unconfirmed and interrupted", p)
+	if p := h.pending(); !p.Interrupted || p.ID != sent || !p.ConfirmedAt.IsZero() {
+		t.Fatalf("pending after the stale-plugin relaunch = %+v, want the task %s taken back, unconfirmed and interrupted", p, sent)
 	}
 }
 
@@ -109,6 +126,7 @@ func TestAStaleControllerPluginMidTurnInterruptsTheTaskChargingNothing(t *testin
 // would have cut, which is the one thing this lane waits for a turn to protect. Nothing is
 // charged either way.
 func TestAStalePluginWithAHeldSuspensionSuspendsTheClaimAtItsTurnsEndChargingNothing(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan"})
@@ -169,6 +187,7 @@ func (s *refusableCheckLaunchStore) CheckLaunch(ctx context.Context, c Claim) er
 // relaunch: a restored confirmation with no recorded result would hold both for that result
 // first.
 func TestAStalePluginRefusedByTheLaunchPathChangesNothing(t *testing.T) {
+	t.Parallel()
 	h := newBareHarness(t)
 	c := fixture(StateWorking)
 	c.PluginContract = 1
@@ -223,6 +242,7 @@ func TestAStalePluginRefusedByTheLaunchPathChangesNothing(t *testing.T) {
 // registration: the boot never posts it this event (the daemon package's own test covers that), and
 // the table row ignores it outright for every other state besides the four live states above.
 func TestAStalePluginIsIgnoredWhileLaunchingOrGone(t *testing.T) {
+	t.Parallel()
 	for _, state := range []ClaimState{
 		StateQueued, StateLaunchUncertain, StateLaunching, StateShimConnected,
 		StateSuspended, StateFailed, StateRetired,
@@ -254,11 +274,16 @@ func TestAStalePluginIsIgnoredWhileLaunchingOrGone(t *testing.T) {
 // this daemon — until the launch budget ends it in failed. Every one is answered with the refusal
 // naming both contracts.
 func TestAStaleRegistrationRelaunchesOnceUnchargedThenChargesUntilFailed(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.launch()
 	h.m.deps.PluginContract = 24
 	h.m.deps.PluginRelaunchable = true
 	h.m.deps.Limits.LaunchFailures = 2
+	// Each relaunch replaces a process that still runs, which the fake waits out as the tmux runtime
+	// does (fake.Runtime.RefuseRunningPrevious): a relaunch that did not stop it first would charge a
+	// launch failure of its own on top of the one the second registration is charged.
+	h.rt.RefuseRunningPrevious = true
 
 	register := func() error {
 		return h.handle(RequestRegister{
@@ -289,8 +314,49 @@ func TestAStaleRegistrationRelaunchesOnceUnchargedThenChargesUntilFailed(t *test
 	h.wantState(StateFailed)
 }
 
+// A stale registration's refusal goes out to a caller that waits for an answer settled early, and
+// the relaunch stops the process that registered only once that caller has written the refusal
+// out (answerEarly, Machine.HandleAnswering), so the agent in that process is sent why it is
+// replaced before it is stopped. The wait's own bound runs on the machine's clock, which this
+// harness does not move, so here only the write lets the stop go. That the stop does not come
+// first is read over 300 ms of real time, long past the few milliseconds after its answer at which
+// a relaunch that did not wait for the write asks for it on an in-memory store and the fake
+// runtime.
+func TestAStaleRegistrationsRelaunchStopsTheProcessOnlyOnceTheRefusalIsWritten(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.launch()
+	h.m.deps.PluginContract = 24
+	h.m.deps.PluginRelaunchable = true
+	registered := h.locator()
+	stops := make(chan runtime.Locator, 1)
+	h.rt.HoldSuspend(func(loc runtime.Locator) { stops <- loc })
+
+	answered, written, done := h.m.HandleAnswering(h.ctx, RequestRegister{
+		Claim: h.token, Generation: h.generation(), Session: session, SessionFile: sessionFile,
+		CapabilityHash: []byte("capability"), PluginContract: 1,
+	})
+
+	if refusal := testwait.Receive(t, "the early answer", answered); !errors.Is(refusal, claim.StalePluginContract(1, 24)) {
+		t.Fatalf("the early answer = %v, want the stale-plugin refusal naming 1 and 24", refusal)
+	}
+	if testwait.Holds(testwait.Bounded(t, 300*time.Millisecond, time.Second), testwait.Poll, func() bool { return len(stops) > 0 }) {
+		t.Fatalf("the relaunch stopped %+v before the refusal was written out", <-stops)
+	}
+	written()
+	if loc := testwait.Receive(t, "the stop once the refusal is written", stops); loc != registered {
+		t.Fatalf("the relaunch stopped %+v, want the process that registered, %+v", loc, registered)
+	}
+	if err := testwait.Receive(t, "the decision's end", done); !errors.Is(err, claim.StalePluginContract(1, 24)) {
+		t.Fatalf("the decision answered %v, want the stale-plugin refusal", err)
+	}
+	h.wantState(StateLaunching)
+	h.wantBudgets(Budgets{})
+}
+
 // A registration whose plugin declares no contract at all is the same refusal, worded for it.
 func TestAStaleRegistrationWithNoDeclaredContractNamesIt(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.launch()
 	h.m.deps.PluginContract = 24
@@ -310,6 +376,7 @@ func TestAStaleRegistrationWithNoDeclaredContractNamesIt(t *testing.T) {
 // earlier stale relaunch left: the claim remembers only the contract its last relaunch was made
 // for, and a current registration means that relaunch landed.
 func TestACurrentRegistrationClearsPluginRelaunchFor(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.launch()
 	h.m.deps.PluginContract = 24
@@ -339,6 +406,7 @@ func TestACurrentRegistrationClearsPluginRelaunchFor(t *testing.T) {
 // registration and accepts it, relaunching and refusing nothing — the degraded mode LEGION-164's
 // boot would otherwise burn every live claim's launch budget on at the first boot on the release.
 func TestANoSourceDaemonRecordsAndAcceptsAStaleRegistrationWithoutRelaunching(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.launch()
 	h.m.deps.PluginContract = 24

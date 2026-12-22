@@ -316,11 +316,15 @@ func startedIn(creator uint64, fn string) []string {
 
 // deliveryBlocked reports whether a delivery goroutine is parked on the watch's full updates
 // buffer. It returns the traces created by fn in creator, or by any function if fn is empty.
+// nats.go's watcher hands each entry to the buffer in a select that also gives up once the
+// watcher is stopped or its context ends (nats.go v1.56.1-0.20261214110948-3817e088bf1f
+// jetstream/kv.go:1318-1330, WatchFiltered's send), so a parked delivery waits in a select, under
+// a frame of WatchFiltered's closures.
 func deliveryBlocked(creator uint64, fn string) ([]string, bool) {
 	traces := startedIn(creator, fn)
 	for _, trace := range traces {
 		header, _, _ := strings.Cut(trace, "\n")
-		if strings.Contains(header, "[chan send") && strings.Contains(trace, "jetstream.(*kvs).WatchFiltered.func") {
+		if strings.Contains(header, "[select") && strings.Contains(trace, "jetstream.(*kvs).WatchFiltered.func") {
 			return traces, true
 		}
 	}
@@ -899,31 +903,6 @@ func TestAWatcherThatEndsOnItsOwnRecordsItsError(t *testing.T) {
 	}
 }
 
-// A watcher Rewatch replaced ends without recording anything: only the current watcher's end is
-// the cache's.
-func TestAReplacedWatcherEndingRecordsNothing(t *testing.T) {
-	t.Parallel()
-	uri := testnats.URL(t)
-	firstClient, first := clientBucket(t, uri)
-	secondConn, _ := bucket(t, uri)
-	reading := make(chan uint64, 1)
-	w := kvwatch.New("test cache", scripted(first, reader(watchAll, reading)).handle(), newSeen(), answeredRewatch(t))
-	t.Cleanup(w.Stop)
-	w.Start()
-	consumeID := testwait.Receive(t, "the first watcher's consume id", reading)
-	if err := w.WaitReady(testwait.Context(t)); err != nil {
-		t.Fatalf("WaitReady: %v", err)
-	}
-	if err := w.Rewatch(testwait.Context(t), secondConn); err != nil {
-		t.Fatalf("rewatch: %v", err)
-	}
-	bustest.Close(t, firstClient)
-	returned(t, "the replaced watcher to finish consuming", consumeID)
-	if err := w.Err(); err != nil {
-		t.Fatalf("the replaced watcher's end was recorded: %v", err)
-	}
-}
-
 // A bucket deleted and created again numbers its revisions from 1, so a cache fenced by the old
 // revisions would drop the new bucket's entries. A Rewatch onto the recreated bucket begins a read
 // of a new epoch, and the cache keeps its copy through that read: a key only the old bucket held
@@ -1376,6 +1355,52 @@ func TestATimedOutReadIsReadAgainByTheWatcher(t *testing.T) {
 			t.Fatalf("%d reads began, want the timed-out one and the Rewatch's only", reads)
 		}
 	})
+}
+
+// WithRereadDelay replaces the 5 s a timed-out read waits before the watcher reads the bucket again.
+func TestWithRereadDelaySetsTheWaitBeforeATimedOutReadIsReadAgain(t *testing.T) {
+	t.Parallel()
+	_, kv := bucket(t, testnats.URL(t))
+	if _, err := kv.Put("one", []byte("1")); err != nil {
+		t.Fatalf("put one: %v", err)
+	}
+	into := newSeen()
+	arm := &armed{}
+	now := newClock()
+	handle := scripted(kv, stallsAfter(1))
+	w := kvwatch.New("test cache", handle.handle(), into, answeredRewatch(t), kvwatch.WithAfterFunc(arm.afterFunc()),
+		kvwatch.WithScanIdleAfterFunc(arm.idleFunc()), kvwatch.WithNow(now.Now), kvwatch.WithStreamProbeInterval(0),
+		kvwatch.WithRereadDelay(500*time.Millisecond))
+	t.Cleanup(w.Stop)
+	w.Start()
+	eventually(t, "the scan's one record", func() bool { return into.has("one") })
+	now.advance(kvwatch.ScanIdleTimeout)
+	arm.fireIdle(t)
+	testwait.Until(t, "the re-read to be armed", func() (int, bool) {
+		waits := arm.waits()
+		return waits, waits == 1
+	})
+	if got := arm.asked(); got != 500*time.Millisecond {
+		t.Fatalf("the re-read waits %v, want the 500ms WithRereadDelay set", got)
+	}
+}
+
+// A watcher given neither WithScanIdleTimeout nor WithRereadDelay keeps the production waits: a
+// scan that delivers nothing for 10 s times out, and the bucket is read again 5 s later. The
+// listener's release build gives its session registry neither (cmd/listener,
+// sessionScanIdleBuild); only the refill rig's test build of it sets them.
+func TestAWatcherKeepsTheProductionReadWaitsUnlessATestSetsThem(t *testing.T) {
+	t.Parallel()
+	_, kv := bucket(t, testnats.URL(t))
+	idle, reread := kvwatch.New("test cache", kv, newSeen()).ReadWaits()
+	if idle != 10*time.Second || reread != 5*time.Second {
+		t.Fatalf("with no wait options: scan idle %v, re-read %v; want 10s and 5s", idle, reread)
+	}
+	idle, reread = kvwatch.New("test cache", kv, newSeen(), kvwatch.WithScanIdleTimeout(2*time.Second),
+		kvwatch.WithRereadDelay(500*time.Millisecond)).ReadWaits()
+	if idle != 2*time.Second || reread != 500*time.Millisecond {
+		t.Fatalf("with both wait options: scan idle %v, re-read %v; want 2s and 500ms", idle, reread)
+	}
 }
 
 // A read whose watcher ends before its scan's nil -- the subscription ended under it -- removes

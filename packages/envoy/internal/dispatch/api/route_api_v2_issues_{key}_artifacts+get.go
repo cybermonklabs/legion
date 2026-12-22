@@ -7,7 +7,8 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/issues/{key}/artifacts", Auth: authAny, Versions: onlyV2,
-		Read: artifactIncludeRead,
+		Read:         artifactIncludeRead,
+		VariesOnAsks: true,
 		Description: "List an issue's documents, files and images, its spec among them, oldest first. " + artifactRowText +
 			" " + artifactSlugText + " " + artifactIncludeText + " A deleted document is left out; include_deleted=true " +
 			"lists it too, with its deleted_at and deleted_by and neither text nor blocks, whatever include= asks, and a " +

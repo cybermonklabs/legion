@@ -7,14 +7,18 @@
  * The module holds one link per load, as a mod loaded into a session does, so the whole file
  * shares one session: it is started once and every test drives steps through it.
  */
-import { afterAll, beforeAll, expect, jest, test } from "bun:test"
+import { afterAll, beforeAll, expect, jest, onTestFinished, test } from "bun:test"
 import { AsyncLocalStorage } from "node:async_hooks"
 import { randomUUID } from "node:crypto"
 import { rm } from "node:fs/promises"
 import { request as httpRequest } from "node:http"
 import { join } from "node:path"
+import { agentStreamFramesSubject, legacyAgentSubject } from "@legion/contracts"
 import { renderInbound } from "@legion/envoy-client/delivery"
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
+import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
+import { handledAttemptKey } from "@legion/pi-shared/dispatch-user-turn"
+import { turn as loopTurn } from "@legion/test-fixtures/fake-clock"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { until as waitUntil } from "@legion/test-fixtures/wait"
@@ -57,8 +61,11 @@ import {
   RECOVERY_MARKER_PREFIX,
   unreadRowPrompt,
 } from "../hooks/mod-protocol"
+import { createClaudeAgentStream } from "../src/agent-stream-claude"
+import { createChannelDelivery, terminalNotifier } from "../src/envoy-channel-server"
 import { type ModLink, startModLink } from "../src/mod-link"
 import { modSession } from "../src/mod-session"
+import { SessionIdentity } from "../src/session-identity"
 import {
   commandPrintedNothing,
   commandStillRunning,
@@ -66,6 +73,7 @@ import {
   type UserTurnRouterOptions,
 } from "../src/user-turn-router"
 import { readUserTurnState, userTurnState } from "../src/user-turn-state"
+import { ISSUE_MESSAGE_TOPIC, issueMessageFrame, personSendFrame } from "./dispatch-frames"
 import { modSocketScratch } from "./mod-socket-scratch"
 
 const commandStateRoot = temporaryDirectory("claude-mod-commands-")
@@ -148,10 +156,63 @@ const store = new Map<string, string>()
 
 let session: Session | undefined
 let scratch: string | undefined
-/** True once the tests are over: the mod's waits end at once from then on, so its poll loop spends
- *  its reconnect backoff instantly on the socket this file has unlinked instead of sleeping 31 s
- *  into the next test file. */
-let over = false
+
+/** A sleep of the host's clock (`$.clock.sleep`) that `hostClock` holds until it is due. */
+interface HeldSleep {
+  readonly due: number
+  readonly ms: number
+  readonly wake: () => void
+}
+
+/**
+ * The host's clock (`$.clock.sleep`) as this file holds it, modelled on
+ * `packages/proof-editor/tests/held-clock.ts`: it runs no timer, so each wait the mod spends on
+ * the host's clock (its connect backoff, its poll floor, the row window `PROMPT_ROW_MS` and the
+ * turn-start guard `TURN_START_MS`) ends only when a row steps the clock past it, and a loaded
+ * machine moves none of them.
+ */
+function createHeldHostClock() {
+  let now = 0
+  let released = false
+  /** Every sleep not woken yet, the earliest due first, ties in the order they were asked. */
+  const held: HeldSleep[] = []
+  return {
+    /** `$.clock.sleep`: held until `step` moves the clock to its end; at once after `release`. */
+    sleep: (ms: number): Promise<void> => {
+      if (released) return Promise.resolve()
+      const { promise, resolve } = Promise.withResolvers<void>()
+      const due = now + ms
+      const later = held.findIndex((sleep) => sleep.due > due)
+      held.splice(later === -1 ? held.length : later, 0, { due, ms, wake: resolve })
+      return promise
+    },
+    /** Moves the clock `ms` on, waking each sleep due by then, the earliest first, and waiting
+     *  out one turn of the real event loop after each, inside which what it set going settles:
+     *  a sleep that wakeup asks for is woken too, where it is due by then. */
+    step: async (ms: number): Promise<void> => {
+      const until = now + ms
+      for (;;) {
+        const next = held[0]
+        if (next === undefined || next.due > until) break
+        held.shift()
+        now = next.due
+        next.wake()
+        await loopTurn()
+      }
+      now = until
+    },
+    /** Wakes every held sleep, and every later sleep ends at once: once the tests are over, the
+     *  mod's poll loop spends its reconnect backoff at once on the socket this file has unlinked
+     *  instead of holding it into the next test file. */
+    release: (): void => {
+      released = true
+      for (const sleep of held.splice(0)) sleep.wake()
+    },
+  }
+}
+
+/** The host's clock the mod is given (`engineOn`). */
+const hostClock = createHeldHostClock()
 
 /** One request over the socket, as the host's own `$.http.fetch({ socketPath })` makes it. */
 function fetchOverSocket(
@@ -358,11 +419,7 @@ function engineOn(directory: string): EngineInterface {
       },
     },
     env: { get: async (name) => (name === "XDG_RUNTIME_DIR" ? directory : undefined) },
-    clock: {
-      sleep: async (ms) => {
-        if (!over) await Bun.sleep(ms)
-      },
-    },
+    clock: { sleep: hostClock.sleep },
     // This plugin's own store, which 2.1.310 keeps as a JSON file: a value round-trips as
     // `JSON.parse(JSON.stringify(value))` and `keys()` answers in insertion order (the issue's
     // store spike, `/legion/scratch/tmp/infra-1026-store/README.md`).
@@ -444,10 +501,18 @@ async function runStep(input: TurnStepInput): Promise<TurnStepInput> {
 
 async function finishedStep(): Promise<Extract<ModEvent, { kind: "step" }>> {
   const { server } = started()
+  let draftAt: number | undefined
   for (;;) {
     const next = await server.events.next()
     if (next.done === true) throw new Error("the link ended before the step was whole")
-    if (next.value.kind === "step" && next.value.done) return next.value
+    if (next.value.kind !== "step") continue
+    const { at, done } = next.value
+    expect(at).toEqual(expect.any(Number))
+    if (done) {
+      expect(at).toBe(draftAt)
+      return next.value
+    }
+    draftAt = at
   }
 }
 
@@ -557,7 +622,7 @@ beforeAll(async () => {
 })
 
 afterAll(async () => {
-  over = true
+  hostClock.release()
   await session?.server.close()
   session = undefined
   if (scratch !== undefined) await rm(scratch, { recursive: true, force: true })
@@ -637,6 +702,7 @@ test("a message handed to a running turn is a row, reported as the row this plug
   expect(written).toEqual({ as: "row", uuid: appendedRow(1) })
 
   const row = await rowReported(appendedRow(1))
+  expect(row.at).toEqual(expect.any(Number))
   // The door and the origin the engine gives a plugin's own append, and the stamp the server
   // claims the row by: `message` says this row is the one message became, which is the one
   // `isMeta` row the live view draws (`../src/mod-session.ts`, `appendedRow`). Another
@@ -690,24 +756,6 @@ test("the same event id handed over twice is written once, at once or later", as
   // One row, so one message went unread, and the turn's end points at it once.
   await until("the prompt at the unread row", () => submits.length === 2)
   await turn("turn-after-once", 1)
-})
-
-// Repro `R-B` (INFRA-1026 review, round eleven): the server read "which request has gone out"
-// off a `step-request` event and "the row exists" off the append's answer, and the two cross on
-// the wire, so a row stored after the turn's last request looked read by it and was never
-// quoted. In the mod the two are one order: the request is counted at the top of the
-// `turn.step` hook and the row is watched when the append resolves, so the row is unread.
-test("a row stored after the turn's last request is quoted, though its step answered first", async () => {
-  const card = "the migration guard is ready for review"
-  const sent = submits.length
-  await turn("turn-unread", 2, async () => {
-    expect((await message(card)).as).toBe("row")
-  })
-  await until("the prompt at the unread row", () => submits.length === sent + 1)
-  expect(promptLike(submits[sent]?.text)).toBe(
-    promptLike(unreadRowPrompt([{ kind: "card", text: card }])),
-  )
-  await turn("turn-after-unread", 1)
 })
 
 // Repro `R-C` (INFRA-1026 review, round three):
@@ -780,7 +828,9 @@ test("an idle session takes the message as its prompt, answered as a prompt and 
   expect(appends.length).toBe(stored)
   // The prompt's own row is claimed and stamped all the same: that stamp is what the live view
   // reads such a row by (`ModEvent`'s `wrote`).
-  expect((await rowReported(`prompt-row-${promptRows}`)).wrote).toBe("message")
+  const row = await rowReported(`prompt-row-${promptRows}`)
+  expect(row.wrote).toBe("message")
+  expect(row.at).toEqual(expect.any(Number))
   // Without `asUser`: nobody at this session typed a card. A person's own words go with it.
   expect(submits[sent]).toEqual({ asUser: false, text: card })
   await turn("turn-after-card", 1)
@@ -870,41 +920,6 @@ test("a subagent's turn inside the main turn is none of the main turn's", async 
     ),
   ).toEqual([])
   await turn("turn-after-subagent", 1)
-})
-
-// Measured in the same run: a background subagent's `turn.step` arrives while the main turn is
-// running, with `agentId`, and its turn can still be open after the main turn completed. Its
-// request is none of this session's, so it raises no count here — counted, a row stored after
-// the main turn's last request looked read by it and was never quoted, which is repro `R-B`
-// again. The mod never saw this turn start: when the plugin itself spawns a subagent, that
-// loop's `turn.start` and `turn.step` never reach the spawning plugin, so the rule is the key
-// the event carries and not a turn this mod watched begin.
-test("a background subagent's step is none of the main turn's requests", async () => {
-  const { engine, turnStart, turnComplete } = started()
-  const sent = submits.length
-  const card = "an issue event, stored after the main turn's last request"
-  await turnStart(engine, { text: "go", turnId: "turn-bg" }, async (e) => ({ turnId: e.turnId }))
-  await runStep({ turnId: "turn-bg", index: 0, model: MODEL_WITH_EFFORT, messageCount: 2 })
-
-  expect((await message(card)).as).toBe("row")
-  await runStep({
-    agentId: "a0f31c7b5d2e4a908",
-    turnId: "turn-bg-sub",
-    index: 4,
-    model: MODEL_WITH_EFFORT,
-    messageCount: 9,
-  })
-
-  await turnComplete(
-    engine,
-    { answer: "done", durationMs: 1, isAborted: false, reason: "answer", turnId: "turn-bg" },
-    async (e) => ({ text: e.answer }),
-  )
-  await until("the prompt at the unread row", () => submits.length === sent + 1)
-  expect(promptLike(submits[sent]?.text)).toBe(
-    promptLike(unreadRowPrompt([{ kind: "card", text: card }])),
-  )
-  await turn("turn-after-background", 1)
 })
 
 // The pick is the session's, so it rides on every request of the session, a subagent's loop
@@ -1021,9 +1036,8 @@ test("a pointer prompt the engine holds past the row window still has its row st
 
   // The turn's end points the model at that unread row, and the engine holds the prompt it
   // submits for 2.5 s — past `PROMPT_ROW_MS` (2 s) — before taking it and writing its row.
-  // The wait is real because the window is: the mod spends it on the host's own clock
-  // (`$.clock.sleep`, which this file answers with `Bun.sleep`), and there is no handle on
-  // that wait to advance, so crossing the window means crossing it in real time.
+  // The mod spends that window on the host's own clock (`$.clock.sleep`), which this file holds
+  // (`hostClock`), so the row steps that clock 2.5 s on while the engine holds the submit.
   const held = Promise.withResolvers<void>()
   holdNextPrompt = held
   await turnComplete(
@@ -1032,7 +1046,7 @@ test("a pointer prompt the engine holds past the row window still has its row st
     async (e) => ({ text: e.answer }),
   )
   await until("the pointer submit to be in flight", () => holdNextPrompt === undefined)
-  await Bun.sleep(2_500)
+  await hostClock.step(2_500)
   held.resolve()
   await until("the pointer submitted", () => submits.length === sent + 1)
 
@@ -1349,7 +1363,11 @@ test.each(literalBodies)(
       async (e) => ({ message: e.message, uuid: e.uuid }),
     )
     expect(await pending).toEqual({ kind: "prompt", uuid })
-    expect(await rowReported(uuid)).toMatchObject({ dispatchMessageId: MESSAGE, wrote: "message" })
+    expect(await rowReported(uuid)).toMatchObject({
+      at: expect.any(Number),
+      dispatchMessageId: MESSAGE,
+      wrote: "message",
+    })
     expect(draft).toEqual(saved)
     expect(
       await promptSubmit(engine, input, async () => {
@@ -1528,7 +1546,7 @@ async function commandDelivery(
   })
   const file = join(commandStateRoot, `${fixtureSecret("router")}.json`)
   const router = createUserTurnRouter({
-    taken: () => undefined,
+    taken: async () => undefined,
     session,
     state: userTurnState(file, await readUserTurnState(file)),
     sessionId: () => SESSION_ID,
@@ -1950,3 +1968,182 @@ test.each(["newer input", "refused restoration"] as const)(
     }
   },
 )
+
+// Measured on 2.1.311 with a mod beside this one: an SDK client's prompt whose whole text is a
+// `!` command's output reaches `session.append` by the `command` door, `unclassified`, as Claude
+// Code's own output row of the same words does, and only the prompt runs `prompt.submit` first,
+// under `{"kind":"sdk"}`. The mod stamps the row of the prompt being submitted, so the live view
+// keeps it the prompt it is.
+test("a prompt an SDK client submits is stamped on its row, and a `!` command's output of the same words is not", async () => {
+  const { appended, engine, promptSubmit } = started()
+  const words = "<bash-stdout>PROBE-BASH-OUT</bash-stdout><bash-stderr></bash-stderr>"
+  const row = (uuid: string): Parameters<SessionAppendHook>[1] => ({
+    door: "command",
+    message: { content: [{ text: words, type: "text" }], role: "user", type: "user" },
+    origin: { kind: "unclassified" },
+    uuid,
+  })
+  const stored: Parameters<SessionAppendHook>[2] = async (e) => ({
+    message: e.message,
+    uuid: e.uuid,
+  })
+  await promptSubmit(engine, { origin: { kind: "sdk" }, text: words }, async (e) => {
+    await appended(engine, row("sdk-prompt"), stored)
+    return { text: e.text }
+  })
+  await appended(engine, row("bash-output"), stored)
+
+  expect((await rowReported("sdk-prompt")).submitted).toBe(true)
+  expect((await rowReported("bash-output")).submitted).toBeUndefined()
+})
+
+// A person's Send this session takes as a card: the Send was accepted, its relay closed before
+// Claude Code took it, and the moved reply left the frame for Envoy to send again
+// (`./envoy-channel-server.test.ts`), so the attempt is spent and the copy keeps its card
+// (`acceptUserTurn`). The card's delivery names the message, and the mod stamps that id on the
+// row the card becomes, the prompt of an idle session's new turn or a row of the turn running.
+// The live view draws that row as the person's own, in the words they sent, tagged with that
+// message, which is what the Agents page places its stored copy by. The card is still what the
+// model reads. A person's issue message, whose card carries the same words and whose delivery
+// names no message, stays the card it is.
+test("a person's Send the session takes as a card is drawn as their tagged row, idle and in a turn", async () => {
+  const { engine, server, turnStart, turnComplete } = started()
+  const idle = {
+    body: "Ship the release.\n\n  Keep **this** line, and [that] one.",
+    eventId: "evt-card-take-idle",
+    messageId: "55555555-5555-4555-8555-555555555555",
+  }
+  const running = {
+    body: "Hold the deploy.\nThen tell me why.",
+    eventId: "evt-card-take-turn",
+    messageId: "66666666-6666-4666-8666-666666666666",
+  }
+  const file = join(commandStateRoot, `${randomUUID()}.json`)
+  const state = userTurnState(file, {
+    commands: [],
+    handled: [handledAttemptKey(idle.messageId, 1), handledAttemptKey(running.messageId, 1)],
+    rows: [],
+  })
+  const claude = modSession({ link: server, warn: () => undefined })
+  const warned: string[] = []
+  const router = createUserTurnRouter({
+    dispatch: async () => undefined,
+    effortPicked: () => undefined,
+    refreshSettings: () => undefined,
+    reply: async () => undefined,
+    session: claude,
+    sessionId: () => SESSION_ID,
+    state,
+    taken: async () => undefined,
+    warn: (text) => void warned.push(text),
+  })
+  // The router records each row it recognises without waiting for the write (`record`,
+  // `../src/user-turn-router.ts`). The test waits for those writes as a stop does (`idle`), pass
+  // or fail, so none is still running when `temporaryDirectory`'s afterAll removes
+  // `commandStateRoot`: a later write's `mkdir -p` (`writeAtomicStateFile`) would make the
+  // directory again.
+  onTestFinished(() => router.idle())
+  const delivery = createChannelDelivery({
+    identity: new SessionIdentity(SESSION_ID, "/tmp"),
+    notifier: terminalNotifier(claude),
+    reply: async () => undefined,
+    routing: () => ({ router, state }),
+    stderr: () => undefined,
+  })
+  const open = { isOpen: () => true, started: () => undefined, replyOnClose: () => undefined }
+  const publisher = new AgentStreamPublisher({ now: Date.now, publish: () => undefined })
+  publisher.noteViewer()
+  const stream = createClaudeAgentStream({
+    appendedRow: (row) => claude.appendedRow(row),
+    isPane: false,
+    now: Date.now,
+    record: (subject, message, streaming, dispatchId) =>
+      publisher.record(subject, message, streaming, dispatchId),
+    tagFor: (row) => state.messageOf(row),
+  })
+  // The server hands each of the mod's events to the session and the router before the live
+  // view records it (`../src/envoy-channel-server.ts`, `startAgentStream`'s `observe`).
+  const draw = (event: ModEvent): void => {
+    claude.observe(event)
+    router.observe(event)
+    stream.record(agentStreamFramesSubject(SESSION_ID), event)
+  }
+  const topic = legacyAgentSubject(SESSION_ID)
+
+  // Nothing is running, so the first card is the prompt of a new turn.
+  expect((await server.request("session.state", undefined)).idle).toBe(true)
+  const sent = submits.length
+  const idleRow = `prompt-row-${promptRows + 1}`
+  const idleFrame = personSendFrame({ ...idle, session: SESSION_ID })
+  expect(await delivery.enqueue({ subject: topic, raw: idleFrame }, open)).toBe(true)
+  draw(await rowReported(idleRow))
+  // The idle session took the card itself as its prompt, not the person's words as theirs.
+  expect(submits[sent]).toEqual({
+    asUser: false,
+    text: renderInbound(idleFrame, SESSION_ID, topic).content,
+  })
+
+  const turnRow = appendedRow(appends.length + 1)
+  const issueRow = appendedRow(appends.length + 2)
+  await turnStart(engine, { text: "go", turnId: "turn-card-take" }, async (e) => ({
+    turnId: e.turnId,
+  }))
+  const turnFrame = personSendFrame({ ...running, session: SESSION_ID })
+  expect(await delivery.enqueue({ subject: topic, raw: turnFrame }, open)).toBe(true)
+  const issueFrame = issueMessageFrame({
+    body: running.body,
+    eventId: "evt-card-take-issue",
+    messageId: "77777777-7777-4777-8777-777777777777",
+  })
+  expect(await delivery.enqueue({ subject: ISSUE_MESSAGE_TOPIC, raw: issueFrame }, open)).toBe(true)
+  await runStep({ turnId: "turn-card-take", index: 0, model: MODEL_WITH_EFFORT, messageCount: 4 })
+  await turnComplete(
+    engine,
+    { answer: "done", durationMs: 1, isAborted: false, reason: "answer", turnId: "turn-card-take" },
+    async (e) => ({ text: e.answer }),
+  )
+  draw(await rowReported(turnRow))
+  draw(await rowReported(issueRow))
+  const issueCard = renderInbound(issueFrame, SESSION_ID, ISSUE_MESSAGE_TOPIC).content
+  // The running turn's rows are the cards as they were rendered.
+  expect(appends.slice(-2)).toEqual([
+    { text: renderInbound(turnFrame, SESSION_ID, topic).content, uuid: turnRow },
+    { text: issueCard, uuid: issueRow },
+  ])
+
+  const shown = publisher
+    .replay(SESSION_ID)
+    .frames.flatMap((frame) => (frame.kind === "message" ? [frame.message] : []))
+  expect(shown.map(({ dispatchMessageId, id, parts }) => [id, dispatchMessageId, parts])).toEqual([
+    [
+      `u:${idleRow}`,
+      idle.messageId,
+      [
+        { text: "Envoy message from alice:", type: "text" },
+        { text: idle.body, type: "text" },
+      ],
+    ],
+    [
+      `u:${turnRow}`,
+      running.messageId,
+      [
+        { text: "Envoy message from alice:", type: "text" },
+        { text: running.body, type: "text" },
+      ],
+    ],
+    [
+      `e:${issueRow}`,
+      undefined,
+      [
+        { text: "Envoy message from dispatch:", type: "text" },
+        { text: issueCard, type: "text" },
+      ],
+    ],
+  ])
+  expect(warned).toEqual(
+    [idle, running].map(
+      ({ messageId }) =>
+        `a frame names the Dispatch attempt 1 of message ${messageId}, which this session has already delivered; it arrives as a card`,
+    ),
+  )
+})

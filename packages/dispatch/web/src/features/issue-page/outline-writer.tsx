@@ -74,7 +74,8 @@ export interface OutlineWriter {
   /** Where the page is asked to take the reader after a write, and which part of it takes them
    *  there; undefined once it has. */
   readonly landing: HeldLanding | undefined;
-  /** Puts the caret in the line, once it is drawn. */
+  /** Puts the caret in the line once it is drawn, unless a reader act or unrelated focus move ends
+   *  the pending landing first. */
   readonly focus: () => void;
   /** What the line writes with no reply set: a comment, or a question. */
   readonly kind: WriterKind;
@@ -359,7 +360,7 @@ export function OutlineWriterProvider({
   );
   // The animation frame `focus()` is waiting on, if any: a new `focus()` cancels the earlier one
   // before scheduling its own, and unmounting the provider cancels it so no frame of an unmounted
-  // writer moves the focus.
+  // writer moves the focus. The grant ends on a reader act or unrelated focus move too.
   const focusFrame = useRef<number | undefined>(undefined);
   const watchFocus = useDelayedFocus();
   useEffect(

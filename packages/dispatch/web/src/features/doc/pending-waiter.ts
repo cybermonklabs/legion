@@ -12,14 +12,14 @@ interface Wait {
  *
  * The margin waits here after it has written the mark a refused send is to anchor to again
  * (`reanchor`), so the mark its retry names is one the server can already see. That mark is an
- * update of its own, so a report follows it - the store counts a local update only once its
- * IndexedDB write is through - and only a report taken after the wait begins can be one that
- * counts it. The last report before it was taken without it, and a document with nothing else
- * pending reports nothing pending there: answering from it would send the retry straight back
- * into the refusal it is recovering from. A count another edit's acknowledgement asked for
- * before the re-mark's own write was issued is no report at all - `pending-sync.ts` drops it
- * rather than give a count that reads a document without that row - so every report that
- * reaches here counts every row this tab has written.
+ * update of its own, so a report follows it - the store counts a local update as soon as the page
+ * asks it to hold one, and the page reports again once that row's IndexedDB write has settled -
+ * and only a report taken after the wait begins can be one that counts it. The last report before
+ * it was taken without it, and a document with nothing else pending reports nothing pending
+ * there: answering from it would send the retry straight back into the refusal it is recovering
+ * from. A count taken before the page asked the store to hold the re-mark's row is no report at
+ * all - `pending-sync.ts` drops it rather than give a count without that row - so every report
+ * that reaches here counts every row this tab has asked the store to hold.
  */
 export interface PendingWaiter {
   /** Takes the pending report `state` of the document `artifactId`. */

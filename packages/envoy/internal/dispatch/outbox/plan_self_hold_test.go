@@ -9,9 +9,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // A copy that waits holds the owner's later events back and holds no copy of its own event: the
@@ -37,7 +37,7 @@ import (
 // until the attempts run out their lease. So the hold is read for the owner's later events alone
 // (by.event != event, planChains).
 func TestAWaitingCopyHoldsNoCopyOfItsOwnEvent(t *testing.T) {
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	var logged lockedBuffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 

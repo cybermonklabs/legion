@@ -13,7 +13,7 @@ var (
 		DriftLeakCheck, DriftGhOwner, DriftExchangeIdentityServed, DriftRoles,
 	}
 	breakingKinds = []DriftKind{
-		DriftAccount, DriftGhRepositoryDir, DriftGhNoPairs, DriftEnrollment, DriftExchangeIdentity,
+		DriftAccount, DriftGhRepositoryDir, DriftGhNoPairs, DriftGhNarrowedOwner, DriftEnrollment, DriftExchangeIdentity,
 		DriftSessionStore, DriftUnreadableShape, DriftFloor, DriftRepository, DriftMergedHeads,
 	}
 	// startWaitKinds are the kinds a start waits on, which open a round at once whether or not
@@ -26,13 +26,13 @@ var (
 // mounts, the disk, the sandbox class, the role overlays, the leak check digest, a GitHub owner
 // the pod lacks, an exchange identity its roles are still served a credential under and the roles
 // a pod was built without (every role it was built with keeps working in it) drain. The account,
-// the two gh layouts from before contract 152, the enrollment, the exchange identity a launch into
-// the pod is refused
+// the two gh layouts from before contract 152, a GitHub owner a pod made under the
+// narrowed-github-credentials window lacks although its slot's App reaches it, the enrollment, the
+// exchange identity a launch into the pod is refused
 // for (R7 of #5285, spec v26), the session store, a recorded shape that cannot be read, the floor,
 // a repository the issue's record has left and a pod made below the workspace-merged-heads entry
 // whose issue's record names a merged head break. The roles a pod was built without (a role of
-// the deployment defined since cannot start in the pod, nor can a start on a task's own branch in
-// a pod that lacks task-branch adoption, whose reason is of this kind too) are the kind a start
+// the deployment defined since cannot start in the pod) are the kind a start
 // waits on, so they open a round (DriftReasons.OpensRound) though they drain, and that round's read
 // keeps a pod that holds work. A kind no declaration names breaks, and no start waits on it, since
 // nothing shows its roles can keep working under it.

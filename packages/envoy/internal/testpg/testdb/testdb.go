@@ -13,6 +13,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"slices"
 	"strconv"
@@ -27,6 +28,16 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/pgdsn"
 )
+
+// Endpoint identifies the server adminURL names, without its credentials or database.
+// A Unix socket server is identified by its socket directory and port.
+func Endpoint(adminURL string) string {
+	config, err := pgconn.ParseConfig(adminURL)
+	if err != nil || config.Host == "" {
+		return ""
+	}
+	return net.JoinHostPort(config.Host, strconv.FormatUint(uint64(config.Port), 10))
+}
 
 // DatabaseOn creates a database of this test's own on the server adminURL names, drops it when the
 // test ends, and returns a URL of that database with each of set added (DatabaseURL: adminURL with
@@ -76,7 +87,7 @@ func databaseOn(t testing.TB, pool *pgxpool.Pool, adminURL, template, prefix str
 	conn := acquireAdmin(t, pool, adminURL, server.Host, name)
 	defer conn.release()
 	// A copy of the source's files: created the default way, through the write-ahead log, an empty
-	// database costs 4.4 MB of log (docs/testing.md, "A database a Go test creates").
+	// database costs 4.4 MB of log (docs/testing/a-database-a-go-test-creates.md, "A database a Go test creates").
 	adminExec(t, conn.Conn, server.Host, "create database "+pgx.Identifier{name}.Sanitize()+from+" strategy file_copy")
 	t.Cleanup(func() {
 		ctx, cancel := DropContext(t)
@@ -230,7 +241,7 @@ func DropContext(t testing.TB) (context.Context, context.CancelFunc) {
 // package's time. The setting is the database's, so it reaches every pool and process a test opens
 // there, and it goes with the database: no setting of the server changes. A clone does not copy
 // its template's settings, so every database takes it when it is made, a template included, so a
-// migration runs as production's does too (docs/testing.md, "A database a Go test creates").
+// migration runs as production's does too (docs/testing/a-database-a-go-test-creates.md, "A database a Go test creates").
 //
 // name is the database's name as Postgres holds it: the statement quotes it, so a capital in it
 // names that database rather than its lowercase form.

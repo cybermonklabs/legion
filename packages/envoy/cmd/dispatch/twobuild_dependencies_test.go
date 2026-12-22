@@ -16,7 +16,9 @@ import (
 // Both builds share dependency storage during a roll. Servers before link merges ignore new
 // PATCH members, so the CLI must not mistake their unchanged answer for an applied change.
 func TestTwoBuildsKeepADependencyBothWays(t *testing.T) {
+	t.Parallel()
 	builds := newTwoBuilds(t)
+	dispatchSlots.reserve(t, 2)
 	previous := builds.startPrevious(t, nil)
 	current := builds.startCurrent(t, nil)
 	project := uniqueProjectKey(t, "DEP")

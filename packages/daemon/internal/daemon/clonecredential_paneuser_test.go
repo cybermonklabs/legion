@@ -326,7 +326,9 @@ func TestTheBootsCredentialFixUpWithNoPaneUserNamesItsBound(t *testing.T) {
 		answered <- reconfigureCloneCredential(context.Background(), cfg, tools, newPaneActs(nil, tools, ""), quietLogger())
 	}()
 
-	err = testwait.ReceiveWithin(t, cloneCredentialFixUpBound+paneusertest.Past, "the fix-up's answer", "it waits on a git that blocks past the fix-up's bound", answered)
+	// A fix-up that waits on the blocked git past its bound waits for ever: no process writes the
+	// FIFO. testwait.Receive catches that.
+	err = testwait.Receive(t, "the fix-up's answer", answered)
 
 	var ended *paneuser.BoundError
 	if err == nil || !errors.As(err, &ended) || ended.Op != paneuser.OpConfigureCredential || ended.Bound != cloneCredentialFixUpBound || !strings.Contains(err.Error(), "command timed out") {
@@ -366,8 +368,9 @@ func TestTheBootsCredentialFixUpLogsTheCloneRootItsHelperPassedOver(t *testing.T
 // daemon refuses as untrusted input, and a helper the pane user stopped, which the daemon ends at
 // the op's bound. The boot logs one line with the reason, which names the clones the helper said
 // it had not configured, and each clone left as it was fails at most its own next provision.
+//
+//nolint:paralleltest // a row gives the op a bound of its own (paneusertest.Bound).
 func TestABootGoesOnWhenItsCredentialFixUpAsThePaneUserFails(t *testing.T) {
-	// Not parallel: a row gives the op a bound of its own (paneusertest.Bound).
 	account := boundRowAccount(t)
 	stateDir := t.TempDir()
 	cfg := config.Config{StateDir: stateDir, Runtime: config.Runtime{Name: "tmux", Tmux: &config.Tmux{PaneUser: account.Name}}}
@@ -464,8 +467,9 @@ func (h neverAnswers) Host(ctx context.Context, op string, _ any, _ func(line []
 // budget of the steps before it would end at that budget's end instead, its warning naming no
 // bound, and supervision, which opens on the same budget, would have none of it left and fail the
 // boot.
+//
+//nolint:paralleltest // it shortens the boot's budget (bootTimeout) and the fix-up's bound (cloneCredentialFixUpBound), variables of the whole test binary.
 func TestABootServesWhereItsCredentialFixUpAsThePaneUserNeverAnswers(t *testing.T) {
-	// Not parallel: it shortens the boot's budget (bootTimeout) and the fix-up's bound (cloneCredentialFixUpBound), variables of the whole test binary.
 	budget, bound := bootTimeout, cloneCredentialFixUpBound
 	t.Cleanup(func() { bootTimeout, cloneCredentialFixUpBound = budget, bound })
 	// The budget holds the boot's steps on a loaded machine; the fix-up's bound outlasts it.

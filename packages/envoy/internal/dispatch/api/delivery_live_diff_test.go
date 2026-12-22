@@ -22,19 +22,21 @@ import (
 )
 
 // updateFixtures is this package's one -update flag: a test binary takes one flag of a name, and
-// nine tests here write files the repository commits, in eight places:
+// ten tests here write files the repository commits, in nine places:
 // TestTheLiveFixturesAreWhatTheDiffWrites (packages/contracts/fixtures/live),
 // TestAnAskReplyIsTheSessionsOwnOnlyForItsAskerAndFollowers
 // (packages/contracts/fixtures/ask-reply-recipients.json),
 // TestAVersionsBlocksCarryTheParentOfATaskBlock and TestAVersionsBlocksCarryTheOwnerOfATaskBlock
 // (packages/contracts/fixtures/dispatch-version-blocks), TestRouteCLIMetadataValidationAndEmission
 // (packages/contracts/fixtures/dispatch-openapi-v2-cli-members.json),
+// TestTheAnswersReadRecordsTheRowsTheDoneViewDraws (packages/contracts/fixtures/dispatch-api/
+// my-answers-head.json and my-answers-head-v2.json),
 // TestTheApprovalReaderFixturesAreThisBuildsAnswers (packages/contracts/fixtures/approval-readers),
 // TestHistoricalTreeFieldInventory (packages/contracts/fixtures/historical-tree),
 // TestStatusChangeAnswersMatchTheirFixtures (testdata/status-change) and
 // TestTheV1AskAnswersKeepTheirBytes (testdata/v1-ask-bytes).
 // packages/daemon separately writes daemon-approval-reads.json under packages/contracts/fixtures/approval-readers.
-var updateFixtures = flag.Bool("update", false, "rewrite the files these tests of this package commit: TestTheLiveFixturesAreWhatTheDiffWrites (packages/contracts/fixtures/live), TestAnAskReplyIsTheSessionsOwnOnlyForItsAskerAndFollowers (packages/contracts/fixtures/ask-reply-recipients.json), TestAVersionsBlocksCarryTheParentOfATaskBlock and TestAVersionsBlocksCarryTheOwnerOfATaskBlock (packages/contracts/fixtures/dispatch-version-blocks), TestRouteCLIMetadataValidationAndEmission (packages/contracts/fixtures/dispatch-openapi-v2-cli-members.json), TestTheApprovalReaderFixturesAreThisBuildsAnswers (packages/contracts/fixtures/approval-readers), TestHistoricalTreeFieldInventory (packages/contracts/fixtures/historical-tree), TestStatusChangeAnswersMatchTheirFixtures (testdata/status-change) and TestTheV1AskAnswersKeepTheirBytes (testdata/v1-ask-bytes)")
+var updateFixtures = flag.Bool("update", false, "rewrite the files these tests of this package commit: TestTheLiveFixturesAreWhatTheDiffWrites (packages/contracts/fixtures/live), TestAnAskReplyIsTheSessionsOwnOnlyForItsAskerAndFollowers (packages/contracts/fixtures/ask-reply-recipients.json), TestAVersionsBlocksCarryTheParentOfATaskBlock and TestAVersionsBlocksCarryTheOwnerOfATaskBlock (packages/contracts/fixtures/dispatch-version-blocks), TestRouteCLIMetadataValidationAndEmission (packages/contracts/fixtures/dispatch-openapi-v2-cli-members.json), TestTheAnswersReadRecordsTheRowsTheDoneViewDraws (packages/contracts/fixtures/dispatch-api/my-answers-head.json and my-answers-head-v2.json), TestTheApprovalReaderFixturesAreThisBuildsAnswers (packages/contracts/fixtures/approval-readers), TestHistoricalTreeFieldInventory (packages/contracts/fixtures/historical-tree), TestStatusChangeAnswersMatchTheirFixtures (testdata/status-change) and TestTheV1AskAnswersKeepTheirBytes (testdata/v1-ask-bytes)")
 
 // liveJSONField is one JSON field of a struct as encoding/json writes it: its name and type.
 type liveJSONField struct {
@@ -1076,9 +1078,9 @@ func TestAListWithARepeatedIDIsRefused(t *testing.T) {
 // row moved, whole, null for the entry that left, and the header and the columns that moved, and
 // no entry whose values only grew with the clock. `go test ./internal/dispatch/api -run TestTheLiveFixturesAreWhatTheDiffWrites -update`
 // rewrites them.
+//
+//nolint:paralleltest // it sets pmdoc's block ID generator for the whole process (pmdoc.SetBlockIDGenerator in liveFixtureEventFrame).
 func TestTheLiveFixturesAreWhatTheDiffWrites(t *testing.T) {
-	// Not parallel: it sets pmdoc's block ID generator for the whole process
-	// (pmdoc.SetBlockIDGenerator in liveFixtureEventFrame).
 	heldTo := liveFrom.Add(48 * time.Hour)
 	second := withIssue(livePR(2), "ACME-2", "Second issue")
 	second.Author = "hubot"

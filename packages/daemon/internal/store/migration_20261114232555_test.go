@@ -46,9 +46,10 @@ func TestTheAwaitingChildrenPhaseAndItsHeldStart(t *testing.T) {
 		t.Fatalf("setting awaiting_children before the migration = %v, want the phase check to refuse it", err)
 	}
 
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate through awaiting_children: %v", err)
-	}
+	// The shape check this test holds is the one this migration wrote, which stands until
+	// 20261209072212_children_wait_owner replaces it (its own test holds the new check), so the
+	// store is migrated through every migration before that one.
+	migrateThrough(t, store, childrenWaitOwnerVersion-1)
 
 	// The phases row the upgrade found names no phase its entry was raised from.
 	var from *string

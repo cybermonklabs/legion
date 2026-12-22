@@ -17,8 +17,8 @@ func TestEveryReaderAnswersAWorkspaceReadAlike(t *testing.T) {
 	long := "jj failed: " + strings.Repeat("x", 3*MaxAnswerErrorBytes) + " " + note
 	request := WorkspaceWork{ID: "read-1", Issue: "LEGION-208", TimeoutMs: 1000}
 	failed, refused := AnswerWorkspaceWork(request, func() (string, bool, []string, error) { return "", false, nil, errors.New(long) })
-	if refused != nil || failed.OK || failed.ID != "read-1" {
-		t.Fatalf("the answer to a failed read = %+v, %v; want a refusal of read-1", failed, refused)
+	if refused != nil || failed.OK || failed.ID != "read-1" || failed.SideHeads {
+		t.Fatalf("the answer to a failed read = %+v, %v; want a refusal without side-head affirmation", failed, refused)
 	}
 	if !strings.HasSuffix(failed.Error, note) || len(failed.Error) > MaxAnswerErrorBytes+200 {
 		t.Fatalf("the refusal's reason (%d bytes) = %.120q…; want it cut near %d bytes, ending with the stale-lock note",
@@ -41,8 +41,8 @@ func TestEveryReaderAnswersAWorkspaceReadAlike(t *testing.T) {
 		work[i] = commit
 	}
 	read, _ := AnswerWorkspaceWork(request, func() (string, bool, []string, error) { return commit, true, work, nil })
-	if !read.OK || read.Count != len(work) || len(read.Commits) != MaxWorkspaceWorkCommits || !read.Changed || read.Head != commit {
-		t.Fatalf("the answer to a read of %d commits = %+v, want all counted and %d listed", len(work), read, MaxWorkspaceWorkCommits)
+	if !read.OK || !read.SideHeads || read.Count != len(work) || len(read.Commits) != MaxWorkspaceWorkCommits || !read.Changed || read.Head != commit {
+		t.Fatalf("the answer to a read of %d commits = %+v, want all counted and %d listed with side-head affirmation", len(work), read, MaxWorkspaceWorkCommits)
 	}
 }
 

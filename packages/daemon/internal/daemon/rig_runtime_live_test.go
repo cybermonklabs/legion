@@ -62,7 +62,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
-	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -177,7 +177,8 @@ func killGroup(pid int) error { return syscall.Kill(-pid, syscall.SIGKILL) }
 // rigRelay carries every shim's connection to the daemon's worker stream: it accepts on a socket
 // of its own, which every shim of the rig dials, reads the shim's hello, dials the daemon's stream
 // (whatever address the daemon booted last bound it at) and copies each line both ways, recording
-// each frame the daemon sends the shim. It changes nothing it carries.
+// each frame the daemon sends the shim. Unarmed, it carries every byte as it was sent; a proof may
+// arm it once to drop one claim's next plain agent_end line (dropTurnEnd).
 type rigRelay struct {
 	address  string
 	upstream atomic.Value
@@ -187,6 +188,24 @@ type rigRelay struct {
 	mu    sync.Mutex
 	links []*relayLink
 	seq   int
+	// ends is the one armed drop, nil while none is, so a relay no proof arms reads no shim frame.
+	ends atomic.Pointer[relayEnds]
+}
+
+// relayEnds is what the relay did with the plain agent_end lines claim's shims sent the daemon
+// once a proof armed the drop: the channel the drop is sent on, nil once the drop is made, and
+// when it carried each agent_end line after the drop. drop and carried are held under the
+// relay's mu.
+type relayEnds struct {
+	claim   claim.Token
+	drop    chan relayDrop
+	carried []time.Time
+}
+
+// relayDrop is the agent_end the relay dropped: when, and the connection that sent it.
+type relayDrop struct {
+	at   time.Time
+	conn string
 }
 
 // relayConn is the record of one connection the relay carried, named by the launch its boot
@@ -352,6 +371,7 @@ func (r *rigRelay) carry(shim net.Conn) {
 }
 
 // copyLines copies one direction line by line, and records each frame of the daemon's to the shim.
+// Of a shim's lines it drops the one agent_end line a proof armed a drop for (dropsEnd).
 func (r *rigRelay) copyLines(c *relayLink, from *bufio.Reader, to net.Conn, toShim bool) {
 	for {
 		line, err := from.ReadBytes('\n')
@@ -365,14 +385,70 @@ func (r *rigRelay) copyLines(c *relayLink, from *bufio.Reader, to net.Conn, toSh
 				c.rec.toShim = append(c.rec.toShim, frame)
 				r.mu.Unlock()
 			}
-			if _, werr := to.Write(line); werr != nil {
-				return
+			if toShim || !r.dropsEnd(c, line) {
+				if _, werr := to.Write(line); werr != nil {
+					return
+				}
 			}
 		}
 		if err != nil {
 			return
 		}
 	}
+}
+
+// dropTurnEnd arms the relay to drop the next plain agent_end line a shim of token sends the
+// daemon, so the daemon never reads that turn's end, and fails t where a drop is already armed.
+// The channel receives the drop once it is made; endsCarried is every agent_end line of token's
+// the relay carried after it. Only a line whose own type is agent_end is dropped or recorded: an
+// agent_end too large for one line crosses as an rpc_chunk sequence, which the relay carries
+// whole, and then the channel stays empty.
+func (r *rigRelay) dropTurnEnd(t testing.TB, token claim.Token) <-chan relayDrop {
+	t.Helper()
+	// The caller's copy of the channel: once the record is published, dropsEnd sets its drop to
+	// nil under the relay's mu, so the record's field is no longer this function's to read.
+	drop := make(chan relayDrop, 1)
+	ends := &relayEnds{claim: token, drop: drop}
+	if !r.ends.CompareAndSwap(nil, ends) {
+		t.Fatalf("the relay already has a drop armed, for %s; it arms one", r.ends.Load().claim)
+	}
+	return drop
+}
+
+// endsCarried is when the relay carried each agent_end line of token's to the daemon after the
+// one it dropped (dropTurnEnd), oldest first.
+func (r *rigRelay) endsCarried(token claim.Token) []time.Time {
+	ends := r.ends.Load()
+	if ends == nil || ends.claim != token {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(ends.carried)
+}
+
+// dropsEnd reads one line c's shim sent and answers whether the relay drops it: the armed claim's
+// first agent_end line since the drop was armed. It records each later agent_end line of that
+// claim's, which the relay carries. c's claim is read without the lock: carry sets it before it
+// starts either copy.
+func (r *rigRelay) dropsEnd(c *relayLink, line []byte) bool {
+	ends := r.ends.Load()
+	if ends == nil || c.rec.claim != ends.claim {
+		return false
+	}
+	frame := relayFrameOf(line)
+	if frame.typ != shimwire.TypeAgentEnd {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if ends.drop == nil {
+		ends.carried = append(ends.carried, frame.at)
+		return false
+	}
+	ends.drop <- relayDrop{at: frame.at, conn: c.rec.label()}
+	ends.drop = nil
+	return true
 }
 
 // relayFrameOf is the record of one line: its type, read without the frame's own rules, so a line
@@ -417,15 +493,18 @@ func (c relayConn) firstFrame(typ string) (relayFrame, bool) {
 // registrations (blockRegistrations): its registration and its role claim
 // (`/v1/interests/subscribe`, `/v1/roles/set`, each naming the session in its body) end with the
 // connection closed and no answer, as a listener the session cannot reach ends them, while every
-// other session and every read go through.
+// other session and every read go through. A check can instead hold a role claim without closing
+// its connection (blockRole), until it releases the request.
 type rigFront struct {
 	url   string
 	proxy *httputil.ReverseProxy
 
-	mu        sync.Mutex
-	blocked   map[string]bool
-	refused   []rigFrontRefusal
-	roleReset *rigRoleReset
+	mu           sync.Mutex
+	blocked      map[string]bool
+	blockedRoles map[string]chan struct{}
+	roleSeen     map[string]bool
+	refused      []rigFrontRefusal
+	roleReset    *rigRoleReset
 }
 
 // rigFrontRefusal is one request the front ended for a blocked session.
@@ -471,19 +550,19 @@ func (f *rigFront) conditionalClaims(r *rigRoleReset) []rigFrontRefusal {
 	return slices.Clone(r.conditionals)
 }
 
-// newRigFront serves the front at a loopback address of its own (testnats.ListenLoopback,
-// docs/testing.md) until the test ends.
+// newRigFront serves the front at a loopback address of its own (testport.ListenLoopback,
+// docs/testing/the-fixtures-a-test-takes-rather-than-copies.md) until the test ends.
 func newRigFront(t *testing.T, listenerURL string) *rigFront {
 	t.Helper()
 	target, err := url.Parse(listenerURL)
 	if err != nil {
 		t.Fatalf("parse the listener's address %s: %v", listenerURL, err)
 	}
-	listener, err := testnats.ListenLoopback()
+	listener, err := testport.ListenLoopback()
 	if err != nil {
 		t.Fatalf("listen for the rig's front to the listener: %v", err)
 	}
-	f := &rigFront{proxy: httputil.NewSingleHostReverseProxy(target), blocked: map[string]bool{}}
+	f := &rigFront{proxy: httputil.NewSingleHostReverseProxy(target), blocked: map[string]bool{}, blockedRoles: map[string]chan struct{}{}, roleSeen: map[string]bool{}}
 	server := httptest.NewUnstartedServer(f)
 	// The unstarted server has bound 127.0.0.1 itself, which a stray client of another test can
 	// reach; that socket is closed unused, and the front serves on its own address.
@@ -491,6 +570,7 @@ func newRigFront(t *testing.T, listenerURL string) *rigFront {
 	server.Listener = listener
 	server.Start()
 	t.Cleanup(server.Close)
+	t.Cleanup(f.unblockAllRoles)
 	f.url = server.URL
 	return f
 }
@@ -511,7 +591,7 @@ func (f *rigFront) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		req.Body = io.NopCloser(bytes.NewReader(body))
 		req.ContentLength = int64(len(body))
 		f.mu.Lock()
-		blocked := f.blocked[named.SessionID]
+		blocked, roleHold := f.blocked[named.SessionID], f.blockedRoles[named.Role]
 		var first *rigRoleReset
 		var injected *rigRoleReset
 		if reset := f.roleReset; !blocked && reset != nil && (req.URL.Path == "/v1/roles/set" || req.URL.Path == "/v1/roles/set-if-holder") && named.Role == reset.role && reset.remaining > 0 {
@@ -532,7 +612,17 @@ func (f *rigFront) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 				first.first <- refusal
 			}
 		}
+		if roleHold != nil {
+			f.roleSeen[named.Role] = true
+		}
 		f.mu.Unlock()
+		if roleHold != nil && !blocked {
+			select {
+			case <-roleHold:
+			case <-req.Context().Done():
+				return
+			}
+		}
 		if first != nil {
 			select {
 			case <-first.release:
@@ -580,6 +670,38 @@ func (f *rigFront) unblock(session string) {
 	delete(f.blocked, session)
 }
 
+// blockRole holds claims of role until the proof lets them through.
+func (f *rigFront) blockRole(role claim.Token) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.blockedRoles[string(role)] = make(chan struct{})
+	delete(f.roleSeen, string(role))
+}
+
+func (f *rigFront) unblockRole(role claim.Token) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if held := f.blockedRoles[string(role)]; held != nil {
+		delete(f.blockedRoles, string(role))
+		close(held)
+	}
+}
+
+func (f *rigFront) unblockAllRoles() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for role, held := range f.blockedRoles {
+		delete(f.blockedRoles, role)
+		close(held)
+	}
+}
+
+func (f *rigFront) heldRole(role claim.Token) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.roleSeen[string(role)]
+}
+
 // refusals is every request the front ended for session, oldest first.
 func (f *rigFront) refusals(session string) []rigFrontRefusal {
 	f.mu.Lock()
@@ -596,8 +718,9 @@ func (f *rigFront) refusals(session string) []rigFrontRefusal {
 // TestRoleClaimSurvivesLostAnswers runs the real daemon, listener, worker shim and Oh My Pi.
 // The front resets both transport attempts of the first role-set call: main retries once inside
 // that call, so resetting only one connection would not exercise the failure.
+//
+//nolint:paralleltest // startRig restores the process environment for the live proof.
 func TestRoleClaimSurvivesLostAnswers(t *testing.T) {
-	// Not parallel: startRig restores the process environment for the live proof.
 	r := startRig(t, rigOptions{script: "scripts/e2e/lib/live-rig.sh", model: rigModelStandin, headListener: true})
 	key := r.cfg.Project + "-1"
 	token := r.token(key, claim.RoleImplementer)

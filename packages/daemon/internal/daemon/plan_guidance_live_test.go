@@ -35,7 +35,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 )
 
 // planGuidancePlanted is the text of the run's guidance file, which no prompt part holds.
@@ -58,8 +57,9 @@ type planGuidanceCheck struct {
 }
 
 // TestPlanGuidanceLive is the proof: a deployment that sets plan_guidance, and each check holds.
+//
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, in newPlanGuidanceLive).
 func TestPlanGuidanceLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, in newPlanGuidanceLive).
 	g := newPlanGuidanceLive(t, true)
 	for _, check := range g.checks() {
 		g.step(check.name, func() {
@@ -76,8 +76,9 @@ func TestPlanGuidanceLive(t *testing.T) {
 // unset. The owner's launch then holds no guidance and the settings serve no path, so those two
 // checks must fail; the worker's launch holds none either way, so that check must hold; and
 // `legion config check` prints no plan_guidance line, so that check must fail too.
+//
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, in newPlanGuidanceLive).
 func TestPlanGuidanceControlLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, in newPlanGuidanceLive).
 	g := newPlanGuidanceLive(t, false)
 	holds := map[string]bool{"owner-has-guidance": false, "worker-has-none": true, "settings-serve-the-key": false, "check-config-names-it": false}
 	for _, check := range g.checks() {
@@ -194,6 +195,7 @@ func (g *planGuidanceLive) checkConfigNamesIt() (string, error) {
 	t := g.t
 	t.Helper()
 	dir := t.TempDir()
+	stateDir := filepath.Join(dir, "state")
 	legion := buildProofLegion(t, g.root, dir)
 	body := fmt.Sprintf(`project: DEMO
 port: 13370
@@ -205,7 +207,7 @@ github_apps:
   review: { app_id: "2", private_key: review-test-key }
 projects:
   DEMO: {}
-`, filepath.Join(dir, "state"))
+`, stateDir)
 	if g.cfg.PlanGuidancePath != "" {
 		body += "plan_guidance: " + g.cfg.PlanGuidancePath + "\n"
 	}
@@ -216,9 +218,7 @@ projects:
 		}
 	}
 	check := exec.Command(legion, "config", "check", "--config", file)
-	check.Env = append(os.Environ(),
-		"LEGION_OMP_PATH="+legion, "LEGION_GH_PATH="+legion, "XDG_STATE_HOME="+t.TempDir(),
-		"PATH="+workerbin.LauncherDir(filepath.Join(dir, "state"))+string(os.PathListSeparator)+os.Getenv("PATH"))
+	check.Env = append(os.Environ(), tmuxBootEnviron(stateDir, "XDG_STATE_HOME="+t.TempDir())...)
 	var stdout, stderr bytes.Buffer
 	check.Stdout, check.Stderr = &stdout, &stderr
 	code := 0
@@ -233,7 +233,7 @@ projects:
 	printed := slices.ContainsFunc(strings.Split(stdout.String(), "\n"), func(line string) bool { return strings.HasPrefix(line, "plan_guidance: ") })
 	observed := fmt.Sprintf("`legion config check` exited %d and printed a plan_guidance line: %t", code, printed)
 	if code != 0 {
-		return observed, fmt.Errorf("`legion config check` exited %d: %s", code, strings.TrimSpace(stderr.String()))
+		t.Fatalf("`legion config check` exited %d: %s", code, strings.TrimSpace(stderr.String()))
 	}
 	if !slices.Contains(strings.Split(stdout.String(), "\n"), want) {
 		return observed, fmt.Errorf("`legion config check` printed no line %q:\n%s", want, stdout.String())

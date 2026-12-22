@@ -13,7 +13,7 @@ Its migration `20261115121838_drop_controller_wakes_for_nothing` deletes the que
 A `merge_holds_changed` row tells the merger of an issue in `merging` that the project's merge holds document changed, and a `notice` row of kind `merge-holds-changed` tells the architect of an issue in `accepting` the same.
 An earlier release puts no `merge_holds_changed` row in an outbox lane (`laneKinds` in `record/outbox.go`), so such a row waits through the rollback and runs at the roll forward, when the change it tells of may be long over.
 An earlier release refuses the notice at each attempt (`unknown notice kind`, `validNoticeKind` in `record/outbox.go`), so nobody gets it.
-The way back in the header of `20261126110259_merge_holds_changed.up.sql` deletes them: run it with the daemon stopped, in its place among [the ways back of the rollback](../kubernetes.md#the-ways-back-a-rollback-runs), before the earlier image is pinned.
+The way back in the header of `20261126110259_merge_holds_changed.up.sql` deletes them: run it with the daemon stopped, in its place among [the ways back of the rollback](../kubernetes/the-ways-back-a-rollback-runs.md#the-ways-back-a-rollback-runs), before the earlier image is pinned.
 
 Each deleted row costs one thing: one merger or one architect is not told of one change of the merge holds document.
 After the rollback, no role reads that document, because the earlier release's role prompts and skills do not name it, so a line in it holds no sign-off and no merge.

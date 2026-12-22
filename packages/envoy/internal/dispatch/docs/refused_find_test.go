@@ -627,7 +627,10 @@ func refusedFindCases() []refusedFindCase {
 // is a link whose text starts on a space, which a with of blocks drops before the find.
 func TestARefusedFindNamesTheFindThatKeepsItsRange(t *testing.T) {
 	t.Parallel()
-	for _, test := range refusedFindCases() {
+	// One service and database for every row: each row, and the find its refusal names, writes a
+	// document of its own on an issue of its own and reads back only its own.
+	service, _ := newTestService(t)
+	for index, test := range refusedFindCases() {
 		t.Run(test.op+" of "+test.shape+", "+test.name, func(t *testing.T) {
 			with := test.with
 			if with == "" && !test.empty {
@@ -640,7 +643,7 @@ func TestARefusedFindNamesTheFindThatKeepsItsRange(t *testing.T) {
 				return []model.EditOp{{Op: "replace", Find: find, With: with, Occurrence: occurrence}}
 			}
 			actor := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
-			service, artifactID := newTestService(t)
+			artifactID := createIssueDocument(t, service.store, 2*index+2, "# First")
 			seedServiceText(t, service, artifactID, test.markdown)
 			before, _ := latestVersionOf(t, service.store, artifactID)
 			_, err := joinedApplyOps(service, artifactID, edit(test.find, test.occurrence), actor, nil)
@@ -670,7 +673,7 @@ func TestARefusedFindNamesTheFindThatKeepsItsRange(t *testing.T) {
 				return
 			}
 			t.Run(crossed.Own.Quote, func(t *testing.T) {
-				service, artifactID := newTestService(t)
+				artifactID := createIssueDocument(t, service.store, 2*index+3, "# First")
 				seedServiceText(t, service, artifactID, test.markdown)
 				if _, err := joinedApplyOps(service, artifactID, edit(crossed.Own.Quote, crossed.Own.Occurrence), actor, nil); err != nil {
 					t.Fatalf("%s %q, which the refusal of %q names, in %q: %v, want it taken", test.op, crossed.Own.Quote, test.find, test.markdown, err)
@@ -963,7 +966,10 @@ func cutLinkWrittenAsItsTextCases() []cutLinkWrittenAsItsTextCase {
 func TestAFindOverPartOfALinkWrittenAsItsOwnTextIsRefused(t *testing.T) {
 	t.Parallel()
 	actor := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
-	for _, test := range cutLinkWrittenAsItsTextCases() {
+	// One service and database for every row: each row, and the find its refusal names, writes a
+	// document of its own on an issue of its own and reads back only its own.
+	service, _ := newTestService(t)
+	for index, test := range cutLinkWrittenAsItsTextCases() {
 		t.Run(test.op+" "+test.name, func(t *testing.T) {
 			edit := func(find, with string) []model.EditOp {
 				if test.op == "delete" {
@@ -971,7 +977,7 @@ func TestAFindOverPartOfALinkWrittenAsItsOwnTextIsRefused(t *testing.T) {
 				}
 				return []model.EditOp{{Op: "replace", Find: find, With: with}}
 			}
-			service, artifactID := newTestService(t)
+			artifactID := createIssueDocument(t, service.store, 2*index+2, "# First")
 			seedServiceText(t, service, artifactID, test.markdown)
 			// The document reads the markdown as the renderer writes it, an autolink bare and an
 			// email address as a link to its mailto: URL.
@@ -1005,7 +1011,7 @@ func TestAFindOverPartOfALinkWrittenAsItsOwnTextIsRefused(t *testing.T) {
 				t.Fatalf("%s %q in %q: refusal\n%s\nnaming %+v, want\n%s", test.op, test.find, test.markdown, refusal, crossed.Own, want)
 			}
 			t.Run(test.named, func(t *testing.T) {
-				service, artifactID := newTestService(t)
+				artifactID := createIssueDocument(t, service.store, 2*index+3, "# First")
 				seedServiceText(t, service, artifactID, test.markdown)
 				if _, err := joinedApplyOps(service, artifactID, edit(test.named, test.whole), actor, nil); err != nil {
 					t.Fatalf("%s %q, which the refusal of %q names, in %q: %v, want it taken", test.op, test.named, test.find, test.markdown, err)
@@ -1163,7 +1169,7 @@ func TestEveryFindARefusalNamesIsTakenWithNoCharacterReferenceAndKeepsUnnamedLin
 	}
 	var rows []row
 	for _, tc := range refusedFindCases() {
-		if tc.takes != "" {
+		if tc.takes != "" || tc.leaves == "" {
 			continue
 		}
 		with := tc.with
@@ -1193,8 +1199,11 @@ func TestEveryFindARefusalNamesIsTakenWithNoCharacterReferenceAndKeepsUnnamedLin
 	}
 
 	actor := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
-	checked, skipped, ran := 0, 0, 0
-	for _, tc := range rows {
+	// One service and database for every row: each row writes a document of its own on an issue
+	// of its own and reads back only its own.
+	service, _ := newTestService(t)
+	checked, ran := 0, 0
+	for index, tc := range rows {
 		t.Run(tc.name, func(t *testing.T) {
 			edit := func(find string, occurrence *int) []model.EditOp {
 				if tc.op == "delete" {
@@ -1202,7 +1211,7 @@ func TestEveryFindARefusalNamesIsTakenWithNoCharacterReferenceAndKeepsUnnamedLin
 				}
 				return []model.EditOp{{Op: "replace", Find: find, With: tc.with, Occurrence: occurrence}}
 			}
-			service, artifactID := newTestService(t)
+			artifactID := createIssueDocument(t, service.store, index+2, "# First")
 			ran++
 			seedServiceText(t, service, artifactID, tc.markdown)
 			beforeText, err := service.Text(context.Background(), artifactID)
@@ -1214,10 +1223,6 @@ func TestEveryFindARefusalNamesIsTakenWithNoCharacterReferenceAndKeepsUnnamedLin
 			var crossed *ErrFindCrossesSpan
 			if !errors.As(err, &crossed) {
 				t.Fatalf("%s %q in %q = %v, want *ErrFindCrossesSpan", tc.op, tc.find, tc.markdown, err)
-			}
-			if crossed.Own.Quote == "" {
-				skipped++
-				return
 			}
 			checked++
 
@@ -1287,9 +1292,10 @@ func TestEveryFindARefusalNamesIsTakenWithNoCharacterReferenceAndKeepsUnnamedLin
 			}
 		})
 	}
-	// A row whose service needs the database skips without it, and then checks nothing.
-	if ran > 0 && checked == 0 {
-		t.Fatalf("checked 0 named finds of %d rows run (%d skipped)", ran, skipped)
+	// Without the database the service's Open skips this test before any row runs, so every row
+	// ran.
+	if checked == 0 {
+		t.Fatalf("checked 0 named finds of %d rows run", ran)
 	}
-	t.Logf("checked %d named finds, skipped %d refusals naming no find", checked, skipped)
+	t.Logf("checked %d named finds", checked)
 }

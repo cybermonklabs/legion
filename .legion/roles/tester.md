@@ -12,7 +12,7 @@
 
 - **A test that fails only in the pod.**
   The pod runs on gVisor.
-  The tests of `cmd/cipher`, `cmd/cipher-helper` and `internal/cipher/helper` in `packages/envoy` fail there, and `internal/dispatch/pmdoc`'s timing tests read `+Inf` times: cite CI's run at the head for them.
+  The tests of `cmd/cipher`, `cmd/cipher-helper` and `internal/cipher/helper` in `packages/envoy` fail there, and `internal/dispatch/pmdoc`'s timing tests read `+Inf` times: cite CI's run at the head for each one it runs, and run the others outside the pod, through the deployment repository's `legion/remote-test/legion-remote-test.sh` at the pushed head.
 
 - **In the pod**, set `DISPATCH_TEST_DATABASE_URL` and `BROKER_TEST_DATABASE_URL` to `$LEGION_TEST_PG_DSN`.
 

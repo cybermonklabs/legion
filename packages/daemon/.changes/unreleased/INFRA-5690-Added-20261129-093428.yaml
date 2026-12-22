@@ -6,7 +6,7 @@ body: |-
   No gVisor pod, image probe pod or repository cache pod carries either.
   Both are part of each microVM pod's recorded shape, so a change of either replaces each microVM issue pod when it drains, and the controller's pod at its next launch that installs nothing; the upgrade to this release does the same once for every microVM pod built before it.
   `legion state` shows both.
-  The RuntimeClass `microvm` reserves 130Mi of fixed overhead, less than the default guest memory, so name a class whose overhead leaves room for `default_memory`, or the node can kill the whole microVM under memory pressure (docs/kubernetes.md, Pods in microVMs).
+  The RuntimeClass `microvm` reserves 130Mi of fixed overhead, less than the default guest memory, so name a class whose overhead leaves room for `default_memory`, or the node can kill the whole microVM under memory pressure (docs/kubernetes/pods-in-microvms.md, Pods in microVMs).
   A daemon before this release refuses both keys, so remove them from `legion.yaml` before a rollback.
 
   In a microVM pod, role-init no longer does the two things the guest refused.

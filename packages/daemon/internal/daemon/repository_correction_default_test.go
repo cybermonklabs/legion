@@ -29,11 +29,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // defaultChangeKeys are the two recorded roots that inherit the project's default repository:
@@ -72,7 +74,7 @@ func newDefaultChangeRig(t *testing.T) *defaultChangeRig {
 		return at
 	}
 	r.engine = workflow.New(r.records, workflow.Config{Project: correctionProject, Repositories: testRepositories,
-		Steps: config.DesignGateOff.Steps(), Clock: clock}, quietLogger())
+		Steps: config.DesignGateOff.Steps(), Clock: clock}, quietLogger(), workflowtest.Core)
 	for index, key := range defaultChangeKeys {
 		r.recordRoot(key, index)
 	}
@@ -87,8 +89,8 @@ func (r *defaultChangeRig) recordRoot(key string, index int) {
 	root := record.Issue{Key: key, Tree: key, Project: correctionProject, Title: "a root on the project's default",
 		Phase: phase.Implementing, Generation: correctionGeneration, Status: "in_progress", DispatchStatus: "in_progress",
 		Rank: "A", HandedOver: true, LastDispatchSeq: 1, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
-	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := r.records.PutIssue(ctx, tx, root); err != nil {
+	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := seedIssueAt(ctx, tx, r.records, root, phase.Implementing); err != nil {
 			return err
 		}
 		if err := r.records.PutSlot(ctx, tx, record.Slot{Issue: key, Index: index, AdmittedAt: defaultChangeStart}); err != nil {
@@ -109,7 +111,7 @@ func (r *defaultChangeRig) recordRoot(key string, index int) {
 func (r *defaultChangeRig) followed(resolved, branch string) {
 	r.t.Helper()
 	read := &ghbranch.Repository{Name: ghrepo.MustParse(resolved), DefaultBranch: branch}
-	if err := store.Transact(context.Background(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := intake.SerializeFacts(ctx, tx); err != nil {
 			return err
 		}

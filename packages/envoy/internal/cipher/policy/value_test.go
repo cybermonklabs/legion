@@ -411,7 +411,7 @@ func TestASecretThatLeavesTheListingDropsItsValueRefusal(t *testing.T) {
 func bootThrough(t *testing.T, store secretstore.Store) (*policy.Current, *metrics.Registry, fmt.Stringer) {
 	t.Helper()
 	registry := metrics.New()
-	loader := policy.Loader{Store: store, Prefix: policytest.Prefix, StoreReads: policy.NewStoreReads(registry)}
+	loader := policy.Loader{Store: store, Configuration: policy.Configuration{Prefix: policytest.Prefix}, StoreReads: policy.NewStoreReads(registry)}
 	logged := policytest.CaptureLog(t)
 	cur, err := policy.NewCurrent(t.Context(), loader, time.Hour)
 	if err != nil {
@@ -734,6 +734,9 @@ func TestARefusalOfAStoredValueHoldsNoPartOfIt(t *testing.T) {
 	const marker = "6271804935518260473917402658"
 	objects := map[string]string{
 		policy.TypeGitHubApp: `{"app_id": "` + marker + `", "private_key": "` + marker + `"}`,
+		// The app_id passes the id check, so the object is refused at its kms_key_version, which
+		// names no key version.
+		policy.TypeGitHubAppKMS: `{"app_id": "` + marker + `", "kms_key_version": "` + marker + `"}`,
 		// The account is keyed acme, since the decoder names an account once it reads it as a
 		// login, and expires_at names a time, without which the object does not decode at all.
 		policy.TypeGitHubInstallations: `{"shapeVersion": 1, "installations": {"acme": {"installation_id": 41, "token": "` + marker +

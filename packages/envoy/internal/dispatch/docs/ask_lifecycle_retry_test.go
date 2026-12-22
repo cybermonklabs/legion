@@ -10,9 +10,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // stopSettlementShort makes each settlement of room that writes a version stop short before its
@@ -58,7 +58,7 @@ func newSettleRetryService(t *testing.T, fake *clocktest.Fake) (*Service, string
 // rather than leaving the call blocked for good.
 func settleInBackground(t *testing.T, service *Service) <-chan error {
 	settled := make(chan error, 1)
-	ctx := store.WithTransactionTracking(testwait.Context(t))
+	ctx := poolguard.WithTransactionTracking(testwait.Context(t))
 	go func() {
 		settled <- service.SettleIssueDocuments(ctx, "DOC-1")
 	}()

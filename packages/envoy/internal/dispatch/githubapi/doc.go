@@ -12,7 +12,8 @@
 // The proxy serves only repos/{owner}/{repo}/pulls/{number}, repos/{owner}/{repo}/issues/{number},
 // repos/{owner}/{repo}/commits/{sha}/check-runs and repos/{owner}/{repo}/actions/runs. Pull and
 // issue reads take no query. Check and workflow reads take numeric per_page and page at most once.
-// Workflow reads also require a full 40-hex head_sha.
+// Workflow reads also require a whole head_sha: 40 hex digits, or 64 for a SHA-256 repository,
+// in either case.
 //
 // The dashboard joins checks to workflow runs by check suite. It keeps only the newest run for
 // each check. It counts workflow checks for push, pull_request, pull_request_review,
@@ -28,18 +29,37 @@
 // Every person shares the App’s access. The proxy refuses other methods with 405
 // METHOD_NOT_ALLOWED.
 //
-// A path or query outside this list returns 404 GITHUB_PATH_REFUSED. This includes a workflow
-// run’s jobs or logs.
+// A path or query outside this list, or a repository name refs.ParseGitHubRepo rejects, returns
+// 404 GITHUB_PATH_REFUSED before the proxy looks up a token. This includes a workflow run’s jobs
+// or logs.
 //
-// A repository without an installation or a server without an App key returns 503
-// GITHUB_TOKEN_UNAVAILABLE.
+// A repository with no installation, or with a suspended one, returns 404
+// GITHUB_APP_NOT_INSTALLED, and the error text says when the installation is suspended. A GitHub
+// 404 for a missing pull request or issue still passes through without that code. A server
+// without an App key returns 503 GITHUB_TOKEN_UNAVAILABLE and logs "dispatch: GitHub proxy has no
+// App key" at WARN. A failed mint that is not a rate limit returns 502 GITHUB_UPSTREAM and logs
+// "dispatch: GitHub proxy could not mint an installation token" at WARN.
 //
-// A GitHub rate limit returns 503 GITHUB_RATE_LIMITED. Retry-After gives the wait in whole seconds
-// with a minimum of one. The proxy does not pass through GitHub’s 403 or change the rate limit to
-// 502.
+// Without a kept answer, a GitHub rate limit returns 503 GITHUB_RATE_LIMITED. Retry-After gives the
+// wait rounded up to whole seconds, with a minimum of one. The proxy does not pass through GitHub’s
+// 403 or change the rate limit to 502. It logs "dispatch: GitHub proxy answered a rate limit" at
+// WARN with the path and the limit.
 //
 // The response can come from a limit during the token mint or read. If a process already recorded
 // the App or installation limit, the next request returns it without asking GitHub.
+//
+// When GitHub answers a read with a 5xx, the read gets no answer, or a rate limit holds the read,
+// the proxy serves the kept answer of that read if it was validated at most proxyStaleIfError
+// ago. An entry that changed check runs marked stale is not served this way. The proxy sends Age
+// in whole seconds and does not renew the validation time, and the cache keeps the entry for its
+// ETag. It logs "dispatch: GitHub proxy served a kept answer" at WARN with the path, age_seconds,
+// and GitHub's status, the limit or the read's error. A rate limit at the token lookup or mint
+// never uses a kept answer.
+//
+// Without a kept answer, a GitHub 5xx returns 502 GITHUB_UPSTREAM with the text "GitHub answered
+// <status>", and a read with no answer, such as a timeout or a dropped connection, returns 502
+// GITHUB_UPSTREAM with "GitHub read failed". Both log "dispatch: GitHub proxy read failed" at WARN
+// with the path and GitHub's status or the read's error.
 //
 // A failed mint or read logs at WARN unless the reader closed first. In that case the access log
 // records 499 and the close logs at DEBUG. Dispatch still attempts the response because a client
@@ -61,7 +81,8 @@
 // proxyResponseLimit for other reads.
 //
 // An invalid JSON body for a trimmed 200 response returns 502 GITHUB_UPSTREAM. The proxy passes
-// other upstream responses through except rate limits.
+// other upstream responses through except rate limits and 5xx answers, which are answered as
+// above.
 //
 // # Process and browser caches
 //
@@ -92,15 +113,16 @@
 // proxyCacheBytes bounds all bodies together. The cache evicts the least recently used entry. A
 // response over the body cap still reaches the caller.
 //
-// The cache stores trimmed check and workflow JSON. It does not store refusals, rate limits or
-// failed reads.
+// The cache stores trimmed check and workflow JSON, never an error answer. A GitHub 5xx, a read
+// with no answer or a rate limit leaves the previous entry in place, and any other answer but 200
+// and 304 removes it.
 //
-// A process remembers up to proxyAbsentRepositories repositories without an installation.
-// Until proxyAbsentWindow ends, it returns 503 GITHUB_TOKEN_UNAVAILABLE for a remembered
-// repository without another lookup against the App’s rate limit.
+// A process remembers up to proxyAbsentRepositories repositories with no installation or a
+// suspended one. Until proxyAbsentWindow ends, it returns the same 404 GITHUB_APP_NOT_INSTALLED
+// for a remembered repository without another lookup against the App’s rate limit.
 //
-// The proxy checks the method and path and obtains a repository token before it reads a cached
-// response.
+// The proxy checks the method, the path and the repository name, and obtains a repository token,
+// before it reads a cached response.
 //
 // GitHub reads use the dashboard’s default freshness window of 30 seconds.
 // The dashboard skips them during a full reconnect refresh because Dispatch events do not
@@ -112,5 +134,6 @@
 // With successful reads, a GitHub change usually reaches a visible card within about 45 seconds.
 // That estimate combines proxyFreshWindow and the dashboard poll interval.
 //
-// After 503 GITHUB_TOKEN_UNAVAILABLE, a link or card neither polls nor retries that failure.
+// After 404 GITHUB_APP_NOT_INSTALLED or 503 GITHUB_TOKEN_UNAVAILABLE, a link or card neither polls
+// nor retries that failure (isFinalGitHubProxyError in the web app).
 package githubapi

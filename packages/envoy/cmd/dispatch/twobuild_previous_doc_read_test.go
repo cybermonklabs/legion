@@ -51,11 +51,12 @@ type decidedAsk struct {
 // blocks, as the release before this one does, prints the state, the answerer and the time of each
 // answered ask on its block's opening line, equal to the ask's node, the state of the resolved ask,
 // no state on the open ask, and no answer's words on any block. A build that reads answers from the
-// server, as this tree built as the previous build in the merge group's dispatch-two-builds-same
-// does, prints what this build's own read prints. This build's `dispatch doc-read` of the same spec
+// server, as this tree built as the previous build in dispatch_twobuild_same_test does, prints
+// what this build's own read prints. This build's `dispatch doc-read` of the same spec
 // prints none of the eight server-owned attributes on any block, and each answer in its trailer from
 // the asks member. Both reads print the same token.
 func TestThePreviousReleasesDocReadReadsWhichAsksAreDecided(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	builds := newTwoBuilds(t)
 	fromTheServer := previousReadsAnswersFromTheServer(t, builds.build)

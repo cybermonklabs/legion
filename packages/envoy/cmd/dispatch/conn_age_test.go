@@ -43,7 +43,7 @@ func startConnAgeServer(t *testing.T, clock *fakeClock) *httptest.Server {
 		_, _ = io.WriteString(w, "ok")
 	})
 	server := httptest.NewUnstartedServer(nil)
-	server.Config = newHTTPServer(ok, clock.Now)
+	server.Config = newHTTPServer(ok, clock.Now, nil)
 	server.Start()
 	t.Cleanup(server.Close)
 	return server
@@ -175,7 +175,7 @@ func TestMaxConnAgeDoesNotDisturbAnAgedHijackedWebsocket(t *testing.T) {
 		_ = socket.Close()
 	})
 	server := httptest.NewUnstartedServer(nil)
-	server.Config = newHTTPServer(handler, clock.Now)
+	server.Config = newHTTPServer(handler, clock.Now, nil)
 	server.Start()
 	t.Cleanup(server.Close)
 	t.Cleanup(func() { close(release) })
@@ -253,7 +253,7 @@ func TestServerClosesConnectionsAfterShutdownBegins(t *testing.T) {
 	})
 	clock := &fakeClock{now: time.Unix(1_700_000_000, 0)}
 	server := httptest.NewUnstartedServer(nil)
-	server.Config = newHTTPServer(handler, clock.Now)
+	server.Config = newHTTPServer(handler, clock.Now, nil)
 	server.Config.RegisterOnShutdown(func() { close(shutdownBegun) })
 	server.Start()
 	t.Cleanup(server.Close)
@@ -315,7 +315,7 @@ func idleTimeoutOutlastsTheBalancer(server *http.Server) error {
 // balancer's backend keepalive. The test reads the server's own setting and waits for no idle
 // period, so it takes no time and dials nothing.
 func TestTheServerKeepsAnIdleConnectionOpenPastTheLoadBalancersBackendKeepalive(t *testing.T) {
-	if err := idleTimeoutOutlastsTheBalancer(newHTTPServer(http.NotFoundHandler(), time.Now)); err != nil {
+	if err := idleTimeoutOutlastsTheBalancer(newHTTPServer(http.NotFoundHandler(), time.Now, nil)); err != nil {
 		t.Fatal(err)
 	}
 }

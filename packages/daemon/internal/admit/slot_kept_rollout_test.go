@@ -1,6 +1,8 @@
 package admit
 
 import (
+	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -13,9 +15,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // earlierSlotAdmission uses the current engine and store with a test-local copy of the previous
@@ -29,7 +35,7 @@ func earlierSlotAdmission(cap int) *Admission {
 	log := silent()
 	records := record.NewStore()
 	engine := workflow.New(records, workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), Clock: clock, SlotRule: rule}, log)
+		Steps: config.DesignGateRootIssues.Steps(), Clock: clock, SlotRule: rule}, log, workflowtest.Core)
 	admission := New(records, engine, cap, testProject, log)
 	admission.now = clock
 	return admission
@@ -61,17 +67,22 @@ func TestWorkPastReviewAtTheReleaseKeepsItsOldRule(t *testing.T) {
 	approveWith(old, accepting, 41)
 	// Entering acceptance does not launch the architect. Queue its resumed task as the old
 	// engine does when it resumes a phase worker, so this issue too has a start at the release.
+	// The start is made in a fact and settled as a fact's application settles it: the engine hands
+	// a promoted start to the workflow core, which makes it at the fact's settle.
 	acceptingIssue := issue(t, pool, accepting)
-	inTx(t, pool, func(tx pgx.Tx) {
-		s, err := old.engine.PromotedScope(t.Context(), tx, acceptingIssue, claim.RoleArchitect)
+	if err := store.Transact(old.engine.OpenFact(pg.InClass(t.Context(), pg.ClassFacts)), countedFixturePool(pool), func(ctx context.Context, tx pgx.Tx) error {
+		s, err := old.engine.PromotedScope(ctx, tx, acceptingIssue, claim.RoleArchitect)
 		if err != nil {
-			t.Fatalf("scope the accepting start: %v", err)
+			return fmt.Errorf("scope the accepting start: %w", err)
 		}
-		held, err := old.engine.StartPromotedWorker(t.Context(), tx, s, claim.RoleArchitect, false, nil)
+		held, err := old.engine.StartPromotedWorker(ctx, tx, s, claim.RoleArchitect, false, nil)
 		if err != nil || held {
-			t.Fatalf("queue the accepting start: held %t, error %v", held, err)
+			return fmt.Errorf("queue the accepting start: held %t, error %v", held, err)
 		}
-	})
+		return old.engine.SettleFact(ctx, tx)
+	}); err != nil {
+		t.Fatal(err)
+	}
 	approveWith(old, retro, 42)
 	signOffForKeptSlot(t, pool, old, retro)
 	approveWith(old, merging, 43)
@@ -91,7 +102,7 @@ func TestWorkPastReviewAtTheReleaseKeepsItsOldRule(t *testing.T) {
 		if got := issue(t, pool, key); got.SlotBinding != nil || holdsSlot(t, pool, key) {
 			t.Fatalf("%s holds slots %+v with binding %+v, want neither for an approval by the old writer", key, slots(t, pool), got.SlotBinding)
 		}
-		claimableWithoutSlot(t, pool, key, phase.RoleFor(at), "old work needs no slot under either rule")
+		claimableWithoutSlot(t, pool, key, recordtest.LineRole(at), "old work needs no slot under either rule")
 	}
 	tick(t, pool, current, "first-pass-under-current-rule")
 	assertSlots(t, pool, []record.Slot{beforeReview})

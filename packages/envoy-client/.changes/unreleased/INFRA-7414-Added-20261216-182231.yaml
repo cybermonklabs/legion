@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  A request the client sends to the listener with no credential now says so once per session,
+  naming why: a trade that failed, or settings that name neither a bearer nor a broker route
+  (`EnvoyClientConfig.withoutCredential`, `withoutCredentialOncePerSession`, and
+  `EnabledEnvoySettings.noCredential`). The fallback itself is unchanged: a listener that asks
+  for no credential still answers such a request.
+  `dispatch envoy-credential --method <method> --url <url> [--session <id>]` prints the headers
+  one request to the listener needs, for a shell command that calls the listener with curl.
+time: 2026-12-16T18:22:31Z
+custom:
+    Issue: INFRA-7414

@@ -20,8 +20,8 @@ import (
 )
 
 // servers maps the relay address of every Server start made, the host and port its URL names, to
-// that Server, from start until the cleanup start registers removes it, so AwaitConsumerStored and
-// AwaitNoSubscription can find the server a connection reaches.
+// that Server, from start until the cleanup start registers removes it, so AwaitConsumerStored,
+// AwaitNoSubscription and ServerAt can find the server a connection or a URL reaches.
 var (
 	serversMu sync.Mutex
 	servers   = map[string]*Server{}
@@ -37,6 +37,20 @@ func unregisterServer(address string) {
 	serversMu.Lock()
 	defer serversMu.Unlock()
 	delete(servers, address)
+}
+
+// ServerAt is the server of this process whose URL is uri, found by the address uri names (its
+// relay's), from the server's start until the cleanup start registers, and nil when no server this
+// package started listens there: a test that holds only a URL asks whether a server of its own
+// process serves it.
+func ServerAt(uri string) *Server {
+	parsed, err := url.Parse(uri)
+	if err != nil {
+		return nil
+	}
+	serversMu.Lock()
+	defer serversMu.Unlock()
+	return servers[parsed.Host]
 }
 
 // storedConsumer is a consumer's position: its ack floor and its last delivery, each as a consumer

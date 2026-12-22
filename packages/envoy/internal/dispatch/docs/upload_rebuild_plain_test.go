@@ -4,8 +4,8 @@
 // compile. The rebuild runs only past maxUpdateItems, a constant 1 << 20 items, so the history this
 // test builds cannot be smaller. The test starts no goroutine of its own: the refusal and the
 // rebuild run on its goroutine. The rebuild's concurrent paths stay under the detector in the
-// parallel tests of upload_rebuild_test.go. envoy-go-race-impossible's step "Test what the race
-// build cannot run at all or at full size" runs it at full size.
+// parallel tests of upload_rebuild_test.go. docs_norace_test, a plain build (BUILD.bazel), runs it
+// at full size.
 
 package docs
 
@@ -18,8 +18,8 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 // An upload over a document whose live state the items of its earlier versions took to the decode
@@ -36,66 +36,14 @@ import (
 // its anchor mark and its margin record, the kept paragraph keeps its block id, every version stays,
 // the upload's version stands at the rebuilt head, and the replaced history's client is stored as
 // retired, outside the document.
+//
+//nolint:paralleltest // it holds a history of a million items, and run with the other tests of upload_rebuild_test.go, no race detector, it peaked at 535 MiB resident, and at 1.6 GiB under the race detector (a build Job).
 func TestAnUploadPastTheDecodeCapRebuildsTheDocument(t *testing.T) {
-	// Not parallel: it holds a history of a million items, and run with the other tests of
-	// upload_rebuild_test.go, no race detector, it peaked at 535 MiB resident, and at 1.6 GiB under
-	// the race detector (a build Job).
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	ctx := context.Background()
 	const kept, commentID = "Kept paragraph.", "00000000-0000-4000-8000-000000000031"
-	version := func(letter rune, paragraphs int) string {
-		var markdown strings.Builder
-		markdown.WriteString(kept + "\n\n")
-		for range paragraphs {
-			markdown.WriteString(string(letter) + "\n\n")
-		}
-		return markdown.String()
-	}
-	// The history as whole uploads leave it: each version written over the last as an upload
-	// writes it, parsed over the tree before it so the kept paragraph keeps its block id
-	// (pmdoc.ParseForWrite) and written into the same document (pmdoc.Update), then stored as one
-	// update, as compaction folds such rows. Every version adds the same items, so the versions that
-	// fit are counted from the first two, and the margin left under the cap is room for the
-	// comment's mark and margin record.
-	const margin = 64
-	writer := crdt.New(crdt.WithClientID(7))
-	fragment := writer.GetXmlFragment(fragmentName)
-	var tree *pmdoc.Node
-	write := func(index int) {
-		t.Helper()
-		next, err := pmdoc.ParseForWrite(version(rune('a'+index%26), 4096), tree)
-		if err != nil {
-			t.Fatalf("parse version %d: %v", index+1, err)
-		}
-		if err := writer.TransactE(func(txn *crdt.Transaction) error { return pmdoc.Update(txn, fragment, next) }); err != nil {
-			t.Fatalf("write version %d: %v", index+1, err)
-		}
-		tree = next
-	}
-	items := func() uint64 {
-		t.Helper()
-		count, ok := updateItems(crdt.EncodeStateAsUpdateV1(writer, nil))
-		if !ok {
-			t.Fatal("the history names more than one client")
-		}
-		return count
-	}
-	write(0)
-	first := items()
-	write(1)
-	added := items() - first
-	versions := 2 + int((maxUpdateItems-margin-first)/added) - 1
-	for index := 2; index < versions; index++ {
-		write(index)
-	}
-	stored := crdt.EncodeStateAsUpdateV1(writer, nil)
-	if count, _ := updateItems(stored); count > maxUpdateItems-margin || count+added <= maxUpdateItems-margin {
-		t.Fatalf("%d versions left %d items, %d each, want the history within %d items under the cap of %d", versions, count, added, margin, maxUpdateItems)
-	}
-	writer, tree = nil, nil
-	appendUpdates(t, NewPgVersioned(service.store), artifactID, stored)
-	stored = nil
+	appendUpdates(t, NewPgVersioned(service.store), artifactID, docstest.HistoryBelowDecodeCap(t, kept, maxUpdateItems))
 
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	if _, err := joinedMarkQuote(service, artifactID, MarkSpec{Kind: MarkComment, ID: commentID, By: alice}, kept, nil); err != nil {
@@ -123,7 +71,7 @@ func TestAnUploadPastTheDecodeCapRebuildsTheDocument(t *testing.T) {
 
 	// Twice the paragraphs, so the upload's own items take the live state past the cap whatever
 	// part of the margin the history left.
-	upload := version('z', 8192)
+	upload := kept + "\n\n" + strings.Repeat("z\n\n", 8192)
 	uploadIt := func() (WrittenText, error) {
 		precondition := liveDocumentToken(t, service, artifactID)
 		var written WrittenText
@@ -190,8 +138,8 @@ func TestAnUploadPastTheDecodeCapRebuildsTheDocument(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the document's retired clients: %v", err)
 	}
-	if _, listed := retired[7]; !listed {
-		t.Fatalf("the document's retired clients are %v, want the replaced history's client 7 among them", retired)
+	if _, listed := retired[docstest.CapHistoryClient]; !listed {
+		t.Fatalf("the document's retired clients are %v, want the replaced history's client %d among them", retired, docstest.CapHistoryClient)
 	}
 	if stored := loadCommentAnchor(t, service, commentID); stored.Orphaned || stored.MarkID != commentID || stored.Quote != kept {
 		t.Fatalf("the comment's anchor is %+v after the rebuild, want its mark over %q", stored, kept)

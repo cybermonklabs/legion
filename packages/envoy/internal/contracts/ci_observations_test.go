@@ -1,6 +1,7 @@
 package contracts
 
 import (
+	"cmp"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -127,69 +128,58 @@ func TestGithubCIObservationsLeavesOutASuiteRequestToItsApp(t *testing.T) {
 	})
 }
 
-// A commit status maps from the shape GitHub's REST answer lists it in, and the reconcile maps a
-// status its GraphQL query read into the same shape with GraphQL's upper-case state, so both map to
-// one observation. The sha and the number are the caller's; a null link or description is empty.
-func TestGithubStatusObservationMapsAListedStatus(t *testing.T) {
+// A commit status keeps the fields it is given, its state lower-cased: a status whose state is
+// written in upper case, such as FAILURE, maps to the observation of the same status in lower
+// case. A status with no link and no description maps with both empty.
+func TestNormalizeStatusObservationKeepsAStatusAndLowerCasesItsState(t *testing.T) {
 	t.Parallel()
 	const sha = "0123456789abcdef0123456789abcdef01234567"
-	rest := map[string]any{
-		"id":          float64(4021),
-		"context":     "ci/preview",
-		"state":       "failure",
-		"created_at":  "2026-11-17T05:00:00Z",
-		"updated_at":  "2026-11-17T05:00:00Z",
-		"target_url":  "https://ci.example.com/acme/widgets/4021",
-		"description": "The preview build failed",
-	}
-	got, ok := GithubStatusObservation(rest, "acme", "widgets", "7", sha)
-	want := StatusObservation{
+	listed := StatusObservation{
 		Owner: "acme", Repo: "widgets", Number: "7", SHA: sha,
 		Context: "ci/preview", State: "failure", CreatedAt: "2026-11-17T05:00:00Z",
 		URL: "https://ci.example.com/acme/widgets/4021", Description: "The preview build failed",
 	}
-	if !ok || got != want {
-		t.Fatalf("GithubStatusObservation(REST) = %+v, %v; want %+v", got, ok, want)
+	want := listed
+	if got, ok := NormalizeStatusObservation(listed); !ok || got != want {
+		t.Fatalf("NormalizeStatusObservation(failure) = %+v, %v; want %+v", got, ok, want)
 	}
-	graphQL := map[string]any{
-		"context":     "ci/preview",
-		"state":       "FAILURE",
-		"created_at":  "2026-11-17T05:00:00Z",
-		"target_url":  "https://ci.example.com/acme/widgets/4021",
-		"description": "The preview build failed",
+	upper := listed
+	upper.State = "FAILURE"
+	if got, ok := NormalizeStatusObservation(upper); !ok || got != want {
+		t.Fatalf("NormalizeStatusObservation(FAILURE) = %+v, %v; want %+v", got, ok, want)
 	}
-	if got, ok := GithubStatusObservation(graphQL, "acme", "widgets", "7", sha); !ok || got != want {
-		t.Fatalf("GithubStatusObservation(GraphQL's state) = %+v, %v; want %+v", got, ok, want)
-	}
-	bare := map[string]any{"context": "ci/preview", "state": "success", "created_at": "2026-11-17T05:00:00Z", "target_url": nil, "description": nil}
-	if got, ok := GithubStatusObservation(bare, "acme", "widgets", "7", sha); !ok || got.URL != "" || got.Description != "" || got.State != "success" {
-		t.Fatalf("GithubStatusObservation(no link, no description) = %+v, %v; want a success with both empty", got, ok)
+	bare := StatusObservation{Owner: "acme", Repo: "widgets", Number: "7", SHA: sha, Context: "ci/preview", State: "success", CreatedAt: "2026-11-17T05:00:00Z"}
+	if got, ok := NormalizeStatusObservation(bare); !ok || got.URL != "" || got.Description != "" || got.State != "success" {
+		t.Fatalf("NormalizeStatusObservation(no link, no description) = %+v, %v; want a success with both empty", got, ok)
 	}
 }
 
-// The record keeps a status in success, failure or error alone. GitHub's GraphQL StatusState also
-// has PENDING and EXPECTED, and REST has pending: none of them maps to an observation, and neither
-// does a status with no context or a head with no sha.
-func TestGithubStatusObservationMapsOnlyATerminalStatus(t *testing.T) {
+// The record keeps a status in success, failure or error alone, whatever the case of its state.
+// Every other state maps to no observation in either case: pending, which GitHub's REST listing
+// gives a context that has not finished, and any other word. Neither does a status with no
+// context or a head with no sha.
+func TestNormalizeStatusObservationKeepsOnlyATerminalStatus(t *testing.T) {
 	t.Parallel()
 	const sha = "0123456789abcdef0123456789abcdef01234567"
-	status := func(context, state string) map[string]any {
-		return map[string]any{"context": context, "state": state, "created_at": "2026-11-17T05:00:00Z"}
+	status := func(context, state string) StatusObservation {
+		return StatusObservation{Owner: "acme", Repo: "widgets", Number: "7", SHA: sha, Context: context, State: state, CreatedAt: "2026-11-17T05:00:00Z"}
 	}
 	for _, state := range []string{"success", "failure", "error", "SUCCESS", "FAILURE", "ERROR"} {
-		if got, ok := GithubStatusObservation(status("ci/build", state), "acme", "widgets", "7", sha); !ok || got.State != strings.ToLower(state) {
+		if got, ok := NormalizeStatusObservation(status("ci/build", state)); !ok || got.State != strings.ToLower(state) {
 			t.Errorf("a status in %s = %+v, %v; want it mapped in %s", state, got, ok, strings.ToLower(state))
 		}
 	}
 	for _, state := range []string{"pending", "PENDING", "EXPECTED", "expected", "", "cancelled"} {
-		if got, ok := GithubStatusObservation(status("ci/build", state), "acme", "widgets", "7", sha); ok {
+		if got, ok := NormalizeStatusObservation(status("ci/build", state)); ok {
 			t.Errorf("a status in %q mapped to %+v; want none", state, got)
 		}
 	}
-	if got, ok := GithubStatusObservation(status("", "success"), "acme", "widgets", "7", sha); ok {
+	if got, ok := NormalizeStatusObservation(status("", "success")); ok {
 		t.Errorf("a status with no context mapped to %+v; want none", got)
 	}
-	if got, ok := GithubStatusObservation(status("ci/build", "success"), "acme", "widgets", "7", ""); ok {
+	noHead := status("ci/build", "success")
+	noHead.SHA = ""
+	if got, ok := NormalizeStatusObservation(noHead); ok {
 		t.Errorf("a status of no head mapped to %+v; want none", got)
 	}
 	for _, state := range []string{"success", "failure", "error"} {
@@ -211,25 +201,24 @@ func TestGithubStatusObservationMapsOnlyATerminalStatus(t *testing.T) {
 func TestAStatusIsCappedAtTheEnvelopeTextCap(t *testing.T) {
 	t.Parallel()
 	const sha = "0123456789abcdef0123456789abcdef01234567"
-	observe := func(t *testing.T, fields map[string]any) StatusObservation {
+	observe := func(t *testing.T, status StatusObservation) StatusObservation {
 		t.Helper()
-		object := map[string]any{"context": "ci/build", "state": "success", "created_at": "2026-11-17T05:00:00Z"}
-		for key, value := range fields {
-			object[key] = value
-		}
-		got, ok := GithubStatusObservation(object, "acme", "widgets", "7", sha)
+		status.Owner, status.Repo, status.Number, status.SHA, status.State = "acme", "widgets", "7", sha, "success"
+		status.Context = cmp.Or(status.Context, "ci/build")
+		status.CreatedAt = cmp.Or(status.CreatedAt, "2026-11-17T05:00:00Z")
+		got, ok := NormalizeStatusObservation(status)
 		if !ok {
-			t.Fatalf("GithubStatusObservation(%.60v) mapped to nothing", object)
+			t.Fatalf("NormalizeStatusObservation(%.60v) mapped to nothing", status)
 		}
 		return got
 	}
 	shared := strings.Repeat("c", 3000)
-	first := observe(t, map[string]any{"context": shared + "/lint"}).Context
-	second := observe(t, map[string]any{"context": shared + "/test"}).Context
+	first := observe(t, StatusObservation{Context: shared + "/lint"}).Context
+	second := observe(t, StatusObservation{Context: shared + "/test"}).Context
 	if first == second {
 		t.Fatalf("two contexts sharing their first %d runes capped to one: %.60q", maxEnvelopeTextRunes, first)
 	}
-	if again := observe(t, map[string]any{"context": shared + "/lint"}).Context; again != first {
+	if again := observe(t, StatusObservation{Context: shared + "/lint"}).Context; again != first {
 		t.Fatalf("one context capped two ways: %.60q and %.60q", first, again)
 	}
 	if first != checkName(shared+"/lint") {
@@ -239,7 +228,7 @@ func TestAStatusIsCappedAtTheEnvelopeTextCap(t *testing.T) {
 		t.Fatalf("capped context %.60q (%d runes) does not keep the first 2,048 runes, an ellipsis and a digest", first, len([]rune(first)))
 	}
 	long := strings.Repeat("u", 600_000)
-	got := observe(t, map[string]any{"target_url": long, "description": long, "created_at": long})
+	got := observe(t, StatusObservation{URL: long, Description: long, CreatedAt: long})
 	for field, value := range map[string]string{"URL": got.URL, "Description": got.Description, "CreatedAt": got.CreatedAt} {
 		if value != strings.Repeat("u", 2048)+"…" {
 			t.Fatalf("%s has %d runes, want the first 2,048 and an ellipsis", field, len([]rune(value)))

@@ -116,6 +116,7 @@ func wantNamesExactly(t *testing.T, when, message string, news []byte) {
 // the released decision, the confirmation credits exactly the news the prompt named, and the send
 // after a provider error takes the task back renders from the narrowed text again.
 func TestANarrowedRootTaskIsSentWithTheNewsItCarriesAndCreditsOnlyThat(t *testing.T) {
+	t.Parallel()
 	h := newBareHarness(t)
 	h.token = rootToken
 	h.deps.RootHears = func(context.Context, Claim, Delivery) (bool, error) { return true, nil }

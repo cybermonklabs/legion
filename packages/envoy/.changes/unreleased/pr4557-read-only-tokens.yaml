@@ -36,7 +36,8 @@ body: |-
   compare reads of a branch check, the check-runs read of a check CI proves and the default-branch
   read. A poll every N seconds of a read that makes R of them costs R × 3600 / N an hour against
   the installation's limit (at least 5,000 an hour), and while a limit is recorded the client
-  sends nothing on that installation's token for any caller. Nothing caps a read-only caller's
+  sends nothing else on that installation's token: only the rate reading's own reads
+  (`githubapp.Client.ReadPastHold`) go past a recorded limit. Nothing caps a read-only caller's
   reads. The undo is ending the poll, or ending the token: revoking a personal token, or the
   sign-in or the dev box's machine login a narrowed token came from; or, for a read entry's token
   and one narrowed from a pod's, a GitHub workflow's or a Google machine's identity, which no

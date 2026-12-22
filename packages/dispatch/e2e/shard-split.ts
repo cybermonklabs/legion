@@ -30,10 +30,11 @@
  * the legs too, it runs them in no fixed order, each such hook runs once in every worker that runs
  * a row under it, and each leg packs the rows it keeps into its own groups again.
  * e2e/accessibility.e2e.ts, whose `test.afterAll` judges the rows its own worker ran, is one file
- * of the shard lane in that shape; the files that read which main this run's server is in a
- * file-level `beforeAll` (e2e/ask-body-today.e2e.ts, and each file that calls `mainOfThisRun` of
- * e2e/dashboard-support.ts) are others, and each of those hooks too runs once in every worker that
- * runs its rows.
+ * of the shard lane in that shape for its rows outside the blocks `seedOncePerBlock` makes (each
+ * block runs in `default` mode, so it is one group); the files that read which main this run's
+ * server is in a file-level `beforeAll` (e2e/ask-body-today.e2e.ts, and each file that calls
+ * `mainOfThisRun` of e2e/dashboard-support.ts) are others, and each of those hooks too runs once
+ * in every worker that runs its rows.
  *
  * Why the unit is not the file, which it was until the measurements below. A file is one block
  * of time on one leg, so its weight has to be right for the legs to balance, and the weight of a
@@ -74,8 +75,7 @@
  * collected them in (the sort is stable), and a tie between legs goes to the lower number - so
  * every leg of a run, each computing it on its own machine from the same checkout and the same
  * command but for `--shard`, computes the same placement, and each unit lands on exactly one leg.
- * That is what keeps a row from being run twice or by nobody, and
- * `e2e/__tests__/shard-split.test.ts` holds it against the real config and a fixture config.
+ * That is what keeps a row from being run twice or by nobody.
  *
  * Nothing here imports Playwright, so every function is callable from a plain Bun test.
  */
@@ -157,7 +157,7 @@ export function median(values: readonly number[]): number {
 
 /** Seconds `row` is expected to take, and what the table weighed it by: the row itself, its
  *  file's mean row, or its project's median row. */
-export function rowSeconds(
+function rowSeconds(
   row: Pick<Row, "project" | "file" | "title">,
   weights: ShardWeights
 ): { seconds: number; by: "row" | "file" | "project" } {
@@ -210,15 +210,14 @@ export function placeUnits<U extends Unit>(
 
 /** How old the table may be before a leg warns: the browser step's guard is its p90 leg
  *  x 1.75 x 1.115, and 1.115 is the worst share of the mean the heaviest of six legs took under
- *  a table up to 7 days old, of the two read (.github/ci-notes/dispatch-browser.md, the browser
- *  step's budget, gives each figure). Past that no table was measured, and one that drifted to
- *  the count split's 1.21 would leave a healthy p90 leg on the slowest runner seen past the
- *  guard. */
-export const tableDaysAtMost = 7;
+ *  a table up to 7 days old, of the two read. Past that no table was measured, and one that
+ *  drifted to the count split's 1.21 would leave a healthy p90 leg on the slowest runner seen past
+ *  the guard. */
+const tableDaysAtMost = 7;
 
 /** The share of a leg's rows that may be placed by an estimate before the leg warns: the reading
  *  the table's tool names as the time to read it again. */
-export const estimatedShareAtMost = 0.1;
+const estimatedShareAtMost = 0.1;
 
 /** The warnings a leg prints about the table it was placed by, each a sentence that names what
  *  to run: one when the table was read more than `tableDaysAtMost` days before `now`, one when

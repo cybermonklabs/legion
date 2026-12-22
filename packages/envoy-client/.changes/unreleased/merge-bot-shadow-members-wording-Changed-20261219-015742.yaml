@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  dispatch merge-bot-shadow says a run's members are unknown when no queue read holds its merge
+  group, or when the only reads that hold it have places that repeat or skip, as a read made while
+  the queue moved leaves them: the merge bot takes no members from such a read.
+time: 2026-12-19T01:57:42Z
+custom:
+  Issue: INFRA-6168

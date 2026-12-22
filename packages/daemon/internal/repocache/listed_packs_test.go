@@ -29,7 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/repocache/fakegcs"
-	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -88,11 +88,11 @@ func (r *packsRig) restart(t *testing.T, clk *clocktest.Fake) {
 	r.c, r.clock, r.url = c, clk, serveHandler(t, c.handler())
 }
 
-// serveHandler serves handler on a loopback address of the test's own (testnats.ListenLoopback)
+// serveHandler serves handler on a loopback address of the test's own (testport.ListenLoopback)
 // until the test ends, and answers its base address.
 func serveHandler(t *testing.T, handler http.Handler) string {
 	t.Helper()
-	listener, err := testnats.ListenLoopback()
+	listener, err := testport.ListenLoopback()
 	if err != nil {
 		t.Fatalf("listen for the cache: %v", err)
 	}

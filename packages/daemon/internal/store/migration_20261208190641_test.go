@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"maps"
 	"slices"
 	"strings"
@@ -56,17 +57,31 @@ func TestTheForwardMergeReadMigrationAddsItsIndependentColumnAndItsWayBackRemove
 				pr.ForwardRead = &read
 			}
 			held[key] = pr
-			if err := records.PutIssue(ctx, tx, record.Issue{
-				Key: key, Project: strings.Split(key, "-")[0], Tree: key, Repo: "acme/widgets",
-				GitHubRepo: "acme/widgets", DefaultBranch: "main", Title: key, Phase: phase.Merging, Generation: 1, Status: "retro", Rank: "U",
-				LastDispatchSeq: 1,
-			}); err != nil {
+			// The issue and its pull request are written in the columns their tables have at this
+			// version, the ask and the read encoded as PutPullRequest encodes them: today's writers
+			// name columns later migrations add, such as children_wait_owner
+			// (20261209072212_children_wait_owner) and draft (20261212225005_pull_request_draft).
+			if _, err := tx.Exec(ctx, `insert into issues (key, project, tree, repo, github_repo, default_branch, title, phase, generation,
+				status, rank, last_dispatch_seq) values ($1, $2, $1, 'acme/widgets', 'acme/widgets', 'main', $1, 'merging', 1, 'retro', 'U', 1)`,
+				key, strings.Split(key, "-")[0]); err != nil {
 				return err
 			}
-			if err := records.PutPullRequest(ctx, tx, record.PullRequest{
-				State: record.PullRequestOpen, Issue: key, Repo: "acme/widgets", Number: pr.Number,
-				Branch: "legion/" + key, HeadSHA: "b0", Failing: []string{}, MergeForward: pr.MergeForward, ForwardRead: pr.ForwardRead,
-			}); err != nil {
+			var mergeForward, forwardRead []byte
+			var err error
+			if pr.MergeForward != nil {
+				if mergeForward, err = json.Marshal(pr.MergeForward); err != nil {
+					return err
+				}
+			}
+			if pr.ForwardRead != nil {
+				if forwardRead, err = json.Marshal(pr.ForwardRead); err != nil {
+					return err
+				}
+			}
+			if _, err = tx.Exec(ctx, `insert into pull_requests (issue, repo, number, branch, head_sha, head_updated_at, failing,
+				fix_attempts, blocked_attempts, check_runs, generation, snapshot, head_counted, state, merge_forward, forward_read)
+				values ($1, 'acme/widgets', $2, $3, 'b0', now(), '[]', 0, 0, '[]', 0, '', '', 'open', $4, $5)`,
+				key, pr.Number, "legion/"+key, mergeForward, forwardRead); err != nil {
 				return err
 			}
 		}

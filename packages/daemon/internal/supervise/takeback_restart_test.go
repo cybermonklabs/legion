@@ -24,6 +24,7 @@ import (
 // with deaths reset, beside the task still confirmed. The Uncertain report then retires the
 // task as served.
 func TestAProviderErrorsTakeBackTheStoreRefusedSurvivesARestart(t *testing.T) {
+	t.Parallel()
 	if got := writeFailureOf(errBoom); got != WriteOwed {
 		t.Fatalf("writeFailureOf(errBoom) = %v, want WriteOwed", got)
 	}
@@ -58,6 +59,7 @@ func TestAProviderErrorsTakeBackTheStoreRefusedSurvivesARestart(t *testing.T) {
 // The negative control is a take-back written before memory moves: the failed write would leave
 // the task confirmed, and the turn's end would retire it as served.
 func TestAProviderErrorsTakeBackHoldsWithoutARestart(t *testing.T) {
+	t.Parallel()
 	h, before := workingClaimBeforeTakeBack(t)
 	sent := len(h.prompts())
 	failProviderTakeBack(h)
@@ -87,6 +89,7 @@ func TestAProviderErrorsTakeBackHoldsWithoutARestart(t *testing.T) {
 // The negative control is the obligation not set: the store's history records the claim written
 // alone, idle, beside the task still confirmed.
 func TestNoClaimWriteLeavesAnOwedTakeBackBehind(t *testing.T) {
+	t.Parallel()
 	h, before := workingClaimBeforeTakeBack(t)
 	writes := len(h.store.history())
 	failProviderTakeBack(h)
@@ -114,6 +117,7 @@ func TestNoClaimWriteLeavesAnOwedTakeBackBehind(t *testing.T) {
 // The negative control is a write that lands without the take-back: the restored claim would read
 // the task as confirmed beside a turn that is over and retire it instead of sending it.
 func TestAWrittenTakeBackSurvivesARestart(t *testing.T) {
+	t.Parallel()
 	h, before := workingClaimBeforeTakeBack(t)
 	failProviderTakeBack(h)
 	deliveryWrites := len(h.store.deliveryLog())
@@ -124,8 +128,13 @@ func TestAWrittenTakeBackSurvivesARestart(t *testing.T) {
 	wantTakeBackPending(h, before.Pending.Task)
 	stored := h.store.load(h.token)
 	memory := h.claim()
-	// PutClaimStep owns Step. The claim write leaves that column as it was.
+	// PutClaimStep owns Step. The claim write leaves that column as it was. A delivery's ShimRecord
+	// is written from the machine's copy of the shim's record at each write (Machine.shimRecord)
+	// and is never held on memory's pending delivery, so it too is the store's alone.
 	memory.Step = stored.Step
+	if memory.Pending != nil && stored.Pending != nil {
+		memory.Pending.ShimRecord = stored.Pending.ShimRecord
+	}
 	if !reflect.DeepEqual(StoredClaim(stored), StoredClaim(memory)) || !reflect.DeepEqual(stored.Pending, memory.Pending) {
 		t.Fatalf("stored claim or delivery differs from memory after writes recover: state = %s, delivery = %+v", stored.State, stored.Pending)
 	}
@@ -164,6 +173,7 @@ func TestAWrittenTakeBackSurvivesARestart(t *testing.T) {
 // report after a restart retires as served, uncounting the death; with the take-back carried, the
 // task stays pending and the death stays counted.
 func TestABusyRefusalsTakeBackTheStoreRefusedSurvivesARestart(t *testing.T) {
+	t.Parallel()
 	h := workingClaim(t)
 	task := h.pending().Task
 	h.observe(runtime.Gone)
@@ -210,13 +220,14 @@ func TestABusyRefusalsTakeBackTheStoreRefusedSurvivesARestart(t *testing.T) {
 	}
 }
 
-// A refused adoption finds the task unconfirmed. When its delivery write fails owed, the
-// operator's suspension can still write the claim alone and leave the task pending. There is no
+// A refused prompt finds the task unconfirmed. When its delivery write fails owed, the operator's
+// suspension can still write the claim alone and leave the task pending. There is no
 // confirmation in the store to take back. The negative control sets the carry anyway: the
 // suspension's write then carries the delivery and fails, leaving the stored claim ready.
 func TestARefusalsTakeBackOfAnUnconfirmedTaskCarriesNothing(t *testing.T) {
-	h := adoptingHarness(t)
-	h.rt.FailAdoptWorkingCopy(adoptRefusal(staleLockRefusal))
+	t.Parallel()
+	h := readyHarness(t)
+	h.conn.FailPrompt(promptRefusal(agentRefusal))
 	const task = "the task"
 	h.must(RequestDeliver{Claim: h.token, Task: task, Phase: phase.Implementing})
 	wantTakeBackPending(h, task)
@@ -239,6 +250,7 @@ func TestARefusalsTakeBackOfAnUnconfirmedTaskCarriesNothing(t *testing.T) {
 // negative control sets the carry anyway: the suspension's write then carries the delivery and
 // fails, leaving the stored claim ready.
 func TestALateRefusalsTakeBackOfAnUnconfirmedTaskCarriesNothing(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	const task = "the task"

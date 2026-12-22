@@ -60,8 +60,8 @@ trigger of its own any more. `.github/workflows/ci.yaml` runs on every pull requ
 with a dorny/paths-filter filter (`worker_image`) evaluated against the pull request's file list,
 the whole PR diff. The mechanism above still holds for that selection: every head of a pull request
 whose diff touches an image file gets the build, on any base. The Fix block below is the
-2026-09-12 shape. docs/solutions/github/join-a-job-to-the-ci-router.md covers how a job joins the
-router.
+2026-09-12 shape. docs/solutions/github/join-a-job-to-the-ci-router.md covers how a test joins
+CI now.
 
 Same-repo `pull_request` runs receive the workflow's declared `permissions` (here `contents: read`
 and `packages: write`); a fork PR would get a read-only token. Say which you rely on.

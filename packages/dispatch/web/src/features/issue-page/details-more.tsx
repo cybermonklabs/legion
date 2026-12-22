@@ -44,8 +44,9 @@ import { type IssueAddress, issueAddress } from "./issue-address";
 import { LegionBlock, LegionRunsFollower } from "./LegionBlock";
 import { DETAILS_ATTRIBUTE, useMarginDrawer } from "./margin-slot";
 import { useOutlineReads } from "./outline-reads";
-import { authorText, PROPERTY_LABELS, pageChrome } from "./page-structure";
+import { authorText, pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, issueStatusWord, STATE_LINES } from "./page-words";
+import { PROPERTY_LABELS } from "./property-labels";
 import { detailsDialogOpeningFocus, useFollowingReaderActs } from "./reader-acts";
 import { scrollingAncestor } from "./scroll-box";
 import { useFollowing } from "./slots/following";
@@ -614,7 +615,7 @@ function onceInDetails(
 }
 
 /** Puts the focus on what `selector` names inside Details, once Details has drawn it; a page
- *  that never draws it leaves the focus where it was. */
+ *  that never draws it, or whose landing expires first, leaves the focus where it was. */
 function reachInDetails(selector: string, landing: AbortController): void {
   onceInDetails(
     selector,

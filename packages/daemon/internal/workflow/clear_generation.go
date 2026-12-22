@@ -61,6 +61,11 @@ func (e *Engine) ClearTreeGeneration(ctx context.Context, tx pgx.Tx, tree string
 		return fmt.Errorf("clear the generation of tree %s: %w", tree, err)
 	}
 	for _, member := range members {
+		if member.DispatchStatus != record.DoneStatus {
+			if err := record.QueueGatePublication(ctx, e.store, tx, e.cfg.Steps, member, now); err != nil {
+				return fmt.Errorf("publish cleared gate of %s: %w", member.Key, err)
+			}
+		}
 		if err := e.rereadLinks(ctx, tx, member.Key); err != nil {
 			return fmt.Errorf("clear the generation of tree %s: %w", tree, err)
 		}
@@ -72,8 +77,9 @@ func (e *Engine) ClearTreeGeneration(ctx context.Context, tx pgx.Tx, tree string
 // ClearTreeGeneration, and the start of a next change: StartNextChange), the read of each pull
 // request issue links (record.PullRequestLinkRead), in its own repository, marked as the clear's
 // read (record.PullRequestLinkRead.Cleared): the clear deletes the row of each linked pull request
-// that merged or closed in the old run and keeps its link (dispatch://INFRA-5910 decision 23), and
-// a link whose pull request the record holds no row of is a read still owed, which holds the close
+// that merged or closed in the old run, save the own pull request of a member standing at its
+// merge, which a tree's clear keeps (record.Postgres.keptAtMerge), and keeps its link, and a link
+// whose pull request the record holds no row of is a read still owed, which holds the close
 // (setHolds). The read records the pull request only where GitHub shows it open, for the new run
 // (pullRequestLinkRead, D3): one reopened since the clear joins the new run's set, and a merge or a
 // close the clear deleted is the earlier run's and does not come back, so no leave of the new run
@@ -152,17 +158,16 @@ func (e *Engine) dropSupersededChanges(ctx context.Context, tx pgx.Tx, tree stri
 	return e.store.DropOutboxRows(ctx, tx, spent)
 }
 
-// publishEmptied queues in tx, due at now, one publication of the empty set of design-gate
-// documents for each issue a clear emptied the gates of (record.Store.ClearGeneration answers
-// them): those gates recorded a document until the clear, and Dispatch holds the set they
-// recorded until something tells it otherwise. It is queued through the engine's own store,
-// which in the daemon wakes the issue's board lane once the clear commits (projectRecords), so
-// the publication is sent then rather than at the lane's next sweep. The empty set carries no
-// entry, so nothing in it says whether a row holds a tree (record.DesignGateDocument.Holds), and
-// it needs none of the deployment's steps to build it.
 func (e *Engine) publishEmptied(ctx context.Context, tx pgx.Tx, emptied []string, now time.Time) error {
 	for _, issue := range emptied {
-		if err := e.store.EnqueueDesignGates(ctx, tx, record.DesignGatesPublish{Issue: issue, Gates: record.GateDocuments(nil, nil)}, now); err != nil {
+		row, err := e.store.Issue(ctx, tx, issue)
+		if err != nil {
+			return err
+		}
+		if row == nil {
+			continue
+		}
+		if err := record.QueueGatePublication(ctx, e.store, tx, e.cfg.Steps, *row, now); err != nil {
 			return err
 		}
 	}

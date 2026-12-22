@@ -22,9 +22,10 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
+// TestMain silences the default logger and runs the tests through mergewindowtest.Main.
 func TestMain(m *testing.M) {
 	slog.SetDefault(slog.New(slog.DiscardHandler))
-	os.Exit(m.Run())
+	os.Exit(mergewindowtest.Main(m))
 }
 
 var hexSHARe = regexp.MustCompile(`[0-9a-fA-F]{40}`)
@@ -62,6 +63,8 @@ func buildFixture(t *testing.T) fixtureData {
 	base2 := origin.Commit(t, work, base1, "advance base2", map[string]string{
 		"base2.txt": "second base commit\n",
 	})
+	// The snapshot of the main clone must hold an index and files for the test to catch a rewrite.
+	origin.Git(t, work, "checkout", "--quiet", "--detach", base2)
 
 	// Make a fresh bare clone without uploadpack.allowFilter / allowAnySHA1InWant
 	// configured on it so the tests prove setupReadOnlyOrigin never relies on or
@@ -737,7 +740,7 @@ func TestCLIErrors(t *testing.T) {
 		{
 			name:    "sample bad base sha",
 			args:    []string{"sample", "--git", dummyGit, "--questions", badSHAPath, "--out", outPath},
-			wantSub: "not a 40-char lowercase hex commit SHA",
+			wantSub: "not a whole commit id",
 		},
 		{
 			name:    "sample non-positive clean",

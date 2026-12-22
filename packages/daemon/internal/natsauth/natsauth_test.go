@@ -64,7 +64,7 @@ func TestNoSeedConnectsToAServerWithoutAuthorization(t *testing.T) {
 // (which wins over the variable) or the variable.
 func TestItsSeedConnectsToAServerThatRequiresIt(t *testing.T) {
 	seed, public := testnkeys.User(t)
-	url := testnats.StartNkeyAuthorized(t, public)
+	url := testnats.StartNkeyAuthorizedInProcess(t, public)
 	for _, tc := range []struct {
 		name string
 		env  map[string]string
@@ -86,7 +86,7 @@ func TestItsSeedConnectsToAServerThatRequiresIt(t *testing.T) {
 // With no seed configured, the server that requires one refuses the daemon, and the error says so.
 func TestNoSeedIsRefusedByAServerThatRequiresOne(t *testing.T) {
 	_, public := testnkeys.User(t)
-	url := testnats.StartNkeyAuthorized(t, public)
+	url := testnats.StartNkeyAuthorizedInProcess(t, public)
 	conn, err := connect(t, url, env(nil))
 	if err == nil {
 		conn.Close()

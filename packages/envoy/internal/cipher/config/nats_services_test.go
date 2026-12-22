@@ -307,7 +307,80 @@ func TestParseNATSServicesRefusesAJSReadEntryWithAMachineIDOrExchangeProjects(t 
 		require.ErrorContains(t, err, why, "ParseNATSServices(%q)", raw)
 	}
 	_, err := ParseNATSServices("relay/-/*="+account, noIssuers)
-	require.ErrorContains(t, err, "the kind one of dispatch, listener, webhook-listener, edge-listener, daemon, measure, jsread, proof-frontier, stepdown, ossv-find, ossv-find-consumers, topology, operator or probe")
+	require.ErrorContains(t, err, "the kind one of dispatch, listener, webhook-listener, intake-receiver, edge-listener, daemon, measure, jsread, proof-frontier, stepdown, ossv-find, ossv-find-consumers, topology, consumer-age, consumer-drill, capture-read, operator or probe")
+}
+
+// A consumer-age entry is read as its kind, with no machine id and *, asked for with the CONNECT
+// user service, and is refused at the broker's start, naming the entry, when it names a machine id
+// or holds the job to its exchange projects (-), which its grant cannot be held to.
+func TestParseNATSServicesReadsTheConsumerAgeKind(t *testing.T) {
+	const account = "system:serviceaccount:example-ns:consumer-age"
+	services, err := ParseNATSServices("consumer-age/-/*="+account, noIssuers)
+	require.NoError(t, err)
+	require.Len(t, services, 1)
+	require.Equal(t, NATSConsumerAge, services[0].Kind)
+	require.True(t, services[0].AllProjects)
+	require.Equal(t, "consumer-age/"+account, services[0].Name())
+	require.Equal(t, natscred.ServiceUser, services[0].User())
+	for raw, why := range map[string]string{
+		"consumer-age/host-a/*=" + account: "names a machine id, which a consumer-age's grant does not take",
+		"consumer-age/-/-=" + account:      "holds the consumer-age job to its exchange projects",
+	} {
+		_, err := ParseNATSServices(raw, noIssuers)
+		require.ErrorContains(t, err, strconv.Quote(raw), "ParseNATSServices(%q)", raw)
+		require.ErrorContains(t, err, why, "ParseNATSServices(%q)", raw)
+	}
+}
+
+func TestParseNATSServicesReadsTheConsumerDrillKind(t *testing.T) {
+	const account = "system:serviceaccount:example-ns:consumer-drill"
+	const raw = "consumer-drill/-/*=" + account
+	services, err := ParseNATSServices(raw, noIssuers)
+	require.NoError(t, err)
+	require.Len(t, services, 1)
+	require.Equal(t, NATSConsumerDrill, services[0].Kind)
+	require.Empty(t, services[0].MachineID)
+	require.True(t, services[0].AllProjects)
+	require.Equal(t, account, services[0].Account.Address)
+	require.Equal(t, "consumer-drill/"+account, services[0].Name())
+	require.Equal(t, natscred.ServiceUser, services[0].User())
+}
+
+func TestParseNATSServicesRefusesInvalidConsumerDrillEntries(t *testing.T) {
+	const account = "system:serviceaccount:example-ns:consumer-drill"
+	for raw, why := range map[string]string{
+		"consumer-drill/host-a/*=" + account:  "names a machine id, which a consumer-drill's grant does not take",
+		"consumer-drill/-/-=" + account:       "holds the consumer-drill job to its exchange projects",
+		"consumer-drill/-/EXAMPLE=" + account: "must be <kind>/<machine id or ->/<scope>=<account>",
+	} {
+		_, err := ParseNATSServices(raw, noIssuers)
+		require.ErrorContains(t, err, strconv.Quote(raw))
+		require.ErrorContains(t, err, why)
+	}
+
+	const first = "consumer-drill/-/*=" + account
+	const second = "consumer-drill/-/*=system:serviceaccount:example-ns:second-drill"
+	_, err := ParseNATSServices(first+" "+second, noIssuers)
+	require.ErrorContains(t, err, "lists a second consumer-drill entry")
+	require.ErrorContains(t, err, strconv.Quote(first))
+	require.ErrorContains(t, err, strconv.Quote(second))
+}
+
+func TestParseNATSServicesRefusesInvalidCaptureReadEntries(t *testing.T) {
+	const account = "system:serviceaccount:example-ns:example-worker"
+	const capture = "capture-read/-/*=" + account
+	for _, tc := range []struct{ name, raw, why string }{
+		{"machine ID", "capture-read/host-a/*=" + account, "names a machine id"},
+		{"exchange scope", "capture-read/-/-=" + account, "write *"},
+		{"project scope", "capture-read/-/PRIV=" + account, "scope * or - where allowed"},
+		{"Google account", "capture-read/-/*=google:" + measureAccount, "must name a Kubernetes ServiceAccount"},
+		{"duplicate profile", capture + " jsread/-/*=" + account + " " + capture, `both entries are asked for by the user "capture-read"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := ParseNATSServices(tc.raw, noIssuers)
+			require.ErrorContains(t, err, tc.why)
+		})
+	}
 }
 
 func TestParseNATSServicesReadsProofFrontierProjects(t *testing.T) {

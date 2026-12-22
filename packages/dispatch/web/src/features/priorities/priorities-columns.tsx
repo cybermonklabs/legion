@@ -1,5 +1,5 @@
 import type { ColumnDef } from "@tanstack/react-table";
-import { createContext, Fragment, type ReactNode, useContext } from "react";
+import { createContext, Fragment, type ReactNode, useContext, useMemo } from "react";
 import { Link } from "react-router-dom";
 import { ChevronIcon } from "../../components/DisclosureToggle";
 import { textMutedOnCanvas } from "../../theme/classes";
@@ -12,6 +12,8 @@ import {
 } from "../../theme/shell-classes";
 import { PlainText } from "../refs/plain-text";
 import { Timestamp } from "../refs/Timestamp";
+import { WHOLE_TEXT } from "../refs/task-comments";
+import { plainReferenceNames } from "./description-titles";
 import type { WriteAnswer } from "./field-arrival";
 import { PriorityDescription } from "./PriorityDescription";
 import {
@@ -171,12 +173,16 @@ function TitleCell({ item }: { item: PriorityItem }) {
   const open = actions.openId === item.priority.id;
   const {
     description,
+    description_references: references,
     description_tree: descriptionTree,
     description_tree_exact: descriptionTreeExact,
     id,
     title,
   } = item.priority;
   const keptDescription = actions.kept(id, description);
+  // The names the excerpt reads its references by, from the read of the priorities, which
+  // answers each reference the description cites, so the closed row reads none of them itself.
+  const names = useMemo(() => plainReferenceNames(references), [references]);
   // An open row draws its whole description, and so does a closed one that keeps the reader's
   // text beside it: the notice of a write another person's change refused is on the row whether
   // it is open or not.
@@ -184,9 +190,10 @@ function TitleCell({ item }: { item: PriorityItem }) {
   // A closed row's excerpt: the description's start, in plain words on one line - its paragraphs
   // run together, its markdown read rather than shown - read by the one reader every plain-text
   // place reads a stored text by (`PlainText`), so a reference in it reads as every other
-  // one-line projection of stored text reads it. Its words are those of the tree the server read
-  // the description into (`description_tree`), so no reader's browser parses it, and its
-  // markdown's where the answer carries no tree. It is drawn once the projection has answered.
+  // one-line projection of stored text reads it, by the names the read of the priorities gave it.
+  // Its words are those of the tree the server read the description into (`description_tree`),
+  // so no reader's browser parses it, and its markdown's where the answer carries no tree. It is
+  // drawn once the projection has answered.
   return (
     <div className="min-w-0 space-y-1">
       {/* The title is read here and renamed on the priority's own page, which it opens: a
@@ -210,11 +217,14 @@ function TitleCell({ item }: { item: PriorityItem }) {
           label={`Description of ${item.order}`}
           onKeptChange={(texts) => actions.onKeep(id, texts)}
           onSave={(next, from, on) => actions.onDescribe(item, next, from, on)}
+          references={references}
         />
       ) : description === "" ? null : (
         <PlainText
+          taskComments={WHOLE_TEXT}
           markdown={description}
           max={EXCERPT_MAX}
+          names={names}
           surface="priority-description"
           tree={descriptionTree}
         >

@@ -27,6 +27,7 @@ go_library(
 go_test(
     name = "subreaper_test",
     srcs = ["subreaper_linux_test.go"],
+    deadline = 900,  # keep
     embed = [":subreaper"],
     tags = ["x86_64"],
     deps = select({

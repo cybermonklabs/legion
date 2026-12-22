@@ -218,12 +218,14 @@ func TestADaemonsTreeFieldNamesTheRootWhereAReadCarriedOne(t *testing.T) {
 	}
 }
 
-// TestADaemonsTreeFieldNamesTheRootOfAnIssueTheReadDoesNotReach: the same rule for an issue a
-// read's scope does not reach. ReadIssues reads the event log, the handoffs and the observations
-// of the trees of the issues it recomputes (treeScopeKeys), and an open issue in none of those
-// carries no observation of its own there; the daemon's `tree` for it is a fact of the project
-// all the same, and the Legion board reads it project-wide. Reading it for the scope's issues
-// alone put one issue in two trees: the board's and the facts'.
+// TestADaemonsTreeFieldNamesTheRootOfAnIssueTheReadDoesNotReach: the daemon's `tree` for an issue
+// is a fact of the project, whatever issues a read was asked for, and the Legion board reads it
+// project-wide. ReadIssues holds the trees of the issues it recomputes and no other issue
+// (readScopeIssues), so it holds an open issue the daemon reports under a root its parent chain
+// does not reach in that root's tree, by the tree the daemon names: a read of the root holds the
+// issue under it, a read of the issue's parent does not, and a read of an issue of another tree
+// holds none of the three. A narrow read that took the tree for its own observations' issues alone
+// once put one issue in two trees: the board's and the facts'.
 func TestADaemonsTreeFieldNamesTheRootOfAnIssueTheReadDoesNotReach(t *testing.T) {
 	database := corpus(t)
 	ctx := t.Context()
@@ -248,18 +250,38 @@ func TestADaemonsTreeFieldNamesTheRootOfAnIssueTheReadDoesNotReach(t *testing.T)
 	exec(`insert into legion_observations (project, issue_key, field, value, observed_at)
 		values ('INFRA', 'INFRA-7', $1, '"INFRA-8"'::jsonb, $2)`, legion.FieldTree, after(2))
 
-	population, err := ReadIssues(ctx, database.Pool, "INFRA", []string{"INFRA-2"}, nil, after(24))
-	if err != nil {
-		t.Fatalf("read the population: %v", err)
+	read := func(key string) *Population {
+		t.Helper()
+		population, err := ReadIssues(ctx, database.Pool, "INFRA", []string{key}, nil, after(24), nil)
+		if err != nil {
+			t.Fatalf("read the population of %s: %v", key, err)
+		}
+		return population
 	}
-	if marks := population.Issues["INFRA-7"].Observed; len(marks) != 0 {
-		t.Fatalf("the scope's observation read carried %v of INFRA-7, so the issue is not the one this test is about", marks)
+	if child := read("INFRA-2"); child.Issues["INFRA-6"] != nil || child.Issues["INFRA-7"] != nil || child.Issues["INFRA-8"] != nil {
+		t.Fatalf("the read of INFRA-2 holds %v, which reaches into a tree outside INFRA-2's", child.Keys)
 	}
-	if root := population.TreeRoot("INFRA-7"); root != "INFRA-8" {
+	named := read("INFRA-8")
+	if named.Issues["INFRA-7"] == nil {
+		t.Fatalf("the read of INFRA-8 holds %v, without the INFRA-7 the daemon reports under it", named.Keys)
+	}
+	if root := named.TreeRoot("INFRA-7"); root != "INFRA-8" {
 		t.Fatalf("the open issue's tree root = %q, want the INFRA-8 the daemon named for it", root)
 	}
-	if children := population.Issues["INFRA-8"].Children; len(children) != 1 || children[0] != "INFRA-7" {
+	if named.Issues["INFRA-8"] == nil {
+		t.Fatalf("the read of INFRA-8 holds %v, without INFRA-8 itself", named.Keys)
+	}
+	if children := named.Issues["INFRA-8"].Children; len(children) != 1 || children[0] != "INFRA-7" {
 		t.Fatalf("INFRA-8's children = %v, want the issue whose tree it is", children)
+	}
+	// INFRA-7's parent stands outside the tree, since INFRA-7's step is the tree the daemon names,
+	// and the read holds it for the parent links an issue's depth counts (treeDepth), under no root
+	// of the scope.
+	if parent := named.Issues["INFRA-6"]; parent == nil || len(parent.Children) != 0 {
+		t.Fatalf("the read of INFRA-8 holds INFRA-6 as %+v, want the parent above INFRA-7 with no child of its own", parent)
+	}
+	if parent := read("INFRA-6"); parent.Issues["INFRA-6"] == nil || parent.Issues["INFRA-7"] != nil || len(parent.Issues["INFRA-6"].Children) != 0 {
+		t.Fatalf("the read of INFRA-6 holds %v, and INFRA-7's tree is the INFRA-8 the daemon names, not its parent's", parent.Keys)
 	}
 }
 

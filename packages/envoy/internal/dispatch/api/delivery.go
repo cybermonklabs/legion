@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -19,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // defaultDeliveryWindow is the timeline's default when the caller passes neither from nor to: the
@@ -105,8 +104,8 @@ func parseOptionalWindow(query url.Values) (from, to *time.Time, err error) {
 }
 
 // windowBound is one bound of a route's window: the name of its query parameter and the text the
-// query gives it. The caller reads the text with its literal name, which the query-key walk
-// (routes_query_keys_test.go) resolves.
+// query gives it. The caller reads the text with its literal name, which the code-rule analyzer
+// querykeys resolves.
 type windowBound struct{ name, text string }
 
 // parseWindow is a route's window, [since, until): each bound an RFC3339 time, nil where its text
@@ -188,7 +187,7 @@ func (s *server) getDeliveryTimeline(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, deliveryTimelineCompute(settings, population, from, to, time.Now().UTC()))
+	WriteJSON(w, http.StatusOK, deliveryTimelineCompute(settings, population, from, to, s.clock().Now().UTC()))
 }
 
 // deliveryTimelineCompute is the body of GET /api/v1/delivery/timeline and GET
@@ -386,7 +385,7 @@ func (s *server) readDeliveryRows(ctx context.Context, settings delivery.Deliver
 	// Independent reads, side by side. They never shared a transaction (each is its own
 	// statement on the pool, so each already read its own snapshot), so running them at once
 	// loses no consistency they had. Each takes one connection under a hold mark of its own
-	// (store.ForConcurrentRead): on the request's shared mark one read's open cursor would refuse
+	// (poolguard.ForConcurrentRead): on the request's shared mark one read's open cursor would refuse
 	// the rest. The run jobs depend on the runs, so they follow the runs within the runs' own read.
 	//
 	// A timeline request therefore holds up to eight of the shared pool's connections
@@ -444,7 +443,7 @@ func (s *server) readDeliveryRows(ctx context.Context, settings delivery.Deliver
 			return err
 		})
 	}
-	if err := store.ReadSideBySide(ctx, independent...); err != nil {
+	if err := poolguard.ReadSideBySide(ctx, independent...); err != nil {
 		return deliveryPopulation{}, err
 	}
 	if withMeasures {
@@ -806,14 +805,14 @@ func (s *server) productionApplies(ctx context.Context, runs []delivery.Delivery
 			}
 			attributes = append(attributes, "job_names_seen", seen)
 		}
-		slog.Warn("dispatch delivery: a successfully concluded run has no job matching the configured production_job_names -- it will never count as a deploy", attributes...)
+		s.log().Warn("dispatch delivery: a successfully concluded run has no job matching the configured production_job_names -- it will never count as a deploy", attributes...)
 	}
 	for _, run := range judged.StepMissing {
 		key := warnedProductionRun{repo: run.Repo, runID: run.RunID, jobNames: names, applyStep: *production.ApplyStep}
 		if !s.firstToWarn(ctx, key, production.JobNames) {
 			continue
 		}
-		slog.Warn("dispatch delivery: a run's production job succeeded but lists no step named the configured production_apply_step_name -- it will never count as a deploy",
+		s.log().Warn("dispatch delivery: a run's production job succeeded but lists no step named the configured production_apply_step_name -- it will never count as a deploy",
 			"repo", run.Repo, "run_id", run.RunID, "configured_job_names", production.JobNames, "configured_apply_step", *production.ApplyStep)
 	}
 	return judged.Applies
@@ -841,7 +840,7 @@ func (s *server) firstToWarn(ctx context.Context, key warnedProductionRun, jobNa
 		return false
 	}
 	if err != nil {
-		slog.Warn("dispatch delivery: could not record a configuration warning for every process, so this process logs it whether or not another already has",
+		s.log().Warn("dispatch delivery: could not record a configuration warning for every process, so this process logs it whether or not another already has",
 			"repo", key.repo, "run_id", key.runID, "error", err)
 	}
 	return true

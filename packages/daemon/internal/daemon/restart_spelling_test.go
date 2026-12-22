@@ -35,7 +35,7 @@ func TestARestartStillHearsARecordsRepositoryInGitHubsSpelling(t *testing.T) {
 	pool := isolatedOutboxPool(t)
 	records := projectRecords{Store: record.NewStore(), project: "LEGION"}
 	if _, err := pool.Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
-		values ('LEGION-301', 'LEGION-301', 'LEGION', 'running', 'implementing', 1, 'in_progress', 'A', 1)`); err != nil {
+		values ('LEGION-301', 'LEGION-301', 'LEGION', 'running', 'admitted', 1, 'in_progress', 'A', 1)`); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -88,7 +88,7 @@ func TestARestartStillHearsARecordsRepositoryInGitHubsSpelling(t *testing.T) {
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the restart's consumers")}); err != nil {
 		t.Fatal(err)
 	}
-	if filters := githubFilterSubjects(t, stream); !slices.Contains(filters, "notifications.github.Acme.Widgets.>") {
+	if filters := githubFilterSubjects(t, stream); !slices.Contains(filters, "notifications.github.Acme.Widgets.pr.>") {
 		t.Fatalf("GitHub filters after the restart = %v, want Acme/Widgets heard in GitHub's spelling", filters)
 	}
 	const subject = "notifications.github.Acme.Widgets.pr.42"
@@ -133,7 +133,7 @@ func TestTheBootNamesARecordWithNoGitHubSpellingBeforeSubscribing(t *testing.T) 
 		pool := isolatedOutboxPool(t)
 		records := projectRecords{Store: record.NewStore(), project: "LEGION"}
 		if _, err := pool.Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, repo, default_branch)
-			values ('LEGION-301', 'LEGION-301', 'LEGION', 'running', 'implementing', 1, 'in_progress', 'A', 1, 'acme/widgets', 'main')`); err != nil {
+			values ('LEGION-301', 'LEGION-301', 'LEGION', 'running', 'admitted', 1, 'in_progress', 'A', 1, 'acme/widgets', 'main')`); err != nil {
 			t.Fatal(err)
 		}
 		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {

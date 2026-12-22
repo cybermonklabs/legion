@@ -1,4 +1,5 @@
 -- 20261109051232_graph_supertags.up.sql
+-- replaces: 20261109051232_graph_supertags.up.sql sha256:343caf256b3771cbcbb09056f16a9011692fd7d08a5c24ba903d150d487ca151
 --
 -- A type becomes data. Every supertag of the closed list is a node of the store, and every
 -- attribute a supertag holds is a node of its own, tied to its supertag by an `attribute_of`
@@ -24,6 +25,9 @@
 -- and `made_by`, as the store's own writer does, and each tuple insert appends only a fact the
 -- node does not already carry. The seed records no event, so every tuple it writes carries the
 -- `source_event` sentinel 0, whose rows the two repeat keys of 20261109013400 leave alone.
+--
+-- Each later change to a type is a migration of its own. The store applies pending migrations
+-- in version order, and each type migration names the earlier type migration it requires.
 
 -- The channel a change to these nodes announces itself on at commit, which each server's
 -- reinstall waits on (pmdoc/schemanodes.Channel). A notification carries no payload: the reader

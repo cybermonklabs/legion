@@ -31,9 +31,9 @@ export function submittedAskOptions(options: readonly AskOptionDraft[]): AskOpti
   const submitted: AskOption[] = [];
   for (const option of options) {
     const label = option.label.trim();
-    const description = option.description.trim();
     if (label !== "") {
-      submitted.push(description === "" ? { label } : { description, label });
+      const { description } = option;
+      submitted.push(description.trim() === "" ? { label } : { description, label });
     }
   }
   return submitted;

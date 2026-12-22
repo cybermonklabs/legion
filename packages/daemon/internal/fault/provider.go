@@ -37,8 +37,8 @@ const (
 // belongs in a prompt or notice.
 //
 // The host's cyber_policy code wins over any status, a gateway's 503 or 400
-// among them, and clears: the plugin has already moved the session to the next
-// model of its chain, and the refused model's cooldown ends by its time alone.
+// among them, and clears: Oh My Pi goes on with the refused turn on a model of
+// its chain that cannot be OpenAI's, where it holds one, and cools no route.
 // A different 4xx can mean the request itself was malformed, so it is
 // permanent unless it is an outage or a credential failure. A provider outage
 // says to retry. A 401 or 403 needs a fleet credential fixed, not a failure

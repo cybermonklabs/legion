@@ -224,3 +224,30 @@ func MoveTree(t testing.TB, r *gitx.Repo, tree string, m manifest.Manifest) stri
 	}
 	return out
 }
+
+// LegionCarryEnv names the legion-carry command Bazel built, by the runfiles path its target's env
+// gives it ($(rlocationpath //tools/moves/cmd/legion-carry)), so under Bazel a test runs that binary
+// from its runfiles and builds nothing with the host go.
+const LegionCarryEnv = "LEGION_CARRY_BINARY"
+
+// LegionCarry is the legion-carry command a test runs, in a directory that holds it alone, so a
+// test can put that directory first on PATH. Under Bazel (TEST_SRCDIR set) it is the binary
+// LegionCarryEnv names, and a target that names none fails the test by name rather than build the
+// command. Outside Bazel it builds the command with go from src, the command's package directory
+// relative to the test's own.
+func LegionCarry(t testing.TB, src string) string {
+	t.Helper()
+	if srcdir := os.Getenv("TEST_SRCDIR"); srcdir != "" {
+		runfile := os.Getenv(LegionCarryEnv)
+		if runfile == "" {
+			t.Fatalf("%s is unset under Bazel: the target holds //tools/moves/cmd/legion-carry in its data and names its rlocationpath in %s", LegionCarryEnv, LegionCarryEnv)
+		}
+		return filepath.Join(srcdir, runfile)
+	}
+	bin := filepath.Join(t.TempDir(), "legion-carry")
+	build := exec.Command("go", "build", "-buildvcs=false", "-o", bin, src)
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("go build %s: %v\n%s", src, err, out)
+	}
+	return bin
+}

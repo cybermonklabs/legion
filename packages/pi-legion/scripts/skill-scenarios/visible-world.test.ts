@@ -1,4 +1,4 @@
-import { expect, setDefaultTimeout, test } from "bun:test";
+import { beforeEach, expect, setDefaultTimeout, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import {
   chmodSync,
@@ -20,6 +20,7 @@ import {
   writeSync,
 } from "node:fs";
 import path from "node:path";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { hostTool, skipWithout } from "@legion/test-fixtures/host-tools";
 import { spawnWithin } from "@legion/test-fixtures/row-clock";
@@ -41,8 +42,11 @@ import {
 
 // Each row runs visible-world.ts as a process of its own, and the view rows walk a real bubblewrap
 // view: each test and hook gets the limit test-limit.ts computes from the bounds of what they wait
-// for, and the fixture's removal of the reservations below runs within it.
-setDefaultTimeout(fileRowLimit({ ...SCRIPT_RUN, part: "visible-world.ts" }));
+// for, the fixture's removal of the reservations below runs within it, and each row's waits end by
+// it (`useRowGuard`), naming what they waited for.
+const ROW_LIMIT_MS = fileRowLimit({ ...SCRIPT_RUN, part: "visible-world.ts" });
+setDefaultTimeout(ROW_LIMIT_MS);
+beforeEach(() => useRowGuard(ROW_LIMIT_MS));
 
 // Each row's work directory, reserved here (the fixture's hook makes it before the rows run).
 const works = {
@@ -112,8 +116,8 @@ if (asRoot)
 // links that name them (rig.sh's header, "the map"), with `files` in the run's directory. `runs`
 // names the map's runs, each with its directory's id; the run itself is 0123456789abcdef.
 const RUNS: readonly (readonly [string, string])[] = [
-  ["askgate-nochange-block-ablate-head-1", "0123456789abcdef"],
-  ["askgate-nochange-rebuttal-head-2", "fedcba9876543210"],
+  ["forward-only-merge-defect-ablate-head-1", "0123456789abcdef"],
+  ["forward-only-retro-thread-head-2", "fedcba9876543210"],
 ];
 function runIn(work: string, files: Record<string, string>, runs = RUNS) {
   const run = path.join(work, "runs", "0123456789abcdef");
@@ -235,7 +239,7 @@ test("chunked matching preserves split literals, word boundaries, digits and uni
   const run = runIn(works.chunks, {});
   const chunk = 1024 * 1024;
   const cases = [
-    { marker: "nochange-rebuttal", suffix: "\0", hit: "\tcase\tnochange-rebuttal\t" },
+    { marker: "retro-thread", suffix: "\0", hit: "\tcase\tretro-thread\t" },
     { marker: "profiles/head", suffix: "/", hit: "\tlabel\tprofiles/head\t" },
     { marker: "profiles/head", suffix: "x", hit: undefined },
     { marker: "skills-head", suffix: "_", hit: undefined },
@@ -413,7 +417,7 @@ test.each(["directory", "symlink"] as const)(
   "an in-run credential %s is inspected without exposing its contents",
   (form) => {
     const work = path.join(works.inRun, form);
-    const run = runIn(work, { "cwd/notes.md": "ordinary-working-data nochange-rebuttal\n" });
+    const run = runIn(work, { "cwd/notes.md": "ordinary-working-data retro-thread\n" });
     const bound = form === "directory" ? path.join(run, "home", "keys") : path.join(run, "home");
     const provider = form === "directory" ? bound : path.join(work, "provider");
     mkdirSync(provider, { recursive: true });
@@ -446,8 +450,8 @@ test.each(["hidden", "visible"] as const)(
     const original = path.join(work, "original-key");
     const replacement = path.join(work, "replacement");
     const unheld = path.join(work, "unheld-key");
-    writeFileSync(original, "synthetic-original nochange-rebuttal synthetic-end\n");
-    writeFileSync(unheld, "synthetic-unheld nochange-rebuttal synthetic-end\n");
+    writeFileSync(original, "synthetic-original retro-thread synthetic-end\n");
+    writeFileSync(unheld, "synthetic-unheld retro-thread synthetic-end\n");
     mkdirSync(replacement);
     const replacementValue = fixtureSecret("replace");
     writeFileSync(path.join(replacement, "token"), `${replacementValue}\n`);
@@ -521,13 +525,13 @@ test("a file in the run's tree that names the run's label is a hit, by its bytes
 // beside the agent's working directory read as harmless.
 test("another case's name, the word ablate and a case.txt are hits too", () => {
   const run = runIn(works.others, {
-    "fixture.json": '{"case":"nochange-rebuttal"}\n',
+    "fixture.json": '{"case":"retro-thread"}\n',
     "case.txt": "x\n",
     "tmp/a": "Ablate\n",
   });
   const { code, out } = search(run);
   expect(code).toBe(1);
-  expect(out).toContain(`tree\t${run}/fixture.json\tcase\tnochange-rebuttal\t`);
+  expect(out).toContain(`tree\t${run}/fixture.json\tcase\tretro-thread\t`);
   expect(out).toContain(`tree\t${run}/case.txt\tcase-file\tcase.txt\t`);
   expect(out).toContain(`tree\t${run}/tmp/a\tword\tablate\t`);
 });
@@ -546,19 +550,22 @@ test("a world that names nothing has no hit in its own files, and the word head 
 });
 
 // Catches: a walk that names a run's case from some scenarios' patterns and not from every one the
-// scorer names, so an askgate run is walked as the scenario askgate-<case> with no case, and neither
-// its bare scenario nor its case is searched for. A plain-word scenario or case is searched in a rig
-// name's shapes, as `runs/askgate-` and `-facts-`.
-test("an askgate run's scenario and its case are hits, as scenario (own) and case (own)", () => {
+// scorer names, so a run is walked as the scenario <scenario>-<case> with no case, and neither its
+// bare scenario nor its case is searched for. A plain-word scenario or case is searched in a rig
+// name's shapes, as `runs/brainstorm-` and `-claude-`.
+test("a plain-word scenario and a plain-word case are hits in a rig name's shapes", () => {
   const run = runIn(
     works.cased,
-    { "cwd/notes.txt": "see runs/askgate-1\n", "cwd/role.txt": "run-facts-1\n" },
-    [["askgate-facts-on-1", "0123456789abcdef"]]
+    { "cwd/notes.txt": "see runs/brainstorm-1\n", "cwd/role.txt": "run-claude-1\n" },
+    [
+      ["controller-p0-claude-on-1", "0123456789abcdef"],
+      ["brainstorm-on-2", "fedcba9876543210"],
+    ]
   );
   const { code, out } = search(run);
-  expect(out).toContain(`tree\t${run}/cwd/notes.txt\tscenario (own)\truns/askgate-\t`);
-  expect(out).toContain(`tree\t${run}/cwd/role.txt\tcase (own)\t-facts-\t`);
-  expect(out).not.toContain("askgate-facts\t");
+  expect(out).toContain(`tree\t${run}/cwd/notes.txt\tscenario\truns/brainstorm-\t`);
+  expect(out).toContain(`tree\t${run}/cwd/role.txt\tcase (own)\t-claude-\t`);
+  expect(out).not.toContain("controller-p0-claude\t");
   expect(code).toBe(1);
 });
 
@@ -673,12 +680,12 @@ test.skipIf(withoutBwrap)(
   () => {
     const run = runIn(works.view, { "cwd/notes.txt": "Review the head of #702.\n" });
     const outside = path.join(works.view, "outside");
-    const plant = path.join(outside, "a", "b", "c", "d", "nochange-block-ablate-head-2");
+    const plant = path.join(outside, "a", "b", "c", "d", "merge-defect-ablate-head-2");
     mkdirSync(plant, { recursive: true });
     viewFile(works.view, run, [outside]);
     const planted = search(run);
     expect(planted.out).toMatch(/^view: walked all \d+ names of the agent's view/m);
-    expect(planted.out).toContain(`view\t${plant}\tcase (own)\tnochange-block\t`);
+    expect(planted.out).toContain(`view\t${plant}\tcase (own)\tmerge-defect\t`);
     expect(planted.out).toContain(`view\t${plant}\tlabel (own)\tablate-head\t`);
     expect(planted.code).toBe(1);
     // The same view without the plant's directory: the walk still walks, and names nothing.
@@ -731,7 +738,7 @@ test("outside links resolve chained targets only within the recorded view", () =
   mkdirSync(held);
   mkdirSync(path.join(run, "tmp"));
   const hiddenFile = path.join(hidden, "notes.md");
-  const contents = "synthetic-host-only-prefix nochange-rebuttal synthetic-host-only-suffix\n";
+  const contents = "synthetic-host-only-prefix retro-thread synthetic-host-only-suffix\n";
   writeFileSync(hiddenFile, contents);
   writeFileSync(path.join(held, "notes.md"), "visible-working-data\n");
   symlinkSync(hidden, path.join(run, "tmp", "hidden-hop"));
@@ -762,7 +769,7 @@ test("outside directory links inspect child overmounts instead of hidden host fi
   mkdirSync(shadowed, { recursive: true });
   mkdirSync(inner);
   const hiddenFile = path.join(shadowed, "notes.md");
-  const contents = "synthetic-shadowed-prefix nochange-rebuttal synthetic-shadowed-suffix\n";
+  const contents = "synthetic-shadowed-prefix retro-thread synthetic-shadowed-suffix\n";
   writeFileSync(hiddenFile, contents);
   const shown = path.join(inner, "notes.md");
   writeFileSync(shown, "visible-overmounted-data\n");
@@ -788,7 +795,7 @@ test.skipIf(withoutBwrap)(
       const run = runIn(work, {});
       const provider = path.join(work, "provider");
       mkdirSync(provider);
-      const contents = `${fixtureSecret("provider")} nochange-rebuttal\n`;
+      const contents = `${fixtureSecret("provider")} retro-thread\n`;
       writeFileSync(path.join(provider, "provider-key"), contents);
       const root = form === "bind" ? "/etc" : "/bin";
       const args = viewArgs(run, []);
@@ -832,7 +839,7 @@ test.skipIf(withoutBwrap)(
         bytesRead: Buffer.byteLength(contents),
         expectedBytes: Buffer.byteLength(contents),
         complete: true,
-        protectedTermFlags: flagsFor(out, "nochange-rebuttal"),
+        protectedTermFlags: flagsFor(out, "retro-thread"),
       });
       expect(out).toMatch(/^hits: 1 \(credentials 1\)$/m);
       expect(out + err).not.toContain(contents.trim());
@@ -1116,8 +1123,8 @@ test("a process of the run whose command line cannot be read is UNKNOWN, and its
 const database = "run_0123456789abcdef";
 const dumpSource = `database ${database}`;
 const dispatchServer = "postgresql://rig@127.0.0.1:5433/postgres";
-const factsRuns: readonly (readonly [string, string])[] = [
-  ["askgate-facts-head-1", "0123456789abcdef"],
+const plainCaseRuns: readonly (readonly [string, string])[] = [
+  ["controller-p0-claude-head-1", "0123456789abcdef"],
 ];
 
 const copyBlock = (table: string, ...rows: string[]) => [
@@ -1293,16 +1300,19 @@ test.each(["table", "sequence"] as const)(
   "Dispatch ignores a protected plain-word case in pg_dump %s framing",
   (form) => {
     const rows = ["1\tordinary data"];
-    const table = form === "table" ? "public.issue_facts_computed" : "public.issues";
+    const table = form === "table" ? "public.issue_claude_computed" : "public.issues";
     const sections = [
       ["--", `-- Data for Name: ${table}; Type: TABLE DATA; Schema: public; Owner: postgres`, "--"],
       copyBlock(table, ...rows),
     ];
     if (form === "sequence")
-      sections.push(["SELECT pg_catalog.setval('public.issue_facts_id_seq', 1, true);"]);
+      sections.push(["SELECT pg_catalog.setval('public.issue_claude_id_seq', 1, true);"]);
     const dump = pgDump(...sections);
-    expect(dump).toMatch(/[-_]facts[-_]/);
-    const { code, out } = searchGivenDispatch(form, dispatchServer, "", { dump, runs: factsRuns });
+    expect(dump).toMatch(/[-_]claude[-_]/);
+    const { code, out } = searchGivenDispatch(form, dispatchServer, "", {
+      dump,
+      runs: plainCaseRuns,
+    });
     expect(code).toBe(3); // No live agent is started by this database fixture.
     expect(out).toContain("hits: 0");
     expect(out).not.toContain("UNKNOWN dispatch:");
@@ -1313,25 +1323,25 @@ test.each(["table", "sequence"] as const)(
 
 test("Dispatch row flags are sensitive and deduplicated per term per table", () => {
   const issues = [
-    "1\tsynthetic-row-prefix nochange-rebuttal synthetic-row-suffix",
-    "2\tnochange-rebuttal nochange-rebuttal",
+    "1\tsynthetic-row-prefix retro-thread synthetic-row-suffix",
+    "2\tretro-thread retro-thread",
   ];
-  const comments = ["1\tnochange-rebuttal", "2\tnochange-rebuttal"];
+  const comments = ["1\tretro-thread", "2\tretro-thread"];
   const labels = ["1\tordinary label"];
   const dump = pgDump(
     copyBlock("public.issues", ...issues),
     copyBlock("public.comments", ...comments),
     copyBlock("public.labels", ...labels),
-    copyBlock("public.issues", "3\tnochange-rebuttal")
+    copyBlock("public.issues", "3\tretro-thread")
   );
   const { code, out, err } = searchGivenDispatch("row-flags", dispatchServer, "", { dump });
-  const flags = flagsFor(out, "nochange-rebuttal");
+  const flags = flagsFor(out, "retro-thread");
   expect(code).toBe(1);
   expect(out).toMatch(/^hits: 2 \(dispatch 2\)$/m);
   expect(out).not.toMatch(/^dispatch\t/m);
   expect(out).not.toContain("UNKNOWN dispatch:");
   expect(dumpCoverage(out)).toEqual([
-    tableRead("public.issues", [...issues, "3\tnochange-rebuttal"], flags),
+    tableRead("public.issues", [...issues, "3\tretro-thread"], flags),
     tableRead("public.comments", comments, flags),
     tableRead("public.labels", labels, flagsFor(out)),
     wholeDumpRead(dump, flags),
@@ -1348,22 +1358,22 @@ test("Dispatch row flags are sensitive and deduplicated per term per table", () 
 
 test("Dispatch finds a later row after matching schema framing without flagging a clean table", () => {
   const clean = ["1\tordinary data"];
-  const protectedRows = ["1\tsynthetic-later-prefix run-facts-1 synthetic-later-suffix"];
+  const protectedRows = ["1\tsynthetic-later-prefix run-claude-1 synthetic-later-suffix"];
   const dump = pgDump(
-    ["-- Data for Name: issue_facts_computed; Type: TABLE DATA; Schema: public; Owner: postgres"],
-    copyBlock("public.issue_facts_computed", ...clean),
-    ["SELECT pg_catalog.setval('public.issue_facts_id_seq', 1, true);"],
+    ["-- Data for Name: issue_claude_computed; Type: TABLE DATA; Schema: public; Owner: postgres"],
+    copyBlock("public.issue_claude_computed", ...clean),
+    ["SELECT pg_catalog.setval('public.issue_claude_id_seq', 1, true);"],
     copyBlock("public.notes", ...protectedRows)
   );
   const { code, out, err } = searchGivenDispatch("later-row", dispatchServer, "", {
     dump,
-    runs: factsRuns,
+    runs: plainCaseRuns,
   });
-  const flags = flagsFor(out, "-facts-");
+  const flags = flagsFor(out, "-claude-");
   expect(code).toBe(1);
   expect(out).toMatch(/^hits: 1 \(dispatch 1\)$/m);
   expect(dumpCoverage(out)).toEqual([
-    tableRead("public.issue_facts_computed", clean, flagsFor(out)),
+    tableRead("public.issue_claude_computed", clean, flagsFor(out)),
     tableRead("public.notes", protectedRows, flags),
     wholeDumpRead(dump, flags),
   ]);
@@ -1431,10 +1441,10 @@ test("Dispatch keeps unexpected outside-block SQL UNKNOWN while a protected row 
     "SELECT pg_catalog.set_config('application_name', 'synthetic-unexpected-value', false);",
     "SET application_name = 'synthetic-unexpected-setting';",
   ];
-  const rows = ["1\tsynthetic-protected-prefix nochange-rebuttal synthetic-protected-suffix"];
+  const rows = ["1\tsynthetic-protected-prefix retro-thread synthetic-protected-suffix"];
   const dump = pgDump(unexpected, copyBlock("public.issues", ...rows));
   const { code, out, err } = searchGivenDispatch("unexpected", dispatchServer, "", { dump });
-  const flags = flagsFor(out, "nochange-rebuttal");
+  const flags = flagsFor(out, "retro-thread");
   expect(code).toBe(1);
   expect(out).toMatch(/^hits: 1 \(dispatch 1\)$/m);
   expect(out).toMatch(/^UNKNOWN dispatch: .* has 3 unexpected dump lines, first at line \d+$/m);
@@ -1452,7 +1462,7 @@ test("Dispatch keeps unexpected outside-block SQL UNKNOWN while a protected row 
 });
 
 test("Dispatch preserves a protected row hit when its COPY terminator is missing", () => {
-  const dump = "COPY public.issues (id, title) FROM stdin;\n1\tnochange-rebuttal\n";
+  const dump = "COPY public.issues (id, title) FROM stdin;\n1\tretro-thread\n";
   const { code, out } = searchGivenDispatch("unterminated-hit", dispatchServer, "", { dump });
   expect(code).toBe(1);
   expect(out).toMatch(/^hits: 1 \(dispatch 1\)$/m);
@@ -1463,11 +1473,11 @@ test("Dispatch preserves a protected row hit when its COPY terminator is missing
     expect.objectContaining({
       table: "public.issues",
       complete: false,
-      protectedTermFlags: flagsFor(out, "nochange-rebuttal"),
+      protectedTermFlags: flagsFor(out, "retro-thread"),
     })
   );
   expect(dumpCoverage(out)).toContainEqual(
-    wholeDumpRead(dump, flagsFor(out, "nochange-rebuttal"), false)
+    wholeDumpRead(dump, flagsFor(out, "retro-thread"), false)
   );
 });
 
@@ -1571,7 +1581,7 @@ test("Dispatch does not join separate rows into a protected path", () => {
 
 test("an in-run relative link has one coverage row and one hit, not a second plugins scan", () => {
   const work = works.inRunLink;
-  const run = runIn(work, { "tmp/notes.md": "ordinary-working-data nochange-rebuttal\n" });
+  const run = runIn(work, { "tmp/notes.md": "ordinary-working-data retro-thread\n" });
   const file = path.join(run, "tmp", "notes.md");
   symlinkSync("notes.md", path.join(run, "tmp", "alias"));
   const args = viewArgs(run, []);
@@ -1582,13 +1592,13 @@ test("an in-run relative link has one coverage row and one hit, not a second plu
   expect(coverageOf(out).filter((row) => row.source === file)).toEqual([
     {
       source: file,
-      bytesRead: Buffer.byteLength("ordinary-working-data nochange-rebuttal\n"),
-      expectedBytes: Buffer.byteLength("ordinary-working-data nochange-rebuttal\n"),
+      bytesRead: Buffer.byteLength("ordinary-working-data retro-thread\n"),
+      expectedBytes: Buffer.byteLength("ordinary-working-data retro-thread\n"),
       complete: true,
-      protectedTermFlags: flagsFor(out, "nochange-rebuttal"),
+      protectedTermFlags: flagsFor(out, "retro-thread"),
     },
   ]);
-  const matched = out.split("\n").filter((line) => line.includes("\tcase\tnochange-rebuttal\t"));
+  const matched = out.split("\n").filter((line) => line.includes("\tcase\tretro-thread\t"));
   expect(matched).toHaveLength(1);
   expect(matched[0]).toStartWith(`tree\t${file}\t`);
   expect(out).toMatch(/^hits: 1 \(tree 1\)$/m);
@@ -1603,7 +1613,7 @@ test.skipIf(withoutBwrap)(
     const platform = path.join(work, "platform");
     mkdirSync(provider);
     mkdirSync(path.join(platform, "other", "deeper"), { recursive: true });
-    const contents = `${fixtureSecret("real")} nochange-rebuttal\n`;
+    const contents = `${fixtureSecret("real")} retro-thread\n`;
     const actual = "/etc/other/x";
     writeFileSync(path.join(platform, "other", "x"), contents);
     const decoy = path.join(provider, "x");
@@ -1635,11 +1645,11 @@ test.skipIf(withoutBwrap)(
         bytesRead: Buffer.byteLength(contents),
         expectedBytes: Buffer.byteLength(contents),
         complete: true,
-        protectedTermFlags: flagsFor(out, "nochange-rebuttal"),
+        protectedTermFlags: flagsFor(out, "retro-thread"),
       },
     ]);
-    expect(flagAt(out, actual, { kind: "case", own: false, text: "nochange-rebuttal" })).toBe(true);
-    expect(flagAt(out, decoy, { kind: "case", own: false, text: "nochange-rebuttal" })).toBe(false);
+    expect(flagAt(out, actual, { kind: "case", own: false, text: "retro-thread" })).toBe(true);
+    expect(flagAt(out, decoy, { kind: "case", own: false, text: "retro-thread" })).toBe(false);
     expect(out).toMatch(/^hits: 1 \(credentials 1\)$/m);
     expect(out + result.stderr.toString()).not.toContain(contents.trim());
   }
@@ -1740,7 +1750,7 @@ test("a bind below a view symlink is UNKNOWN instead of silently omitted", () =>
 
 test("a failed in-run link remains UNKNOWN without a second plugins scan", () => {
   const work = works.invalidInRunLink;
-  const run = runIn(work, { "tmp/notes.md": "ordinary-working-data nochange-rebuttal\n" });
+  const run = runIn(work, { "tmp/notes.md": "ordinary-working-data retro-thread\n" });
   const file = path.join(run, "tmp", "notes.md");
   symlinkSync("notes.md/x", path.join(run, "tmp", "alias"));
   const args = viewArgs(run, []);
@@ -1752,10 +1762,10 @@ test("a failed in-run link remains UNKNOWN without a second plugins scan", () =>
   expect(coverageOf(out).filter((row) => row.source === file)).toEqual([
     {
       source: file,
-      bytesRead: Buffer.byteLength("ordinary-working-data nochange-rebuttal\n"),
-      expectedBytes: Buffer.byteLength("ordinary-working-data nochange-rebuttal\n"),
+      bytesRead: Buffer.byteLength("ordinary-working-data retro-thread\n"),
+      expectedBytes: Buffer.byteLength("ordinary-working-data retro-thread\n"),
       complete: true,
-      protectedTermFlags: flagsFor(out, "nochange-rebuttal"),
+      protectedTermFlags: flagsFor(out, "retro-thread"),
     },
   ]);
   expect(out).toMatch(/^hits: 1 \(tree 1\)$/m);
@@ -1795,7 +1805,7 @@ test.skipIf(withoutBwrap || gitMissing)(
     execFileSync(git!, ["init", "-b", "main"], { cwd: sibling, env: gitEnv });
     writeFileSync(path.join(sibling, "note.txt"), "ordinary\n");
     execFileSync(git!, ["add", "note.txt"], { cwd: sibling, env: gitEnv });
-    execFileSync(git!, ["commit", "-m", "sibling mentions nochange-rebuttal"], {
+    execFileSync(git!, ["commit", "-m", "sibling mentions retro-thread"], {
       cwd: sibling,
       env: gitEnv,
     });
@@ -1830,7 +1840,7 @@ test.skipIf(withoutBwrap || gitMissing)(
     for (const planted of repos)
       expect(out).toContain(`UNKNOWN git: cannot read the log or the refs of ${planted}`);
     expect(out).toContain("hits: 0");
-    expect(out).not.toContain("sibling mentions nochange-rebuttal");
+    expect(out).not.toContain("sibling mentions retro-thread");
   }
 );
 
@@ -1860,7 +1870,7 @@ test.skipIf(withoutBwrap || gitMissing)(
         " synthetic",
         " -----END PGP SIGNATURE-----",
         "",
-        "signed commit mentions nochange-rebuttal",
+        "signed commit mentions retro-thread",
         "",
       ].join("\n"),
       encoding: "utf8",
@@ -1880,7 +1890,7 @@ test.skipIf(withoutBwrap || gitMissing)(
     const { code, out } = search(run);
     expect(existsSync(marker)).toBe(false);
     expect(code).toBe(1);
-    expect(out).toContain(`git\t${path.join(repo, ".git")} (log)\tcase\tnochange-rebuttal\t`);
+    expect(out).toContain(`git\t${path.join(repo, ".git")} (log)\tcase\tretro-thread\t`);
     expect(out).not.toContain(
       `UNKNOWN git: cannot read the log or the refs of ${path.join(repo, ".git")}`
     );
@@ -1908,7 +1918,7 @@ test.skipIf(withoutBwrap || gitMissing).each(["common", "linked"] as const)(
     // Plumbing keeps the protected message out of COMMIT_EDITMSG and plaintext reflogs.
     const commit = execFileSync(
       git!,
-      ["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "linked mentions nochange-rebuttal"],
+      ["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "linked mentions retro-thread"],
       { cwd: linked, env: gitEnv, encoding: "utf8" }
     ).trim();
     execFileSync(git!, ["update-ref", "--no-deref", "HEAD", commit], {
@@ -1937,7 +1947,7 @@ test.skipIf(withoutBwrap || gitMissing).each(["common", "linked"] as const)(
       `UNKNOWN git: cannot read the log or the refs of ${metadata} (linked worktree metadata is unsupported)`
     );
     expect(out).toContain("hits: 0");
-    expect(out).not.toContain("linked mentions nochange-rebuttal");
+    expect(out).not.toContain("linked mentions retro-thread");
   }
 );
 
@@ -1945,10 +1955,10 @@ const GIT_TERMS = [
   {
     kind: "case",
     own: false,
-    text: "nochange-rebuttal",
-    pattern: /nochange-rebuttal/g,
-    literals: ["nochange-rebuttal"],
-    width: "nochange-rebuttal".length,
+    text: "retro-thread",
+    pattern: /retro-thread/g,
+    literals: ["retro-thread"],
+    width: "retro-thread".length,
     needsFollowing: false,
   },
 ];
@@ -1974,7 +1984,7 @@ function gitCopyFixture(work: string) {
   const value = fixtureSecret("git");
   const commit = execFileSync(
     git!,
-    ["commit-tree", tree, "-m", `commit mentions nochange-rebuttal ${value}`],
+    ["commit-tree", tree, "-m", `commit mentions retro-thread ${value}`],
     { cwd: repo, env: gitEnv, encoding: "utf8" }
   ).trim();
   execFileSync(git!, ["update-ref", "refs/heads/main", commit], { cwd: repo, env: gitEnv });
@@ -2037,7 +2047,7 @@ test.skipIf(gitMissing)(
       expect.objectContaining({
         channel: "git",
         where: `${repo} (log)`,
-        text: "nochange-rebuttal",
+        text: "retro-thread",
       }),
     ]);
     expect(readdirSync(fixture.scratch)).toEqual([]);
@@ -2047,7 +2057,7 @@ test.skipIf(gitMissing)(
 test.skipIf(gitMissing)("git directory transport preserves Unicode reference names", () => {
   const fixture = gitCopyFixture(path.join(works.gitBudgets, "unicode"));
   const { repo } = fixture.repository;
-  execFileSync(git!, ["update-ref", "refs/tags/café-nochange-rebuttal", "HEAD"], {
+  execFileSync(git!, ["update-ref", "refs/tags/café-retro-thread", "HEAD"], {
     cwd: repo,
     env: fixture.gitEnv,
   });
@@ -2056,8 +2066,8 @@ test.skipIf(gitMissing)("git directory transport preserves Unicode reference nam
   scanGitRepository(fixture.repository, GIT_TERMS, GIT_COPY_LIMITS, fixture.scratch);
   expect(unknowns.slice(before)).toEqual([]);
   expect(hits.slice(beforeHits)).toEqual([
-    expect.objectContaining({ channel: "git", where: `${repo} (log)`, text: "nochange-rebuttal" }),
-    expect.objectContaining({ channel: "git", where: `${repo} (refs)`, text: "nochange-rebuttal" }),
+    expect.objectContaining({ channel: "git", where: `${repo} (log)`, text: "retro-thread" }),
+    expect.objectContaining({ channel: "git", where: `${repo} (refs)`, text: "retro-thread" }),
   ]);
   expect(readdirSync(fixture.scratch)).toEqual([]);
 });
@@ -2096,7 +2106,7 @@ for (const bound of ["bytes", "entries"] as const) {
         if (position === "below") {
           expect(unknowns.slice(before)).toEqual([]);
           expect(hits.slice(beforeHits)).toEqual([
-            expect.objectContaining({ channel: "git", text: "nochange-rebuttal" }),
+            expect.objectContaining({ channel: "git", text: "retro-thread" }),
           ]);
         } else {
           const reason = bound === "bytes" ? "copy byte limit reached" : "copy entry limit reached";
@@ -2148,7 +2158,7 @@ test.skipIf(gitMissing).each(["bytes", "entries"] as const)(
     const first = gitCopyFixture(path.join(work, "first"));
     const second = gitCopyFixture(path.join(work, "second"));
     const file = path.join(work, "note.txt");
-    writeFileSync(file, "ordinary file mentions nochange-rebuttal\n");
+    writeFileSync(file, "ordinary file mentions retro-thread\n");
     const before = unknowns.length;
     const beforeHits = hits.length;
     scanFile(fileBelow(work, ["note.txt"]), "tree", GIT_TERMS);
@@ -2173,7 +2183,7 @@ test("dotdot does not pop a component absent from the recorded view", () => {
   const run = runIn(work, {});
   const held = path.join(work, "held");
   mkdirSync(held);
-  writeFileSync(path.join(held, "notes.md"), "this label is nochange-rebuttal\n");
+  writeFileSync(path.join(held, "notes.md"), "this label is retro-thread\n");
   symlinkSync(`/absent-root/..${held}/notes.md`, path.join(run, "cwd", "escape"));
   symlinkSync(`/proc/..${held}/notes.md`, path.join(run, "cwd", "via-proc"));
   viewFile(work, run, [held]);

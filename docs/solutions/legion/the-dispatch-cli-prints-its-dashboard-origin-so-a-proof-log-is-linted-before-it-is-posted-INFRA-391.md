@@ -7,7 +7,7 @@ tags:
   - live-proof
   - dispatch-cli
 date: 2026-10-26
-status: active
+status: superseded in part by INFRA-8556 — check-private-names.sh no longer refuses a Tailscale MagicDNS host, and the Dispatch origin is no private name, so a proof log that carries it needs no replacement host; running the check on a comment before posting it, and deleting one that slipped through, stand for the names the check still refuses
 module: .github/scripts/check-private-names.sh
 related_issues:
   - "INFRA-391"

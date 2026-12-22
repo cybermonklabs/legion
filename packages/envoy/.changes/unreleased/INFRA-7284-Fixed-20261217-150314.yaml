@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  An issue's references read (`GET /api/v1/issues/{key}/references` and its `/api/v2` form) reads
+  the blocks of the issue's own comments, messages and asks item by item under every plan, where a
+  custom plan could read the whole of `comment_blocks` by a sequential scan. On production's
+  database the planner costed one issue's comments at 42 blocks each where they hold about 3, and
+  read all 3.8 million rows: 967 ms of the in statement's 1,971 ms. Postgres plans the first five
+  runs of a prepared statement custom, so the first reads of a large issue on each new pooled
+  connection passed the 2 s bound and answered `503 REFERENCES_TIMEOUT`. The answer is the same for
+  every reader.
+time: 2026-12-17T15:03:14Z
+custom:
+    Issue: INFRA-7284

@@ -51,7 +51,7 @@ func TestEachStandaloneReadOfTheStoreOpensReadOnlyAndReadsNoID(t *testing.T) {
 			return err
 		}},
 		{name: "SessionConflicts", run: func(ctx context.Context, s *Store) error {
-			_, err := s.SessionConflicts(ctx, "legion")
+			_, err := s.SessionConflicts(ctx, "legion", "LEGION", time.Now().UTC())
 			return err
 		}},
 		{name: "IssueReleaseStop", run: func(ctx context.Context, s *Store) error {
@@ -73,10 +73,6 @@ func TestEachStandaloneReadOfTheStoreOpensReadOnlyAndReadsNoID(t *testing.T) {
 		}},
 		{name: "Boots", run: func(ctx context.Context, s *Store) error {
 			_, _, err := s.Boots(ctx, "legion")
-			return err
-		}},
-		{name: "EveryClaimOfProject", run: func(ctx context.Context, s *Store) error {
-			_, err := s.EveryClaimOfProject(ctx, "legion")
 			return err
 		}},
 		{name: "LiveClaims", run: func(ctx context.Context, s *Store) error {
@@ -103,8 +99,8 @@ func TestEachStandaloneReadOfTheStoreOpensReadOnlyAndReadsNoID(t *testing.T) {
 			_, _, err := s.GrantClaim(ctx, "legion", "LEGION-208", "LEGION-208", "ses-1")
 			return err
 		}},
-		{name: "ClaimsPage", run: func(ctx context.Context, s *Store) error {
-			_, _, err := s.ClaimsPage(ctx, "legion", "", ClaimsPageLimit)
+		{name: "ShownClaimsPage", run: func(ctx context.Context, s *Store) error {
+			_, _, err := s.ShownClaimsPage(ctx, "legion", "LEGION", time.Now().UTC(), "", ClaimsPageLimit)
 			return err
 		}},
 		{name: "StuckPodResumes", run: func(ctx context.Context, s *Store) error {

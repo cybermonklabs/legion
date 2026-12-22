@@ -27,17 +27,16 @@ import (
 // what that build leaves. A build before the deleted mark removes a document of an issue that
 // nobody wrote in, and that removal deletes the row. Such a build from before document nodes
 // writes no document node and states none gone. Such a build from document nodes on, such as the
-// newest release CI's dispatch-two-builds job pairs this tree with, writes a document's node in
-// the transaction that makes its row and states it gone in the one that removes it. This build's
-// delete keeps the row and marks it deleted, and states nothing of the node (api's
-// deleteArtifactAs), and so does the delete of a build of the deleted mark, such as this tree
-// built as the previous build in the merge group's dispatch-two-builds-same. That build removes no
-// row, so beside it the orders of a removal have nothing to order and skip, and the delete's row
-// covers the pairing.
+// newest release dispatch_twobuild_previous_test pairs this tree with, writes a document's node in
+// the transaction that makes its row and states it gone in the one that removes it. This build
+// removes such a document the same way, deleting the row and stating its node gone (api's
+// removeArtifact), and so does this tree built as the previous build in
+// dispatch_twobuild_same_test. A build of the deleted mark keeps the row, marks it deleted and
+// states nothing of the node. That build removes no row, so beside it the orders of a removal
+// have nothing to order and skip, and this build's own removal covers the pairing.
 //
-// So this build's delete leaves the census nothing to name beside any of the three: the node stays
-// live behind the row the delete marked, as a deleted comment's node stays behind its row, and
-// every read of the node reads the row's mark beside it.
+// So this build's removal leaves the census nothing to name beside any of the three: the row goes
+// and its node is stated gone in one transaction, so no live node stands behind no row.
 //
 // Beside a build that writes no node, the orders of the previous build's removal and a create
 // that a roll can mix leave a node the census has to name, each with its cure:
@@ -80,17 +79,19 @@ import (
 // waited for: the first order's node is gone and named orphaned by no census, the second's and
 // third's live, and once the previous build stops the census names no project row or node at all.
 //
-// The delete's row has its control in this build's delete stating the node gone, as the removal
-// before it did: the node then reads gone behind the row the delete marked. Each order beside a
-// build that writes no node has its control too. The third order's is both of this build's passes
-// taken out - the tick's object pass out of docs' ReconcileBlockIndex and backfillObjectNodes out
-// of graphcensus's BackfillAsks - after which the census names the row gone for as long as the
-// test waits. The first's is this file run in a tree from before document nodes, where that tree's
-// removal states nothing gone and the census prints no orphaned field, so it fails at its first
-// census. The second's is the gone step taken out of this build's create (api's storeArtifact): the
-// node then keeps the removed row's live statement, and the census names the new row gone.
+// The removal's row fails where this build's removal leaves the row standing, writes a delete
+// mark, or leaves the node live. Each order beside a build that writes no node has its control.
+// The third order's is both of this build's passes taken out - the tick's object pass out of docs'
+// ReconcileBlockIndex and backfillObjectNodes out of graphcensus's BackfillAsks - after which the
+// census names the row gone for as long as the test waits. The first's is this file run in a tree
+// from before document nodes, where that tree's removal states nothing gone and the census prints
+// no orphaned field, so it fails at its first census. The second's is the gone step taken out of
+// this build's create (api's storeArtifact): the node then keeps the removed row's live statement,
+// and the census names the new row gone.
 func TestTwoBuildsLeaveADocumentsNodeTheCensusNamesAndItsCureClears(t *testing.T) {
+	t.Parallel()
 	builds := newTwoBuilds(t)
+	dispatchSlots.reserve(t, 2)
 	builds.startPrevious(t, nil)
 	removal := previousDocumentRemoval(t, builds)
 	t.Logf("the %s's delete of a document nobody wrote in %s", builds.previousName(), removal)
@@ -101,11 +102,11 @@ func TestTwoBuildsLeaveADocumentsNodeTheCensusNamesAndItsCureClears(t *testing.T
 	current.createProject(t, project, "Two builds' document nodes")
 	issue, _ := createDocument(t, current, project, "Documents two builds remove and make", "The spec.\n")
 	// skipBesideADelete skips an order of a removal by the previous build where that build's
-	// delete keeps the row, as this build's does.
+	// delete keeps the row, as a release of the marked delete does.
 	skipBesideADelete := func(t *testing.T) {
 		t.Helper()
 		if removal == deleteKeepsTheRow {
-			t.Skipf("the %s deletes a document as this build does: it keeps the row, marks it deleted and leaves its node live. It removes no row, so no order of a removal by it and a create leaves the census anything to name. The row \"this build deletes a document, and its row and its live node stay\" covers this pairing.",
+			t.Skipf("the %s deletes a document by keeping the row, marking it deleted and leaving its node live. It removes no row, so no order of a removal by it and a create leaves the census anything to name.",
 				builds.previousName())
 		}
 	}
@@ -136,12 +137,22 @@ func TestTwoBuildsLeaveADocumentsNodeTheCensusNamesAndItsCureClears(t *testing.T
 		requireIncompleteLinesNaming(t, runTwoBuildStoreCensus(t, builds), document.ref, orphaned)
 	})
 
-	t.Run("this build deletes a document, and its row and its live node stay", func(t *testing.T) {
-		deleted := makeTypedDocument(t, current, builds.currentName(), issue, "Deleted here.md")
-		removeTypedDocument(t, current, builds.currentName(), deleted)
-		requireDocumentMarkedDeleted(t, builds, deleted.id)
-		requireDocumentNodeState(t, builds, deleted.ref, graphstore.StateLive)
-		requireIncompleteLinesNaming(t, runTwoBuildStoreCensus(t, builds), deleted.ref)
+	t.Run("this build removes an untouched document, its row goes and its node is stated gone", func(t *testing.T) {
+		removed := makeTypedDocument(t, current, builds.currentName(), issue, "Removed here.md")
+		removeTypedDocument(t, current, builds.currentName(), removed)
+		var row, marked bool
+		if err := builds.database.Pool.QueryRow(context.Background(), `
+			select exists (select 1 from artifacts where id = $1::uuid),
+			       exists (select 1 from artifact_deletions where artifact_id = $1::uuid)
+		`, removed.id).Scan(&row, &marked); err != nil {
+			t.Fatalf("read the row of %s: %v", removed.id, err)
+		}
+		if row || marked {
+			t.Fatalf("after this build's delete of the untouched document %s its row stands %t and artifact_deletions holds it %t, want neither: this build removes the row and writes no delete mark",
+				removed.id, row, marked)
+		}
+		requireDocumentNodeState(t, builds, removed.ref, graphstore.StateGone)
+		requireIncompleteLinesNaming(t, runTwoBuildStoreCensus(t, builds), removed.ref)
 	})
 
 	t.Run("the previous build removes this build's document and this build makes it again", func(t *testing.T) {
@@ -237,11 +248,11 @@ const (
 	// removalWritesNoNode is a build before document nodes: it removes the row and leaves no
 	// node.
 	removalWritesNoNode documentRemoval = "removes the row and states no node"
-	// removalStatesNodeGone is a build from document nodes until the deleted mark: it removes the
-	// row and states its node gone.
+	// removalStatesNodeGone is a build from document nodes until the marked delete, and this
+	// build, which has no marked delete: it removes the row and states its node gone.
 	removalStatesNodeGone documentRemoval = "removes the row and states its node gone"
-	// deleteKeepsTheRow is a build of the deleted mark, as this one is: it keeps the row, marks it
-	// deleted and states nothing of its node.
+	// deleteKeepsTheRow is a release of the marked delete: it keeps the row, marks it deleted and
+	// states nothing of its node.
 	deleteKeepsTheRow documentRemoval = "keeps the row, marks it deleted and leaves its node live"
 )
 
@@ -302,16 +313,6 @@ func documentRow(t *testing.T, builds *twoBuilds, id string) (stands, marked boo
 	return stands, marked
 }
 
-// requireDocumentMarkedDeleted fails unless the row of the document id stands, marked deleted, as
-// this build's delete leaves it.
-func requireDocumentMarkedDeleted(t *testing.T, builds *twoBuilds, id string) {
-	t.Helper()
-	if stands, marked := documentRow(t, builds, id); !stands || !marked {
-		t.Errorf("after this build's delete the row of document %s stands %t and is marked deleted %t, want it kept and marked",
-			id, stands, marked)
-	}
-}
-
 // noDocumentNode is what documentNodeState reads for an address the store holds no node at.
 const noDocumentNode = "(no node)"
 
@@ -347,16 +348,19 @@ func awaitThisBuildsCure(t *testing.T, builds *twoBuilds, ref string) {
 	t.Helper()
 	deadline := time.Now().Add(3*docs.BlockIndexReconcileInterval + 30*time.Second)
 	for {
-		census := runTwoBuildStoreCensus(t, builds)
 		held := documentNodeState(t, builds, ref)
-		if held == graphstore.StateLive && len(incompleteLines(census)) == 0 {
-			return
+		expired := time.Now().After(deadline)
+		if held == graphstore.StateLive || expired {
+			census := runTwoBuildStoreCensus(t, builds)
+			if held == graphstore.StateLive && len(incompleteLines(census)) == 0 {
+				return
+			}
+			if expired {
+				t.Fatalf("this build left the node of %s %s and the census naming %q after a wait of %s, with no backfill run: neither the block-index tick's object pass nor the decisions step's phase 1 cured it",
+					ref, held, incompleteLines(census), 3*docs.BlockIndexReconcileInterval+30*time.Second)
+			}
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("this build left the node of %s %s and the census naming %q after a wait of %s, with no backfill run: neither the block-index tick's object pass nor the decisions step's phase 1 cured it",
-				ref, held, incompleteLines(census), 3*docs.BlockIndexReconcileInterval+30*time.Second)
-		}
-		time.Sleep(5 * time.Second)
+		time.Sleep(time.Second)
 	}
 }
 

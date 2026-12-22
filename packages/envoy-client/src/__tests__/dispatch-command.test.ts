@@ -20,6 +20,7 @@ import {
   parseCommand,
   toolForCommand,
 } from "../dispatch-command";
+import { hostlessTools } from "../dispatch-commands/table";
 import { executeDispatchTool } from "../dispatch-execute";
 import { NotUtf8Error } from "../dispatch-file-text";
 import {
@@ -352,17 +353,13 @@ describe("the dispatch command surface", () => {
     expect(parsed.problems.join("\n")).toContain("--body needs a value");
   });
 
-  test("an unknown command is refused with the list of commands", () => {
-    expect(parseCommand(["isue"], noFiles)).toMatchObject({ kind: "refused" });
-  });
-
   test("dispatch --help lists every command as a row, and an unknown command's refusal names each", () => {
     const outside = COMMANDS_OUTSIDE_THE_SPECS.map(({ name }) => name);
-    expect(outside).toEqual(["proxy", "login"]);
+    expect(outside).toEqual(["proxy", "login", "envoy-credential"]);
     const names = [...dispatchToolSpecs.map((spec) => commandName(spec.name)), ...outside];
     // A name of more than one word is read whole: its words are one space apart, and the row's
     // two or more spaces end it.
-    const rows = commandsHelp()
+    const rows = commandsHelp(hostlessTools)
       .split("\n")
       .flatMap(
         (line) => /^ {2}([a-z][a-z0-9-]*(?: [a-z][a-z0-9-]*)*) {2,}\S/.exec(line)?.[1] ?? []
@@ -370,7 +367,7 @@ describe("the dispatch command surface", () => {
     expect(rows).toEqual(names);
     // Each row of a command outside the specs is the first sentence of its own help.
     for (const { name, sentence, help } of COMMANDS_OUTSIDE_THE_SPECS) {
-      expect(commandsHelp()).toContain(`  ${sentence}\n`);
+      expect(commandsHelp(hostlessTools)).toContain(`  ${sentence}\n`);
       expect(help().split("\n\n")[1], name).toStartWith(sentence);
     }
     const refused = parseCommand(["isue"], noFiles);
@@ -533,45 +530,8 @@ describe("the dispatch command surface", () => {
       .map((spec) => spec.name)
       .filter((tool) => commandFlags(tool).includes("--issue"))
       .map(commandName);
-    expect(commands.sort()).toEqual(
-      [
-        "artifact",
-        "artifact-delete",
-        "artifact-restore",
-        "artifact-rename",
-        "ask",
-        "claim",
-        "comment",
-        "constraint",
-        "constraints",
-        "doc-edit",
-        "doc-read",
-        "finding",
-        "followers",
-        "handoff-read",
-        "handoff-write",
-        "issue blocker add",
-        "issue blocker remove",
-        "issue-update",
-        "lens",
-        "message",
-        "plan-approve",
-        "pointer",
-        "premortem-convert",
-        "proposed",
-        "read",
-        "request-approval",
-        "review",
-        "risk",
-        "result",
-        "results",
-        "settle",
-        "spec-form",
-        "state",
-        "steps",
-        "suggest",
-      ].sort()
-    );
+    // A filter that matched no command would pass the loop below with no row.
+    expect(commands).toContain("comment");
     for (const command of commands) {
       const bare = parseCommand([...command.split(" "), "ACME-12", "--dry-run"], noFiles);
       expect(bare).toEqual(

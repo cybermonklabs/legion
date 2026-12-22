@@ -46,6 +46,7 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/hosttool"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
@@ -168,7 +169,7 @@ func newE2ERig(t *testing.T) *e2eRig {
 	rig.issuer = e2eStartIssuer(t, rig.atServed, rig.atCanonical)
 	rig.dispatchBin = os.Getenv(e2eDispatchBinEnv)
 	if rig.dispatchBin == "" {
-		rig.dispatchBin = cmdtest.Build(t, "envoy-dispatch")
+		rig.dispatchBin = cmdtest.Build(t, "envoy-dispatch", serverTag)
 	}
 	t.Logf("envoy-dispatch: %s; sign-in issuer: %s", rig.dispatchBin, rig.issuer)
 	return rig
@@ -609,8 +610,25 @@ func (s *e2eServer) servedSignIn(t *testing.T) ([]e2eObservation, *http.Cookie) 
 // presenting token, each call signing a fresh proof whose htu is that URL.
 func e2eProof(t *testing.T, caller *ciphertokentest.Caller, origin, token string) http.Header {
 	t.Helper()
-	signed := caller.Signed(t, http.MethodGet, origin+"/api/v1/whoami", token)
-	return http.Header{"Authorization": {signed.Header.Get("Authorization")}, "Dpop": {signed.Header.Get("DPoP")}}
+	return signedProof(t, caller, http.MethodGet, origin+"/api/v1/whoami", token)
+}
+
+// e2eDispatchCLI is the bun that runs the dispatch command and the bin/dispatch.ts it runs: the
+// one e2eDispatchCLIEnv names, or this checkout's where it names none.
+func e2eDispatchCLI(t *testing.T) (bun, cli string) {
+	t.Helper()
+	cli = os.Getenv(e2eDispatchCLIEnv)
+	if cli == "" {
+		var err error
+		if cli, err = filepath.Abs("../../../envoy-client/bin/dispatch.ts"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bun, err := hosttool.Path("bun")
+	if err != nil {
+		t.Fatalf("bun runs the dispatch command: %v", err)
+	}
+	return bun, cli
 }
 
 // servedProofs are c-l-served (4)'s broker-token requests, each GET /api/v1/whoami with the
@@ -981,13 +999,14 @@ func TestServedAddressesLive(t *testing.T) {
 		})
 	})
 
-	// A document socket carries a person's edits on the session cookie alone, so at a former
-	// address it is a cookie write too: R1 refuses every cookie write there, and a page at a former
-	// address writes as no one. The socket at the served address is the control: the same dial,
-	// cookie and document there are admitted read-write, so a refusal at the former address is the
-	// fence and not a broken dial. The socket reads no Authorization header: one beside the cookie
-	// leaves it the cookie's write, as a write that carries the header is not (an HTTP write with a
-	// header the server cannot read is 401), and the former address refuses it too.
+	// A document socket can carry a person's edits on the session cookie, so at a former address
+	// it is a cookie write too: R1 refuses every cookie write there, and a page at a former address
+	// writes as no one. The socket at the served address is the control: the same dial, cookie and
+	// document there are admitted read-write, so a refusal at the former address is the fence and
+	// not a broken dial. The socket reads no Authorization header that is not a broker-issued
+	// token's DPoP presentation: a Basic one beside the cookie leaves it the cookie's write, as a
+	// write that carries the header is not (an HTTP write with a header the server cannot read is
+	// 401), and the former address refuses it too.
 	t.Run("c-l-served (7) a document socket at the former address writes as no one", func(t *testing.T) {
 		requireSession(t)
 		const title = "Edited through a document socket"
@@ -1135,17 +1154,7 @@ func TestServedAddressesLive(t *testing.T) {
 		requireSession(t)
 		server.seed(t, title)
 		key := server.issues[title]
-		cli := os.Getenv(e2eDispatchCLIEnv)
-		if cli == "" {
-			var err error
-			if cli, err = filepath.Abs("../../../envoy-client/bin/dispatch.ts"); err != nil {
-				t.Fatal(err)
-			}
-		}
-		bun, err := exec.LookPath("bun")
-		if err != nil {
-			t.Fatalf("bun runs the dispatch command: %v", err)
-		}
+		bun, cli := e2eDispatchCLI(t)
 		// The pod's /etc/hosts is not writable, so the command reaches each example host through
 		// an HTTP CONNECT proxy (HTTPS_PROXY, which Bun's fetch honours) that takes every
 		// *.example.test:443 to the front door, and trusts the run's CA (NODE_EXTRA_CA_CERTS).

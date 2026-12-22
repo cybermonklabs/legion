@@ -18,7 +18,8 @@ package main
 //   - {"op":"unsub","sid":<int>} ends that subscription;
 //   - {"op":"pub","subject":<s>,"data":<base64>} publishes data on s, which must be the receipt
 //     subject of a frame this socket forwarded in the last relaySocketReplyWindow and data one of
-//     the relay's reply words (received, progress, done, nak), else
+//     the relay's reply words (received, progress, done, nak), a refusal's class that parses
+//     (parseRelayRefusedClass) or a refusal summary that parses (parseRelayRefusalSummary), else
 //     {"op":"err","code":"publish_not_granted"};
 //   - the server's {"op":"msg","sid":…,"subject":…,"reply":…,"headers":{…},"data":<base64>} is
 //     one relay frame, its headers always present as nats.Header in JSON (each name as NATS carries
@@ -660,10 +661,11 @@ func (socket *relaySocket) unsubscribe(frame relayClientFrame) {
 }
 
 // publish takes a pub: a receipt of a frame this socket forwarded, whose body is one of the
-// relay's reply words (relayReplyReceived, Progress, Done, Nak; the relay ignores any other),
-// published on the sockets' connection and flushed before the reader reads on. A pub of another
-// subject or another body is refused publish_not_granted, so a client publishes nothing but
-// receipts, each a word long.
+// relay's reply words (relayReplyReceived, Progress, Done, Nak), a refusal's class that parses
+// (parseRelayRefusedClass) or a refusal summary that parses (parseRelayRefusalSummary), the
+// replies the relay reads and no other, published on the sockets' connection and flushed before
+// the reader reads on. A pub of another subject or another body is refused publish_not_granted, so
+// a client publishes nothing but receipts.
 func (socket *relaySocket) publish(frame relayClientFrame) {
 	if !socket.forwarded(frame.Subject) || !relayReceiptBody(frame.Data) {
 		socket.refuse(nil, relayErrPublishNotGranted)
@@ -680,13 +682,18 @@ func (socket *relaySocket) publish(frame relayClientFrame) {
 }
 
 // relayReceiptBody reports whether data is one of the replies the owning relay reads (onReply),
-// read as onReply reads it.
+// read as onReply reads it: a reply word, or a refusal summary or a refusal's class by the same
+// parse.
 func relayReceiptBody(data []byte) bool {
 	switch string(bytes.TrimSpace(data)) {
 	case relayReplyReceived, relayReplyProgress, relayReplyDone, relayReplyNak:
 		return true
 	}
-	return false
+	if _, summary := parseRelayRefusalSummary(data); summary {
+		return true
+	}
+	_, class := parseRelayRefusedClass(data)
+	return class
 }
 
 // forward takes one message of a subscription, on the subscription's own goroutine: a relay frame
@@ -717,8 +724,10 @@ func (socket *relaySocket) forward(sid int64, msg *nats.Msg) {
 // a repository gap mark (relayHeaderGap), is answered nak, so the relay that sent it delivers it
 // again after the nak delay, when this replica may have the answer, and re-marks the session's gap
 // itself (onReply); neither is counted, since it is not yet withheld for good, and a done would clear
-// a gap mark on a frame that never reached the client. Every other is answered done, so the relay
-// acknowledges its message undelivered, and counted under reason. A frame no relay sent has a receipt
+// a gap mark on a frame that never reached the client. Every other is answered done with the
+// Envoy-Relay-Withheld header (relayHeaderWithheld), so the relay acknowledges its message
+// undelivered and sends it no receipt, and counted under reason. A relay of an earlier release
+// reads the word done alone and acknowledges it as before. A frame no relay sent has a receipt
 // no relay awaits, and that answer reaches nobody. A frame withheld for want of an answer is logged
 // only when it starts a run of them (unknownNaks): the relay delivers it again at each nak, 1 s
 // rising to 30 s apart, for as long as this replica has no fresh answer.
@@ -742,7 +751,12 @@ func (socket *relaySocket) withhold(msg *nats.Msg, subject string, verdict frame
 	}
 	// The sockets' connection keeps no reconnect buffer (bus.Connect), so nats.go refuses this
 	// publish at once while it reconnects; the line names the reconnect (bus.Reconnecting).
-	if err := socket.sockets.client.Connection().Publish(msg.Reply, []byte(answer)); err != nil {
+	reply := nats.NewMsg(msg.Reply)
+	reply.Data = []byte(answer)
+	if answer == relayReplyDone {
+		reply.Header.Set(relayHeaderWithheld, "true")
+	}
+	if err := socket.sockets.client.Connection().PublishMsg(reply); err != nil {
 		socket.sockets.logger.Warn("listener: the relay socket could not answer a frame it withheld; the relay sends it again",
 			slog.String("session_id", socket.session), slog.String("error", bus.Reconnecting(err).Error()))
 	}

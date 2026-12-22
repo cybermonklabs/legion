@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // An ask block a session writes just before its issue closes - inside the settle delay, so no
@@ -232,9 +233,9 @@ func TestTwoCreditedWritersBothSurviveACrashRestart(t *testing.T) {
 // An issue's close reaches its rooms on the room-sync lane (issueOpenChanged), whose context the
 // pool tracks as one caller holding at most one connection. Every closing document still records
 // its latest edit source and releases its state, however many documents the issue has.
+//
+//nolint:paralleltest // it sets the whole process's GOMAXPROCS to 4 and then to 16 for its subtests (runtime.GOMAXPROCS).
 func TestClosingAnIssueOnATrackedContextPersistsEveryDocumentsCredit(t *testing.T) {
-	// Not parallel: it sets the whole process's GOMAXPROCS to 4 and then to 16 for its subtests
-	// (runtime.GOMAXPROCS).
 	for _, procs := range []int{4, 16} {
 		t.Run(fmt.Sprintf("GOMAXPROCS=%d", procs), func(t *testing.T) {
 			defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(procs))
@@ -250,7 +251,7 @@ func TestClosingAnIssueOnATrackedContextPersistsEveryDocumentsCredit(t *testing.
 				t.Fatalf("close the documents' issue: %v", err)
 			}
 			// What the room-sync lane hands it (roomSync.register).
-			service.issueOpenChanged(store.WithTransactionTracking(ctx), "DOC-1")
+			service.issueOpenChanged(poolguard.WithTransactionTracking(ctx), "DOC-1")
 
 			var persisted int
 			if err := database.Pool.QueryRow(ctx, `
@@ -405,9 +406,8 @@ func TestABrowserEditQueuedBehindAnOpenVersionIsNotCreditedAgainAfterAReopen(t *
 	agent := model.Actor{Kind: "session", ID: "agent-session"}
 	delta := model.Actor{Kind: "session", ID: "delta-session"}
 
-	// Carol connects before the transaction takes the document's locks: a socket's token step reads
-	// the document's count of deletes under its advisory lock, so a page that connects while a
-	// transaction holds it waits for that transaction.
+	// Carol connects before the transaction takes the document's locks, so the one thing of hers
+	// the locks hold back is the durable append of her edit below.
 	carol := connectBrowser(t, httpServer.URL, artifactID, "carol")
 
 	// Hold the document's locks, in their order, for the whole agent transaction, from before
@@ -611,9 +611,8 @@ func TestATwoPeerBrowserEditQueuedBehindAnOpenVersionIsNotCreditedAgainAfterAReo
 
 	carol := connectBrowser(t, httpServer.URL, artifactID, "carol")
 	editAsBrowser(t, service, artifactID, carol, "# Decision\n\nContext.\n\nCarol's paragraph.\n")
-	// Dave connects before the transaction takes the document's lock: a socket's token step reads the
-	// document's count of deletes under that lock, so a page that connects while a transaction holds
-	// it waits for that transaction.
+	// Dave connects before the transaction takes the document's lock, so the one thing of his the
+	// lock holds back is the durable append of his edit below.
 	daveBrowser := connectBrowser(t, httpServer.URL, artifactID, "dave")
 
 	// Hold the document's advisory lock for the whole agent transaction, as ApplyOps does for a
@@ -757,7 +756,7 @@ func TestAnUploadsFullReleaseClearsTheDurableRowOfAPendingAuthorItWasNeverCredit
 	`, artifactID, nextNumber, "First.\n\nSecond, uploaded.\n", []model.Actor{uploader}); err != nil {
 		t.Fatalf("insert the upload's version row: %v", err)
 	}
-	ledger.WroteVersion(artifactID, model.Version{Number: nextNumber, Authors: []model.Actor{uploader}}, "First.\n\nSecond, uploaded.\n")
+	ledger.WroteVersion(artifactID, model.Version{Number: nextNumber, Authors: []model.Actor{uploader}})
 	if err := ledger.Commit(ctx); err != nil {
 		t.Fatalf("commit the upload transaction: %v", err)
 	}
@@ -820,7 +819,7 @@ func TestAnUploadsFullReleaseKeepsABrowserEditCreditedWhileItsTransactionWasOpen
 	`, artifactID, nextNumber, "First.\n\nSecond, uploaded.\n", []model.Actor{uploader}); err != nil {
 		t.Fatalf("insert the upload's version row: %v", err)
 	}
-	ledger.WroteVersion(artifactID, model.Version{Number: nextNumber, Authors: []model.Actor{uploader}}, "First.\n\nSecond, uploaded.\n")
+	ledger.WroteVersion(artifactID, model.Version{Number: nextNumber, Authors: []model.Actor{uploader}})
 	if err := ledger.Commit(ctx); err != nil {
 		t.Fatalf("commit the upload transaction: %v", err)
 	}

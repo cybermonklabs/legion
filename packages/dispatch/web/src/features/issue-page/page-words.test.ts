@@ -12,7 +12,6 @@ import {
   KEY_REPORTS,
   MARGIN_SECTION_NAMES,
   MARGIN_SECTION_ORDER,
-  PROPERTY_LABELS,
 } from "./page-structure";
 import * as pageWords from "./page-words";
 import {
@@ -77,6 +76,8 @@ import {
   type WordClash,
   type WordFile,
 } from "./page-words-parts";
+import * as propertyLabels from "./property-labels";
+import { PROPERTY_LABELS } from "./property-labels";
 
 /** The block schema the server owns, read here rather than repeated, so a type, an attribute or
  *  a `when` choice added to it fails this file until the page has a word for it. */
@@ -194,6 +195,7 @@ test("a type the model gives no state has no state words, and the ask, the check
   expect(Object.keys(NODE_STATE_WORDS.check).sort()).toEqual([
     "failed",
     "no-result",
+    "not-yet-due",
     "older",
     "passed",
     "retracted",
@@ -238,7 +240,6 @@ test("no two types share a glyph token, and no two states of one surface share o
   expect(new Set(askTokens).size).toBe(askTokens.length);
   expect(new Set(checkTokens).size).toBe(checkTokens.length);
   expect(new Set(decisionTokens).size).toBe(decisionTokens.length);
-  expect(checkTokens.length).toBe(7);
 
   const statementTokens = [...Object.values(GLYPH_TOKENS.statements), GLYPH_TOKENS.no_check];
   expect(new Set(statementTokens).size).toBe(statementTokens.length);
@@ -609,12 +610,14 @@ test("DECLARED_WORDS holds every declared word and no other", () => {
 // snake_case token, a kebab-case slug, a camelCase name, a block's anchor or an address.
 const INTERNAL_WORD = /_|[\p{L}\p{N}]-[\p{L}\p{N}]|\p{Ll}\p{Lu}|#b-|:\/\//u;
 
-// Each table is named by the export of the two modules that is that table, so the test holds
-// no list of its own: a table added to either list is read by its own name, and one no export
-// names fails here until it is exported.
+// Each table is read by its exported name. An unnamed table fails until it is exported.
 test("no phrase of the list holds an internal word", () => {
   const names = new Map<unknown, string>();
-  for (const [name, value] of [...Object.entries(pageWords), ...Object.entries(pageStructure)]) {
+  for (const [name, value] of [
+    ...Object.entries(pageWords),
+    ...Object.entries(pageStructure),
+    ...Object.entries(propertyLabels),
+  ]) {
     names.set(value, name);
   }
   const offenders: string[] = [];

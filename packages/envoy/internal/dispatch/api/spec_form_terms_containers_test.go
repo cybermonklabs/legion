@@ -11,6 +11,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // termContainers is each place of formContainers, and a decision block, whose options are the
@@ -22,6 +24,50 @@ var termContainers = append(formContainers[:len(formContainers):len(formContaine
 }{"a decision block", func(block string) string {
 	return ":::ask{#which urgency=\"med\" multiple=\"false\"}\nWhich definition does the document keep?\n\n" + block + "\n:::"
 }, true})
+
+// clonedSpecFormTree is newSpecFormTree on a clone of the template of key, which holds the tree
+// under ACME-1 and what extend wrote on it, written once in the test binary by a server of the
+// template's own whose setting names ACME-1. That server's stop settles each document its writes
+// left owed, so the template holds no session. options names the row's own server, whose
+// specRoots is ACME-1.
+func clonedSpecFormTree(t *testing.T, key string, options testServerOptions, extend func(t *testing.T, tree specFormTree)) specFormTree {
+	t.Helper()
+	const root, outside = "ACME-1", "ACME-2"
+	if options.specRoots != root {
+		t.Fatalf("a cloned spec form tree's server names the roots %q, want %s, the template's", options.specRoots, root)
+	}
+	options.store = storetest.OpenFilled(t, storetest.Filled{Key: key, Fill: func(_ context.Context, database *store.Store) error {
+		handler, deps, _, stop := newStoppableTestServer(t, testServerOptions{specRoots: root, store: database})
+		defer stop()
+		tree := seedSpecFormTree(t, handler, database, deps)
+		if tree.outside != outside {
+			t.Fatalf("the top issue outside the root is %s, want %s", tree.outside, outside)
+		}
+		if extend != nil {
+			extend(t, tree)
+		}
+		return nil
+	}})
+	handler, database, deps := newTestServer(t, options)
+	return specFormTree{handler: handler, database: database, deps: deps, root: root, outside: outside}
+}
+
+// leaseListedKey is the issue under the root whose approved spec defines lease in the tree each
+// row of TestASecondDefinitionIsRefusedInEachPlaceOfEachDocumentOfARequest clones.
+const leaseListedKey = "ACME-3"
+
+// leaseListedTree is the tree each row of TestASecondDefinitionIsRefusedInEachPlaceOfEachDocumentOfARequest
+// clones: leaseListedKey, approved, under the root.
+func leaseListedTree(t *testing.T) specFormTree {
+	t.Helper()
+	return clonedSpecFormTree(t, "api spec form tree under ACME-1 whose list holds lease (leaseListedTree)", testServerOptions{specRoots: "ACME-1"}, func(t *testing.T, tree specFormTree) {
+		listed := createFormIssue(t, tree.handler, tree.root, "Defines lease", specWithTerms(termLine("lease", leaseDefinition)))
+		if listed.Key != leaseListedKey {
+			t.Fatalf("the issue that defines lease is %s, want %s", listed.Key, leaseListedKey)
+		}
+		approveFormDocument(t, tree.handler, listed.PrimaryArtifactID)
+	})
+}
 
 // R50: "Dispatch refuses an approval request … that holds a second definition of a term, and it
 // names the term." The class of the rule through the tree that the application reads: lease is a
@@ -44,10 +90,9 @@ func TestASecondDefinitionIsRefusedInEachPlaceOfEachDocumentOfARequest(t *testin
 			underTerms bool
 		}{{"under Terms", true}, {"under another heading", false}} {
 			t.Run(container.name+", "+part.name, func(t *testing.T) {
-				tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
-				listed := createFormIssue(t, tree.handler, tree.root, "Defines lease", specWithTerms(termLine("lease", leaseDefinition)))
-				approveFormDocument(t, tree.handler, listed.PrimaryArtifactID)
-				where := "spec.md version 1 of " + listed.Key
+				t.Parallel()
+				tree := leaseListedTree(t)
+				where := "spec.md version 1 of " + leaseListedKey
 				placed := container.place(second) + "\n"
 				for _, document := range []string{"spec.md", "verification.md", "terms.md"} {
 					spec := "# Spec\n\n:::requirement{#keep}\nDispatch keeps each comment.\n:::\n"

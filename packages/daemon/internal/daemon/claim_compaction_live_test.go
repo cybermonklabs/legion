@@ -156,8 +156,9 @@ type compactPane struct {
 // compaction the endpoint holds past the RPC timeout, every refusal through both doors, the
 // fresh sessions both doors start, and the fresh session that starts a worker whose process is
 // gone, which runs last because it kills the panes the steps before it drive.
+//
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestTheOperatorAndTheControllerCompactAClaimsSessionAndStartItFreshLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
 	r := newClaimCompactionLive(t)
 	r.step("step1-the-panes-run-the-deployments-overlays-and-a-short-session-can-be-compacted", r.overlaysAreTheDeployments)
@@ -352,7 +353,7 @@ func (r *claimCompactionLive) overrides() overrides {
 // The root architect's issue stands in accepting rather than in a worker phase, for the same
 // repair: it has an architect's claim and no phase worker's, and the repair would read the
 // planner a planning issue names, find no claim at all and start one. Accepting is the phase
-// whose role is the architect (phase.RoleFor), where no phase worker runs, so the repair
+// whose role is the architect (the owner's acceptance), where no phase worker runs, so the repair
 // passes over it as it passes over every architect. The issue has no live binding, so
 // admission takes back its seeded slot (record.KeepsSlot, admit's releaseSlots).
 func (r *claimCompactionLive) seed() {
@@ -364,11 +365,11 @@ func (r *claimCompactionLive) seed() {
 	}
 	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		for _, seeded := range r.seededPanes() {
-			if err := r.records.PutIssue(ctx, tx, record.Issue{
+			if _, err := seedIssueAt(ctx, tx, r.records, record.Issue{
 				Key: seeded.issue, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: seeded.issue,
 				Project: r.cfg.Project, Title: seeded.title, Phase: seeded.at, Generation: 1, Status: "in_progress",
 				DispatchStatus: "in_progress", Rank: "U", LastDispatchSeq: 1, HandedOver: true,
-			}); err != nil {
+			}, seeded.at); err != nil {
 				return err
 			}
 		}
@@ -1611,7 +1612,7 @@ func (r *claimCompactionLive) writeOmpProfile() {
 }
 
 // writeOverlays writes the Oh My Pi overlays each pane is told through PI_CONFIG_FILES, in the
-// shape a deployment renders them (docs/kubernetes.md, "Operator configuration"): the operator's
+// shape a deployment renders them (docs/kubernetes/operator-configuration.md, "Operator configuration"): the operator's
 // own, which every pane names first (`runtime.tmux.pi_config_files`, or the pod environment's
 // PI_CONFIG_FILES), then the claim's own (`role_config_files`), and nothing of Legion's after
 // them — Legion writes no overlay at all.

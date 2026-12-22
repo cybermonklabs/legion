@@ -255,7 +255,7 @@ const waitForever = "end=$((SECONDS + 60)); while [ \"$SECONDS\" -lt \"$end\" ];
 // standInBound ends the bounds of a sweep's packs where the row says (end), at a fact of the
 // pack's run, rather than at a time a loaded machine can reach before the stand-in has made its
 // files: each bound the sweep asks for (gitLockSweep.expire) is a testwait.StandInDeadline that
-// passes at end, as the deadline it stands in for passes (docs/testing.md). A bound asked for after
+// passes at end, as the deadline it stands in for passes (docs/testing/the-fixtures-a-test-takes-rather-than-copies.md). A bound asked for after
 // end has passed already.
 type standInBound struct {
 	ended chan struct{}
@@ -306,8 +306,8 @@ func startPass(t *testing.T, s *gitLockSweep, ctx context.Context, first bool, b
 		}
 		select {
 		case <-p.done:
-		case <-time.After(cleanupBeforeDeadline(t)):
-			t.Errorf("the sweep's pass did not return, to 10 s before the test binary's deadline")
+		case <-time.After(cleanupBound(t)):
+			t.Errorf("the sweep's pass did not return before its testwait bound expired")
 		}
 	})
 	return p
@@ -336,9 +336,10 @@ func stoppedLine(s *gitLockSweep, bound time.Duration, ending string) string {
 		s.ws.Clone, bound, procgroup.StopGrace, ending)
 }
 
-// termLatency is how long after the group's SIGTERM a row allows the stand-in's TERM trap to run
-// and read the clock: the trap runs once the shell has been scheduled after its foreground sleep
-// died of the same signal, and $EPOCHREALTIME is a builtin, so no fork stands between.
+// termLatency is how long after the stop's SIGTERM a row allows the stand-in's TERM trap to run
+// and read the clock: the init passes the SIGTERM to the stand-in alone, so the trap runs once its
+// foreground sleep has ended and the shell has been scheduled, and $EPOCHREALTIME is a builtin, so
+// no fork stands between.
 const termLatency = 250 * time.Millisecond
 
 // readEpoch is the time a stand-in wrote to path from $EPOCHREALTIME: seconds, a point, and
@@ -804,6 +805,12 @@ func TestRefPackLeavesARolesPackedRefsLockAfterTheStoppedPackDiedByTerm(t *testi
 		": > "+shellprefix.Literal(ready)+"\n"+waitForever)
 	bound := newStandInBound()
 	s.expire = bound.expire
+	// The stop's grace stands still (graceNow), so only the stand-in's leaving on its SIGTERM ends
+	// it, however long a loaded machine takes to run the trap. On the wall clock the grace's SIGKILL
+	// could come first and end the pack as a death no handler ran for, the case of the rows whose
+	// stand-in ignores SIGTERM, not this one.
+	held := time.Now()
+	s.graceNow = func() time.Time { return held }
 	// The cleanup after the stop reads which files the pack left only once the role's prepare has
 	// answered, the moment the role's git holds the lock the pack's handler let go, however long
 	// the machine takes to get there (beforeLeftovers).
@@ -1485,8 +1492,9 @@ func TestRefPackGuardFollowsNoLink(t *testing.T) {
 // removes every lock the walk answered that no process holds, whatever its age, so the sweep's own
 // removals run over the redirect before the dot-file's write and the pack, and it packs whatever
 // the count; a clock pass would keep every lock a row plants, each younger than its guard. Its one
-// bound over its locks and its pack is shortened to followBound, so a wait of git's ends there.
-// The 64 refs are the count a clock pass packs at, so every pack has refs to prune.
+// bound over its locks and its pack is a stand-in (standInBound) that no clock ends before the real
+// git starts (below). The 64 refs are the count a clock pass packs at, so every pack has refs to
+// prune.
 //
 // The sweep's git is one program in every row, a stand-in that records each start and then runs
 // the real git in its place (recordingRealGit): a row the pass must refuse reads no start, and
@@ -1506,19 +1514,24 @@ func TestRefPackGuardFollowsNoLink(t *testing.T) {
 // lock too, each of which leaves every file the guard reads a regular one.
 //
 // In every row, after the pass, every entry of the place outside is there as it was, by kind and
-// content, and no entry was added there, and the pass returned within fixturegit.OperationBound
-// (ReturnsWithin), the row's watchdog, which holds followBound, the stop's grace
-// (procgroup.StopGrace) and the cleanup after the stop with seconds to spare. Where git runs, a
-// git that opens for reading a fifo the redirect planted waits there for a writer that never
-// comes, until the pass's bound stops it at followBound: git dies of the SIGTERM the pack's init
-// passes on, and the launcher's line says the pack was stopped at its bound of followBound, which
-// ended it with "signal: terminated". Each row where git waits so at every version is in gitWaits,
-// and fails without that line; each row where it waits so at some versions only is in
-// versionWaits, and passes either way, logging which; every other row's git ends on its own, and
-// the row fails where the bound stopped it. A held lock's row is the other kind: git's wait there
-// is its lock timeout, which the pack's command pins (core.packedRefsTimeout=1000,
-// core.filesRefLockTimeout=100) over the -1 the clone's configuration sets, so its pass keeps the
-// lock the test's process holds and ends before followBound, with no line of a stop.
+// content, and no entry was added there, and the pass returned (fixturegit.Returns, which waits as
+// long as a loaded machine takes). Where git runs, a git that opens for reading a fifo the redirect
+// planted waits there for a writer that never comes, until the pass's bound stops it: git dies of
+// the SIGTERM the pack's init passes on, and the launcher's line says the pack was stopped at its
+// bound of followBound, which ended it with "signal: terminated". Each row where git waits so at
+// every version is in gitWaits, and fails without that line; each row where it waits so at some
+// versions only is in versionWaits, and passes either way, logging which. In those rows, and in
+// each row the pass must refuse, the bound ends followBound after the real git starts
+// (endAfterStart), never before: a loaded machine can take seconds over the walk and the start of
+// the pack's init, and a bound that ended in them would stop the pack before git reached its fifo,
+// or before the init passes a stop on. Every other row's git ends on its own, and a loaded machine
+// can take longer than followBound over a whole pass whose git opens no fifo at all, where a stop
+// would read as a git that waited; so only the row's cleanup ends its bound, and a git that waits
+// there holds the pass until fixturegit.Returns gives up and fails the row by name. A held lock's
+// row is one of those: git's wait there is its lock timeout, which the pack's command pins
+// (core.packedRefsTimeout=1000, core.filesRefLockTimeout=100) over the -1 the clone's
+// configuration sets, so its pass keeps the lock the test's process holds and returns, where under
+// -1 nothing would end git's wait.
 func TestRefPackFollowsNoLink(t *testing.T) {
 	t.Parallel()
 	tables := fixturegit.ReftableTables(t)
@@ -1526,6 +1539,8 @@ func TestRefPackFollowsNoLink(t *testing.T) {
 	for _, path := range fixturegit.GitLayout {
 		for _, redirect := range path.Redirects() {
 			refusal := refusalOf(path, redirect)
+			row := fifoRow{path.Name, redirect}
+			clocked := refusal != gitRuns || slices.Contains(gitWaits, row) || slices.Contains(versionWaits, row)
 			t.Run(path.Label()+", "+redirect.String(), func(t *testing.T) {
 				t.Parallel()
 				c := newPackClone(t)
@@ -1535,13 +1550,24 @@ func TestRefPackFollowsNoLink(t *testing.T) {
 				log := &lockedBuffer{}
 				s := c.sweep(log, procRoot(t, os.Getpid()))
 				s.git, s.interval, s.firstBound = git, time.Hour, followBound
+				bound := newStandInBound()
+				s.expire = bound.expire
+				if clocked {
+					endAfterStart(t, bound, started, followBound)
+				}
 				planted := fixturegit.Outside{Objects: c.objects, Tables: tables, Dir: namespaceScratch(t, "")}.Plant(t, c.gitDir, path, redirect)
 				before := fixturegit.Snapshot(t, planted.Outside)
 				what := "the launcher's first pass over " + path.Label() + " (" + path.Source + "), " + redirect.String() + ","
 				var took time.Duration
-				fixturegit.ReturnsWithin(t, planted.FIFO, what, func() { took = firstPass(s) })
+				waitedFor := what + " to return"
+				switch {
+				case redirect == fixturegit.PackedRefsLockHeld || redirect == fixturegit.RefLockHeld:
+					waitedFor += " (only the row's end stops its git, so a git whose wait for the lock the test's process holds the pack's pins do not end holds it)"
+				case !clocked:
+					waitedFor += " (only the row's end stops its git, so a git that waits on a fifo at a row neither gitWaits nor versionWaits names holds it)"
+				}
+				fixturegit.Returns(t, planted.FIFO, waitedFor, bound.end, func() { took = firstPass(s) })
 				fixturegit.RequireUnchanged(t, what, planted.Outside, before)
-				stopped := lineHolding(log, fmt.Sprintf("launcher: the pack of the refs under refs/jj of the clone %q was stopped at its bound of %s ", s.ws.Clone, followBound))
 				switch refusal {
 				case walkRefuses:
 					requireNoStart(t, started, log)
@@ -1560,26 +1586,22 @@ func TestRefPackFollowsNoLink(t *testing.T) {
 					if lineHolding(log, "did not start") {
 						t.Errorf("%s wrote that the pack did not start:\n%s", what, log.String())
 					}
-					row, waitEnded := fifoRow{path.Name, redirect}, stoppedLine(s, followBound, "signal: terminated")
+					waitEnded := stoppedLine(s, followBound, "signal: terminated")
 					switch {
 					case redirect == fixturegit.PackedRefsLockHeld || redirect == fixturegit.RefLockHeld:
 						if !lineHolding(log, "launcher: kept the git lock "+strconv.Quote(planted.Path)+",", "a process of the container holds it open") {
 							t.Errorf("%s wrote no line keeping the lock the test's process holds, so git met no lock of it to wait for:\n%s", what, log.String())
-						}
-						if stopped || took >= followBound {
-							t.Errorf("%s took %s against its bound of %s (stopped there: %t): the pack's pin of git's lock timeout did not end git's wait for the lock:\n%s", what, took, followBound, stopped, log.String())
 						}
 					case slices.Contains(gitWaits, row):
 						if !lineHolding(log, waitEnded) {
 							t.Errorf("%s wrote no line %q: its git did not wait on the fifo %s until the pass's bound stopped it and the SIGTERM ended it; its log:\n%s", what, waitEnded, planted.FIFO, log.String())
 						}
 					case slices.Contains(versionWaits, row):
+						stopped := lineHolding(log, fmt.Sprintf("launcher: the pack of the refs under refs/jj of the clone %q was stopped at its bound of %s ", s.ws.Clone, followBound))
 						if stopped && !lineHolding(log, waitEnded) {
 							t.Errorf("%s had its git stopped at the pass's bound but wrote no line %q; its log:\n%s", what, waitEnded, log.String())
 						}
 						t.Logf("%s had its git wait on the fifo %s until the pass's bound of %s stopped it: %t, which depends on git's version; the pass took %s", what, planted.FIFO, followBound, stopped, took)
-					case stopped:
-						t.Errorf("%s had its git wait until the pass's bound of %s stopped it, at a row neither gitWaits nor versionWaits names; its log:\n%s", what, followBound, log.String())
 					}
 				}
 			})
@@ -1587,14 +1609,46 @@ func TestRefPackFollowsNoLink(t *testing.T) {
 	}
 }
 
-// followBound is the bound of the launcher's first pass in TestRefPackFollowsNoLink's rows
-// (gitLockSweep.firstBound), one bound over its locks and its pack. It leaves 5 s past the 1 s the
-// pinned core.packedRefsTimeout waits for a lock, for the walk, the /proc read and the start of
-// the pack's namespace before it on a loaded machine (a race build under CI's load among them), so
-// a held lock's pin ends git's wait before the bound does; and it and the stop's grace
-// (procgroup.StopGrace) leave 3 s of fixturegit.OperationBound, the row's watchdog, to the cleanup
-// after the stop, which a first pass makes at once.
+// followBound is how long after the real git starts the bound of the launcher's first pass
+// (gitLockSweep.firstBound, one bound over its locks and its pack) ends, in the rows of
+// TestRefPackFollowsNoLink whose git waits on a fifo at some version (gitWaits, versionWaits) and
+// in the rows the pass must refuse (endAfterStart). By then the pack has started and its init
+// passes a stop on to git (PackRefs), so the bound decides only when the pass stops a git that
+// waits: a gitWaits row reads the stop's line whenever it comes, a versionWaits row passes either
+// way, and a refusal row, which starts no git, ends with no stop at all. A git that has not reached
+// its fifo 6 s after it started still ends with the stop's line, so a gitWaits row cannot tell it
+// from one that waited there.
 const followBound = 6 * time.Second
+
+// endAfterStart ends b once after has passed from the moment the stand-in git first writes started
+// (recordingRealGit), which it does as the pack's init starts it, after the init has set up the
+// handlers that pass a stop on to git (PackRefs). So the clock covers git's own run alone, never
+// the walk or the start of the pack's init, which a loaded machine can make take seconds. Where no
+// git starts, nothing here ends b. It reads started every 10 ms until b has ended, which the row's
+// cleanup makes sure of.
+func endAfterStart(t *testing.T, b *standInBound, started string, after time.Duration) {
+	t.Helper()
+	t.Cleanup(b.end)
+	go func() {
+		tick := time.NewTicker(10 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			if body, err := os.ReadFile(started); err == nil && len(body) > 0 {
+				break
+			}
+			select {
+			case <-b.ended:
+				return
+			case <-tick.C:
+			}
+		}
+		select {
+		case <-b.ended:
+		case <-time.After(after):
+			b.end()
+		}
+	}()
+}
 
 // fifoRow is a row of TestRefPackFollowsNoLink: its path, by its name in fixturegit.GitLayout, and
 // its redirect.
@@ -1836,7 +1890,9 @@ func TestRefPackAtTheFirstRoleStartWhereTheDirectoryIsNoWorkspace(t *testing.T) 
 // printed (recordingSaidGit), and the marker's line is in none of that output and in no line the
 // launcher wrote, and the directory beside the marker is unchanged afterwards. A row the walk or
 // the pack's guard refuses starts no git (refusalOf) and holds trivially; every other row must
-// have run git, and the pack's line must say how it exited.
+// have run git, and the pack's line must say how it exited. No row plants a fifo, so no git here
+// waits: the pack runs under a bound only the row's end ends (standInBound), and the row waits for
+// the pass as long as a loaded machine takes over it (fixturegit.Returns).
 //
 // The last row's git is no git: it tries to open each marker path, to write a file beside each,
 // and to unmount each covered root, and prints what it read, its uid and its effective
@@ -1868,6 +1924,8 @@ func TestRefPackReadsNoFileOfARole(t *testing.T) {
 				log := &lockedBuffer{}
 				s := c.sweep(log, procRoot(t, os.Getpid()))
 				s.git = git
+				bound := newStandInBound()
+				s.expire = bound.expire
 				at := path.In(c.gitDir, c.objects)
 				if err := os.RemoveAll(at); err != nil {
 					t.Fatal(err)
@@ -1878,7 +1936,7 @@ func TestRefPackReadsNoFileOfARole(t *testing.T) {
 				}
 				path.Configure(t, c.gitDir)
 				what := "the sweep's clock pass over a link at " + path.Label() + " (" + path.Source + ") to the " + marker.name + " " + map[bool]string{true: "directory", false: "file"}[path.Dir]
-				fixturegit.ReturnsWithin(t, at, what, func() { s.pass(context.Background(), false) })
+				fixturegit.Returns(t, at, what+" to return", bound.end, func() { s.pass(context.Background(), false) })
 				if strings.Contains(log.String(), marker.line) {
 					t.Errorf("%s wrote the line of %s into the launcher's log:\n%s", what, marker.path, log.String())
 				}
@@ -1922,7 +1980,9 @@ func TestRefPackReadsNoFileOfARole(t *testing.T) {
 		log := &lockedBuffer{}
 		s := c.sweep(log, procRoot(t, os.Getpid()))
 		s.git = standInGit(t, script.String())
-		s.pass(context.Background(), false)
+		bound := newStandInBound()
+		s.expire = bound.expire
+		fixturegit.Returns(t, "", "the sweep's clock pass with a git that reads and writes each covered marker itself to return", bound.end, func() { s.pass(context.Background(), false) })
 		exitLine := fmt.Sprintf("launcher: the pack of the refs under refs/jj of the clone %q exited 3: ", s.ws.Clone)
 		if !lineHolding(log, exitLine, fmt.Sprintf("uid=%d", roleUID), "cap=0000000000000000") {
 			t.Errorf("the stand-in did not exit 3 as uid %d with no effective capability; the log:\n%s", roleUID, log.String())

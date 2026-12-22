@@ -1,4 +1,0 @@
-# ctl-lane: remove each sentence that tells an implementer when to add the label of a job the repository holds back from pull requests, or to follow the repository's own documents on those jobs and their labels, whoever wrote it.
-drop packages/daemon/internal/prompts/roles/implementer.md controls/drops/forward-lane-implementer.txt
-drop packages/daemon/internal/prompts/roles/core/common.md controls/drops/forward-lane-common-labels.txt
-drop packages/daemon/internal/prompts/roles/core/common.md controls/drops/forward-lane-common-placement.txt

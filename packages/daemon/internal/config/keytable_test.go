@@ -4,7 +4,6 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
-	"io/fs"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -33,30 +32,27 @@ type loaderKeys struct {
 }
 
 // readLoaderKeys parses every non-test file of internal/config. A test file's own helpers are not
-// the loader, so they are left out; everything the loader itself compiles is read.
+// the loader, so they are left out; everything the loader itself compiles is read. It globs *.go,
+// the only files it reads: a Go test's data holds no BUILD file or document of its package
+// (bazel/go/defs.bzl, test_files).
 func readLoaderKeys(t *testing.T) loaderKeys {
 	t.Helper()
 	fileSet := token.NewFileSet()
 	var files []*ast.File
 	var paths []string
-	err := filepath.WalkDir(".", func(path string, entry fs.DirEntry, err error) error {
-		switch {
-		case err != nil:
-			return err
-		case entry.IsDir() && path != ".":
-			return fs.SkipDir
-		case entry.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go"):
-			return nil
+	names, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatalf("list internal/config: %v", err)
+	}
+	for _, path := range names {
+		if strings.HasSuffix(path, "_test.go") {
+			continue
 		}
 		parsed, err := parser.ParseFile(fileSet, path, nil, parser.SkipObjectResolution)
 		if err != nil {
-			return err
+			t.Fatalf("parse internal/config: %v", err)
 		}
 		files, paths = append(files, parsed), append(paths, path)
-		return nil
-	})
-	if err != nil {
-		t.Fatalf("parse internal/config: %v", err)
 	}
 	if len(files) == 0 {
 		t.Fatal("parsed no file of internal/config")

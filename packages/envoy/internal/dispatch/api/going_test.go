@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // goingRig is the record under test: a server on the harness's database, called directly. These
@@ -242,16 +243,18 @@ func TestAGoingRunTakesNoFrameOnceItHasEnded(t *testing.T) {
 // A run past its ends_at with no terminal frame is ended by the sweep, since the pod that was
 // answering it may have died and nobody is reading it: exactly the deadline's error, at the next
 // sequence. A second pass stores nothing more, a run already ended is untouched, and a run still
-// inside its window is left to run.
+// inside its window, or less than a second past it, the time its own ending has, is left to run.
 //
 // Both passes and the state reads below judge against one cut, the database's now() read once
 // the runs are recorded, so where each run sits against that cut decides the test, and no span of
-// wall-clock time does. The abandoned run and the finished one end exactly at the cut, which the
-// sweep and the deadline verdict both count as past (ends_at <= cut).
+// wall-clock time does. The abandoned run and the finished one end a full second before the cut,
+// which the sweep and the deadline verdict both count as past.
 //
-// The live run ends one microsecond after the cut, the database's resolution, so a sweep or a
-// deadline verdict that counted a run past its window one microsecond early would end it or call
-// it past its deadline.
+// The live run ends 999 ms before the cut, inside the second a run has to store its own ending
+// (goingRunEndingGrace): a sweep or a deadline verdict that ended a run sooner after its ends_at,
+// before the run could store its own ending (SERVER_BUSY among them), would end it or call it past
+// its deadline, and the ending it then stores is its own. The offsets are written as the second
+// they hold, not from goingRunEndingGrace, so a grace other than a second fails the test.
 func TestTheGoingSweepEndsARunPastItsWindowOnce(t *testing.T) {
 	t.Parallel()
 	rig := newGoingRig(t)
@@ -267,9 +270,9 @@ func TestTheGoingSweepEndsARunPastItsWindowOnce(t *testing.T) {
 	live := rig.record(t, "still thinking")
 
 	cut := databaseNow(t, rig.database.Pool)
-	rig.stage(t, abandoned.ID, cut.Add(-time.Minute), cut)
-	rig.stage(t, ended.ID, cut.Add(-time.Minute), cut)
-	rig.stage(t, live.ID, live.CreatedAt, cut.Add(time.Microsecond))
+	rig.stage(t, abandoned.ID, cut.Add(-time.Minute), cut.Add(-time.Second))
+	rig.stage(t, ended.ID, cut.Add(-time.Minute), cut.Add(-time.Second))
+	rig.stage(t, live.ID, live.CreatedAt, cut.Add(-999*time.Millisecond))
 	endedFrames := rig.frames(t, ended.ID)
 
 	if err := sweepGoingRequests(ctx, rig.database.Pool, &cut); err != nil {
@@ -303,6 +306,13 @@ func TestTheGoingSweepEndsARunPastItsWindowOnce(t *testing.T) {
 	}
 	if _, state, err := rig.server.readGoingStreamAt(ctx, live.ID, 0, &cut); err != nil || state.Terminal != 0 || state.PastDeadline {
 		t.Fatalf("the live run reads %+v (%v), want no ending stored and not past its deadline", state, err)
+	}
+	if _, err := endGoingRun(ctx, rig.database.Pool, live.ID, going.Fault(contracts.GoingErrorServerBusy)); err != nil {
+		t.Fatalf("the live run's own ending was refused: %v", err)
+	}
+	busy := fmt.Sprintf(`1 %s {"code":%q}`, contracts.GoingEventError, contracts.GoingErrorServerBusy)
+	if frames := rig.frames(t, live.ID); len(frames) != 1 || frames[0] != busy {
+		t.Fatalf("the live run holds %v, want its own ending %s", frames, busy)
 	}
 }
 
@@ -454,13 +464,8 @@ func TestAGoingTerminalWriteForAMissingRunFailsNoSweep(t *testing.T) {
 	if err := deleting.Commit(ctx); err != nil {
 		t.Fatalf("commit the delete: %v", err)
 	}
-	select {
-	case err := <-swept:
-		if err != nil {
-			t.Fatalf("the sweep failed over one run deleted under it: %v", err)
-		}
-	case <-time.After(30 * time.Second):
-		t.Fatal("the sweep did not finish within 30s of the delete committing")
+	if err := testwait.Receive(t, "the sweep to finish after the delete committed", swept); err != nil {
+		t.Fatalf("the sweep failed over one run deleted under it: %v", err)
 	}
 
 	ending := fmt.Sprintf(`1 %s {"code":%q}`, contracts.GoingEventError, contracts.GoingErrorAnswerDidNotArrive)

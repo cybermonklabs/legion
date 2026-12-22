@@ -262,10 +262,10 @@ func serverError(code, message string) func(*testing.T) error {
 // takes it.
 //
 // The owed ones leave the write owed, and the claim's next decision makes it: the row catches up
-// with what memory has held all along. The refused ones are the server, or the store in Go,
-// reading the row and deciding against it, which it would decide the same way again: the write is
-// attempted once, memory is built again over the row the store holds, which reads ready, nothing
-// is owed, and nothing is written again.
+// with what memory has held all along. The refused ones are the server reading the row and
+// deciding against it, which it would decide the same way again: the write is attempted once,
+// memory is built again over the row the store holds, which reads ready, nothing is owed, and
+// nothing is written again.
 //
 // What the owed ones share is not a type: one is a pgx type, one is the standard library's, two
 // are a server's answer about a connection it refused, carried inside a pgx type, and the rest
@@ -279,6 +279,7 @@ func serverError(code, message string) func(*testing.T) error {
 // the wrapper would drop the write of a claim fact only memory holds for a statement no server
 // ever read.
 func TestTheOwedWriteErrorsAreTheOnesNoServerAnsweredAbout(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		// err is built per test rather than shared, so one row's error identity can never be the
@@ -418,14 +419,6 @@ func TestTheOwedWriteErrorsAreTheOnesNoServerAnsweredAbout(t *testing.T) {
 					Severity: "ERROR", ConstraintName: "claims_tree_fkey"}
 			},
 		},
-		{
-			// The store's own refusal in Go, before any statement: it carries no SQLSTATE, and
-			// its type is what the rule reads.
-			name: "a row the store refused itself",
-			err: func(*testing.T) error {
-				return &RowRefusedError{Rule: RuleBigintFit, Err: errors.New("generation 18446744073709551615 fits no bigint column")}
-			},
-		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, counted := newCountedHarness(t)
@@ -481,6 +474,7 @@ func TestTheOwedWriteErrorsAreTheOnesNoServerAnsweredAbout(t *testing.T) {
 }
 
 func TestACallerFaultIsNotRetried(t *testing.T) {
+	t.Parallel()
 	h, counted := newCountedHarness(t)
 	h.reach(StateReady)
 	err := &RowRefusedError{Rule: RuleBigintFit, Err: errors.New("the generation does not fit")}
@@ -528,6 +522,7 @@ func owedTurnStart(t *testing.T) (*harness, *countingStore) {
 // written for: the agent said it was working, the daemon believed it, and the row went on reading
 // ready until something else happened to write the claim. These hold what the mark is worth.
 func TestTheWriteATurnStartOwedIsMadeAtTheClaimsNextDecision(t *testing.T) {
+	t.Parallel()
 	// The write is made once and the decision fails with the store's own error: the mark adds
 	// nothing to the decision, it only keeps the write from being lost with it. A second write in
 	// the tail of the failing decision would be the machine trying to repair under the same
@@ -633,6 +628,7 @@ func TestTheWriteATurnStartOwedIsMadeAtTheClaimsNextDecision(t *testing.T) {
 // stops did wait on the database, and a cancellation the stop did not make is no stop's, so both
 // keep the Warn.
 func TestAClaimWriteTheDaemonsStopCutShortIsOwedAtInfo(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		stopping bool

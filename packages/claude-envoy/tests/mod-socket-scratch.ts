@@ -5,7 +5,8 @@ import { resolveModSocketPath } from "../hooks/mod-protocol"
 
 /**
  * Makes a fresh directory, as `mkdtemp(join(root, prefix))` does, that a session's mod socket fits
- * under when a test hands it to the server and the mod as `XDG_RUNTIME_DIR`, and returns its path.
+ * under when a test hands it to the server and the mod as `base`: `XDG_RUNTIME_DIR` by default, or
+ * `HOME`, whose socket goes 8 bytes deeper, under its `.claude`. It returns the directory's path.
  * The caller removes it, as it would a directory of `mkdtemp`'s, rather than a maker of
  * `temporaryDirectories`: such a maker is made at a test file's own module scope and never called
  * from a `beforeAll`, and suites call this helper from a shared server start (`reopen-server.ts`)
@@ -16,12 +17,14 @@ import { resolveModSocketPath } from "../hooks/mod-protocol"
  * refuses: then it is `/tmp`, and the call says so on stderr (`socketRoot`). A prefix too long for
  * either fails the call, naming the paths it measured.
  */
-export async function modSocketScratch(prefix: string): Promise<string> {
+export async function modSocketScratch(
+  prefix: string,
+  base: "XDG_RUNTIME_DIR" | "HOME" = "XDG_RUNTIME_DIR",
+): Promise<string> {
   // The socket's name is a fixed-length hash of the session id, so any id measures every one.
   const root = socketRoot(
     "modSocketScratch",
-    (root) =>
-      resolveModSocketPath("scratch", { XDG_RUNTIME_DIR: join(root, `${prefix}XXXXXX`) }).refusal,
+    (root) => resolveModSocketPath("scratch", { [base]: join(root, `${prefix}XXXXXX`) }).refusal,
   )
   return mkdtemp(join(root, prefix))
 }

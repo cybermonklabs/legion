@@ -7,13 +7,14 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
 var shared testdb.Template
 
-// Clone returns a separate database carrying every migration. Main migrates one initial
+// Clone returns a separate database carrying the head's schema (Main). Main builds one initial
 // schema; testdb.Template clones it, bounds the pools, and waits for all cleanup.
 func Clone(t testing.TB, prefix string) string {
 	t.Helper()
@@ -34,7 +35,7 @@ func CloneStore(t testing.TB, prefix string) *store.Store {
 // ClonePool opens a clone with the daemon's pool configuration, including its text rule.
 func ClonePool(t testing.TB, prefix string) *pgxpool.Pool {
 	t.Helper()
-	config, err := store.PoolConfig(Clone(t, prefix))
+	config, err := pg.PoolConfig(Clone(t, prefix))
 	if err != nil {
 		t.Fatalf("configure a pool on the cloned database: %v", err)
 	}
@@ -46,8 +47,18 @@ func ClonePool(t testing.TB, prefix string) *pgxpool.Pool {
 	return pool
 }
 
+// Counted routes a raw fixture pool through the daemon's counted hand-out.
+func Counted(pool store.TxPool) store.TxPool {
+	if raw, ok := pool.(*pgxpool.Pool); ok {
+		return store.NewPool(raw)
+	}
+	return pool
+}
+
 // Main encloses the package's tests so their clones and initial schema are dropped before
-// the process exits. A package with another TestMain wrapper composes them:
+// the process exits. The initial schema is the head's: every migration, then the indexes of
+// claims the daemon builds once it serves (store.Store.BuildClaimIndexes). A package with another
+// TestMain wrapper composes them:
 //
 //	func TestMain(m *testing.M) { os.Exit(testpg.Main("legion_intake_test", func() int { return testnats.Main(m) })) }
 func Main(prefix string, run func() int) int {
@@ -57,7 +68,9 @@ func Main(prefix string, run func() int) int {
 			return fmt.Errorf("open the template database: %w", err)
 		}
 		defer st.Close()
-		_, err = st.Migrate(ctx)
-		return err
+		if _, err := st.Migrate(ctx); err != nil {
+			return err
+		}
+		return st.BuildClaimIndexes(ctx)
 	}, run)
 }

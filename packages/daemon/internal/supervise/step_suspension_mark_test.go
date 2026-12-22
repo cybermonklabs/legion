@@ -159,8 +159,8 @@ func TestAHeldStepSuspensionCarriesItsMarkAndATakeoverClearsIt(t *testing.T) {
 }
 
 // A running claim that records no agent takes the start's agent as that session's once the agent has
-// acknowledged the prompt of its task (acked), not before the adoption and the prompt run: a prompt
-// the agent refuses records nothing, so the agent is never recorded for a task that reached no
+// acknowledged the prompt of its task (acked), not before the prompt runs: a prompt the agent
+// refuses records nothing, so the agent is never recorded for a task that reached no
 // session. The control, an acknowledged prompt, records it. The fault: the agent was recorded before
 // the prompt went out, so a refused send left it recorded for a task the session never saw.
 func TestTheAgentIsRecordedOnlyOnceThePromptIsAcknowledged(t *testing.T) {
@@ -425,6 +425,7 @@ func TestAStopOverADeadProcessKeepsAHeldStepSuspension(t *testing.T) {
 // resume and the hold lands at ready. The fault: the pause was copied onto the step hold, which
 // recorded a pause stop the resume could not close and dropped the step hold when the pause ended.
 func TestAPauseStopOverAHeldStepSuspensionIsTakenOverAndSurvivesTheResume(t *testing.T) {
+	t.Parallel()
 	c := queuedClaim()
 	c.SessionAgent = stepAgentA
 	h, flag, stops := pauseHarness(t, c)
@@ -459,9 +460,9 @@ func TestAPauseStopOverAHeldStepSuspensionIsTakenOverAndSurvivesTheResume(t *tes
 }
 
 // A step preparation's suspension names the daemon; the machine refuses one from any other source
-// (suspendRequest), since only the daemon's keeps the step's session for its own agent. The control:
-// the daemon's is accepted and marks the claim. The fault: an operator's or the controller's
-// suspension could set the mark, which the fence reads before their hold is answered.
+// (suspendRequest), since only the daemon's keeps the step's session for its own agent. The fault:
+// an operator's or the controller's suspension could set the mark, which the fence reads before
+// their hold is answered.
 func TestAStepSuspensionIsRefusedFromANonDaemonSource(t *testing.T) {
 	t.Parallel()
 	for _, by := range []SuspendSource{SuspendedByOperator, SuspendedByController, SuspendedByReleased} {
@@ -474,14 +475,4 @@ func TestAStepSuspensionIsRefusedFromANonDaemonSource(t *testing.T) {
 			}
 		})
 	}
-	t.Run("control: the daemon's is accepted", func(t *testing.T) {
-		c := queuedClaim()
-		c.SessionAgent = stepAgentA
-		h := newHarnessOf(t, c)
-		h.reach(StateIdle)
-		h.must(RequestSuspend{Claim: h.token, By: SuspendedByDaemon, Reason: "its next work is another agent's", StepSuspend: true})
-		if got := h.claim(); !got.StepSuspended {
-			t.Fatalf("the daemon's step suspension did not mark the claim: %+v", got)
-		}
-	})
 }

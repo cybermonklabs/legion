@@ -12,8 +12,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -23,7 +23,8 @@ import (
 // pull request already merged is one a release before left there, and the merge will never come
 // again, so the boot takes it as the merge would have (closeMerged): the issue waits in verifying,
 // where its close waits for the issues beneath it and its checks, and no running child is
-// suspended under a mass of lingers. Each issue in verifying is then read again and judged.
+// suspended under a mass of lingers. The sweep then reads and judges verifying issues and
+// each open next change that is not parked (checksJudged).
 //
 // Second, the status repair (correctStatuses): every issue the daemon works whose recorded
 // Dispatch status is not the status of its phase gets the Dispatch status write that corrects it,
@@ -41,7 +42,7 @@ import (
 // what brings the pod back is the next wake for its role, not a daemon restart, so a boot that
 // started it would raise a pod nothing asked for. Two other boot steps can start a released claim.
 // Admission's pass at the boot sends the work of an entry to a released claim that stands behind
-// the entry its phases row names (admit's owedEntryRoles), as each of its passes does. And the
+// the entry its run names (admit's owedEntryRoles), as each of its passes does. And the
 // cutover's repair (cutoverMergerRepair), a fact of its own that the boot applies once per project,
 // before its consumers start, owes a start to each merger the `awaiting_merge` cutover left
 // released with no wake to come.
@@ -51,7 +52,7 @@ import (
 // starts each of them whose claim a ByRule source suspended. Each is given the start
 // admission gives a re-admitted tree's mid-phase child, built where every start of a phase worker
 // is built (Engine.started) and so written through the outbox's start like every other
-// (StartOrOwe), and what that start carries is decided by the entry the role's phases row names,
+// (StartOrOwe), and what that start carries is decided by the entry the role's run names,
 // read here as the ready of such a claim reads it (catch_up.go's readyWorkerTask) and admission
 // reads it for the same decision (admit's owedEntryRoles). A claim behind that entry is sent the
 // work of that entry at that entry (startSuspendedOwner: OwedEntry, sendOwedEntry), which is the
@@ -69,7 +70,12 @@ import (
 // that still has to run a step no role may start, of a role neither the deployment nor the plan in
 // force defines or of a role the plan defines on a model the deployment no longer lists
 // (stopLostRoles), comes next, so the resume finds each of those issues held, or waiting where no
-// role works, on a person or on its children, and starts no such role. The owners' read
+// role works, on a person or on its children, and starts no such role. The hold of each issue not
+// at done whose plan of two or more tasks records no needs follows (holdSinksAtBoot), so the
+// resume starts no role of one either, and its line counts it. Boot then retries refused starts
+// whose role or model the deployment restores (handBackRefusedStarts), except on issues under
+// the plan sinks hold. Those starts stay owed until a plan version ends the hold. A start that
+// stopLostRoles stopped does not resume. The owners' read
 // (suspendedPhaseOwners) comes next, and the status repair runs on the issues and running roots
 // that read holds, before any start. The read writes nothing, and the repair writes none of the
 // pull requests, claims and queued starts the read takes beside the issues, so the read answers
@@ -84,6 +90,12 @@ func (e *Engine) booted(ctx context.Context, tx pgx.Tx, fact intake.DaemonBooted
 	if err := e.stopLostRoles(ctx, tx); err != nil {
 		return intake.Result{}, err
 	}
+	if err := e.holdSinksAtBoot(ctx, tx); err != nil {
+		return intake.Result{}, err
+	}
+	if err := e.handBackRefusedStarts(ctx, tx); err != nil {
+		return intake.Result{}, err
+	}
 	owners, err := e.suspendedPhaseOwners(ctx, tx)
 	if err != nil {
 		return intake.Result{}, err
@@ -92,27 +104,68 @@ func (e *Engine) booted(ctx context.Context, tx pgx.Tx, fact intake.DaemonBooted
 		return intake.Result{}, err
 	}
 	for _, owner := range owners.suspended {
-		issue, held := owner.scope.issue, owner.run.Claim
-		if !held.SuspendedBy.ByRule() || !StartFor(owner.run, owner.root, issue.Generation, issue.Phase) {
+		issue, held, at := owner.scope.issue, owner.run.Claim, owner.scope.at()
+		if !held.SuspendedBy.ByRule() || !StartFor(owner.run, owner.root, issue.Generation, at) {
 			continue
 		}
-		row, err := e.phaseRowOn(ctx, tx, issue, owner.scope.walk, owner.role)
+		entry, err := e.entryRunOn(ctx, tx, issue, owner.scope.walk, owner.role)
 		if err != nil {
 			return intake.Result{}, err
 		}
-		behind, err := e.startSuspendedOwner(ctx, tx, owner, row)
+		behind, err := e.startSuspendedOwner(ctx, tx, owner, entry)
 		if err != nil {
 			return intake.Result{}, err
 		}
 		if behind {
-			e.logOnCommit(ctx, "workflow: the boot starts a suspended claim behind the entry its phases row names on that entry's work",
-				"issue", issue.Key, "role", owner.role, "phase", issue.Phase, "entry", row.Entry, "suspendedBy", held.SuspendedBy)
+			e.logOnCommit(ctx, "workflow: the boot starts a suspended claim behind the entry its run names on that entry's work",
+				"issue", issue.Key, "role", owner.role, "phase", at, "entry", entry.Entry.Entry, "suspendedBy", held.SuspendedBy)
 			continue
 		}
 		e.logOnCommit(ctx, "workflow: the boot starts a suspended claim that owns its issue's phase", "issue", issue.Key, "role", owner.role,
-			"phase", issue.Phase, "suspendedBy", held.SuspendedBy)
+			"phase", at, "suspendedBy", held.SuspendedBy)
 	}
 	return intake.Result{}, nil
+}
+
+// handBackRefusedStarts has the workflow core start again each start of a step of the project's
+// issues in the workflow that the engine refused because the deployment no longer defined the
+// step's role or model (refuseLostStart), and that the core still owes (CoreEvents.HandBack): the
+// deployment is set when the engine is built, so a boot is where a role or a model comes back.
+// Each starts once on its own obligation if the deployment restores the role or model and the
+// issue is not under the plan sinks hold. A held issue's start stays owed until the plan version
+// that ends the hold retries it (endSinksHold, afterVersion). OpenUncountedRuns opens no run for
+// a refused start, and a start that stopLostRoles stopped does not resume.
+//
+// Each issue's hand-back runs under a savepoint of its own (pg.Savepoint). One that fails, on a
+// kept effect that does not decode or a start whose run holds another entry than the one the core
+// owes (CoreEvents.HandBack), is rolled back whole and logged at ERROR once the boot commits, and
+// the pass goes on to the next issue: that one issue's start stays refused, and a boot fact that
+// failed instead would retry without end while AwaitBoot holds every merge, close and check
+// opening of the project.
+func (e *Engine) handBackRefusedStarts(ctx context.Context, tx pgx.Tx) error {
+	issues, err := e.store.Issues(ctx, tx)
+	if err != nil {
+		return err
+	}
+	for _, issue := range issues {
+		if issue.Project != e.cfg.Project || issue.Phase == phase.Done || record.OutOfWorkflow(issue.Status) {
+			continue
+		}
+		// Read the recorded hold after holdSinksAtBoot has run in this transaction.
+		// Keep the owed start for the plan version that ends the hold.
+		if record.HeldFor(issue, record.HoldPlanSinks) {
+			continue
+		}
+		if err := pg.Savepoint(ctx, tx, func(ctx context.Context, tx pgx.Tx) error {
+			return e.coreEvents.HandBack(ctx, tx, issue.Key)
+		}); err != nil {
+			pg.OnCommit(ctx, func() {
+				e.log.Error("workflow: the boot hands back no refused start of an issue, since its hand-back failed; the boot goes on with the project's other issues",
+					"issue", issue.Key, "error", err)
+			})
+		}
+	}
+	return nil
 }
 
 // AwaitBoot holds, until the fact of this process's boot, applied under source and eventID
@@ -125,7 +178,7 @@ func (e *Engine) booted(ctx context.Context, tx pgx.Tx, fact intake.DaemonBooted
 // takes no link of an issue that left the workflow; and a check opened then would open while that
 // pull request holds the close. The boot's fact takes those links first (takeBootLinks), and its
 // sweep then takes every merge held here and judges every issue in verifying, asking a read of
-// each, which opens its checks (sweepMerged, judgeEachVerifying). It is called once, before any
+// each, which opens its checks (sweepMerged, judgeEachOnChecks). It is called once, before any
 // fact applies; an engine never told it holds nothing.
 func (e *Engine) AwaitBoot(source, eventID string) {
 	e.bootSource, e.bootEvent = source, eventID
@@ -145,7 +198,7 @@ func (e *Engine) awaitsBoot(ctx context.Context, tx pgx.Tx) (bool, error) {
 		return false, err
 	}
 	if applied {
-		store.OnCommit(ctx, func() { e.bootTaken.Store(true) })
+		pg.OnCommit(ctx, func() { e.bootTaken.Store(true) })
 	}
 	return !applied, nil
 }
@@ -176,25 +229,23 @@ func (e *Engine) takeBootLinks(ctx context.Context, tx pgx.Tx, fact intake.Daemo
 	var updated []string
 	for _, key := range slices.Sorted(maps.Keys(boot.Issues)) {
 		booted := boot.Issues[key]
-		issue, err := e.store.Issue(ctx, tx, key)
+		took, err := e.takeLinksOfRead(ctx, tx, key, booted, false, true)
 		if err != nil {
 			return err
 		}
-		if issue == nil || !InWorkflow(*issue) {
-			continue
+		if took {
+			updated = append(updated, key)
 		}
-		if booted.Seq != 0 && booted.Seq < issue.LastDispatchSeq {
-			continue
-		}
-		if _, err := e.takeLinks(ctx, tx, *issue, booted.Links, false); err != nil {
-			return err
-		}
-		updated = append(updated, key)
 	}
-	for _, r := range boot.Reads {
-		if _, err := e.pullRequestLinkRead(ctx, tx, r); err != nil {
-			return err
+	if err := e.settleRoundsAfter(ctx, tx, func(ctx context.Context) error {
+		for _, r := range boot.Reads {
+			if _, err := e.pullRequestLinkRead(ctx, tx, r); err != nil {
+				return err
+			}
 		}
+		return nil
+	}); err != nil {
+		return err
 	}
 	// Any link whose read the boot could not complete (for example a transient GitHub error) is
 	// queued for the outbox executor so it is read on backoff rather than left unread until the
@@ -232,10 +283,70 @@ func (e *Engine) takeBootLinks(ctx context.Context, tx pgx.Tx, fact intake.Daemo
 	return nil
 }
 
+// TakeRead applies to a record what a Dispatch event of its issue applies past the sequence fence
+// (dispatchIssue, engine_dispatch.go:108-208) that the issue reconcile's listing path does not,
+// from the row that reconcile read: the links the row showed (takeLinks, with the reads of new
+// links queued) and the refresh of a request that waits for its merge read, which any newer event
+// of the issue refreshes (pendingRequestEvent, merge_read.go:467-475). The listing records the
+// row's sequence, which fences the very events this carries, so without it a link a person added
+// and the wait that person's link ends would both be lost until the issue's next event or the next
+// boot.
+//
+// It runs for every record that took the read's sequence, in the workflow or out of it, as the
+// event path does: a root at done whose request waits for its merge read is out of the workflow,
+// and a person's link of the merged pull request is what ends that wait. A record the daemon does
+// not hold, one admission held behind the read, and one a newer event moved past take nothing. The
+// movement mark, the ancestors' read and the status moves stay with the listing and admission,
+// which the listing documents.
+func (e *Engine) TakeRead(ctx context.Context, tx pgx.Tx, read intake.DispatchIssue) error {
+	issue, err := e.store.Issue(ctx, tx, read.Key)
+	if err != nil || issue == nil {
+		return err
+	}
+	// Only a record that took this read's sequence takes what the read carries. A record still
+	// behind it is one admission held for the Dispatch consumer to catch up (admit's applySummary
+	// with hold): the events the stream holds for it apply after this, and each names the links
+	// whole as of its own sequence, so links taken from a later read here would be set back by an
+	// older event and judged for its merge in between (takeLinks, judgeMergeWait). A record past
+	// it took a newer event, which carried its own.
+	if read.Seq == 0 || issue.LastDispatchSeq != read.Seq {
+		return nil
+	}
+	if err := e.pendingRequestEvent(ctx, tx, *issue, read); err != nil {
+		return err
+	}
+	if !read.LinksKnown {
+		return nil
+	}
+	// The refresh above may have written the issue's row, so its record is read again below.
+	_, err = e.takeLinksOfRead(ctx, tx, read.Key, intake.IssueLinks{Seq: read.Seq, Links: read.Links}, true, false)
+	return err
+}
+
+// takeLinksOfRead is the one body TakeRead and takeBootLinks share for a read's links: it answers
+// whether it wrote them as key's. inWorkflowOnly is the boot's rule, which reads the links of the
+// issues it resumes.
+func (e *Engine) takeLinksOfRead(ctx context.Context, tx pgx.Tx, key string, read intake.IssueLinks, queueReads bool, inWorkflowOnly bool) (bool, error) {
+	issue, err := e.store.Issue(ctx, tx, key)
+	if err != nil {
+		return false, err
+	}
+	if issue == nil || inWorkflowOnly && !InWorkflow(*issue) {
+		return false, nil
+	}
+	if read.Seq != 0 && read.Seq < issue.LastDispatchSeq {
+		return false, nil
+	}
+	if _, err := e.takeLinks(ctx, tx, *issue, read.Links, queueReads); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 // suspendedOwner is a claim that owns its issue's unfinished phase in a running tree and stands
 // suspended (suspendedPhaseOwners), with what a start of it is weighed against and built from:
-// the scope of the owner's step's task (scopeOfStepOn), whose copy of the issue is the issue every
-// reader of the owner reads, and on which the start the boot gives the claim is built; its tree
+// the scope of the owner's step's task (scopeOfStepOn), which stands where that task stands and
+// which every reader of the owner reads, and on which the start the boot gives the claim is built; its tree
 // root, which StartFor and OwedEntry read; the role that works the phase; that role's claim token;
 // and the role's queued rows and claim at the issue's generation, whose Claim is never nil.
 type suspendedOwner struct {
@@ -329,26 +440,51 @@ func (e *Engine) suspendedPhaseOwners(ctx context.Context, tx pgx.Tx) (phaseOwne
 			continue
 		}
 		// Each running step's worker is an owner of its own, on the scope of its step's task at the
-		// phase the step runs as, with the claim and the row of that step (openStepWorkers), so a
-		// suspended agent on a step of another task or another role is found under its own claim,
-		// and one claim that works two steps is answered once, for the first. The rows and the plan
-		// are read only for an issue that holds a suspended claim of the role of one of those steps,
-		// and each owner's run is the one read of that claim (suspendedRuns).
-		runs, err := e.suspendedRuns(ctx, tx, issue)
+		// phase the step runs as (scopeOfStepOn), under the claim of that step's open run
+		// (StepWorker, over one read of the issue's open runs; a step whose run is not open is its
+		// role's own claim's), so a suspended agent on a step of another task or another role is
+		// found under its own claim, and one claim that works two steps is answered once, for the
+		// first. The open runs and the plan are read only for an issue that holds a suspended claim
+		// of the role of one of those steps, and each owner's run is the one read of that claim
+		// (suspendedRuns).
+		suspended, err := e.suspendedRuns(ctx, tx, issue)
 		if err != nil {
 			return phaseOwners{}, err
 		}
-		if len(runs) == 0 {
+		if len(suspended) == 0 {
 			continue
 		}
-		workers, err := e.openStepWorkers(ctx, tx, issue)
+		project, err := claim.ProjectToken(issue.Project)
 		if err != nil {
 			return phaseOwners{}, err
 		}
-		for _, worker := range workers {
-			if run, suspended := runs[worker.Token]; suspended {
-				owners.suspended = append(owners.suspended, suspendedOwner{scope: worker.Scope, root: root, role: worker.Step.Role, token: worker.Token, run: run})
+		runs, err := e.store.OpenRuns(ctx, tx, []string{issue.Key})
+		if err != nil {
+			return phaseOwners{}, err
+		}
+		stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+		if err != nil {
+			return phaseOwners{}, err
+		}
+		var answered []claim.Token
+		for _, step := range OpenStepsOf(issue) {
+			token, err := StepWorker(project, issue.Key, step, runs)
+			if err != nil {
+				return phaseOwners{}, err
 			}
+			if slices.Contains(answered, token) {
+				continue
+			}
+			answered = append(answered, token)
+			run, ok := suspended[token]
+			if !ok {
+				continue
+			}
+			scope, err := scopeOfStepOn(issue, stored, step)
+			if err != nil {
+				return phaseOwners{}, err
+			}
+			owners.suspended = append(owners.suspended, suspendedOwner{scope: scope, root: root, role: step.Role, token: token, run: run})
 		}
 	}
 	return owners, nil
@@ -358,7 +494,7 @@ func (e *Engine) suspendedPhaseOwners(ctx context.Context, tx pgx.Tx) (phaseOwne
 // one of its open steps (OpenStepsOf) whose claim stands suspended, by token, read in one batch of
 // their runs (record.Store.RoleRuns). Only a stored claim stands suspended, so an issue with none
 // here has no suspended owner, and the boot's read of the owners (suspendedPhaseOwners) reads no
-// rows and no plan of it.
+// open runs and no plan of it.
 func (e *Engine) suspendedRuns(ctx context.Context, tx pgx.Tx, issue record.Issue) (map[claim.Token]record.RoleRun, error) {
 	project, err := claim.ProjectToken(issue.Project)
 	if err != nil {
@@ -389,9 +525,10 @@ func (e *Engine) suspendedRuns(ctx context.Context, tx pgx.Tx, issue record.Issu
 }
 
 // startSuspendedOwner owes owner the start the boot gives a claim the daemon itself suspended,
-// built from the entry row names, and says whether the claim stands behind that entry. A claim
-// behind it (OwedEntry, which reads the owner's root for a tree close) is sent the work of that
-// entry at that entry (sendOwedEntry). A level claim's resume row names that entry for fencing;
+// built from the entry the run names, the run of the owner's entry where its step's task
+// stands (entryRunOn), and says whether the claim stands behind that entry. A claim behind it
+// (OwedEntry, which reads the owner's root for a tree close) is sent the work of that entry at that
+// entry (sendOwedEntry). A level claim's resume row names that entry for fencing;
 // its delivered task retains entry zero and does not change the entry handshake.
 // The boot's resume by rule (booted) and the
 // cutover's repair of a merger the `awaiting_merge` cutover left released (oweCutoverMerger) both
@@ -409,36 +546,36 @@ func (e *Engine) suspendedRuns(ctx context.Context, tx pgx.Tx, issue record.Issu
 // fact of the issue, and the work each sends is work the record already owes the role, so neither
 // marks a movement of the issue. sendOwedEntry sets the mark itself on the start it writes, and
 // the resume task's start sets it here.
-func (e *Engine) startSuspendedOwner(ctx context.Context, tx pgx.Tx, owner suspendedOwner, row record.PhaseRow) (behind bool, err error) {
-	if OwedEntry(owner.run, owner.root, row.Entry) {
-		return true, e.sendOwedEntry(ctx, tx, owner.scope, owner.role, row, nil, startMarks{ruleResume: true})
+func (e *Engine) startSuspendedOwner(ctx context.Context, tx pgx.Tx, owner suspendedOwner, entry record.Run) (behind bool, err error) {
+	if OwedEntry(owner.run, owner.root, owner.role, entry.Entry.Entry) {
+		return true, e.sendOwedEntry(ctx, tx, owner.scope, owner.role, entry, nil, startMarks{ruleResume: true})
 	}
-	resume, err := e.ResumeTask(ctx, tx, owner.scope)
+	resume, err := e.ResumeTask(ctx, tx, owner.scope.of(owner.role))
 	if err != nil {
 		return false, err
 	}
-	return false, e.started(ctx, tx, owner.scope, owner.role, resume, row.Entry, startMarks{resumeTask: true, resend: true, ruleResume: true, reasserts: true})
+	return false, e.started(ctx, tx, owner.scope, owner.role, resume, entry.Entry.Entry, startMarks{resumeTask: true, resend: true, ruleResume: true, reasserts: true})
 }
 
 // sweepMerged takes every merge of the project's issues that GitHub already reported while the
-// issue awaited it (booted): the merge of the pull request of its task that merges
-// (record.Store.MergePullRequestRow), which that task takes (pullRequestScope), so a merged pull
+// issue awaited it (booted): the merge of the pull request of its task that merges, the one its
+// merger's run names, ended or not, and before any run the one the record ranks
+// (record.Store.MergeRunPullRequestRow), which that task takes (pullRequestScope), so a merged pull
 // request of another task of its plan takes nothing. A release before left such an issue in
 // merging, waiting for the issues beneath it, and so does a merge this process applied before its
 // boot's fact (AwaitBoot); the boot moves it into verifying, whose close
 // waits for those issues as a term (closeMerged; D16, door 4). Each is re-read before its move: a
 // child's close may have moved the merged issues above it. An issue it moves is told close-waits
-// once, at that move. The sweep skips merges recorded as merges into the branches of other issues'
-// pull requests (record.PullRequest.MergedIntoIssueBase), and moves nothing of an issue whose
-// merge a pull request of its set still holds (closeMerged, dispatch://INFRA-5910 D4). Then it
-// reads again, completes the merge snapshot of each issue in verifying whose snapshot is not
-// complete (record.Merge.Complete) from its merged row (completeSnapshotFromRow), since a release
-// before could enter verifying with none, and judges each issue that stands in verifying
-// (judgeEachVerifying): a read whose row a restart stopped runs again as the durable row it is,
-// and one queued where none stands answers a read the release before never made. The read the
-// boot asks of an issue whose snapshot its row could not complete fills the fields that row lacks
-// from GitHub (daemon's closeRead). Nothing is told again of a wait that stood in verifying before
-// the boot.
+// once, at that move. The sweep skips merges recorded as merges into other issues' branches
+// (record.PullRequest.MergedIntoIssueBase), and moves nothing of an issue whose
+// merge a pull request of its set still holds (closeMerged). Then it reads again, completes the
+// merge snapshot of each issue in verifying whose snapshot is not complete (record.Merge.Complete)
+// from its merged row (completeSnapshotFromRow), since a release before could enter verifying with
+// none, and recovers eligible close and open-change judgments (judgeEachOnChecks). A read whose
+// row a restart stopped runs again as the durable row it is. Recovery queues a read where none
+// waits and makes a waiting one due now. The read the boot asks of an issue whose snapshot its row
+// could not complete fills the fields that row lacks from GitHub (daemon's closeRead). Nothing is
+// told again of a wait that stood in verifying before the boot.
 func (e *Engine) sweepMerged(ctx context.Context, tx pgx.Tx) error {
 	issues, err := e.store.Issues(ctx, tx)
 	if err != nil {
@@ -448,7 +585,7 @@ func (e *Engine) sweepMerged(ctx context.Context, tx pgx.Tx) error {
 		if !awaitsMerge(listed) {
 			continue
 		}
-		pr, err := e.store.MergePullRequestRow(ctx, tx, listed.Key)
+		pr, err := e.store.MergeRunPullRequestRow(ctx, tx, listed.Key)
 		if err != nil || pr == nil || pr.State != record.PullRequestMerged {
 			if err != nil {
 				return err
@@ -491,7 +628,7 @@ func (e *Engine) sweepMerged(ctx context.Context, tx pgx.Tx) error {
 		if issue.Phase != phase.Verifying || issue.Merge.Complete() {
 			continue
 		}
-		pr, err := e.store.MergePullRequestRow(ctx, tx, issue.Key)
+		pr, err := e.store.MergeRunPullRequestRow(ctx, tx, issue.Key)
 		if err != nil {
 			return err
 		}
@@ -499,5 +636,5 @@ func (e *Engine) sweepMerged(ctx context.Context, tx pgx.Tx) error {
 			return err
 		}
 	}
-	return e.judgeEachVerifying(ctx, tx, issues)
+	return e.judgeEachOnChecks(ctx, tx, issues)
 }

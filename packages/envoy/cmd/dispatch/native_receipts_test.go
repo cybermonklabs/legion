@@ -60,7 +60,7 @@ func TestNativeReceiptServerEmissionAndReaderSmoke(t *testing.T) {
 	env["DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT"] = quickShutdownProbe.String()
 	stepDone("fixtures, GitHub stand-in and App key")
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
-		Binary: cmdtest.BuildStamped(t, "envoy-dispatch-nats-down", natsDownCommit), Env: env,
+		Binary: cmdtest.BuildStamped(t, "envoy-dispatch-nats-down", natsDownCommit, serverTag), Env: env,
 	})
 	stepDone("process start: slot, connection ceiling, stamped build, exec")
 	process.waitHealthy(t)
@@ -90,7 +90,9 @@ func TestNativeReceiptServerEmissionAndReaderSmoke(t *testing.T) {
 		opened.Revision != natsDownCommit || closed.Revision != natsDownCommit {
 		t.Fatalf("production stream has no matching lifecycle: open %+v close %+v\n%s", opened, closed, process.Output.String())
 	}
-	manifest.Start, manifest.End, manifest.ApprovedAt, manifest.Caller = opened.At, closed.At, opened.At.Add(-time.Minute), "api"
+	// The request went through the GitHub proxy, whose calls count under the caller kind proxy
+	// (api.GitHubProxyCaller), so the manifest reads that caller's totals.
+	manifest.Start, manifest.End, manifest.ApprovedAt, manifest.Caller = opened.At, closed.At, opened.At.Add(-time.Minute), "proxy"
 	manifest.Revision = natsDownCommit
 	membership.Start, membership.End = opened.At, closed.At
 	membership.Participants = []githubrate.NativeParticipant{{ProcessIdentity: opened.ProcessIdentity, Joined: opened.At}}
@@ -128,7 +130,7 @@ func TestNativeReceiptServerEmissionAndReaderSmoke(t *testing.T) {
 	}
 	found := false
 	for _, total := range got.Totals {
-		if total.Caller == "api" && total.Credential == "installation" && total.API == "rest" {
+		if total.Caller == "proxy" && total.Credential == "installation" && total.API == "rest" {
 			found = total.Attempts == 1 && total.Lower == 1 && total.Upper != nil && *total.Upper == 1
 		}
 	}

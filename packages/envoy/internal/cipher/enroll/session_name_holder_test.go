@@ -289,9 +289,12 @@ func (m pairedMove) tookNoneOfIt(t *testing.T, moved Enrollment) {
 // nothing adopted — and the grant the first principal's session was approved for stays exactly
 // where it was, held by the box the session left for its own session to take.
 //
-// The two arms are the two ways a second principal turns up under one name: another fleet's
-// Google account, whose machine enrols a session of its own, and another person, signed in on a
-// box of their own.
+// The arms are the three ways a second principal turns up under one name: another fleet's Google
+// account, whose machine enrols a session of its own; another person, signed in on a box of their
+// own; and a person signed in on the machine whose account holds the name, enrolling with the
+// launcher credential their sign-in's trade minted. The token exchange admits that person's trade
+// under the machine's name (the oauth provider's actingMachine), and takes nothing: an enrollment
+// claims a name with no actor, so their credential enrols nothing under it.
 func TestASessionNameAnotherPrincipalHoldsIsRefusedAndTakesNothing(t *testing.T) {
 	ctx := context.Background()
 	for _, c := range []struct {
@@ -316,6 +319,15 @@ func TestASessionNameAnotherPrincipalHoldsIsRefusedAndTakesNothing(t *testing.T)
 				t.Helper()
 				return mintCredential(t, svc, str("ada@example.com"), nil, "ada-devbox"),
 					mintCredential(t, svc, str("grace@example.com"), nil, "grace-devbox")
+			},
+		},
+		{
+			name: "a person signed in on the machine whose account holds it",
+			boxes: func(t *testing.T, svc *Service) (Credential, Credential) {
+				t.Helper()
+				machine := machineCredentialFor(t, svc,
+					google.MachineSubject(google.Identity{Account: machineAccountEmail}, "tp-machine"), "tp-machine")
+				return machine, personsSignIn(t, svc, "ada@example.com")
 			},
 		},
 	} {
@@ -517,7 +529,7 @@ func TestARevokedSignInTradesNothingSoItsBoxReachesNoEnrollment(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := RecordPersonSignIn(ctx, tx, store.SignInTrade{
+	if _, err := svc.RecordPersonSignIn(ctx, tx, store.SignInTrade{
 		Person: "ada@example.com", Thumbprint: thumbprint, MachineAccount: "fleet@example.iam.gserviceaccount.com",
 		Account: store.IssuerSubject{Issuer: "https://accounts.google.com", Subject: "109ada@example.com"}, EndUnrecorded: true,
 	}, google.PersonSubject("ada@example.com", "fleet@example.iam.gserviceaccount.com", thumbprint)); !errors.Is(err, store.ErrSignInRevoked) {

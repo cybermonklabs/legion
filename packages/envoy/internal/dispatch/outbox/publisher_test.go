@@ -132,7 +132,7 @@ func publish(ctx context.Context, deps Deps, event model.Event, slug string, rou
 	if event.IssueKey == nil && event.ArtifactID == nil && event.Project == "" {
 		return nil
 	}
-	item, err := envelope(event, slug)
+	item, err := envelope(event, slug, nil)
 	if err != nil {
 		return err
 	}
@@ -1776,7 +1776,7 @@ func TestEnvelopePayloadStatesWhetherTheEventIsQuiet(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			item, err := envelope(tc.event, "")
+			item, err := envelope(tc.event, "", nil)
 			if err != nil {
 				t.Fatalf("envelope: %v", err)
 			}
@@ -2384,7 +2384,7 @@ func publishedAt(t *testing.T, database *store.Store, eventID int64) *time.Time 
 // GOMAXPROCS (four on CI's runner) would leave the waits mostly serial.
 //
 // Tests run in parallel unless they change shared process state (for example the
-// default logger), or their "Not parallel:" comment gives another reason.
+// default logger), or their //nolint:paralleltest directive above the function gives another reason.
 //
 // A test's wait for a fact is bounded by the test binary's deadline alone (waitFor,
 // testwait.Until, testwait.Receive, testwait.Context). Publisher renewal, loss,
@@ -2405,6 +2405,9 @@ func publishedAt(t *testing.T, database *store.Store, eventID int64) *time.Time 
 // go test parses its flags inside m.Run, so a -parallel on the command line still wins.
 const outboxTestParallelism = 8
 
+// TestMain sets the package's default -parallel (outboxTestParallelism), and has a past-time
+// answer that names what it may not leave out fail its test (api.PanicOnMisnamedAbsentForTest),
+// as in every test binary that links internal/dispatch/api.
 func TestMain(m *testing.M) {
 	api.PanicOnMisnamedAbsentForTest()
 	if err := flag.Set("test.parallel", strconv.Itoa(outboxTestParallelism)); err != nil {

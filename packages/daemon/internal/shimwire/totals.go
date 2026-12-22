@@ -67,6 +67,10 @@ type ModelTotalsFinal struct {
 	Totals Totals `json:"totals"`
 }
 
+// ModelTotalsExited is the reason a shim refuses a read once its harness has exited. It sends the
+// launch's ModelTotalsFinal right after it, on the same connection.
+const ModelTotalsExited = "the harness has exited, and its final totals follow"
+
 // LegionSetModel names the model that a Claude Code launch's session started on, as the bridge
 // reads it from the launch's first init line.
 type LegionSetModel struct {

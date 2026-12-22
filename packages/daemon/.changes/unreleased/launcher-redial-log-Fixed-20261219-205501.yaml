@@ -1,0 +1,17 @@
+kind: Fixed
+body: >-
+  A role's launcher no longer dials and logs its daemon once a second while the daemon is away.
+  After the first failure since the daemon last accepted the role's connection, the end of that
+  connection among them, it pauses a second, and the pause doubles at each later failure up to 30
+  seconds; a connection the daemon accepts starts it at a second again. It logs the first failure
+  and each one whose reason differs from the one before it, `launcher: daemon connection: <why>;
+  reconnecting`, and otherwise at most one line a minute, `launcher: daemon connection: <why>;
+  still failing, <n> failures since <time>; reconnecting`. The worker shim keeps its own pause, 200
+  ms doubling to 5 s, and logs its failed dials by the same rule, `[worker-shim] daemon stream
+  <address> still unavailable (<why>), <n> failures since <time>; retrying in <ms>ms` for the line a
+  minute. Once its daemon acks it after failures, the shim logs the restored connection with the
+  failure count and start time. While a project's daemon was down, every role of every issue pod
+  wrote a line a second.
+time: 2026-12-19T20:55:01Z
+custom:
+    Issue: launcher-redial-log

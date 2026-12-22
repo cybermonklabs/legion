@@ -1,4 +1,4 @@
-package record
+package record_test
 
 import (
 	"context"
@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	. "github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // The task that merges is one rule (StoredPlan.MergingTask): the one task no task needs, whatever
@@ -50,45 +51,94 @@ func TestTheTaskThatMergesAndATaskByItsIdAreOneRuleEach(t *testing.T) {
 }
 
 // A task stands where its place's phase is (at), and a held or a stopped task stands held from
-// that phase: for its hold's reason, or for its stop (HoldTaskStopped). It is the one reading of a
-// task's standing, which the workflow's copy of an issue read for one task and the derivation of
-// an issue's phase from its tasks each take.
+// that phase: for its hold's reason, or for its stop (HoldTaskStopped). A held or stopped task
+// whose hold came from no phase the record knows (PlanTask.HoldOriginUnknown) stands held from no
+// phase, for the same reason, though its place at no act derives admitted, and its issue stands at
+// held (StandsAtOf), where a hold from admitted stands at admitted; the datum moves no other task.
+// It is the one reading of a task's standing, which the workflow's copy of an issue read for one
+// task and the derivation of an issue's phase from its tasks each take.
+//
+// The fault it catches is an unknown origin read as the admitted of no act (its control:
+// TaskStanding's `from = ""` read as `from = phase.Admitted`, under which the unknown rows stand
+// held from admitted and at admitted).
 func TestATaskStandsAtItsPlaceOrHeldFromIt(t *testing.T) {
 	for _, tc := range []struct {
-		state  TaskState
-		reason HoldReason
-		want   phase.Phase
-		hold   *Hold
+		at      phase.Phase
+		state   TaskState
+		reason  HoldReason
+		unknown bool
+		want    phase.Phase
+		hold    *Hold
+		stands  phase.Phase
 	}{
-		{TaskRunning, "", phase.Testing, nil},
-		{TaskHeld, "", phase.Held, &Hold{From: phase.Testing}},
-		{TaskHeld, HoldEscalated, phase.Held, &Hold{From: phase.Testing, Reason: HoldEscalated}},
-		{TaskStopped, "", phase.Held, &Hold{From: phase.Testing, Reason: HoldTaskStopped}},
-		{TaskWaiting, "", phase.Testing, nil},
+		{phase.Testing, TaskRunning, "", false, phase.Testing, nil, phase.Testing},
+		{phase.Testing, TaskHeld, "", false, phase.Held, &Hold{From: phase.Testing}, phase.Testing},
+		{phase.Testing, TaskHeld, HoldEscalated, false, phase.Held, &Hold{From: phase.Testing, Reason: HoldEscalated}, phase.Testing},
+		{phase.Testing, TaskStopped, "", false, phase.Held, &Hold{From: phase.Testing, Reason: HoldTaskStopped}, phase.Testing},
+		{phase.Testing, TaskWaiting, "", false, phase.Testing, nil, phase.Testing},
+		{phase.Admitted, TaskHeld, "", false, phase.Held, &Hold{From: phase.Admitted}, phase.Admitted},
+		{phase.Admitted, TaskHeld, "", true, phase.Held, &Hold{}, phase.Held},
+		{phase.Admitted, TaskHeld, HoldEscalated, true, phase.Held, &Hold{Reason: HoldEscalated}, phase.Held},
+		{phase.Admitted, TaskStopped, "", true, phase.Held, &Hold{Reason: HoldTaskStopped}, phase.Held},
+		{phase.Admitted, TaskWaiting, "", true, phase.Admitted, nil, phase.Admitted},
 	} {
-		got, hold := TaskStanding(phase.Testing, tc.state, tc.reason)
+		got, hold := TaskStanding(tc.at, tc.state, tc.reason, tc.unknown)
 		if got != tc.want || !reflect.DeepEqual(hold, tc.hold) {
-			t.Fatalf("TaskStanding(testing, %s, %q) = %s, %+v, want %s, %+v", tc.state, tc.reason, got, hold, tc.want, tc.hold)
+			t.Fatalf("TaskStanding(%s, %s, %q, unknown origin %t) = %s, %+v, want %s, %+v", tc.at, tc.state, tc.reason, tc.unknown, got, hold, tc.want, tc.hold)
+		}
+		if stands := StandsAtOf(got, hold); stands != tc.stands {
+			t.Fatalf("TaskStanding(%s, %s, %q, unknown origin %t) stands at %s, want %s", tc.at, tc.state, tc.reason, tc.unknown, stands, tc.stands)
 		}
 	}
 }
 
 // StartHeldByChildren is the one rule of whether a task's start at a phase is held by its issue's
-// wait on its open children: the issue stands in awaiting_children holding a wait (issueStandsAt),
-// the task is running where the run has plan rows (StandingOfTask), and the phase matches the
-// task's own HeldStart where any task holds one (StoredPlan.HoldsStarts), else ChildrenWait.Start.
+// wait on its open children: the issue holds a wait (WaitsOnChildren, its own record of the wait,
+// never the copy of its phase), the task is the wait's owner by its stored identity
+// (ChildrenWait.Owner, PlanTask.ID) and running (StandingOfTask), and the phase is the start the
+// issue's wait holds (ChildrenWait.Start), whatever the plan's count of tasks. Another running task
+// at that phase, a task of the owner's name at another generation and a run with no plan rows,
+// whose wait can name no task, hold none. Each id is the one the store's read of the plan gives
+// (PlanTask.ID), as the workflow reads it: the plan of planIssue holds a, b and h at generation 1,
+// and a at generation 2.
 func TestStartHeldByChildren(t *testing.T) {
-	wait := &ChildrenWait{Start: phase.Reviewing, Task: "Review.", Reason: "a child is open"}
-	waiting := Issue{Key: planIssue, Phase: phase.AwaitingChildren, ChildrenWait: wait}
-	multi := &StoredPlan{Tasks: []PlanTask{
-		{Task: "a", State: TaskRunning, HeldStart: HeldStart{Start: phase.Reviewing, Task: "Review a.", Reason: "a child is open"}},
-		{Task: "b", State: TaskRunning},
-		{Task: "h", State: TaskHeld, HeldStart: HeldStart{Start: phase.Reviewing, Task: "Review h.", Reason: "a child is open"}},
+	t.Parallel()
+	st := migratedStore(t)
+	ids := map[uint64]map[string]TaskID{}
+	inTx(t, st, func(tx pgx.Tx) {
+		for generation, tasks := range map[uint64][]string{1: {"a", "b", "h"}, 2: {"a"}} {
+			v := PlanVersion{Issue: planIssue, Generation: generation, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner,
+				GivenBy: planOwner, GivenAt: planGivenAt}
+			rows := make([]PlanTask, 0, len(tasks))
+			for _, task := range tasks {
+				rows = append(rows, PlanTask{Issue: planIssue, Generation: generation, Task: task, PlanVersion: 1, BlockText: "Do " + task + ".",
+					State: TaskWaiting})
+			}
+			putPlan(t, tx, v, rows, nil)
+			ids[generation] = map[string]TaskID{}
+			for _, task := range tasks {
+				ids[generation][task] = taskOf(t, tx, planIssue, generation, task).ID
+			}
+		}
+	})
+	idOf := func(task string, generation uint64) TaskID {
+		return ids[generation][task]
+	}
+	wait := &ChildrenWait{Owner: idOf("a", 1), Start: phase.Reviewing, Task: "Review.", Reason: "a child is open"}
+	waiting := Issue{Key: planIssue, Generation: 1, Phase: phase.AwaitingChildren, ChildrenWait: wait}
+	several := &StoredPlan{Tasks: []PlanTask{
+		{ID: idOf("a", 1), Task: "a", State: TaskRunning},
+		{ID: idOf("b", 1), Task: "b", State: TaskRunning},
+		{ID: idOf("h", 1), Task: "h", State: TaskHeld},
 	}}
 	one := &StoredPlan{Tasks: []PlanTask{
-		{Task: "a", State: TaskRunning},
-		{Task: "h", State: TaskHeld},
+		{ID: idOf("a", 1), Task: "a", State: TaskRunning},
 	}}
+	nextGeneration := &StoredPlan{Tasks: []PlanTask{
+		{ID: idOf("a", 2), Task: "a", State: TaskRunning},
+	}}
+	heldOwner := Issue{Key: planIssue, Generation: 1, Phase: phase.AwaitingChildren,
+		ChildrenWait: &ChildrenWait{Owner: idOf("h", 1), Start: phase.Reviewing, Task: "Review.", Reason: "a child is open"}}
 	for _, tc := range []struct {
 		name   string
 		issue  Issue
@@ -97,32 +147,30 @@ func TestStartHeldByChildren(t *testing.T) {
 		at     phase.Phase
 		want   bool
 	}{
-		{name: "issue not in awaiting_children even with ChildrenWait set",
-			issue: Issue{Key: planIssue, Phase: phase.Implementing, ChildrenWait: wait}, stored: multi, task: "a", at: phase.Reviewing, want: false},
 		{name: "issue in awaiting_children with nil ChildrenWait",
-			issue: Issue{Key: planIssue, Phase: phase.AwaitingChildren}, stored: multi, task: "a", at: phase.Reviewing, want: false},
-		{name: "multi-task plan, task holds that phase",
-			issue: waiting, stored: multi, task: "a", at: phase.Reviewing, want: true},
-		{name: "multi-task plan, task holds another phase",
-			issue: waiting, stored: multi, task: "a", at: phase.Testing, want: false},
-		{name: "multi-task plan, another task holds no start",
-			issue: waiting, stored: multi, task: "b", at: phase.Reviewing, want: false},
-		{name: "multi-task plan, empty phase is never held",
-			issue: waiting, stored: multi, task: "b", at: "", want: false},
-		{name: "multi-task plan, held task is not running",
-			issue: waiting, stored: multi, task: "h", at: phase.Reviewing, want: false},
-		{name: "multi-task plan, unknown task",
-			issue: waiting, stored: multi, task: "z", at: phase.Reviewing, want: false},
-		{name: "plan with no task-held starts, running task at ChildrenWait.Start",
+			issue: Issue{Key: planIssue, Generation: 1, Phase: phase.AwaitingChildren}, stored: several, task: "a", at: phase.Reviewing, want: false},
+		{name: "a phase copy outside awaiting_children does not clear the owner's wait",
+			issue: Issue{Key: planIssue, Generation: 1, Phase: phase.Testing, ChildrenWait: wait}, stored: several, task: "a", at: phase.Reviewing, want: true},
+		{name: "plan of several tasks, the owner running at ChildrenWait.Start",
+			issue: waiting, stored: several, task: "a", at: phase.Reviewing, want: true},
+		{name: "plan of several tasks, another running task at ChildrenWait.Start inherits nothing",
+			issue: waiting, stored: several, task: "b", at: phase.Reviewing, want: false},
+		{name: "plan of several tasks, the owner at another phase",
+			issue: waiting, stored: several, task: "a", at: phase.Testing, want: false},
+		{name: "plan of several tasks, empty phase is never held",
+			issue: waiting, stored: several, task: "a", at: "", want: false},
+		{name: "plan of several tasks, a held owner is not running",
+			issue: heldOwner, stored: several, task: "h", at: phase.Reviewing, want: false},
+		{name: "plan of several tasks, unknown task",
+			issue: waiting, stored: several, task: "z", at: phase.Reviewing, want: false},
+		{name: "plan of one task, the owner running at ChildrenWait.Start",
 			issue: waiting, stored: one, task: "a", at: phase.Reviewing, want: true},
-		{name: "plan with no task-held starts, running task at another phase",
+		{name: "plan of one task, the owner at another phase",
 			issue: waiting, stored: one, task: "a", at: phase.Implementing, want: false},
-		{name: "plan with no task-held starts, held task is not running",
-			issue: waiting, stored: one, task: "h", at: phase.Reviewing, want: false},
+		{name: "a task of the owner's name at another generation",
+			issue: waiting, stored: nextGeneration, task: "a", at: phase.Reviewing, want: false},
 		{name: "nil plan at ChildrenWait.Start",
-			issue: waiting, stored: nil, task: "default", at: phase.Reviewing, want: true},
-		{name: "nil plan at another phase",
-			issue: waiting, stored: nil, task: "default", at: phase.Implementing, want: false},
+			issue: waiting, stored: nil, task: "default", at: phase.Reviewing, want: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := StartHeldByChildren(tc.issue, tc.stored, tc.task, tc.at); got != tc.want {
@@ -144,22 +192,22 @@ func TestAPlanWithNoTaskThatMergesHasNoMergePullRequest(t *testing.T) {
 	a := taskPullRequest(planIssue, "a", "legion/LEGION-208", 41)
 	alone := taskPullRequest(noPlan.Key, "", "legion/LEGION-209", 43)
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issue))
-		must(t, records.PutIssue(ctx, tx, noPlan))
 		v := PlanVersion{Issue: planIssue, Generation: issue.Generation, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner,
 			GivenBy: planOwner, GivenAt: planGivenAt}
 		putPlan(t, tx, v, []PlanTask{
 			{Issue: planIssue, Generation: issue.Generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: TaskRunning},
 			{Issue: planIssue, Generation: issue.Generation, Task: "b", PlanVersion: 1, BlockText: "Build the gadget.", State: TaskWaiting},
 		}, nil)
-		if _, err := records.AssignTaskBranch(ctx, tx, planIssue, issue.Generation, "a"); err != nil {
+		if _, err := records.AssignTaskBranch(ctx, tx, taskOf(t, tx, planIssue, issue.Generation, "a").ID); err != nil {
 			t.Fatalf("give task a its branch: %v", err)
 		}
+		seedAt(t, tx, issue, issue.Phase)
+		seedAt(t, tx, noPlan, phase.Admitted)
 		must(t, records.PutPullRequest(ctx, tx, a))
 		must(t, records.PutPullRequest(ctx, tx, alone))
 	})
 	inTx(t, st, func(tx pgx.Tx) {
-		if got, err := records.PullRequestOfTask(ctx, tx, planIssue, "a"); err != nil || got == nil || got.Number != a.Number {
+		if got, err := records.PullRequestOfTask(ctx, tx, taskOf(t, tx, planIssue, issue.Generation, "a").ID); err != nil || got == nil || got.Number != a.Number {
 			t.Fatalf("the pull request of task a of %s = %+v, %v, want #%d", planIssue, got, err, a.Number)
 		}
 		got, err := records.MergePullRequest(ctx, tx, planIssue)

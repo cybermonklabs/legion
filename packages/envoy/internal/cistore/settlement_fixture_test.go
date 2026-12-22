@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -51,13 +52,25 @@ type fixtureStatus struct {
 	CreatedAt string `json:"created_at"`
 }
 
+// fixtureCommitStatus is a commit status as a fixture writes it, in the shape GitHub's REST
+// listing gives it: a null link decodes as no link.
+type fixtureCommitStatus struct {
+	Context     string `json:"context"`
+	State       string `json:"state"`
+	CreatedAt   string `json:"created_at"`
+	TargetURL   string `json:"target_url"`
+	Description string `json:"description"`
+}
+
 // fixtureRun is a check_runs entry of a settlement as a fixture writes it, and as the listener's
-// payload carries it: the check's name, its run's id and GitHub's conclusion word of that run,
-// decoded apart from cistore.CheckRunRef for the reason a status is (fixtureStatus).
+// payload carries it: the check's name, its run's id, GitHub's conclusion word of that run and the
+// id of the App that posted it, decoded apart from cistore.CheckRunRef for the reason a status is
+// (fixtureStatus).
 type fixtureRun struct {
 	Name       fixtureName `json:"name"`
 	ID         uint64      `json:"id"`
 	Conclusion string      `json:"conclusion"`
+	AppID      uint64      `json:"app_id"`
 }
 
 // fixtureConcludedRun is a concluded_runs entry of a settlement as a fixture writes it, and as the
@@ -79,7 +92,7 @@ type fixtureConcludedRun struct {
 type settlementFixture struct {
 	VerdictAppID string                       `json:"verdictAppId"`
 	CheckRuns    []map[string]json.RawMessage `json:"checkRuns"`
-	Statuses     []map[string]any             `json:"statuses"`
+	Statuses     []fixtureCommitStatus        `json:"statuses"`
 	Settlement   struct {
 		CheckRuns     []fixtureRun          `json:"check_runs"`
 		Failed        []fixtureName         `json:"failed"`
@@ -211,7 +224,7 @@ func settlesAsTheFixtureSays(t *testing.T, fixture settlementFixture, head fixtu
 		t.Fatalf("open the reconcile's writer: %v", err)
 	}
 	const secret = "s"
-	handler := webhook.GitHubHandler(secret, "@legion", fixture.VerdictAppID, client, store, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
+	handler := webhook.GitHubHandler(secret, "@legion", fixture.VerdictAppID, client, store, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 	loopCtx, loopCancel := context.WithCancel(ctx)
 	defer loopCancel()
 	cistore.StartSummaryLoop(loopCtx, store, client, loopDebounce, loopTick, metrics.New().NewGauge("held", ""), logging.New("fixture"))
@@ -238,14 +251,19 @@ func settlesAsTheFixtureSays(t *testing.T, fixture settlementFixture, head fixtu
 		"pull_request": {"head": {"sha": %q}, "updated_at": "2026-10-28T08:00:00Z"},
 		"repository": %s
 	}`, head.number, head.sha, repository), "d0")
-	// Each status goes through the reconcile's mapping into its writer, as Dispatch's CI reconcile
-	// records what it reads of GitHub: the listener drops every status webhook. They are recorded
-	// before the check runs, so the settlement that names every run already holds them.
+	// Each status goes through contracts.NormalizeStatusObservation, which the reconcile's mapping
+	// of a listed status ends in, into its writer, as Dispatch's CI reconcile records what it reads
+	// of GitHub: the listener drops every status webhook. They are recorded before the check runs,
+	// so the settlement that names every run already holds them.
 	var unrecorded []string
 	for _, status := range fixture.Statuses {
-		observation, ok := contracts.GithubStatusObservation(status, head.owner, head.repo, head.number, head.sha)
+		observation, ok := contracts.NormalizeStatusObservation(contracts.StatusObservation{
+			Owner: head.owner, Repo: head.repo, Number: head.number, SHA: head.sha,
+			Context: status.Context, State: status.State, CreatedAt: status.CreatedAt,
+			URL: status.TargetURL, Description: status.Description,
+		})
 		if !ok {
-			unrecorded = append(unrecorded, fmt.Sprint(status["state"]))
+			unrecorded = append(unrecorded, status.State)
 			continue
 		}
 		if changed, err := writer.RecordStatus(ctx, observation); err != nil || !changed {

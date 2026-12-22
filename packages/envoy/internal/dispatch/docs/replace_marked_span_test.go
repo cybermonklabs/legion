@@ -38,7 +38,10 @@ import (
 // stored, the document a caller reads, and the text of the paragraph the replace wrote in.
 func TestReplaceInsideAMarkedSpanKeepsTheSpanWhole(t *testing.T) {
 	t.Parallel()
-	for _, test := range []struct{ name, markdown, find, with, want, text string }{
+	// One service and database for every row: each row writes a document of its own on an issue
+	// of its own and reads back only its own.
+	service, _ := newTestService(t)
+	for index, test := range []struct{ name, markdown, find, with, want, text string }{
 		{
 			name:     "the repro's find over a bold span's whole text",
 			markdown: "Sami wrote [this](https://example.com/Sami) and **Sami bold**.\n",
@@ -321,7 +324,7 @@ func TestReplaceInsideAMarkedSpanKeepsTheSpanWhole(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			service, artifactID := newTestService(t)
+			artifactID := createIssueDocument(t, service.store, index+2, "# First")
 			seedServiceText(t, service, artifactID, test.markdown)
 			if _, err := joinedApplyOps(service, artifactID, []model.EditOp{
 				{Op: "replace", Find: test.find, With: test.with},
@@ -569,6 +572,10 @@ func TestADeleteOfAFindThatSpellsALinkDeletesWhatItNamed(t *testing.T) {
 func TestAnAnchorFindsItsBlockWhateverItSpellsALinkWith(t *testing.T) {
 	t.Parallel()
 	const markdown = "Moved.\n\n" + linkDocument
+	// One service and database for every row: each row writes a document of its own on an issue
+	// of its own and reads back only its own.
+	service, _ := newTestService(t)
+	rows := 0
 	for _, op := range []struct {
 		op string
 		// edit is the operation anchored after quote, and moved the id of the block `Moved.`.
@@ -592,8 +599,10 @@ func TestAnAnchorFindsItsBlockWhateverItSpellsALinkWith(t *testing.T) {
 		},
 	} {
 		for _, spelling := range linkSpellings {
+			rows++
+			issue := rows + 1
 			t.Run(op.op+" after "+spelling.name, func(t *testing.T) {
-				service, artifactID := newTestService(t)
+				artifactID := createIssueDocument(t, service.store, issue, "# First")
 				seedServiceText(t, service, artifactID, markdown)
 				moved := blockIDOfText(t, liveTree(t, service, artifactID), "Moved.")
 				if _, err := joinedApplyOps(service, artifactID, []model.EditOp{op.edit(spelling.quote, moved)},
@@ -668,11 +677,17 @@ func TestADeleteOrAnAnchorAcrossASpansEdgeIsTaken(t *testing.T) {
 			want: func(paragraph, _ string) string { return paragraph + "\n\nMoved.\n" },
 		},
 	}
+	// One service and database for every row: each row writes a document of its own on an issue
+	// of its own and reads back only its own.
+	service, _ := newTestService(t)
+	rows := 0
 	for _, op := range ops {
 		for _, shape := range shapes {
+			rows++
+			issue := rows + 1
 			t.Run(op.op+" of "+shape.name, func(t *testing.T) {
 				markdown := "Moved.\n\n" + shape.paragraph + "\n"
-				service, artifactID := newTestService(t)
+				artifactID := createIssueDocument(t, service.store, issue, "# First")
 				seedServiceText(t, service, artifactID, markdown)
 				moved := blockIDOfText(t, liveTree(t, service, artifactID), "Moved.")
 				if _, err := joinedApplyOps(service, artifactID, []model.EditOp{op.edit(shape.quote, moved)},

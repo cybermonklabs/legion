@@ -27,8 +27,8 @@ import (
 //
 // The row that takes the wake is this test's own transaction, which holds the claim's row and the
 // wake's uncommitted resume until the notice's take waits on it, so the notice's take reads
-// before that commit whatever it waits on: the claim's row, or the index that keeps one open
-// resume a role (pod_resumes_one_open_per_role).
+// before that commit whatever it waits on: the claim's row, or the unique index that keeps one
+// open resume per claim (pod_resumes_one_open_per_claim).
 func TestANoticeOvertakenByAPauseHeldWakeDoesNotWarnOfAStuckResume(t *testing.T) {
 	t.Parallel()
 	const stuck = `"msg":"wake: a released pod's resume stands open with no process behind it; this wake resumes it"`
@@ -52,9 +52,9 @@ func TestANoticeOvertakenByAPauseHeldWakeDoesNotWarnOfAStuckResume(t *testing.T)
 
 	logs := &testlog.Buffer{}
 	runner := &outbox{pool: r.pool, records: record.NewStore(), supervisor: sup, trees: r.st, project: "legion",
-		dispatchProject: "LEGION", notices: &outboxPublisher{}, log: slog.New(slog.NewJSONHandler(logs, nil)), now: time.Now}
+		dispatchProject: "LEGION", notices: &outboxPublisher{}, log: slog.New(slog.NewJSONHandler(logs, nil)), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	notice := leasedOutboxRow(t, r.pool, runner.records, mustOutboxRow(t, pauseIssue,
-		record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: "review_round_cap"}, time.Now()))
+		record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}, time.Now()))
 
 	// The other row's take, held open: the claim's row locked, and the pause's held wake taken
 	// and not yet committed.
@@ -72,7 +72,7 @@ func TestANoticeOvertakenByAPauseHeldWakeDoesNotWarnOfAStuckResume(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if took, err := podRecords.TakePodWake(ctx, other, pauseIssue, claim.RoleArchitect, architect, pods.WakeDelivery, time.Now(), held.ID); err != nil || !took {
+	if took, err := podRecords.TakePodWake(ctx, other, pauseIssue, architect, claim.RoleArchitect, pods.WakeDelivery, time.Now(), held.ID); err != nil || !took {
 		t.Fatalf("the other row's take of the pause's held wake = %t, %v; want it taken", took, err)
 	}
 

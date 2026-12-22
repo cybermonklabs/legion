@@ -1,14 +1,14 @@
 # GitHub CLI response traces
 
-The 15 tabled SDK `.stderr` traces below are verbatim output from gh 2.98.0 (2026-08-20), captured on 2026-12-08 against the local HTTP stand-in.
+The 14 tabled SDK `.stderr` traces below are verbatim output from gh 2.98.0 (2026-08-20), captured on 2026-12-08 against the local HTTP stand-in.
 The executable was `/usr/local/bin/gh`, SHA-256 `62885b97de6a0cd85e616cdd94bcda908bf5cf1018094385892b05cea3537163`.
 Its version command was `/usr/local/bin/gh --version`.
 The upstream release is https://github.com/cli/cli/releases/tag/v2.98.0.
 Each refused command exited 1.
-None of those 15 capture commands used a real credential or contacted GitHub.
+None of those 14 capture commands used a real credential or contacted GitHub.
 The token was the dummy string `t`.
 Every proxy and destination host was loopback or a `.localhost` placeholder.
-The sixteenth member, `gh-run-list-404.stderr`, is an imported one-line workflow-resolution diagnostic, described separately below.
+The fifteenth member, `gh-run-list-404.stderr`, is an imported one-line workflow-resolution diagnostic, described separately below.
 
 The original capture archive has SHA-256 `d63dfab0f55c6d795ea5aa21b1b9221f8d5ce36e760a7e4f73cbfbb180ff6d2c`.
 Only the stderr members used by these harnesses are imported here.
@@ -41,24 +41,11 @@ env -i GH_CONFIG_DIR="$capture/gh-config" GH_DEBUG=api GH_HOST=github.localhost 
 | check-run-post | 39829 | `api --method POST repos/o/r/check-runs -f name=ci-ok -f head_sha=0000000000000000000000000000000000000000` | Permission 403 |
 | label-post | 39267 | `api --method POST repos/o/r/issues/7/labels -f 'labels[]=fixture'` | Permission 403 |
 | label-delete | 34155 | `api --method DELETE repos/o/r/issues/7/labels/fixture` | Permission 403 |
-| graphql-not-found-remaining-zero | 37181 | GraphQL command below | 200, all-NOT_FOUND, remaining 0 |
 | run-list-runs-403 | 40565 | `run list --repo o/r --workflow ci.yaml --limit 1` | Workflow lookup 200, then runs 403 |
 | run-list-runs-404 | 35347 | `run list --repo o/r --workflow ci.yaml --limit 1` | Workflow lookup 200, then runs 404 |
 | run-list-lookup-404 | 37057 | `run list --repo o/r --workflow ci.yaml --limit 1` | Workflow lookup 404, no runs request |
 | pages-json-404-slurp | 35647 | `api --paginate --slurp repos/o/r/pages/1` | Page 1 JSON 200 plus next Link, page 2 JSON 404 |
 | logs-empty302-404 | 37871 | `api -i --allow-escape-sequences repos/o/r/actions/jobs/7/logs` | Empty 302, then blob-target 404 |
-
-The GraphQL arguments were:
-
-```sh
-api graphql -f 'query=query{repository(owner:"cybermonklabs",name:"legion"){pullRequest(number:999999999){number baseRefOid headRefOid}}}'
-```
-
-The GraphQL response uses a previously captured pull-request NOT_FOUND body.
-That original body was captured with gh 2.98.0 using the same query.
-It is 226 bytes, SHA-256 `ea86ef1373f2243f65195e20d5ce331e24bc834a0ca8898f2b492e786652f46e`, and its decoded JSON equals this local trace's response body.
-The local response adds `x-ratelimit-limit: 5000`, `x-ratelimit-remaining: 0`, `x-ratelimit-used: 5000`, `x-ratelimit-reset: 4102444800` and `x-ratelimit-resource: graphql`.
-The trace here is the actual new local capture, not an edited trace.
 
 The permission responses contain `message`, `documentation_url` and `status`, and no rate headers.
 Their message is `Resource not accessible by integration`.
@@ -80,7 +67,6 @@ The second response is the actual 404, not metadata inferred from Location.
 | check-run-post.stderr | 236ccad2376db4ada3c957c3f430556f387baf08d9d9ffaf38a080ec89cfd691 |
 | label-post.stderr | 4e8c1043408e817108c78069276986e33ec75a6f7ab1f8502e88a568c33b6439 |
 | label-delete.stderr | 187bdef7ae3e5c04f786942263bea48363db48504bb5c0cf24eb617f4d533307 |
-| graphql-not-found-remaining-zero.stderr | bf5119db492273deaa06d354ff3aa99908cdea4e3b201a3789bb1185bf712464 |
 | run-list-runs-403.stderr | 2dc5a1738e0a31b81b05d58098c5beaf3ced06983e6ae802f8cc1bd38d494809 |
 | run-list-runs-404.stderr | cfe058da193e835cefcd4c7a11116c79bc4fd1557a7806cd5e1c77c38795a452 |
 | run-list-lookup-404.stderr | 039a45d6fd2842ff797dce7e9ca5ccf2a4e3b6f5d8547b1c1b0e58037b5c9ebf |
@@ -100,8 +86,6 @@ Finite retry-boundary cases queue a valid completed success after a permanent re
 Persistent-refusal fixtures do not all queue a success.
 Non-debug replay prints only gh's own last diagnostic, an explicitly derived diagnostic variant.
 
-The priority harness also derives a header variant by removing only the GraphQL capture's `X-Ratelimit-*` response headers.
-It labels that variant in place.
 The helper harness generates route/header/body variants through the stand-in, not by editing these files.
 The huge, gzip, missing-length and body-spoof page shapes are generated real-gh scenarios, not additional committed `.stderr` members.
 Nonempty redirect bodies remain unsupported even when they look like JSON or an omitted-body SDK note.
@@ -109,7 +93,6 @@ The outgoing-phrase cases send the phrase in both a body and a header, as separa
 The silent-secondary case retains both the response message in the actual trace and gh's own diagnostic.
 Those generated scenarios and separately retained captures are not additional committed `.stderr` members.
 
-`.github/scripts/BUILD.bazel` declares the helper's whole capture family and each reading caller's exact members.
-The existing `STEP_TRANSITIVE_READS` inventory in `.github/scripts/ci-bazel-jobs.test.sh` checks those declarations through its `step-transitive-reads` case.
-It also checks equality with the closed sixteen-member `*.stderr` inventory.
-BUILD data declares inputs, not which native harnesses run: the admitted native test job runs its complete suite.
+The targets of `//.github/scripts` (`.github/scripts/families/*.bzl`) declare the helper's whole capture family and each reading caller's exact members.
+No separate inventory holds those declarations to the harnesses any more: each target's `data` is the list, and the closed fifteen-member `*.stderr` family is what those lists name.
+BUILD data declares inputs: a test leg of `.github/workflows/ci.yaml` runs a harness's target wherever a change reaches that data.

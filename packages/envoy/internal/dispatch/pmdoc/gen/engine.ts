@@ -2,9 +2,14 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { type BlockIdGenerator, createHeadlessProof } from "@legion/proof-editor/headless";
-import type { Schema } from "prosemirror-model";
+import type { Node as ProseMirrorNode, Schema } from "prosemirror-model";
 import { Transform } from "prosemirror-transform";
-import { initProseMirrorDoc, updateYFragment, yXmlFragmentToProsemirrorJSON } from "y-prosemirror";
+import {
+  initProseMirrorDoc,
+  prosemirrorToYXmlFragment,
+  updateYFragment,
+  yXmlFragmentToProsemirrorJSON,
+} from "y-prosemirror";
 import * as Y from "yjs";
 
 /** The block schema the document service embeds and serves (pmdoc's schema/blocks.json), which a
@@ -40,6 +45,19 @@ export function decodeUpdate(schema: Schema, update: string) {
   // takes the schema's default.
   const root = yXmlFragmentToProsemirrorJSON(ydoc.getXmlFragment("prosemirror"));
   return schema.nodeFromJSON(root).toJSON();
+}
+
+/** `doc` as a Yjs update in base64, through the editor's own tree-to-Yjs conversion, written by
+ *  client 1 so the bytes repeat. */
+export function yjsUpdateOf(doc: ProseMirrorNode): string {
+  const ydoc = new Y.Doc();
+  try {
+    ydoc.clientID = 1;
+    prosemirrorToYXmlFragment(doc, ydoc.getXmlFragment("prosemirror"));
+    return Buffer.from(Y.encodeStateAsUpdate(ydoc)).toString("base64");
+  } finally {
+    ydoc.destroy();
+  }
 }
 
 export function editUpdate(schema: Schema, update: string): Uint8Array {

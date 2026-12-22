@@ -71,6 +71,7 @@ func wantNotices(t *testing.T, turn, told, want int) {
 // prompt's 400 does, which holds the issue for its architect and ends the plugin's reminders.
 // Without R4 the report only records the turn, and the claim stays idle.
 func TestAPluginTurnRefusedWithA400FailsTheClaimAtOnce(t *testing.T) {
+	t.Parallel()
 	h := idleClaim(t)
 
 	h.pluginTurn(1, true, 400)
@@ -102,6 +103,7 @@ func TestAPluginTurnRefusedWithA400FailsTheClaimAtOnce(t *testing.T) {
 // because each counts in the claim's run of provider-error turns (ProviderErrorRun). Without R4
 // the run is never handed on.
 func TestPluginTurnsRefusedWithAStatusThatCanClearFailNothingAndHandTheRunOnOnce(t *testing.T) {
+	t.Parallel()
 	for _, status := range []int{529, 429} {
 		t.Run("HTTP "+strconv.Itoa(status), func(t *testing.T) {
 			told := 0
@@ -135,6 +137,7 @@ func TestPluginTurnsRefusedWithAStatusThatCanClearFailNothingAndHandTheRunOnOnce
 // the run, which is handed on once (Deps.ProviderErrorRunReached) at the sixth such turn. Without
 // R4 it is never handed on.
 func TestPluginTurnsRefusedWithNoStatusFailNothingAndHandTheRunOnOnce(t *testing.T) {
+	t.Parallel()
 	told := 0
 	h := idleClaim(t, countNotices(&told))
 
@@ -156,6 +159,7 @@ func TestPluginTurnsRefusedWithNoStatusFailNothingAndHandTheRunOnOnce(t *testing
 // own reports are not marked unprompted, so only their results count them. Without R4 only the
 // prompts count, and the run reaches six at the eleventh turn.
 func TestARunOfRefusedPromptsAndPluginTurnsIsHandedOnOnceAtItsSixth(t *testing.T) {
+	t.Parallel()
 	told := 0
 	h := workingClaim(t, countNotices(&told))
 	var sequence uint64
@@ -189,25 +193,6 @@ func TestARunOfRefusedPromptsAndPluginTurnsIsHandedOnOnceAtItsSixth(t *testing.T
 	}
 }
 
-// A clean plugin turn ends a run of refused prompts: the worker's provider answered it, so the
-// run of turns that ended in a provider error is over, whichever kind of turn ended it. Without R4
-// the run stands at two.
-func TestACleanPluginTurnEndsTheRunOfRefusedPrompts(t *testing.T) {
-	h := workingClaim(t)
-	h.refusedTurn(1, 529, "529 overloaded_error: Overloaded")
-	h.climbs(1, promptRetryDelay(1))
-	h.refusedTurn(2, 529, "529 overloaded_error: Overloaded")
-	if got := h.claim().ProviderErrorRun; got != 2 {
-		t.Fatalf("the run of provider errors is %d, want 2", got)
-	}
-
-	h.pluginTurn(3, false, 0)
-
-	if got := h.claim().ProviderErrorRun; got != 0 {
-		t.Errorf("the run of provider errors is %d after a clean plugin turn, want 0", got)
-	}
-}
-
 // A clean report the plugin marked prompted ends the run too, though no prompt result of its own
 // comes for it: the run after one that started in the window between Oh My Pi's acceptance of a
 // prompt and its `input` (that run itself is reported unprompted), or a run after a prompt the host
@@ -219,6 +204,7 @@ func TestACleanPluginTurnEndsTheRunOfRefusedPrompts(t *testing.T) {
 // reaches the daemon after a later turn's refused report is of a turn before that refusal, so the
 // run the refusal began stays, whether the late report is marked prompted or not.
 func TestACleanReportMarkedPromptedEndsTheRunWithNoPromptResultOfItsOwn(t *testing.T) {
+	t.Parallel()
 	told := 0
 	h := workingClaim(t, countNotices(&told))
 	for turn := 1; turn < providerErrorRunTold; turn++ {
@@ -262,6 +248,7 @@ func TestACleanReportMarkedPromptedEndsTheRunWithNoPromptResultOfItsOwn(t *testi
 // would start the run again at one, and the run would be told after five refusals that followed
 // the clean turn.
 func TestALateUnpromptedRefusalDoesNotReviveACleanProviderErrorRun(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name       string
 		unprompted bool
@@ -310,6 +297,7 @@ func TestALateUnpromptedRefusalDoesNotReviveACleanProviderErrorRun(t *testing.T)
 // turn 3's both ran after the clean turn, so both count. This case passes without cleanTurnAfter
 // too: it guards against a reading that drops every refusal older than the newest report.
 func TestUnpromptedRefusalsAfterACleanTurnCountWhateverOrderTheyArriveIn(t *testing.T) {
+	t.Parallel()
 	h := idleClaim(t)
 	h.pluginTurn(2, false, 0)
 	h.pluginTurn(4, true, 529)
@@ -334,6 +322,7 @@ func TestUnpromptedRefusalsAfterACleanTurnCountWhateverOrderTheyArriveIn(t *test
 // stays at zero. A reading that skipped the late refusal's whole judgment would leave the claim
 // live.
 func TestALateUnpromptedRefusalThatCannotClearStillFailsTheClaim(t *testing.T) {
+	t.Parallel()
 	h := idleClaim(t)
 	h.pluginTurn(2, false, 0)
 
@@ -367,6 +356,7 @@ func TestALateUnpromptedRefusalThatCannotClearStillFailsTheClaim(t *testing.T) {
 // clean report, and leaves the run at six and tells nothing. Counted, it would make the run seven;
 // left at six but still asked whether to tell, it would tell the run a second time.
 func TestALateUnpromptedRefusalBehindACleanReportDoesNotTellARunOfSixAgain(t *testing.T) {
+	t.Parallel()
 	told := 0
 	h := workingClaim(t, countNotices(&told))
 	for turn := 1; turn < providerErrorRunTold; turn++ {
@@ -407,6 +397,7 @@ func TestALateUnpromptedRefusalBehindACleanReportDoesNotTellARunOfSixAgain(t *te
 // judges the turn, so the turn counts once in the run either way. This case passes without R4 as
 // well, since then no report is judged at all: it guards R4's own count.
 func TestAPromptedTurnsReportCountsOnceWhicheverSideOfItsResultItArrives(t *testing.T) {
+	t.Parallel()
 	for name, reportFirst := range map[string]bool{
 		"its report before its result": true,
 		"its report after its result":  false,
@@ -437,6 +428,7 @@ func TestAPromptedTurnsReportCountsOnceWhicheverSideOfItsResultItArrives(t *test
 // A report the plugin sends again — it does, when the daemon restarted under its first attempt —
 // is the same turn, and counts once.
 func TestAPluginTurnReportSentTwiceCountsOnce(t *testing.T) {
+	t.Parallel()
 	h := idleClaim(t)
 
 	h.pluginTurn(1, true, 529)
@@ -451,6 +443,7 @@ func TestAPluginTurnReportSentTwiceCountsOnce(t *testing.T) {
 // is gone: it is recorded in its place in the run of refused turns, and it fails nothing and
 // counts in no run of provider errors, even with a status that cannot clear.
 func TestAPluginTurnReportOfAGenerationTheClaimLeftIsNotJudged(t *testing.T) {
+	t.Parallel()
 	h := idleClaim(t)
 	h.observe(runtime.Gone)
 	h.relaunched()
@@ -475,6 +468,7 @@ func TestAPluginTurnReportOfAGenerationTheClaimLeftIsNotJudged(t *testing.T) {
 // sends it again, and its notice says that (TestTheSixthProviderErrorTurnInARowHandsTheRunOnOnce
 // holds the model it names).
 func TestTheNoticeOfARunEndedByAPluginTurnSendsNoTaskAgain(t *testing.T) {
+	t.Parallel()
 	var reasons []string
 	tell := func(d *Deps) {
 		d.ProviderErrorRunReached = func(_ Claim, reason string) { reasons = append(reasons, reason) }
@@ -515,6 +509,7 @@ func TestTheNoticeOfARunEndedByAPluginTurnSendsNoTaskAgain(t *testing.T) {
 // clean report answering that it failed nothing, where a read of the claim made after the
 // decision returned would find it failed and answer true.
 func TestTheTurnOutcomeAnswerSaysWhetherThisReportFailedTheClaim(t *testing.T) {
+	t.Parallel()
 	h := workingClaim(t)
 	for i, tc := range []struct {
 		refused, unprompted bool
@@ -569,6 +564,7 @@ func TestTheTurnOutcomeAnswerSaysWhetherThisReportFailedTheClaim(t *testing.T) {
 // turnOutcome does not run for it. That report's answer must not be the earlier report's, since
 // HandleTurnOutcome's caller reads Failed as "this report failed the claim".
 func TestAnIgnoredTurnOutcomeAnswersNotFailed(t *testing.T) {
+	t.Parallel()
 	h := workingClaim(t)
 	answer, err := h.m.HandleTurnOutcome(h.ctx, RequestTurnOutcome{
 		Claim: h.token, Generation: h.generation(), Sequence: 1, Refused: true, HTTPStatus: 400, Unprompted: true,

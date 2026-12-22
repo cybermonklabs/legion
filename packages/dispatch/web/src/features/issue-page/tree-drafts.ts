@@ -352,7 +352,8 @@ function addDocumentBlocks(
       });
       const pointers: Record<string, readonly string[]> = {};
       for (const attribute of block.attributes ?? []) {
-        if (attribute.kind === "block[]") {
+        // A pointer value is text; only a `minutes` attribute's value is a number.
+        if (attribute.kind === "block[]" && typeof attribute.value === "string") {
           pointers[attribute.name] = parseBlockPointerValue(attribute.value) ?? [];
         }
       }

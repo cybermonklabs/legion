@@ -16,10 +16,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
+// seedTestingIssue seeds key, a root, standing at testing (seedAt).
 func seedTestingIssue(t *testing.T, pool *pgxpool.Pool, key string) {
 	t.Helper()
-	seedIssue(t, pool, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Tree: key, Project: "LEGION", Title: key, Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", HandedOver: true})
+	seedAt(t, pool, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Tree: key, Project: "LEGION", Title: key, Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", HandedOver: true}, phase.Testing)
 }
 
 // A forgotten session is posted on the issue and told to its architect, and the controller is told
@@ -85,7 +86,7 @@ func TestALostSessionIsToldOnTheIssueAndToItsArchitectAlone(t *testing.T) {
 			pool := migratedPool(t)
 			seedTestingIssue(t, pool, "LEGION-209")
 
-			if _, err := intake.ApplyFact(t.Context(), pool, "supervise", "session-lost:legion-legion-209-tester:3", row.fact,
+			if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "supervise", "session-lost:legion-legion-209-tester:3", row.fact,
 				testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 				t.Fatalf("apply the forgotten session: %v", err)
 			}
@@ -123,7 +124,7 @@ func TestASessionStoreFaultIsToldOnTheIssueAndToTheController(t *testing.T) {
 	pool := migratedPool(t)
 	seedTestingIssue(t, pool, "LEGION-209")
 
-	if _, err := intake.ApplyFact(t.Context(), pool, "supervise", "session-store-fault:legion-legion-209-tester:1", intake.SessionStoreFault{
+	if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "supervise", "session-store-fault:legion-legion-209-tester:1", intake.SessionStoreFault{
 		Issue: "LEGION-209", Role: claim.RoleTester, Detail: "dial tcp 10.0.0.3:5432: connection refused",
 	}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 		t.Fatalf("apply the store fault: %v", err)

@@ -309,11 +309,12 @@ func (r *SessionRegistry) reconcileDeleted(ctx context.Context, kv bus.KeyValue,
 }
 
 // beginOwnDeleteLocked marks sessionID as the session of a delete of this registry's own, from
-// before its first bucket call. Such a delete makes its bucket calls outside r.mu and fixes the
-// copy only afterwards (reconcileDeleted, or the reaper's Evict in deleteGone), so the watcher can
-// deliver the delete's own marker in between, and the mark keeps that delivery from reading as a
-// delete another listener made (OnDelete). The marks count, so two deletes of one session that
-// overlap keep it until the later one ends. Every delete that takes one defers endOwnDelete.
+// before the bucket call that can send its delete. Such a delete makes its bucket calls outside
+// r.mu and fixes the copy only afterwards (reconcileDeleted, or the reaper's Evict in deleteGone),
+// so the watcher can deliver the delete's own marker in between, and the mark keeps that delivery
+// from reading as a delete another listener made (OnDelete). The marks count, so two deletes of
+// one session that overlap keep it until the later one ends. Every delete that takes one defers
+// endOwnDelete.
 // Callers hold r.mu for writing.
 func (r *SessionRegistry) beginOwnDeleteLocked(sessionID string) {
 	if r.ownDeletes == nil {

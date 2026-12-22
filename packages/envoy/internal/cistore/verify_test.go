@@ -384,7 +384,7 @@ func TestALateAnswerToTheClaimsFirstRequestSettlesAHeadWhoseNewestRunIsTheMergeW
 			if err := json.Unmarshal([]byte(pub.last().Payload), &sum); err != nil {
 				t.Fatalf("decode the settlement: %v", err)
 			}
-			wantRuns := []CheckRunRef{{Name: "changes", ID: 1, Conclusion: "success"}, {Name: "merge-window", ID: 2, Conclusion: tc.mergeWindow}}
+			wantRuns := []CheckRunRef{{Name: "changes", ID: 1, Conclusion: "success"}, {Name: "merge-window", ID: 2, Conclusion: tc.mergeWindow, AppID: 5341305}}
 			if !slices.Equal(sum.CheckRuns, wantRuns) {
 				t.Fatalf("the settlement names the check runs %+v, want %+v", sum.CheckRuns, wantRuns)
 			}

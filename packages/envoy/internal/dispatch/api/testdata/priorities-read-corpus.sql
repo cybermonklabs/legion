@@ -390,18 +390,46 @@ create index corpus_issues_key on corpus_issues (key);
 -- md5 of it, which is production's width for a rank, and its last_seq is the seq of its newest
 -- event, below; a claimed issue is held by a session since its last change. The search vector and
 -- the newest-event pair are left for the second write of each row, at the end of this file.
-insert into issues (key, project_key, number, title, status, created_by, rank, parent_key, created_at, updated_at,
-                    closed_at, last_seq, claimed_by, claimed_at)
+create temp view corpus_issue_rows as
 select i.key, i.project, i.number, i.title, i.status,
-       '{"kind":"user","id":"alice","act":{"session":"session-0f2a4c6e8b1d3f57","token_id":"agent-token-4c6e8b1d","scopes":["issues:write","comments:write"]},"origin":{"host":"work-host-07","cwd":"/work/legion/packages"},"proven":true}'::jsonb,
-       lpad(i.number::text, 8, '0') || '/' || md5('priorities-read-corpus rank/' || i.key),
+       '{"kind":"user","id":"alice","act":{"session":"session-0f2a4c6e8b1d3f57","token_id":"agent-token-4c6e8b1d","scopes":["issues:write","comments:write"]},"origin":{"host":"work-host-07","cwd":"/work/legion/packages"},"proven":true}'::jsonb as created_by,
+       lpad(i.number::text, 8, '0') || '/' || md5('priorities-read-corpus rank/' || i.key) as rank,
        i.parent_key, i.created_at, i.updated_at, i.closed_at, i.events,
        case when i.claimed then ('{"kind":"session","id":"session-0123456789abcdef","owner":"alice","proven":true,'
          || '"origin":{"host":"work-host-07","cwd":"/work/legion/packages/envoy","session_title":"the step that holds this issue now"},'
-         || '"service":"system:serviceaccount:legion-work:legion-runner"}')::jsonb end,
-       case when i.claimed then i.updated_at end
-from corpus_issues i
-order by i.project, i.number;
+         || '"service":"system:serviceaccount:legion-work:legion-runner"}')::jsonb end as claimed_by,
+       case when i.claimed then i.updated_at end as claimed_at
+from corpus_issues i;
+
+-- They are written in that one order, the first 1,000 and then the rest, with embeddings analyzed
+-- between the two writes. Each issue a write adds enqueues its embedding, and the triggers that
+-- runs read embeddings back (search_coverage_issue_refresh, meaning_vectors_queue_owner_if_source)
+-- under the plan made while the table held only the caller's 23 rows: a scan of every row, so one
+-- write of every issue costs the square of its issues, some 35 s of the corpus's build. Analyzed
+-- once it holds rows, the table is read through its key, as writeListCorpus reads it for the same
+-- reason. An issue's parent can stand anywhere in the order, so the first write would refuse a
+-- parent the second writes: the parent's foreign key is deferred to the end of this file, which
+-- checks every row then and makes the key immediate again. The rows, their order and every
+-- trigger's writes are those of one write of them all.
+alter table issues alter constraint issues_parent_key_fkey deferrable initially deferred;
+
+insert into issues (key, project_key, number, title, status, created_by, rank, parent_key, created_at, updated_at,
+                    closed_at, last_seq, claimed_by, claimed_at)
+select key, project, number, title, status, created_by, rank, parent_key, created_at, updated_at, closed_at, events,
+       claimed_by, claimed_at
+from corpus_issue_rows
+order by project, number
+limit 1000;
+
+analyze embeddings;
+
+insert into issues (key, project_key, number, title, status, created_by, rank, parent_key, created_at, updated_at,
+                    closed_at, last_seq, claimed_by, claimed_at)
+select key, project, number, title, status, created_by, rank, parent_key, created_at, updated_at, closed_at, events,
+       claimed_by, claimed_at
+from corpus_issue_rows
+order by project, number
+offset 1000;
 
 update projects p set next_number = (select max(number) + 1 from issues i where i.project_key = p.key)
 where p.key = any (string_to_array(current_setting('priorities_read_corpus.projects'), ','));
@@ -427,7 +455,10 @@ from corpus_counts c cross join lateral generate_series(1, c.priorities + c.gone
 -- each priority and one more for each that has gone) and 20 visibilities over its 20 priorities,
 -- the most-written priority holding 27 of them. Each write states the value it wrote, so a
 -- description, a rank and a title is a value of its own, and the write below this one puts the
--- newest of each on the node, which is where prioritystore keeps it.
+-- newest of each on the node, which is where prioritystore keeps it. Each description cites two
+-- issues of the corpus, one by its address and one by its bare key, as 13 of production's 14 live
+-- descriptions cite `dispatch://` references, so a read that resolves them (readPriorityReferences)
+-- pays for them here.
 insert into priority_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 select 'priority', n.id, stated.kind, 'value', stated.value,
        n.made_at + stated.turn * interval '3 days', n.made_by, 0, true
@@ -437,7 +468,8 @@ cross join lateral (
   union all select 2, 'state', 'live'
   union all select 2 + writes.turn, 'description',
     'Work that moves priority ' || substr(n.id, 10) || ' forward, as its owner wrote it on turn ' || writes.turn
-    || ': the work it holds, what it leaves out, and why it matters now rather than after the work beside it.'
+    || ': the work it holds (dispatch://PRDA-' || substr(n.id, 10)::int || ', and PRDB-' || substr(n.id, 10)::int
+    || ' under it), what it leaves out, and why it matters now rather than after the work beside it.'
   from unnest(array[14,12,11,10,9,8,7,6,5,5,4,4,3,3,2,2,1,1,1,1]) with ordinality as d(n, place)
   cross join lateral generate_series(1, d.n) writes(turn)
   where d.place = substr(n.id, 10)::int
@@ -558,22 +590,17 @@ create index corpus_issue_terms_key on corpus_issue_terms (key);
 -- api's IssueEventPayload, last_seq the event's own seq, and CommentEventPayload. notify is what
 -- events.Broker.Notify answers, true for a person's write. Each event is published to its issue's
 -- topic a second after it is written, so the outbox owes it nothing.
-insert into events (issue_key, seq, type, actor, payload, notify, published_at, published_destinations, created_at)
-select i.key, k, step.type, step.actor,
-       case when step.type = 'comment.created' then jsonb_build_object(
-         'id', md5('comment.created/' || i.key || '/' || k)::uuid::text, 'issue_key', i.key, 'artifact_id', null,
-         'author', step.actor,
-         'body', 'Comment ' || k || ' on ' || i.key || '. The step finished and its report is attached. It read the plan, '
-           'ran the checks the plan names and kept the output of each beside its command. Two checks passed at once; the '
-           'third failed on a fixture older than the change and passed once the fixture was rewritten to the shape the '
-           'writer stores today. Nothing outside the files in scope moved. The next step can start from the head this '
-           'comment names, and the reviewer can read the diff, the checks and their output without asking for more.',
-         'anchor', null, 'reply_to', null, 'answers', null, 'ask_id', null, 'turn', null, 'resolved', false,
-         'resolved_by', null, 'resolved_at', null, 'edited_at', null, 'suggestion', null, 'created_at', step.stamp,
-         'mentions', '[]'::jsonb, 'deliveries', '[]'::jsonb, 'reply_block', null, 'artifact_name', '',
-         'suppress_route', false, 'thread_logins', '[]'::jsonb)
-       else jsonb_build_object(
-         'key', i.key, 'project', i.project, 'number', stored.number, 'title', stored.title, 'status', step.status,
+--
+-- What every issue.created, issue.updated and issue.closed event of an issue says of it is the
+-- same in all of them but for five fields (status, updated_at, closed_at, last_seq and changed),
+-- so that payload is built once for each issue, here, and each event adds its five to it. The
+-- events are put in their order with only what each event itself holds, and each payload is
+-- built after that, so the sort orders 170 MB rather than the 1.1 GB of 783,269 built rows, and
+-- the payloads are the ones a build of each in full answers.
+create temp table corpus_event_issues as
+select i.key,
+       jsonb_build_object(
+         'key', i.key, 'project', i.project, 'number', stored.number, 'title', stored.title,
          'priority', stored.priority, 'rank', stored.rank, 'labels', to_jsonb(stored.labels), 'parent', stored.parent_key,
          'needs', '[]'::jsonb, 'duplicate_of', null, 'filed_from', null, 'advances', terms.advances,
          'advances_revision', terms.revision, 'assignee', stored.assignee,
@@ -583,49 +610,76 @@ select i.key, k, step.type, step.actor,
          'external_links', '[]'::jsonb, 'route', null, 'repo', null, 'resolved_repo', null,
          'created_by', stored.created_by,
          'created_at', to_char(stored.created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
-         'updated_at', step.stamp,
-         'closed_at', case when step.type = 'issue.closed' then to_char(stored.closed_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') end,
-         'primary_artifact_id', '', 'verification_artifact_id', '', 'plan_artifact_id', '', 'last_seq', k,
-         'changed', step.changed, 'ancestors', terms.ancestors)
-         || case when k > 1 and step.changed ? 'status' then '{"thread_logins": []}'::jsonb else '{}'::jsonb end
-       end,
-       step.actor->>'kind' = 'user', moment.at + interval '1 second',
-       array['notifications.dispatch.issue.' || i.key || '.' || step.type], moment.at
+         'primary_artifact_id', '', 'verification_artifact_id', '', 'plan_artifact_id', '',
+         'ancestors', terms.ancestors) as payload,
+       to_char(stored.closed_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as closed_at
 from corpus_issues i
 join issues stored on stored.key = i.key
-join corpus_issue_terms terms on terms.key = i.key
-cross join lateral generate_series(1, i.events) k
-cross join lateral (
-  select case
-           when k = 1 then 'created'
-           when i.status = 'done' and k = i.events then 'closed'
-           when k = i.moved_at or (i.status not in ('todo', 'backlog', 'icebox') and k = 2) then 'moved'
-           when k % 3 = 0 then 'comment'
-           else 'edited'
-         end as kind,
-         i.created_at + (i.updated_at - i.created_at) * ((k - 1)::float8 / greatest(i.events - 1, 1)) as at
-) moment
-cross join lateral (
-  select case moment.kind when 'created' then 'issue.created' when 'closed' then 'issue.closed'
-                          when 'comment' then 'comment.created' else 'issue.updated' end as type,
-         case when k = 1 or k % 4 = 0 then stored.created_by
-              else '{"kind": "session", "id": "session-0123456789abcdef"}'::jsonb end as actor,
-         case
-           when k = 1 then 'todo'
-           when i.moved_at is not null and k < i.moved_at then 'todo'
-           when i.status = 'done' and k < i.events then 'in_progress'
-           else i.status
-         end as status,
-         case moment.kind
-           when 'created' then case when stored.parent_key is null then '["title", "status", "rank", "components"]'::jsonb
-                                    else '["title", "status", "rank", "parent", "components"]'::jsonb end
-           when 'closed' then '["status", "closed_at"]'::jsonb
-           when 'moved' then '["status"]'::jsonb
-           when 'edited' then jsonb_build_array((array['title', 'rank', 'labels', 'priority'])[k % 4 + 1])
-         end as changed,
-         to_char(moment.at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as stamp
-) step
-order by moment.at, i.key, k;
+join corpus_issue_terms terms on terms.key = i.key;
+
+create index corpus_event_issues_key on corpus_event_issues (key);
+
+insert into events (issue_key, seq, type, actor, payload, notify, published_at, published_destinations, created_at)
+select e.key, e.k, e.type, e.actor,
+       case when e.type = 'comment.created' then jsonb_build_object(
+         'id', md5('comment.created/' || e.key || '/' || e.k)::uuid::text, 'issue_key', e.key, 'artifact_id', null,
+         'author', e.actor,
+         'body', 'Comment ' || e.k || ' on ' || e.key || '. The step finished and its report is attached. It read the plan, '
+           'ran the checks the plan names and kept the output of each beside its command. Two checks passed at once; the '
+           'third failed on a fixture older than the change and passed once the fixture was rewritten to the shape the '
+           'writer stores today. Nothing outside the files in scope moved. The next step can start from the head this '
+           'comment names, and the reviewer can read the diff, the checks and their output without asking for more.',
+         'anchor', null, 'reply_to', null, 'answers', null, 'ask_id', null, 'turn', null, 'resolved', false,
+         'resolved_by', null, 'resolved_at', null, 'edited_at', null, 'suggestion', null, 'created_at', e.stamp,
+         'mentions', '[]'::jsonb, 'deliveries', '[]'::jsonb, 'reply_block', null, 'artifact_name', '',
+         'suppress_route', false, 'thread_logins', '[]'::jsonb)
+       else (select p.payload from corpus_event_issues p where p.key = e.key)
+         || jsonb_build_object('status', e.status, 'updated_at', e.stamp, 'closed_at', e.closed_at, 'last_seq', e.k,
+                               'changed', e.changed)
+         || case when e.k > 1 and e.changed ? 'status' then '{"thread_logins": []}'::jsonb else '{}'::jsonb end
+       end,
+       e.actor->>'kind' = 'user', e.at + interval '1 second',
+       array['notifications.dispatch.issue.' || e.key || '.' || e.type], e.at
+from (
+  select i.key, k, moment.at, step.type, step.actor, step.status, step.changed, step.stamp,
+         case when step.type = 'issue.closed' then p.closed_at end as closed_at
+  from corpus_issues i
+  join issues stored on stored.key = i.key
+  join corpus_event_issues p on p.key = i.key
+  cross join lateral generate_series(1, i.events) k
+  cross join lateral (
+    select case
+             when k = 1 then 'created'
+             when i.status = 'done' and k = i.events then 'closed'
+             when k = i.moved_at or (i.status not in ('todo', 'backlog', 'icebox') and k = 2) then 'moved'
+             when k % 3 = 0 then 'comment'
+             else 'edited'
+           end as kind,
+           i.created_at + (i.updated_at - i.created_at) * ((k - 1)::float8 / greatest(i.events - 1, 1)) as at
+  ) moment
+  cross join lateral (
+    select case moment.kind when 'created' then 'issue.created' when 'closed' then 'issue.closed'
+                            when 'comment' then 'comment.created' else 'issue.updated' end as type,
+           case when k = 1 or k % 4 = 0 then stored.created_by
+                else '{"kind": "session", "id": "session-0123456789abcdef"}'::jsonb end as actor,
+           case
+             when k = 1 then 'todo'
+             when i.moved_at is not null and k < i.moved_at then 'todo'
+             when i.status = 'done' and k < i.events then 'in_progress'
+             else i.status
+           end as status,
+           case moment.kind
+             when 'created' then case when stored.parent_key is null then '["title", "status", "rank", "components"]'::jsonb
+                                      else '["title", "status", "rank", "parent", "components"]'::jsonb end
+             when 'closed' then '["status", "closed_at"]'::jsonb
+             when 'moved' then '["status"]'::jsonb
+             when 'edited' then jsonb_build_array((array['title', 'rank', 'labels', 'priority'])[k % 4 + 1])
+           end as changed,
+           to_char(moment.at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as stamp
+  ) step
+  order by moment.at, i.key, k
+) e
+order by e.at, e.key, e.k;
 
 -- The open asks, one on each issue drawn for one (the ask writer's row: its author the issue's
 -- creator, open, a question with no options), asked at the issue's last change.
@@ -670,7 +724,16 @@ join corpus_vectors v on v.class = c.vector
 join events e on e.issue_key = c.key and e.seq = c.events
 where i.key = c.key;
 
+-- The deferred triggers run here, in the order they would at commit: priority_members' and
+-- issue_resolved's recomputes, issue_sessions', and the check of every issue's parent, deferred
+-- above. Once none is left to run, the parent's key is made immediate again, as its migration
+-- made it.
+set constraints all immediate;
+alter table issues alter constraint issues_parent_key_fkey not deferrable;
+
+drop view corpus_issue_rows;
+
 drop table corpus_counts, corpus_projects, corpus_levels, corpus_blocks, corpus_gen, corpus_seeds,
   corpus_block_nodes, corpus_tree, corpus_shares, corpus_roles, corpus_broods,
   corpus_unadvanced_parent, corpus_placed, corpus_issues, corpus_relations, corpus_issue_terms,
-  corpus_vectors;
+  corpus_vectors, corpus_event_issues;

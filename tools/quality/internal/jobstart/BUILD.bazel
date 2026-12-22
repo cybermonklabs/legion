@@ -1,0 +1,9 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "jobstart",
+    srcs = ["jobstart.go"],
+    importpath = "github.com/sjawhar/legion/tools/quality/internal/jobstart",
+    visibility = ["//tools/quality:__subpackages__"],
+    deps = ["//tools/quality/internal/process"],
+)

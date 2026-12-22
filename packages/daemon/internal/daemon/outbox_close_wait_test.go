@@ -154,7 +154,7 @@ func TestTheCloseWaitDocumentIsWrittenOverItsToken(t *testing.T) {
 	putOutboxIssue(t, pool, records, waitingIssue(t, since, first))
 	board := &closeWaitBoard{outboxDispatch: &outboxDispatch{}}
 	var logs bytes.Buffer
-	runner := &outbox{log: slog.New(slog.NewJSONHandler(&logs, nil)), pool: pool, records: records, dispatch: board}
+	runner := &outbox{log: slog.New(slog.NewJSONHandler(&logs, nil)), pool: pool, records: records, dispatch: board, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	run := func() error {
 		t.Helper()
 		row := mustOutboxRow(t, "LEGION-208", record.CloseWaitPublish{Generation: 3}, time.Now())
@@ -261,7 +261,7 @@ func TestACloseWaitWriteThatRetryingCannotFixFinishesTheRow(t *testing.T) {
 		}, attempts: closeWaitStaleAttempts - 1},
 	} {
 		var logs bytes.Buffer
-		runner := &outbox{log: slog.New(slog.NewJSONHandler(&logs, nil)), pool: pool, records: records, dispatch: tc.board()}
+		runner := &outbox{log: slog.New(slog.NewJSONHandler(&logs, nil)), pool: pool, records: records, dispatch: tc.board(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 		row := mustOutboxRow(t, "LEGION-208", record.CloseWaitPublish{Generation: 3}, time.Now())
 		row.ID, row.Attempts = 81, tc.attempts
 		err := runner.execute(context.Background(), row)
@@ -282,7 +282,7 @@ func TestACloseWaitWriteThatRetryingCannotFixFinishesTheRow(t *testing.T) {
 }
 
 // A withdrawal is said in the version of close-wait.md the row uploads with it: once that upload
-// succeeds the stored wait holds the withdrawal no more (record.Store.ClearWaitWithdrawals), so the
+// succeeds the stored wait holds the withdrawal no more (record.Store.ClearWaitShown), so the
 // next version does not say it again. A withdrawal made while the row uploads is not in the version
 // it uploads, so the stored wait keeps it for the next one, and a version Dispatch refuses clears
 // nothing.
@@ -321,7 +321,7 @@ func TestAVersionThatShowsAWithdrawalClearsIt(t *testing.T) {
 	}
 	putOutboxIssue(t, pool, records, waitingIssue(t, since, wait(first)))
 	board := &closeWaitBoard{outboxDispatch: &outboxDispatch{}}
-	runner := &outbox{log: slog.New(slog.NewTextHandler(io.Discard, nil)), pool: pool, records: records, dispatch: board}
+	runner := &outbox{log: slog.New(slog.NewTextHandler(io.Discard, nil)), pool: pool, records: records, dispatch: board, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	run := func(id int64) error {
 		t.Helper()
 		row := mustOutboxRow(t, "LEGION-208", record.CloseWaitPublish{Generation: 3}, time.Now())

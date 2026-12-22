@@ -58,9 +58,9 @@ func TestASeverableDialThroughTheProxyKeepsItsTCPSocket(t *testing.T) {
 // A Sever that only closed the connection would wait for nats.go's lock behind the held write, and
 // the guard on Sever's answer fails it; one that reset no socket would let the first marker go out
 // once the link moves.
+//
+//nolint:paralleltest // it reads back something the whole process shares, every goroutine's stack, which HoldStalledWrite reads to find its stalled write, and that read stops the world.
 func TestASeveredConnectionSendsNothingAPublishWaitedBehindAHeldWrite(t *testing.T) {
-	// Not parallel: it reads back something the whole process shares, every goroutine's stack,
-	// which HoldStalledWrite reads to find its stalled write, and that read stops the world.
 	testnats.RequireSocketQueues(t)
 	const subject = "testbus.sever.marker"
 	start := func(t *testing.T) (*Client, *testnats.HandshakeHold, *nats.Conn, chan *nats.Msg, chan error, func()) {
@@ -71,7 +71,7 @@ func TestASeveredConnectionSendsNothingAPublishWaitedBehindAHeldWrite(t *testing
 		if _, err := subscriber.ChanSubscribe(subject, received); err != nil {
 			t.Fatalf("subscribe to the marker: %v", err)
 		}
-		if err := subscriber.Flush(); err != nil {
+		if err := subscriber.FlushWithContext(testnats.Context(t)); err != nil {
 			t.Fatalf("flush the marker's subscription: %v", err)
 		}
 		conn := client.Connection()
@@ -121,7 +121,7 @@ func TestASeveredConnectionSendsNothingAPublishWaitedBehindAHeldWrite(t *testing
 		if err := replacement.Publish(subject, []byte("after")); err != nil {
 			t.Fatalf("publish the second marker on the replacement connection: %v", err)
 		}
-		if err := replacement.Flush(); err != nil {
+		if err := replacement.FlushWithContext(testnats.Context(t)); err != nil {
 			t.Fatalf("flush the replacement connection: %v", err)
 		}
 		if msg := testwait.Receive(t, "control: the second marker to reach the subscriber", received); string(msg.Data) != "after" {

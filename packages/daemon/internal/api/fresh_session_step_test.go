@@ -3,8 +3,10 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -12,10 +14,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // movingWorkflow is the workflow a route's fact reaches, with move committed first: a fact that
@@ -93,7 +97,7 @@ func TestAControllersFreshSessionWhoseStepMovesUnderItRestartsNoOtherAgentsStep(
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
 			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-				Steps: config.DesignGateRootIssues.Steps()}, nil)
+				Steps: config.DesignGateRootIssues.Steps()}, nil, workflowtest.Core)
 			moving := &movingWorkflow{engine: engine}
 			h := freshSessionHarness(t, moving)
 			keyed, err := claim.NewToken(testProject, "LEGION-209", claim.RoleImplementer)
@@ -108,7 +112,7 @@ func TestAControllersFreshSessionWhoseStepMovesUnderItRestartsNoOtherAgentsStep(
 			if _, err := h.store.OpenTreeLifecycle(ctx, testProject, "LEGION-208", treelifecycle.AuthorityWorkflow); err != nil {
 				t.Fatalf("open the lifecycle of LEGION-208: %v", err)
 			}
-			m, _, err := h.supervisor.Create(ctx, supervise.Claim{Token: keyed, Project: testProject, Tree: "LEGION-208", Issue: "LEGION-209",
+			m, _, _, err := h.supervisor.Create(ctx, supervise.Claim{Token: keyed, Project: testProject, Tree: "LEGION-208", Issue: "LEGION-209",
 				Role: claim.RoleTester, State: supervise.StateQueued}, "role prompt")
 			if err != nil {
 				t.Fatalf("create key a's claim: %v", err)
@@ -123,16 +127,42 @@ func TestAControllersFreshSessionWhoseStepMovesUnderItRestartsNoOtherAgentsStep(
 			if c := m.Claim(); c.State != supervise.StateSuspended || c.Session != "ses_keyed" {
 				t.Fatalf("key a's claim is %s recording %q, want it suspended on its session: the case's premise", c.State, c.Session)
 			}
-			moved := record.PhaseRow{Issue: "LEGION-209", Role: claim.RoleTester, Claim: later, StepTask: "a", StepPlace: 3, Entry: 3}
+			move := func(ctx context.Context, tx pgx.Tx) error {
+				records := record.NewStore()
+				runs, err := records.OpenRuns(ctx, tx, []string{"LEGION-209"})
+				if err != nil {
+					return err
+				}
+				run, found := recordtest.RunOfRole(runs, "LEGION-209", claim.RoleTester)
+				if !found {
+					return fmt.Errorf("the tester of LEGION-209 has no open run to replace")
+				}
+				if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
+					return err
+				}
+				at, place := time.Now().UTC(), run.Ref.Place()
+				if _, err := records.StartRun(ctx, tx, run.Ref.Task(), place.TaskPlace(), record.RunStart{
+					Claim: later, StartedAt: at, Entry: record.RunEntry{Entry: 3},
+					Record: func(ref record.StepRef) record.StepRecord {
+						return record.StepRecord{ID: workflow.StepID(ref.Issue(), ref.Generation(), ref.Place(), ref.Starts()),
+							Task: place.Task, Step: place.Place, Kind: place.Kind, Role: string(claim.RoleTester),
+							Agent: string(later), Generation: ref.Generation(), StartedAt: &at}
+					},
+				}); err != nil {
+					return err
+				}
+				return records.PutPhase(ctx, tx, record.PhaseRow{Issue: "LEGION-209", Role: claim.RoleTester, Claim: later,
+					StepTask: place.Task, StepPlace: place.Place})
+			}
 			switch tc.at {
 			case "act":
 				h.supervisor.beforeMachine = func() {
-					if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error { return record.NewStore().PutPhase(ctx, tx, moved) }); err != nil {
+					if err := store.Transact(ctx, h.store.Pool(), move); err != nil {
 						t.Errorf("move the tester's step: %v", err)
 					}
 				}
 			case "fact":
-				moving.move = func(ctx context.Context, tx pgx.Tx) error { return record.NewStore().PutPhase(ctx, tx, moved) }
+				moving.move = move
 			}
 
 			recorder := h.request(http.MethodPost, "/legion/v1/claims/fresh-session",
@@ -178,10 +208,9 @@ func TestAControllersFreshSessionWhoseStepMovesUnderItRestartsNoOtherAgentsStep(
 // agent, the step's worker, is left as it was, suspended on its session. The named claim works no
 // step, so the phase's restart, which names it, is refused (workflow's stepMovedRefusal), no start
 // of the tester's step is queued for it, and the answer says the phase was not restarted. Naming
-// no claim still reaches the step's worker. A body naming a claim of another issue, or a claim
-// that holds another role, is refused, and nothing of either claim changes: so is a body naming the
-// implementer with key a's agent's own token, `…-implementer`, the token the implementer's role
-// would reach, since that claim holds the tester's role.
+// the step's worker restarts the step; leaving both selectors out is ambiguous and changes neither
+// claim. A body naming a claim of another issue or role is refused, as is a body naming key a's
+// agent as an implementer: its token ends in `…-implementer`, but it holds the tester role.
 func TestAControllersFreshSessionReachesTheClaimItNames(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -197,8 +226,10 @@ func TestAControllersFreshSessionReachesTheClaimItNames(t *testing.T) {
 	}{
 		{name: "the tester's own claim, by its token", named: func(own, _ claim.Token) string { return string(own) },
 			code: http.StatusOK, fresh: func(own, _ claim.Token) claim.Token { return own }},
-		{name: "no claim: the step's worker", named: func(_, _ claim.Token) string { return "" },
+		{name: "the step's worker, by its token", named: func(_, keyed claim.Token) string { return string(keyed) },
 			code: http.StatusOK, fresh: func(_, keyed claim.Token) claim.Token { return keyed }},
+		{name: "no claim or plan task: the role is ambiguous", named: func(_, _ claim.Token) string { return "" },
+			code: http.StatusConflict, refusal: "CLAIM_REQUIRED", fresh: func(_, _ claim.Token) claim.Token { return "" }},
 		{name: "a claim of another issue", named: func(_, _ claim.Token) string { return "legion-legion-legion-210-tester" },
 			code: http.StatusBadRequest, refusal: "INVALID_CLAIM", fresh: func(_, _ claim.Token) claim.Token { return "" }},
 		{name: "a claim of the issue that holds another role", named: func(_, _ claim.Token) string { return "legion-legion-legion-209-reviewer" },
@@ -210,7 +241,7 @@ func TestAControllersFreshSessionReachesTheClaimItNames(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
 			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-				Steps: config.DesignGateRootIssues.Steps()}, nil)
+				Steps: config.DesignGateRootIssues.Steps()}, nil, workflowtest.Core)
 			h := freshSessionHarness(t, engine)
 			keyed, err := claim.NewToken(testProject, "LEGION-209", claim.RoleImplementer)
 			if err != nil {
@@ -226,7 +257,7 @@ func TestAControllersFreshSessionReachesTheClaimItNames(t *testing.T) {
 			}
 			machines := map[claim.Token]*supervise.Machine{}
 			for token, role := range map[claim.Token]claim.Role{keyed: claim.RoleTester, own: claim.RoleTester, "legion-legion-legion-209-reviewer": claim.RoleReviewer} {
-				m, _, err := h.supervisor.Create(ctx, supervise.Claim{Token: token, Project: testProject, Tree: "LEGION-208", Issue: "LEGION-209",
+				m, _, _, err := h.supervisor.Create(ctx, supervise.Claim{Token: token, Project: testProject, Tree: "LEGION-208", Issue: "LEGION-209",
 					Role: role, State: supervise.StateQueued}, "role prompt")
 				if err != nil {
 					t.Fatalf("create %s: %v", token, err)

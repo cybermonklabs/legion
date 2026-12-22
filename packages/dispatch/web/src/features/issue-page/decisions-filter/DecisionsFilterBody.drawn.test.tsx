@@ -2,7 +2,7 @@ import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { type ComponentProps, type ReactNode, useEffect, useRef } from "react";
+import { type ComponentProps, type ReactNode, type RefObject, useEffect, useRef } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { displayTree } from "../../../__tests__/display-trees";
@@ -18,6 +18,7 @@ import type {
   DecisionKeep,
   IssueDecisions,
 } from "../../../api/types";
+import { abortOnReaderAct } from "../../../components/reader-acts";
 import { SCROLLER_LABELS } from "../../../components/scroller-labels";
 import { pageFocusedRow, pageOwnWordsRule, pageStateText } from "../../../theme/classes";
 import { pageInkText } from "../../../theme/shell-classes";
@@ -31,7 +32,7 @@ import type { OutlineRequest } from "../IssueTree";
 import { artifactsBySlug } from "../issue-artifacts";
 import type { TreeNode } from "../issue-tree";
 import { NoTooltips } from "../NoTooltips";
-import { framesByHand } from "../outline-fixtures";
+import { framesByHand, waitInAct } from "../outline-fixtures";
 import { OutlineRequestProvider } from "../outline-request";
 import { KEY_REPORTS, PAGE_CHROME_ATTRIBUTE } from "../page-structure";
 import {
@@ -216,6 +217,9 @@ interface Drawn extends RenderResult {
 }
 
 interface BodyProps {
+  /** The reader's acts since the address was followed, overriding the following's shared watch
+   *  in page and stage cases; standalone cases use no shared watch unless one is given. */
+  readonly addressActs?: RefObject<AbortController | undefined>;
   /** The issue's nodes as a later read leaves them, where the tree grew since the body was
    *  first drawn (`useIssueTree.ts` builds it read by read); the body is drawn over that tree,
    *  with the view the slot hands it, unless `view` says otherwise. */
@@ -293,7 +297,8 @@ function FollowingBody({
   readonly inPage: boolean;
   readonly staged: boolean;
 }): ReactNode {
-  const addressActs = useFollowingReaderActs();
+  const following = useFollowingReaderActs();
+  const addressActs = props.addressActs ?? following;
   const body = <DecisionsFilterBody {...props} {...(inPage ? { addressActs } : {})} />;
   return staged ? <ViewStage acts={addressActs}>{body}</ViewStage> : body;
 }
@@ -303,7 +308,8 @@ function FollowingBody({
  *  of the cache, as before it answers. It is drawn under the names store, with what the page
  *  publishes for the tree's statements published to it and handed to the body
  *  (`publishedStatements`), where a case gives nothing else, and with no names line.
- *  The app-main and stage variants use the actual following's ref; the default body is standalone. */
+ *  The app-main and stage variants use the actual following's ref unless a case gives a watch;
+ *  the default body is standalone. */
 function renderBody(
   {
     asks = [],
@@ -372,6 +378,7 @@ function renderBody(
   // (`slots/view-decisions.tsx`).
   const decisionsView = presetView(root, "decisions", "", new Set()).root;
   const body = ({
+    addressActs,
     children: grown,
     drawn = true,
     isClosed = false,
@@ -387,6 +394,7 @@ function renderBody(
       (grown === undefined ? decisionsView : presetView(tree, "decisions", "", new Set()).root);
     const list = drawn ? (
       <FollowingBody
+        {...(addressActs === undefined ? {} : { addressActs })}
         artifacts={artifactsBySlug(issue)}
         emptyLine={EMPTY_LINE}
         holdsEscape={false}
@@ -1904,6 +1912,50 @@ test("the page's ask and the address put the focus on an entry, unfolding the fo
   view.again({ reveal: D("replaced") });
   await waitFor(() => expect(focusedRow(view)).toBe(D("replaced")));
   expect(rowsOfPart(view, "agents")).toEqual([D("minor"), D("replaced")]);
+});
+
+// R19 under a reader's act. An address that names an agent's reading waits for the asks read: the
+// tree places the reading under the answered ask it restates, and only with the asks read does
+// the seam tell it is a write-up, which draws no row (R9) and lands on the row of the question it
+// answers. A reader who acts before then - a press in another field, and words typed there - has
+// put the focus where they want it, and the row taking it once the read answers would leave the
+// rest of their keys on the row, where the outline's keys read them. Here the asks read is held
+// until the reader has typed, as a slow server holds it.
+test("a reader who moves to another field before the address's reads answer keeps the focus and the words typed there", async () => {
+  const user = userEvent.setup();
+  const asksOut = Promise.withResolvers<never[]>();
+  const asksRead = spyOn(api, "listIssueAsks").mockReturnValue(asksOut.promise);
+  const elsewhere = document.createElement("input");
+  elsewhere.setAttribute("aria-label", "Elsewhere");
+  document.body.append(elsewhere);
+  // Models `FollowingReaderActsWatch`: the address's watch starts when following starts,
+  // before the reads that draw its destination.
+  const addressActs = { current: abortOnReaderAct() };
+  const view = renderBody({ ...wholeIssue(), asks: null }, { addressActs, reveal: READING.id });
+  try {
+    // No row takes the focus while the asks read is out: the write-up draws none, and the
+    // question it answers is not yet known to be the place it lands.
+    expect(view.container.querySelector(`[data-node-id="${READING.id}"]`)).toBeNull();
+    expect(focusedRow(view)).toBeUndefined();
+    await user.click(elsewhere);
+    await user.keyboard("ab");
+    await act(async () => {
+      asksOut.resolve([]);
+      await view.client.getQueryCache().find({ queryKey: ["asks", KEY] })?.promise;
+    });
+    // The read's answer is drawn.
+    await waitInAct(20);
+    expect(view.client.getQueryData<readonly unknown[]>(["asks", KEY])).toEqual([]);
+    expect(document.activeElement, "the address's row took the focus from the other field").toBe(
+      elsewhere
+    );
+    expect(elsewhere.value).toBe("ab");
+  } finally {
+    addressActs.current.abort();
+    view.unmount();
+    elsewhere.remove();
+    asksRead.mockRestore();
+  }
 });
 
 // R1, R6: an address that names a node that is neither a question nor a decision, a comment

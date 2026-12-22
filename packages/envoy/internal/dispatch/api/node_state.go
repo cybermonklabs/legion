@@ -27,12 +27,13 @@ package api
 // delivery is sent, as for every node of these kinds (reasoning_write.go), and the reads answer
 // the new state at once, since every one of them reads the node's row.
 //
-// A node that stands on a document its delete marked - the document's own node, which
-// FindNodeUnderIssue still finds, and a lens, a finding or a risk whose part_of walk ends at it,
-// whenever it was written - takes no write of either route: each is 410 ARTIFACT_DELETED, naming
-// who deleted the document and when, read under the issue's owner lock before anything is written
-// (writeNodeState, refuseDeletedStandingDocument), as the pointer route's write out of such a node
-// is. The document's restore brings the node back as it stood at the delete.
+// A node that stands on a document an earlier build's delete marked - the document's own node,
+// which FindNodeUnderIssue still finds, and a lens, a finding or a risk whose part_of walk ends at
+// it, whenever it was written - takes no write of either route: each is 410 ARTIFACT_DELETED,
+// naming who deleted the document and when, read under the issue's owner lock before anything is
+// written (writeNodeState, refuseDeletedStandingDocument), as the pointer route's write out of
+// such a node is. No route of this build marks or restores a document, so the node stays as it
+// stood at the delete.
 //
 // A block of an ask, a comment or a message is a node every read answers, and no node the store
 // holds: no writer, the backfill among them, writes a graph_nodes row for one, so every read
