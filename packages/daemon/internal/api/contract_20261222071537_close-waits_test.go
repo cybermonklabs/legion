@@ -12,6 +12,7 @@ func init() {
 			state := verifyingState()
 			for key, issue := range state.Issues {
 				issue.CloseWaits = true
+				issue.CloseWaitRequester = "requester"
 				state.Issues[key] = issue
 			}
 			return []State{state}
@@ -20,6 +21,7 @@ func init() {
 			state.Issues = maps.Clone(state.Issues)
 			issue := state.Issues[recordGoldenIssue]
 			issue.CloseWaits = true
+			issue.CloseWaitRequester = "requester"
 			state.Issues[recordGoldenIssue] = issue
 			return state
 		},

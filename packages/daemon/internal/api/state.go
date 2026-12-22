@@ -837,8 +837,9 @@ type Issue struct {
 	// the issue's plan, which no phase names, so the phase alone does not say who works the issue.
 	// Absent at every other phase, whose role is Legion's own step's there: each running task's
 	// TaskView.PhaseEntryRole names it.
-	StepRole   string `json:"stepRole,omitempty"`
-	CloseWaits bool   `json:"closeWaits,omitempty"`
+	StepRole           string `json:"stepRole,omitempty"`
+	CloseWaits         bool   `json:"closeWaits,omitempty"`
+	CloseWaitRequester string `json:"closeWaitRequester,omitempty"`
 	// Status is the status the daemon means the issue to have and writes to Dispatch
 	// (record.Issue.Status). It is not the status Dispatch shows: that is
 	// record.Issue.DispatchStatus, which this state does not carry. The two differ while a status
@@ -2719,15 +2720,16 @@ func (s ObservedState) MarshalJSON() ([]byte, error) {
 // is absent where the full view's `workers` is empty. The full view's other members are not
 // served.
 type ObservedIssue struct {
-	Key        string                        `json:"key"`
-	Phase      phase.Phase                   `json:"phase"`
-	StepRole   string                        `json:"stepRole,omitempty"`
-	CloseWaits bool                          `json:"closeWaits,omitempty"`
-	Tree       string                        `json:"tree,omitempty"`
-	Slot       *ObservedSlot                 `json:"slot,omitempty"`
-	WaitingOn  *WaitingOnView                `json:"waitingOn,omitempty"`
-	Architect  *ObservedClaim                `json:"architect,omitempty"`
-	Workers    map[claim.Role]ObservedWorker `json:"workers,omitempty"`
+	Key                string                        `json:"key"`
+	Phase              phase.Phase                   `json:"phase"`
+	StepRole           string                        `json:"stepRole,omitempty"`
+	CloseWaits         bool                          `json:"closeWaits,omitempty"`
+	CloseWaitRequester string                        `json:"closeWaitRequester,omitempty"`
+	Tree               string                        `json:"tree,omitempty"`
+	Slot               *ObservedSlot                 `json:"slot,omitempty"`
+	WaitingOn          *WaitingOnView                `json:"waitingOn,omitempty"`
+	Architect          *ObservedClaim                `json:"architect,omitempty"`
+	Workers            map[claim.Role]ObservedWorker `json:"workers,omitempty"`
 }
 
 // ObservedSlot is the admission slot of an issue as the observed view shows it: its index (the full
@@ -2761,7 +2763,7 @@ func observedOf(state State) ObservedState {
 		Issues: make(map[string]ObservedIssue, len(state.Issues))}
 	for key, issue := range state.Issues {
 		view := ObservedIssue{Key: issue.Key, Phase: issue.Phase, StepRole: issue.StepRole, CloseWaits: issue.CloseWaits,
-			Tree: issue.Tree, WaitingOn: issue.WaitingOn}
+			CloseWaitRequester: issue.CloseWaitRequester, Tree: issue.Tree, WaitingOn: issue.WaitingOn}
 		if issue.Slot != nil {
 			view.Slot = &ObservedSlot{Index: issue.Slot.Index}
 		}

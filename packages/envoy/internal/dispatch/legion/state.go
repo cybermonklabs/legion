@@ -154,9 +154,10 @@ func (admission *Admission) UnmarshalJSON(value []byte) error {
 
 // Issue is one issue of the daemon's record, in the fields Dispatch observes.
 type Issue struct {
-	Key        string `json:"key"`
-	Phase      string `json:"phase"`
-	CloseWaits bool   `json:"closeWaits,omitempty"`
+	Key                string `json:"key"`
+	Phase              string `json:"phase"`
+	CloseWaits         bool   `json:"closeWaits,omitempty"`
+	CloseWaitRequester string `json:"closeWaitRequester,omitempty"`
 	// StepRole is the role of the step the issue's task runs at PhaseStep, a role the deployment
 	// defines, and of a hold taken from it; absent elsewhere, and from every daemon before it.
 	StepRole string `json:"stepRole,omitempty"`
@@ -191,10 +192,11 @@ type Worker struct {
 
 // The fields a read observes, one row of legion_observations each where the value moved.
 const (
-	FieldPhase      = "phase"
-	FieldSlot       = "slot"
-	FieldWaitingOn  = "waiting_on"
-	FieldCloseWaits = "close_waits"
+	FieldPhase              = "phase"
+	FieldSlot               = "slot"
+	FieldWaitingOn          = "waiting_on"
+	FieldCloseWaits         = "close_waits"
+	FieldCloseWaitRequester = "close_wait_requester"
 	// FieldStepRole is the role of the step an issue at PhaseStep runs (Issue.StepRole), which
 	// metric 2 puts that step's hours on. It is observed on every issue, `null` where the issue
 	// runs no such step, so the role a step left is a change like a phase.
@@ -302,6 +304,7 @@ func (s State) Observations() []Observation {
 		}
 		add(FieldPhase, phaseValue(issue.Phase))
 		add(FieldCloseWaits, closeWaitsValue(issue.CloseWaits))
+		add(FieldCloseWaitRequester, closeWaitRequesterValue(issue.CloseWaitRequester))
 		add(FieldStepRole, stepRoleValue(issue.StepRole))
 		if issue.Tree != nil {
 			add(FieldTree, treeValue(issue.Tree))
@@ -331,6 +334,10 @@ func closeWaitsValue(waits bool) json.RawMessage {
 		return json.RawMessage("true")
 	}
 	return json.RawMessage("null")
+}
+
+func closeWaitRequesterValue(requester string) json.RawMessage {
+	return encodeValue(optional(requester))
 }
 
 // stepRoleValue is the role of the step an issue at PhaseStep runs, `null` where it runs none.

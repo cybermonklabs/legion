@@ -51,18 +51,19 @@ func TestAStateEventsStepRoleIsObservedAsAWholeReadObservesIt(t *testing.T) {
 
 func TestCloseWaitsIsObservedFromWholeReadsAndStateEvents(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct{ name, issue, value, want string }{
-		{"waiting", `{"key":"LEGION-240","phase":"testing","closeWaits":true}`, "true", "true"},
+	for _, row := range []struct{ name, issue, value, requester string }{
+		{"waiting", `{"key":"LEGION-240","phase":"testing","closeWaits":true,"closeWaitRequester":"alice"}`, "true", `"alice"`},
 		{"cleared", `{"key":"LEGION-240","phase":"testing"}`, "null", "null"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			const key, field = "LEGION-240", "close_waits"
+			const key = "LEGION-240"
 			var state State
 			if err := json.Unmarshal([]byte(`{"issues":{"LEGION-240":`+row.issue+`}}`), &state); err != nil {
 				t.Fatal(err)
 			}
 			events, err := decodeEvents(json.RawMessage(`[
-				{"seq":7,"kind":"change","issue":"LEGION-240","changes":[{"field":"closeWaits","new":` + row.value + `}]}]`))
+				{"seq":7,"kind":"change","issue":"LEGION-240","changes":[{"field":"closeWaits","new":` + row.value + `},
+				{"field":"closeWaitRequester","new":` + row.requester + `}]}]`))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -73,14 +74,15 @@ func TestCloseWaitsIsObservedFromWholeReadsAndStateEvents(t *testing.T) {
 				{"whole read", state.Observations()},
 				{"state event", events[0].observations},
 			} {
-				var got string
+				got := make(map[string]string)
 				for _, observation := range path.observations {
-					if observation.IssueKey == key && observation.Field == field {
-						got = string(observation.Value)
+					if observation.IssueKey == key {
+						got[observation.Field] = string(observation.Value)
 					}
 				}
-				if got != row.want {
-					t.Errorf("%s observes %s of %s as %q, want %q", path.name, field, key, got, row.want)
+				if got[FieldCloseWaits] != row.value || got[FieldCloseWaitRequester] != row.requester {
+					t.Errorf("%s observes closeWaits=%q, closeWaitRequester=%q, want %q and %q",
+						path.name, got[FieldCloseWaits], got[FieldCloseWaitRequester], row.value, row.requester)
 				}
 			}
 		})

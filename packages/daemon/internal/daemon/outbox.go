@@ -2079,10 +2079,7 @@ func (r *outbox) ownWrite(ctx context.Context, row record.OutboxRow, read dispat
 // (errOwnWriteFenced), which writeStatus reads the issue again for, and answers every other
 // failure as the write's.
 func (r *outbox) patchStatus(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, read dispatch.Issue) (bool, error) {
-	err := r.ownWrite(ctx, row, read, payload.Status, dispatch.Unlanded, func() error {
-		_, err := r.dispatch.SetStatusAt(ctx, read, payload.Status)
-		return err
-	})
+	_, err := r.sendFencedStatus(ctx, row, read, payload.Status)
 	if err == nil {
 		return false, nil
 	}
@@ -2102,6 +2099,17 @@ func (r *outbox) patchStatus(ctx context.Context, row record.OutboxRow, payload 
 		if readErr != nil {
 			return false, readErr
 		}
+		if waits && payload.ObservedSeq > 0 {
+			restored, undoErr := r.restoreStatusBeforeClose(ctx, row, payload, read)
+			switch {
+			case restored:
+				return false, undoErr
+			case dispatch.Kept(undoErr):
+				return false, r.finishUnwrittenReading(ctx, row, payload)
+			case undoErr != nil && !dispatch.StatusWriteForbidden(undoErr):
+				return statusPatchResult(row, payload.Status, undoErr)
+			}
+		}
 		// The state event can arrive after the first undo. Use the status writer's existing
 		// attempt bound to give publication time without holding every later board write.
 		if waits && row.Attempts+1 < statusWriteReads {
@@ -2109,9 +2117,60 @@ func (r *outbox) patchStatus(ctx context.Context, row record.OutboxRow, payload 
 		}
 		return false, &closeSetBackRefusal{cause: err}
 	}
+	return statusPatchResult(row, payload.Status, err)
+}
+
+func statusPatchResult(row record.OutboxRow, target string, err error) (bool, error) {
 	var refusal *dispatch.Error
 	if !errors.Is(err, errOwnWriteFenced) && (!errors.As(err, &refusal) || refusal.Code != "ISSUE_CHANGED") {
-		return false, fmt.Errorf("set Dispatch issue %s to %s: %w", row.Issue, payload.Status, err)
+		return false, fmt.Errorf("set Dispatch issue %s to %s: %w", row.Issue, target, err)
+	}
+	return true, nil
+}
+
+func (r *outbox) sendFencedStatus(ctx context.Context, row record.OutboxRow, read dispatch.Issue, target string) (dispatch.Issue, error) {
+	var written dispatch.Issue
+	err := r.ownWrite(ctx, row, read, target, dispatch.Unlanded, func() error {
+		var err error
+		written, err = r.dispatch.SetStatusAt(ctx, read, target)
+		return err
+	})
+	return written, err
+}
+
+// A close undo can restore only the replaced board status, not the status the workflow now wants.
+// Attempt the workflow write only after a confirmed undo, on the sequence the undo returned.
+func (r *outbox) restoreStatusBeforeClose(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, read dispatch.Issue) (bool, error) {
+	prior, err := intake.StatusBeforeClose(ctx, r.dispatch, row.Issue, payload.ObservedSeq)
+	if err != nil {
+		r.log.Warn("outbox could not read the status before the issue closed", "row", row.ID, "issue", row.Issue, "error", err)
+		return false, nil
+	}
+	if prior == "" || prior == record.DoneStatus || prior == payload.Status {
+		return false, nil
+	}
+	restored, err := r.sendFencedStatus(ctx, row, read, prior)
+	if err != nil {
+		return false, err
+	}
+	if restored.Status != prior || restored.LastSeq <= read.LastSeq {
+		return false, fmt.Errorf("Dispatch did not confirm restoring %s to %s", row.Issue, prior)
+	}
+	if record.OutOfWorkflow(prior) {
+		return true, nil
+	}
+	issue, err := r.recordedIssue(ctx, row.Issue)
+	if err != nil || issue == nil || issue.Status != payload.Status || !record.InWorkflow(*issue) {
+		return true, err
+	}
+	_, err = r.sendFencedStatus(ctx, row, restored, payload.Status)
+	if err != nil {
+		changed, _ := statusPatchResult(row, payload.Status, err)
+		if changed {
+			// A newer event can supersede the second write. The issue is already open.
+			return true, nil
+		}
+		return true, err
 	}
 	return true, nil
 }

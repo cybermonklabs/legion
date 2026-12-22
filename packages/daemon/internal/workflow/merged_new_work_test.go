@@ -537,8 +537,8 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 	}{
 		{name: "the asker's own done ends a person's request", asker: "person", role: record.RequesterPerson, person: "a-person",
 			closer: "a-person", ends: true},
-		{name: "another person's done leaves a person's request open", asker: "person", role: record.RequesterPerson, person: "a-person",
-			closer: "b-person"},
+		{name: "another person's done is set back and leaves the asker's change open", asker: "person", role: record.RequesterPerson,
+			person: "a-person", closer: "b-person", setBack: true},
 		{name: "any person's done ends a request whose door named nobody", asker: "", role: record.RequesterPerson, closer: "b-person",
 			ends: true},
 		{name: "a session's done is set back and leaves a request whose door named nobody open", asker: "", role: record.RequesterPerson, setBack: true},

@@ -555,8 +555,9 @@ type dispatchEvent struct {
 	IssueKey string `json:"issue_key"`
 	Seq      int64  `json:"seq"`
 	Actor    struct {
-		Kind string `json:"kind"`
-		ID   string `json:"id"`
+		Kind  string `json:"kind"`
+		ID    string `json:"id"`
+		Owner string `json:"owner"`
 	} `json:"actor"`
 	Notify *bool  `json:"notify"`
 	Type   string `json:"type"`
@@ -564,6 +565,10 @@ type dispatchEvent struct {
 	// event shares it with the review's own row, which Dispatch writes in the same transaction.
 	CreatedAt time.Time       `json:"created_at"`
 	Payload   json.RawMessage `json:"payload"`
+}
+
+func (e dispatchEvent) actor() dispatch.Actor {
+	return dispatch.Actor{Kind: e.Actor.Kind, ID: e.Actor.ID}
 }
 
 // mark is the event's place in its issue's event log.
@@ -703,7 +708,8 @@ func decodeDispatchEvent(event dispatchEvent, project string, unread *[]string) 
 			ExternalLinks json.RawMessage `json:"external_links"`
 			// WriteID is on the issue of the event of a marked status write alone
 			// (DispatchIssue.WriteID), and absent from every other event.
-			WriteID string `json:"write_id"`
+			WriteID        string `json:"write_id"`
+			ClosedByPerson bool   `json:"closed_by_person"`
 		}
 		if err := json.Unmarshal(event.Payload, &issue); err != nil {
 			return nil, fmt.Errorf("decode Dispatch issue payload: %w", err)
@@ -734,7 +740,11 @@ func decodeDispatchEvent(event dispatchEvent, project string, unread *[]string) 
 		if event.Actor.Kind == "session" && !daemonActor {
 			actorSession = event.Actor.ID
 		}
-		personActor := personOf(dispatch.Actor(event.Actor))
+		personActor := personOf(event.actor())
+		closedBy := ""
+		if event.Type == "issue.closed" && !daemonActor && event.Actor.Kind == "session" && issue.ClosedByPerson {
+			closedBy = event.Actor.Owner
+		}
 		claimedBy, claimKnown := issueEventClaim(issue.Claim, unread)
 		links, linksKnown := issueEventLinks(issue.ExternalLinks, unread)
 		// The event that carries a write id is that write's status event, so its own sequence is
@@ -746,11 +756,11 @@ func decodeDispatchEvent(event dispatchEvent, project string, unread *[]string) 
 		return DispatchIssue{Key: event.IssueKey, Seq: event.Seq, RankRevision: issue.RankRevision, Type: event.Type, Status: issue.Status, Title: issue.Title, Parent: parent, Rank: issue.Rank,
 			Priority: issueEventPriority("priority", issue.Priority, unread), Resolved: issueEventResolved(issue.ResolvedPriority, issue.PriorityFrom, unread),
 			ResolvedOnly: resolvedOnly(issue.Changed), HandedOver: dispatch.CarriesLegionLabel(issue.Labels), Labels: issue.Labels,
-			ActorSession: actorSession, DaemonActor: daemonActor, PersonActor: personActor, ResolvedRepo: deref(resolved),
+			ActorSession: actorSession, DaemonActor: daemonActor, PersonActor: personActor, ClosedBy: closedBy, ResolvedRepo: deref(resolved),
 			ResolvedRepoMissing: missing, Blockers: issue.BlockedBy, ClaimedBy: claimedBy, ClaimKnown: claimKnown, Links: links, LinksKnown: linksKnown,
 			WriteID: issue.WriteID, WriteSeq: writeSeq, StatusChanged: statusChanged(event.Type, issue.Changed),
 			CloseAncestors: issue.Ancestors, ParentChanged: slices.Contains(issue.Changed, "parent"),
-			ParentReopened: dispatch.Actor(event.Actor).ParentStatusReopen()}, nil
+			ParentReopened: event.actor().ParentStatusReopen()}, nil
 	}
 	switch event.Type {
 	case "child.removed":
@@ -795,7 +805,7 @@ func decodeDispatchEvent(event dispatchEvent, project string, unread *[]string) 
 			kind = DispatchArtifactChangesRequested
 		}
 		return DispatchArtifact{Key: event.IssueKey, ArtifactID: artifact.ArtifactID, Kind: kind, Version: artifact.Version, Reason: artifact.Reason,
-			Actor: dispatch.Actor(event.Actor), Mark: event.mark(), ReviewKind: dispatch.DecodeReviewKind(artifact.Kind), CarriesVersion: carries,
+			Actor: event.actor(), Mark: event.mark(), ReviewKind: dispatch.DecodeReviewKind(artifact.Kind), CarriesVersion: carries,
 			CarryKnown: carryKnown}, nil
 	case "artifact.version":
 		// digest_owed and content_sha256 are Dispatch's hash gate (R1 of dispatch://INFRA-6065):
@@ -819,7 +829,7 @@ func decodeDispatchEvent(event dispatchEvent, project string, unread *[]string) 
 			return nil, fmt.Errorf("Dispatch artifact.version payload has no positive integer version.number")
 		}
 		return DispatchArtifact{Key: event.IssueKey, ArtifactID: artifact.ArtifactID, Kind: DispatchArtifactVersion, Version: artifact.Version.Number,
-			Mark: event.mark(), Actor: dispatch.Actor(event.Actor), DigestOwed: artifact.DigestOwed, ContentSHA256: artifact.ContentSHA256}, nil
+			Mark: event.mark(), Actor: event.actor(), DigestOwed: artifact.DigestOwed, ContentSHA256: artifact.ContentSHA256}, nil
 	case "artifact.digest":
 		// Dispatch's verdict on a version, which its fill writes after the version (R1 and R3 of
 		// dispatch://INFRA-6065): whether the approval of the document stands for it. Its
@@ -845,7 +855,7 @@ func decodeDispatchEvent(event dispatchEvent, project string, unread *[]string) 
 			return nil, fmt.Errorf("Dispatch artifact.digest payload has no approval_current")
 		}
 		return DispatchArtifact{Key: event.IssueKey, ArtifactID: digest.ArtifactID, Kind: DispatchArtifactDigest, Version: digest.Version,
-			Verdict: digest.ApprovalCurrent, Mark: event.mark(), Actor: dispatch.Actor(event.Actor), ContentSHA256: digest.ContentSHA256,
+			Verdict: digest.ApprovalCurrent, Mark: event.mark(), Actor: event.actor(), ContentSHA256: digest.ContentSHA256,
 			ApprovedSHA256: digest.ApprovedSHA256}, nil
 	case "ask.opened":
 		ask, err := decodeAskPayload(event, unread)
@@ -898,7 +908,7 @@ func decodeDispatchEvent(event dispatchEvent, project string, unread *[]string) 
 			return nil, nil
 		}
 		closed := DispatchAskClosed{Key: event.IssueKey, Ask: ask.ID, Kind: ask.kind, Artifact: ask.artifact(), State: strings.TrimPrefix(event.Type, "ask."),
-			Actor: dispatch.Actor(event.Actor), Mark: event.mark()}
+			Actor: event.actor(), Mark: event.mark()}
 		// A person's decline is the one resolution the daemon acts on: it resumes the root's
 		// architect with Dispatch's own words and the person's note (workflow's resumeTask), so
 		// both travel as data from Dispatch rather than as a copy of four sentences here. Any
@@ -915,7 +925,7 @@ func decodeDispatchEvent(event dispatchEvent, project string, unread *[]string) 
 			return nil, err
 		}
 		return DispatchAskReply{Key: event.IssueKey, Ask: ask.ID, Kind: ask.kind, Artifact: ask.artifact(), WaitingOn: "human",
-			Actor: dispatch.Actor(event.Actor), Mark: event.mark()}, nil
+			Actor: event.actor(), Mark: event.mark()}, nil
 	case "ask.edited":
 		// An edit changes an ask's turn only when it moves an approval request: Dispatch appends
 		// ask.edited in a version's own transaction for the document's open approval request
@@ -979,7 +989,7 @@ func decodeDispatchEvent(event dispatchEvent, project string, unread *[]string) 
 			*unread = append(*unread, fmt.Sprintf("ask_state %q disagrees with ask_waiting_on %q", comment.State, comment.WaitingOn))
 			return nil, nil
 		}
-		return DispatchAskReply{Key: event.IssueKey, Ask: comment.Ask, WaitingOn: comment.WaitingOn, Actor: dispatch.Actor(event.Actor),
+		return DispatchAskReply{Key: event.IssueKey, Ask: comment.Ask, WaitingOn: comment.WaitingOn, Actor: event.actor(),
 			Mark: event.mark(), Comment: comment.ID}, nil
 	case "issue.claimed", "issue.released":
 		var payload struct {

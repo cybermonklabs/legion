@@ -55,21 +55,22 @@ func waitingOnOf(w Awaiting) *WaitingOnView {
 
 // IssueObservation holds the issue fields shared by the state route and state events.
 type IssueObservation struct {
-	Phase      phase.Phase
-	Tree       *string
-	WaitingOn  *WaitingOnView
-	StepRole   string
-	CloseWaits bool
+	Phase              phase.Phase
+	Tree               *string
+	WaitingOn          *WaitingOnView
+	StepRole           string
+	CloseWaits         bool
+	CloseWaitRequester string
 }
 
 // The step role is computed on read but also stored at each standing write: the step rows that
 // determine it can change before PutStanding reads the previous observation.
 func ObservationOf(issue Issue) IssueObservation {
-	return observationAt(issue.Phase, issue.Tree, issue.Awaiting, string(issue.ObservedStepRole), issue.ObservedCloseWaits)
+	return observationAt(issue.Phase, issue.Tree, issue.Awaiting, string(issue.ObservedStepRole), issue.ObservedCloseWaits, issue.ObservedCloseWaitRequester)
 }
 
-func observationAt(at phase.Phase, tree string, awaiting *Awaiting, stepRole string, closeWaits bool) IssueObservation {
-	observed := IssueObservation{Phase: at, StepRole: stepRole, CloseWaits: closeWaits}
+func observationAt(at phase.Phase, tree string, awaiting *Awaiting, stepRole string, closeWaits bool, requester string) IssueObservation {
+	observed := IssueObservation{Phase: at, StepRole: stepRole, CloseWaits: closeWaits, CloseWaitRequester: requester}
 	if tree != "" {
 		observed.Tree = &tree
 	}
@@ -81,7 +82,7 @@ func observationAt(at phase.Phase, tree string, awaiting *Awaiting, stepRole str
 
 // observedIssueFields is the fields of an issue a state change of PutStanding can name, in the order
 // it names them, which is the order IssueObservation.encoded answers their values in.
-var observedIssueFields = [...]StateField{StateFieldPhase, StateFieldTree, StateFieldWaitingOn, StateFieldStepRole, StateFieldCloseWaits}
+var observedIssueFields = [...]StateField{StateFieldPhase, StateFieldTree, StateFieldWaitingOn, StateFieldStepRole, StateFieldCloseWaitRequester, StateFieldCloseWaits}
 
 // encoded is each field of o as a state event carries it, in the order of observedIssueFields: the
 // JSON the state route serves at the issue, and null where it serves none.
@@ -91,7 +92,7 @@ func (o IssueObservation) encoded() ([len(observedIssueFields)]json.RawMessage, 
 	if o.StepRole != "" {
 		stepRole = &o.StepRole
 	}
-	for i, value := range [...]any{o.Phase, o.Tree, o.WaitingOn, stepRole} {
+	for i, value := range [...]any{o.Phase, o.Tree, o.WaitingOn, stepRole, closeWaitRequesterValue(o.CloseWaitRequester)} {
 		encoded, err := json.Marshal(value)
 		if err != nil {
 			return values, fmt.Errorf("encode the %s Dispatch observes: %w", observedIssueFields[i], err)
@@ -109,6 +110,14 @@ func closeWaitsValue(waits bool) json.RawMessage {
 		return closeWaitsTrue
 	}
 	return stateevent.Null
+}
+
+func closeWaitRequesterValue(requester string) json.RawMessage {
+	if requester == "" {
+		return stateevent.Null
+	}
+	value, _ := json.Marshal(requester)
+	return value
 }
 
 // The first write of an issue has no previous observation: fields with no value on either side
@@ -137,25 +146,25 @@ func issueChanges(before *IssueObservation, after IssueObservation) ([]StateFiel
 	return changes, nil
 }
 
-const observedIssueColumns = `phase, tree, awaiting_ask, awaiting_gate_version, coalesce(awaiting_artifact, ''), awaiting_answered_at, coalesce(awaiting_answered_by, ''), awaiting_since, observed_step_role, coalesce(observed_close_waits, false)`
+const observedIssueColumns = `phase, tree, awaiting_ask, awaiting_gate_version, coalesce(awaiting_artifact, ''), awaiting_answered_at, coalesce(awaiting_answered_by, ''), awaiting_since, observed_step_role, coalesce(observed_close_waits, false), coalesce(observed_close_wait_requester, '')`
 
 // scanObservedIssue reads one row of observedIssueColumns, then extra: the destinations of any
 // columns the statement selects after them. It builds the record's wait from the columns as
 // scanIssue does (awaitingOf), so a value read here and the one the state route reads through
 // Issue are the same value.
 func scanObservedIssue(row scanner, extra ...any) (IssueObservation, error) {
-	var phaseValue, tree, stepRole string
+	var phaseValue, tree, stepRole, requester string
 	var awaitingAsk *string
 	var awaitingGate *int
 	var awaitingArtifact, answeredBy string
 	var answeredAt, since *time.Time
 	var closeWaits bool
 	if err := row.Scan(append([]any{&phaseValue, &tree, &awaitingAsk, &awaitingGate, &awaitingArtifact, &answeredAt,
-		&answeredBy, &since, &stepRole, &closeWaits}, extra...)...); err != nil {
+		&answeredBy, &since, &stepRole, &closeWaits, &requester}, extra...)...); err != nil {
 		return IssueObservation{}, err
 	}
 	awaiting := awaitingOf(awaitingAsk, awaitingGate, awaitingArtifact, answeredAt, answeredBy, "", nil, since)
-	return observationAt(phase.Phase(phaseValue), tree, awaiting, stepRole, closeWaits), nil
+	return observationAt(phase.Phase(phaseValue), tree, awaiting, stepRole, closeWaits, requester), nil
 }
 
 // awaitingOf is the record's wait as the issues row stores it, nil for a row that names neither an

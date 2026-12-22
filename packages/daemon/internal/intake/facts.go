@@ -241,6 +241,9 @@ type DispatchIssue struct {
 	// retireSupersededSetBacks), and to end a step's wait at a person's fresh retro (workflow's
 	// endPendingOnLeave). It is no field of any stored payload.
 	StatusChanged bool
+	// ClosedBy names the owner of a bearer credential Dispatch recorded as a person's own close.
+	// It is empty if Dispatch did not prove the closer's identity.
+	ClosedBy string
 	// LabelSetter is the kind of the Dispatch actor (`user`, `session` or `system`) that added
 	// dispatch.LegionLabel to the issue, by the rule the function LabelSetter states: the actor of
 	// the newest issue.created or issue.updated event in the issue's Dispatch event log whose

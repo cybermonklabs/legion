@@ -1996,25 +1996,29 @@ func requestLeftOpen(request record.Defect) string {
 }
 
 // CloseWaits is shared by the status guard and the decision the daemon publishes to Dispatch.
-func (e *Engine) CloseWaits(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
+// The requester is named only while their change has no pull request of its own.
+func (e *Engine) CloseWaits(ctx context.Context, tx pgx.Tx, issue record.Issue) (waits bool, requester string, err error) {
 	if issue.Phase == phase.Verifying {
-		return true, nil
+		return true, "", nil
 	}
 	if merged, err := e.ownPullRequestMergedInRun(ctx, tx, issue); merged || err != nil {
-		return merged, err
+		return merged, "", err
 	}
 	if !record.OnNextChange(issue) {
-		return false, nil
+		return false, "", nil
 	}
 	pr, err := e.store.MergeRunPullRequestRow(ctx, tx, issue.Key)
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
 	if pr != nil && !e.followedMerge(issue, pr) {
-		return pr.State == record.PullRequestOpen || pr.State == record.PullRequestMerged, nil
+		return pr.State == record.PullRequestOpen || pr.State == record.PullRequestMerged, "", nil
 	}
 	request, err := e.personsOpenRequest(ctx, tx, issue)
-	return request != nil, err
+	if request == nil || err != nil {
+		return false, "", err
+	}
+	return true, request.Person, nil
 }
 
 // The pull request of the earlier merge does not answer the person's request for a new change.
@@ -2062,11 +2066,11 @@ func (e *Engine) BackfillCloseWaits(ctx context.Context, tx pgx.Tx, project stri
 }
 
 func (e *Engine) refreshCloseWaits(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-	waits, err := e.CloseWaits(ctx, tx, issue)
+	waits, requester, err := e.CloseWaits(ctx, tx, issue)
 	if err != nil {
 		return err
 	}
-	return e.store.SetObservedCloseWaits(ctx, tx, issue, waits)
+	return e.store.SetObservedCloseWaits(ctx, tx, issue, waits, requester)
 }
 
 // ownPullRequestMergedInRun reads the generation, not the merge snapshot alone: an issue run
@@ -2096,7 +2100,7 @@ func (e *Engine) ownPullRequestMergedInRun(ctx context.Context, tx pgx.Tx, issue
 
 // setBackAndJudge uses a re-assertion because a non-status event can overtake the write.
 // An ordinary phase write would not retry over a status outside the workflow.
-func (e *Engine) setBackAndJudge(ctx context.Context, tx pgx.Tx, key string, fact intake.DispatchIssue) error {
+func (e *Engine) setBackAndJudge(ctx context.Context, tx pgx.Tx, key string, fact intake.DispatchIssue, requester string) error {
 	issue, err := e.store.Issue(ctx, tx, key)
 	if err != nil || issue == nil {
 		return err
@@ -2111,6 +2115,10 @@ func (e *Engine) setBackAndJudge(ctx context.Context, tx pgx.Tx, key string, fac
 		told, set = writer, fmt.Sprintf("You set %s to %s. The daemon will try to restore its status.", issue.Key, fact.Status)
 	}
 	setBack, closes := issue.Status, " Its close waits for its checks or a person's decision. Read close-wait.md for the wait."
+	if person := fact.DispatchUser(); person != "" {
+		set = fmt.Sprintf("%s set %s to done. The daemon will try to restore its status.", person, issue.Key)
+		closes = fmt.Sprintf(" Only %s's own close or a merged pull request ends the change.", requester)
+	}
 	if fact.Status == record.DoneStatus && record.HeldFor(*issue, record.HoldTaskStopped) && !awaitsMerge(*issue) {
 		owns := false
 		if held {

@@ -1275,6 +1275,8 @@ const legionIssue = z.object({
   stepRole: stepRole.optional(),
   /** True while only the daemon or a person can close the issue; otherwise absent. */
   closeWaits: z.literal(true).optional(),
+  /** The person whose request still has no pull request of its own. */
+  closeWaitRequester: nonEmptyString.optional(),
   status: nonEmptyString.optional(),
   /** The key of the root of the issue's tree, equal to `key` on a root (contract 51). A child
    * holds an admission slot of its own, so neither `admission.active` nor `admission.waiting`
@@ -2280,6 +2282,7 @@ const legionObservedIssue = z.object({
   phase: z.enum(LEGION_PHASES),
   stepRole: stepRole.optional(),
   closeWaits: z.literal(true).optional(),
+  closeWaitRequester: nonEmptyString.optional(),
   tree: issueKey.optional(),
   slot: z.object({ index: z.number().int().nonnegative() }).optional(),
   waitingOn: legionWaitingOn.optional(),
@@ -2315,7 +2318,7 @@ export type LegionObservedState = z.output<typeof LegionObservedStateResponse>;
 /** The fields a state event's change names (the `state_change` outbox payload of
  * `packages/daemon/internal/record/outbox_dispatch.go`): each one Dispatch observes of an issue,
  * its phase, its tree, its admission slot, what it waits on from a person, one role's claim,
- * the role of its running step, and whether its close waits (`closeWaits`);
+ * the role of its running step, whether its close waits, and the requester who can end that wait;
  * and `designGate`, whether one step of the issue's design gate stands open
  * (`record.GateOpen`), which Dispatch does not observe and the lane carries for a reader that keeps
  * its history, so that each opening and closing of a gate has a time. */
@@ -2327,6 +2330,7 @@ const LEGION_STATE_FIELDS = [
   "claim",
   "stepRole",
   "closeWaits",
+  "closeWaitRequester",
   "designGate",
 ] as const;
 
@@ -2342,6 +2346,7 @@ const legionStateFieldValues = {
   claim: z.enum(LEGION_CLAIM_STATES),
   stepRole: stepRole,
   closeWaits: z.literal(true),
+  closeWaitRequester: nonEmptyString,
   designGate: z.enum(["open", "closed"]),
 } satisfies Record<(typeof LEGION_STATE_FIELDS)[number], z.ZodType>;
 
@@ -2357,6 +2362,7 @@ const legionStateValue = z
     legionStateFieldValues.claim,
     legionStateFieldValues.stepRole,
     legionStateFieldValues.closeWaits,
+    legionStateFieldValues.closeWaitRequester,
     legionStateFieldValues.designGate,
   ])
   .nullable();

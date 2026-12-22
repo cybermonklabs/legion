@@ -18,6 +18,7 @@ const childReopenRuleText = "In a listed project or below an issue of a listed p
 const closeUndoRuleText = "The issue's proven Legion daemon can use a status-only PATCH with expected_sequence " +
 	"to restore the status before its own current acceptance close. While the daemon reports the close waits, " +
 	"it can also restore the status before a current close by a writer other than a person or that daemon. " +
+	"It can also undo a person's close when the daemon names a different requester and Dispatch can prove who closed it. " +
 	"If a person closed an ancestor after the issue closed, the undo writes nothing and answers 200 with the issue as it stands. "
 
 // closedIssueFields is what a PATCH of a closed issue writes, by kind: its status, the sidecar a
@@ -120,15 +121,13 @@ func (call issueWriteCall) acceptancePreviousStatus(before, after model.Issue, c
 	return ""
 }
 
-// canUndoClose runs once the writer holds the child and all its ancestors. undo says the child's
-// current close is the writer's own acceptance close, or another agent's close while Dispatch holds
-// close_waits, and the write asks for the status that close replaced. The acceptance close records
-// that status itself. An ordinary close needs the preceding issue snapshot. kept says a person
-// closed an ancestor after that close, which the undo keeps: a cookie's close records a user actor,
-// and a bearer's close records a session actor and, when its credential holds the person scope and
-// is no person's pod's token, closed_by_person.
+// canUndoClose runs under the child and ancestor locks. The proven daemon can undo its own
+// acceptance close, another agent's close while the issue waits, or a person's close when the
+// active request names a different person and the closer's identity is known. The status must be
+// the one the close replaced. A person's later close of an ancestor always wins.
 func (call issueWriteCall) canUndoClose(ctx context.Context, q queryer, before model.Issue, chain []string) (bool, bool, error) {
 	var acceptance, agentClose, kept bool
+	var closer string
 	err := q.QueryRow(ctx, `
 		with child_close as (
 			select id, seq, actor, payload
@@ -137,21 +136,27 @@ func (call issueWriteCall) canUndoClose(ctx context.Context, q queryer, before m
 		), undoable as (
 			select id,
 				payload->>'acceptance_previous_status' = $2 and actor->>'id' = $3 as acceptance,
-				case when actor->>'kind' <> 'user' and actor->>'id' <> $3
-					and payload->'closed_by_person' is distinct from 'true'::jsonb then $2 = (
-						select earlier.payload->>'status'
-						from events earlier where earlier.issue_key = $1 and earlier.seq < child_close.seq
-							and earlier.type in ('issue.created', 'issue.updated', 'issue.closed')
-							and earlier.payload ? 'status'
-						order by earlier.seq desc limit 1
-					) else false end as agent_close
+				$2 = (
+					select earlier.payload->>'status'
+					from events earlier where earlier.issue_key = $1 and earlier.seq < child_close.seq
+						and earlier.type in ('issue.created', 'issue.updated', 'issue.closed')
+						and earlier.payload ? 'status'
+					order by earlier.seq desc limit 1
+				) as restores,
+				actor->>'kind' <> 'user' and actor->>'id' <> $3
+					and payload->'closed_by_person' is distinct from 'true'::jsonb as agent_close,
+				case
+					when actor->>'kind' = 'user' and actor->'proven' = 'true'::jsonb then actor->>'id'
+					when actor->>'kind' = 'session' and payload->'closed_by_person' = 'true'::jsonb then actor->>'owner'
+				end as person
 			from child_close where (payload->>'closed_at')::timestamptz = $4
 		)
 		select coalesce((select acceptance from undoable), false),
-			coalesce((select agent_close from undoable), false),
+			coalesce((select restores and agent_close from undoable), false),
+			coalesce((select person from undoable where restores), ''),
 			exists (
 				select 1 from issues i
-				join undoable on undoable.acceptance or undoable.agent_close
+				join undoable on undoable.acceptance or undoable.restores
 				cross join lateral (
 					select id, actor, payload from events where issue_key = i.key and type = 'issue.closed'
 					order by seq desc limit 1
@@ -159,18 +164,20 @@ func (call issueWriteCall) canUndoClose(ctx context.Context, q queryer, before m
 				where i.key = any($5) and i.closed_at is not null and closer.id > undoable.id
 					and (closer.actor->>'kind' = 'user' or (closer.payload->>'closed_by_person')::boolean is true)
 			)
-	`, before.Key, *call.fields.Status, call.writer.actor.ID, before.ClosedAt, chain).Scan(&acceptance, &agentClose, &kept)
+	`, before.Key, *call.fields.Status, call.writer.actor.ID, before.ClosedAt, chain).Scan(&acceptance, &agentClose, &closer, &kept)
 	if err != nil {
 		return false, false, fmt.Errorf("read the current close of %s: %w", before.Key, err)
 	}
-	if acceptance || !agentClose {
+	if acceptance || !agentClose && closer == "" {
 		return acceptance, kept, nil
 	}
-	waits, err := legion.CloseWaits(ctx, q, before.Project, before.Key)
+	waits, requester, err := legion.CloseWaits(ctx, q, before.Project, before.Key)
 	if err != nil {
 		return false, false, fmt.Errorf("read whether the close of %s waits: %w", before.Key, err)
 	}
-	return waits, waits && kept, nil
+	closer, requester = model.CanonicalLogin(closer), model.CanonicalLogin(requester)
+	undo := waits && (agentClose || closer != "" && requester != "" && closer != requester)
+	return undo, undo && kept, nil
 }
 
 // childReopenNeedsController covers a closed child in, or under an issue in, a listed project.

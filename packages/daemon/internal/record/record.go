@@ -355,8 +355,9 @@ type Issue struct {
 	// function and nothing of this field, the copy a state event compares before and after a write
 	// (scanObservedIssue), since a move writes the rows before the issue: so the route and the
 	// events answer with one value.
-	ObservedStepRole   claim.Role
-	ObservedCloseWaits bool
+	ObservedStepRole           claim.Role
+	ObservedCloseWaits         bool
+	ObservedCloseWaitRequester string
 	// ClaimLeft is why the newest claim release that judged the issue's Dispatch holder left that
 	// holder's claim (ClaimRelease, which the outbox's releaseClaim runs), nil for none: a release
 	// that took the claim, or that found none, clears it. Only Store.RecordClaimLeft writes it, and

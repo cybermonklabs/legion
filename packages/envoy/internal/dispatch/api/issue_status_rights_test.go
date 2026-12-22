@@ -570,6 +570,39 @@ func TestDeletingTheDaemonSettingLeavesNoCloseRestriction(t *testing.T) {
 	(ruleRig{database: rig.database}).requireIssue(t, child, "done", root)
 }
 
+func TestOnlyThePersonWhoRequestedTheChangeCanCloseItWithoutAPullRequest(t *testing.T) {
+	t.Parallel()
+	rig := childStatusRig(t)
+	nameLegionDaemon(t, rig.handler, brokerTestProject, "http://legion.example.invalid")
+	person := rig.credential(t, legionBrowserSignIn)
+	daemon := rig.credential(t, legionDaemonToken)
+	root := rig.issue(t, []string{"legion"}, "", "in_progress")
+	for _, tc := range []struct {
+		requester string
+		writer    legionCredential
+		want      int
+	}{
+		{requester: "other-person", writer: person, want: http.StatusForbidden},
+		{requester: brokerTestPerson, writer: person, want: http.StatusOK},
+		{requester: "other-person", writer: daemon, want: http.StatusOK},
+		{writer: person, want: http.StatusOK},
+	} {
+		child := mergedWorkWaiting(t, rig, root, time.Now())
+		if tc.requester != "" {
+			seedLegionObservation(t, rig.database, brokerTestProject, child, "close_wait_requester", fmt.Sprintf("%q", tc.requester), time.Now())
+		}
+		before := childStatusSnapshotOf(t, rig, root, child)
+		answer := childStatusRoutes[1].write(t, rig, tc.writer, child, "done", false)
+		if tc.want == http.StatusForbidden {
+			requireChildStatusRefusal(t, answer, "STATUS_WRITE_NOT_PERMITTED", tc.requester)
+			requireChildStatusUnchanged(t, rig, before, root, child)
+		} else {
+			requireTaken(t, "the requester, the daemon, or a person for an unnamed request can close", answer, http.StatusOK)
+			(ruleRig{database: rig.database}).requireIssue(t, child, "done", root)
+		}
+	}
+}
+
 func TestAReplacedManagersStatusWriteCommitsNothing(t *testing.T) {
 	t.Parallel()
 	rig := childStatusRig(t)

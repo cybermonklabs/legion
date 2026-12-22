@@ -114,9 +114,12 @@ func (e *Engine) closeRootRefusal(ctx context.Context, tx pgx.Tx, root record.Is
 	if !claim.IsTreeRoot(root.Key, root.Tree) {
 		return refused("ROOT_REQUIRED", fmt.Sprintf("%s is a child of %s. close_root ends a tree root.", root.Key, root.Tree)+" "+record.EndChildRule).Refusal, nil
 	}
-	waits, err := e.CloseWaits(ctx, tx, root)
+	waits, requester, err := e.CloseWaits(ctx, tx, root)
 	if err != nil {
 		return nil, err
+	}
+	if requester != "" {
+		return refused("CLOSE_AFTER_MERGE", fmt.Sprintf("Only %s's own close or a merged pull request ends the change on %s.", requester, root.Key)).Refusal, nil
 	}
 	if waits || record.OnNextChange(root) {
 		return refused("CLOSE_AFTER_MERGE", fmt.Sprintf("%s has a close that waits for its checks or a person's decision. "+

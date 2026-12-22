@@ -249,6 +249,16 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	if echoUnderClose(issue, fact) {
 		return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
 	}
+	if issue.ObservedCloseWaitRequester != "" && fact.ClosedBy != "" {
+		fact.PersonActor, fact.ActorSession = fact.ClosedBy, ""
+	}
+	// A daemon undo records the reopened board status without requesting new work or
+	// parking the run. A status request the daemon relays still names its requester.
+	if issue.DispatchStatus == record.DoneStatus && fact.Status != record.DoneStatus &&
+		issue.ObservedCloseWaits && (issue.Phase == phase.Verifying || record.InWorkflow(*issue)) &&
+		fact.DaemonActor && fact.Requester == "" && fact.PersonActor == "" {
+		return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
+	}
 	if setBack, err := e.closeWaitDoor(ctx, tx, *issue, fact); err != nil || setBack {
 		return intake.Result{}, err
 	}
@@ -372,15 +382,24 @@ func (e *Engine) retireSupersededSetBacks(ctx context.Context, tx pgx.Tx, fact i
 }
 
 func (e *Engine) closeWaitDoor(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {
-	if fact.ActorSession == "" || !record.OutOfWorkflow(fact.Status) {
+	if fact.DaemonActor || !record.OutOfWorkflow(fact.Status) {
 		return false, nil
 	}
 	waits := issue.Phase == phase.Verifying || record.OnNextChange(issue)
+	requester := ""
 	if fact.Status == record.DoneStatus {
+		if fact.ActorSession == "" && (fact.DispatchUser() == "" || !record.OnNextChange(issue)) {
+			return false, nil
+		}
 		var err error
-		if waits, err = e.CloseWaits(ctx, tx, issue); err != nil {
+		if waits, requester, err = e.CloseWaits(ctx, tx, issue); err != nil {
 			return false, err
 		}
+		if person := fact.DispatchUser(); person != "" && (requester == "" || requester == person) {
+			return false, nil
+		}
+	} else if fact.ActorSession == "" {
+		return false, nil
 	}
 	if !waits {
 		return false, nil
@@ -388,7 +407,7 @@ func (e *Engine) closeWaitDoor(ctx context.Context, tx pgx.Tx, issue record.Issu
 	if err := e.keepStatus(ctx, tx, issue, fact); err != nil {
 		return false, err
 	}
-	return true, e.setBackAndJudge(ctx, tx, issue.Key, fact)
+	return true, e.setBackAndJudge(ctx, tx, issue.Key, fact, requester)
 }
 
 func controllerStatusWrite(fact intake.DispatchIssue) bool {

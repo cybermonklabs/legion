@@ -214,13 +214,17 @@ func lockedIssueBeforeWrite(ctx context.Context, tx pgx.Tx, key string, withObse
 
 // The workflow evaluates the decision after its input writes. A null column still needs the
 // first evaluation after upgrade, but is the same as false on the wire.
-func (s *Postgres) SetObservedCloseWaits(ctx context.Context, tx pgx.Tx, issue Issue, waits bool) error {
+func (s *Postgres) SetObservedCloseWaits(ctx context.Context, tx pgx.Tx, issue Issue, waits bool, requester string) error {
 	var due time.Time
 	var before bool
+	var priorRequester string
 	err := tx.QueryRow(ctx, `with prior as (
-		select observed_close_waits from issues where key = $1 and observed_close_waits is distinct from $2 for update
-	) update issues set observed_close_waits = $2 from prior where key = $1
-		returning coalesce(prior.observed_close_waits, false), now()`, issue.Key, waits).Scan(&before, &due)
+		select observed_close_waits, observed_close_wait_requester from issues where key = $1 and
+			(observed_close_waits is distinct from $2 or observed_close_wait_requester is distinct from nullif($3, ''))
+		for update
+	) update issues set observed_close_waits = $2, observed_close_wait_requester = nullif($3, '') from prior where key = $1
+		returning coalesce(prior.observed_close_waits, false), coalesce(prior.observed_close_wait_requester, ''), now()`,
+		issue.Key, waits, requester).Scan(&before, &priorRequester, &due)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
@@ -228,10 +232,17 @@ func (s *Postgres) SetObservedCloseWaits(ctx context.Context, tx pgx.Tx, issue I
 		return fmt.Errorf("record whether the close of %s waits: %w", issue.Key, err)
 	}
 	state := s.state.Load()
-	if state == nil || before == waits {
+	if state == nil || before == waits && priorRequester == requester {
 		return nil
 	}
-	changes := []StateFieldChange{{Field: StateFieldCloseWaits, Old: closeWaitsValue(before), New: closeWaitsValue(waits)}}
+	changes := make([]StateFieldChange, 0, 2)
+	if before != waits {
+		changes = append(changes, StateFieldChange{Field: StateFieldCloseWaits, Old: closeWaitsValue(before), New: closeWaitsValue(waits)})
+	}
+	if priorRequester != requester {
+		changes = append(changes, StateFieldChange{Field: StateFieldCloseWaitRequester,
+			Old: closeWaitRequesterValue(priorRequester), New: closeWaitRequesterValue(requester)})
+	}
 	return s.queueStateChange(ctx, tx, state, issue.Project, issue.Key, changes, due)
 }
 

@@ -1675,10 +1675,10 @@ export const dispatchToolSpecs = [
       "or below an issue of a listed project, only a person or the issue's proven Legion daemon can close it " +
       "while that daemon reports the close waits. This includes verification, an open next change with a pull request, the issue's " +
       "own pull request merged in the current workflow generation, or a person's open request for a next change " +
-      "without a pull request. Dispatch refuses the controller's close too, with STATUS_WRITE_NOT_PERMITTED. " +
-      "A status-only API PATCH with expected_sequence lets the proven daemon undo an earlier close by another " +
-      "agent while the close waits. It can restore only the prior status and cannot override a person's later " +
-      "close of an ancestor. Only a person or the project's controller removes the legion label (LEGION_LABEL_NOT_PERMITTED). " +
+      "without a pull request. If the daemon names the requester, no other person may close the issue. " +
+      "The refusal code is STATUS_WRITE_NOT_PERMITTED. A status-only API PATCH with expected_sequence lets the proven daemon restore the prior " +
+      "status after an earlier agent's close or a close by a person it can prove is not the named requester. " +
+      "A person's later close of an ancestor stays in effect. Only a person or the project's controller removes the legion label (LEGION_LABEL_NOT_PERMITTED). " +
       "include_children and unlink_children tell Dispatch what to do with the open issues under " +
       "the issue. Each goes with status alone, with reason when the status is done, and with " +
       "expected_sequence when it is not, and include_children does not go with unlink_children. " +

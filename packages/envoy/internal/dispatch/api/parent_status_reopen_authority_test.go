@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -399,12 +400,15 @@ func TestADaemonCanUndoAnAgentsCloseThatLandedBeforeItsObservation(t *testing.T)
 	controller := rig.provenSession(t, childStatusController)
 	daemon := rig.credential(t, legionDaemonToken)
 	person := rig.credential(t, "a personal token holding person")
+	browser := rig.credential(t, legionBrowserSignIn)
 	issues := ruleRig{database: rig.database}
 	patch := childStatusRoutes[0]
 	for _, row := range []struct {
 		name, observation, wantStatus string
+		requester                     string
 		closer, undoer                legionCredential
 		withoutFence, staleFence      bool
+		unknownPerson                 bool
 		withSidecar, personReclose    bool
 		personAncestor                bool
 		want                          int
@@ -421,6 +425,9 @@ func TestADaemonCanUndoAnAgentsCloseThatLandedBeforeItsObservation(t *testing.T)
 		{name: "not the daemon", observation: "true", closer: controller, undoer: rig.provenSession(t, "ses-not-the-daemon"), want: http.StatusForbidden},
 		{name: "person later closes the ancestor", observation: "true", closer: controller, undoer: daemon, personAncestor: true, want: http.StatusOK},
 		{name: "restore the prior status", observation: "true", closer: controller, undoer: daemon, want: http.StatusOK},
+		{name: "a different known person closed before publication", observation: "true", requester: "other-person", closer: browser, undoer: daemon, want: http.StatusOK},
+		{name: "the requester closed before publication", observation: "true", requester: brokerTestPerson, closer: browser, undoer: daemon, want: http.StatusForbidden},
+		{name: "unprovable author of a person's close", observation: "true", requester: "other-person", closer: person, undoer: daemon, unknownPerson: true, want: http.StatusForbidden},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			parent := rig.issue(t, []string{"legion"}, "", "in_progress")
@@ -428,6 +435,12 @@ func TestADaemonCanUndoAnAgentsCloseThatLandedBeforeItsObservation(t *testing.T)
 			setChildStatusAsPerson(t, rig, child, "testing")
 			beforeClose := issueLastSeq(t, rig.database, child)
 			requireTaken(t, "close before Dispatch observes the wait", patch.write(t, rig, row.closer, child, "done", false), http.StatusOK)
+			if row.unknownPerson {
+				if _, err := rig.database.Pool.Exec(t.Context(), `update events set actor = actor - 'owner'
+					where issue_key = $1 and type = 'issue.closed'`, child); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if row.personReclose {
 				setChildStatusAsPerson(t, rig, child, "testing")
 				setChildStatusAsPerson(t, rig, child, "done")
@@ -437,6 +450,9 @@ func TestADaemonCanUndoAnAgentsCloseThatLandedBeforeItsObservation(t *testing.T)
 			}
 			if row.observation != "" {
 				seedLegionObservation(t, rig.database, brokerTestProject, child, "close_waits", row.observation, time.Now())
+			}
+			if row.requester != "" {
+				seedLegionObservation(t, rig.database, brokerTestProject, child, "close_wait_requester", fmt.Sprintf("%q", row.requester), time.Now())
 			}
 			target := row.wantStatus
 			if target == "" {

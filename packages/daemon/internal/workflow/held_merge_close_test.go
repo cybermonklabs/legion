@@ -217,6 +217,20 @@ func TestTheSetBackOfAHeldMergedChildsDoneDoesNotRestartIt(t *testing.T) {
 	}
 }
 
+func TestTheDaemonsRestoreOfTodoDoesNotRequestANewChangeInVerifying(t *testing.T) {
+	t.Parallel()
+	rig := heldMergedChild(t, stoppedBeforeItsFirstStep)
+	architectsDone(rig)
+	rig.fact(intake.DispatchIssue{Key: waitChild, Seq: 3, Type: "issue.updated", Status: "todo",
+		Title: waitChild, Parent: waitRoot, Rank: "V", ResolvedRepo: waitRepo, HandedOver: true,
+		DaemonActor: true, ClaimKnown: true, StatusChanged: true})
+	rig.entryStands(waitChild, waitChildNumber, waitChildMerge, headTwo, "testing")
+	if got := rig.issue(waitChild); got.DispatchStatus != "todo" || got.LastDispatchSeq != 3 || got.NextChange != 0 {
+		t.Fatalf("after restoring todo: observed status %q, sequence %d, next change %d; want todo at 3 without a new change",
+			got.DispatchStatus, got.LastDispatchSeq, got.NextChange)
+	}
+}
+
 // The owning architect's done on a merged child held with its task stopped on a next change
 // (record.OnNextChange) stands it in verifying at that merge as on any generation, and the take ends
 // the change there, as a next change's merge in merging does (changeMerged): the clear that started

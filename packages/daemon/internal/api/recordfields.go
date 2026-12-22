@@ -334,6 +334,8 @@ var IssueRecordFields = []RecordFieldDecision{
 		Reason: "the role of the step an issue at step, or held from it, stands at, as its last write recorded it, which the phase alone does not name and the state events name too"},
 	{Field: "ObservedCloseWaits", Column: ColumnAgents, Keys: []string{"closeWaits"},
 		Reason: "the daemon's close decision, shared by state reads and state events"},
+	{Field: "ObservedCloseWaitRequester", Column: ColumnAgents, Keys: []string{"closeWaitRequester"},
+		Reason: "the named person whose request can end only on their own close or a merged pull request"},
 	{Field: "ClaimLeft", Column: ColumnAgents, Keys: []string{"claimLeft"},
 		Reason: "why the newest claim release that judged the issue's Dispatch holder left that holder's claim, with the holder and when: a role reads there why a claim stays on its issue, which otherwise only the daemon's log says"},
 	{Field: "MergeReadWaits", Column: ColumnWithheld,

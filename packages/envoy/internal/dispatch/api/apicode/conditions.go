@@ -504,8 +504,8 @@ var (
 	// a Legion child, or of a Legion root to backlog, or a reopen of a closed child in a listed tree.
 	StatusWriterNotPermitted = Condition{"status write by a writer the child status rule does not allow"}
 	// MergedCloseNotPermitted applies in a listed project or below an issue in a listed project
-	// when the issue's daemon reports the close waits and the writer is neither a person nor that daemon.
-	MergedCloseNotPermitted = Condition{"close that the issue's Legion daemon reports must wait, by a writer other than a person or that daemon"}
+	// when the daemon reports a wait and the writer lacks authority to end it.
+	MergedCloseNotPermitted = Condition{"close that the issue's Legion daemon reports must wait, by a writer without authority to end that wait"}
 	// LegionLabelRemovalNotPermitted is a removal of the legion label by a writer that is neither a
 	// person nor the project's proven controller.
 	LegionLabelRemovalNotPermitted = Condition{"legion label removal by a writer that is no person or controller"}

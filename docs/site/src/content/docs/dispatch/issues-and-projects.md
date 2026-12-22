@@ -79,6 +79,7 @@ it, at any depth and in any project. The deployment lists those projects
   Reopening it also moves each closed ancestor in a listed project to In progress.
   If Legion rolls back its own acceptance close, Dispatch lets that project's daemon restore only the status it closed from.
   The daemon can also undo another agent's close if Dispatch has since received the daemon's report that the close waits.
+  If the daemon names a requester, it can also undo a close by a person Dispatch can prove is not the requester.
   The undo request names only the prior status and the issue's current event sequence. A person's later close of an ancestor keeps the issue closed.
 
 A parent can stay in Triage, Icebox or Backlog while its children are in work.
@@ -91,6 +92,7 @@ Only a person or the project's controller can park a Legion child, or move a Leg
 The controller can do this without permission to set priority P0.
 The daemon still records the work and its completion, but cannot start or resume a child in Triage, Icebox or Backlog.
 Only a person or the issue's proven Legion daemon can close an issue in a listed project or below an issue in a listed project while the daemon reports that its close waits.
+When the daemon names the person who requested a change with no pull request, only that person or the daemon can close the issue.
 Dispatch refuses the controller's close too. The daemon reports that a close waits in four cases:
 
 - The issue is in verification.

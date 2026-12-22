@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"slices"
@@ -226,6 +227,69 @@ func TestAForbiddenCloseSetBackRetriesOnlyWhileItCanLand(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A close that beats the published wait can interrupt the move to testing. Dispatch only lets
+// the daemon undo that close to the status it replaced.
+func TestASetBackToTestingRestoresTheStatusAWaitingCloseReplaced(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	const key = "LEGION-816"
+	issue := record.Issue{Key: key, Tree: key, Project: "LEGION", Repo: "acme/widgets",
+		DefaultBranch: "main", GitHubRepo: "acme/widgets", Phase: phase.Verifying, OwnState: record.IssueVerifying,
+		Generation: 1, Status: "testing", DispatchStatus: "done"}
+	putOutboxIssue(t, pool, records, issue)
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		return records.SetObservedCloseWaits(ctx, tx, issue, true, "")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	row := mustOutboxRow(t, key, record.ReassertStatusWrite("testing", "done", 9), now)
+	enqueueOutbox(t, pool, records, row)
+	if err := pool.QueryRow(ctx, "select id from outbox where issue = $1 and kind = $2", key, row.Kind).Scan(&row.ID); err != nil {
+		t.Fatal(err)
+	}
+	client := &strictCloseUndoDispatch{outboxDispatch: outboxDispatch{
+		issue: dispatch.Issue{Key: key, Status: "done", LastSeq: 9},
+		eventLog: []json.RawMessage{
+			json.RawMessage(`{"seq":8,"type":"issue.updated","payload":{"key":"LEGION-816","status":"in_progress","changed":["status"]}}`),
+			json.RawMessage(`{"seq":9,"type":"issue.closed","actor":{"kind":"session","id":"controller"},"payload":{"key":"LEGION-816","status":"done"}}`),
+		},
+	}}
+	runner := &outbox{pool: pool, records: records, dispatch: client, log: quietLogger(),
+		issueLocks: &issuelock.Locks{}, now: func() time.Time { return now }}
+	if err := runner.runRow(ctx, row); err != nil {
+		t.Fatal(err)
+	}
+	if client.issue.Status != "testing" || !slices.Equal(client.statuses, []string{"testing", "in_progress", "testing"}) ||
+		!slices.Equal(client.statusSeqs, []int64{9, 9, 10}) {
+		t.Fatalf("Dispatch shows %q after writes %v at %v; want the undo to in_progress at 9, then testing at 10",
+			client.issue.Status, client.statuses, client.statusSeqs)
+	}
+}
+
+type strictCloseUndoDispatch struct{ outboxDispatch }
+
+func (d *strictCloseUndoDispatch) EventsPage(ctx context.Context, key string, after int64) (dispatch.EventPage, error) {
+	events, err := d.EventsAfter(ctx, key, after)
+	return dispatch.EventPage{Events: events, Last: d.issue.LastSeq}, err
+}
+
+func (d *strictCloseUndoDispatch) SetStatusAt(_ context.Context, issue dispatch.Issue, status string) (dispatch.Issue, error) {
+	d.statuses = append(d.statuses, status)
+	d.statusSeqs = append(d.statusSeqs, issue.LastSeq)
+	if issue.LastSeq != d.issue.LastSeq {
+		return dispatch.Issue{}, &dispatch.Error{Status: http.StatusConflict, Code: "ISSUE_CHANGED"}
+	}
+	if d.issue.Status == "done" && status != "in_progress" {
+		return dispatch.Issue{}, &dispatch.Error{Status: http.StatusForbidden, Code: "STATUS_WRITE_NOT_PERMITTED"}
+	}
+	d.issue.Status = status
+	d.issue.LastSeq++
+	return d.issue, nil
 }
 
 // A set-back the lane leased, and that waits on its issue's lock while the act holds it, is

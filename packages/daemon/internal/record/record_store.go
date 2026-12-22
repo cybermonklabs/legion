@@ -85,7 +85,7 @@ type Store interface {
 	// (Issue.NextChangeStart) only where it records a new issue, and leaves a recorded issue's to
 	// PutNextChangeStart and FillNextChangeStartHead.
 	PutStanding(ctx context.Context, tx pgx.Tx, issue Issue, stands PhaseCopy) error
-	SetObservedCloseWaits(ctx context.Context, tx pgx.Tx, issue Issue, waits bool) error
+	SetObservedCloseWaits(ctx context.Context, tx pgx.Tx, issue Issue, waits bool, requester string) error
 	// IssuesWithoutCloseWaits reads only the issue fields the workflow needs for a close decision.
 	IssuesWithoutCloseWaits(ctx context.Context, tx pgx.Tx, project string) ([]Issue, error)
 	// PutStandingNotingGatewayClass writes issue as PutStanding does, and answers the outbox key

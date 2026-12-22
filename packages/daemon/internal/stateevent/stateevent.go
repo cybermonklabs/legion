@@ -56,18 +56,19 @@ type Field string
 // The state route omits designGate: the event lane keeps the history of the gate's answer, while
 // the gate's row holds only the current answer.
 const (
-	FieldPhase      Field = "phase"
-	FieldTree       Field = "tree"
-	FieldSlot       Field = "slot"
-	FieldWaitingOn  Field = "waitingOn"
-	FieldClaim      Field = "claim"
-	FieldStepRole   Field = "stepRole"
-	FieldCloseWaits Field = "closeWaits"
-	FieldDesignGate Field = "designGate"
+	FieldPhase              Field = "phase"
+	FieldTree               Field = "tree"
+	FieldSlot               Field = "slot"
+	FieldWaitingOn          Field = "waitingOn"
+	FieldClaim              Field = "claim"
+	FieldStepRole           Field = "stepRole"
+	FieldCloseWaits         Field = "closeWaits"
+	FieldCloseWaitRequester Field = "closeWaitRequester"
+	FieldDesignGate         Field = "designGate"
 )
 
 // Fields is every Field, which is every field a change may name.
-var Fields = []Field{FieldPhase, FieldTree, FieldSlot, FieldWaitingOn, FieldClaim, FieldStepRole, FieldCloseWaits, FieldDesignGate}
+var Fields = []Field{FieldPhase, FieldTree, FieldSlot, FieldWaitingOn, FieldClaim, FieldStepRole, FieldCloseWaits, FieldCloseWaitRequester, FieldDesignGate}
 
 // The two values of a designGate change, beside Null for a step whose gate the issue holds no row
 // of: its first registration's Old, and the New of a clear that deletes the row.

@@ -1,6 +1,7 @@
 package intake
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"iter"
@@ -57,5 +58,36 @@ func walkIssueEvents(events []json.RawMessage) iter.Seq2[issueEvent, error] {
 				return
 			}
 		}
+	}
+}
+
+// StatusBeforeClose reads the issue's last status snapshot before the specified close.
+// It answers no status if the log does not confirm that close.
+func StatusBeforeClose(ctx context.Context, client dispatch.Client, key string, closeSeq int64) (string, error) {
+	var after int64
+	var prior string
+	for {
+		page, err := client.EventsPage(ctx, key, after)
+		if err != nil {
+			return "", err
+		}
+		for event, err := range walkIssueEvents(page.Events) {
+			if err != nil {
+				return "", err
+			}
+			if event.Seq >= closeSeq {
+				if event.Seq == closeSeq && event.Type == "issue.closed" && event.Status == "done" {
+					return prior, nil
+				}
+				return "", nil
+			}
+			if event.Status != "" {
+				prior = event.Status
+			}
+		}
+		if !page.More {
+			return "", nil
+		}
+		after = page.Last
 	}
 }

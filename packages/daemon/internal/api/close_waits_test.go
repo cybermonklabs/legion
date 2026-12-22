@@ -43,6 +43,20 @@ func TestTheStateRouteAndEventsAgreeOnWhichClosesWait(t *testing.T) {
 			t.Fatalf("contract %d: %s found=%t, closeWaits=%q, want %q", caller, key, found, issue["closeWaits"], want)
 		}
 	}
+	assertRequester := func(key, want string, caller int) {
+		t.Helper()
+		var state struct {
+			Issues map[string]struct {
+				Requester string `json:"closeWaitRequester"`
+			} `json:"issues"`
+		}
+		if err := json.Unmarshal(stateServedAt(t, handler, "/legion/v1/state?view=observed", caller), &state); err != nil {
+			t.Fatal(err)
+		}
+		if issue, ok := state.Issues[key]; !ok || issue.Requester != want {
+			t.Fatalf("%s's closeWaitRequester = %q (present %t), want %q at contract %d", key, issue.Requester, ok, want, caller)
+		}
+	}
 	assertChanges := func(key, want string) {
 		t.Helper()
 		var changes string
@@ -143,9 +157,20 @@ func TestTheStateRouteAndEventsAgreeOnWhichClosesWait(t *testing.T) {
 			}
 			assertView(key, want, current)
 			assertChanges(key, changes)
+			assertRequester(key, tc.person, current)
+			if tc.person != "" {
+				var published string
+				if err := st.Pool().QueryRow(ctx, `select change->>'new'
+					from outbox cross join lateral jsonb_array_elements(payload->'changes') change
+					where kind = $1 and payload->>'issue' = $2 and change->>'field' = 'closeWaitRequester'`,
+					record.OutboxKindStateChange, key).Scan(&published); err != nil || published != tc.person {
+					t.Fatalf("%s's requester state event names %q, %v; want %q", key, published, err, tc.person)
+				}
+			}
 			for _, entry := range contract {
 				if entry.Slug == "close-waits" {
 					assertView(key, "", entry.Number-1)
+					assertRequester(key, "", entry.Number-1)
 				}
 			}
 			if tc.request == record.RequesterPerson {
@@ -166,6 +191,7 @@ func TestTheStateRouteAndEventsAgreeOnWhichClosesWait(t *testing.T) {
 				})
 				assertView(key, "", current)
 				assertChanges(key, "null->true,true->null")
+				assertRequester(key, "", current)
 			}
 		})
 	}
