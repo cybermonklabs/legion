@@ -157,6 +157,8 @@ def settlePassGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping
       continue
     let row := rowAt st.s.rows t.id t.«at» step.role
     if row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person) then
+      if !implements t && t.joinedHead == "" && !(latestRunAt settled.runs t.id (firstAttesting t)).2 then
+        st := rejoinAttester st ti true
       continue
     let rejected := row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested
     if !implements t && (rejected || unreported row || !joinedCurrent settled.tasks t) then
@@ -180,7 +182,8 @@ def settleRoundsGate (gate : Stepping → Nat → Bool × Stepping) : Nat → St
   | 0, st => st
   | fuel + 1, st =>
     let next := settlePassGate gate st
-    if next.effects.length == st.effects.length && doneTasks next.s.tasks == doneTasks st.s.tasks then next
+    if next.effects.length == st.effects.length && doneTasks next.s.tasks == doneTasks st.s.tasks &&
+        verifyingWaits next.s.tasks == verifyingWaits st.s.tasks then next
     else settleRoundsGate gate fuel next
 
 /-- `settleAttestations` (`Step.lean`) over the gate `gate`. -/
@@ -208,7 +211,7 @@ def pullRequestEventGate (gate : Stepping → Nat → Bool × Stepping) (s : Sta
   let t := s.tasks.getD ti default
   if onMain t && stepsPassed t then
     return (st.s, [])
-  let row := rowAt s.rows t.id (rolePlace t Implementer) Implementer
+  let row := stepRow s t
   if row.commit == "" && row.record == "" then
     return (st.s, [])
   let pr := p.pullRequest
@@ -216,18 +219,18 @@ def pullRequestEventGate (gate : Stepping → Nat → Bool × Stepping) (s : Sta
     if !s.lingers && !stepsPassed t then
       if onMain t || mergedToMain pr then
         let (word, _) := handoffOf Implementing
-        let (ended, worked) := endingOf s t Implementing row (entryRun s.runs t.id row.place Implementer).1
+        let (ended, worked) := endingOf s t Implementing row (entryRun s.runs t.id t.«at» (stepAt t t.«at»).1.role).1
         st := applyOnMainGate gate st «at» ti { word, version := row.version, role := row.role, session := row.session,
                                                 head := row.commit, verdict := row.verdict, summary := row.summary,
                                                 body := row.report } ended worked (mainHead t pr)
       else
         st := endHold st ti (settledPullRequestWords t.id row.commit pr)
-          (endingOf s t Implementing row (entryRun s.runs t.id row.place Implementer).1).2
+          (endingOf s t Implementing row (entryRun s.runs t.id t.«at» (stepAt t t.«at»).1.role).1).2
   else if row.commit == pr.head then
     if !s.lingers && appliesImplementation pr then
       let (word, _) := handoffOf Implementing
       st := { st with s.movedAt := «at» }
-      let (entry, _) := entryRun s.runs t.id row.place Implementer
+      let (entry, _) := entryRun s.runs t.id t.«at» (stepAt t t.«at»).1.role
       let (ended, worked) := endingOf s t Implementing row entry
       st := moveOnGate gate st ti { word, version := row.version, role := row.role, session := row.session,
                                     head := row.commit, verdict := row.verdict, summary := row.summary,
@@ -404,10 +407,12 @@ where
     let st := settleAttestationsGate gate st
     (st.s, st.effects)
 
-/-- `settle` (`Step.lean:1013-1016`) over the gate `gate`. -/
+/-- `settle` (`Step.lean:1443-1446`) over the gate `gate`: the release of the waits for a verifying first, then the
+attestation settle over `gate` and the passes after it. -/
 def settleGate (gate : Stepping → Nat → Bool × Stepping) (s : State) (at_ : Core.Time) : State × List Effect :=
   let st : Stepping := { s, effects := [], «at» := at_ }
-  let st := returnLacking (joinCarried (releaseHeldRetro (endOverRuns (settleAttestationsGate gate st) none)))
+  let st := returnLacking (joinCarried (releaseHeldRetro (endOverRuns (settleAttestationsGate gate (releaseVerifying st))
+    none)))
   (st.s, st.effects)
 
 /-- `step` (`Step.lean:1024-1035`) over the gate `gate`. -/

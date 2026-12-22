@@ -137,10 +137,10 @@ jobs:
       # the step holds no secret and the check runs public-only (PRIVATE_NAME_PUBLIC_ONLY):
       # .github/workflows/private-names.yaml applies the deployment's own list to the same text, from
       # main's copy of the script, under the check name `private-names`, and on an edit of the title
-      # or the body that changes no base it applies that list alone where the pull request changes
-      # neither this file nor the check's scripts against its merge base with main and GitHub runs
-      # this workflow for the edit (.github/scripts/private-names-text-rules.sh decides), so each
-      # rule of the check runs once for the edit.
+      # or the body that changes no base it applies that list alone where the pull request is into
+      # main, changes neither this file nor the check's scripts against its merge base with main
+      # and GitHub runs this workflow for the edit (.github/scripts/private-names-text-rules.sh
+      # decides), so each rule of the check runs once for the edit.
       # check-pr-text.sh runs by the checkout's own path, and runs check-private-names.sh from its own
       # directory.
       - name: Check the title, body, branch name, commits, comments and reviews

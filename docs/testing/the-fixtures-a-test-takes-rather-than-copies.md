@@ -87,6 +87,7 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   `GitRepository` is a fake repository whose refs and commits are a real bare git repository's, for a test that reads with git what the code under test made on GitHub.
   Its `Handler` is one arm of the test's switch: it answers the read of the repository, the read and create of a branch, a merge of one branch into another (201 with a merge commit, 204 where the base holds the head, 409 on a conflict) and the compare of two commits (`ahead_by`, `behind_by`, and a `status` of `ahead`, `behind`, `identical` or `diverged`) as GitHub's REST does, and it answers false for any other request.
   `Commit` adds a commit on a branch, `Head` reads one, and `Dir` is the repository a test clones or fetches as its origin.
+  `TookThenLost` makes a write through a handler such as `Handler`, as GitHub takes it, and answers the caller 502 in place of GitHub's answer, for a test of a write whose answer was lost.
   `internal/githubtest/testdata/captured` holds GitHub's own answers to the create and read of a branch, to merges and to compares, and `TestTheFakeAnswersEachShapeAsGitHubAnswered` holds the fake to them.
 
 - Redelivery response-bound tests use one authenticated `githubtest.Webhook` per harness.
@@ -117,7 +118,7 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   It replaces the address of a server or listener the test closed: a freed port is any program's to take, so another process can bind it and accept a dial the test expects refused, and can answer a dial meant for the closed server, HTTP included.
   A test that needs the port part splits the held address with `net.SplitHostPort` rather than releasing a listener after reading its port.
   It holds no listening socket and hands nothing to a child: a process the test starts takes a socket the test holds (`cmdtest.HoldPort` and `Pass`, `DISPATCH_LISTEN_FD`, `ENVOY_LISTEN_FD`, `LEGION_LISTEN_FD`) or binds port 0 and names its port, never a port the test picked and let go of.
-  A server that takes neither and can listen on a unix socket listens on one in a directory of the test's own (`testtmp.Dir`), and on no TCP port, as `internal/ompsessions`' PgBouncer does in a directory docker mounts into its container.
+  A server that takes neither and can listen on a unix socket listens on one in a directory of the test's own (`testtmp.Dir`), and on no TCP port, as `internal/ompsessions`' PostgreSQL servers and PgBouncer do.
   A daemon a test boots in its own process (`packages/daemon/internal/daemon`) takes its API listener from a socket the test holds (`heldListen`, through `overrides.listen`), and a test whose daemons must listen on one port across a restart, as the controller sandbox rig's worker stream must, hands each boot a descriptor of a socket it holds for its whole run (`heldSocketListen`, through `overrides.listen` and `overrides.streamListen`).
   A port a test holds so that another bind of it fails is held at the address that bind names: a wildcard listener from `net.Listen` (`0.0.0.0` or `[::]`, which sets `SO_REUSEADDR`) keeps a bind of one address off its port under Linux but not under gVisor, whose netstack lets a second socket that sets `SO_REUSEADDR` bind that address beside it (`internal/testnats`'s `TestAServerThatLoggedAFatalErrorFailsItsStartEvenOnceReady` holds its server's profiler port at the server's own host for this reason).
 
@@ -187,6 +188,10 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   `Conformance` runs the built binary, of any framework, and checks help on every command; a typo, an unknown flag at the root and on each command, an unknown shell for `completion` and an unknown topic for `help` that each exit 2, print the word they refuse, are no Go runtime crash and make no contact with its `Recorder`; a flag read after a positional; the completion script of each shell; and `__complete`.
   The package documentation is the whole list and the rule each check holds.
   It does not check what a command does with its arguments, its other exit codes or the shape of its tree, which each conversion's own tests hold, and it builds no binary: the caller hands it one.
+
+- A test that starts a host program such as bun, python3 or tmux by its own path, for a child under a HOME of its own or with none, takes that path from `packages/envoy/hosttool`'s `Path`, one body for both modules, as `clitest` is, before the test replaces its own HOME; a Bun test takes `hostTool`, as `docs/testing/bun-tests.md` says.
+  A test whose child finds the program by name on its PATH puts `hosttool`'s `LinkDir` on that PATH: a directory of its own holding one link, under the program's name, to the program `Path` names.
+  A file that also compiles where `packages/envoy/hosttool` does not exist, as `composed_workflows_capture_test.go` does inside its pinned producer archive, asks `python3` for its own `sys.executable` instead.
 
 - A whole-daemon test that delivers an outbox reply uses the running daemon's configured handlers through `overrides.supervising`.
   `stepRecordsRig.apply` captures that function at each boot.
