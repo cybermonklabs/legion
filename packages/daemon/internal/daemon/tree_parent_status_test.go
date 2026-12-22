@@ -296,15 +296,24 @@ func treeStatusChange(event doneByChecksEvent) string {
 }
 
 func parentStatusWrites(r *doneByChecksRig, key string, after int64) ([]doneByChecksEvent, error) {
-	var events []struct {
-		doneByChecksEvent
-		Actor dispatch.Actor `json:"actor"`
-	}
-	if err := r.personRead("/api/v1/issues/"+key+"/events?limit=200", &events); err != nil {
+	client := dispatch.New(r.dispatch.base, roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		req = req.Clone(req.Context())
+		req.Header.Set("X-Dispatch-User", "step-records")
+		return http.DefaultTransport.RoundTrip(req)
+	}))
+	events, err := client.EventsAfter(r.t.Context(), key, after)
+	if err != nil {
 		return nil, err
 	}
 	var writes []doneByChecksEvent
-	for _, event := range events {
+	for _, raw := range events {
+		var event struct {
+			doneByChecksEvent
+			Actor dispatch.Actor `json:"actor"`
+		}
+		if err := json.Unmarshal(raw, &event); err != nil {
+			return nil, fmt.Errorf("decode %s event after sequence %d: %w", key, after, err)
+		}
 		if event.Seq > after && treeStatusChange(event.doneByChecksEvent) != "" &&
 			event.Actor.Kind == "session" && event.Actor.ID == dispatch.DaemonSession(key) {
 			writes = append(writes, event.doneByChecksEvent)
