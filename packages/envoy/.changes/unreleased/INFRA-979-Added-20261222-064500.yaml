@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  `gcp:EventStore` takes a scheduled backup of the event store and runs more than one replica.
+  With `backup`, a CronJob backs up the database `events` and the roles Legion's migrations make
+  into one tar object of a Cloud Storage bucket the component makes, or of one it names, with
+  ClickHouse's own `BACKUP ... TO S3`, signed with the server pods' Workload Identity and no key;
+  the job runs as the login `legion_backup`, which may back up and write under the backups' prefix
+  alone, and keeps the newest `backup.keep` backups. `README.md` gives the restore. With
+  `replicas` 2 or 3, ClickHouse Keeper runs as a StatefulSet of three pods spread over the zones,
+  each server is a replica of the Replicated database `events`, and a PodDisruptionBudget keeps a
+  server up. A running store of one replica moves to more by a backup and a restore: the change
+  replaces the protected StatefulSet, so its preview fails until the operator takes those steps.
+time: 2026-12-22T06:45:00Z
+custom:
+  Issue: INFRA-979
