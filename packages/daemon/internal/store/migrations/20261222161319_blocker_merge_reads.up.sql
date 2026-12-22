@@ -4,10 +4,10 @@
 --
 -- Run the way back below only when every daemon sharing the database rolls back past this release.
 -- A daemon that stays on this release still needs both tables.
--- Clean each rolling-back project's state outbox as docs/rollbacks/20261221211049_blocker_merge_reads.md says.
+-- Clean each rolling-back project's state outbox as docs/rollbacks/20261222161319_blocker_merge_reads.md says.
 --
--- Dropping these tables loses cached evidence and both kinds of acceptance, but leaves the issue,
--- plan and step records intact.
+-- Dropping these tables removes their fence triggers and loses cached evidence and both kinds of
+-- acceptance, but leaves the issue, plan and step records intact.
 -- The earlier daemon judges a started dependent's wait by the blocker's done status alone.
 -- It can hold that dependent again rather than let it proceed on a merge the earlier daemon does not judge.
 -- The roll forward recreates empty tables.
@@ -16,7 +16,7 @@
 -- begin;
 -- drop table blocker_merge_acceptances;
 -- drop table blocker_merge_reads;
--- delete from schema_version where version = 20261221211049;
+-- delete from schema_version where version = 20261222161319;
 -- commit;
 
 create table blocker_merge_reads (
@@ -28,6 +28,11 @@ create table blocker_merge_reads (
     primary key (project, issue)
 );
 
+create trigger blocker_merge_reads_tree_fence after insert or update or delete on blocker_merge_reads
+    for each row execute function legion_tree_fence('issue', 'issue');
+create trigger blocker_merge_reads_truncate_fence before truncate on blocker_merge_reads
+    for each statement execute function legion_tree_fence();
+
 create table blocker_merge_acceptances (
     dependent text not null,
     blocker text not null,
@@ -36,3 +41,8 @@ create table blocker_merge_acceptances (
     reopen_seen_at timestamptz check (kind = 'done' or reopen_seen_at is null),
     primary key (dependent, blocker)
 );
+
+create trigger blocker_merge_acceptances_tree_fence after insert or update or delete on blocker_merge_acceptances
+    for each row execute function legion_tree_fence('issue', 'dependent');
+create trigger blocker_merge_acceptances_truncate_fence before truncate on blocker_merge_acceptances
+    for each statement execute function legion_tree_fence();
