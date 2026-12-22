@@ -3621,7 +3621,10 @@ A refusal of the airlock's proxy port has more fields:
   is proved and only where the enrollment names one, as the `airlock proxy: a tunnel` line names
   them. A pod's enrollment's runtime is the pod's uid. A minted capability's grant names its
   session alone. A `GRANT_NOT_LIVE` of a password whose row the broker still holds names the
-  session and the runtime of the ended grant's enrollment too.
+  session and the runtime of the ended grant's enrollment too. Where the proxy credential's user
+  names a caller (`agent-secrets+<session>+<machine>+<invocation>`), `session` is that caller's
+  session instead, beside `machine` and `invocation`: a grant's enrollment names every session of
+  its box alike.
 - `slot`: which of the secret's values the call used, where the line names one.
 - `placeholder_grant`: the grant a placeholder was minted for. It is on the refusal of a request
   that still carried a whole placeholder after the swap (`PLACEHOLDER_NOT_SWAPPED`): a release's
@@ -3648,14 +3651,16 @@ A refusal of the airlock's proxy port has more fields:
   whose grant ended after its connection opened names the grant as `caller` and these three
   beside it. The broker keeps an ended grant's placeholders a day, so a command that keeps sending
   one is named by its grant's session for that long, even where `client_address` names a front
-  door; after the sweep deletes them, the refusal names the password by
-  `placeholder_sha256_prefix` alone.
+  door, unless its proxy user names a session of its own, which the line names instead as the
+  caller's claim; `placeholder_grant` and `runtime` still name the grant's. After the sweep
+  deletes them, the refusal names the password by `placeholder_sha256_prefix` alone.
 
 The proxy port's `method`, `path`, `host`, `reason` and `correlation_id` are the command's own
 text, and each has a placeholder in it written as `[placeholder]` (below). Its `client_address`,
-`session`, `runtime`, `placeholder_grant`, `placeholder_sha256_prefix`, `not_live`, `ended_at` and
+`runtime`, `placeholder_grant`, `placeholder_sha256_prefix`, `not_live`, `ended_at` and
 `revoked_by` are the broker's own reading of the connection, of the grant and its enrollment, and
-of the password.
+of the password; its `session` is too, except where the proxy credential's user names a caller,
+whose `session`, `machine` and `invocation` are that caller's own claim.
 
 The proxy answers `403 APP_TOKEN_REFUSED` when a request spends an App token placeholder
 outside the allowed host, methods or paths. The rule allows only `GET` and `HEAD` at or under
@@ -3677,6 +3682,28 @@ A GitHub request bound to an App installation slot also logs `account`, the acco
 and `account_source`, where the account came from: `header`, `path`, `graphql`, `search`,
 `node-id`, `resource_url`, `subscription` or `only-installation`. When the release identifies
 the token's installation, the line also has `installation`.
+
+The line also names who the call was made for, where the proxy credential's user says:
+`agent-secrets gh` writes the user `agent-secrets+<session>+<machine>+<invocation>`
+(`cipheraddr.AirlockProxyUserFor`), and the line names `session`, `machine` and `invocation`
+from it. A grant cannot say this, since every session of a box spends its enrollment's grant. The
+user is the caller's own claim and decides nothing; a user of any other form names none of the
+three. A refusal line names that `session` in place of the enrollment's, the refusal of a
+`CONNECT` or of a plain request as well as one on a decrypted connection. A call to the GitHub API
+host also names its `route`: the path with the owner and the repository, each number, each
+40-hex commit, and what follows `contents`, `compare`, `branches`, `git/refs`, `git/ref`,
+`git/matching-refs` and `releases/tags` made placeholders
+(`/repos/{owner}/{repo}/actions/runs/{id}/jobs`); any other segment, a branch after `commits` or a
+label's name, stays as the path writes it. A GraphQL call's route is `graphql <operation> <field>`
+(`graphql mutation addComment`), the operation the body's `operationName` names, or the
+document's one operation where it names none. If neither App binding nor an operation rule reads
+the GraphQL body, it streams to GitHub and the proxy names its route from the bytes it forwards.
+If the body has not ended when GitHub answers or exceeds 1 MiB, its route is `graphql` alone. A
+call to the GitHub API host whose answer carried GitHub's rate headers names `ratelimit_resource`,
+`ratelimit_remaining` and `ratelimit_used`. An owner lookup's line (`owner_lookup`)
+names the caller of the call it was sent for, the route `/repositories/{id}`, and the rate headers
+GitHub answered the lookup with. Like every text field of the line, `route` is cut to its first
+256 bytes.
 
 A carried call whose answer stopped before its end still writes its one call line, with
 `aborted` `true`: the command went away, the service broke off its answer, or the grant stopped
