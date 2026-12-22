@@ -48,9 +48,10 @@
 //     core's take of its merge reads (S5): DepartingPull, the pull request the latest run of its
 //     present place at the generation selected (record.Store.Runs; its recorded absence where that run
 //     names none; not known where the place has no run; for a run with no plan rows, the issue's
-//     merge pull request at its merge); TakenMerge, the merge it took on the generation (the
-//     workflow-taken-merge mark, record.TakenMergeSource), which Save marks in the apply that takes
-//     it; and MergeNoticePhase, its standing phase as the record holds it (record.StandingOfTask).
+//     merge pull request at its merge); TakenMerge, its witness on the generation that its work is on
+//     main (the workflow-taken-merge mark, record.TakenMergeSource): the merge it took, or the earlier
+//     merge of its own pull request to main, which Save marks in the apply whose step keeps it; and
+//     MergeNoticePhase, its standing phase as the record holds it (record.StandingOfTask).
 //   - Runs: the run that raised each role's latest entry at each place (record.Store.EntryRuns), and
 //     for a report its claim's run as the engine's completion reads it, whatever its entry
 //     (record.Store.RunOfClaim); a run whose place a later plan left off its task's line reads at
