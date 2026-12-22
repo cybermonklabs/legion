@@ -484,6 +484,19 @@
       "head_worker_image": true
     },
     {
+      "script": "round-read-full-checkout-kind.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": true,
+      "omp": false,
+      "evidence_variable": "ROUND_READ_FULL_CHECKOUT_EVIDENCE_DIR",
+      "timeout_minutes": 250,
+      "why_hosted": "As first-message-pod-kind.sh does, the driver creates an isolated kind cluster with gVisor, PostgreSQL, a real listener, scratch Dispatch, this head's worker image and lib/kind-broker.sh's fake secrets broker, which bun bundles and the cluster serves over https under a CA openssl makes; its git origin, which holds a checkout of 451,940 files, is the driver's own, and it needs no external credential. The kind node's volumes go to /mnt/legion-e2e on a GitHub-hosted runner, and the run ends void below 10 GB free there. It is dispatch_only because it runs the worker image of its checkout's own commit: the daemon and the pod's shim must be of one commit. Its test runs up to 190 minutes (a 30-minute launch, a CodeGraph warm-up of up to 35 minutes, the round's read of up to 30 minutes and the replacement) after the cluster, the listener and the driver are built.",
+      "jj": false,
+      "dispatch_only": true,
+      "head_worker_image": true
+    },
+    {
       "script": "issue-create-production-kind.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],
