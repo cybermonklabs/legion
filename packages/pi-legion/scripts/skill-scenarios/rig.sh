@@ -3446,8 +3446,8 @@ controller_launch() {
     echo "ENVOY_STARTUP_TURN_CAP_MS=$SKILL_SCENARIOS_STARTUP_TURN_CAP_MS" >>"$R/pane.env"
 }
 
-# pod_standins puts pod-standin.ts first on the run's PATH for each pod tool (POD_TOOLS of
-# scored-runs-contracts.ts). `credentials` also shims agent-secrets, not Dispatch, whose real
+# pod_standins puts pod-standin.ts first on the run's PATH for each pod tool from
+# pod-call-starts.ts. `credentials` also shims agent-secrets, not Dispatch, whose real
 # CLI still runs through the Bun wrapper. Each shim records and refuses calls in pod-calls.jsonl.
 pod_standins() {
   local tool bun_env_flag printed=()
@@ -3457,8 +3457,8 @@ pod_standins() {
     console.log(process.execPath);
     for (const tool of POD_TOOLS) console.log(tool);
     if (process.argv[2] === "credentials") console.log("agent-secrets");
-  ' "$here/scored-runs-contracts.ts" "${1:-}")
-  [ ${#printed[@]} -ge 2 ] || fail "bun printed no POD_TOOLS of $here/scored-runs-contracts.ts"
+  ' "$here/pod-call-starts.ts" "${1:-}")
+  [ ${#printed[@]} -ge 2 ] || fail "bun printed no POD_TOOLS of $here/pod-call-starts.ts"
   for tool in "${printed[@]:1}"; do
     bun_env_flag=
     # Bun must see the caller's environment, without additions from a dotenv file in its cwd.
