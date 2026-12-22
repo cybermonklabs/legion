@@ -1050,8 +1050,19 @@ func (st *stepping) passGroup(ti int, reports []memberReport) {
 	carried := carriedOf(reports, false)
 	handoff := carriedReport(carried)
 	ended, worked := st.endGroupRuns(t, reports, carried, 0)
+	last := reports[len(reports)-1]
+	// At the attestation gate only the last member can stand again. The hold withdraws
+	// matching-role owes (waitAttestation), but a different-role owe would survive the clear.
+	if st.s.Attests && last.place < int64(len(t.Line)) && !isStepPlace(t, last.place+1) && Merges(t) &&
+		slices.ContainsFunc(st.s.Owed, func(o Owed) bool {
+			return o.Task == t.ID && o.Place == last.place && o.Role != last.step.Role
+		}) {
+		st.mootAgentWaits(func(w AgentWaiter) bool {
+			return w.Task == t.ID && w.Generation == st.s.Generation && w.Place == last.place && tookReport(t, w.Place)
+		}, core.EntrySuperseded)
+	}
 	t.GroupTaken, t.GroupReturnTo = nil, 0
-	t.At = reports[len(reports)-1].place
+	t.At = last.place
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
 	st.carry = groupReportsOf(reports)
 	owed := len(st.effects)
