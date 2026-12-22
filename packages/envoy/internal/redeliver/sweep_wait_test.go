@@ -38,9 +38,9 @@ var errNoStateInABubble = errors.New("the schedule's test opens no state")
 //
 // It names nothing but redeliver.FixJitter, Sweeper.Run, Sweeper.Open and redeliver.Interval, so
 // the same file runs against a build whose waits overran the interval and shows the overrun there.
+//
+//nolint:paralleltest // its rows write the package variable jittered (redeliver.FixJitter), which every sweep loop draws its waits from.
 func TestTheSweepWaitsAtMostTwoMinutesBetweenSweeps(t *testing.T) {
-	// Not parallel: its rows write the package variable jittered (redeliver.FixJitter), which
-	// every sweep loop draws its waits from.
 	for _, tc := range []struct {
 		name string
 		// draw fixes the jitter's draw for its bound; nil keeps the loop's own.
@@ -180,9 +180,9 @@ func (s *drawSequence) calls() []time.Duration {
 // It runs on the fake clock of a synctest bubble, where those gaps are exact: measured against the
 // wall clock they carried whatever a loaded runner's scheduler took between one sweep and the
 // next, which no allowance bounds.
+//
+//nolint:paralleltest // it writes the package variable jittered (redeliver.FixJitter), which every sweep loop draws its waits from.
 func TestTheRunningSweepSweepsAtStartThenWaitsMoreThanNineTenthsAndAtMostOneInterval(t *testing.T) {
-	// Not parallel: it writes the package variable jittered (redeliver.FixJitter), which every
-	// sweep loop draws its waits from.
 	const (
 		interval = time.Minute
 		tenth    = interval / 10

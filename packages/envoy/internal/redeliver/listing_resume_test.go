@@ -327,8 +327,9 @@ func (*generatedListing) Redeliver(context.Context, int64) error { return nil }
 // less than 16 MiB, where a million attempts held at once take well over 100 MiB. The sweep is
 // given a listing-page cap of 10,000 so that it reads every page: what is measured here is the
 // heap of a listing that long, not the cap that keeps a deployed sweep from sending one.
+//
+//nolint:paralleltest // it reads the process's heap, which another test's allocations would raise.
 func TestASweepHoldsOnePageOfAttemptsHoweverManyItLists(t *testing.T) {
-	// Not parallel: it reads the process's heap, which another test's allocations would raise.
 	state := openState(t)
 	now := time.Now().UTC().Truncate(time.Second)
 	listing := &generatedListing{newest: now, gap: time.Second / 28, n: 1_000_000, sampleEvery: 500}
