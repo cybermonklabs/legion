@@ -43,6 +43,12 @@ def theRoles (roles : List String) : String :=
 def backwardNoToWords (role issue : String) : String :=
   s!"a backward move names the phase it moves to; the {role}'s move of {issue} named none, so it changed nothing"
 
+def backwardJoinedWords (task issue steps role : String) (to : Phase) : String :=
+  s!"task {task} of {issue} stands at steps {steps}, which run together: it returns once, after each of them reported, " ++
+    "to the earliest step their reports name, so a step of them sends the work back with its own report and not with a move. " ++
+    "A tester's fail names that step with returnTo, and a report that names none returns the work to the implementation step before them. " ++
+    s!"The {role}'s move to {to} changed nothing."
+
 /-- Each step `w1`, `w2` is named by its plan's word (`stepWord`). -/
 def backwardTwoWords (task issue : String) (p1 : Int64) (w1 : String) (p2 : Int64) (w2 : String) («at» : Phase)
     (roles : String) : String :=

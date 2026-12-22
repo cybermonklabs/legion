@@ -268,11 +268,30 @@ func backwardWorker(s State, t Task, role string) string {
 	return claimOf(s, t, rolePlace(t, role))
 }
 
+// A member of an active join sends work back with its report. Count only the suffix still running:
+// a task that re-entered at the last member can return directly, even though its line is joined.
+func backwardJoined(t Task, role string) bool {
+	next := t.At + 1
+	if role == Architect || t.State != TaskRunning || t.Wait != "" || !isStepPlace(t, t.At) ||
+		!isStepPlace(t, next) || !t.Line[next-1].Together {
+		return false
+	}
+	if t.Line[t.At-1].Role == role || t.Line[next-1].Role == role {
+		return true
+	}
+	for p := next + 1; isStepPlace(t, p) && t.Line[p-1].Together; p++ {
+		if t.Line[p-1].Role == role {
+			return true
+		}
+	}
+	return false
+}
+
 // backwardGuard is the guard of a move back of the task at ti to target, two the two nearest earlier
 // places that run as step where to is step and is no one place, in the engine's order: a target
-// named; two earlier steps that run as step; an earlier place that serves the move; the requester
-// running the task's step; the task's work not on main; the tree not lingering; a worker's move of
-// the entry its role stands on, by the claim that works the step.
+// named; a member of an active join refused; two earlier steps that run as step; an earlier place
+// that serves the move; the requester running the task's step; the task's work not on main; the tree
+// not lingering; a worker's move of the entry its role stands on, by the claim that works the step.
 func backwardGuard(s State, b Backward, ti int, target int64, two []int64) backwardJudged {
 	t := taskAtIndex(s.Tasks, ti)
 	stands := actStanding(t)
@@ -281,6 +300,8 @@ func backwardGuard(s State, b Backward, ti int, target int64, two []int64) backw
 	switch {
 	case b.To == "":
 		return backwardRefused(409, "BACKWARD_REFUSED", backwardNoToWords(b.Role, s.Issue))
+	case backwardJoined(t, b.Role):
+		return backwardRefused(409, "BACKWARD_REFUSED", backwardJoinedWords(t, s.Issue, b.Role, b.To))
 	case len(two) == 2 && len(roles) > 0:
 		first, _ := stepAt(t, two[0])
 		last, _ := stepAt(t, two[1])

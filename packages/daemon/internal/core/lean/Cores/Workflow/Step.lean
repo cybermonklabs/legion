@@ -2326,10 +2326,16 @@ def backwardEntry (s : State) (t : Task) (role : String) : Run × Bool :=
 def backwardWorker (s : State) (t : Task) (role : String) : String :=
   if (backwardEntry s t role).2 then (backwardEntry s t role).1.claim else claimOf s t (rolePlace t role)
 
+/-- A worker in an active multi-member suffix sends work back by reporting, not by moving directly. -/
+def backwardJoined (t : Task) (role : String) : Bool :=
+  if role == Architect || t.state != TaskRunning || t.wait != "" then false else
+    let places := groupOf t
+    places.length > 1 && places.any (fun p => (stepAt t p).1.role == role)
+
 /-- Go's `backwardGuard`: the guard of a move back of the task at `ti` to `target`, `two` the two nearest earlier
 places that run as step where `to` is step and is no one place, in the engine's order (`backwardRefusal`, then
-`backward`'s own refusals): a target named; two earlier steps that run as step; an earlier place that serves the move;
-the requester running the task's step; the task's work not on main (no step changes a task
+`backward`'s own refusals): a target named; a member of an active join refused; two earlier steps that run as step;
+an earlier place that serves the move; the requester running the task's step; the task's work not on main (no step changes a task
 whose work is on main, except to close it; read by the copy's one predicate of it, `onMain`, which is also true of a
 task whose passed head a person merged outside its pull request, so
 `MergedNeverBack.NoneSentBack` holds of the move back too); the tree not lingering; a worker's move of the entry its
@@ -2340,6 +2346,9 @@ def backwardGuard (s : State) (b : Backward) (ti : Nat) (target : Int64) (two : 
   let stands := actStanding t
   let roles := backwardRoles t stands
   if b.to == "" then .refused { status := 409, code := "BACKWARD_REFUSED", words := backwardNoToWords b.role s.issue }
+  else if backwardJoined t b.role then
+    let steps := " and ".intercalate ((groupOf t).map fun p => s!"{p} ({(stepAt t p).1.role})")
+    .refused { status := 409, code := "BACKWARD_REFUSED", words := backwardJoinedWords t.id s.issue steps b.role b.to }
   else if two.length == 2 && roles.length > 0 then
     .refused
       { status := 409, code := "BACKWARD_REFUSED",

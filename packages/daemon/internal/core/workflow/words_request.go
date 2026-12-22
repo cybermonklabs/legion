@@ -59,6 +59,18 @@ func backwardNoToWords(role, issue string) string {
 	return fmt.Sprintf("a backward move names the phase it moves to; the %s's move of %s named none, so it changed nothing", role, issue)
 }
 
+func backwardJoinedWords(t Task, issue, role string, to Phase) string {
+	var steps strings.Builder
+	fmt.Fprintf(&steps, "%d (%s)", t.At, t.Line[t.At-1].Role)
+	for p := t.At + 1; isStepPlace(t, p) && t.Line[p-1].Together; p++ {
+		fmt.Fprintf(&steps, " and %d (%s)", p, t.Line[p-1].Role)
+	}
+	return fmt.Sprintf("task %s of %s stands at steps %s, which run together: it returns once, after each of them reported, "+
+		"to the earliest step their reports name, so a step of them sends the work back with its own report and not with a move. "+
+		"A tester's fail names that step with returnTo, and a report that names none returns the work to the implementation step before them. "+
+		"The %s's move to %s changed nothing.", t.ID, issue, steps.String(), role, to)
+}
+
 func backwardTwoWords(task, issue string, p1 int64, r1 string, p2 int64, r2 string, at Phase, roles string) string {
 	return fmt.Sprintf("task %s of %s has more than one earlier step that runs as step; the two nearest are %d (%s) and %d (%s), ", task, issue, p1, r1, p2, r2) +
 		fmt.Sprintf("so a move back to step does not say which one the task returns to; this move changed nothing. A move back from %s names ", at) +

@@ -67,6 +67,8 @@ theorem guard_applied {s : State} {b : Backward} {ti ti' : Nat} {target target' 
   · exact absurd h (by simp)
   split at h
   · exact absurd h (by simp)
+  split at h
+  · exact absurd h (by simp)
   rename_i h2
   split at h
   · exact absurd h (by simp)
