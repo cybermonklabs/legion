@@ -142,15 +142,11 @@ def moved (s : State) (t : Core.Time) (p : PullRequestEvent) (ti : Nat) (T : Tas
     (phaseFinished s T row) (rowRun s T row)
   (st.s, st.effects)
 
-/-- `words_held.go`: the words of notice (pull-request-missing) for T's held completion and the pull request `pr`.
-Where T stands in implementing, they are the implementer's words for row's Commit (`pullRequestAtAnotherHeadWords`). At
-a custom step (Main's replacement for legion #11578, `held.go:120-128`), they are the step's words
-(`stepPullRequestAtAnotherHeadWords`, `words_held.go:25-28`): they name T, row's Role, Claim and Commit, and `pr`. -/
+/-- A webhook notice asks the owner to check the live head; it does not offer a carry. -/
 def missingWords (s : State) (T : Task) (row : Row) (pr : PullRequest) : String :=
-  if CaseRules.phaseOf T = Implementing then pullRequestAtAnotherHeadWords s.issue row.commit pr s.implementer
-  else
-    s!"Task {T.id} stays at its {row.role} step: {row.claim} completed at {row.commit}, but the daemon records its pull request #{pr.number} on {pr.repo} open at {pr.head}. " ++
-      s!"The task moves on when that pull request reaches {row.commit}."
+  let builtIn := CaseRules.phaseOf T == Implementing
+  let worker := if builtIn && s.implementer != "" then s.implementer else CaseRules.stepClaim s T T.«at»
+  pullRequestAtAnotherHeadWords s.issue T.id row pr (if worker == "" then row.claim else worker) builtIn false
 
 /-- doc.go:673, "notice (pull-request-missing) to Owner": a notice of Kind pull-request-missing to Owner, at T's Task
 and Place, with the words of `words_held.go` for row and p's pull request (`missingWords`); it takes the id
@@ -365,10 +361,7 @@ theorem handoffOf_held {T : Task} (hs : CaseRules.phaseOf T = Implementing ∨ C
 theorem heldHeadWords_eq (s : State) (T : Task) (row : Row) (pr : PullRequest) :
     heldHeadWords s T row pr = missingWords s T row pr := by
   unfold heldHeadWords missingWords
-  rw [CaseRules.standing_rule]
-  by_cases h : CaseRules.phaseOf T = Implementing
-  · rw [if_pos (beq_iff_eq.mpr h), if_pos h]
-  · rw [if_neg (fun h' => h (beq_iff_eq.mp h')), if_neg h] <;> rfl
+  rw [CaseRules.standing_rule, CaseRules.claimOf_rule]
 
 private theorem endingOf_implementationCompletion (s : State) (T : Task) (row : Row) (entry : Run)
     (h : implementationCompletion T (CaseRules.phaseOf T) row.verdict = true) :
@@ -906,8 +899,9 @@ theorem covers_custom_step :
           (customEvent true VerdictPass "h7" true).pullRequest.pullRequest]) ∧
     missingWords (customAt true VerdictPass) (customTask true VerdictPass) (customRow true VerdictPass)
         (customEvent true VerdictPass "h7" true).pullRequest.pullRequest ≠
-      pullRequestAtAnotherHeadWords "L-7" "h9" (customEvent true VerdictPass "h7" true).pullRequest.pullRequest
-        (customAt true VerdictPass).implementer ∧
+      pullRequestAtAnotherHeadWords "L-7" "a" (customRow true VerdictPass)
+        (customEvent true VerdictPass "h7" true).pullRequest.pullRequest
+        (customAt true VerdictPass).implementer true false ∧
     ¬ Judged (customTask true VerdictFail) (customRow true VerdictFail) ∧
     step (customAt true VerdictFail) (customEvent true VerdictFail "h9" false) =
       (recorded (customAt true VerdictFail) (customEvent true VerdictFail "h9" false).pullRequest, []) ∧

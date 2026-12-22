@@ -1547,7 +1547,8 @@ macro "start_pass" : tactic => `(tactic| (
         exact hXw _ _ x hx))
 
 theorem Ok.tellPullRequestAtAnotherHead {s : State} {e : Event} {A : List Applied} {st : Stepping} {t : Task}
-    {row : Row} {pr : PullRequest} (h : Ok s e A st) : Ok s e A (tellPullRequestAtAnotherHead st t row pr) := by
+    {row : Row} {pr : PullRequest} {unread : Bool} (h : Ok s e A st) :
+    Ok s e A (tellPullRequestAtAnotherHead st t row pr unread) := by
   ok_unfold [Workflow.tellPullRequestAtAnotherHead]
   repeat' ok_step
 

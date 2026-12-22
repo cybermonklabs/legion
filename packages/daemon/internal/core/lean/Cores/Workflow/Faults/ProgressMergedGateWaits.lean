@@ -393,8 +393,8 @@ def reportGate (gate : Stepping → Nat → Bool × Stepping) (s : State) («at�
   if stands == Planning || stands == Retro then
     st := moveOnGate gate st ti carried ended worked
   else if implementationCompletion t stands r.verdict then
-    if r.gitHubUnread && pr.state == PullRequestOpen && pr.head != r.commit then
-      st := tellPullRequestAtAnotherHead st t row pr
+    if pr.state == PullRequestOpen && pr.head != r.commit then
+      st := tellPullRequestAtAnotherHead st t row pr r.gitHubUnread
     else if appliesImplementation pr then
       st := moveOnGate gate st ti carried ended worked
   else if stands == Testing || stands == StepPhase then

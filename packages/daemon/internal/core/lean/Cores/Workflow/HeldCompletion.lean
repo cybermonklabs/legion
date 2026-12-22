@@ -700,21 +700,20 @@ def missingTold (out : State × List Effect) : Nat :=
 /-- A pull request at another head (main's `TestAHeldCompletionIsToldWhenItsPullRequestStandsAtAnotherHead`): the
 held completion at `h2` stays held while #42 opens at `h7` (which the loader reads as `a`'s pull request) and moves to
 `h8`, the owner told each time with both heads named; #42's move to `h2` moves `a` to testing and tells nothing more.
-A completion the route applied with GitHub unread while the record holds the pull request open at another head is held
-and told too. -/
+A completion at a different stored open head is held and told even when the route read GitHub. -/
 theorem another_head_held_and_told :
     missingTold (step (atPullRequest held (openAt "h7")) (opened "h7")) = 1 ∧
     (step (atPullRequest held (openAt "h7")) (opened "h7")).1.tasks.map (·.«at») = [2] ∧
     ((step (atPullRequest held (openAt "h7")) (opened "h7")).2.map (·.notice.why)) =
-      [pullRequestAtAnotherHeadWords "L-7" "h2" (openAt "h7") ""] ∧
+      [pullRequestAtAnotherHeadWords "L-7" "a" (rowAt held.rows "a" 2 Implementer) (openAt "h7") "i" true false] ∧
     missingTold (step (step (atPullRequest held (openAt "h7")) (opened "h7")).1 (opened "h8")) = 1 ∧
     (step (step (atPullRequest held (openAt "h7")) (opened "h7")).1 (opened "h8")).1.tasks.map (·.«at») = [2] ∧
     missingTold
       (step (step (step (atPullRequest held (openAt "h7")) (opened "h7")).1 (opened "h8")).1 (opened "h2")) = 0 ∧
     (step (step (step (atPullRequest held (openAt "h7")) (opened "h7")).1 (opened "h8")).1 (opened "h2")).1.tasks.map
       (·.«at») = [3] ∧
-    missingTold (step (at_ 2) (NewReport 200 { implementer with gitHubUnread := true, commit := "h9" })) = 1 ∧
-    (step (at_ 2) (NewReport 200 { implementer with gitHubUnread := true, commit := "h9" })).1.tasks.map (·.«at») =
+    missingTold (step (at_ 2) (NewReport 200 { implementer with gitHubUnread := false, commit := "h9" })) = 1 ∧
+    (step (at_ 2) (NewReport 200 { implementer with gitHubUnread := false, commit := "h9" })).1.tasks.map (·.«at») =
       [2] := by
   decide +kernel
 
