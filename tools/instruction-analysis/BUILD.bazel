@@ -1,3 +1,4 @@
+load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/sh:defs.bzl", "deadline_test")
 
 deadline_test(
@@ -13,11 +14,11 @@ deadline_test(
         "classify_test",
         "report_test",
     ],
-    data = glob(["**"], exclude = ["**/__pycache__/**"]) + ["//:bazel_pins"],
+    data = glob(
+        ["**"],
+        exclude = ["**/__pycache__/**"],
+    ) + ["//:bazel_pins"],
 )
 
-filegroup(
-    name = "all_files",
-    srcs = glob(["**"], exclude = ["**/__pycache__/**"]),
-    visibility = ["//visibility:public"],
-)
+# Register this non-Go package in the generated repository aggregates.
+all_files()

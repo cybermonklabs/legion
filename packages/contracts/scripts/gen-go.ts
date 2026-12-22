@@ -144,6 +144,8 @@ import {
   MINUTES_ATTRIBUTE_MAX,
 } from "../src/dispatch-api-limits";
 import {
+  COMMIT_ID_PATTERN,
+  COMMIT_ID_RULE_WORDS,
   DISPATCH_BLOCK_UNITS,
   DISPATCH_EVENT_BODY_MAX,
   DISPATCH_HANDOFF_BODY_MAX,
@@ -207,7 +209,6 @@ import {
   GOING_RUN_HEADER,
   GOING_RUN_MS,
   GOING_SEARCH_MAX,
-  GOING_SEARCH_TOOL,
   GOING_WORDS_MAX,
 } from "../src/going";
 import {
@@ -675,11 +676,6 @@ const GoingErrorAnswerFailed = ${JSON.stringify(GOING_ERROR_ANSWER_FAILED)}
 const GoingErrorAnswerWithdrawn = ${JSON.stringify(GOING_ERROR_ANSWER_WITHDRAWN)}
 const GoingErrorServerBusy = ${JSON.stringify(GOING_ERROR_SERVER_BUSY)}
 
-// GoingSearchTool is the name of the one tool the model is given, another search of Dispatch.
-// Generated from GOING_SEARCH_TOOL in packages/contracts so the name the server declares and the
-// name the page explains cannot drift apart.
-const GoingSearchTool = ${JSON.stringify(GOING_SEARCH_TOOL)}
-
 // GoingAnswerWordMax is the most words an answer carries, past which the stream cuts it and says
 // so. Generated from GOING_ANSWER_WORD_MAX in packages/contracts so the server's cut and the
 // page's account of it cannot drift apart.
@@ -975,6 +971,14 @@ const StepAnswersMax = ${STEP_ANSWERS_MAX}
 const StepTaskPattern = ${JSON.stringify(STEP_TASK_PATTERN.source)}
 const StepTaskMax = ${STEP_TASK_MAX}
 const StepTaskRule = ${JSON.stringify(STEP_TASK_RULE_WORDS)}
+
+// CommitIDPattern is the form of a whole commit id as GitHub and git name one: lowercase
+// hexadecimal, 40 digits in a repository whose objects are named in SHA-1 and 64 in one named in
+// SHA-256. CommitIDRule says it in words, which the refusal of either side gives. Generated from
+// COMMIT_ID_PATTERN and COMMIT_ID_RULE_WORDS in packages/contracts; envoy's commitid package holds
+// every Dispatch route, reader and writer of a commit to them, so client and server cannot drift.
+const CommitIDPattern = ${JSON.stringify(COMMIT_ID_PATTERN.source)}
+const CommitIDRule = ${JSON.stringify(COMMIT_ID_RULE_WORDS)}
 
 // ProjectNameMax is the longest project name, in UTF-16 units, that POST /api/v1/projects
 // accepts. Generated from PROJECT_NAME_MAX in packages/contracts so the server's refusal, the
@@ -1338,11 +1342,11 @@ const DispatchApproveOnlyToken = ${JSON.stringify(DISPATCH_APPROVE_ONLY_TOKEN)}
 const DispatchDelegationOnlyToken = ${JSON.stringify(DISPATCH_DELEGATION_ONLY_TOKEN)}
 
 // DispatchAsOfTokenNotServed is the code of the 403 for a request by a read-only token that
-// carries a cut (as_of) to GET /ws/live or to a read that holds no past answer, except
-// GET /api/v1/whoami, GET /api/v2/me and the caller-introspection routes. A route that answers
-// as_of answers as of the cut, the two identity reads name the cut, and caller-introspection
-// routes (currently GET /api/v2/openapi) answer with no cut. No /api/v2 route answers as_of.
-// The refused route ran nothing rather than answer with the present.
+// carries a cut (as_of) to GET /ws/live, to GET /ws/doc/{room} or to a read that holds no past
+// answer, except GET /api/v1/whoami, GET /api/v2/me and the caller-introspection routes. A route
+// that answers as_of answers as of the cut, the two identity reads name the cut, and
+// caller-introspection routes (currently GET /api/v2/openapi) answer with no cut. No /api/v2 route
+// answers as_of. The refused route ran nothing rather than answer with the present.
 // Generated from DISPATCH_AS_OF_TOKEN_NOT_SERVED in packages/contracts so the server's refusal and
 // every client's reading of it cannot drift apart.
 const DispatchAsOfTokenNotServed = ${JSON.stringify(DISPATCH_AS_OF_TOKEN_NOT_SERVED)}

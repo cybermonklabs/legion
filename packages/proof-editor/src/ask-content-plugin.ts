@@ -1,4 +1,4 @@
-import { isPendingPictureAddress } from "@legion/contracts";
+import { isPendingPictureAddress } from "@legion/contracts/dispatch-text-rules";
 import { $prose } from "@milkdown/kit/utils";
 import { isHistoryTransaction } from "@milkdown/prose/history";
 import type { ResolvedPos } from "@milkdown/prose/model";

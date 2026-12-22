@@ -868,6 +868,19 @@ describe("dispatchToolSpecs", () => {
     ]);
   });
 
+  test("dispatch_deploy takes the commit of a SHA-256 repository, 64 hex digits, as it takes 40, and refuses any other length", () => {
+    const schema = schemaFor("dispatch_deploy");
+    const deploy = validCalls.dispatch_deploy;
+    expect(schema.safeParse({ ...deploy, commit: "c7".repeat(32) }).success).toBe(true);
+    expect(schema.safeParse({ ...deploy, commit: "a".repeat(40) }).success).toBe(true);
+    for (const commit of ["a".repeat(39), "a".repeat(63), "a".repeat(65), "C7".repeat(32)]) {
+      expect(
+        schema.safeParse({ ...deploy, commit }).error?.issues.map((issue) => issue.message),
+        commit
+      ).toEqual(["commit must be 40 lowercase hex characters, or 64 for a SHA-256 repository"]);
+    }
+  });
+
   test("dispatch_results reads the results CI jobs and Dispatch's own reads of CI-results runs stored at one commit of a project, or an issue's checks, and never both", () => {
     const schema = schemaFor("dispatch_results");
     const refusal = (args: Record<string, unknown>) =>
@@ -898,7 +911,7 @@ describe("dispatchToolSpecs", () => {
     expect(refusal({})).toEqual([owner]);
     expect(refusal({ ...project, issue: "DSP-1" })).toEqual([owner]);
     const missingCommit =
-      "With project, the read needs commit, the 40-character lowercase hex commit whose results, or with reads whose CI-results run reads, it prints.";
+      "With project, the read needs commit, the commit (40 lowercase hex characters, or 64 for a SHA-256 repository) whose results, or with reads whose CI-results run reads, it prints.";
     expect(refusal({ project: "ACME" })).toEqual([missingCommit]);
     expect(refusal({ project: "ACME", reads: true })).toEqual([missingCommit]);
     expect(
@@ -1479,7 +1492,7 @@ describe("dispatchToolSpecs", () => {
 
   // The status change route takes the status, the options, expected_sequence and the actor, and
   // drops each other member of its body with no error. So every argument of the tool but issue,
-  // status, reason, the three options and expected_sequence is a field of the PATCH that no option
+  // status, reason, the two options and expected_sequence is a field of the PATCH that no option
   // goes with, and an option beside labels_add is refused as an option beside any other such field
   // is.
   test("dispatch_issue_update refuses an option beside each field the status change does not take", () => {
@@ -1497,7 +1510,7 @@ describe("dispatchToolSpecs", () => {
     const beside = schemaFor("dispatch_issue_update").safeParse({
       issue: "DSP-1",
       status: "in_progress",
-      include_parent: true,
+      unlink_children: true,
       labels_add: ["api"],
     });
     expect(beside.success).toBe(false);
@@ -1545,6 +1558,39 @@ describe("dispatchToolSpecs", () => {
     const update: DispatchToolSpec = specFor("dispatch_issue_update");
     expect(update.validation?.message).toEndWith(
       "include_children does not go with unlink_children."
+    );
+  });
+
+  // Dispatch keeps one parent-status rule, a closed issue has no open issue below it, in the
+  // projects its deployment lists, and include_parent is gone: Dispatch takes a body that still
+  // sends it as the body without it, since a status change that reopens an issue moves the closed
+  // issues above it itself, and no rule asks a parent to be in work while a child is. So the tool
+  // takes the two options that answer the issues under the issue, states that rule, and refuses
+  // include_parent as a field it does not know.
+  test("dispatch_issue_update states the closed-issue rule and takes no include_parent", () => {
+    expect([...ISSUE_STATUS_OPTIONS]).toEqual(["include_children", "unlink_children"]);
+    const update: DispatchToolSpec = specFor("dispatch_issue_update");
+    const fields = Object.keys(update.arguments(schemaApi));
+    expect(fields).not.toContain("include_parent");
+    expect(
+      schemaFor("dispatch_issue_update").safeParse({
+        issue: "DSP-1",
+        status: "in_progress",
+        include_parent: true,
+      }).success
+    ).toBe(false);
+    const texts = [
+      update.description,
+      update.validation?.message ?? "",
+      ...fields.map((field) => argumentDescription("dispatch_issue_update", field)),
+    ];
+    for (const text of texts) {
+      expect(text).not.toContain("include_parent");
+      expect(text).not.toContain("is in work");
+    }
+    expect(update.description).toContain("A closed issue has no open issue below it");
+    expect(update.validation?.message).toContain(
+      "include_children and unlink_children go with status"
     );
   });
 

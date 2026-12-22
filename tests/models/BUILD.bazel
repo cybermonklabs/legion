@@ -1,10 +1,25 @@
+load("//bazel:ci_tools_excerpt.bzl", "ci_tools_excerpt")
+load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/sh:defs.bzl", "step_test")
+
+# The row of .github/ci-tools.yaml the models command's validation reads: where an input family's
+# generator is the pinned quint, it takes Quint's version from the quint row
+# (tools/models/internal/manifest/family.go's generatorPins), on validate and on select alike. The
+# command reads the checkout's whole manifest, and finds the root by that file being there; no
+# program reads this excerpt. The targets below hold it so that their keys cover that row, and an
+# edit to any other row, or to a comment line, re-keys neither.
+ci_tools_excerpt(
+    name = "quint_pin_row",
+    ci_tools = "//:.github/ci-tools.yaml",
+    rows = ["quint"],
+)
 
 # The files the manifest names beside this package's own, which the models command reads to
 # validate and select the models: each model's code and model directory, its fault patches, the
-# airlock axioms script and the tool installer. The stall-notice-envoy model's code paths are held
-# by their packages' all_files.
+# airlock axioms script, the tool installer and the excerpt of the Quint row the validation reads
+# (:quint_pin_row). The stall-notice-envoy model's code paths are held by their packages' all_files.
 _MANIFEST_READS = [
+    ":quint_pin_row",
     ":tree",
     "//.github/actions/install-model-tools:all_files",
     "//:go_work",
@@ -93,21 +108,17 @@ exports_files(
     ],
 )
 
-# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
-filegroup(
-    name = "all_files",
-    srcs = glob(["**"]),
-    visibility = ["//visibility:public"],
-)
+# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
+all_files()
 
-# The all_files of every package under this directory, for the tests that read the whole tree:
-# bazel/tree-aggregates.sh writes the list, and bazel/test-inventory.sh holds it to the packages
-# under this directory.
+# The models command reads both Quint models and their patches, as well as the
+# manifest, when the runner tests it inside a copied tree.
 # keep
 filegroup(
-    name = "tree",
-    srcs = [
-        ":all_files",
-    ],
-    visibility = ["//visibility:public"],
+    name = "nested_manifest_paths",
+    srcs = ["manifest.json"] + glob([
+        "fixture/**",
+        "stall-notice-envoy/**",
+    ]),
+    visibility = ["//tools/models/internal/runner:__pkg__"],
 )
