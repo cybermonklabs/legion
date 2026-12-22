@@ -473,23 +473,54 @@ async function signedOut(): Promise<never> {
 
 /** What the call sends: its `--input` object, or else its `-f`/`-F` fields. */
 const request = sent ?? fields;
-/** A GraphQL POST can be a read. Inspect the selected operation's first token, not its name or
- * text inside its selection set, a string, a comment, or a different operation. */
-function graphqlMutation(document: string, selected?: string): string | undefined {
+type GraphqlSelection = { enqueue: boolean; spreads?: string[] };
+
+function selectionEnqueues(
+  selection: GraphqlSelection,
+  fragments: ReadonlyMap<string, GraphqlSelection>
+): boolean {
+  if (selection.enqueue) return true;
+  if (!selection.spreads) return false;
+  const pending = [...selection.spreads];
+  const seen = new Set<string>();
+  for (const name of pending) {
+    if (seen.has(name)) continue;
+    seen.add(name);
+    const fragment = fragments.get(name);
+    if (fragment?.enqueue) return true;
+    if (fragment?.spreads) pending.push(...fragment.spreads);
+  }
+  return false;
+}
+
+/** A GraphQL POST can be a read. Count an enqueue only in the selected mutation and the
+ * fragments it spreads; another operation in the same request is not executed. */
+function graphqlMutation(document: string, selected?: string): { enqueue: boolean } | undefined {
   const tokens =
-    /"""(?:\\"""|(?!""")[\s\S])*"""|"(?:[^"\\\r\n]|\\.)*"|#[^\r\n]*|[(){}@$]|[_A-Za-z][_0-9A-Za-z]*/g;
-  let depth = 0;
-  let start = -1;
-  let kind = "";
+    /"""(?:\\"""|(?!""")[\s\S])*"""|"(?:[^"\\\r\n]|\\.)*"|#[^\r\n]*|\.{3}|[(){}@$]|[_A-Za-z][_0-9A-Za-z]*/g;
+  let braces = 0;
+  let parens = 0;
+  let kind: string | undefined;
   let readName = false;
   let name: string | undefined;
   let operations = 0;
-  let mutation: string | undefined;
-  for (const match of document.matchAll(tokens)) {
-    const token = match[0];
-    if (token.startsWith('"') || token.startsWith("#")) continue;
-    if (start === -1) {
-      start = match.index;
+  let selection: GraphqlSelection = { enqueue: false };
+  let mutation: GraphqlSelection | undefined;
+  const fragments = new Map<string, GraphqlSelection>();
+  let previous = "";
+  let enqueueField = false;
+  for (const [token] of document.matchAll(tokens)) {
+    if (token.startsWith("#")) continue;
+    if (braces > 0 && parens === 0) {
+      if (enqueueField && token === "(") selection.enqueue = true;
+      if (previous === "..." && token !== "on" && /^[_A-Za-z]/.test(token)) {
+        selection.spreads ??= [];
+        selection.spreads.push(token);
+      }
+    }
+    enqueueField = token === "enqueuePullRequest" && previous !== "@";
+    previous = token;
+    if (kind === undefined) {
       kind = token;
       readName = kind !== "{";
       name = undefined;
@@ -497,21 +528,24 @@ function graphqlMutation(document: string, selected?: string): string | undefine
       if (/^[_A-Za-z]/.test(token)) name = token;
       readName = false;
     }
-    if (token === "(" || token === "{") depth += 1;
-    else if (token === ")" || token === "}") {
-      depth -= 1;
-      if (depth !== 0 || token !== "}") continue;
-      if (kind !== "fragment") {
-        if (selected !== undefined && selected === name)
-          return kind === "mutation" ? document.slice(start, match.index + 1) : undefined;
+    if (token === "(") parens += 1;
+    else if (token === ")") parens -= 1;
+    else if (token === "{") braces += 1;
+    else if (token === "}") {
+      braces -= 1;
+      if (braces !== 0 || parens !== 0) continue;
+      if (kind === "fragment" && name !== undefined) fragments.set(name, selection);
+      else if (kind !== "fragment") {
         operations += 1;
-        if (operations === 1 && kind === "mutation")
-          mutation = document.slice(start, match.index + 1);
+        if (kind === "mutation" && (selected === undefined || selected === name))
+          mutation = selection;
       }
-      start = -1;
+      kind = undefined;
+      selection = { enqueue: false };
     }
   }
-  return selected === undefined && operations === 1 ? mutation : undefined;
+  if (!mutation || (selected === undefined && operations !== 1)) return undefined;
+  return { enqueue: selectionEnqueues(mutation, fragments) };
 }
 
 const graphql = /^(?:\/?|https?:\/\/[^/?#]+\/(?:api\/)?)graphql(?:[?#]|$)/.test(
@@ -540,7 +574,7 @@ function viewerLogin(): (typeof routes)[number] | undefined {
   return { match: VIEWER_LOGIN, stdout: { data: { viewer: { login } } } };
 }
 route = routes[routeIndex] ?? viewerLogin();
-enqueue = mutation !== undefined && /\benqueuePullRequest\s*\(/.test(mutation);
+enqueue = mutation?.enqueue === true;
 const named = (field: string): string | undefined => {
   const hit = new RegExp(`\\b${field}\\s*:\\s*(?:"((?:[^"\\\\]|\\\\.)*)"|\\$(\\w+))`).exec(query);
   if (hit === null) return undefined;

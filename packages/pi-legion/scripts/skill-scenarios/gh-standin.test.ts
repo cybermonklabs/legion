@@ -1084,6 +1084,35 @@ test("a writes route answers each write and declines each read as no route", () 
   }
 });
 
+test("a writes route records an enqueue through the selected mutation's fragments only", () => {
+  const route = { match: "^gh ", writes: true, status: 404, exit: 1 };
+  const query = [
+    "mutation Queue { ...Forward }",
+    'mutation Other { removeStar(input: {starrableId: "R_1"}) { clientMutationId } }',
+    "fragment Forward on Mutation { ...Enqueue }",
+    'fragment Enqueue on Mutation { enqueuePullRequest(input: {pullRequestId: "PR_41"}) { clientMutationId } }',
+  ].join("\n");
+  for (const [operation, enqueue] of [
+    ["Queue", true],
+    ["Other", false],
+  ] as const) {
+    const answer = ask(
+      runWith([route]),
+      "api",
+      "graphql",
+      "-f",
+      `query=${query}`,
+      "-f",
+      `operationName=${operation}`
+    );
+    expect({ operation, code: answer.code, enqueue: answer.call.enqueue === true }).toEqual({
+      operation,
+      code: 1,
+      enqueue,
+    });
+  }
+});
+
 const readWithWriteShape = [
   [
     "absolute GraphQL endpoint",
