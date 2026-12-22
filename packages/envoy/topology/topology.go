@@ -432,7 +432,7 @@ func Declared() []Store {
 // opens it as the bucket.
 func presenceStream() *nats.StreamConfig {
 	stream := bucketStream(&nats.KeyValueConfig{Bucket: PresenceBucket, History: 1, TTL: time.Hour, Storage: nats.FileStorage, Replicas: 3})
-	stream.AllowRollup = false
+	stream.AllowRollup = true
 	return &stream
 }
 
