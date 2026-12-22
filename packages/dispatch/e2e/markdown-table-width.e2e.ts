@@ -647,7 +647,42 @@ test("a Markdown table with long text takes the width of the Inbox's reading pan
 
   await pinFontFaces(page);
   await page.goto("/");
+  // force-640: thread (a) is open and measured before the row goes on.
+  const forced = threads[0];
+  if (forced === undefined) throw new Error("force-640: no thread (a)");
+  await selectRow(page, replyRowId(forced.root));
+  const forcedTable = inboxPane(page)
+    .locator(`[data-inbox-thread-turn="${forced.reply}"]`)
+    .locator(POST_TABLE);
+  await expect
+    .poll(() =>
+      forcedTable.evaluate((table) =>
+        [...table.querySelectorAll("th, td")].every(
+          (cell) => (cell as HTMLElement).style.getPropertyValue("--proof-cell-line") !== ""
+        )
+      )
+    )
+    .toBe(true);
+  await page.evaluate(
+    () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+  );
+  const forcedBefore = await forcedTable.evaluate((table) => Math.max(0, ...[...table.querySelectorAll("tr > :first-child")].map((cell) => Number.parseFloat((cell as HTMLElement).style.getPropertyValue("--proof-cell-line")) || 0)));
+  await page.evaluate(() => {
+    const counted = window as unknown as { force640LoadingDone: number };
+    counted.force640LoadingDone = 0;
+    document.fonts.addEventListener("loadingdone", () => {
+      counted.force640LoadingDone += 1;
+    });
+  });
   await expectPinnedFaces(page);
+  const forcedAfter = await forcedTable.evaluate((table) => Math.max(0, ...[...table.querySelectorAll("tr > :first-child")].map((cell) => Number.parseFloat((cell as HTMLElement).style.getPropertyValue("--proof-cell-line")) || 0)));
+  const forcedLoadingDone = await page.evaluate(
+    () => (window as unknown as { force640LoadingDone: number }).force640LoadingDone
+  );
+  await testInfo.attach("force-640.json", {
+    body: JSON.stringify({ before: forcedBefore, after: forcedAfter, loadingDone: forcedLoadingDone }),
+    contentType: "application/json",
+  });
   for (const [at, wide] of WIDE_TABLES.entries()) {
     const thread = threads[at];
     if (thread === undefined) throw new Error(`no thread holds table (${wide.name})`);
