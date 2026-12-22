@@ -70,11 +70,12 @@ func mergeForwardQueued(t *testing.T, pool *pgxpool.Pool, when string, want []re
 	}
 }
 
-// mergerTold fails the test where the record's ask of LEGION-208 when is not the merger's open ask
-// of conflictHead told launch (record.MergeForward.SentLaunch), 0 for told no launch.
+// mergerTold fails the test where the record's ask of LEGION-208's #42 (seedConflictIssue's pull
+// request, read by its number) when is not the merger's open ask of conflictHead told launch
+// (record.MergeForward.SentLaunch), 0 for told no launch.
 func mergerTold(t *testing.T, pool *pgxpool.Pool, when string, launch uint64) {
 	t.Helper()
-	if mf := recordedPR(t, pool, "LEGION-208").MergeForward; mf == nil || mf.Asked() != claim.RoleMerger || mf.Head != conflictHead ||
+	if mf := recordedPRNumbered(t, pool, "LEGION-208", 42).MergeForward; mf == nil || mf.Asked() != claim.RoleMerger || mf.Head != conflictHead ||
 		mf.Landed != "" || mf.SentLaunch != launch {
 		t.Fatalf("%s the record's ask is %+v, want the merger's open ask of %s, told launch %d", when, mf, conflictHead, launch)
 	}
