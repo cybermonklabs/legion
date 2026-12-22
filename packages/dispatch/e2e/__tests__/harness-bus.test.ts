@@ -17,6 +17,7 @@ function standInNatsd(provisioned: boolean) {
     [
       "#!/bin/sh",
       '[ "$1" = -envoy-stream ] || exit 64',
+      '[ "$2" = -private-projects ] || exit 65',
       "echo 'Listening for client connections on 127.0.0.1:14222'",
       "echo 'Server is ready'",
       ...(provisioned ? ["echo 'natsd: provisioned ENVOY_NOTIFICATIONS'"] : []),
