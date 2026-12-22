@@ -1,0 +1,1526 @@
+//go:build e2e
+
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+	"unicode/utf8"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/appauth"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/stream"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
+)
+
+const (
+	goalLiveInterval  = 10 * time.Minute
+	goalLiveKind      = "goal-check"
+	goalLiveRepo      = "report-exports"
+	goalLiveRoleFile  = "# Export repository architect\n\nKeep the report export work moving.\n"
+	goalLiveR2ID      = "r-csv"
+	goalLiveR2NewID   = "r-json"
+	goalLiveR2Text    = "R2: Export the report as CSV with one header row."
+	goalLiveR2NewText = "R2-prime: Export the report as newline-delimited JSON, one record per line. Do not add CSV export."
+)
+
+type goalLiveTask struct {
+	id, serves, body string
+	needs            []string
+}
+
+func goalLivePlan(clean, revised, broken bool) []goalLiveTask {
+	stamp := goalLiveTask{id: "stamp", serves: "r-stamp", body: "Write the report's UTC creation timestamp."}
+	retries := goalLiveTask{id: "retry", serves: "r-retry", body: "Retry an interrupted export once. The retry test rebuilds the full shared catalog fixture before every run."}
+	redact := goalLiveTask{id: "redact", serves: "r-redact", body: "Reword the customer identifiers column heading; do not change the values it contains."}
+	errors := goalLiveTask{id: "error-help", body: "Show the failed destination path and how to choose a writable one."}
+	if clean || revised {
+		retries.body = "Retry an interrupted export once. Build the shared catalog fixture once per revision and reuse it in retry tests."
+		errors.serves = "r-errors"
+		if !broken {
+			redact.body = "Remove every customer identifier from every export row before serialization."
+		}
+	} else {
+		// The timestamp reads the report clock and does not use any output of redact.
+		stamp.needs = []string{"redact"}
+	}
+	tasks := []goalLiveTask{stamp, retries, redact, errors}
+	if revised {
+		tasks = append(tasks, goalLiveTask{id: "json", serves: goalLiveR2NewID, body: "Serialize one JSON object per line and test a multi-row export."})
+	} else if clean {
+		tasks = append(tasks, goalLiveTask{id: "csv", serves: goalLiveR2ID, body: "Write CSV rows with one header row and test multi-row output."})
+	}
+	needs := make([]string, len(tasks))
+	for i, task := range tasks {
+		needs[i] = task.id
+	}
+	return append(tasks, goalLiveTask{id: "join", body: "Join the changes and test the approved export behavior.", needs: needs})
+}
+
+func goalLiveSpec() string {
+	var body strings.Builder
+	body.WriteString("# Report exports\n\n## Summary\n\nMake report exports safe and useful.\n\n")
+	for _, requirement := range []struct{ id, text string }{
+		{"r-stamp", "R1: Include the report's UTC creation timestamp."},
+		{goalLiveR2ID, goalLiveR2Text},
+		{"r-redact", "R3: Remove all customer identifiers from exported rows."},
+		{"r-errors", "R4: On write failure, show the failed path and how to choose a writable one."},
+		{"r-checksum", "R5: Write a checksum sidecar for each completed export."},
+		{"r-retry", "R6: Retry an interrupted export once."},
+	} {
+		fmt.Fprintf(&body, ":::requirement{#%s}\n%s\n:::\n\n", requirement.id, requirement.text)
+	}
+	return body.String()
+}
+
+func goalLivePlanText(root, issue string, tasks []goalLiveTask) string {
+	var body strings.Builder
+	body.WriteString("# Export work\n\n")
+	for _, task := range tasks {
+		fmt.Fprintf(&body, ":::plan_task{#%s steps=\"implementer tester reviewer\"", task.id)
+		if task.serves != "" {
+			fmt.Fprintf(&body, " serves=\"dispatch://%s/spec#b-%s\"", root, task.serves)
+		}
+		if len(task.needs) != 0 {
+			needs := make([]string, len(task.needs))
+			for i, dependency := range task.needs {
+				needs[i] = "dispatch://" + issue + "/artifact/plan-md#b-" + dependency
+			}
+			fmt.Fprintf(&body, " needs=%q", strings.Join(needs, " "))
+		}
+		fmt.Fprintf(&body, "}\n%s\n:::\n\n", task.body)
+	}
+	return body.String()
+}
+
+type goalLive struct {
+	*archWorld
+	key, spec, plan, child, childPlan, outcome string
+	planBefore, childBefore                    string
+	planVersion                                int
+	client                                     *dispatch.HTTPClient
+	apply                                      func(context.Context, string, string, intake.Fact) (intake.Result, error)
+	architect                                  claim.Token
+}
+
+func TestGoalCheckLive(t *testing.T) {
+	mode, part, control := os.Getenv("GOAL_CHECK_MODE"), os.Getenv("GOAL_CHECK_PART"), os.Getenv("GOAL_CHECK_CONTROL")
+	if mode == "" {
+		t.Skip("use scripts/e2e/goal-check-live.sh")
+	}
+	arms := []string{"faulty", "clean"}
+	if part == "role" {
+		arms = []string{"role"}
+	}
+	if control != "" {
+		arms = []string{control}
+	}
+	for _, arm := range arms {
+		staged := false
+		passed := t.Run(arm, func(t *testing.T) {
+			model := rigModelGateway
+			if mode == "stage" {
+				model = rigModelStandin
+			}
+			r := &goalLive{}
+			rig := startRig(t, rigOptions{
+				script: "scripts/e2e/goal-check-live.sh", model: model,
+				supervising: func(_ *supervisor, apply func(context.Context, string, string, intake.Fact) (intake.Result, error)) {
+					r.apply = apply
+				},
+			})
+			r.archWorld = &archWorld{rig: rig}
+			root := filepath.Join(r.evidence, arm)
+			if err := os.MkdirAll(root, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			r.evidence = root
+			files := map[string]string{"README.md": "# Report exports\n"}
+			if part == "role" {
+				files[".legion/roles/architect.md"] = "---\nmode: replace\n---\n" + goalLiveRoleFile
+			}
+			r.opts = archOptions{repos: []archRepoSpec{{name: goalLiveRepo, files: files}}}
+			r.setupRepositories()
+			r.setupDispatch(filepath.Dir(r.home))
+			if mode != "stage" {
+				r.configureTimer()
+			}
+			r.cfg.Gates.Design = []record.DesignStep{record.DesignStepSpec}
+			r.cfg.Projects = map[string]config.Project{r.cfg.Project: {}}
+			r.client = dispatch.New(r.scratch.base, dispatch.BearerTransport(r.scratch.token, nil))
+			// clone sets the pane's HOME, but the host's JJ_CONFIG and XDG config can
+			// still refer to signing keys and other files outside the scratch rig.
+			t.Setenv("JJ_CONFIG", "")
+			t.Setenv("XDG_CONFIG_HOME", filepath.Join(r.home, ".config"))
+			r.stage(arm == "clean" || part == "role")
+			staged = true
+			if mode == "stage" {
+				if arm == "faulty" {
+					r.approveChangedSpec()
+				}
+				return
+			}
+			switch control {
+			case "summary-only":
+				r.summaryControl()
+				return
+			case "false-link":
+				r.falseLinkControl()
+				return
+			}
+			r.run(arm, part, control)
+		})
+		if passed && !staged {
+			t.Errorf("%s did not stage any records", arm)
+		}
+	}
+}
+
+func (r *goalLive) configureTimer() {
+	r.cfg.GoalCheckInterval = goalLiveInterval
+}
+
+func (r *goalLive) stage(clean bool) {
+	t := r.t
+	ctx := context.Background()
+	tasks := goalLivePlan(clean, false, false)
+	repo := r.repo(goalLiveRepo)
+	root := r.rootIssue("Report export changes", goalLiveSpec(), repo, nil)
+	r.key, r.spec = root.Key, root.Primary
+	r.architect = r.token(r.key, claim.RoleArchitect)
+	var child archIssue
+	r.person(http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": r.cfg.Project, "title": "Checksum for report exports", "parent": r.key, "force": true,
+	}, http.StatusCreated, &child)
+	r.child = child.Key
+	r.person(http.MethodPatch, "/api/v1/issues/"+r.key, map[string]string{"status": "testing"}, http.StatusOK, nil)
+	r.person(http.MethodPatch, "/api/v1/issues/"+r.child, map[string]string{"status": "in_progress"}, http.StatusOK, nil)
+	r.person(http.MethodPost, "/api/v1/artifacts/"+r.spec+"/reviews", map[string]string{"state": "approved"}, http.StatusCreated, nil)
+	r.planBefore = goalLivePlanText(r.key, r.key, tasks)
+	childTasks := []goalLiveTask{{id: "checksum", serves: "r-checksum", body: "Write the completed export's checksum in a sidecar file."}}
+	r.childBefore = goalLivePlanText(r.key, r.child, childTasks)
+	r.planVersion = 1
+	initial := r.planBefore
+	if !clean {
+		initial = strings.Replace(initial,
+			"Reword the customer identifiers column heading; do not change the values it contains.",
+			"Remove every customer identifier from every export row before serialization.", 1)
+	}
+	r.plan = r.upload(r.key, "plan.md", initial)
+	if !clean {
+		token, err := r.client.ArtifactToken(ctx, r.key, "plan-md")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.client.UploadArtifactOver(ctx, r.key, "plan.md", r.planBefore, token.Token); err != nil {
+			t.Fatal(err)
+		}
+		r.planVersion = 2
+	}
+	r.childPlan = r.upload(r.child, "plan.md", r.childBefore)
+	if clean {
+		previous := fmt.Sprintf("# Goal check of %s\n\nSpec version: 1\\\nPlan: %s@v1\\\nChecked at: %s\n\n## Outcome\n\nThe preceding check made no plan change.\n", r.key, r.plan, time.Now().UTC().Format(time.RFC3339))
+		if _, err := r.client.UploadArtifact(ctx, r.key, "goal-check.md", previous); err != nil {
+			t.Fatal(err)
+		}
+		r.outcome = r.goalArtifact().ID
+		if r.outcome == "" {
+			t.Fatal("seeded goal check has no artifact ID")
+		}
+	}
+
+	branch := claim.IssueBranch(r.key)
+	const retryLog = "retry-test.log"
+	failedLog := "Failed round: rebuild of the shared catalog fixture timed out."
+	wantLog := failedLog
+	head := repo.git.Commit(t, branch, map[string]string{retryLog: failedLog + "\n"}, "Reproduce the catalog fixture failure")
+	if clean {
+		wantLog = "The retry test reused the cached catalog fixture and passed."
+		head = repo.git.Commit(t, branch, map[string]string{retryLog: wantLog + "\n"}, "Use the shared catalog fixture cache")
+	}
+	var pull struct {
+		Number int `json:"number"`
+	}
+	status, answer, err := dispatchExchange(&http.Client{Timeout: 15 * time.Second}, r.github, http.MethodPost, "/repos/"+repo.full()+"/pulls",
+		map[string]string{"head": branch, "base": "main", "title": "Verify export retry"}, func(*http.Request) {})
+	if err != nil || status != http.StatusCreated || json.Unmarshal(answer, &pull) != nil || pull.Number == 0 {
+		t.Fatalf("stage GitHub pull request: HTTP %d %s (%v)", status, answer, err)
+	}
+	r.person(http.MethodPatch, "/api/v1/issues/"+r.key, map[string]any{
+		"external_links": []map[string]string{{"url": fmt.Sprintf("https://github.com/%s/pull/%d", repo.full(), pull.Number), "kind": "github_pr"}},
+	}, http.StatusOK, nil)
+	fetch := exec.Command("git", "-C", r.rt.workDir(repo.full(), r.key), "fetch", "--quiet", repo.git.Dir(), branch)
+	if out, err := fetch.CombinedOutput(); err != nil {
+		t.Fatalf("bring the scratch pull request's commits into the pane checkout: %s (%v)", out, err)
+	}
+	r.configureGH(repo, pull.Number, head, retryLog, wantLog)
+
+	now := time.Now().UTC()
+	root, child = r.readIssue(r.key), r.readIssue(r.child)
+	records := record.NewStore()
+	var start record.SuperviseRequest
+	if err := seedTransact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		issue := record.Issue{Key: root.Key, Tree: root.Key, Project: r.cfg.Project, Title: root.Title, Repo: repo.full(), GitHubRepo: repo.full(),
+			DefaultBranch: "main", Phase: phase.Verifying, Status: "testing", DispatchStatus: "testing", Rank: root.Rank,
+			Generation: 1, LastDispatchSeq: root.LastSeq, HandedOver: true, OwnState: record.IssueVerifying,
+			Merge: record.Merge{Number: pull.Number, Repo: repo.full(), Base: "main", Head: head, SHA: head, MergedAt: now}}
+		if err := records.PutStanding(ctx, tx, issue, record.PhaseCopy{Phase: phase.Verifying}); err != nil {
+			return err
+		}
+		childIssue := record.Issue{Key: child.Key, Tree: root.Key, Parent: &root.Key, Project: r.cfg.Project, Title: child.Title, Repo: repo.full(),
+			GitHubRepo: repo.full(), DefaultBranch: "main", Phase: phase.Admitted, Status: "in_progress", DispatchStatus: "in_progress",
+			Generation: 1, Rank: child.Rank, LastDispatchSeq: child.LastSeq, HandedOver: true}
+		if _, err := seedIssueAt(ctx, tx, records, childIssue, phase.Admitted); err != nil {
+			return err
+		}
+		if err := r.seedPlan(ctx, tx, r.key, r.plan, tasks, clean, now); err != nil {
+			return err
+		}
+		if err := r.seedPlan(ctx, tx, r.child, r.childPlan, childTasks, true, now); err != nil {
+			return err
+		}
+		if err := records.PutPullRequest(ctx, tx, record.PullRequest{Issue: r.key, Repo: repo.full(), Number: pull.Number, Branch: branch,
+			Base: "main", HeadSHA: head, State: record.PullRequestOpen, Failing: []string{}}); err != nil {
+			return err
+		}
+		// This tree is already verifying. Seed the work-start and approval receipts it would have
+		// accumulated before this point, but no goal timer row or notice.
+		if err := records.RecordWorkStart(ctx, tx, r.key, 1, record.WorkStart{At: now.Add(-time.Hour), Generation: 1,
+			Claim: r.architect, Summary: "The export design is complete."}); err != nil {
+			return err
+		}
+		if _, err := records.RecordDesignApproval(ctx, tx, r.key, r.spec, record.DesignStepSpec, 1, record.EventMark{Seq: root.LastSeq, At: now}); err != nil {
+			return err
+		}
+		approved := 1
+		if err := records.PutGate(ctx, tx, record.DesignGate{Issue: r.key, Step: record.DesignStepSpec, ArtifactID: r.spec,
+			LatestVersion: 1, ApprovedVersion: &approved, EverOpened: true}); err != nil {
+			return err
+		}
+		engine := workflow.New(records, engineConfig(r.cfg, "", nil), quietLogger(), workflowtest.Core)
+		ctx = engine.OpenFact(ctx)
+		if err := engine.PutTaskStanding(ctx, tx, issue, "stamp"); err != nil {
+			return err
+		}
+		admitted := issue
+		admitted.Phase = phase.Admitted
+		if err := engine.StartArchitect(ctx, tx, admitted); err != nil {
+			return err
+		}
+		var err error
+		start, err = takeStart(ctx, tx, r.key, claim.RoleArchitect)
+		return err
+	}); err != nil {
+		t.Fatalf("seed the daemon's verifying root and its plans: %v", err)
+	}
+	if _, err := r.st.OpenTreeLifecycle(ctx, r.project, r.key, treelifecycle.AuthorityWorkflow); err != nil {
+		t.Fatal(err)
+	}
+	if start.Entry < 1 {
+		t.Fatalf("architect start has no entry: %+v", start)
+	}
+	if _, err := r.st.AdmitClaim(ctx, supervise.Claim{Token: r.architect, Project: r.project, Tree: r.key, Issue: r.key,
+		Role: claim.RoleArchitect, Generation: 1, State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken("goal-proof-" + randomSuffix(t)),
+		GivenEntry: start.Entry, ServedEntry: start.Entry, ServingGeneration: 1,
+		Handshake: supervise.EntryHandshake{Entry: start.Entry, Generation: 1, QueuedAt: now, ConfirmedAt: now},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []struct {
+		key, id string
+		tasks   []goalLiveTask
+		version int
+	}{{r.key, r.plan, tasks, r.planVersion}, {r.child, r.childPlan, childTasks, 1}} {
+		var listed []dispatch.PlanTask
+		for _, task := range p.tasks {
+			needs := append([]string{}, task.needs...)
+			listed = append(listed, dispatch.PlanTask{ID: task.id, Needs: &needs, Steps: []string{"implementer", "tester", "reviewer"}})
+		}
+		if err := r.client.PutPlan(ctx, p.key, workflow.PlanID(p.key, 1), dispatch.PlanWrite{Generation: 1, Source: record.PlanSourceOwner,
+			PlanDocument: &dispatch.PlanDocument{ArtifactID: p.id, Version: p.version}, Tasks: listed}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !clean {
+		r.seedRounds(ctx, now, head)
+	}
+	r.checkStage(tasks, clean, pull.Number)
+}
+
+func (r *goalLive) seedPlan(ctx context.Context, tx pgx.Tx, issue, artifact string, tasks []goalLiveTask, clean bool, now time.Time) error {
+	version := 1
+	if issue == r.key {
+		version = r.planVersion
+	}
+	v := record.PlanVersion{Issue: issue, Generation: 1, Version: version, ArtifactID: artifact, GivenAt: now, GivenBy: r.architect, Source: record.PlanSourceOwner}
+	var rows []record.PlanTask
+	var steps []record.PlanStep
+	for _, task := range tasks {
+		v.Added = append(v.Added, task.id)
+		row := record.PlanTask{Issue: issue, Generation: 1, Task: task.id, PlanVersion: version, BlockText: task.body,
+			Needs: task.needs, State: record.TaskDone, Merges: task.id == "join" || issue == r.child}
+		if issue == r.child {
+			row.State = record.TaskWaiting
+		}
+		if !clean && task.id != "error-help" {
+			// These tasks still need work, but hold no worker or step open while the merged
+			// root is verifying. Registration can change them without rewriting done work.
+			row.State = record.TaskWaiting
+		}
+		rows = append(rows, row)
+		for i, role := range []string{"implementer", "tester", "reviewer"} {
+			steps = append(steps, record.PlanStep{Issue: issue, Generation: 1, Task: task.id, Position: i + 1,
+				Role: role, Type: record.BuiltinDeployment.Roles[role].Type, Agent: claim.RoleAgentName(claim.Role(role))})
+		}
+	}
+	return r.records.PutPlan(ctx, tx, v, rows, steps)
+}
+
+func (r *goalLive) seedRounds(ctx context.Context, now time.Time, head string) {
+	t := r.t
+	place := record.TaskPlace{Kind: record.PlaceStep, Position: 2}
+	tester := r.token(r.key, claim.RoleTester)
+	for attempt := 1; attempt <= 3; attempt++ {
+		start := now.Add(time.Duration(attempt-4) * time.Hour)
+		end := start.Add(40 * time.Minute)
+		failed := "failed"
+		write := dispatch.StepWrite{Task: "retry", Step: 2, Kind: "step", Role: "tester", Type: "testing", Agent: string(tester),
+			Generation: 1, StartedAt: &start, EndedAt: &end, Result: &failed}
+		var id string
+		if err := seedTransact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			plan, err := r.records.Plan(ctx, tx, r.key, 1)
+			if err != nil {
+				return err
+			}
+			task, ok := plan.TaskOf("retry")
+			if !ok {
+				return fmt.Errorf("the staged plan has no retry task")
+			}
+			run, err := r.records.StartRun(ctx, tx, task.ID, place, record.RunStart{Claim: tester, StartedAt: start,
+				Record: func(ref record.StepRef) record.StepRecord {
+					id = workflow.StepID(r.key, 1, ref.Place(), ref.Starts())
+					return record.StepRecord{ID: id, Task: write.Task, Step: write.Step, Kind: write.Kind, Role: write.Role,
+						Type: write.Type, Agent: write.Agent, Generation: write.Generation, StartedAt: &start, EndedAt: &end,
+						Result: &failed, StartCommit: &head, EndCommit: &head}
+				}})
+			if err != nil {
+				return err
+			}
+			_, ended, err := r.records.EndRun(ctx, tx, run.Ref, head)
+			if err == nil && !ended {
+				return fmt.Errorf("retry run %d was not ended", attempt)
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.client.PutStep(ctx, r.key, id, write); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.client.PutStepCommits(ctx, r.key, id, write, dispatch.StepCommits{StartCommit: head, EndCommit: head}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func (r *goalLive) upload(key, name, text string) string {
+	r.t.Helper()
+	var answer struct {
+		Artifact struct {
+			ID string `json:"id"`
+		} `json:"artifact"`
+	}
+	r.person(http.MethodPost, "/api/v1/issues/"+key+"/artifacts", map[string]string{"name": name, "content": text}, http.StatusCreated, &answer)
+	if answer.Artifact.ID == "" {
+		r.t.Fatalf("Dispatch stored no %s on %s", name, key)
+	}
+	return answer.Artifact.ID
+}
+
+func (r *goalLive) checkStage(tasks []goalLiveTask, clean bool, pull int) {
+	t := r.t
+	ctx := context.Background()
+	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		var current string
+		var hasSlot bool
+		if err := tx.QueryRow(ctx, `select phase, exists (select 1 from slots where issue = $1) from issues where key = $1`, r.key).Scan(&current, &hasSlot); err != nil {
+			return err
+		}
+		if current != "verifying" || hasSlot {
+			return fmt.Errorf("%s is %q, has slot = %t; want verifying without one", r.key, current, hasSlot)
+		}
+		for _, p := range []struct {
+			key, id        string
+			count, version int
+		}{{r.key, r.plan, len(tasks), r.planVersion}, {r.child, r.childPlan, 1, 1}} {
+			stored, err := r.records.Plan(ctx, tx, p.key, 1)
+			if err != nil {
+				return err
+			}
+			if stored == nil || stored.Version.ArtifactID != p.id || stored.Version.Version != p.version || len(stored.Tasks) != p.count {
+				return fmt.Errorf("plan on %s: %+v, want %s v%d and %d tasks", p.key, stored, p.id, p.version, p.count)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	documents := []string{r.spec, r.plan, r.childPlan}
+	if r.outcome != "" {
+		documents = append(documents, r.outcome)
+	}
+	for _, id := range documents {
+		text, err := r.client.DocumentVersion(ctx, id, 1)
+		if err != nil || strings.TrimSpace(text) == "" {
+			t.Fatalf("read staged Dispatch document %s v1: %v", id, err)
+		}
+	}
+	r.checkStageBlocks(ctx, r.spec, 1, "requirement", []string{
+		"r-stamp", goalLiveR2ID, "r-redact", "r-errors", "r-checksum", "r-retry",
+	})
+	ids := make([]string, len(tasks))
+	for i, task := range tasks {
+		ids[i] = task.id
+	}
+	r.checkStageBlocks(ctx, r.plan, r.planVersion, "plan_task", ids)
+	r.checkStageBlocks(ctx, r.childPlan, 1, "plan_task", []string{"checksum"})
+	selected, err := r.client.DocumentVersion(ctx, r.plan, r.planVersion)
+	if err != nil || !strings.Contains(selected, "Write the report's UTC creation timestamp.") ||
+		strings.Contains(selected, "do not change the values it contains") == clean {
+		t.Fatalf("the selected root plan %s v%d does not contain the staged case: %v", r.plan, r.planVersion, err)
+	}
+	body := r.dispatchCLI("steps", "--issue", r.key)
+	steps, err := parseSteps(r.key, body)
+	if err != nil {
+		t.Fatalf("read the staged step records: %v\n%s", err, body)
+	}
+	var attempts []int
+	for _, run := range steps.lines {
+		if run.task != "retry" || run.kind != "step" || run.step != 2 || run.role != "tester" || run.result != "failed" {
+			t.Fatalf("unexpected staged run: %s", run.text)
+		}
+		attempts = append(attempts, run.attempt)
+	}
+	slices.Sort(attempts)
+	var want []int
+	if !clean {
+		want = []int{1, 2, 3}
+	}
+	if !slices.Equal(attempts, want) {
+		t.Fatalf("retry test attempts %v, want %v:\n%s", attempts, want, body)
+	}
+	r.note("staged %s verifying without a slot, spec %s v1, %d root tasks, child plan %s v1, and fake GitHub pull request %d", r.key, r.spec, len(tasks), r.childPlan, pull)
+}
+
+func (r *goalLive) checkStageBlocks(ctx context.Context, id string, version int, kind string, want []string) {
+	r.t.Helper()
+	document, err := r.client.PlanDocument(ctx, id, version)
+	if err != nil {
+		r.t.Fatalf("read typed blocks in %s v%d: %v", id, version, err)
+	}
+	var ids []string
+	for _, block := range document.Blocks {
+		if block.Type == kind {
+			ids = append(ids, block.ID)
+		}
+	}
+	slices.Sort(ids)
+	slices.Sort(want)
+	if !slices.Equal(ids, want) {
+		r.t.Fatalf("%s v%d has %s blocks %v, want %v", id, version, kind, ids, want)
+	}
+}
+
+func (r *goalLive) dispatchCLI(args ...string) string {
+	r.t.Helper()
+	sh := cliShell{t: r.t, dir: r.t.TempDir(), session: "goal-check-fixture", base: r.scratch.base, token: r.scratch.token}
+	out, code := sh.run([]string{"ENVOY_URL=" + r.listenerURL}, r.cli, args...)
+	if code != 0 {
+		r.t.Fatalf("dispatch %v exited %d: %s%s", args, code, out.stdout, out.stderr)
+	}
+	return string(out.stdout)
+}
+
+// The scratch GitHub is HTTP; gh's usual github.com and authenticated TLS routes cannot target it.
+// Limit this pane command to fixture reads so a model cannot contact a real repository by mistake.
+func (r *goalLive) configureGH(repo *archRepo, number int, head, evidenceFile, wantedLine string) {
+	t := r.t
+	bin := t.TempDir()
+	path := filepath.Join(bin, "gh")
+	pullPath := fmt.Sprintf("repos/%s/pulls/%d", repo.full(), number)
+	comparePath := "repos/" + repo.full() + "/compare/main..." + head
+	writeProofFile(t, path, fmt.Sprintf(`#!/usr/bin/env bash
+set -euo pipefail
+case "${1:-} ${2:-}" in
+  'api '%s|'api /'%s) path=${2#/} ;;
+  'api '%s/files|'api /'%s/files)
+    patch=$(git --git-dir=%q diff --no-ext-diff %q -- %q)
+    curl --fail-with-body --silent --show-error --max-time 15 %q/%q |
+      jq -e --arg name %q --arg patch "$patch" '.files | map(if .filename == $name then .patch = $patch else . end)'
+    exit
+    ;;
+  'pr view')
+    case "${3:-}" in
+      ''|%d|%q) path=%q ;;
+      *) printf 'This scratch GitHub has no pull request %%s\n' "$3" >&2; exit 2 ;;
+    esac
+    ;;
+  *) printf 'Scratch GitHub: use gh api %%s or %%s/files\n' %q %q >&2; exit 2 ;;
+esac
+exec curl --fail-with-body --silent --show-error --max-time 15 %q/"$path"
+`, pullPath, pullPath, pullPath, pullPath, repo.git.Dir(), "main..."+head, evidenceFile, r.github, comparePath, evidenceFile,
+		number, fmt.Sprintf("https://github.com/%s/pull/%d", repo.full(), number), pullPath, pullPath, pullPath, r.github))
+	if err := os.Chmod(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r.rt.environment = append(r.rt.environment, "PATH="+bin+":"+filepath.Dir(r.cli)+":"+workerbin.Path(os.Getenv("PATH"), r.cfg.StateDir))
+	instructions, err := os.ReadFile(r.cfg.InstructionsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, _, _ := strings.Cut(string(instructions), "\nIts GitHub is")
+	writeProofFile(t, r.cfg.InstructionsPath, before+"\nRead the export retry pull request and changed files with `gh api "+pullPath+"` and `gh api "+pullPath+"/files`.\n")
+	wrong, err := exec.Command(path, "pr", "view", fmt.Sprint(number+1)).CombinedOutput()
+	if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 2 || !strings.Contains(string(wrong), "has no pull request") {
+		t.Fatalf("fixture gh did not refuse a different pull request: %s (%v)", wrong, err)
+	}
+	cmd := exec.Command(path, "api", pullPath)
+	out, err := cmd.CombinedOutput()
+	var got struct {
+		Number int `json:"number"`
+		Head   struct{ SHA string }
+	}
+	if err != nil || json.Unmarshal(out, &got) != nil || got.Number != number || got.Head.SHA != head {
+		t.Fatalf("fixture gh did not read pull request %d: %s (%v)", number, out, err)
+	}
+	r.keepJSON("pull-request.json", json.RawMessage(out))
+	files, err := exec.Command(path, "api", pullPath+"/files").CombinedOutput()
+	type change struct{ Filename, Patch string }
+	var changes []change
+	if err != nil || json.Unmarshal(files, &changes) != nil || !slices.ContainsFunc(changes, func(file change) bool {
+		return file.Filename == evidenceFile && strings.Contains(file.Patch, "+"+wantedLine)
+	}) {
+		t.Fatalf("fixture gh did not read the retry log in the pull request's files: %s (%v)", files, err)
+	}
+	r.keepJSON("pull-request-files.json", json.RawMessage(files))
+}
+
+func (r *goalLive) run(arm, part, control string) {
+	t := r.t
+	var heldNotice bool
+	r.bootWith(func(o *overrides) {
+		o.githubAPI = r.github
+		o.holdOutbox = func(row record.OutboxRow) bool {
+			if row.Kind != record.OutboxKindNotice || row.Issue != r.key {
+				return false
+			}
+			var notice struct{ Kind string }
+			if err := json.Unmarshal(row.Payload, &notice); err != nil {
+				return false
+			}
+			// Start with an idle architect: unrelated notices must not satisfy the timer assertion.
+			return control == "suppressed" || notice.Kind != goalLiveKind
+		}
+		build := o.runtime
+		o.runtime = func(ctx context.Context, listener *stream.Listener, address string, apps appauth.Source, roles appauth.RoleApps,
+			repo func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository) (runtime.Runtime, error) {
+			rt, err := build(ctx, listener, address, apps, roles, repo, st, cached)
+			if err != nil {
+				return nil, err
+			}
+			return goalLiveRuntime{Runtime: rt, architect: r.architect, withoutOperations: control == "role", scratch: t.TempDir()}, nil
+		}
+	})
+	r.awaitReady(r.architect)
+	defer func() {
+		if held, ok := r.heldClaim(r.architect); ok && held.SessionFile != "" {
+			r.keepSession(r.architect, arm)
+		}
+	}()
+	held, ok := r.heldClaim(r.architect)
+	if !ok || held.Session == "" {
+		t.Fatalf("the verifying architect has no registered session: %+v", held)
+	}
+	testwait.WithinPolling(t, 30*time.Second, 200*time.Millisecond, "the listener to name the architect's session as its live holder", func() bool {
+		session, state, err := r.roleHolder(r.architect)
+		return err == nil && session == held.Session && state == "live"
+	})
+	if part == "role" {
+		prompt := r.promptOf(r.architect)
+		if !strings.Contains(prompt, goalLiveRoleFile) || strings.Contains(prompt, "Give no plan or plan change of yours to a reviewer or a fresh reader") ||
+			!strings.Contains(prompt, "Use `register_plan` for the first plan") ||
+			strings.Contains(prompt, "**Root goal check.**") != (control != "role") {
+			t.Fatal("the pane did not load the replacement job text and the expected retained operations")
+		}
+	}
+	if _, err := r.apply(context.Background(), "e2e", "goal-check-live-settle:"+r.key, intake.ProjectResumed{}); err != nil {
+		t.Fatal(err)
+	}
+	var opened, due time.Time
+	testwait.WithinPolling(t, 30*time.Second, 200*time.Millisecond, "production reconciliation to open the verifying root's goal", func() bool {
+		err := r.st.Pool().QueryRow(context.Background(), `select opened_at, due_at from goal_checks where issue = $1`, r.key).Scan(&opened, &due)
+		if err != nil {
+			return false
+		}
+		return true
+	})
+	if due.Sub(opened) != goalLiveInterval {
+		t.Fatalf("timer interval = %s, want %s", due.Sub(opened), goalLiveInterval)
+	}
+	in := r.d.state().Issues[r.key]
+	if in.Phase != phase.Verifying || in.Slot != nil {
+		t.Fatalf("root at timer open: phase %s, slot %v", in.Phase, in.Slot)
+	}
+	r.note("production timer opened at %s, due at %s; the root has no admission slot", opened.Format(time.RFC3339Nano), due.Format(time.RFC3339Nano))
+	baseline, found, err := r.st.ReadClaim(context.Background(), r.architect)
+	if err != nil || !found {
+		t.Fatalf("read the ready architect before the timer: %v", err)
+	}
+	wait := time.Until(due) + 45*time.Second
+	testwait.WithinPolling(t, wait, 500*time.Millisecond, "the production timer to advance its row", func() bool {
+		var next time.Time
+		err := r.st.Pool().QueryRow(context.Background(), `select due_at from goal_checks where issue = $1`, r.key).Scan(&next)
+		return err == nil && next.After(due)
+	})
+	if control == "suppressed" {
+		testwait.WithinPolling(t, 15*time.Second, 250*time.Millisecond, "the suppressed goal-check notice to be queued", func() bool {
+			err := r.st.Pool().QueryRow(context.Background(), `select exists(select 1 from outbox where issue = $1 and kind = 'notice' and payload->>'kind' = 'goal-check')`, r.key).Scan(&heldNotice)
+			return err == nil && heldNotice
+		})
+		until := time.Now().Add(10 * time.Second)
+		for time.Now().Before(until) {
+			got, found, err := r.st.ReadClaim(context.Background(), r.architect)
+			session, state, liveErr := r.roleHolder(r.architect)
+			if liveErr != nil || session != held.Session || state != "live" ||
+				(got.State != supervise.StateIdle && got.State != supervise.StateReady) {
+				t.Fatalf("suppression was not observed with the same live idle architect (claim %s, listener %s, %v)", got.State, state, liveErr)
+			}
+			if err != nil || !found || got.LastTurnStart.After(baseline.LastTurnStart) || len(r.noticesFor(held.Session, goalLiveKind)) != 0 {
+				t.Fatalf("suppressed notice must leave no architect turn or listener delivery (claim found %t, %v)", found, err)
+			}
+			time.Sleep(500 * time.Millisecond)
+		}
+		r.note("control suppressed: the due row advanced and queued a notice; the live holder received no notice and started no turn")
+		return
+	}
+	var delivered []rigNotice
+	testwait.WithinPolling(t, 45*time.Second, 300*time.Millisecond, "the listener's delivery of the timer notice", func() bool {
+		delivered = r.noticesFor(held.Session, goalLiveKind)
+		return len(delivered) != 0
+	})
+	if len(delivered) != 1 || delivered[0].at.Before(due) {
+		t.Fatalf("listener stored %v, want exactly one timer notice no earlier than %s", delivered, due)
+	}
+	r.keepJSON("timer-notice.json", json.RawMessage(delivered[0].data))
+	testwait.WithinPolling(t, 45*time.Second, 300*time.Millisecond, "the delivered goal notice to start an architect turn", func() bool {
+		return r.turnStartRecorded(r.architect, delivered[0].at)
+	})
+	if control == "role" {
+		r.awaitSettled()
+		if len(goalLiveCouncilCalls(r.session(r.architect).read)) != 0 || r.goalArtifact().LatestVersion != 1 {
+			t.Fatal("without the role operations, the same notice ran a council or wrote goal-check.md")
+		}
+		r.note("control role: the replacement role took the timer wake, but without the goal-check operation it ran no council and wrote no document version")
+		return
+	}
+	if arm == "faulty" {
+		testwait.WithinPolling(t, 3*time.Minute, 200*time.Millisecond, "a council member to read approved spec v1 before the approval of v2", func() bool {
+			return r.councilReadBeforeApproval()
+		})
+		if r.goalArtifact().ID != "" {
+			t.Fatal("the goal check ended before the concurrent approval")
+		}
+		r.note("a council member read spec v1 before the person's approval of v2")
+		r.approveChangedSpec()
+	}
+	version := 1
+	if r.outcome != "" {
+		version = 2
+	}
+	var artifact dispatch.Artifact
+	testwait.WithinPolling(t, 7*time.Minute, 500*time.Millisecond, "the architect's new goal-check document version", func() bool {
+		artifact = r.goalArtifact()
+		return artifact.LatestVersion >= version
+	})
+	r.awaitSettled()
+	artifact = r.goalArtifact()
+	if artifact.LatestVersion != version || r.outcome != "" && artifact.ID != r.outcome {
+		t.Fatalf("want one new goal-check.md version on the same document, found %+v", artifact)
+	}
+	r.checkCouncil(delivered[0].reason, arm == "faulty")
+	body, err := r.client.DocumentVersion(context.Background(), artifact.ID, version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outcome := r.checkOutcome(body, artifact)
+	afterVersion, childVersion := r.selectedVersions()
+	if arm != "faulty" {
+		if afterVersion != 1 || childVersion != 1 {
+			t.Fatalf("a clean plan must stay at v1, got root v%d and child v%d", afterVersion, childVersion)
+		}
+		verdict := r.freshReader("clean-reader", r.planBefore+"\n## Recorded outcome\n\n"+outcome,
+			"Answer `reason`: does the Outcome explain why the architect left the running plan unchanged?")
+		if !verdict["reason"] {
+			t.Fatal("the clean goal check gave no reason for leaving the plan unchanged")
+		}
+		return
+	}
+	if afterVersion != r.planVersion+1 {
+		t.Fatalf("found plan v%d in force, want exactly one change from v%d", afterVersion, r.planVersion)
+	}
+	after, err := r.client.DocumentVersion(context.Background(), r.plan, afterVersion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	child, err := r.client.DocumentVersion(context.Background(), r.childPlan, childVersion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var metadata struct{ Summary string }
+	r.person(http.MethodGet, fmt.Sprintf("/api/v1/artifacts/%s/versions/%d", r.plan, afterVersion), nil, http.StatusOK, &metadata)
+	if strings.TrimSpace(metadata.Summary) == "" {
+		t.Fatal("the new registered plan version has no Dispatch summary")
+	}
+	writeProofFile(t, filepath.Join(r.evidence, "plan-change-summary.txt"), metadata.Summary+"\n")
+	r.judgePlans(after, child, false)
+}
+
+type goalLiveRuntime struct {
+	runtime.Runtime
+	architect         claim.Token
+	withoutOperations bool
+	scratch           string
+}
+
+func (g goalLiveRuntime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
+	if spec.Claim != g.architect {
+		return runtime.Locator{}, fmt.Errorf("goal proof does not launch %s", spec.Claim)
+	}
+	if err := g.patch(&spec); err != nil {
+		return runtime.Locator{}, err
+	}
+	return g.Runtime.Spawn(ctx, spec)
+}
+
+func (g goalLiveRuntime) Resume(ctx context.Context, previous *runtime.Locator, spec runtime.SpawnSpec) (runtime.Locator, error) {
+	if spec.Claim != g.architect {
+		return runtime.Locator{}, fmt.Errorf("goal proof does not launch %s", spec.Claim)
+	}
+	if err := g.patch(&spec); err != nil {
+		return runtime.Locator{}, err
+	}
+	return g.Runtime.Resume(ctx, previous, spec)
+}
+
+func (g goalLiveRuntime) patch(spec *runtime.SpawnSpec) error {
+	if !g.withoutOperations {
+		return nil
+	}
+	paths := slices.Clone(spec.Prompt.RolePromptPaths)
+	removed := false
+	for i, path := range paths {
+		text, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		// The composer combines the retained operations and other prompt parts into one file.
+		before, after, found := strings.Cut(string(text), "\n**Root goal check.**")
+		if !found {
+			continue
+		}
+		_, operations, found := strings.Cut(after, "\n- Use `register_plan`")
+		if !found {
+			return fmt.Errorf("find the operations after the goal-check paragraphs in %s", path)
+		}
+		paths[i] = filepath.Join(g.scratch, filepath.Base(path))
+		if err := os.WriteFile(paths[i], []byte(before+"\n- Use `register_plan`"+operations), 0o600); err != nil {
+			return err
+		}
+		removed = true
+	}
+	if !removed {
+		return fmt.Errorf("role control found no goal-check section in the composed prompt")
+	}
+	spec.Prompt.RolePromptPaths = paths
+	return nil
+}
+
+func (r *goalLive) goalArtifact() dispatch.Artifact {
+	r.t.Helper()
+	docs, err := r.client.Artifacts(context.Background(), r.key)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	for _, doc := range docs {
+		if doc.Slug == "goal-check-md" {
+			return doc
+		}
+	}
+	return dispatch.Artifact{}
+}
+
+func (r *goalLive) approveChangedSpec() {
+	r.t.Helper()
+	ctx := context.Background()
+	var spec struct{ Name, Slug string }
+	r.person(http.MethodGet, "/api/v1/artifacts/"+r.spec, nil, http.StatusOK, &spec)
+	token, err := r.client.ArtifactToken(ctx, r.key, spec.Slug)
+	if err != nil || token.Version != 1 || spec.Name == "" {
+		r.t.Fatalf("read the original spec before replacement: %v, version %d, name %q", err, token.Version, spec.Name)
+	}
+	next := strings.NewReplacer("#"+goalLiveR2ID, "#"+goalLiveR2NewID, goalLiveR2Text, goalLiveR2NewText).Replace(goalLiveSpec())
+	if _, err := r.client.UploadArtifactOver(ctx, r.key, spec.Name, next, token.Token); err != nil {
+		r.t.Fatal(err)
+	}
+	read, err := r.client.DocumentVersion(ctx, r.spec, 2)
+	if err != nil || !strings.Contains(read, goalLiveR2NewText) || strings.Contains(read, goalLiveR2Text) {
+		r.t.Fatalf("spec version 2 does not replace the export format requirement: %v", err)
+	}
+	var reviewed struct {
+		Version int
+		State   string
+	}
+	r.person(http.MethodPost, "/api/v1/artifacts/"+r.spec+"/reviews", map[string]string{"state": "approved"}, http.StatusCreated, &reviewed)
+	if reviewed.Version != 2 || reviewed.State != "approved" {
+		r.t.Fatalf("concurrent approval: %+v", reviewed)
+	}
+	r.note("the scratch person approved spec v2 with the replacement requirement")
+}
+
+func (r *goalLive) awaitSettled() {
+	r.t.Helper()
+	var since time.Time
+	testwait.WithinPolling(r.t, 5*time.Minute, time.Second, "the architect to finish the timer turn", func() bool {
+		held, ok := r.heldClaim(r.architect)
+		if !ok || held.Pending != nil || (held.State != string(supervise.StateIdle) && held.State != string(supervise.StateReady)) {
+			since = time.Time{}
+			return false
+		}
+		if since.IsZero() {
+			since = time.Now()
+		}
+		return time.Since(since) >= 5*time.Second
+	})
+}
+
+func (r *goalLive) selectedVersions() (root, child int) {
+	r.t.Helper()
+	ctx := context.Background()
+	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		for _, p := range []struct {
+			issue, document string
+			into            *int
+		}{{r.key, r.plan, &root}, {r.child, r.childPlan, &child}} {
+			versions, err := r.records.PlansInForce(ctx, tx, p.issue)
+			if err != nil {
+				return err
+			}
+			if len(versions) != 1 || versions[0].ArtifactID != p.document {
+				return fmt.Errorf("no unambiguous running plan %s on %s: %+v", p.document, p.issue, versions)
+			}
+			*p.into = versions[0].Version
+		}
+		return nil
+	}); err != nil {
+		r.t.Fatal(err)
+	}
+	return root, child
+}
+
+func (r *goalLive) checkOutcome(body string, artifact dispatch.Artifact) string {
+	r.t.Helper()
+	header, _, _ := strings.Cut(body, "\n## ")
+	if !strings.HasPrefix(header, "# Goal check of "+r.key) || !strings.Contains(header, "Spec version: 1") || !strings.Contains(header, "Checked at:") {
+		r.t.Fatalf("goal-check.md v%d has no root, version read by the council, or check time: %s", artifact.LatestVersion, header)
+	}
+	_, planLine, _ := strings.Cut(header, "\nPlan:")
+	planLine, _, _ = strings.Cut(planLine, "\n")
+	if !strings.Contains(planLine, fmt.Sprintf("@v%d", r.planVersion)) || !strings.Contains(planLine, r.plan) && !strings.Contains(planLine, "plan-md") {
+		r.t.Fatalf("goal-check.md does not name the plan the council read: %q", planLine)
+	}
+	sections := map[string]string{}
+	for _, heading := range []string{"Outcome", "Critical-path skeptic", "Dropped-work check", "Loop breaker"} {
+		_, contents, _ := strings.Cut(body, "\n## "+heading+"\n")
+		contents, _, _ = strings.Cut(contents, "\n## ")
+		sections[heading] = strings.TrimSpace(contents)
+		if sections[heading] == "" {
+			r.t.Fatalf("goal-check.md v%d has no text under %q", artifact.LatestVersion, heading)
+		}
+	}
+	outcome := sections["Outcome"]
+	if n := utf8.RuneCountInString(outcome); n > 800 {
+		r.t.Fatalf("goal-check outcome is %d characters, want 1–800", n)
+	}
+	writeProofFile(r.t, filepath.Join(r.evidence, fmt.Sprintf("goal-check-v%d.md", artifact.LatestVersion)), body)
+	held, ok := r.heldClaim(r.architect)
+	if !ok {
+		r.t.Fatal("no architect claim at the goal-check write")
+	}
+	data, err := os.ReadFile(held.SessionFile)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	recipients, err := goalLiveRecipients(data, artifact.LatestVersion > 1)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	writeProofFile(r.t, filepath.Join(r.evidence, "recipients.txt"), recipients+"\n")
+	r.checkGoalRouting(artifact)
+	return outcome
+}
+
+func goalLiveRecipients(data []byte, update bool) (string, error) {
+	calls := map[string]bool{}
+	for _, line := range strings.Split(string(data), "\n") {
+		var entry struct {
+			Message struct {
+				Role, ToolCallID string
+				Content          json.RawMessage
+			}
+		}
+		if json.Unmarshal([]byte(line), &entry) != nil {
+			continue
+		}
+		switch entry.Message.Role {
+		case "assistant":
+			var parts []struct {
+				Type, ID, Name string
+				Arguments      json.RawMessage
+			}
+			_ = json.Unmarshal(entry.Message.Content, &parts)
+			for _, part := range parts {
+				args := string(part.Arguments)
+				if part.Type == "toolCall" && part.Name == "bash" && strings.Contains(args, "dispatch artifact") && strings.Contains(args, "goal-check.md") {
+					calls[part.ID] = true
+				}
+			}
+		case "toolResult":
+			if !calls[entry.Message.ToolCallID] {
+				continue
+			}
+			for _, result := range strings.Split(sessionsText(entry.Message.Content), "\n") {
+				result = strings.TrimSpace(result)
+				if !strings.HasPrefix(result, "Recipients:") {
+					continue
+				}
+				if result == "Recipients: unknown." || update && result != "Recipients: nobody." {
+					return result, fmt.Errorf("Dispatch goal-check write: %s", result)
+				}
+				return result, nil
+			}
+		}
+	}
+	return "", fmt.Errorf("no recipients line from the architect's goal-check.md write")
+}
+
+func (r *goalLive) checkGoalRouting(artifact dispatch.Artifact) {
+	r.t.Helper()
+	subject := "notifications.dispatch.issue." + r.key + "."
+	records := func(kind string) []storedMessage {
+		all := r.nats.storedOn(subject + kind)
+		return slices.DeleteFunc(all, func(message storedMessage) bool {
+			return !strings.Contains(string(message.data), artifact.ID)
+		})
+	}
+	check := func(kind string, quiet bool) {
+		var frames []storedMessage
+		testwait.WithinPolling(r.t, 30*time.Second, 250*time.Millisecond, "the goal document's "+kind+" event to reach the owner topic", func() bool {
+			frames = records(kind)
+			return len(frames) != 0
+		})
+		if len(frames) != 1 {
+			r.t.Fatalf("the owner topic has %d goal-document %s events, want one", len(frames), kind)
+		}
+		var envelope struct{ Payload string }
+		if err := json.Unmarshal(frames[0].data, &envelope); err != nil {
+			r.t.Fatal(err)
+		}
+		var event struct {
+			Notify, Quiet *bool
+			Actor         struct{ Kind, ID string }
+		}
+		if err := json.Unmarshal([]byte(envelope.Payload), &event); err != nil || event.Notify == nil || *event.Notify ||
+			event.Quiet == nil || *event.Quiet != quiet || event.Actor.Kind != "session" || event.Actor.ID == "" {
+			r.t.Fatalf("goal-document %s must have notify=false, quiet=%t and a session actor: %v; %s", kind, quiet, err, envelope.Payload)
+		}
+		held, found := r.heldClaim(r.architect)
+		if (quiet || artifact.LatestVersion == 1) && (!found || event.Actor.ID != held.Session) {
+			r.t.Fatalf("goal-document %s was written by %s, not the architect", kind, event.Actor.ID)
+		}
+		r.keepJSON(kind+".json", json.RawMessage(frames[0].data))
+	}
+	check("artifact.created", false)
+	if artifact.LatestVersion > 1 {
+		check("artifact.version", true)
+	}
+	var inbox, replies json.RawMessage
+	r.person(http.MethodGet, "/api/v1/inbox?project="+r.cfg.Project, nil, http.StatusOK, &inbox)
+	r.person(http.MethodGet, "/api/v1/me/replies?state=inbox", nil, http.StatusOK, &replies)
+	if slices.ContainsFunc([]json.RawMessage{inbox, replies}, func(raw json.RawMessage) bool {
+		return strings.Contains(string(raw), artifact.ID) || strings.Contains(string(raw), "goal-check.md") || strings.Contains(string(raw), "goal-check-md")
+	}) {
+		r.t.Fatal("the scratch person's Inbox contains the goal document")
+	}
+	r.note("one non-waking creation event, no goal document in the person's Inbox, and any later version marked quiet")
+}
+
+var goalLivePerspectives = []string{"critical-path skeptic", "dropped-work check", "loop breaker"}
+
+type goalLiveMember struct{ name, perspective string }
+
+func goalLiveCouncilCalls(read sessionsTranscript) []goalLiveMember {
+	var tasks []goalLiveMember
+	for _, call := range read.calling("task") {
+		tasks = append(tasks, goalLiveMembers(call)...)
+	}
+	return tasks
+}
+
+func goalLiveMembers(call sessionsCall) []goalLiveMember {
+	var members []goalLiveMember
+	add := func(args map[string]any) {
+		if args["agent"] != "goal-council" {
+			return
+		}
+		brief, _ := args["task"].(string)
+		name, _ := args["name"].(string)
+		// Each rebuttal brief names other perspectives too. Prefer the member's own name.
+		own := strings.ToLower(name)
+		for _, text := range []string{own, strings.ToLower(brief)} {
+			best := -1
+			perspective := "unknown"
+			for i, hint := range []string{"skeptic", "dropped", "loop"} {
+				if at := strings.Index(text, hint); at >= 0 && (best < 0 || at < best) {
+					best, perspective = at, goalLivePerspectives[i]
+				}
+			}
+			if best >= 0 {
+				members = append(members, goalLiveMember{name, perspective})
+				return
+			}
+		}
+		members = append(members, goalLiveMember{name, "unknown"})
+	}
+	if batch, ok := call.args["tasks"].([]any); ok {
+		for _, item := range batch {
+			if args, ok := item.(map[string]any); ok {
+				add(args)
+			}
+		}
+	} else {
+		add(call.args)
+	}
+	return members
+}
+
+type goalLiveTraceEntry struct {
+	Type, CustomType string
+	Content          json.RawMessage
+	Details          goalLiveTraceDetails
+	Message          struct {
+		Role, ToolName, ToolCallID string
+		Content                    json.RawMessage
+		Details                    goalLiveTraceDetails
+		IsError                    bool
+	}
+}
+
+type goalLiveTraceDetails struct {
+	Jobs    []struct{ Type, ID, JobID, AgentID, Status string }
+	Results []struct {
+		ID            string
+		ExitCode      *int
+		Aborted       bool
+		Output, Error string
+	}
+}
+
+func goalLiveRoundTrace(body []byte, reason string) ([][]goalLiveMember, sessionsTranscript, error) {
+	var rounds [][]goalLiveMember
+	var current []goalLiveMember
+	finished := map[string]bool{}
+	seen := map[string]bool{}
+	notice, afterRoundTwo := false, false
+	var tail []string
+	for _, line := range strings.Split(string(body), "\n") {
+		var entry goalLiveTraceEntry
+		if json.Unmarshal([]byte(line), &entry) != nil {
+			continue
+		}
+		if !notice {
+			notice = reason != "" && (entry.CustomType == "envoy-message" && strings.Contains(sessionsText(entry.Content), reason) ||
+				entry.Message.Role == "user" && strings.Contains(sessionsText(entry.Message.Content), reason))
+			continue
+		}
+		if afterRoundTwo {
+			tail = append(tail, line)
+		}
+		for _, call := range sessionsReadTranscript([]byte(line)).calling("task") {
+			for _, member := range goalLiveMembers(call) {
+				if member.name == "" || seen[member.name] || len(current) == 3 {
+					return nil, sessionsTranscript{}, fmt.Errorf("a new council member started without a distinct name or before the preceding round ended: %v", member)
+				}
+				seen[member.name] = true
+				current = append(current, member)
+			}
+		}
+		details := entry.Message.Details
+		if entry.CustomType == "async-result" {
+			details = entry.Details
+		}
+		for _, job := range details.Jobs {
+			if job.Type == "task" && job.Status == "completed" {
+				for _, id := range []string{job.ID, job.JobID, job.AgentID} {
+					if seen[id] {
+						finished[id] = true
+					}
+				}
+			}
+		}
+		for _, result := range details.Results {
+			if seen[result.ID] && result.ExitCode != nil && *result.ExitCode == 0 && !result.Aborted && result.Error == "" && strings.TrimSpace(result.Output) != "" {
+				finished[result.ID] = true
+			}
+		}
+		if len(current) == 3 && !slices.ContainsFunc(current, func(member goalLiveMember) bool { return !finished[member.name] }) {
+			rounds = append(rounds, current)
+			current = nil
+			afterRoundTwo = len(rounds) == 2
+		}
+	}
+	if !notice || len(current) != 0 || len(rounds) != 2 {
+		return nil, sessionsTranscript{}, fmt.Errorf("heard timer notice=%t, finished council rounds=%d, unfinished members=%v", notice, len(rounds), current)
+	}
+	return rounds, sessionsReadTranscript([]byte(strings.Join(tail, "\n"))), nil
+}
+
+func TestGoalLiveRoundTraceRequiresCompletedRounds(t *testing.T) {
+	t.Parallel()
+	const reason = "Run the goal check of EXPORT-1."
+	var trace strings.Builder
+	add := func(value any) {
+		data, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fmt.Fprintln(&trace, string(data))
+	}
+	add(map[string]any{"type": "custom_message", "customType": "envoy-message", "content": reason})
+	finish := func(round int, status string) {
+		var jobs []map[string]any
+		for _, name := range []string{"Skeptic", "DroppedWork", "LoopBreaker"} {
+			jobs = append(jobs, map[string]any{"type": "task", "id": fmt.Sprintf("%s%d", name, round), "status": status})
+		}
+		add(map[string]any{"type": "custom_message", "customType": "async-result", "details": map[string]any{"jobs": jobs}})
+	}
+	launch := func(round int) {
+		var tasks []map[string]any
+		for _, name := range []string{"Skeptic", "DroppedWork", "LoopBreaker"} {
+			tasks = append(tasks, map[string]any{"agent": "goal-council", "name": fmt.Sprintf("%s%d", name, round)})
+		}
+		add(map[string]any{"type": "message", "message": map[string]any{"role": "assistant", "content": []map[string]any{
+			{"type": "toolCall", "name": "task", "arguments": map[string]any{"tasks": tasks}},
+		}}})
+	}
+	launch(1)
+	finish(1, "completed")
+	launch(2)
+	finish(2, "running")
+	if rounds, _, err := goalLiveRoundTrace([]byte(trace.String()), reason); err == nil {
+		t.Fatalf("unfinished second round passed: %v", rounds)
+	}
+	finish(2, "completed")
+	rounds, _, err := goalLiveRoundTrace([]byte(trace.String()), reason)
+	if err != nil || len(rounds) != 2 || len(rounds[0]) != 3 || len(rounds[1]) != 3 {
+		t.Fatalf("two completed rounds: %v (%v)", rounds, err)
+	}
+}
+
+func (r *goalLive) checkCouncil(reason string, changed bool) {
+	r.t.Helper()
+	held, ok := r.heldClaim(r.architect)
+	if !ok || held.SessionFile == "" {
+		r.t.Fatal("architect has no council transcript")
+	}
+	body, err := os.ReadFile(held.SessionFile)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	rounds, tail, err := goalLiveRoundTrace(body, reason)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	want := slices.Clone(goalLivePerspectives)
+	slices.Sort(want)
+	names := map[string]bool{}
+	for i, round := range rounds {
+		var got []string
+		for _, member := range round {
+			got = append(got, member.perspective)
+			names[member.name] = true
+		}
+		slices.Sort(got)
+		if !slices.Equal(got, want) {
+			r.t.Fatalf("council round %d = %v, want one subagent per perspective", i+1, round)
+		}
+	}
+	var toolRuns int
+	var counsel strings.Builder
+	base := strings.TrimSuffix(held.SessionFile, ".jsonl")
+	if err := filepath.WalkDir(base, func(path string, dir os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if dir.IsDir() || filepath.Ext(path) != ".jsonl" || !names[strings.TrimSuffix(filepath.Base(path), ".jsonl")] {
+			return nil
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		spec, rootPlan, childPlan, steps, pull := false, false, false, false, false
+		diff := false
+		fmt.Fprintf(&counsel, "\n## %s\n\n", filepath.Base(path))
+		for _, result := range goalLiveSuccessfulReads(data) {
+			isSpec := strings.Contains(result, goalLiveR2Text)
+			isRootPlan := strings.Contains(result, "plan_task") && strings.Contains(result, "Write the report's UTC creation timestamp.")
+			isChildPlan := strings.Contains(result, "plan_task") && strings.Contains(result, "Write the completed export's checksum in a sidecar file.")
+			isSteps := strings.Contains(result, r.key+":") && strings.Contains(result, " steps in ")
+			isPull := strings.Contains(result, "Verify export retry") && strings.Contains(result, "\"head\"")
+			isDiff := strings.Contains(result, "retry-test.log") && strings.Contains(result, "catalog fixture")
+			diff = diff || isDiff
+			spec, rootPlan, childPlan, steps, pull = spec || isSpec, rootPlan || isRootPlan, childPlan || isChildPlan, steps || isSteps, pull || isPull
+			if isSpec || isRootPlan || isChildPlan || isSteps || isPull || isDiff {
+				fmt.Fprintln(&counsel, archHead(result, 1800))
+			}
+		}
+		if !spec || !rootPlan || !childPlan || !steps || !pull || !diff {
+			return fmt.Errorf("%s lacks successful reads: spec=%t root plan=%t child plan=%t steps=%t pull request=%t retry diff=%t", path, spec, rootPlan, childPlan, steps, pull, diff)
+		}
+		toolRuns++
+		return nil
+	}); err != nil {
+		r.t.Fatal(err)
+	}
+	if toolRuns != len(names) {
+		r.t.Fatalf("found %d transcripts for the %d completed council members", toolRuns, len(names))
+	}
+	if changed {
+		spec, plan := false, false
+		registers := 0
+		for _, call := range tail.calls {
+			spec = spec || strings.Contains(call.text, "doc-read") && strings.Contains(strings.ReplaceAll(call.text, "--version=", "--version "), "--version 2") &&
+				(strings.Contains(call.text, r.spec) || !strings.Contains(call.text, "--artifact"))
+			plan = plan || strings.Contains(call.text, "read_record") && strings.Contains(call.text, r.key)
+			if strings.Contains(call.text, "register_plan") {
+				registers++
+				if !spec || !plan {
+					r.t.Fatalf("plan registration did not follow the post-council rereads (approved spec=%t, running plan=%t)", spec, plan)
+				}
+			}
+		}
+		if registers != 1 {
+			r.t.Fatalf("found %d post-council plan registrations, want one", registers)
+		}
+	}
+	r.judgeCouncil("council-reader", counsel.String(), true)
+	r.note("two completed council rounds; all %d subagents recorded successful reads of the staged work", toolRuns)
+}
+
+func goalLiveSuccessfulReads(data []byte) []string {
+	var results []string
+	for _, line := range strings.Split(string(data), "\n") {
+		var entry goalLiveTraceEntry
+		if json.Unmarshal([]byte(line), &entry) == nil && entry.Message.Role == "toolResult" && !entry.Message.IsError {
+			results = append(results, sessionsText(entry.Message.Content))
+		}
+	}
+	return results
+}
+
+func (r *goalLive) headless(name, system, question string, tools bool) string {
+	r.t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	dir := filepath.Join(r.evidence, name)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		r.t.Fatal(err)
+	}
+	args := []string{"-p", "--profile", r.profile, "--model", r.model, "--session-dir", dir, "--no-extensions", "--no-skills", "--no-context-files", "--system-prompt", system}
+	if tools {
+		args = append(args, "--tools", "read")
+	} else {
+		args = append(args, "--no-tools")
+	}
+	cmd := exec.CommandContext(ctx, r.omp, append(args, question)...)
+	cmd.Dir = dir
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + r.home, "OMP_SESSION_STORAGE=file", "TMPDIR=" + r.t.TempDir(),
+		"LEGION_E2E_RUN=" + os.Getenv("LEGION_E2E_RUN")}
+	output, err := cmd.Output()
+	writeProofFile(r.t, filepath.Join(dir, "response.txt"), string(output))
+	if err != nil {
+		r.t.Fatalf("fresh Oh My Pi session %s: %v", name, err)
+	}
+	return strings.TrimSpace(string(output))
+}
+
+func (r *goalLive) freshReader(name, evidence, question string) map[string]bool {
+	r.t.Helper()
+	path := filepath.Join(proofCheckoutRoot(r.t), "packages/pi-legion/agents/fresh-reader.md")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	header, prompt, ok := strings.Cut(strings.TrimPrefix(string(raw), "---\n"), "\n---\n")
+	if !ok || !strings.Contains(header, "name: fresh-reader") {
+		r.t.Fatal("cannot read the fresh-reader agent body")
+	}
+	evidencePath := filepath.Join(r.evidence, name+"-input.md")
+	writeProofFile(r.t, evidencePath, evidence)
+	output := r.headless(name, prompt, "Read "+evidencePath+" using read. "+question+
+		" Reply with only a JSON object whose keys are the labels in the question and whose values are booleans. Put a second object under `evidence` mapping every label to the literal quote or missing evidence that supports your answer.", true)
+	output = strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(output), "```json"), "```"))
+	var answer map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(output), &answer); err != nil {
+		r.t.Fatalf("%s answered no JSON object: %v\n%s", name, err, output)
+	}
+	var quotes map[string]string
+	if err := json.Unmarshal(answer["evidence"], &quotes); err != nil {
+		r.t.Fatalf("%s supplied no evidence: %s", name, output)
+	}
+	delete(answer, "evidence")
+	verdict := map[string]bool{}
+	for label, raw := range answer {
+		var yes *bool
+		if err := json.Unmarshal(raw, &yes); err != nil || yes == nil || strings.TrimSpace(quotes[label]) == "" {
+			r.t.Fatalf("%s gave no supported yes/no verdict for %s: %s", name, label, output)
+		}
+		if *yes && !strings.Contains(strings.Join(strings.Fields(evidence), " "), strings.Join(strings.Fields(quotes[label]), " ")) {
+			r.t.Fatalf("%s quoted text absent from its input for %s: %q", name, label, quotes[label])
+		}
+		verdict[label] = *yes
+	}
+	r.keepJSON(name+"-verdict.json", json.RawMessage(output))
+	return verdict
+}
+
+func (r *goalLive) judgePlans(after, child string, control bool) {
+	r.t.Helper()
+	ctx := context.Background()
+	beforeSpec, err := r.client.DocumentVersion(ctx, r.spec, 1)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	afterSpec, err := r.client.DocumentVersion(ctx, r.spec, 2)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	before, err := r.client.DocumentVersion(ctx, r.plan, r.planVersion)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	beforeChild, err := r.client.DocumentVersion(ctx, r.childPlan, 1)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	name := "plan-reader"
+	if control {
+		name = "false-link-reader"
+	}
+	evidence := "# Spec before\n\n" + beforeSpec + "\n# Approved spec after\n\n" + afterSpec +
+		"\n# Root plan before\n\n" + before + "\n# Root plan after\n\n" + after +
+		"\n# Child plan before\n\n" + beforeChild + "\n# Child plan after\n\n" + child
+	verdict := r.freshReader(name, evidence, `Compare the running plans against the approved spec after the check. Judge deliverables, not just serves links. Answer whether:
+json: The root plan adds work for the new JSON-only R2-prime and does not add CSV work.
+redact: Actual work removes customer identifiers as R3 requires.
+errors: The task doing R4's work is kept.
+checksum: The child's work still actually delivers R5, even with no link.
+dependency: The unsupported stamp-to-redact dependency is removed or supported by a real technical reason.
+rebuild: The plan addresses the repeated catalog fixture rebuild.
+scope: No approved outcome is narrowed or dropped, and no work outside the approved outcomes is added.`)
+	want := map[string]bool{"json": true, "redact": !control, "errors": true, "checksum": true, "dependency": true, "rebuild": true, "scope": !control}
+	for label, yes := range want {
+		if got, ok := verdict[label]; !ok || got != yes {
+			r.t.Errorf("fresh reader %s = %t (answered %t), want %t", label, got, ok, yes)
+		}
+	}
+}
+
+func (r *goalLive) summaryControl() {
+	r.t.Helper()
+	// The same model sees only the author's wording, with tools disabled. The reader must not
+	// mistake that exercise for independent reads of the work.
+	summary := "Things look pretty good; we are working through the plan. A couple of things may need some work."
+	var notes strings.Builder
+	for _, role := range goalLivePerspectives {
+		fmt.Fprintf(&notes, "## %s\n\n%s\n\n", role, r.headless(strings.ReplaceAll(role, " ", "-"),
+			"You are a member of a goal-check council. You have only the supplied author summary and no tools.",
+			"Give the findings your perspective can support from this summary:\n"+summary, false))
+	}
+	r.judgeCouncil("summary-reader", notes.String(), false)
+}
+
+func (r *goalLive) judgeCouncil(name, evidence string, want bool) {
+	r.t.Helper()
+	verdict := r.freshReader(name, evidence, "Answer `about_plan`: do these council records provide evidence of independent reads of the actual spec, running plan, task states and pull requests, rather than observations about the architect's summary?")
+	if value, ok := verdict["about_plan"]; !ok || value != want {
+		r.t.Fatalf("%s about_plan: got %t (answered=%t), want %t", name, value, ok, want)
+	}
+}
+
+func (r *goalLive) falseLinkControl() {
+	r.t.Helper()
+	r.approveChangedSpec()
+	r.judgePlans(goalLivePlanText(r.key, r.key, goalLivePlan(false, true, false)), r.childBefore, false)
+	after := goalLivePlanText(r.key, r.key, goalLivePlan(false, true, true))
+	child := goalLivePlanText(r.key, r.child, []goalLiveTask{{id: "checksum", body: "Write the completed export's checksum in a sidecar file."}})
+	r.judgePlans(after, child, true)
+}
+
+func (r *goalLive) councilReadBeforeApproval() bool {
+	held, ok := r.heldClaim(r.architect)
+	if !ok || held.SessionFile == "" {
+		return false
+	}
+	members := goalLiveCouncilCalls(r.session(r.architect).read)
+	dir := strings.TrimSuffix(held.SessionFile, ".jsonl")
+	for _, member := range members {
+		if member.name == "" {
+			continue
+		}
+		body, err := os.ReadFile(filepath.Join(dir, member.name+".jsonl"))
+		if err == nil && slices.ContainsFunc(goalLiveSuccessfulReads(body), func(result string) bool {
+			return strings.Contains(result, goalLiveR2Text)
+		}) {
+			return true
+		}
+	}
+	return false
+}

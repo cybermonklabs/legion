@@ -1215,6 +1215,10 @@
     {
       "script": "with-managed-settings.sh",
       "needs": "a host whose kernel grants an unprivileged user and mount namespace (unshare -rm), and a command to run in it; it is a harness another proof runs, not a proof of its own, and it judges nothing"
+    },
+    {
+      "script": "goal-check-live.sh",
+      "needs": "a scratch Legion rig with loopback PostgreSQL and pgvector, the pinned Oh My Pi, and a real model gateway for the architect, council and independent reader; --stage-only seeds the fixtures without making a model call"
     }
   ]
 }
