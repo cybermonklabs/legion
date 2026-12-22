@@ -217,11 +217,12 @@ theorem checkedCloseCanCommit : ∃ after,
   refine ⟨_, .answerStatus (closeWaiting .holds) closeId closeRequest .committed rfl rfl
     ⟨rfl, fun _ => ?_⟩, rfl⟩
   intro k v recorded
-  change (if (0, k) = (0, 0) then some CheckState.holds else none) = some v at recorded
-  by_cases same : (0, k) = (0, 0)
-  · rw [if_pos same] at recorded
+  by_cases zero : k = 0
+  · subst k
     exact (Option.some.inj recorded).symm
-  · rw [if_neg same] at recorded
+  · have empty : (closeWaiting .holds).dispatch.checks (closeRequest.issue, k) = none := by
+      simp [closeWaiting, closeRequest, put, zero]
+    rw [empty] at recorded
     cases recorded
 
 theorem staleCheckRequiresRefusal : ∀ after,

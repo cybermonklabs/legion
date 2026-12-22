@@ -2,6 +2,7 @@ import Engine.Ownership
 import Engine.Witness
 import Engine.Stalls
 import Engine.TimerWitness
+import Engine.RulesV3
 
 #print axioms Engine.singleOwnership
 #print axioms Engine.progressFalse
@@ -24,3 +25,7 @@ import Engine.TimerWitness
 #print axioms Engine.keptWorkerCycle
 #print axioms Engine.keptWorkerNeverResolves
 #print axioms Engine.stalledNoticeControls
+#print axioms Engine.V3.grantPrecedesFirstTurn
+#print axioms Engine.V3.staleAdmissionAndSessionRejected
+#print axioms Engine.V3.stableWorkRequestControls
+#print axioms Engine.V3.slotAndEarlyAnswerControls
