@@ -1,0 +1,155 @@
+package workflow
+
+import "github.com/sjawhar/legion/daemon/internal/core"
+
+// S5 (INFRA-3570): the core decides the take of a merge GitHub already made, of the pull request the
+// task's own run selected, at each door that can reach it: the move into merging (enterReady), the
+// engine's observation of the merge (merge, merge_batch) and the core's recheck of a task at its
+// merge place (merge_recheck). It also orders the early own merge notice and the implementing gate
+// of an own merge observed while its task stands outside its merge.
+
+// pullRequestStep is Step at a pull_request event: the implementing gate's own event (Cause ""), or
+// the decision of a merge cause. merge_entry, the engine's handed merge entry, decides nothing here
+// until the entry doors' carriers land (start_entered_merge, record_made_merge).
+func pullRequestStep(s State, at core.Time, p PullRequestEvent) (State, []Effect) {
+	switch p.Cause {
+	case CauseMerge, CauseMergeBatch, CauseMergeBatchRound:
+		return mergeObserved(s, at, p)
+	case CauseMergeRecheck:
+		return mergeRecheck(s, at, p)
+	case CauseMergeEntry:
+		return s, nil
+	}
+	return pullRequestEvent(s, at, p)
+}
+
+// selectedPull is the pull request t's merge reads: the selection of the run at t's present place
+// where the loader knows it (DepartingPull, its recorded absence among them), else t's own
+// branch-ranked pull request. A move into merging carries the departing run's selection; a task
+// standing at its merge reads its merge run's.
+func selectedPull(t Task) MergeEntryPull {
+	if t.DepartingPull.Known {
+		return t.DepartingPull
+	}
+	return MergeEntryPull{Key: PullRequestKey{Repo: t.PullRepo, Number: t.PullNumber}, State: t.PullState,
+		MergedIntoIssueBase: t.PullMergedIntoIssueBase}
+}
+
+// mergedToMain says whether m names a pull request, by a repository and a positive number, merged to
+// main: merged, and not into another issue's branch.
+func (m MergeEntryPull) mergedToMain() bool {
+	return m.Key.Repo != "" && m.Key.Number > 0 && m.State == PullRequestMerged && !m.MergedIntoIssueBase
+}
+
+// mergePlaceOf is t's merge step where t stands at it: running there, or held there for a cause other
+// than its children (a stopped worker, a failed claim). A parent held before its retro, a hold at no
+// known place and a task verifying or done stand at no merge place.
+func mergePlaceOf(t Task) (LineStep, bool) {
+	step, ok := stepAt(t, t.At)
+	return step, ok && step.Phase == Merging && (t.State == TaskRunning || t.State == TaskHeld)
+}
+
+// openRunAt is the run of task's step at place for role that the record holds open, the newest by
+// generation and then entry.
+func openRunAt(s State, task string, place int64, role string) (OpenRun, bool) {
+	var found OpenRun
+	open := false
+	for _, r := range s.OpenRuns {
+		if r.Task == task && r.Place == place && r.Role == role &&
+			(!open || r.Generation > found.Generation || r.Generation == found.Generation && r.Entry > found.Entry) {
+			found, open = r, true
+		}
+	}
+	return found, open
+}
+
+// standAtMerge decides, for the task at ti standing at its merge step, the merge its run selected:
+// takeStanding where takesMergeAtMove; else, where CloseHeld holds the close of a selected merge to
+// main, tell_close_holds has the runner tell the owner what holds it.
+func (st *stepping) standAtMerge(ti int, step LineStep) {
+	t := st.s.Tasks[ti]
+	merge := selectedPull(t)
+	switch {
+	case takesMergeAtMove(st.s, t):
+		st.takeStanding(ti, step)
+	case st.s.CloseHeld && merge.mergedToMain():
+		st.emit(Effect{Kind: EffectTellCloseHolds, Merge: merge.Key})
+	}
+}
+
+// takeStanding takes, at the merge step where the task at ti already stands, the merge its run
+// selected: the merger's task still owed there is withdrawn as its run's end, and take_merge names
+// the merge run the record holds open there (its claim, entry and generation), else the step's
+// claim. It raises no entry and starts nothing; the runner writes the run's end.
+func (st *stepping) takeStanding(ti int, step LineStep) {
+	t := st.s.Tasks[ti]
+	rec := StepRecord{Task: t.ID, Place: t.At, Role: step.Role, Claim: claimOf(st.s, t, t.At)}
+	if run, open := openRunAt(st.s, t.ID, t.At, step.Role); open {
+		rec.Claim, rec.Entry, rec.Generation = run.Claim, run.Entry, run.Generation
+	}
+	st.mootOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == t.At && o.Role == step.Role }, core.RunEnd)
+	st.takeMerge(st.s.Tasks[ti], step, rec, selectedPull(t).Key, Notice{})
+}
+
+// mergeObserved is Step at the engine's observation of a merge: merge outside a batch, merge_batch at
+// a batch's trigger, merge_batch_round at its flush. Where the event's task stands at its merge
+// place, only the merge of the pull request its merge run selected, matched by repository and
+// number, is decided there (standAtMerge), with no notice or gate; any other is no
+// observation of that task's merge. Elsewhere the merge is an early one (earlyOwnMerge).
+func mergeObserved(s State, at core.Time, p PullRequestEvent) (State, []Effect) {
+	if ti, found := taskIndex(s.Tasks, p.Task); found && p.Cause != CauseMergeBatchRound {
+		if step, standsAt := mergePlaceOf(s.Tasks[ti]); standsAt {
+			st := &stepping{s: s, at: at}
+			if selectedPull(s.Tasks[ti]).Key == (PullRequestKey{Repo: p.PullRequest.Repo, Number: p.PullRequest.Number}) {
+				st.standAtMerge(ti, step)
+			}
+			return st.s, st.effects
+		}
+	}
+	return earlyOwnMerge(s, at, p)
+}
+
+// mergeRecheck is Step at the core's recheck of the event's task at its merge place (merge_recheck):
+// the merge its merge run selected, whatever pull request the event carries, decided as an
+// observation of it would be (standAtMerge). A task at no merge place is not rechecked. A recheck
+// has no implementing gate or notice.
+func mergeRecheck(s State, at core.Time, p PullRequestEvent) (State, []Effect) {
+	st := &stepping{s: s, at: at}
+	if ti, found := taskIndex(s.Tasks, p.Task); found {
+		if step, standsAt := mergePlaceOf(s.Tasks[ti]); standsAt {
+			st.standAtMerge(ti, step)
+		}
+	}
+	return st.s, st.effects
+}
+
+// earlyOwnMerge is the merge to main of the task's own pull request (the one the gate selected,
+// State.PullRequest, by repository and number) observed while the task stands outside its merge
+// place, done among them. Outside a batch (merge) it applies the implementing gate (pullRequestEvent,
+// which moves a held implementation on), then tells the owner (pr-merged, naming MergeNoticePhase,
+// the phase before the gate). At a batch's trigger (merge_batch) it only tells; the batch's flush
+// (merge_batch_round) applies the gate and tells nothing. A merge into another issue's branch tells
+// nothing: outside a batch it reaches the implementing gate alone.
+func earlyOwnMerge(s State, at core.Time, p PullRequestEvent) (State, []Effect) {
+	ti, found := taskIndex(s.Tasks, p.Task)
+	pr := p.PullRequest
+	if !found || pr.Repo == "" || pr.Number <= 0 || pr.State != PullRequestMerged || !s.OwnsPullRequest(pr) {
+		return s, nil
+	}
+	if pr.MergedIntoIssueBase {
+		if p.Cause == CauseMerge {
+			return pullRequestEvent(s, at, p)
+		}
+		return s, nil
+	}
+	t := s.Tasks[ti]
+	st := &stepping{s: s, at: at}
+	if p.Cause != CauseMergeBatch {
+		st.s, st.effects = pullRequestEvent(s, at, p)
+	}
+	if p.Cause != CauseMergeBatchRound {
+		st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: s.Owner, Kind: NoticePullRequestMerged, Task: t.ID, Role: Architect,
+			Why: earlyMergeWords(pr, s.Issue, t.ID, t.MergeNoticePhase)}})
+	}
+	return st.s, st.effects
+}

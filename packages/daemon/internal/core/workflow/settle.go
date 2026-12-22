@@ -328,7 +328,8 @@ func (st *stepping) releaseHeldRetro() {
 			st.holdRetro(ti, t, hold, Notice{})
 			continue
 		}
-		t.State, t.RetroHeldMovedBack = TaskRunning, false
+		// S5: a held release ranks its merge afresh, so the departing run's selection does not carry.
+		t.State, t.RetroHeldMovedBack, t.DepartingPull = TaskRunning, false, MergeEntryPull{}
 		st.s.Tasks = putTask(st.s.Tasks, ti, t)
 		st.s.MovedAt = st.at
 		st.enter(t, false, lastReport(st.s, t), "", Notice{})

@@ -207,23 +207,30 @@ func ATaskVerifies(tasks []Task) bool {
 	return aTaskVerifies(tasks)
 }
 
-// onMainByOwnPullRequest says whether t's work reached main by its own pull request having merged
-// to main, whoever merged it: merged (PullState), and not into another issue's branch
+// onMainByOwnPullRequest says whether t's work reached main by its own branch-ranked pull request
+// having merged to main, whoever merged it: merged (PullState), and not into another issue's branch
 // (PullMergedIntoIssueBase), which is no merge of the task's work (the spec's R24 at v105). It is
-// one of the two ways work reaches main (onMain), and the one the move into a merge reads
-// (takesMergeAtMove), since that move takes the task's own pull request's merge.
+// one of the ways work reaches main (onMain). The take of a merge reads the selected pull request
+// instead (takesMergeAtMove), which this one is only where the loader knows no selection.
 func onMainByOwnPullRequest(t Task) bool {
 	return t.PullState == PullRequestMerged && !t.PullMergedIntoIssueBase
 }
 
-// onMain says whether t's work is already on main, by either way R7 names ("it merged by itself, or
+// takenOwnMerge says whether t took the merge of a pull request its run selected (TakenMerge names
+// one, by a repository and a positive number): S5's witness that the task's work is on main after
+// its branch ranks another row (INFRA-3570).
+func takenOwnMerge(t Task) bool {
+	return t.TakenMerge.Repo != "" && t.TakenMerge.Number > 0
+}
+
+// onMain says whether t's work is already on main, by each way R7 names ("it merged by itself, or
 // a person merged it outside Legion's merge"): its own pull request merged to main
-// (onMainByOwnPullRequest), or its last passed head is an ancestor of the head of the issue's base
-// branch (PassedHeadOnMain, the fact the loader reads with each task). Every rule of merged work
-// reads this one fact (LEGION's decisions of 2026-12-17 23:45Z and 2026-12-18 00:51Z and 03:00Z,
-// INFRA-3570).
+// (onMainByOwnPullRequest), its last passed head is an ancestor of the head of the issue's base
+// branch (PassedHeadOnMain, the fact the loader reads with each task), or it took its selected
+// pull request's merge (takenOwnMerge). Every rule of merged work reads this one fact (LEGION's
+// decisions of 2026-12-17 23:45Z and 2026-12-18 00:51Z and 03:00Z, INFRA-3570); no take reads it.
 func onMain(t Task) bool {
-	return onMainByOwnPullRequest(t) || t.PassedHeadOnMain
+	return onMainByOwnPullRequest(t) || t.PassedHeadOnMain || takenOwnMerge(t)
 }
 
 // revocable says whether a failure sends input t back to its last implementation step: its steps
