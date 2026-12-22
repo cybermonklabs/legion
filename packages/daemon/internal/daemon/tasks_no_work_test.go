@@ -21,13 +21,14 @@ import (
 )
 
 // The plan `acceptance:owner` alone is taken, and its owner's sign-off finishes the issue with no
-// pull request: the issue waits in verifying for the checks of its goal, with no merger started,
-// no retro started, no pull request in the record, no production check opened although the project
-// runs one (`production_check: tester`), and a close-waits notice that says no pull request
-// merged; its close on its checks then puts it at done. The fault it catches on the release before
-// is the refusal of the plan at register_plan; past it, a task that merges with nothing to merge
-// (a merger and a retro started on no pull request) and a close that waits for ever for the
-// production check of a merge never made.
+// pull request: the issue waits in verifying for the checks of its goal,
+// with no merger started, no retro started, no pull request in the record and no production check
+// opened although the project runs one (`production_check: tester`); its close on its checks then
+// puts it at done. The words of its close-waits notice are workflow's
+// TestTheCloseWaitsWordsOfAnIssueWithNoMergeSayNoPullRequestMerged. The fault it catches on the
+// release before is the refusal of the plan at register_plan; past it, a task that merges with
+// nothing to merge (a merger and a retro started on no pull request) and a close that waits for
+// ever for the production check of a merge never made.
 func TestRegisteredAcceptanceOnlyPlanFinishesWithoutAPullRequest(t *testing.T) {
 	t.Parallel()
 	r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1,
@@ -53,11 +54,6 @@ func TestRegisteredAcceptanceOnlyPlanFinishesWithoutAPullRequest(t *testing.T) {
 	}
 	if pulls != 0 {
 		t.Errorf("%s's record holds %d pull requests, want none", r.key, pulls)
-	}
-	// The outbox drops a notice once it is delivered; outbox_written keeps each row written.
-	waits := noticesIn(t, r.st.Pool(), "outbox_written", r.key, "close-waits")
-	if len(waits) != 1 || !strings.Contains(waits[0].Reason, "no pull request merged") {
-		t.Errorf("%s's close-waits notices are %+v, want one saying that no pull request merged", r.key, waits)
 	}
 	if r.checkOpened() {
 		t.Errorf("%s has a production check, want none: it made no merge", r.key)

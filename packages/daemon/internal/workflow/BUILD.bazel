@@ -224,6 +224,7 @@ go_test(
         "close_test.go",
         "close_wait_failed_read_test.go",
         "close_wait_test.go",
+        "close_waits_reason_test.go",
         "closed_check_failed_test.go",
         "closed_unmerged_test.go",
         "completion_entry_test.go",
