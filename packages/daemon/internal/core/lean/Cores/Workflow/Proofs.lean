@@ -6513,10 +6513,10 @@ theorem Al.atRun_fst {st : Stepping} {s' : State} {t : Task} (h : Al L st) :
     · exact h
     · exact al_emit h
 
-/-- The notice of a stall at the merge's gate (`tellGateStalled`) writes a told record and emits the notice, or nothing
-where that record stands. -/
-theorem Al.tellGateStalled {st : Stepping} {t : Task} (h : Al L st) : Al L (tellGateStalled st t) := by
-  unfold Workflow.tellGateStalled
+/-- The tell of a stall at the merge's gate (`tellGateNotice`), whichever notice it is handed, writes a told record and
+emits that notice, or nothing where that record stands. -/
+theorem Al.tellGateNotice {st : Stepping} {t : Task} {n : Notice} (h : Al L st) : Al L (tellGateNotice st t n) := by
+  unfold Workflow.tellGateNotice
   dsimp only [Id.run, pure, bind]
   split
   · exact h
@@ -6524,16 +6524,14 @@ theorem Al.tellGateStalled {st : Stepping} {t : Task} (h : Al L st) : Al L (tell
     unfold Al at h ⊢
     exact h
 
-/-- The notice of the work a blocked join lacks (`tellGateWorkStalled`) writes a told record and emits the notice, or
-nothing where that record stands. -/
-theorem Al.tellGateWorkStalled {st : Stepping} {t : Task} (h : Al L st) : Al L (tellGateWorkStalled st t) := by
-  unfold Workflow.tellGateWorkStalled
-  dsimp only [Id.run, pure, bind]
-  split
-  · exact h
-  · apply al_emit
-    unfold Al at h ⊢
-    exact h
+/-- The notice of a stall at the merge's gate (`tellGateStalled`): `tellGateNotice` with the stall's notice. -/
+theorem Al.tellGateStalled {st : Stepping} {t : Task} (h : Al L st) : Al L (tellGateStalled st t) :=
+  Al.tellGateNotice h
+
+/-- The notice of the work a blocked join lacks (`tellGateWorkStalled`): `tellGateNotice` with the notice of that
+work. -/
+theorem Al.tellGateWorkStalled {st : Stepping} {t : Task} (h : Al L st) : Al L (tellGateWorkStalled st t) :=
+  Al.tellGateNotice h
 
 theorem Al.keepAttestations {st : Stepping} {ti : Nat} {r : Report} {kept : List Attestation} (h : Al L st) :
     Al L (keepAttestations st ti r kept) := by

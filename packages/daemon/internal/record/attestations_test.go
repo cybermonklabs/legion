@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -326,12 +327,12 @@ func TestGateSnapshotSurvivesPersistedCoverageReplacement(t *testing.T) {
 	gen := issue.Generation
 	v, tasks, steps := ownersPlan(planIssue, gen, 1, planOwner, planGivenAt)
 	old := map[string]string{
-		"b":                             "old-coverage",
-		"head:a":                        "old-head",
-		"attestation:b:test:1":          "old-attestation",
-		"gate-join:@head":               "task-head",
-		"gate-join:@generation":         "3",
-		"gate-join:b":                   "captured-work",
+		"b":                              "old-coverage",
+		"head:a":                         "old-head",
+		"attestation:b:test:1":           "old-attestation",
+		"gate-join:@head":                "task-head",
+		"gate-join:@generation":          "3",
+		"gate-join:b":                    "captured-work",
 		"gate-join:attestation:b:test:1": attestedHead,
 		"gate-need:attestation:b:test:1": attestedHead,
 	}
@@ -360,13 +361,13 @@ func TestGateSnapshotSurvivesPersistedCoverageReplacement(t *testing.T) {
 			t.Fatal("persisted plan has no task a")
 		}
 		want := map[string]string{
-			"b":                             "new-coverage",
-			"head:a":                        "new-head",
-			"read:a":                        "new-digest",
-			"attestation:b:test:1":          "new-attestation",
-			"gate-join:@head":               "task-head",
-			"gate-join:@generation":         "3",
-			"gate-join:b":                   "captured-work",
+			"b":                              "new-coverage",
+			"head:a":                         "new-head",
+			"read:a":                         "new-digest",
+			"attestation:b:test:1":           "new-attestation",
+			"gate-join:@head":                "task-head",
+			"gate-join:@generation":          "3",
+			"gate-join:b":                    "captured-work",
 			"gate-join:attestation:b:test:1": attestedHead,
 			"gate-need:attestation:b:test:1": attestedHead,
 		}
@@ -495,10 +496,10 @@ func TestGateJoinSnapshotReplacesInputsAndCanReturnToEarlierHeads(t *testing.T) 
 func TestEmptyGateSnapshotClearsEarlierCapturedInputs(t *testing.T) {
 	t.Parallel()
 	joined := map[string]string{
-		"a":                             "coverage",
-		"gate-join:@head":               "old-head",
-		"gate-join:@generation":         "2",
-		"gate-join:a":                   "old-work",
+		"a":                              "coverage",
+		"gate-join:@head":                "old-head",
+		"gate-join:@generation":          "2",
+		"gate-join:a":                    "old-work",
 		"gate-join:attestation:a:test:1": "1111111111111111111111111111111111111111",
 		"gate-need:attestation:a:test:1": "1111111111111111111111111111111111111111",
 	}
@@ -515,6 +516,85 @@ func TestEmptyGateSnapshotClearsEarlierCapturedInputs(t *testing.T) {
 	}
 	if got, want := SetGateJoinSnapshot(nil, nil, "first-head", 3), map[string]string{"gate-join:@head": "first-head", "gate-join:@generation": "3"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("initial empty snapshot = %v, want %v", got, want)
+	}
+}
+
+func TestGateSnapshotMarkerConversion(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		stored map[string]string
+		want   GateSnapshot
+	}{
+		{"absent", map[string]string{"work": "coverage"}, GateSnapshot{}},
+		{"empty head and inputs", map[string]string{"gate-join:@head": "", "gate-join:@generation": "0"},
+			GateSnapshot{Present: true, Generation: 0, Compared: map[string]string{}, Needed: map[string]string{}}},
+		{"empty head with inputs", map[string]string{"gate-join:@head": "", "gate-join:@generation": "7",
+			"gate-join:attestation:a:t:1": "head", "gate-need:attestation:a:t:1": "head"},
+			GateSnapshot{Present: true, Generation: 7, Compared: map[string]string{"attestation:a:t:1": "head"},
+				Needed: map[string]string{"attestation:a:t:1": "head"}}},
+		{"partial coverage", map[string]string{"gate-join:@head": "task", "gate-join:@generation": "7",
+			"gate-join:work": "work-head", "gate-join:attestation:a:t:1": "covered",
+			"gate-join:attestation:b:t:1": "missing", "gate-need:attestation:b:t:1": "missing"},
+			GateSnapshot{Present: true, Head: "task", Generation: 7,
+				Compared: map[string]string{"work": "work-head", "attestation:a:t:1": "covered", "attestation:b:t:1": "missing"},
+				Needed:   map[string]string{"attestation:b:t:1": "missing"}}},
+		{"all attestation heads needed", map[string]string{"gate-join:@head": "task", "gate-join:@generation": "7",
+			"gate-join:work": "work-head", "gate-join:attestation:a:t:1": "first",
+			"gate-join:attestation:b:t:1": "second", "gate-need:attestation:a:t:1": "first",
+			"gate-need:attestation:b:t:1": "second"},
+			GateSnapshot{Present: true, Head: "task", Generation: 7,
+				Compared: map[string]string{"work": "work-head", "attestation:a:t:1": "first", "attestation:b:t:1": "second"},
+				Needed:   map[string]string{"attestation:a:t:1": "first", "attestation:b:t:1": "second"}}},
+		{"all attestation heads covered", map[string]string{"gate-join:@head": "task", "gate-join:@generation": "7",
+			"gate-join:attestation:a:t:1": "first"},
+			GateSnapshot{Present: true, Head: "task", Generation: 7,
+				Compared: map[string]string{"attestation:a:t:1": "first"}, Needed: map[string]string{}}},
+		{"task work and attestation keys", map[string]string{"gate-join:@head": "task", "gate-join:@generation": "7",
+			"gate-join:upstream-1": "work", "gate-join:work:upstream-1": "joined",
+			"gate-join:attestation:upstream-1:reviewer:2": "attested",
+			"gate-need:attestation:upstream-1:reviewer:2": "attested"},
+			GateSnapshot{Present: true, Head: "task", Generation: 7,
+				Compared: map[string]string{"upstream-1": "work", "work:upstream-1": "joined",
+					"attestation:upstream-1:reviewer:2": "attested"},
+				Needed: map[string]string{"attestation:upstream-1:reviewer:2": "attested"}}},
+		{"missing head", map[string]string{"gate-join:@generation": "7"}, GateSnapshot{}},
+		{"missing generation", map[string]string{"gate-join:@head": "task"}, GateSnapshot{}},
+		{"malformed generation", map[string]string{"gate-join:@head": "task", "gate-join:@generation": "x"}, GateSnapshot{}},
+		{"noncanonical generation", map[string]string{"gate-join:@head": "task", "gate-join:@generation": "07"}, GateSnapshot{}},
+		{"negative generation", map[string]string{"gate-join:@head": "task", "gate-join:@generation": "-1"}, GateSnapshot{}},
+		{"overflow generation", map[string]string{"gate-join:@head": "task", "gate-join:@generation": "9223372036854775808"}, GateSnapshot{}},
+		{"unknown reserved marker", map[string]string{"gate-join:@head": "task", "gate-join:@generation": "7",
+			"gate-join:@bogus": "value"}, GateSnapshot{}},
+		{"empty compared key", map[string]string{"gate-join:@head": "task", "gate-join:@generation": "7",
+			"gate-join:": "value"}, GateSnapshot{}},
+		{"uncaptured needed head", map[string]string{"gate-join:@head": "task", "gate-join:@generation": "7",
+			"gate-need:attestation:a:t:1": "head"}, GateSnapshot{}},
+		{"mismatched needed head", map[string]string{"gate-join:@head": "task", "gate-join:@generation": "7",
+			"gate-join:attestation:a:t:1": "a", "gate-need:attestation:a:t:1": "b"}, GateSnapshot{}},
+		{"non-attestation needed", map[string]string{"gate-join:@head": "task", "gate-join:@generation": "7",
+			"gate-join:work": "a", "gate-need:work": "a"}, GateSnapshot{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			coverage, got := SplitGateSnapshot(tc.stored)
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("decoded snapshot = %#v, want %#v", got, tc.want)
+			}
+			for key := range coverage {
+				if strings.HasPrefix(key, "gate-join:") || strings.HasPrefix(key, "gate-need:") {
+					t.Fatalf("reserved marker %q was returned as coverage", key)
+				}
+			}
+			if !tc.want.Present {
+				if _, _, present := GateJoinSnapshot(tc.stored); present || GateJoinGenerationMatches(tc.stored, 7) || len(GateJoinHeads(tc.stored)) != 0 {
+					t.Fatalf("malformed capture remained visible through the record helpers: %v", tc.stored)
+				}
+			}
+			if tc.want.Present {
+				if encoded := PutGateSnapshot(coverage, got); !reflect.DeepEqual(encoded, tc.stored) {
+					t.Fatalf("re-encoded markers = %v, want %v", encoded, tc.stored)
+				}
+			}
+		})
 	}
 }
 
@@ -597,6 +677,12 @@ func TestGateJoinHeadsKeepsOnlyFullCommitIDs(t *testing.T) {
 		"gate-need:attestation:space:t:1":   " 123456789abcdef0123456789abcdef01234567",
 		"gate-need:attestation:newline:t:1": "0123456789abcdef0123456789abcdef0123456\n",
 		"gate-need:attestation:empty:t:1":   "",
+	}
+	joined["gate-join:@head"], joined["gate-join:@generation"] = "task", "3"
+	for key, head := range joined {
+		if strings.HasPrefix(key, "gate-need:") {
+			joined["gate-join:"+strings.TrimPrefix(key, "gate-need:")] = head
+		}
 	}
 	want := map[string]string{"attestation:a:test:1": sha1, "attestation:b:review:2": sha256}
 	if got := GateJoinHeads(joined); !reflect.DeepEqual(got, want) {

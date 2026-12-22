@@ -871,14 +871,17 @@ func (c Core) join(ctx context.Context, tx pgx.Tx, subject string, j workflow.Jo
 		return err
 	}
 	var heads map[string]string
-	if len(j.Snapshot) != 0 {
-		snapshot := headsOf(j.Snapshot)
+	if j.Snapshot.Present {
+		snapshot, err := recordGateSnapshot(j.Snapshot)
+		if err != nil {
+			return fmt.Errorf("gate join snapshot for %s: %w", j.Task, err)
+		}
 		stored, err := c.store.Plan(ctx, tx, subject, issue.Generation)
 		if err != nil {
 			return err
 		}
 		task, ok := stored.TaskOf(j.Task)
-		if !ok || task.StepWait != record.StepWaitJoin || task.JoinAttempt != int(j.Attempt) || task.JoinedHead != j.Head {
+		if !ok || task.StepWait != record.StepWaitJoin || task.JoinAttempt != int(j.Attempt) || task.JoinedHead != snapshot.Head {
 			return fmt.Errorf("gate join snapshot for %s attempt %d no longer names its waiting task", j.Task, j.Attempt)
 		}
 		evidence, err := c.store.Attestations(ctx, tx, subject, issue.Generation)
@@ -886,36 +889,19 @@ func (c Core) join(ctx context.Context, tx pgx.Tx, subject string, j workflow.Jo
 			return err
 		}
 		expected, ready := stored.ReadInputs(j.Task, evidence)
-		captured, head, present := record.GateJoinSnapshot(snapshot)
-		if !ready || !present || head != j.Head || !record.GateJoinGenerationMatches(snapshot, issue.Generation) || !maps.Equal(captured, expected) {
+		if !ready || snapshot.Generation != int64(issue.Generation) || !maps.Equal(snapshot.Compared, expected) {
 			return fmt.Errorf("gate join snapshot for %s attempt %d no longer names its inputs", j.Task, j.Attempt)
 		}
-		for key, value := range snapshot {
-			switch {
-			case strings.HasPrefix(key, record.GateJoinPrefix):
-			case strings.HasPrefix(key, record.GateNeedPrefix):
-				input := strings.TrimPrefix(key, record.GateNeedPrefix)
-				if !strings.HasPrefix(input, "attestation:") || captured[input] != value {
-					return fmt.Errorf("gate join snapshot for %s has an uncaptured attestation input", j.Task)
-				}
-			default:
-				return fmt.Errorf("gate join snapshot for %s contains non-snapshot input %q", j.Task, key)
+		for key, value := range snapshot.Needed {
+			if captured, ok := snapshot.Compared[key]; !strings.HasPrefix(key, "attestation:") || !ok || captured != value {
+				return fmt.Errorf("gate join snapshot for %s has an uncaptured attestation input", j.Task)
 			}
 		}
-		joined := task.JoinedInputs
-		if joined == nil {
-			joined = make(map[string]string, len(snapshot))
-		}
-		for key := range joined {
-			if strings.HasPrefix(key, record.GateJoinPrefix) || strings.HasPrefix(key, record.GateNeedPrefix) {
-				delete(joined, key)
-			}
-		}
-		maps.Copy(joined, snapshot)
-		if err := c.store.SetJoinedHeads(ctx, tx, issue.Key, issue.Generation, j.Task, j.Head, joined); err != nil {
+		joined := record.PutGateSnapshot(task.JoinedInputs, snapshot)
+		if err := c.store.SetJoinedHeads(ctx, tx, issue.Key, issue.Generation, j.Task, snapshot.Head, joined); err != nil {
 			return err
 		}
-		heads = record.GateJoinHeads(snapshot)
+		heads = record.GateJoinHeads(joined)
 	}
 	if err := c.flow.Enqueue(ctx, tx, subject, record.TaskBranch{Generation: issue.Generation, Task: j.Task, Attempt: int(j.Attempt), Heads: heads}); err != nil {
 		return err

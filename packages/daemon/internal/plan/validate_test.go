@@ -1331,7 +1331,7 @@ func wholePrefixAtMost(text string, limit int) (string, bool) {
 func TestFromBlocksHoldsATaskIDToDispatchsForm(t *testing.T) {
 	for _, id := range []string{"a", "0", "default", "a-b", "01a1edce-23dd-726e-b804-626dd5bb3957",
 		strings.Repeat("a", steprecord.TaskIDMax), strings.Repeat("a", steprecord.TaskIDMax+1),
-		"a.b", "A", "-a", "a b", "a_b", ""} {
+		"a.b", "A", "-a", "a b", "a_b", "@head", "@generation", "@bogus", ""} {
 		t.Run(fmt.Sprintf("%.32q of %d bytes", id, len(id)), func(t *testing.T) {
 			_, err := FromBlocks("plan-md", planDocument, 1, []Block{taskNeeding(id)})
 			if want := steprecord.TaskIDHolds(id); want != (err == nil) {

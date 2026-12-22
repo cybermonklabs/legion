@@ -79,14 +79,14 @@ theorem quiet_queue (st : Stepping) (s : State) (T : Task) : Quiet st (queueAtte
 
 /-- Each stall writer either returns before writing its marker, or appends its own notice with the marker write. -/
 private theorem quiet_tellGateStalled (st : Stepping) (t : Task) : Quiet st (tellGateStalled st t) := by
-  unfold tellGateStalled
+  unfold tellGateStalled tellGateNotice
   dsimp only [Id.run, pure, bind]
   split
   · exact Quiet.refl st
   · exact quiet_emit st _ _ rfl
 
 private theorem quiet_tellGateWorkStalled (st : Stepping) (t : Task) : Quiet st (tellGateWorkStalled st t) := by
-  unfold tellGateWorkStalled
+  unfold tellGateWorkStalled tellGateNotice
   dsimp only [Id.run, pure, bind]
   split
   · exact Quiet.refl st

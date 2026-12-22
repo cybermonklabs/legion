@@ -230,7 +230,7 @@ def changedGateTask : Task :=
     wait := WaitAttestation,
     joinedInputs := [{ key := "attestation:w:v:1", head := "new" }, { key := "head:t", head := "h" },
       { key := "v", head := "hv" }, { key := "w", head := "hw" }],
-    gateSnapshot := [{ key := gateNeedPrefix ++ "attestation:w:v:1", head := "old" }],
+    gateSnapshot := { needed := [{ key := "attestation:w:v:1", head := "old" }] },
     readCompared := [{ key := "attestation:w:v:1", head := "new" }, { key := "v", head := "hv" },
       { key := "w", head := "hw" }], readComparedKnown := true }
 
@@ -248,8 +248,7 @@ theorem changed_attestation_keeps_current_work :
 def noHeadTask : Task :=
   { tTask with
     wait := WaitAttestation, needs := ["w"], joinedInputs := [{ key := "w", head := "hw" }],
-    gateSnapshot := [{ key := gateJoinGeneration, head := "3" }, { key := gateJoinHead, head := "h" },
-      { key := gateJoinPrefix ++ "w", head := "hw" }] }
+    gateSnapshot := { present := true, head := "h", generation := 3, compared := [{ key := "w", head := "hw" }] } }
 
 def noHeadState : State :=
   { r0 with tasks := [wTask, noHeadTask], evidence := [], runs := [], rows := [] }
@@ -265,14 +264,36 @@ theorem no_head_gate_notice :
   refine ⟨by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩
 
 def twoHeadTask : Task :=
-  { noHeadTask with gateSnapshot :=
-      [{ key := gateNeedPrefix ++ "attestation:w:v:1", head := "r" },
-       { key := gateNeedPrefix ++ "attestation:w:v:2", head := "r-extra" }] }
+  { noHeadTask with gateSnapshot := { present := true, head := "h", generation := 3,
+      compared := [{ key := "attestation:w:v:1", head := "r" }, { key := "attestation:w:v:2", head := "r-extra" }],
+      needed := [{ key := "attestation:w:v:1", head := "r" }, { key := "attestation:w:v:2", head := "r-extra" }] } }
 
 theorem missing_heads_gate_notice :
     (gateStalledNotice noHeadState twoHeadTask).why =
-      "task t of L-7 still lacks required attestation heads after its join: inputs not contained: attestation:w:v:1=r, attestation:w:v:2=r-extra. Make the task's branch contain those heads or stop the task." := by
+      "task t of L-7 has no current ancestry read after its join. Check its inputs or stop the task." := by
   decide +kernel
+
+def partialGateTask : Task :=
+  { tTask with wait := WaitAttestation,
+    joinedInputs := [{ key := "attestation:w:v:1", head := "r" }, { key := "head:t", head := "h" },
+      { key := "v", head := "hv" }, { key := "w", head := "hw" }],
+    readCompared := [{ key := "attestation:w:v:1", head := "r" }, { key := "attestation:w:v:2", head := "r-extra" },
+      { key := "v", head := "hv" }, { key := "w", head := "hw" }], readComparedKnown := true,
+    gateSnapshot := { present := true, head := "h", generation := 3,
+      compared := [{ key := "attestation:w:v:1", head := "r" }, { key := "attestation:w:v:2", head := "r-extra" },
+        { key := "v", head := "hv" }, { key := "w", head := "hw" }],
+      needed := [{ key := "attestation:w:v:1", head := "r" }, { key := "attestation:w:v:2", head := "r-extra" }] } }
+
+def partialGateState : State :=
+  { r0 with tasks := [wTask, { vTask with line := [testV, testV] }, partialGateTask],
+    evidence := [vPassW, { vPassW with position := 2, readHead := "r-extra" }] }
+
+/-- A standing read that found one captured head names only the other as missing. -/
+theorem partial_read_gate_notice :
+    readStands partialGateState partialGateTask = true ∧
+      (gateStalledNotice partialGateState partialGateTask).why =
+        "task t of L-7 still lacks required attestation heads after its join: inputs not contained: attestation:w:v:2=r-extra. Make the task's branch contain those heads or stop the task." := by
+  exact ⟨by decide +kernel, by decide +kernel⟩
 
 /-! ## Controls -/
 

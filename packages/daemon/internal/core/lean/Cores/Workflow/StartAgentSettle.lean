@@ -279,23 +279,23 @@ theorem rejoin_calm (x : Stepping) (ti : Nat) {c : Bool} : Calm x.s (rejoinAttes
     · have hf := (List.mem_filter.1 ho).2
       simp [hot] at hf
 
-/-- The tell of a stall at the merge's gate (`tellGateStalled`, INFRA-6532) writes a told record and emits the
-architect's notice, or changes nothing where that record stands: no task, owed start or occupant changes. -/
-theorem tellGateStalled_calm (x : Stepping) (t : Task) : Calm x.s (tellGateStalled x t).s := by
-  unfold Workflow.tellGateStalled
+/-- The tell of a stall at the merge's gate (`tellGateNotice`), whichever notice it is handed, writes a told record and
+emits that notice, or changes nothing where that record stands: no task, owed start or occupant changes. -/
+theorem tellGateNotice_calm (x : Stepping) (t : Task) (n : Notice) : Calm x.s (tellGateNotice x t n).s := by
+  unfold Workflow.tellGateNotice
   dsimp only [Id.run, pure, bind]
   split
   · exact Calm.refl _
   · exact calm_of_tasks rfl rfl rfl rfl (fun _ h => h)
 
-/-- The tell of the work a blocked join lacks (`tellGateWorkStalled`, INFRA-6532) writes a told record and emits the
-architect's notice, or changes nothing where that record stands: no task, owed start or occupant changes. -/
-theorem tellGateWorkStalled_calm (x : Stepping) (t : Task) : Calm x.s (tellGateWorkStalled x t).s := by
-  unfold Workflow.tellGateWorkStalled
-  dsimp only [Id.run, pure, bind]
-  split
-  · exact Calm.refl _
-  · exact calm_of_tasks rfl rfl rfl rfl (fun _ h => h)
+/-- The tell of a stall at the merge's gate (`tellGateStalled`): `tellGateNotice` with the stall's notice. -/
+theorem tellGateStalled_calm (x : Stepping) (t : Task) : Calm x.s (tellGateStalled x t).s :=
+  tellGateNotice_calm x t (gateStalledNotice x.s t)
+
+/-- The tell of the work a blocked join lacks (`tellGateWorkStalled`): `tellGateNotice` with the notice of that
+work. -/
+theorem tellGateWorkStalled_calm (x : Stepping) (t : Task) : Calm x.s (tellGateWorkStalled x t).s :=
+  tellGateNotice_calm x t (gateWorkStalledNotice x.s t)
 
 /-- The settle's read of a task's head at its run (`queueAttestationReadAtRun`) emits that read at most: no task, owed
 start or occupant changes. -/

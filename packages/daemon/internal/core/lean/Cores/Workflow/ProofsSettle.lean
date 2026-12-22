@@ -373,21 +373,21 @@ theorem same_queueAtRun (st : Stepping) (s : State) (T : Task) :
     · exact Same.refl _
     · exact same_emit _ _
 
-theorem same_tellGateStalled (st : Stepping) (T : Task) : Same st (tellGateStalled st T) := by
-  unfold tellGateStalled
+/-- The tell of a stall at the merge's gate (`tellGateNotice`), whichever notice it is handed, moves no task: it puts
+its told record and adds that notice, or changes nothing where that record stands. -/
+theorem same_tellGateNotice (st : Stepping) (T : Task) (n : Notice) : Same st (tellGateNotice st T n) := by
+  unfold tellGateNotice
   simp only [Id.run_pure, Id.run_bind]
   split
   · exact Same.refl _
   · exact (show Same st { st with s.told := putTold st.s.told _ } from ⟨rfl, rfl, rfl, [], by simp⟩).trans
       (same_emit _ _)
 
-theorem same_tellGateWorkStalled (st : Stepping) (T : Task) : Same st (tellGateWorkStalled st T) := by
-  unfold tellGateWorkStalled
-  simp only [Id.run_pure, Id.run_bind]
-  split
-  · exact Same.refl _
-  · exact (show Same st { st with s.told := putTold st.s.told _ } from ⟨rfl, rfl, rfl, [], by simp⟩).trans
-      (same_emit _ _)
+theorem same_tellGateStalled (st : Stepping) (T : Task) : Same st (tellGateStalled st T) :=
+  same_tellGateNotice st T (gateStalledNotice st.s T)
+
+theorem same_tellGateWorkStalled (st : Stepping) (T : Task) : Same st (tellGateWorkStalled st T) :=
+  same_tellGateNotice st T (gateWorkStalledNotice st.s T)
 
 theorem same_tellInputHead (st : Stepping) (input source verdict head : String) :
     Same st (tellInputHead st input source verdict head) := by

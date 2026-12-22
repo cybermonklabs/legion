@@ -28,7 +28,7 @@ theorem move_guard {st w : String} {c ok : Bool}
 
 /-! ## What the settle does in place of a rejoin: a queued read, or a notice of a blocked join -/
 
-/-- The read the settle queues in place of a rejoin (`queueAttestationReadAtRun`, `Step.lean:546`) moves no task: its
+/-- The read the settle queues in place of a rejoin (`queueAttestationReadAtRun`) moves no task: its
 stepping is the input, or the input with the read emitted. -/
 theorem pass_same_atRun (st : Stepping) (s : State) (T : Task) :
     SettleFrame.Same st (queueAttestationReadAtRun st s T).1 := by
@@ -39,23 +39,16 @@ theorem pass_same_atRun (st : Stepping) (s : State) (T : Task) :
     | exact SettleFrame.Same.refl _
     | exact SettleFrame.same_emit _ _
 
-/-- The notice of a stall at the merge's gate (`tellGateStalled`, `Step.lean:551`) moves no task: it writes a told
-record and emits the notice, or changes nothing where that record stands. -/
-theorem pass_same_tellGate (st : Stepping) (T : Task) : SettleFrame.Same st (tellGateStalled st T) := by
-  unfold Workflow.tellGateStalled
-  dsimp only [Id.run, pure, bind]
-  split
-  · exact SettleFrame.Same.refl _
-  · exact ⟨rfl, rfl, rfl, [_], rfl⟩
+/-- The notice of a stall at the merge's gate (`tellGateStalled`) moves no task: it writes a told
+record and emits the notice, or changes nothing where that record stands (`SettleFrame.same_tellGateStalled`). -/
+theorem pass_same_tellGate (st : Stepping) (T : Task) : SettleFrame.Same st (tellGateStalled st T) :=
+  SettleFrame.same_tellGateStalled st T
 
-/-- The notice of the work a blocked join lacks (`tellGateWorkStalled`, `Step.lean:554`) moves no task: it writes a
-told record and emits the notice, or changes nothing where that record stands. -/
-theorem pass_same_tellWork (st : Stepping) (T : Task) : SettleFrame.Same st (tellGateWorkStalled st T) := by
-  unfold Workflow.tellGateWorkStalled
-  dsimp only [Id.run, pure, bind]
-  split
-  · exact SettleFrame.Same.refl _
-  · exact ⟨rfl, rfl, rfl, [_], rfl⟩
+/-- The notice of the work a blocked join lacks (`tellGateWorkStalled`) moves no task: it writes a
+told record and emits the notice, or changes nothing where that record stands
+(`SettleFrame.same_tellGateWorkStalled`). -/
+theorem pass_same_tellWork (st : Stepping) (T : Task) : SettleFrame.Same st (tellGateWorkStalled st T) :=
+  SettleFrame.same_tellGateWorkStalled st T
 
 /-- The read the settle queues keeps every field the invariant reads and only adds effects. -/
 theorem pass_fr_atRun (st : Stepping) (s : State) (T : Task) :
@@ -67,21 +60,23 @@ theorem pass_fr_atRun (st : Stepping) (s : State) (T : Task) :
     | exact ProgressEntry.Fr.refl _
     | exact ProgressEntry.fr_emit _ _
 
-/-- The notice of a stall at the merge's gate keeps every field the invariant reads and only adds effects. -/
-theorem pass_fr_tellGate (st : Stepping) (T : Task) : ProgressEntry.Fr st (tellGateStalled st T) := by
-  unfold Workflow.tellGateStalled
+/-- The tell of a stall at the merge's gate (`tellGateNotice`), whichever notice it is handed, keeps every field the
+invariant reads and only adds effects. -/
+theorem pass_fr_tellGateNotice (st : Stepping) (T : Task) (n : Notice) :
+    ProgressEntry.Fr st (tellGateNotice st T n) := by
+  unfold Workflow.tellGateNotice
   dsimp only [Id.run, pure, bind]
   split
   · exact ProgressEntry.Fr.refl _
   · exact (ProgressEntry.fr_told _ _).trans (ProgressEntry.fr_emit _ _)
 
+/-- The notice of a stall at the merge's gate keeps every field the invariant reads and only adds effects. -/
+theorem pass_fr_tellGate (st : Stepping) (T : Task) : ProgressEntry.Fr st (tellGateStalled st T) :=
+  pass_fr_tellGateNotice st T (gateStalledNotice st.s T)
+
 /-- The notice of the work a blocked join lacks keeps every field the invariant reads and only adds effects. -/
-theorem pass_fr_tellWork (st : Stepping) (T : Task) : ProgressEntry.Fr st (tellGateWorkStalled st T) := by
-  unfold Workflow.tellGateWorkStalled
-  dsimp only [Id.run, pure, bind]
-  split
-  · exact ProgressEntry.Fr.refl _
-  · exact (ProgressEntry.fr_told _ _).trans (ProgressEntry.fr_emit _ _)
+theorem pass_fr_tellWork (st : Stepping) (T : Task) : ProgressEntry.Fr st (tellGateWorkStalled st T) :=
+  pass_fr_tellGateNotice st T (gateWorkStalledNotice st.s T)
 
 /-- One settle pass keeps every property its moves, reads and notices keep. -/
 theorem pass_keeps_of (K : Stepping → Prop)

@@ -60,6 +60,7 @@ go_test(
         "fact_lock_test.go",
         "fact_test.go",
         "gate_join_atomic_test.go",
+        "gate_stale_replan_test.go",
         "gate_work_notice_reload_test.go",
         "generation_test.go",
         "groups_test.go",
