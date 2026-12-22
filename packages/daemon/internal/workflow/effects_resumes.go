@@ -107,7 +107,10 @@ func (e *Engine) sendOwedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role
 		}
 	}
 	if marks.retryReason != "" {
-		work = strings.TrimSpace(work) + " Reason: " + strings.TrimSuffix(marks.retryReason, ".") + "."
+		// The reason is a sentence of the daemon's line after the owner's part (ownersText), so the
+		// line end that closes that part stays and the send-time rewrite of a later text of the
+		// task (WithTaskText, SentTask) still finds the part.
+		work = strings.TrimRight(work, " ") + " Reason: " + strings.TrimSuffix(marks.retryReason, ".") + "."
 	}
 	if marks.resend && marks.owedEffect != 0 && run.Claim != "" && recordsSteps(s.issue) {
 		project, err := claim.ProjectToken(s.issue.Project)
