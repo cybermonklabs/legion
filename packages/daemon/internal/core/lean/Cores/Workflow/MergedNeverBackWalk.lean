@@ -1470,7 +1470,9 @@ private def listedRetryFixture (ready : Bool) (ordinary : Bool := false) : Stepp
   let run : Run := { default with task := "t", place := 2, role := Tester, entry := 1 }
   let failure : Attestation := { default with task := "a", attester := "t", position := 2, entry := 1,
     verdict := VerdictFail }
-  { default with s := { default with attests := true, tasks := [a, t], runs := [run], evidence := [failure] } }
+  let row : Row := { default with task := "t", place := 2, role := Tester, completed := 1, verdict := VerdictFail }
+  { default with s := { default with attests := true, tasks := [a, t], rows := [row], runs := [run],
+    evidence := [failure] } }
 
 theorem MergedNeverBack.settleBody_listed_retry_controls :
     let ready := listedRetryFixture true
@@ -1478,7 +1480,11 @@ theorem MergedNeverBack.settleBody_listed_retry_controls :
     let stale := listedRetryFixture true true
     let next := fun st : Stepping =>
       (MergedNeverBack.settleBody st.s (st.s.tasks.getD 1 default) st).value
-    ((next ready).s.tasks.getD 1 default).wait = WaitJoin ∧
+    implements (ready.s.tasks.getD 1 default) = true ∧
+      retriesListedInput ready.s (ready.s.tasks.getD 1 default) Tester = true ∧
+      retriesListedInput held.s (held.s.tasks.getD 1 default) Tester = true ∧
+      (completionInputs held.s (held.s.tasks.getD 1 default) 2).2 = false ∧
+      ((next ready).s.tasks.getD 1 default).wait = WaitJoin ∧
       ((next ready).s.tasks.getD 1 default).«at» = 2 ∧
       (next held).s = held.s ∧
       ((next stale).s.tasks.getD 1 default).wait = WaitJoin := by
