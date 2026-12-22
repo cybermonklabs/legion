@@ -62,6 +62,15 @@ The take-in rehearsal also reports `released by the person: the architect's own 
 That release is not evidence that the architect can release the child under tmux.
 Staging checks that role's release with a proven credential and uses Dispatch's own repository reads to verify the standing passes and close order for all three operations.
 
+### Pinned release limitation
+
+On [release `0f9587e9`](https://github.com/cybermonklabs/legion/commit/0f9587e91a0aaf0efbc52ff6caf48fde5daca1b1), an issue may merge only one task.
+The release also [requires a pull request on implementer handoff](https://github.com/cybermonklabs/legion/blob/0f9587e91a0aaf0efbc52ff6caf48fde5daca1b1/packages/daemon/internal/api/handoff.go#L586-L589), [even for a task that does not merge](https://github.com/cybermonklabs/legion/blob/0f9587e91a0aaf0efbc52ff6caf48fde5daca1b1/packages/daemon/internal/api/handoff.go#L1005-L1037).
+`readers` and `rule-13` have real repository work, but `checks` is the task that merges it in the takeover and subset plans.
+The extra pull requests show the pinned release's R12 gap, not a passing result.
+[#11871](https://github.com/cybermonklabs/legion/pull/11871) carries the separate proof for handoff without a pull request.
+An operational verdict from this driver does not prove that rule on the pinned release.
+
 ## The captures and the judge
 
 Each capture (`capture/<label>/`) holds the project's issues, the daemon's state, the operator's claims list, the sessions of each issue's architect, the operations' tool calls from the run's transcripts, and, for each issue the person filed, its Dispatch issue, events, step records, check results, attestations and role holders; `end` adds the run's pull requests with their commits.
