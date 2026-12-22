@@ -1550,12 +1550,11 @@ job. They are not a step of that job: its 33 minutes leave 81 s
 `//packages/dispatch:e2e_verified_github` starts independent one-worker Chromium shards. The UI
 and account shards run the two-process OpenID Connect profile. The cache shards run that profile
 with a JetStream server, the GitHub webhook listener, and the PostgreSQL notification relay.
-Each profile lists its selected rows before running them. The target retains every shard's
-report and trace, and combines the reports into one result. No shard retries a row.
+The target retains every shard's report and trace, and combines the reports into one result. No shard retries a row.
 
 Where the target runs.
 In ci.yaml it is a `test-x86_64` test the graph selects, tagged `x86_64`, `cpu:16` and `exclusive-if-local`, and not `external`: it runs in the sandbox, with no network, so a run whose inputs did not change takes its result from the cache, and the daily run with no cache compares it ([the daily run](ci-caches.md#the-daily-run-with-no-cache)).
-The group, full and named `test-x86_64` routes run it; a pull request leaves it out, as its timeout is long ([the pull-request selection](ci-job-targets.md#the-pull-request-selection)).
+The group, full and named `test-x86_64` routes run it. Pull requests run it when their changes reach it because it uses the moderate timeout.
 Its data are :e2e_data, the run identity script, `_BUILT_DATA` (:web_dist, the built-inputs script and //packages/envoy:dispatch_e2e_binaries) and //packages/envoy:dispatch_e2e_verified_github_binaries, which Bazel builds from the listener, fixturebuckets and cmd/dispatch's Go test binary, //packages/envoy/cmd/dispatch:dispatch_test_inner, which `dispatch_test`'s deadline wraps (its test files, iap_fixture_entry_test.go among them, and every package they import).
 Its tools are the declared Chromium and the PostgreSQL 18 tree its stacks start from (`_HOST_BROWSER_TOOLS`), so it carries no `leg-prepare:dispatch-host`, and a leg runs no preparation for it.
 It runs in the sandbox through bazel/bun/runner.sh, in a copy of those files with the declared install, and builds the API documents and contracts' dist there first ([why](#why-every-job-that-runs-the-suite-builds-contracts-first)).

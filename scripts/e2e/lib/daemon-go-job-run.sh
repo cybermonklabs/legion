@@ -4,10 +4,11 @@ set -euo pipefail
 
 
 daemon_go_results() {
-  local log=$1 names=$2 module=$3 package=${4:-}
+  local log=$1 names=$2 module=$3 package=${4:-} count_skips=${5:-true}
   # A step's names can pass the 128 KiB cap on one argument once written as JSON, so jq reads them
   # from a file.
-  jq -nr --slurpfile names <(printf '%s' "$names") --arg module "$module" --arg package "$package" '
+  jq -nr --slurpfile names <(printf '%s' "$names") --arg module "$module" --arg package "$package" \
+    --argjson count_skips "$count_skips" '
     $names[0] as $names |
     INDEX($names[]; .) as $wanted |
     def package_name:
@@ -24,7 +25,7 @@ daemon_go_results() {
       then .
       elif $event.Test | contains("/")
       then ($event.Test | split("/")[0]) as $name |
-        if $event.Action == "skip" and $wanted[$name] != null then .skipped[$name] += 1 else . end
+        if $count_skips and $event.Action == "skip" and $wanted[$name] != null then .skipped[$name] += 1 else . end
       elif $wanted[$event.Test] == null
       then if $package != "" then error("Go ran tests outside the whole-package inventory: \($event.Test)") else . end
       elif $package != "" and .results[$event.Test] != null
@@ -136,6 +137,7 @@ daemon_go_module_downloads() {
 daemon_go_main() {
   local config=$1 out=$2 destination=$3 scratch=${4:-/scratch} n=0 step dir packages tests status name result where row port nats_pid='' server postgresql
   local -a verdict_rows=() step_codes=() race=() database=() go_flags=() go_test=()
+  local database_checks=$scratch/database-skip-checks.ndjson
   # shellcheck disable=SC1091
   source "$(dirname "$0")/report-port.sh"
   mkdir -p "$out/artifacts" "$scratch/bin" "$scratch/nats"
@@ -229,11 +231,12 @@ daemon_go_main() {
   go_flags=(-count=1 -timeout "$(jq -r '.timeout' "$config")" "${package_parallel[@]}" "${race[@]}")
   : >"$actual_steps"
   : >"$actual_skips"
+  : >"$database_checks"
   while IFS= read -r step; do
     n=$((n + 1))
     dir=$(jq -r '.dir' <<<"$step")
     mapfile -t packages < <(jq -r '.packages[]' <<<"$step")
-    local module names pattern logged errors pg_names pg_pattern listing inventory import_path='' step_status
+    local module names pattern logged errors pg_names pg_pattern listing inventory import_path='' step_status count_skips=true check_mode=named
     module=$(go -C "$dir" mod edit -json | jq -er '.Module.Path')
     go_test=(go -C "$dir" test)
     logged=$out/step-$n.log errors=$out/step-$n.stderr.log
@@ -297,11 +300,19 @@ daemon_go_main() {
         "${database[@]}" "${go_test[@]}" -json "${go_flags[@]}" -run "^($pattern)\$" "${packages[@]}" || return 3
       step_status=$status
     fi
+    if [ "$dir" = packages/envoy ]; then
+      count_skips=false
+      if [ "$whole" = true ]; then check_mode=whole; fi
+      python3 "$(dirname "$0")/scripts/e2e/lib/daemon-go-job-envoy.py" "$logged" "$module" "$check_mode" \
+        <<<"$names" >>"$database_checks" 2>>"$errors" || { cat "$errors" >&2; return 3; }
+    else
+      echo null >>"$database_checks"
+    fi
     jq -c --slurpfile names <(printf '%s' "$names") '.tests = $names[0]' <<<"$step" >>"$actual_steps"
     step_codes+=("$step_status")
     gcloud storage cp "$logged" "$destination/step-$n.log"
     gcloud storage cp "$errors" "$destination/step-$n.stderr.log"
-    daemon_go_results "$logged" "$names" "$module" "$import_path" > "$out/step-$n.verdict" || return 3
+    daemon_go_results "$logged" "$names" "$module" "$import_path" "$count_skips" > "$out/step-$n.verdict" || return 3
     while IFS=$'\t' read -r name result where subtest_count; do
       printf -v row '%s\t%s\t%s\t%s' "$n" "$name" "$result" "$where"
       verdict_rows+=("$row")
@@ -314,11 +325,20 @@ daemon_go_main() {
   local status_json
   status_json=$(printf '%s\n' "${step_codes[@]}" | jq -s '.')
   jq --arg job "${JOB_NAME:-}" --argjson postgresql "$postgresql" --argjson statuses "$status_json" \
+    --slurpfile checks "$database_checks" \
     --slurpfile steps "$actual_steps" --rawfile skips "$actual_skips" '
       del(.go_module_cache_misses, .go_module_cache_miss_count) |
       .job = $job | .steps = $steps | .step_exit_codes = $statuses | .postgresql = $postgresql |
-      .skipped_subtests = [$skips | splits("\n") | select(length > 0) | split("\t") |
-        {step:(.[0] | tonumber), test:.[1], count:(.[2] | tonumber)}]
+      .database_skip_checks = $checks |
+      .skipped_subtests = (
+        [$skips | splits("\n") | select(length > 0) | split("\t") |
+          {step:(.[0] | tonumber), test:.[1], count:(.[2] | tonumber)}] +
+        [$checks | to_entries[] | .key as $index |
+          INDEX($steps[$index].tests[]; .) as $wanted |
+          [.value.tests[]? | select(.disposition != "opt-in" and (.test | contains("/"))) |
+            .test | split("/")[0] | select($wanted[.] != null)] |
+          group_by(.)[] | {step:($index + 1), test:.[0], count:length}]
+      )
     ' "$config" > "$out/run.json"
   if ! { [ -n "$cache_baseline" ] &&
     daemon_go_module_downloads "$download_cache" > "$scratch/module-downloads-after" &&
