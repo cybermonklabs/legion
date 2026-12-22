@@ -952,7 +952,7 @@ func TestSeedOnTheSchemaBeforeTheExcerptOwedTable(t *testing.T) {
 // migration made from a database migrated to the head, since a test process has no checkout of
 // that release to migrate from: the one table, which no trigger, view or function names.
 //
-// Negative control: with writeDocument recording through docs.RecordTaskProgressMarkdown whatever
+// Negative control: with writeDocument recording through docs.RecordTaskProgress whatever
 // the schema holds, the seed fails on the issue_task_progress_rules the database does not hold.
 func TestSeedOnTheSchemaBeforeTheTaskProgressRulesTable(t *testing.T) {
 	t.Parallel()

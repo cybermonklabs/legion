@@ -2,5 +2,5 @@
 title: Coordinator state and issue record
 parent: daemon
 depends_on: {daemon-supervision: build, daemon-identity: build}
-paths: [packages/daemon/internal/store, packages/daemon/internal/registry, packages/daemon/internal/platform/pg]
+paths: [packages/daemon/internal/store, packages/daemon/internal/registry, packages/daemon/internal/platform/pg, packages/daemon/internal/treelock]
 ---
