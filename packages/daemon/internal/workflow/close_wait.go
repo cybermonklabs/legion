@@ -2088,7 +2088,7 @@ func (e *Engine) architectsDoneSetBack(ctx context.Context, tx pgx.Tx, key strin
 // (awaitsBoot), or a pull request of its set holds its close (takeMerge tells the architect of
 // each). All but the last write nothing.
 func (e *Engine) stoppedMergeVerifies(ctx context.Context, tx pgx.Tx, issue record.Issue) (*record.Issue, string, error) {
-	pr, err := e.store.MergeRunPullRequestRow(ctx, tx, issue.Key)
+	pr, err := e.store.MergeRunPullRequestRow(ctx, tx, issue.Key, "")
 	if err != nil {
 		return nil, "", err
 	}

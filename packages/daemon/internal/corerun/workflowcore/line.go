@@ -27,17 +27,16 @@ type line struct {
 }
 
 // linesOf is the line of each task of stored, in task id order, and the one line of today's steps
-// for a run with no plan rows, which merges. A plan with no one task that merges
-// (record.StoredPlan.MergingTask: more than one task no task needs, which plan.Supported refuses,
-// and not one of them standing at its merge with every other done) gives the line of a task that
-// stands at its retro or its merge that retro and merge, as the engine's walk resolves those places
-// of any task (Walk.resolveSite), so the runs of that place read as the core's own and not as runs
-// of no place. The load refuses such a plan of an issue whose change has not merged where its two
-// or more tasks record no needs (record.SinksHold, record.NeedsUnrecorded, record.ChangeMerged,
-// Load), so such lines reach the core only of an issue in verifying or at done, of a held issue
-// for the delivery of an owe (workflow.EventDelivered), the one event Load lets through the hold,
-// which closes that owe and steps no work, and from a plan whose needs are recorded, which intake
-// refuses with more than one such task and only rows no writer of a plan stores hold.
+// for a run with no plan rows, which merges. Each task that merges by itself
+// (record.StoredPlan.MergesTask) ends its line with its own retro and merge. A task that stands at
+// its retro or its merge keeps that retro and merge on its line whatever the plan in force says, as
+// the engine's walk resolves those places of any task (Walk.resolveSite), so the runs of that place
+// read as the core's own and not as runs of no place: a later version that makes the task merge no
+// more lets its attempt there finish. The load refuses a plan of an issue whose change has not
+// merged where its two or more tasks record no needs (record.SinksHold, record.NeedsUnrecorded,
+// record.ChangeMerged, Load), so such lines reach the core only of an issue in verifying or at
+// done, or of a held issue for the delivery of an owe (workflow.EventDelivered), the one event Load
+// lets through the hold, which closes that owe and steps no work.
 // The task the issue's verifying stands over (record.PlanTask.VerifyingOver) keeps the retro and
 // the merge of its line once a version gave the plan another task no task needs, so its place at
 // its merge is still a place of its line.
@@ -45,13 +44,12 @@ func linesOf(stored *record.StoredPlan) []line {
 	if stored == nil {
 		return []line{{steps: record.TodaysSteps, phases: phase.Order}}
 	}
-	merging, one := stored.MergingTask()
 	named := slices.ContainsFunc(stored.Tasks, func(task record.PlanTask) bool { return task.VerifyingOver })
 	lines := make([]line, len(stored.Tasks))
 	for i, task := range stored.Tasks {
 		steps := stored.Steps[task.Task]
-		merges := task.Task == merging || task.VerifyingOver ||
-			!one && (task.Place.Kind == record.PlaceMerge || task.Place.Kind == record.PlaceRetro)
+		merges := stored.MergesTask(task.Task) || task.VerifyingOver ||
+			task.Place.Kind == record.PlaceMerge || task.Place.Kind == record.PlaceRetro
 		phases := record.Line(steps, merges)
 		if merges && stored.RetroBesideMerge {
 			phases = append(record.Line(steps, false), phase.Merging)

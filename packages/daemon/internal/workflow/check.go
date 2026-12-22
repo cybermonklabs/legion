@@ -249,15 +249,18 @@ func (e *Engine) checkOfMerge(check record.ProductionCheck, generation uint64, m
 }
 
 // mergingTask is the task whose merge a production check of issue's run reads, which openCheck
-// records on the check and the leave reads before it opens one: the plan's task that merges
-// (record.StoredPlan.MergingTask), "" for a run with no plan rows, whose one task needs no name.
+// records on the check and the leave reads before it opens one: the plan's one task that merges by
+// itself (record.StoredPlan.MergingTasks), "" for a run with no plan rows, whose one task needs no
+// name, and "" where several tasks of the plan merge.
 func (e *Engine) mergingTask(ctx context.Context, tx pgx.Tx, issue record.Issue) (string, error) {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil || stored == nil {
 		return "", err
 	}
-	task, _ := stored.MergingTask()
-	return task, nil
+	if merging := stored.MergingTasks(); len(merging) == 1 {
+		return merging[0], nil
+	}
+	return "", nil
 }
 
 // checkWorker is the claim of check's checking worker, by the one rule of which claim works a
