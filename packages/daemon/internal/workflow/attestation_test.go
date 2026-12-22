@@ -603,10 +603,20 @@ func earlyEngineLines() []earlyEngineLine {
 
 // start is the line's plan, a stored plan of an earlier release written to the store as it stands
 // (seedTasks, past the registration's refusals), with task a running at its first step, whose start
-// the engine wrote, on an attesting run whose deployment defines the critic.
-func (l earlyEngineLine) start(t *testing.T) *attestationFixture {
+// the engine wrote, on an attesting run whose deployment defines the critic. Where merges is false,
+// task z (`implementer`, waiting) needs a, so z merges and a does not: the pass of a's last step
+// moves a to done, passed, which no settle of the workflow core moves again (its settlePass moves
+// only a task that waits at the merge's gate), so that pass reaches the engine's own run again
+// alone. Where a merges, the pass of its last step that the engine leaves waiting at the merge's
+// gate is moved on by the core's settle of the fact (SettleFact, settlePass, moveOn, rerunEarly),
+// which runs the failed step again itself.
+func (l earlyEngineLine) start(t *testing.T, merges bool) *attestationFixture {
 	t.Helper()
-	f := newAttestationFixture(t, planTask{id: "a", steps: l.steps, agents: l.agents, state: record.TaskWaiting})
+	tasks := []planTask{{id: "a", steps: l.steps, agents: l.agents, state: record.TaskWaiting}}
+	if !merges {
+		tasks = append(tasks, planTask{id: "z", steps: []string{"implementer"}, agents: []claim.Agent{"impl-z"}, needs: []string{"a"}, state: record.TaskWaiting})
+	}
+	f := newAttestationFixture(t, tasks...)
 	f.engine = withDeployment(f.engine)
 	seedRecord(t, f.pool, func(tx pgx.Tx) error {
 		ctx, records := t.Context(), record.NewStore()
@@ -675,14 +685,18 @@ func (l earlyEngineLine) toLastStepPass(f *attestationFixture) {
 // the implementer's pass, and on `critic implementer tester` the tester's, moves a back to step 1,
 // running, with no pass counted and its passed head h2; the run of step 1 is its role's entry 2,
 // entered not moved back, whose start is told the words of a run again at h2
-// (coreworkflow.RerunWords). The fault it catches is a last step's pass that takes the task past its
-// last step with the failed step never run again (agents-b-red-r24-engine-rerun.patch).
+// (coreworkflow.RerunWords). Task a does not merge (z needs it), so that pass would take it to done,
+// passed, where no settle of the workflow core runs the failed step again: the move back is the
+// engine's own. The fault it catches is a last step's pass that takes the task past its last step
+// with the failed step never run again (agents-b-red-r24-engine-rerun.patch): a stands passed at its
+// last step. Where a merges, the core's settle of the fact runs the step again from the merge's gate
+// whether the engine does or not, so that shape cannot see the fault.
 func TestTheEnginesMoveRunsAgainAStepThatFailedBeforeItsTasksImplementation(t *testing.T) {
 	t.Parallel()
 	for _, l := range earlyEngineLines() {
 		t.Run(l.name, func(t *testing.T) {
 			t.Parallel()
-			f := l.start(t)
+			f := l.start(t, false)
 			l.toLastStepPass(f)
 			a := tasksOf(t, f.pool, f.engine, f.issue.Key)["a"]
 			if a.State != record.TaskRunning || a.Place != stepPlace(1) || a.Counts.Pass != 0 || a.PassedHead != "h2" {
@@ -701,43 +715,48 @@ func TestTheEnginesMoveRunsAgainAStepThatFailedBeforeItsTasksImplementation(t *t
 }
 
 // The pass of the run again takes the task past its last step as that step's pass did (R24, the
-// workflow core's rerunEarly with no run again owed after it): a merges, so it stands at its last
-// step waiting at the merge's gate for attestation, with no pass counted, and the run of step 1
-// ends passed, returning nowhere. The fault it catches is a run again whose pass moves the task on
-// to its second step as an ordinary pass does (agents-b-red-r24-engine-rerun-pass.patch).
+// workflow core's rerunEarly with no run again owed after it), with no pass counted, and the run of
+// step 1 ends passed, returning nowhere: where a merges, it stands at its last step waiting at the
+// merge's gate for attestation; where z needs a, a stands at its last step, passed or done. The
+// fault it catches is a run again whose pass moves the task on to its second step as an ordinary
+// pass does (agents-b-red-r24-engine-rerun-pass.patch).
 func TestTheEnginesMoveOfARunAgainsPassTakesTheTaskPastItsLastStep(t *testing.T) {
 	t.Parallel()
 	for _, l := range earlyEngineLines() {
-		t.Run(l.name, func(t *testing.T) {
-			t.Parallel()
-			f := l.start(t)
-			l.toLastStepPass(f)
-			f.reports(l.first, 1, "pass", "h2", l.pass)
-			a := tasksOf(t, f.pool, f.engine, f.issue.Key)["a"]
-			if a.Place != stepPlace(len(l.steps)) || a.StepWait != record.StepWaitAttestation || a.Counts.Pass != 0 {
-				t.Fatalf("after the run again's pass task a = %s at %+v, wait %q, pass %d; want it at its last step %d waiting at the merge's gate, no pass counted",
-					a.State, a.Place, a.StepWait, a.Counts.Pass, len(l.steps))
-			}
-			if end := lastEndOfStep(t, f.pool, f.issue.Key, 1); resultOf(end) != "passed" || end.ReturnedTo != nil {
-				t.Fatalf("the end of the run again of step 1 = %+v, want passed, returning nowhere", end)
-			}
-		})
+		for _, merges := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s merges=%t", l.name, merges), func(t *testing.T) {
+				t.Parallel()
+				f := l.start(t, merges)
+				l.toLastStepPass(f)
+				f.reports(l.first, 1, "pass", "h2", l.pass)
+				a := tasksOf(t, f.pool, f.engine, f.issue.Key)["a"]
+				passed := a.State == record.TaskPassed || a.State == record.TaskDone
+				if a.Place != stepPlace(len(l.steps)) || a.Counts.Pass != 0 ||
+					merges && (a.State != record.TaskRunning || a.StepWait != record.StepWaitAttestation) || !merges && !passed {
+					t.Fatalf("after the run again's pass task a = %s at %+v, wait %q, pass %d; want it at its last step %d, no pass counted, "+
+						"waiting at the merge's gate where it merges (%t), else passed or done", a.State, a.Place, a.StepWait, a.Counts.Pass, len(l.steps), merges)
+				}
+				if end := lastEndOfStep(t, f.pool, f.issue.Key, 1); resultOf(end) != "passed" || end.ReturnedTo != nil {
+					t.Fatalf("the end of the run again of step 1 = %+v, want passed, returning nowhere", end)
+				}
+			})
+		}
 	}
 }
 
 // A fail of the run again counts as one return (R24: "Each failure of that step in such a run again
 // counts as one return"), as the workflow core's returnWork does: the work goes back to a's last
 // implementation step, step 2, running with one pass counted, and the run of step 1 ends failed,
-// returning to step 2; the next pass of a's last step runs step 1 again. The faults it catches are a
-// fail in the run again that goes on as the first fail did (agents-b-red-r24-engine-rerun-fail.patch:
-// no pass counted) and its end read as a go-on (agents-b-red-r24-engine-returned-to.patch: returning
-// nowhere).
+// returning to step 2; the next pass of a's last step runs step 1 again, by the engine's own move,
+// since a does not merge (z needs it; start). The faults it catches are a fail in the run again
+// that goes on as the first fail did (agents-b-red-r24-engine-rerun-fail.patch: no pass counted)
+// and its end read as a go-on (agents-b-red-r24-engine-returned-to.patch: returning nowhere).
 func TestTheEnginesMoveOfARunAgainsFailReturnsTheWorkToTheLastImplementationStep(t *testing.T) {
 	t.Parallel()
 	for _, l := range earlyEngineLines() {
 		t.Run(l.name, func(t *testing.T) {
 			t.Parallel()
-			f := l.start(t)
+			f := l.start(t, false)
 			l.toLastStepPass(f)
 			f.reports(l.first, 1, "fail", "h2", l.fail)
 			a := tasksOf(t, f.pool, f.engine, f.issue.Key)["a"]
