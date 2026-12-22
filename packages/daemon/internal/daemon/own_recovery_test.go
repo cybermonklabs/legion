@@ -211,18 +211,18 @@ func testOwnRecoveryAgain(t *testing.T) {
 			mark = r.wantMark(c.Token, "provider-errors", 2, "fresh_session", "ran")
 			r.clock.advanceTo(mark.ended.Add(time.Second))
 
-			before := trace.finished()
+			beforeNotice := trace.finishedNoticeDecisions()
 			for seq := uint64(1); seq <= 6; seq++ {
 				r.providerError(c.Token, newSession.Generation, seq, 529)
 			}
-			r.awaitProviderDecisions(trace, before+1)
+			r.awaitProviderNoticeDecisions(trace, beforeNotice+1)
 			if !tc.controller {
 				// The sixth post-recovery decision has committed without a controller.
 				r.sameSessionAndLaunches(newSession, launches+1, "six more errors without a controller")
 				r.withoutController(root.Key, c.Token, []string{"compact", "fresh_session"}, "ran")
 				registerProjectController(t, r.pool, r.cfg.Project)
 				r.providerError(c.Token, newSession.Generation, 7, 529)
-				r.awaitProviderDecisions(trace, before+2)
+				r.awaitProviderNoticeDecisions(trace, beforeNotice+2)
 			}
 			r.awaitEffectAfter(root.Key, "fresh_session", "provider-errors", fresh.id)
 			wantNotices := []string{"notice/provider-errors", "controller_notice/provider-errors"}
@@ -234,7 +234,7 @@ func testOwnRecoveryAgain(t *testing.T) {
 			}
 			r.wantMark(c.Token, "provider-errors", 2, "fresh_session", "spent")
 
-			before = trace.finished()
+			before := trace.finished()
 			r.providerError(c.Token, newSession.Generation, 8, 529)
 			r.awaitProviderDecisions(trace, before+1)
 			r.sameSessionAndLaunches(newSession, launches+1, "one later error in the same run")
@@ -1186,7 +1186,7 @@ func (r *ownRecoveryRig) reportStoppedProviderOutage(c supervise.Claim, controll
 		r.awaitEffect(c.Issue, "compact", "provider-errors")
 		notices = []string{"notice/provider-errors", "controller_notice/provider-errors"}
 	} else {
-		r.awaitProviderDecisions(trace, 1)
+		r.awaitProviderNoticeDecisions(trace, 1)
 	}
 	tx, err := r.pool.BeginTx(r.ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
@@ -1804,8 +1804,9 @@ type ownRecoveryDecisions struct {
 	token     claim.Token
 	readClaim bool
 	mu        sync.Mutex
-	read      map[*pgx.Conn]bool
+	read      map[*pgx.Conn]bool // true when the transaction read the outage or spent the mark
 	done      int
+	notices   int
 }
 
 type ownRecoveryCommit struct{}
@@ -1817,28 +1818,32 @@ func (d *ownRecoveryDecisions) TraceQueryStart(ctx context.Context, conn *pgx.Co
 		delete(d.read, conn)
 	}
 	sql := strings.ToLower(data.SQL)
-	readsMark := strings.Contains(sql, "from recoveries") && len(data.Args) >= 2 &&
-		fmt.Sprint(data.Args[0]) == string(d.token) && fmt.Sprint(data.Args[1]) == "provider-errors"
+	providerMark := len(data.Args) >= 2 && fmt.Sprint(data.Args[0]) == string(d.token) && fmt.Sprint(data.Args[1]) == "provider-errors"
+	readsMark := providerMark && strings.Contains(sql, "from recoveries")
+	writesSpend := providerMark && strings.Contains(sql, "update recoveries set outcome = 'spent'")
 	readsOutage := strings.Contains(sql, "join recoveries r") && len(data.Args) >= 2 && fmt.Sprint(data.Args[1]) == string(d.token)
 	readsClaim := d.readClaim && strings.Contains(sql, "where c.token = $1 and c.project = $2") &&
 		len(data.Args) >= 2 && fmt.Sprint(data.Args[0]) == string(d.token)
-	if readsMark || readsOutage || readsClaim {
+	if readsMark || readsOutage || readsClaim || writesSpend {
 		if d.read == nil {
 			d.read = make(map[*pgx.Conn]bool)
 		}
-		d.read[conn] = true
+		d.read[conn] = d.read[conn] || readsOutage || writesSpend
 	}
-	if d.read[conn] && strings.EqualFold(data.SQL, "commit") {
-		return context.WithValue(ctx, ownRecoveryCommit{}, true)
+	if notice, read := d.read[conn]; read && strings.EqualFold(data.SQL, "commit") {
+		return context.WithValue(ctx, ownRecoveryCommit{}, notice)
 	}
 	return ctx
 }
 
 func (d *ownRecoveryDecisions) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
-	if ctx.Value(ownRecoveryCommit{}) == true && data.Err == nil {
+	if notice, read := ctx.Value(ownRecoveryCommit{}).(bool); read && data.Err == nil {
 		d.mu.Lock()
 		delete(d.read, conn)
 		d.done++
+		if notice {
+			d.notices++
+		}
 		d.mu.Unlock()
 	}
 }
@@ -1852,4 +1857,19 @@ func (d *ownRecoveryDecisions) finished() int {
 func (r *ownRecoveryRig) awaitProviderDecisions(trace *ownRecoveryDecisions, want int) {
 	r.t.Helper()
 	r.eventually("the provider-error decisions to commit", func() bool { return trace.finished() >= want })
+}
+
+func (d *ownRecoveryDecisions) finishedNoticeDecisions() int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.notices
+}
+
+// A mark or claim read also happens below the threshold. Wait for the outage
+// decision or a spend; a bad writer can spend without first reading the outage.
+func (r *ownRecoveryRig) awaitProviderNoticeDecisions(trace *ownRecoveryDecisions, want int) {
+	r.t.Helper()
+	r.eventually("the provider-error notice decisions to commit", func() bool {
+		return trace.finishedNoticeDecisions() >= want
+	})
 }
