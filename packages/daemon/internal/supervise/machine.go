@@ -4471,7 +4471,8 @@ func (m *Machine) rereadOver(ctx context.Context) {
 // daemon was down, as a phase retro that runs on after its issue's close does. The boot relaunches
 // it through this machine (internal/daemon's launchUnfinished), which judges the start again where
 // that relaunch ends, so the machine stays until the mark ends: at the launch's first write, which
-// is not over, or at a refusal, a stop or a failure, which leaves the claim over and lets it go.
+// is not over; at a refusal or a stop, which leaves the claim queued and over and lets the machine
+// go; or at a failure, which leaves the claim failed, which is not over, so the machine stays.
 func (m *Machine) evictableLocked() bool {
 	return ClaimOver(&m.claim) && !m.claim.OwedBootRelaunch() && m.owedWrite == nil && !m.unsaved && m.rereadOwed == "" &&
 		m.goroutines == 0

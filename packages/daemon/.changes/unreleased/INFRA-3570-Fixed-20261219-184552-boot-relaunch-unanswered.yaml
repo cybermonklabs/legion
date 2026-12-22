@@ -63,7 +63,7 @@ body: |-
     Four store migrations add the fields: `20261222160527_claims_relaunch_owed`,
     `20261222160528_claims_stopped_start_row`, `20261222160529_claims_launch_from`,
     and `20261222160530_claims_start_fence`. The daemon builds one index over the first of them,
-    `claims_relaunch_owed`, beside the roles it serves, as it builds every index of the claims
+    `claims_relaunch_owed`, while it serves, as it builds every index of the claims
     table: the boot reads through it the roles whose relaunch it owes, and until that first build
     ends the read scans the table once.
     Before you start an older daemon, stop every daemon on the database and run the rollback
