@@ -37,9 +37,9 @@ import { useRowGuard } from "@legion/test-fixtures/deadline";
 //   `ask` when the host offers it is in controller-start-omp.test.ts: the operator's interactive
 //   controller offers it, and the daemon's RPC controller does not.
 //
-// The guard names what the run needs: LEGION_TEST_OMP, the fork pin CI's pi-legion job installs,
-// and LEGION_TEST_NATS_URL, the server a pane's registration needs. A run without both skips,
-// except on GitHub Actions.
+// The guard names what the run needs: LEGION_TEST_OMP, the fork pin ci.yaml's test-x86_64 leg
+// installs, and LEGION_TEST_NATS_URL, the server a pane's registration needs. A run without both
+// skips, except on GitHub Actions.
 const guard = ompNatsGuard();
 
 // Each row starts cold Oh My Pi panes, which needs far more than Bun's 5000 ms default: the row
@@ -160,7 +160,9 @@ async function pane(
 ): Promise<LegionPane> {
   const person = who === "person";
   const read: Reply = [call("read", { path: `skill://ce-dogfood/${DOGFOOD_REFERENCE}:raw` })];
-  const settle: Reply = [{ type: "text", text: "WAITING: the next task." }];
+  // The pane's stand-in daemon serves no owed route (runLegionPane), so this settle earns no
+  // phase reminder and the run ends on it.
+  const settle: Reply = [{ type: "text", text: "Done for now." }];
   return runLegionPane(
     binary,
     who === "tester" ? [read, settle] : [settle],

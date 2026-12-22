@@ -17,10 +17,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // owedPassStart is the fake clock's first reading in each row of the owed pass's timer.
@@ -629,7 +630,7 @@ func TestTheOwedPassTimer(t *testing.T) {
 				// own late hook or the next owed pass's bound of its end reports it through Passed
 				// once it settles (admit's passed, bounded).
 				r.clock.Advance(3 * time.Second)
-				return intake.Result{}, fmt.Errorf("apply %d: %w", n, store.ErrCommitOutcomeUnknown)
+				return intake.Result{}, fmt.Errorf("apply %d: %w", n, pg.ErrCommitOutcomeUnknown)
 			}
 			return r.ran(apply)
 		})
@@ -689,7 +690,7 @@ func TestAnOwedPassIsAppliedAfterTheRestOnTheWholeDaemon(t *testing.T) {
 	const root, boot = "LEGION-101", "owed-pass-test"
 	r := &admissionStateRig{stateRig: newStateRig(t)}
 	logged := &syncBuffer{}
-	engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger())
+	engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 	r.admission = admit.New(r.records, engine, 1, "LEGION", jsonLogger(logged))
 	r.handlers = []intake.Handler{blockers.NewMirror(r.records, "LEGION"), engine, r.admission}
 	w := &workflowRuntime{pool: r.pool, handlers: r.handlers, dispatchProject: "LEGION", bootID: boot, log: jsonLogger(logged),
@@ -697,7 +698,7 @@ func TestAnOwedPassIsAppliedAfterTheRestOnTheWholeDaemon(t *testing.T) {
 	r.admission.UseOwedPassTimer(w.owedPasses)
 	running, stop := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
-	go func() { w.wakeForOwedPasses(store.ForConcurrentWorker(running)); close(stopped) }()
+	go func() { w.wakeForOwedPasses(pg.Worker(running, pg.ClassSupervise)); close(stopped) }()
 	t.Cleanup(func() { stop(); <-stopped })
 	// Registered after the stop, so it runs before it.
 	t.Cleanup(func() {
@@ -803,7 +804,7 @@ func TestATaskConfirmationOwesItsPass(t *testing.T) {
 	r := &admissionStateRig{stateRig: newStateRig(t)}
 	logged := &syncBuffer{}
 	clock := clocktest.New(owedPassStart)
-	engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger())
+	engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 	r.admission = admit.New(r.records, engine, 1, "LEGION", jsonLogger(logged))
 	r.admission.UseClock(clock.Now)
 	r.handlers = []intake.Handler{blockers.NewMirror(r.records, "LEGION"), engine, r.admission}
@@ -813,7 +814,7 @@ func TestATaskConfirmationOwesItsPass(t *testing.T) {
 	r.admission.UseOwedPassTimer(timer)
 	running, stop := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
-	go func() { w.wakeForOwedPasses(store.ForConcurrentWorker(running)); close(stopped) }()
+	go func() { w.wakeForOwedPasses(pg.Worker(running, pg.ClassSupervise)); close(stopped) }()
 	t.Cleanup(func() { stop(); <-stopped })
 
 	r.running(t, root, "A")
@@ -900,3 +901,11 @@ func TestATaskConfirmationOwesItsPass(t *testing.T) {
 		return readIssue(t, r.pool, root).Phase == phase.AwaitingPerson
 	})
 }
+
+const // loadPassMsg is admission's line for each pass it ran, once the pass's transaction committed
+// (admit's logPass).
+loadPassMsg = "admission: pass"
+
+const // loadOwedFailedMsg is the owed-pass timer's line for an apply of the owed pass that failed
+// (wakeForOwedPasses).
+loadOwedFailedMsg = "admission: the owed pass failed; the pass stays owed"

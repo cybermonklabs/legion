@@ -16,31 +16,28 @@
 # request's own text too (PRIVATE_NAME_BARE_HOSTS=yes): a host that ends in `.internal`, which a
 # run over the tree passes (check-private-names.sh's header says why).
 #
-# Then it holds the pull request's new text to check-private-names.sh's rule 6 (an issue key of the
-# deployment's own projects), from a cutoff it derives at each run: the section "THE ISSUE-KEY
-# RULE" below says how, and which text. No rule refuses a Dispatch link for being one; a name,
-# term or issue key in it is still refused. A hit there is reported as
-# `title:<line>`, `body:<line>`, `<kind>:<id>:<line>`, `commit:<sha>:<line>` for a
-# commit's message, `commit:<sha>:<path>:<line>` for a line a commit adds, or
-# `files:<path>:<line>` for a line of the pull request's net diff, which is read in place of a
-# merge commit's own diff, each path masked where it holds a name.
-#
 # It also requires the title to be a conventional commit subject (`type(scope): summary`, the
-# scope and a `!` optional): squash merges use the title as main's commit subject, and the release
-# workflows version from conventional subjects; this repository's squash merges write an empty
-# body, so the title is the only text they read. That failure prints no title text
-# either.
+# scope and a `!` optional) that holds no CI skip marker: squash merges use the title as main's
+# commit subject, the release workflows version from conventional subjects, and GitHub starts no
+# push run of a commit whose message holds `[skip ci]` or its kin; this repository's squash merges
+# write an empty body, so the title is the only text they read. That failure prints no title text
+# either. A list-only run applies no title rule (THE MODES below).
 #
 # It reads the event payload GitHub writes to GITHUB_EVENT_PATH, never the step's environment,
 # which the runner prints in the job log. A pull_request payload carries
-# the pull request: its number, and the base and head sha the run checks, which is the head the
-# event names rather than whatever head the pull request has by the time GitHub is read, since a
-# push can land while the job runs and gets a run of its own. A payload without one is refused.
+# the pull request: its number, and the head sha the run checks, which is the head the event names
+# rather than whatever head the pull request has by the time GitHub is read, since a push can land
+# while the job runs and gets a run of its own. A payload without one is refused.
 # The rest it reads with gh (GH_TOKEN, GITHUB_REPOSITORY) through GitHub's GraphQL API, whose
 # budget is its own, apart from the REST budget the rest of CI spends (THE READ below says what it
 # asks for and how it reads every page), each call through gh-read.sh's gh_wait_reset, which waits
 # out a spent API budget (REST's or GraphQL's) within the JOB_TIMEOUT_MINUTES both jobs that run
-# this script set, and fails by name past it. The title, body and branch name are the pull request's
+# this script set, and fails by name past it. A commit list GraphQL lists short (past 1000
+# commits) it reads with git, never through GitHub's REST API, from a clone of the base branch's
+# commits and the pull request's head, refs/pull/<number>/head, read anonymously from
+# GITHUB_SERVER_URL; git fetches and reads those commits as data, and nothing it fetches runs. A
+# run over no more than 1000 commits clones nothing. A git read that fails is UNKNOWN, refused
+# with exit 2. The title, body and branch name are the pull request's
 # as it has them now, not the payload's: `.github/workflows/ci.yaml#pr-title` job checks at a push and can finish
 # long after a later edit's pr-title.yaml run, and both carry pr-title on the head, so a check of
 # the push's own text would report a pass over the edit's refusal. The commits are those from the
@@ -54,25 +51,78 @@
 # and those runs' checks are the ones the merge reads. A NUL byte in any of them, which would make
 # `grep -I` treat the file as binary and skip it, is stripped first.
 #
-# Usage: GITHUB_EVENT_PATH=<payload> GITHUB_REPOSITORY=<owner>/<repo> .github/scripts/check-pr-text.sh
+# Usage: GITHUB_EVENT_PATH=<payload> GITHUB_REPOSITORY=<owner>/<repo> [GITHUB_SERVER_URL=<url>]
+#   .github/scripts/check-pr-text.sh
+# GITHUB_SERVER_URL (https://github.com by default, as Actions sets it) is where git clones
+# <owner>/<repo> from. It exits 0 when the text passes, 1 on a finding or a refused GraphQL read,
+# and 2 when its mode is refused, a git read is UNKNOWN, check-private-names.sh exits 2, sed loses
+# the check's report, or the report or the receipt cannot be read, built or written. A check that
+# stops otherwise keeps its own code (a signal's, 126 when it cannot start, 1 when it stops
+# partway), and none of those prints a receipt. A write of this script's own that a signal ends
+# (141 for a closed pipe) keeps that signal's code: before the receipt, while it prints the report
+# or the receipt, no receipt is printed; in the footer after it, the receipt already printed stands.
 # CI runs it in `.github/workflows/ci.yaml#pr-title` job, through pr-title-check.sh, at every push to
 # a pull request that is not a draft, when a draft is marked ready, and on the merge queue's group,
 # where it runs over every pull request the group lands, which find-pr-payload.sh finds; that
-# job's own check run carries the verdict as pr-title on each. It runs in pr-title.yaml when a pull
-# request is edited, the event ci.yaml does not run on; its tests are in
-# check-private-names.test.sh, those of the term list in
-# check-private-names-terms.test.sh, and those of the issue-key rule in
-# check-private-names-keys.test.sh.
+# job's own check run carries the verdict as pr-title on each. It runs in pr-title.yaml when an
+# edit changes a pull request's title or body, the one event ci.yaml does not run on, so an edit
+# of the text is checked with no run of CI; its tests are in check-private-names.test.sh, and
+# those of the term list in
+# check-private-names-terms.test.sh.
 # check-private-names.sh takes PRIVATE_NAME_TERMS, the deployment's own list,
-# PRIVATE_NAME_PUBLIC_ONLY and GITHUB_EVENT_NAME from this script's environment. Those two jobs run
-# a pull request's own workflow files, so they map no list and set PRIVATE_NAME_PUBLIC_ONLY=yes.
+# PRIVATE_NAME_PUBLIC_ONLY and GITHUB_EVENT_NAME from this script's environment, and
+# PRIVATE_NAME_RULES from this script's mode. Those two jobs run a pull request's own workflow
+# files, so they map no list and set PRIVATE_NAME_PUBLIC_ONLY=yes.
 # .github/workflows/private-names.yaml runs main's copy of this script with the list, on each
-# pull request's events, under the check name private-names; without the list there, a
-# pull_request_target run, the script exits 2.
+# pull request's events, under the check name private-names, and list-only on an edit of the
+# title or the body that changes no base, where private-names-text-rules.sh finds that the pull
+# request is into main, changes neither pr-title.yaml nor this check's scripts against its merge
+# base with main, and that GitHub runs pr-title.yaml for the edit; without the list there, a
+# pull_request_target run, the script exits 2, and so does a list-only run on any event.
+#
+# THE MODES. With the list, a run applies the title rule and check-private-names.sh's four rules;
+# public-only (PRIVATE_NAME_PUBLIC_ONLY=yes), the title rule and the first three, which that script
+# spells; list-only (PR_TEXT_LIST_ONLY=yes), the fourth alone, the deployment's list, over the same
+# text, through PRIVATE_NAME_RULES=terms. A list-only run beside PRIVATE_NAME_PUBLIC_ONLY=yes would
+# apply no rule, so it is refused with exit 2, as a PR_TEXT_LIST_ONLY other than yes or no is,
+# before anything is read.
+#
+# THE RECEIPT. Each run whose check reached its verdict prints one line once the check has run,
+# `PR_TEXT_RECEIPT` and a JSON object: `mode` (with-list, no-list, public-only or list-only);
+# `rules`, the rules the run applied, `title` for the title rule and check-private-names.sh's
+# numbers for its rules (["title","1","2","3","4"], ["title","1","2","3"] or ["4"]);
+# `pull_request` (its number); `head_sha` (the event's head); and `updated_at`, the pull request's
+# updatedAt from the answer the run read its text from. The rules are read from what ran, not from
+# the mode asked for: a run with the list that check-private-names.sh says read no term (an unset
+# or empty list on a pull request's event, a review's or a run outside Actions, where it warns and
+# keeps the other rules' exit) reports `no-list` and ["title","1","2","3"]. The check reached its
+# verdict when it exits 0 or 1 and prints its closing line; a run that stops before the check, or
+# whose check is refused with exit 2, is killed, does not start or stops partway, or whose report
+# is lost, applied no rule as a whole and prints no receipt. A report this script cannot read, or a
+# receipt it cannot write, ends the run with exit 2 and no receipt. It holds no text, no hash, no
+# term and no key; a reading of the runs tells which edits a run covered from that line alone.
 set -euo pipefail
 
 event=${GITHUB_EVENT_PATH:?GITHUB_EVENT_PATH must name the pull request event payload}
 repository=${GITHUB_REPOSITORY:?GITHUB_REPOSITORY must name the repository as owner/repo}
+list_only=${PR_TEXT_LIST_ONLY:-no}
+case $list_only in
+  yes) mode=list-only name_rules=terms rules='["4"]' ;;
+  no) mode=with-list name_rules=all rules='["title","1","2","3","4"]' ;;
+  *)
+    echo "::error::check-pr-text: PR_TEXT_LIST_ONLY must be yes or no" >&2
+    exit 2
+    ;;
+esac
+if [ "${PRIVATE_NAME_PUBLIC_ONLY:-no}" = yes ]; then
+  if [ "$list_only" = yes ]; then
+    echo "::error::check-pr-text: PR_TEXT_LIST_ONLY=yes and PRIVATE_NAME_PUBLIC_ONLY=yes: a" \
+      "list-only run applies the deployment's list alone and a public-only run holds none, so the" \
+      "two together apply no rule" >&2
+    exit 2
+  fi
+  mode=public-only rules='["title","1","2","3"]'
+fi
 script_dir=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=.github/scripts/gh-read.sh
 source "$script_dir/gh-read.sh"
@@ -86,15 +136,12 @@ if ! jq -e '.pull_request' "$event" > "$pull"; then
   exit 1
 fi
 number=$(jq -er '.number' "$pull")
-base=$(jq -er '.base.sha' "$pull")
 head=$(jq -er '.head.sha' "$pull")
-cutoff_file=.github/issue-key-cutoff
 
-# THE READ. One GraphQL query, PrText, asks for the pull request's title, body, branch names,
-# creation time and diff totals; the commits of GitHub's comparison of its base branch with the
-# event's head; the commits on the base branch that touch the issue-key rule's marker (THE
-# ISSUE-KEY RULE below); and its issue comments, reviews and review threads, each thread with its
-# review comments. Every list comes as a page of 100 with its total, but a thread's comments come
+# THE READ. One GraphQL query, PrText, asks for the pull request's title, body and branch names;
+# the message of each commit of GitHub's comparison of its base branch with the event's head; and
+# its issue comments, reviews and review threads, each thread with its review comments. Every list
+# comes as a page of 100 with its total, but a thread's comments come
 # 20 to a thread at first, so that one answer holds at most 2,000 review comments however many
 # threads anyone signed in opens. While a page says more follow, the same query is asked again for
 # those lists alone, each from its own cursor, so a pull request with no more than 100 of each (and
@@ -110,48 +157,28 @@ cutoff_file=.github/issue-key-cutoff
 # those the pull request's page now lists too). Of 40 open pull requests read both ways on
 # 2026-11-22, 39 listed the same commits in the same order; the 40th held more than 1000 commits,
 # and GitHub's comparison lists no more than 1000 while it reports them all (pull request 4259 on
-# 2026-11-22: 1000 listed of its 1872). So a comparison listed short of its total is read from the
-# REST compare route instead, from the payload's base sha to the event's head, and refused if that
-# comes back short too; one whose total is above 1000 is read no further than its first page,
-# since its later pages cannot make it whole. A comparison GitHub cannot make is an error in its
-# answer, which gh fails on, so it is refused as the read is. Each commit's date is GitHub's
-# committedDate, which is in UTC as the REST route's is: its committer { date } keeps the
-# committer's own offset, and THE ISSUE-KEY RULE compares the date as text with a cutoff in UTC.
+# 2026-11-22: 1000 listed of its 1872). So a comparison listed short of its total is read from git
+# instead (THE COMMITS below), which lists every commit from the base branch to the event's head;
+# one whose total is above 1000 is read no further than its first page, since its later pages
+# cannot make it whole. A comparison GitHub cannot make is an error in its answer, which gh fails
+# on, so it is refused as the read is.
 read -r -d '' pr_query << 'GRAPHQL' || true
-query PrText($owner: String!, $repo: String!, $number: Int!, $head: String!, $marker: String!,
-  $full: Boolean!, $commits: Boolean!, $commitsAfter: String, $history: Boolean!,
-  $historyAfter: String, $comments: Boolean!, $commentsAfter: String, $reviews: Boolean!,
-  $reviewsAfter: String, $threads: Boolean!, $threadsAfter: String) {
+query PrText($owner: String!, $repo: String!, $number: Int!, $head: String!, $full: Boolean!,
+  $commits: Boolean!, $commitsAfter: String, $comments: Boolean!, $commentsAfter: String,
+  $reviews: Boolean!, $reviewsAfter: String, $threads: Boolean!, $threadsAfter: String) {
   repository(owner: $owner, name: $repo) {
     pullRequest(number: $number) {
       title @include(if: $full)
       body @include(if: $full)
       headRefName @include(if: $full)
       baseRefName @include(if: $full)
-      createdAt @include(if: $full)
-      changedFiles @include(if: $full)
-      additions @include(if: $full)
-      deletions @include(if: $full)
+      updatedAt @include(if: $full)
       baseRef {
         compare(headRef: $head) @include(if: $commits) {
           commits(first: 100, after: $commitsAfter) {
             totalCount
             pageInfo { hasNextPage endCursor }
-            nodes {
-              oid
-              message
-              committedDate
-              parents { totalCount }
-            }
-          }
-        }
-        target @include(if: $history) {
-          ... on Commit {
-            history(first: 100, after: $historyAfter, path: $marker) {
-              totalCount
-              pageInfo { hasNextPage endCursor }
-              nodes { oid }
-            }
+            nodes { message }
           }
         }
       }
@@ -229,7 +256,6 @@ def fold($list; $page):
   end;
 ($answer[0].data.repository.pullRequest // {}) as $pr
 | fold("commits"; $pr.baseRef.compare.commits)
-| fold("history"; $pr.baseRef.target.history)
 | fold("comments"; $pr.comments)
 | fold("reviews"; $pr.reviews)
 | fold("threads"; $pr.reviewThreads)'
@@ -238,15 +264,14 @@ reads="$work/reads.json"
 echo '{}' > "$reads"
 read_lists() {
   local asked variables
-  asked=$(jq -nc '{full: false, commits: false, history: false, comments: false, reviews: false,
-    threads: false} + ($ARGS.positional | map({key: ., value: true}) | from_entries)' --args "$@")
+  asked=$(jq -nc '{full: false, commits: false, comments: false, reviews: false, threads: false}
+    + ($ARGS.positional | map({key: ., value: true}) | from_entries)' --args "$@")
   jq --argjson asked "$asked" 'with_entries(select($asked[.key] | not))' "$reads" > "$reads.next"
   mv "$reads.next" "$reads"
   while :; do
     variables=$(jq -c --arg owner "${repository%%/*}" --arg repo "${repository#*/}" \
-      --argjson number "$number" --arg head "$head" --arg marker "$cutoff_file" \
-      --argjson asked "$asked" \
-      '$asked + {owner: $owner, repo: $repo, number: $number, head: $head, marker: $marker}
+      --argjson number "$number" --arg head "$head" --argjson asked "$asked" \
+      '$asked + {owner: $owner, repo: $repo, number: $number, head: $head}
         + (to_entries | map({key: (.key + "After"), value: .value.cursor}) | from_entries)' \
       "$reads")
     graphql "$work/answer" PrText "$variables"
@@ -257,12 +282,12 @@ read_lists() {
       > "$reads.next"
     mv "$reads.next" "$reads"
     asked=$(jq -c '. as $read
-      | {full: false} + ({commits, history, comments, reviews, threads} | map_values(.more == true))
+      | {full: false} + ({commits, comments, reviews, threads} | map_values(.more == true))
       | .commits = (.commits and $read.commits.total <= 1000)' "$reads")
     [ "$(jq '[.[]] | any' <<< "$asked")" = true ] || break
   done
 }
-read_lists full commits history comments reviews threads
+read_lists full commits comments reviews threads
 # READ AGAIN. GitHub's count of a list and the items it lists can disagree for a moment while an
 # item lands: run 46114422660 refused #5960 at 05:58:10Z with its reviews counted 5 and listed 6,
 # a review was submitted at 05:58:14Z, and a run of the same head passed at 05:59:34Z. So a list
@@ -311,14 +336,31 @@ jq -r '.title' "$live" | tr -d '\000' > "$text/title"
 jq -r '.body // ""' "$live" | tr -d '\000' > "$text/body"
 jq -r '.headRefName' "$live" | tr -d '\000' > "$text/branch"
 base_ref=$(jq -r '.baseRefName // "main"' "$live")
+# The receipt names the answer the text was read from; it is printed once the check has run.
+updated_at=$(jq -c '.updatedAt // null' "$live")
 title_status=0
-if ! grep -qE '^[a-z]+(\([^)]+\))?!?: .+' "$text/title"; then
+if [ "$list_only" = no ] && ! grep -qE '^[a-z]+(\([^)]+\))?!?: .+' "$text/title"; then
   echo "::error::PR title must be a conventional commit subject (type(scope): summary). Squash merges use the PR title as the commit subject, and the release workflows version from conventional subjects — this repository's squash merges write an empty body, so the title is the only text they read."
   title_status=1
 fi
+# A squash merge into main, by the merge queue or by the merge bot's PUT /pulls/{n}/merge, which
+# sends no commit_title, takes the title as main's commit subject, and GitHub starts no push run of
+# a commit whose message holds a skip marker: a marker in a title would skip every workflow main's
+# push starts.
+if [ "$list_only" = no ] && grep -qiE '\[(skip ci|ci skip|no ci|skip actions|actions skip)\]' "$text/title"; then
+  echo "::error::PR title holds a CI skip marker ([skip ci], [ci skip], [no ci], [skip actions] or [actions skip]). A squash merge into main takes the title as the commit subject, and GitHub starts no push run of a commit that holds one, so main's own push workflows would not run for it."
+  title_status=1
+fi
 
-# The commits, as one list of {sha, message, committer: {date (in UTC)}, parents (their count)}:
-# THE READ's comparison, or the compare route's when that comparison is short.
+# git_unknown <what>: a git read the commit list needs did not come back whole.
+git_unknown() {
+  echo "::error::UNKNOWN: git could not read $1 ($(head -n 1 "$work/git-error")), so the pull" \
+    "request's commits cannot all be checked; it is refused, not passed" >&2
+  exit 2
+}
+
+# The commit messages, as one JSON list: THE READ's comparison, or git's list when that comparison
+# is short (THE COMMITS).
 commits_json="$work/commits.json"
 broken=$(jq -r '.commits.broken // empty' "$reads")
 if [ -n "$broken" ]; then
@@ -329,36 +371,61 @@ fi
 compare_read=$(jq -r 'if (.commits.nodes | length) == .commits.total then "whole"
   else "\(.commits.nodes | length) of its \(.commits.total)" end' "$reads")
 if [ "$compare_read" = whole ]; then
-  jq '[.commits.nodes[] | {sha: .oid, message, committer: {date: .committedDate},
-      parents: (.parents.totalCount // 0)}]' \
-    "$reads" > "$commits_json"
+  jq '[.commits.nodes[].message]' "$reads" > "$commits_json"
 else
+  # THE COMMITS. git lists every commit the comparison holds: `git log <base branch>..<head>`, the
+  # range GitHub's comparison lists, oldest first. It clones the base branch's commits, read
+  # anonymously from GITHUB_SERVER_URL, as the repository is public, and fetches into that clone
+  # the pull request's head (refs/pull/<number>/head), then the event's head by its id when that
+  # ref has moved past it. The clone and each fetch ask for no tree and no file (--filter=tree:0).
+  # The reads need commits alone: `git log --no-mailmap` reads no .mailmap, which in a bare clone
+  # it would take from HEAD's tree. They run with GIT_NO_LAZY_FETCH=1: the clone is partial, so a
+  # read that met a missing object would fetch it by itself, the event's head with every tree of
+  # its history, and the fetch by id would never run. The clone runs no automatic maintenance
+  # (maintenance.auto=false): a fetch can start it in the background, where it writes into the
+  # clone (a commit-graph, say) after the fetch returns, and a write that overlaps the EXIT trap's
+  # removal can make the removal fail, which would replace the run's exit code. A read that fails,
+  # or a list whose records do not all parse or do not add up to `git rev-list --count`, is
+  # UNKNOWN: refused with exit 2, never passed.
   echo "check-pr-text: GitHub's GraphQL comparison of $base_ref with $head listed $compare_read" \
-    "commits, so the compare route reads them instead"
-  # GitHub limits this route to 250 commits for a call with no paging parameter: `?per_page=100`
-  # is that parameter, and asks for the largest page GitHub serves; `--paginate` then reads every
-  # page it creates, printing one JSON object per page, each repeating total_commits.
-  compare_json="$work/compare.json"
-  gh_wait_reset gh api "repos/$repository/compare/$base...$head?per_page=100" --paginate \
-    > "$compare_json"
-  total_commits=$(jq -s '.[0].total_commits // empty' "$compare_json")
-  if ! [[ $total_commits =~ ^[0-9]+$ ]]; then
-    echo "::error::the compare route's answer for $base...$head names no whole-number" \
-      "total_commits, so the commit list cannot be checked against it" >&2
-    exit 1
+    "commits, so git reads them instead"
+  clone="$work/clone.git"
+  if ! git clone -q --bare --filter=tree:0 --single-branch --no-tags --branch "$base_ref" \
+    -c maintenance.auto=false \
+    "${GITHUB_SERVER_URL:-https://github.com}/$repository" "$clone" 2> "$work/git-error"; then
+    git_unknown "$base_ref's history"
   fi
-  listed_commits=$(jq -s '[.[].commits[]] | length' "$compare_json")
-  if [ "$listed_commits" -ne "$total_commits" ]; then
-    echo "::error::the compare route reports $total_commits commits from the pull request's base to" \
-      "$head but listed $listed_commits, so not every commit can be checked" >&2
-    exit 1
+  git -C "$clone" fetch -q --filter=tree:0 --no-tags origin \
+    "+refs/pull/$number/head:refs/pull/$number/head" 2> "$work/git-error" || true
+  if ! GIT_NO_LAZY_FETCH=1 git -C "$clone" cat-file -e "$head^{commit}" 2> /dev/null &&
+    ! git -C "$clone" fetch -q --filter=tree:0 --no-tags origin "$head" 2> "$work/git-error"; then
+    git_unknown "#$number's head $head"
   fi
-  jq -s '[.[].commits[] | {sha, message: .commit.message,
-      committer: (.commit.committer | {date}), parents: (.parents // [] | length)}]' \
-    "$compare_json" > "$commits_json"
+  range="refs/heads/$base_ref..$head"
+  if ! GIT_NO_LAZY_FETCH=1 git -C "$clone" log -z --reverse --date-order --no-show-signature \
+    --no-mailmap --format='%H%n%B' "$range" > "$work/git-commits" 2> "$work/git-error" ||
+    ! listed_commits=$(GIT_NO_LAZY_FETCH=1 git -C "$clone" rev-list --count "$range" 2> "$work/git-error"); then
+    git_unknown "the commits from $base_ref to $head"
+  fi
+  # Each record: the sha, then the message, which git ends with a newline that GitHub's message
+  # does not carry.
+  if ! jq -R -s 'def chomp: if endswith("\n") then .[:-1] | chomp else . end;
+      split("\u0000")[:-1]
+      | map(capture("\\A(?:[0-9a-f]{40}|[0-9a-f]{64})\n(?<message>[\\s\\S]*)\\z") | .message | chomp)' \
+    "$work/git-commits" > "$commits_json" 2> "$work/git-error"; then
+    git_unknown "the commits from $base_ref to $head as records"
+  fi
+  parsed_commits=$(jq length "$commits_json")
+  if [ "$parsed_commits" != "$listed_commits" ]; then
+    echo "git lists $listed_commits commits and $parsed_commits of its records parse" > "$work/git-error"
+    git_unknown "the commits from $base_ref to $head whole"
+  fi
+  if [ "$listed_commits" -gt 1000 ]; then
+    echo "check-pr-text: git lists $listed_commits commits from $base_ref to $head, past the 1000 that" \
+      "GitHub's comparison lists; every one is read" >&2
+  fi
 fi
-jq -r '.[].message' "$commits_json" |
-  tr -d '\000' > "$text/commits"
+jq -r '.[]' "$commits_json" | tr -d '\000' > "$text/commits"
 
 # Who counts: an issue comment, review or review comment is scanned only when an App installed on
 # this repository posted it (it posts as a Bot, which only such an App or github-actions can do;
@@ -460,493 +527,82 @@ done
 # The guard scans these by their absolute names; the log names each by the part after the
 # temporary directory, and an item as <kind>:<id>.
 kind_pattern="($(IFS='|'; echo "${kinds[*]}"))"
-status=0
-PRIVATE_NAME_BARE_HOSTS=yes "$script_dir/check-private-names.sh" "$text/title" "$text/body" "$text/branch" "$text/commits" \
+# Each command's exit is kept apart (pipefail alone gives sed's when sed fails too): a sed that
+# failed lost the check's report, so the run has no verdict, which exit 2 says.
+pipe=(0 0)
+PRIVATE_NAME_BARE_HOSTS=yes PRIVATE_NAME_RULES=$name_rules "$script_dir/check-private-names.sh" "$text/title" "$text/body" "$text/branch" "$text/commits" \
   "${kinds[@]/#/$text/}" 2>&1 | sed -E -e "s|$text/||g" -e "s#(^|[:=])$kind_pattern/([0-9]+)#\\1\\2:\\3#g" \
-  > "$work/report" || status=$?
-cat "$work/report"
-if [ "$status" -ne 0 ] && grep -q -E "(^|[:=])$kind_pattern:[0-9]+:" "$work/report"; then
-  echo "  - a comment, review or review comment reported above is public on the pull request's page"
-  echo "    now: delete each comment and review comment, since an edit keeps the old text in its"
-  echo "    edit history, which anyone who can read the repository can open; a submitted review"
-  echo "    cannot be deleted, so edit its body and delete the old revision from that history."
-  echo "    Then re-run the newest failed run of each check that reported it on the current head:"
-  echo "    lint, which also posts the push's pr-title, and pr-title.yaml's run once for each other"
-  echo "    event that is red (\`gh run rerun <run-id> --failed\`)."
-  echo "    Never re-run an older run: it checks the commits of the head its own event named, and"
-  echo "    its check lands on that head, not the current one."
-fi
-# THE ISSUE-KEY RULE (check-private-names.sh's rule 6: an issue key of the deployment's own
-# projects), over new text only. Its cutoff is derived, never typed: the commit that added
-# .github/issue-key-cutoff to the base branch is the one that told every worker to keep keys out
-# of this repository's text, and the cutoff is the
-# publish time of the earliest legion-v* release whose commit
-# contains it, found at a cost that does not grow with the releases (below). No such commit, or no
-# such release yet, and the rule is inactive; a history or a release GitHub does not answer is
-# UNKNOWN, and refused. Once active, a
-# pull request opened before the cutoff is not read for it; one opened after it is read in its
-# title and body, every trusted comment, review and review comment (all posted after it), and
-# each commit whose committer date is at or after the cutoff: its message, and the lines and paths
-# it adds. A merge commit's own diff is against its first parent, which for a merge of the base
-# branch forward is everything the base branch changed since the branch left it, other pull
-# requests' text among it: so a merge's message is read, its own diff is not, and the pull
-# request's net diff (the pulls files route, the lines the pull request adds to its base) is read
-# once instead, which holds any line typed while resolving a conflict. The net diff is the whole
-# pull request's, so it also holds the lines of its commits dated before the cutoff: a pull request
-# opened after the cutoff that holds a forward merge is read whole, those older lines included.
-# That exception errs toward reading more, and each of those lines lands on main as new text
-# anyway. A key that the new commits also remove is carried over, not new: a line edited around a
-# key it already held (whatever punctuation now follows it), a file moved with its keys, or a line
-# one commit removes and a later one puts back, passes (THE DIFF READING below). A diff
-# GitHub's REST answer does not hold whole (a file that adds lines with no patch, which GitHub
-# leaves out for a large file, or a list short of the diff's totals) is read from git instead, and
-# only a diff neither holds whole is UNKNOWN, and refused. The branch name is not read by this
-# rule, neither on its own nor where a merge commit's message names the pull request's branch or
-# its base branch, as a forward merge's does; any other message is read as written. The daemon
-# names an issue's branch after its key today, and the change that names branches another way adds
-# the branch to this rule.
-key_status=0
-whole history "commits on $base_ref that touch $cutoff_file"
-skill_commit=$(jq -r '.history.nodes | last | .oid // empty' "$reads")
-cutoff=''
-if [ -z "$skill_commit" ]; then
-  echo "check-pr-text: the issue-key rule is inactive: no commit on $base_ref adds $cutoff_file"
-else
-  # The earliest release that contains the marker commit is the lowest legion-v version that
-  # contains it and has a published release: release.yaml computes each legion version from the
-  # highest existing tag (release-push.sh version) and runs one release at a time (its concurrency
-  # group, never cancelled), so a higher version is tagged and published after every lower one.
-  # That order is checked, not trusted: the next version's release, when it has one, must be
-  # published no earlier, or the cutoff is refused as UNKNOWN. Which tags contain the marker is
-  # git's answer, from a clone of the base branch's commits alone (--filter=tree:0: no tree, no
-  # file), read anonymously, as the repository is public; the legion-v tags are lightweight tags on
-  # those commits, so their refs come from one ref listing. A tag whose commit the clone lacks is
-  # fetched by update-ref itself, that one commit from the partial clone's own remote, and the tags
-  # are fetched only when that fails. So each run asks GitHub's API for a release or two, however
-  # many releases there are; reading every release since the marker grew with each one.
-  history="$work/history.git"
-  remote="${GITHUB_SERVER_URL:-https://github.com}/$repository"
-  # unknown <message...>: the cutoff cannot be derived, so the rule refuses rather than passes.
-  unknown() {
-    echo "::error::UNKNOWN: $*, so the issue-key rule's cutoff is unknown; it is refused, not passed" >&2
-    key_status=2
-  }
-  if ! git clone -q --bare --filter=tree:0 --single-branch --no-tags --branch "$base_ref" "$remote" \
-    "$history" 2> "$work/git-error"; then
-    unknown "git could not read $base_ref's history ($(head -n 1 "$work/git-error"))"
-  elif ! git -C "$history" cat-file -e "$skill_commit^{commit}" 2> /dev/null; then
-    unknown "$base_ref's history does not hold the commit that added $cutoff_file"
-  elif ! git -C "$history" ls-remote origin 'refs/tags/legion-v*' > "$work/tag-refs" 2> "$work/git-error"; then
-    unknown "git could not list the legion-v tags ($(head -n 1 "$work/git-error"))"
-  elif [ ! -s "$work/tag-refs" ]; then
-    # The repository has hundreds of legion-v tags, and release-push.sh starts no release line
-    # without one, so an empty listing is a read that went wrong (a renamed prefix, an empty
-    # answer), never a repository with no release yet.
-    unknown "the remote lists no legion-v tag"
-  elif ! awk '$2 !~ /\^\{\}$/ { print "create " $2 " " $1 }' "$work/tag-refs" |
-      git -C "$history" update-ref --stdin 2> /dev/null &&
-    ! git -C "$history" fetch -q --no-tags origin '+refs/tags/legion-v*:refs/tags/legion-v*' 2> "$work/git-error"; then
-    unknown "git could not fetch the legion-v tags ($(head -n 1 "$work/git-error"))"
-  else
-    git -C "$history" tag -l 'legion-v*' --contains "$skill_commit" --sort=v:refname |
-      awk '/^legion-v[0-9]+\.[0-9]+\.[0-9]+$/' > "$work/containing"
-    first_tag='' first_published=''
-    while IFS= read -r tag; do
-      # A tag can exist before its release does, and a draft is no release: either is skipped.
-      if ! gh_wait_reset --stderr "$work/gh-error" \
-        gh api "repos/$repository/releases/tags/$tag" > "$work/release"; then
-        if grep -q -F '(HTTP 404)' "$work/gh-error"; then continue; fi
-        unknown "GitHub did not answer for the release of $tag ($(head -n 1 "$work/gh-error"))"
-        break
-      fi
-      published=$(jq -r 'select(.draft == false) | .published_at // empty' "$work/release")
-      [ -n "$published" ] || continue
-      if [ -z "$first_tag" ]; then
-        first_tag=$tag first_published=$published
-        continue
-      fi
-      if [[ $published < $first_published ]]; then
-        unknown "$tag was published at $published, before $first_tag at $first_published, so the" \
-          "legion-v versions are not in publish order and the lowest one is not the earliest"
-      fi
-      break
-    done < "$work/containing"
-    if [ "$key_status" -eq 0 ] && [ -n "$first_tag" ]; then
-      cutoff=$first_published
-      echo "check-pr-text: the issue-key rule is active since $first_tag, published $first_published"
-    elif [ "$key_status" -eq 0 ]; then
-      echo "check-pr-text: the issue-key rule is inactive: no legion-v* release contains the commit" \
-        "that added $cutoff_file yet"
-    fi
-  fi
-fi
-opened=$(jq -r '.createdAt // empty' "$live")
-if [ -n "$cutoff" ] && [ -n "$opened" ] && [[ $opened < $cutoff ]]; then
-  echo "check-pr-text: #$number was opened at $opened, before the issue-key rule's cutoff, so it" \
-    "is not read for issue keys"
-elif [ -n "$cutoff" ]; then
-  keyed=$(mktemp -d)
-  lines_only=$(mktemp -d)
-  trap 'rm -rf "$text" "$work" "$keyed" "$lines_only"' EXIT
-  cp "$text/title" "$text/body" "$keyed/"
-  for kind in "${kinds[@]}"; do cp -r "$text/$kind" "$keyed/$kind"; done
-  mkdir "$keyed/commit" "$keyed/added"
-  # THE DIFF READING. A diff (one new commit's, or the net diff) is staged as one entry for each
-  # path it touches: <stage>/<i>.patch, its patch, with <i>.status (added, renamed, copied, removed
-  # or modified), <i>.path and <i>.old (the path before a rename or a copy, else empty), and
-  # <stage>/count. GitHub's REST answer is read first. Where it does not hold the whole diff, git
-  # reads the same diff from the pull request's head, which it never truncates. Then carry.awk
-  # (written below) writes each entry's added lines at their line numbers in the new file, every
-  # other line empty, with each issue-key-shaped word that a removed line also holds blanked as
-  # <carried>: one removed occurrence carries one added one. The pool is every new commit's removed
-  # lines together, across their files and commits, so a key moved, a line re-worded around its
-  # key, or a line one commit removes and a later one puts back (as `jj split` divides a move) is
-  # not new text, and a second copy of it is; the net diff, read for a merge, is its own pool.
-  # carry.awk runs under LC_ALL=C, so it reads bytes, as its words are defined.
-  : > "$work/git-error"
-  cat > "$work/carry.awk" <<'AWK'
-# scan <line> <collect>: in collect mode, counts each key-shaped word of the line as one the diff
-# removes; else the line with each one a removed occurrence carries blanked, and the count of
-# those none carries in `uncarried`. A key-shaped word is an upper-case run, a "-" and digits, with
-# an ASCII character that is no letter or digit (or the line's edge) on either side, so a key in a
-# Dispatch link is one too.
-# Every other character, a non-ASCII letter or mark among them, counts as a letter, so this finds
-# a word only where the sixth rule's locale-aware [^[:alnum:]] boundary finds a key too: a removed
-# word that rule would not read as a key never carries an added one it would. The cost runs the
-# safe way: a key beside non-ASCII punctuation (a curly quote, a no-break space) is no word here,
-# so it is never carried and rule 6 reads it as new.
-function scan(line, collect,    out, i, n, c, prev, j, k, tok) {
-  out = ""; n = length(line); i = 1
-  while (i <= n) {
-    c = substr(line, i, 1)
-    prev = (i == 1) ? "" : substr(line, i - 1, 1)
-    if (index(upper, c) > 0 && (prev == "" || index(apart, prev) > 0)) {
-      j = i
-      while (j <= n && index(upper digits, substr(line, j, 1)) > 0) j++
-      if (j <= n && substr(line, j, 1) == "-") {
-        k = j + 1
-        while (k <= n && index(digits, substr(line, k, 1)) > 0) k++
-        if (k > j + 1 && (k > n || index(apart, substr(line, k, 1)) > 0)) {
-          tok = substr(line, i, k - i)
-          if (take(tok, collect)) out = out "<carried>"; else out = out tok
-          i = k
-          continue
-        }
-      }
-    }
-    out = out c
-    i++
-  }
-  return out
+  > "$work/report" || pipe=("${PIPESTATUS[@]}")
+status=${pipe[0]}
+if [ "${pipe[1]}" -ne 0 ]; then status=2; fi
+# no_receipt <why>: the run has no verdict. The status is set before anything is written, so a
+# write that returns a failure too still leaves exit 2. A write to a closed pipe can end the shell
+# by SIGPIPE first (exit 141): still red, and still no receipt.
+no_receipt() {
+  status=2
+  echo "::error::check-pr-text: $1, so this run has no verdict and prints no receipt" || true
 }
-function take(tok, collect) {
-  if (collect) { carried[tok]++; return 0 }
-  if (carried[tok] > 0) { carried[tok]--; return 1 }
-  uncarried++
-  return 0
+if ! cat "$work/report"; then no_receipt "the check's report could not be printed"; fi
+# THE RECEIPT, from what ran. Only a check that reached its verdict applied its rules: it exits 0
+# or 1 and prints its closing line, the count of findings or the line that names none. Any other
+# end (a refusal with exit 2, a signal, a script that did not start, a stop partway) applied no
+# rule as a whole and prints no receipt. A run with the list that the check says read no term (it
+# warns and keeps the other rules' exit where the event allows it) applied rules 1 to 3 and the
+# title rule alone. Each read of the report tells "absent" (grep's 1) from a failed read (its 2 or
+# more). What this script guarantees on its own failures is the receipt, not the exact code: a
+# report it cannot read or print, or a receipt it cannot build or write, prints no receipt, and the
+# run exits 2 (or, where a write ends the shell by a signal, that signal's status).
+# report_has <pattern>: 0 when the report holds a line matching it, 1 when not, 2 when the read failed.
+report_has() {
+  local found=0
+  grep -qE "$1" "$work/report" || found=$?
+  if [ "$found" -gt 1 ]; then found=2; fi
+  return "$found"
 }
-BEGIN {
-  upper = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"; digits = "0123456789"
-  # apart: the ASCII characters that are no letter or digit, the one set that bounds a word.
-  apart = ""
-  for (code = 1; code < 128; code++) {
-    ch = sprintf("%c", code)
-    if (index(upper tolower(upper) digits, ch) == 0) apart = apart ch
-  }
-  # mode=path: whether a renamed or copied path's words are all carried by its old path's.
-  if (mode == "path") {
-    scan(ENVIRON["OLD_PATH"], 1)
-    scan(ENVIRON["NEW_PATH"], 0)
-    print (uncarried ? "new" : "carried")
-    exit
-  }
-  # Every stage the list names (`<stage><TAB><count>` a line), as one pool: first every removed
-  # line of every stage, then each stage's added lines.
-  while ((getline entry < stages) > 0) {
-    split(entry, field, "\t")
-    nstages++; stage_dir[nstages] = field[1]; stage_count[nstages] = field[2] + 0
-  }
-  close(stages)
-  for (s = 1; s <= nstages; s++) {
-    for (i = 1; i <= stage_count[s]; i++) {
-      file = stage_dir[s] "/" i ".patch"; started = 0
-      while ((getline line < file) > 0) {
-        if (line ~ /^@@ /) { started = 1; continue }
-        if (started && substr(line, 1, 1) == "-") scan(substr(line, 2), 1)
-      }
-      close(file)
-    }
-  }
-  for (s = 1; s <= nstages; s++) {
-    for (i = 1; i <= stage_count[s]; i++) {
-      file = stage_dir[s] "/" i ".patch"; out = stage_dir[s] "/" i ".added"; started = 0; n = 0; written = 0
-      printf "" > out
-      while ((getline line < file) > 0) {
-        # A typechange's patch holds two sections; the second's header lines, its `+++ b/<path>`
-        # among them, are no added line. (The removed-line pass above needs no reset: the only
-        # header line of a second section that starts with "-" is `--- /dev/null`, which holds no
-        # word.)
-        if (line ~ /^diff --git /) { started = 0; continue }
-        if (line ~ /^@@ /) {
-          split(line, parts, " "); split(parts[3], plus, ",")
-          n = substr(plus[1], 2) + 0; started = 1
-          continue
-        }
-        if (!started) continue
-        first = substr(line, 1, 1)
-        if (first == "+") {
-          while (written < n - 1) { print "" > out; written++ }
-          print scan(substr(line, 2), 0) > out
-          written++; n++
-        } else if (first == " ") n++
-      }
-      close(file); close(out)
-    }
-  }
-}
-AWK
-  stage_rest() {
-    local pages=$1 stage=$2 label=$3 i=0 file_status additions has_patch name old patch
-    if ! jq -s -j '[.[].files[]][] | .status, "\u0000", (.additions | tostring), "\u0000",
-        (.patch != null | tostring), "\u0000", .filename, "\u0000", (.previous_filename // ""),
-        "\u0000", ((.patch // "") | @base64), "\u0000"' "$pages" > "$stage/fields" 2> /dev/null; then
-      reason="GitHub's files of $label do not read as a list of files"
-      return 1
-    fi
-    while IFS= read -r -d '' file_status && IFS= read -r -d '' additions &&
-      IFS= read -r -d '' has_patch && IFS= read -r -d '' name && IFS= read -r -d '' old &&
-      IFS= read -r -d '' patch; do
-      i=$((i + 1))
-      if [ "$additions" -gt 0 ] && [ "$has_patch" != true ]; then
-        reason="GitHub returned no patch for file $i of $label"
-        return 1
+if [ "$status" -eq 0 ] || [ "$status" -eq 1 ]; then
+  verdict=0
+  report_has '^check-private-names: ([0-9]+ finding\(s\) |no file or path names )' || verdict=$?
+  if [ "$verdict" -eq 2 ]; then
+    no_receipt "the check's report could not be read"
+  elif [ "$verdict" -eq 0 ]; then
+    read_terms=0
+    report_has '^check-private-names: PRIVATE_NAME_TERMS: [0-9]+ terms? read$' || read_terms=$?
+    if [ "$read_terms" -eq 2 ]; then
+      no_receipt "the check's report could not be read"
+    else
+      if [ "$mode" = with-list ] && [ "$read_terms" -eq 1 ]; then
+        mode=no-list rules='["title","1","2","3"]'
       fi
-      printf '%s' "$file_status" > "$stage/$i.status"
-      printf '%s' "$name" > "$stage/$i.path"
-      printf '%s' "$old" > "$stage/$i.old"
-      base64 -d <<< "$patch" | tr -d '\000' > "$stage/$i.patch"
-    done < "$stage/fields"
-    echo "$i" > "$stage/count"
-  }
-  # pr_commit <sha>: whether $history holds that commit of the pull request, having fetched the
-  # pull request's head (refs/pull/<number>/head) without blobs the first time, and the commit by
-  # its id when that ref has moved past it. Each blob a later diff reads comes from the same
-  # anonymous remote, the partial clone's own. A failure leaves git's message in
-  # $work/git-error.
-  pr_fetched=''
-  pr_commit() {
-    if [ -z "$pr_fetched" ]; then
-      pr_fetched=yes
-      git -C "$history" fetch -q --filter=blob:none --no-tags origin \
-        "+refs/pull/$number/head:refs/pull/$number/head" 2> "$work/git-error" || true
-    fi
-    git -C "$history" cat-file -e "$1^{commit}" 2> /dev/null ||
-      git -C "$history" fetch -q --filter=blob:none --no-tags origin "$1" 2> "$work/git-error"
-  }
-  # stage_git <from> <to> <stage>: stages the diff between two commits as git reads it, renames
-  # found as GitHub finds them (-M): one whole diff, which fetches every blob at once, split at its
-  # `diff --git` headers into sections and paired, in order, with the entries --name-status lists:
-  # one section an entry, but two for a typechange (T, a change between a regular file, a symlink
-  # and a submodule entry), whose patch is the old one removed and the new one added. A count that
-  # differs, or a split or a copy that fails, is refused rather than paired wrong.
-  stage_git() {
-    local from=$1 to=$2 stage=$3 i=0 s=0 take code old name file_status sections
-    rm -rf "$stage" && mkdir -p "$stage/sections"
-    # A NUL byte is dropped, as the REST path drops it: git reads a file as text when its first
-    # NUL comes past byte 8000, and the check's grep -I would skip a staged file that kept it.
-    git -C "$history" diff --no-color --no-ext-diff -M -U0 "$from" "$to" 2> "$work/git-error" |
-      tr -d '\000' > "$work/whole.patch" || return 1
-    git -C "$history" diff -M -z --name-status "$from" "$to" > "$work/name-status" 2> "$work/git-error" ||
-      return 1
-    # Inside a hunk every line starts with " ", "+", "-" or "\", so a line that starts with
-    # "diff --git " is a header.
-    if ! sections=$(awk -v dir="$stage/sections" '/^diff --git / { if (out != "") close(out); i++; out = dir "/" i }
-      i { print > out } END { print i + 0 }' "$work/whole.patch") || ! [[ $sections =~ ^[0-9]+$ ]]; then
-      echo "git's diff could not be split into its file sections" > "$work/git-error"
-      return 1
-    fi
-    while IFS= read -r -d '' code; do
-      old=''
-      case $code in R* | C*) IFS= read -r -d '' old ;; esac
-      IFS= read -r -d '' name
-      i=$((i + 1))
-      case $code in
-        A) file_status=added ;;
-        R*) file_status=renamed ;;
-        C*) file_status=copied ;;
-        D) file_status=removed ;;
-        *) file_status=modified ;;
-      esac
-      printf '%s' "$file_status" > "$stage/$i.status"
-      printf '%s' "$name" > "$stage/$i.path"
-      printf '%s' "$old" > "$stage/$i.old"
-      take=1
-      [ "$code" != T ] || take=2
-      : > "$stage/$i.patch"
-      while [ "$take" -gt 0 ]; do
-        s=$((s + 1))
-        if [ -e "$stage/sections/$s" ] && ! cat "$stage/sections/$s" >> "$stage/$i.patch"; then
-          echo "section $s of git's diff could not be copied into entry $i's patch" > "$work/git-error"
-          return 1
+      if receipt=$(jq -cn --arg mode "$mode" --argjson rules "$rules" --argjson number "$number" \
+        --arg head "$head" --argjson updated_at "$updated_at" \
+        '{mode: $mode, rules: $rules, pull_request: $number, head_sha: $head, updated_at: $updated_at}') &&
+        [ -n "$receipt" ]; then
+        if ! printf 'PR_TEXT_RECEIPT %s\n' "$receipt"; then
+          no_receipt "the receipt could not be printed"
         fi
-        take=$((take - 1))
-      done
-    done < "$work/name-status"
-    if [ "$sections" -ne "$s" ]; then
-      echo "git's diff holds $sections file sections and its name list $i entries, which take $s" \
-        > "$work/git-error"
-      return 1
-    fi
-    echo "$i" > "$stage/count"
-  }
-  unread() {
-    echo "::error::UNKNOWN: $1, and git could not read it either ($(head -n 1 "$work/git-error")), so" \
-      "the lines it adds cannot all be read; it is refused, not passed" >&2
-    key_status=2
-  }
-  carry_stages() {
-    local stage
-    for stage in "$@"; do printf '%s\t%s\n' "$stage" "$(< "$stage/count")"; done > "$work/stages"
-    LC_ALL=C awk -v stages="$work/stages" -f "$work/carry.awk"
-  }
-  place_stage() {
-    local stage=$1 part=$2 count i file_status name old dest
-    count=$(< "$stage/count")
-    for ((i = 1; i <= count; i++)); do
-      file_status=$(< "$stage/$i.status")
-      [ "$file_status" != removed ] || continue
-      name=$(< "$stage/$i.path")
-      old=$(< "$stage/$i.old")
-      case $file_status in
-        added) dest="$keyed/$part/$name" ;;
-        renamed | copied)
-          if [ "$(OLD_PATH=$old NEW_PATH=$name LC_ALL=C awk -v mode=path -f "$work/carry.awk")" = carried ]; then
-            dest="$lines_only/$part/$name"
-          else
-            dest="$keyed/$part/$name"
-          fi
-          ;;
-        *) dest="$lines_only/$part/$name" ;;
-      esac
-      mkdir -p "$(dirname "$dest")"
-      mv "$stage/$i.added" "$dest"
-    done
-  }
-  jq -r --arg cutoff "$cutoff" '.[] | select(.committer.date >= $cutoff) | .sha' \
-    "$commits_json" > "$work/new-commits"
-  merges=0
-  # A merge commit's message is read with the pull request's own branch and its base branch each
-  # written <head branch> and <base branch>: the daemon names an issue's branch after its key, and
-  # a forward merge's message names both (the worker skill's `Merge <base> into <branch>`, GitHub's
-  # "Update branch" `Merge branch 'main' into <branch>`, git's `Merge branch 'x' into <branch>`),
-  # so a branch name, which this rule does not read, is not read through a merge's message either.
-  # Any other commit's message is read as written: a branch named after a key does not hide that
-  # key in a message a person wrote. A ref is replaced only where it stands whole: no letter,
-  # digit, `-`, `_` or `.` before it (a `/` may be, as in `origin/<branch>`), and none of those or
-  # a `/` after it, so a longer branch that holds the ref (legion/<KEY>-123 beside
-  # legion/<KEY>-12) keeps its key, and rule 6 reads it. The boundary characters are captured and
-  # put back, since jq builds differ on look-around; each replace runs twice, for two refs one
-  # character apart, whose shared boundary one pass consumes.
-  head_ref=$(jq -r '.headRefName // ""' "$live")
-  commit_stages=()
-  commit_parts=()
-  while IFS= read -r sha; do
-    short=${sha:0:12}
-    parents=$(jq -r --arg sha "$sha" '.[] | select(.sha == $sha) | .parents' "$commits_json")
-    merge=false
-    if [ "$parents" -gt 1 ]; then merge=true; fi
-    jq -r --arg sha "$sha" --arg head "$head_ref" --arg base "$base_ref" --argjson merge "$merge" '
-        def literal: gsub("(?<c>[\\[\\].*+?^${}()|\\\\/-])"; "\\\(.c)");
-        def unbranch($ref; $as):
-          if $ref == "" then .
-          else ("(?<pre>^|[^A-Za-z0-9_.-])" + ($ref | literal) + "(?<post>[^A-Za-z0-9_./-]|$)") as $re
-            | gsub($re; "\(.pre)\($as)\(.post)") | gsub($re; "\(.pre)\($as)\(.post)") end;
-        .[] | select(.sha == $sha) | .message
-        | if $merge then unbranch($head; "<head branch>") | unbranch($base; "<base branch>") else . end' \
-      "$commits_json" | tr -d '\000' > "$keyed/commit/$short"
-    if [ "$merge" = true ]; then
-      merges=$((merges + 1))
-      continue
-    fi
-    stage="$work/stage-$short"
-    mkdir "$stage"
-    gh_wait_reset gh api "repos/$repository/commits/$sha?per_page=100" --paginate \
-      > "$work/commit-$short"
-    files=$(jq -s '[.[].files[]] | length' "$work/commit-$short")
-    listed=$(jq -s '[.[].files[] | .changes] | add // 0' "$work/commit-$short")
-    total=$(jq -s '.[0].stats.total // -1' "$work/commit-$short")
-    reason=''
-    if [ "$listed" -ne "$total" ]; then
-      reason="commit $short changes $total lines, and GitHub listed $listed of them in $files files"
-    else
-      stage_rest "$work/commit-$short" "$stage" "commit $short" || true
-    fi
-    if [ -n "$reason" ]; then
-      if pr_commit "$sha" && stage_git "$sha^" "$sha" "$stage"; then
-        echo "check-pr-text: $reason, so git reads that commit instead"
       else
-        unread "$reason"
-        continue
+        no_receipt "the receipt could not be written"
       fi
     fi
-    commit_stages+=("$stage")
-    commit_parts+=("added/$short")
-  done < "$work/new-commits"
-  if [ ${#commit_stages[@]} -gt 0 ]; then
-    carry_stages "${commit_stages[@]}"
-    for i in "${!commit_stages[@]}"; do place_stage "${commit_stages[i]}" "${commit_parts[i]}"; done
   fi
-  # The net diff, once, for the merges above: the files route lists 100 a page, up to GitHub's
-  # limit of 3000 files, and the pull request route totals them. A list short of those totals, or
-  # a file with no patch, is read from git instead: the diff from where the head leaves the base
-  # branch to the head. Its hits are `files:<path>:<line>`.
-  if [ "$merges" -gt 0 ]; then
-    stage="$work/stage-net"
-    mkdir "$stage"
-    gh_wait_reset gh api "repos/$repository/pulls/$number/files?per_page=100" --paginate \
-      > "$work/pr-files-pages"
-    jq -s '{files: [.[][]]}' "$work/pr-files-pages" > "$work/pr-files"
-    files=$(jq '.files | length' "$work/pr-files")
-    listed=$(jq '[.files[] | .changes] | add // 0' "$work/pr-files")
-    want_files=$(jq '.changedFiles // -1' "$live")
-    want_lines=$(jq '(.additions // -1) + (.deletions // 0)' "$live")
-    reason=''
-    if [ "$files" -ne "$want_files" ] || [ "$listed" -ne "$want_lines" ]; then
-      reason="#$number holds $merges merge commit(s), so its net diff is read, and GitHub listed $files"
-      reason+=" of its $want_files files and $listed of its $want_lines changed lines"
-    else
-      stage_rest "$work/pr-files" "$stage" "#$number's net diff" || true
-    fi
-    if [ -n "$reason" ]; then
-      if pr_commit "$head" &&
-        fork=$(git -C "$history" merge-base "refs/heads/$base_ref" "$head" 2> "$work/git-error") &&
-        stage_git "$fork" "$head" "$stage"; then
-        echo "check-pr-text: $reason, so git reads the net diff instead"
-      else
-        unread "$reason"
-        stage=''
-      fi
-    fi
-    if [ -n "$stage" ]; then
-      carry_stages "$stage"
-      place_stage "$stage" net
-    fi
-  fi
-  for run in keyed lines_only; do
-    dir=${!run}
-    [ "$run" = lines_only ] && [ -z "$(ls -A "$dir")" ] && continue
-    if [ "$run" = keyed ]; then paths_flag=yes; else paths_flag=no; fi
-    run_status=0
-    PRIVATE_NAME_RULES=keys PRIVATE_NAME_CHECK_PATHS=$paths_flag "$script_dir/check-private-names.sh" "$dir" 2>&1 |
-      sed -E -e "s|$dir/||g" -e "s#(^|[:=])$kind_pattern/([0-9]+)#\\1\\2:\\3#g" \
-        -e "s#(^|[:=])commit/([0-9A-Za-z_-]+)#\\1commit:\\2#g" -e "s#(^|[:=])added/([0-9A-Za-z_-]+)/#\\1commit:\\2:#g" \
-        -e "s#(^|[:=])net/#\\1files:#g" \
-      || run_status=$?
-    if [ "$run_status" -gt "$key_status" ]; then key_status=$run_status; fi
-  done
+fi
+# The footer is advice: a write of it that fails changes no exit (|| true keeps set -e from
+# replacing the status with the write's).
+if [ "$status" -ne 0 ] && grep -q -E "(^|[:=])$kind_pattern:[0-9]+:" "$work/report"; then
+  {
+    echo "  - a comment, review or review comment reported above is public on the pull request's page"
+    echo "    now: delete each comment and review comment, since an edit keeps the old text in its"
+    echo "    edit history, which anyone who can read the repository can open; a submitted review"
+    echo "    cannot be deleted, so edit its body and delete the old revision from that history."
+    echo "    Then re-run the newest failed run of each check that reported it on the current head:"
+    echo "    ci.yaml's pr-title job, which posts the push's pr-title; pr-title.yaml's run once for"
+    echo "    each other event that is red; and private-names.yaml's run, which posts private-names"
+    echo "    with the deployment's list, where that check is red (\`gh run rerun <run-id> --failed\`)."
+    echo "    Never re-run an older run: it checks the commits of the head its own event named, and"
+    echo "    its check lands on that head, not the current one."
+  } || true
 fi
 
-if [ "$key_status" -gt "$status" ]; then status=$key_status; fi
 if [ "$status" -eq 0 ] && [ "$title_status" -ne 0 ]; then
   exit 1
 fi

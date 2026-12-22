@@ -47,5 +47,5 @@ body: |-
   cluster may then end such a pod to repack a node, which takes the work its roles did not push,
   unless its disk is a kept volume. To roll back, the operator first puts each lowered issue
   request back to its limit and waits for each pod's update round, then re-pins the earlier image
-  (`docs/kubernetes.md`, "Rolling back the release that continues the roles of a pod the cluster
+  (`docs/rollbacks/sections/rolling-back-the-release-that-continues-the-roles-of-a-pod-the-cluster-ended.md`, "Rolling back the release that continues the roles of a pod the cluster
   ended").

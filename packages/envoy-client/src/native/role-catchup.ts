@@ -4,7 +4,7 @@ import {
   type RoleCatchupAnswer,
   type RoleCatchupRequest,
   roleCatchupSubject,
-} from "@legion/contracts";
+} from "@legion/contracts/envoy-native";
 import type { NativePeriods } from "./clock";
 import type { ContextInbox, InboxOutcome } from "./inbox";
 import { wireText } from "./wire-text";

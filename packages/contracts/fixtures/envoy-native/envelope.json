@@ -741,6 +741,13 @@
       "sender": "ses_a"
     },
     {
+      "name": "white space source_dedupe_key",
+      "with": {
+        "source_dedupe_key": "\"\\t\\n\""
+      },
+      "sender": "ses_a"
+    },
+    {
       "name": "white space role",
       "with": {
         "role": "\"\\t\\n\""

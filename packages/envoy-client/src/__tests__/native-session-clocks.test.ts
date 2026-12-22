@@ -8,7 +8,7 @@ import {
   formatNatsTimeStamp,
   sessionMailboxSubject,
   sessionReplyPrefix,
-} from "@legion/contracts";
+} from "@legion/contracts/envoy-native";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
 import { jetstreamManager } from "@nats-io/jetstream";

@@ -13,7 +13,7 @@ import {
   type EnvoyContextRefusal,
   encodeCatchup,
   sessionServiceSubject,
-} from "@legion/contracts";
+} from "@legion/contracts/envoy-native";
 import type { Msg } from "@nats-io/nats-core";
 import type { NativePeriods } from "./clock";
 import { ContextChange } from "./context-change";

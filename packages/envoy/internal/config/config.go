@@ -26,9 +26,15 @@ type Service struct {
 	// StreamMaxBytes is ENVOY_STREAM_MAX_BYTES (bus.ParseStreamMaxBytes): the stream's byte limit,
 	// or 0 when unset, which sets none and keeps a deployed one.
 	StreamMaxBytes int64
+	// InterestRetention is ENVOY_NOTIFICATIONS_RETENTION=interest: the session listener switches the
+	// stream to interest retention once its retention durable exists (bus.WithInterestRetention).
+	// limits, the default, leaves the deployed retention as it is.
+	InterestRetention bool
 	// SessionMaxAge is ENVOY_SESSION_MAX_AGE (bus.ParseSessionMaxAge): how long the session
 	// bucket keeps a registration record, or 0 when unset, which leaves the deployed bucket's own
 	// maximum age alone. The listener applies it at open and on every pass of its session reaper.
+	// It is refused beside ENVOY_LISTENER_ROLE=host: applying it updates the bucket's stream, which
+	// a host's listener may not.
 	SessionMaxAge time.Duration
 	// ListenHost and Port are the address the listener serves on: the inherited socket's own
 	// address with ENVOY_LISTEN_FD, else the one main binds, from ENVOY_LISTEN_HOST (127.0.0.1 when
@@ -47,8 +53,9 @@ type Service struct {
 	// it does not know refuses the start.
 	ConsumerNames consumernames.Mode
 	// HostListener is ENVOY_LISTENER_ROLE=host (bus.ParseListenerRole): the listener of a host,
-	// connecting as the NATS user its sessions share, which runs fixed names for good and reads no
-	// cutover marker. The fresh naming mode is refused beside it.
+	// connecting as the NATS user its sessions share, which runs fixed names for good, reads no
+	// cutover marker and owns no stream. The fresh naming mode and ENVOY_SESSION_MAX_AGE are
+	// refused beside it.
 	HostListener bool
 	// EdgeProjects is ENVOY_EDGE_PROJECTS (parseEdgeProjects): the project keys an edge listener
 	// serves, sorted, each once. Non-empty is edge mode, in which the listener runs under the edge
@@ -128,6 +135,10 @@ func Load(defaultPort int) (Service, error) {
 	if err != nil {
 		return Service{}, err
 	}
+	interestRetention, err := bus.ParseNotificationsRetention(os.Getenv(bus.NotificationsRetentionEnvVar))
+	if err != nil {
+		return Service{}, err
+	}
 	sessionMaxAge, err := bus.ParseSessionMaxAge(os.Getenv(bus.SessionMaxAgeEnvVar))
 	if err != nil {
 		return Service{}, err
@@ -144,23 +155,28 @@ func Load(defaultPort int) (Service, error) {
 		return Service{}, fmt.Errorf("%s=%s with %s=%s: a host's listener runs fixed names for good, since the NATS user its sessions share holds no selection bucket and no fresh name",
 			bus.ListenerRoleEnvVar, bus.ListenerRoleHost, consumernames.ModeEnvVar, consumernames.ModeFresh)
 	}
+	if hostListener && sessionMaxAge > 0 {
+		return Service{}, fmt.Errorf("%s=%s with %s=%s: a host's listener owns no stream, so it may not set the session bucket's maximum age; it adopts the age the bucket carries, which a listener of a user of its own sets",
+			bus.ListenerRoleEnvVar, bus.ListenerRoleHost, bus.SessionMaxAgeEnvVar, os.Getenv(bus.SessionMaxAgeEnvVar))
+	}
 	edgeProjects, err := parseEdgeProjects(os.Getenv(EdgeProjectsEnvVar))
 	if err != nil {
 		return Service{}, err
 	}
 	return Service{
-		AllowedHosts:   allowedHosts,
-		MachineID:      machine,
-		NATSURLs:       urls,
-		NATSReplicas:   replicas,
-		StreamMaxBytes: streamMaxBytes,
-		SessionMaxAge:  sessionMaxAge,
-		ListenHost:     listenHost,
-		Port:           port,
-		ListenSocket:   listenSocket,
-		ConsumerNames:  consumerNames,
-		HostListener:   hostListener,
-		EdgeProjects:   edgeProjects,
+		AllowedHosts:      allowedHosts,
+		MachineID:         machine,
+		NATSURLs:          urls,
+		NATSReplicas:      replicas,
+		StreamMaxBytes:    streamMaxBytes,
+		InterestRetention: interestRetention,
+		SessionMaxAge:     sessionMaxAge,
+		ListenHost:        listenHost,
+		Port:              port,
+		ListenSocket:      listenSocket,
+		ConsumerNames:     consumerNames,
+		HostListener:      hostListener,
+		EdgeProjects:      edgeProjects,
 	}, nil
 }
 

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"path"
@@ -13,13 +14,13 @@ import (
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/sjawhar/envoy/natsurl"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/redact"
@@ -208,7 +209,7 @@ func (r *Runtime) ConfirmLaunch(ctx context.Context, loc runtime.Locator) error 
 	defer cancel()
 	for read := 1; ; read++ {
 		u, err := r.sandboxClient().Get(ctx, name, metav1.GetOptions{})
-		if apierrors.IsNotFound(err) {
+		if fault.Kubernetes(fault.KubeSandboxGet, err).Class == fault.Gone {
 			return fmt.Errorf("confirm %s generation %d: sandbox %s is gone: %w", loc.Claim, generation, name, runtime.ErrLaunchRecordMovedOn)
 		}
 		if err != nil {
@@ -251,7 +252,7 @@ func (r *Runtime) ConfirmLaunch(ctx context.Context, loc runtime.Locator) error 
 		}
 		_, err = r.sandboxClient().Patch(ctx, name, types.MergePatchType, body, metav1.PatchOptions{})
 		switch {
-		case apierrors.IsConflict(err) && read < confirmTries:
+		case fault.Kubernetes(fault.KubeSandboxUpdate, err).RecognizedTransient() && read < confirmTries:
 			continue
 		case err != nil:
 			return fmt.Errorf("confirm %s generation %d on sandbox %s: %w", loc.Claim, generation, name, err)
@@ -486,16 +487,17 @@ func sameTokenProjection(held, want *corev1.ServiceAccountTokenProjection) bool 
 // (exchangeTokenProjection, for AgentSecrets.ExchangeAudience) with what pod carries; ok is whether
 // pod lacks it. A role started now in a pod that lacks it is told no identity (tradesIn), and so
 // trades nothing for as long as it runs there; a pod's volumes are fixed when it is created, so
-// turning the exchange on, or moving its audience, leaves every enrolled pod lacking it until the
-// pod is replaced, which is its update round's to do once its workers have pushed, as the
-// enrollment's is (movedEnrollment). It compares the three fields the token file depends on, as
-// movedEnrollment does. A runtime that names no exchange audience, or enrolls no pod, lacks
-// nothing: a pod that still carries a token is no pod to replace for a generation told of none.
-func (r *Runtime) movedExchangeIdentity(pod *corev1.Pod) (movedAddress, bool) {
-	broker := r.agentSecrets
-	if broker == nil || broker.ExchangeAudience == "" {
+// turning the exchange on, or moving its audience, leaves each pod the exchange reaches (exchangeIn)
+// lacking it until the pod is replaced, which is its update round's to do once its workers have
+// pushed, as the enrollment's is (movedEnrollment). It compares the three fields the token file
+// depends on, as movedEnrollment does. A runtime that names no exchange audience, enrolls no pod,
+// or does not reach the role's pod lacks nothing: a pod that still carries a token is no pod to
+// replace for a generation told of none.
+func (r *Runtime) movedExchangeIdentity(pod *corev1.Pod, role claim.Role) (movedAddress, bool) {
+	if !r.exchangeIn() {
 		return movedAddress{}, false
 	}
+	broker := r.agentSecrets
 	want := exchangeTokenProjection(broker)
 	held := heldExchangeToken(pod.Spec, want)
 	if sameTokenProjection(held, want) {
@@ -632,7 +634,7 @@ func (r *Runtime) driftedFacets(pod *corev1.Pod, role claim.Role, lacked bool) [
 	if enrollment, ok := r.movedEnrollment(pod, role, lacked); ok {
 		facets = append(facets, driftedFacet{runtime.DriftEnrollment, enrollment})
 	}
-	if exchange, ok := r.movedExchangeIdentity(pod); ok {
+	if exchange, ok := r.movedExchangeIdentity(pod, role); ok {
 		kind := runtime.DriftExchangeIdentityServed
 		if !lacked && r.awaitsPodRound(r.tradesIn(&pod.Spec, role)) {
 			kind = runtime.DriftExchangeIdentity
@@ -649,7 +651,7 @@ func (r *Runtime) driftedFacets(pod *corev1.Pod, role claim.Role, lacked bool) [
 }
 
 // movedGhDirs is the owner directories a pod created now would project (r.gitHubDirs,
-// appauth.GitHubDirs) that role's gh volume of the pod projects none of; ok is whether it lacks
+// appauth.GitHubDirs) and role's gh volume of the pod projects none of; ok says whether it lacks
 // any. That volume is one Secret projection whose items are fixed when the pod is created
 // (volumes), one pair of keys per directory of the launch, while the role Secret those keys come
 // from gains a directory's pair the moment the daemon serves it (refreshGitHubCredentials). So a
@@ -666,20 +668,21 @@ func (r *Runtime) driftedFacets(pod *corev1.Pod, role claim.Role, lacked bool) [
 // is then replaced once, which is right.
 //
 // That record is read for the Apps this pod runs and no others: the roles of the kind the role
-// belongs to (podKindFor), mapped through appauth.AppRoleFor. An issue pod projects what both
-// Apps' bundles hold, so a directory either App is refused is in no projection of it; the
-// project controller's pod holds the review App's bundle alone, and an owner the implement
-// App's installation does not reach is one its own `gh` reaches all the same, so a controller
-// pod without that owner's directory has drifted and is replaced by its next launch.
+// belongs to (podKindFor), mapped through appauth.AppRoleFor. Each role of an issue pod projects
+// its own bundle, and the set every role of it is read against is the one both Apps' bundles
+// hold, so a directory either App is refused is never asked of it; the project controller's pod
+// holds the review App's bundle alone, and an owner the implement App's installation does not
+// reach is one its own `gh` reaches all the same, so a controller pod without that owner's
+// directory has drifted and is replaced by its next launch.
 //
 // Owner directories alone are compared, on both sides (ghOwnerDirs). A bundle this daemon
 // builds holds none but owner directories: a lease reaches every repository its installation
 // holds, so there is nothing narrower for a directory to stand for (appauth.GitHubCredential,
-// INFRA-2543). A pod holding a `<owner>/<repo>` directory was launched before that change and
-// has drifted on that alone — the names ghOwnerDirs drops are the second reason below, which
-// names the directory — since its gh holds a token that reaches one repository where the
-// bundle of a pod created now holds its owner's, which reaches every repository of that
-// installation.
+// INFRA-2543). A pod holding a
+// `<owner>/<repo>` directory was launched before that change and has drifted on that alone — the
+// names ghOwnerDirs drops are the second reason below, which names the directory — since its gh
+// holds a token of that one repository where a new bundle holds the owner's installation-wide
+// token.
 // An owner's own directory is the first reason: a pod without it holds no token of that owner
 // at all.
 //
@@ -729,9 +732,8 @@ func (r *Runtime) movedGhDirsOfKind(pod *corev1.Pod, role claim.Role) (movedAddr
 	slices.Sort(held)
 	owned := ghOwnerDirs(held)
 	// A `<owner>/<repo>` directory is no bundle of this daemon's: the pod was launched by one
-	// that still cut a directory per repository, and its token reaches that repository where
-	// the owner's own directory of a bundle built now reaches every repository of the
-	// installation. The names ghOwnerDirs drops are exactly those.
+	// that still cut a directory per repository, while a bundle built now uses installation-wide
+	// owner directories. The names ghOwnerDirs drops are exactly those.
 	if repositories := slices.DeleteFunc(slices.Clone(held), func(dir string) bool { return !strings.Contains(dir, "/") }); len(repositories) > 0 {
 		return movedAddress{where: name + " holds a repository directory", held: ghDirsName(repositories),
 			handed: "the owner directories alone"}, runtime.DriftGhRepositoryDir, true
@@ -761,6 +763,72 @@ func (r *Runtime) movedGhDirsOfKind(pod *corev1.Pod, role claim.Role) (movedAddr
 		return movedAddress{}, "", false
 	}
 	return movedAddress{where: name, held: ghDirsName(owned), handed: ghDirsName(served)}, runtime.DriftGhOwner, true
+}
+
+// narrowedGhOwners is role's gh volume of pod read for a pod made under the
+// narrowed-github-credentials window (Contracts.NarrowedGitHub), the issue pod of the Sandbox
+// whose uid is uid: the owner directories the App of the slot's current role reaches now
+// (r.gitHubDirs for that App alone) that the volume projects none of, and whether it lacks any.
+// That daemon's bundles held a directory only for each owner of the claim's repositories, so a
+// directory such a pod lacks is no owner newly served but one its roles were never handed, and the
+// drift is of a kind that breaks (runtime.DriftGhNarrowedOwner): a round replaces the pod, where
+// the owner kind of movedGhDirsOfKind drains. That kind compares every slot with the owners all
+// the pod's Apps share, which hides an owner only the slot's own App reaches; this one compares
+// each slot with its own App's, as each slot projects its own App's bundle.
+//
+// The slot's role is chosen as its refresh chooses it (refreshGitHubCredential): the launch record
+// on the slot's Secret against the stored claims of the pod's issue (slotAppRole over holders),
+// and that role's App on the issue the Secret records, whose plan can define the role
+// (appauth.RoleApps.Of). A slot whose role names no App (appauth.ErrRoleNotDefined), whose Secret
+// is gone or another Sandbox's, or whose volume holds a layout from before contract 152
+// (movedGhDirsOfKind's two breaking kinds) has no such reason. A read that fails is the error,
+// since nothing then shows the projection is complete. The comparison runs one way, as
+// movedGhDirsOfKind's does.
+func (r *Runtime) narrowedGhOwners(ctx context.Context, pod *corev1.Pod, uid types.UID, role claim.Role,
+	holders func() (map[slotKey]slotHolder, error)) (movedAddress, bool, error) {
+	projected, found := ghProjectionOf(pod, role)
+	if !found || (projected.secret && !projected.pairs) ||
+		slices.ContainsFunc(projected.dirs, func(dir string) bool { return strings.Contains(dir, "/") }) {
+		return movedAddress{}, false, nil
+	}
+	held := slices.Clone(projected.dirs)
+	slices.Sort(held)
+	owned := ghOwnerDirs(held)
+	slot := slotOf(role)
+	reading, cancel := call(ctx)
+	secret, err := r.kube.CoreV1().Secrets(r.namespace).Get(reading, roleSecretName(pod.Name, launcherOf(slot)), metav1.GetOptions{})
+	cancel()
+	switch {
+	case err != nil && fault.Kubernetes(fault.KubeSecretGet, err).Class == fault.Gone:
+		return movedAddress{}, false, nil
+	case err != nil:
+		return movedAddress{}, false, fmt.Errorf("read the %s slot's Secret: %w", slot, err)
+	case !ownedBySandbox(secret.OwnerReferences, uid):
+		return movedAddress{}, false, nil
+	}
+	stored, err := holders()
+	if err != nil {
+		return movedAddress{}, false, fmt.Errorf("read the stored claims of the %s slot's issue: %w", slot, err)
+	}
+	current := r.slotAppRole(stored, pod.Name, slot, secret.Annotations[launchedRoleAnnotation])
+	app, err := r.roleApps.Of(ctx, secret.Annotations[annotationIssue], current)
+	if errors.Is(err, appauth.ErrRoleNotDefined) {
+		return movedAddress{}, false, nil
+	}
+	if err != nil {
+		return movedAddress{}, false, fmt.Errorf("read the App of the %s slot's role %s: %w", slot, current, err)
+	}
+	repo, _ := fetchRepository(pod)
+	served := ghOwnerDirs(r.gitHubDirs(repo, []appauth.AppRole{app}))
+	lacking := slices.ContainsFunc(served, func(dir string) bool {
+		_, found := slices.BinarySearch(owned, dir)
+		return !found
+	})
+	if !lacking {
+		return movedAddress{}, false, nil
+	}
+	return movedAddress{where: roleVolume(claim.SlotVolumeGH, role) + " of a pod made under narrowed-github-credentials, for the " + string(app) + " App,",
+		held: ghDirsName(owned), handed: ghDirsName(served)}, true, nil
 }
 
 // ghProjection is what one role's gh volume of a pod projects, read off its items, which are
@@ -822,13 +890,12 @@ func podAppRoles(deployed appauth.DeploymentApps, roles []claim.Role) ([]appauth
 }
 
 // PodAppRoles is podAppRoles of the pod role runs in (podKindFor) under a deployment that defines
-// deployed: both Apps for a workflow role, whose issue pod projects the directories every role's
-// bundle holds and no more (gitHubBundles, volumes), and the review App alone for the project
-// controller; an issue pod's roles are Legion's and each role of deployed (issueRolesOf), each
-// acting as its App. A role's container holds only the directories of that projection, so a
-// caller that says which owners a role's token reaches in a pod of this runtime reads them for
-// these Apps together (internal/daemon's plan.appOwners), as the drift check does (movedGhDirs).
-// A role of the pod that acts as no App is AppRoleFor's error.
+// deployed: both Apps for a workflow role, whose issue pod runs roles of both, each projecting
+// its own bundle (gitHubBundles, volumes), and the review App alone for the project controller;
+// an issue pod's roles are Legion's and each role of deployed (issueRolesOf), each acting as its
+// App. A caller that says which owners a role's token reaches in a pod of this runtime reads them
+// for these Apps together (internal/daemon's plan.appOwners), as the drift check does
+// (movedGhDirs). A role of the pod that acts as no App is AppRoleFor's error.
 func PodAppRoles(role claim.Role, deployed appauth.DeploymentApps) ([]appauth.AppRole, error) {
 	return podAppRoles(deployed, podKindFor(role).roles(issueRolesOf(deployed)))
 }

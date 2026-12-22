@@ -1,0 +1,19 @@
+diff --git a/packages/dispatch/e2e/load-settled-expected.ts b/packages/dispatch/e2e/load-settled-expected.ts
+index 9dfb82fc86c66..b1e4255d33e0e 100644
+--- a/packages/dispatch/e2e/load-settled-expected.ts
++++ b/packages/dispatch/e2e/load-settled-expected.ts
+@@ -38,7 +38,12 @@ export const LOAD_SETTLED_EXPECTED: Record<
+     requests: PAGE_LOAD,
+   },
+   query: {
+-    loaded: "[data-testid=issue-column]",
+-    requests: PAGE_LOAD,
++    // Planted fault (planted-faults/b6/late-query.patch): the late query's own content, and one
++    // more read of the issue.
++    loaded: "[data-planted-late-query]",
++    requests: [
++      { count: 2, route: "/api/v1/issues/:id" },
++      ...PAGE_LOAD.filter((one) => one.route !== "/api/v1/issues/:id"),
++    ],
+   },
+ };

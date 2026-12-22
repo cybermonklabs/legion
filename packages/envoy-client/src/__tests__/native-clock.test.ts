@@ -1,14 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
+import { agentSubject, LISTENER_CALL_TIMEOUT_MS, SESSION_HEARTBEAT_MS } from "@legion/contracts";
 import {
-  agentSubject,
   CATCHUP_RESPONSE_THRESHOLD_DEFAULT_MS,
   CATCHUP_UNAVAILABLE_RETRY_AFTER_MS,
   JSON_SEQUENCE_MAX,
-  LISTENER_CALL_TIMEOUT_MS,
-  SESSION_HEARTBEAT_MS,
-} from "@legion/contracts";
+} from "@legion/contracts/envoy-native";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { NOTIFICATIONS_STREAM } from "../../test/native/cluster";
 import { type DrivenClock, drivenClock } from "../../test/native/driven-clock";

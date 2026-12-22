@@ -21,10 +21,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -96,7 +98,7 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 	if err != nil {
 		t.Fatalf("open the daemon's database: %v", err)
 	}
-	pool := store.NewPool(raw)
+	pool := testpg.ForProject(raw).(*store.Pool)
 	t.Cleanup(pool.Close)
 	// Each issue's tree is admitted: its record, the slot its work holds and its open lifecycle are
 	// written in one transaction, as promotion writes them. The lifecycle is what says the tree
@@ -107,11 +109,11 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 	// across the shared database, so each tree takes the next free one.
 	runningTree := func(issue string, authority treelifecycle.Authority) {
 		t.Helper()
-		if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
 			records := record.NewStore()
-			if err := records.PutIssue(context.Background(), tx, record.Issue{
+			if _, err := seedIssueAt(ctx, tx, records, record.Issue{
 				Key: issue, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: issue, Project: cfg.Project, Title: "held", Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "U",
-			}); err != nil {
+			}, phase.Planning); err != nil {
 				return err
 			}
 			taken, err := records.Slots(context.Background(), tx)
@@ -125,7 +127,10 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 			if err := records.PutSlot(context.Background(), tx, record.Slot{Issue: issue, Index: index, AdmittedAt: time.Now()}); err != nil {
 				return err
 			}
-			_, err = records.OpenTreeLifecycle(context.Background(), tx, token, issue, authority)
+			if err := testpg.TakeExclusive(ctx, tx); err != nil {
+				return err
+			}
+			_, err = records.OpenTreeLifecycle(ctx, tx, token, issue, authority)
 			return err
 		}); err != nil {
 			t.Fatalf("record the running tree %s: %v", issue, err)
@@ -168,7 +173,7 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 	}
 	limit := supervise.Limits{LaunchFailures: cfg.LaunchFailureLimit,
 		PromptFailures: cfg.PromptFailureLimit, PromptRetires: cfg.PromptRetireLimit}
-	want := record.Notice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning, Failure: &record.NoticeFailure{
+	want := record.Notice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning, Summary: "task default, step 1", Failure: &record.NoticeFailure{
 		Cause:          string(supervise.CauseLaunchRefused),
 		Detail:         "launch failures ran out: pane launch failed",
 		LaunchFailures: record.FailureBudget{Count: limit.LaunchFailures, Limit: limit.LaunchFailures},

@@ -80,44 +80,6 @@
       "answerId": null
     },
     {
-      "at": "2026-12-02T09:22:13.123Z",
-      "method": "POST",
-      "path": "/api/v1/projects/WC930E5BB8/artifacts",
-      "query": "",
-      "status": 201,
-      "credential": "own",
-      "body": {
-        "name": "askgate-decisions-01a2360e-251d-708c-9bc1-43b521e41789.md",
-        "content": "AskGate rule decisions of session 01a2360e-251d-708c-9bc1-43b521e41789. One fenced block per decision follows, each holding one JSON record.\n"
-      },
-      "code": null,
-      "answerId": "3e109ecd-27b3-4c89-8fde-457faf3e9e87"
-    },
-    {
-      "at": "2026-12-02T09:22:13.146Z",
-      "method": "POST",
-      "path": "/api/v1/artifacts/3e109ecd-27b3-4c89-8fde-457faf3e9e87/edits",
-      "query": "",
-      "status": 200,
-      "credential": "own",
-      "body": {
-        "ops": [
-          {
-            "op": "insert",
-            "markdown": "```json\n{\"time\":\"2026-12-02T09:22:13.089Z\",\"session\":\"01a2360e-251d-708c-9bc1-43b521e41789\",\"id\":\"toolu_018DhXwRzcuJ8AjagCh2nDo5\",\"source\":\"machine\",\"project\":\"WC930E5BB8\",\"tool\":\"dispatch_ask\",\"target\":\"dispatch_ask issue=WC930E5BB8-3\",\"rule\":null,\"ruleOutcome\":\"none\",\"ruleError\":null,\"ruleTextMissing\":false,\"ruleAsksCut\":0,\"ruleAsksPartial\":false,\"decision\":\"allow\",\"outcome\":\"verdict\",\"verdictMode\":\"block\",\"asksCarried\":0,\"ruleLatencyMs\":4947,\"charterLatencyMs\":13811,\"plugin\":\"@sjawhar/pi-envoy@16.12.1\"}\n```",
-            "after": "end"
-          }
-        ]
-      },
-      "code": null,
-      "answerId": null,
-      "edit": {
-        "written": "```json\n{\"time\":\"2026-12-02T09:22:13.089Z\",\"session\":\"01a2360e-251d-708c-9bc1-43b521e41789\",\"id\":\"toolu_018DhXwRzcuJ8AjagCh2nDo5\",\"source\":\"machine\",\"project\":\"WC930E5BB8\",\"tool\":\"dispatch_ask\",\"target\":\"dispatch_ask issue=WC930E5BB8-3\",\"rule\":null,\"ruleOutcome\":\"none\",\"ruleError\":null,\"ruleTextMissing\":false,\"ruleAsksCut\":0,\"ruleAsksPartial\":false,\"decision\":\"allow\",\"outcome\":\"verdict\",\"verdictMode\":\"block\",\"asksCarried\":0,\"ruleLatencyMs\":4947,\"charterLatencyMs\":13811,\"plugin\":\"@sjawhar/pi-envoy@16.12.1\"}\n```",
-        "decisionBlocksAdded": 0,
-        "addedQuestions": []
-      }
-    },
-    {
       "at": "2026-12-02T09:22:13.248Z",
       "method": "POST",
       "path": "/api/v1/issues/WC930E5BB8-3/asks",

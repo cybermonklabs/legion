@@ -83,7 +83,7 @@ func (c *statementCounter) count(since int, text, first string) int {
 }
 
 // The statements a socket's admission sends for the document's issue (docs.Service.issueOpen) and,
-// with cookie identity, for the caller's session (store.PgSessionStore.CurrentSessionGeneration,
+// with cookie identity, for the caller's session (peoplestore.PgSessionStore.CurrentSessionGeneration,
 // which identity.CookieIdentity.Login reads once per resolution of the caller).
 const (
 	issueReadText = "coalesce(i.closed_at is null, true)"
@@ -100,7 +100,7 @@ func TestASocketOpenReadsTheIssueAndTheCallerOnce(t *testing.T) {
 	ctx := context.Background()
 	counter := &statementCounter{}
 	counted := storetest.TracedStore(t, storetest.Open(t), counter)
-	// No heartbeat resolves the caller again while the test counts.
+	// No check resolves the caller again while the test counts (CredentialCheck an hour).
 	handler, _, cookie, request, documentService := newCookieServerOn(t, counted, time.Hour)
 	if response := request(http.MethodPost, "/api/v1/projects", map[string]string{"key": "TEST", "name": "Test"}); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())

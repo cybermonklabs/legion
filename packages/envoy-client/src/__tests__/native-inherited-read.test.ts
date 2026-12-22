@@ -7,7 +7,7 @@ import {
   predecessorProgressKeySubject,
   sessionLiveSubject,
   sessionMailboxSubject,
-} from "@legion/contracts";
+} from "@legion/contracts/envoy-native";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, timeLeft, until } from "@legion/test-fixtures/wait";
 import { jetstreamManager } from "@nats-io/jetstream";

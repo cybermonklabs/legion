@@ -104,7 +104,7 @@ func TestAWithheldFrameIsLoggedWithItsSubjectAndReasonAndCounted(t *testing.T) {
 				if verdict.action != frameDrop || verdict.reason != tc.reason {
 					t.Fatalf("UNKNOWN: edgeWithholds = {action %d, reason %q}, want a drop under %s", verdict.action, verdict.reason, tc.reason)
 				}
-				m.acknowledgeWithheld(payloadSession, msg, verdict.reason)
+				m.acknowledgeWithheld(payloadSession, "stream-1", msg, verdict.reason)
 
 				requireWithheldLine(t, logs.String(), "edge listener withheld a frame from a session", own, tc.reason)
 				if got := withheldCount(t, met, tc.reason); got != 1 {
@@ -123,7 +123,7 @@ func TestAWithheldFrameIsLoggedWithItsSubjectAndReasonAndCounted(t *testing.T) {
 		t.Cleanup(client.Close)
 		frame := func(data []byte) *natsgo.Msg {
 			return &natsgo.Msg{Subject: "relay." + payloadSession, Reply: bus.RelayReplyPrefix + "m1.n1." + payloadSession + ".t1",
-				Header: natsgo.Header{relayHeaderSubject: []string{own}}, Data: data}
+				Header: natsgo.Header{bus.RelayHeaderSubject: []string{own}}, Data: data}
 		}
 		for _, tc := range withheldFrameCases(t) {
 			t.Run(tc.name, func(t *testing.T) {

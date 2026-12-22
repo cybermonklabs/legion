@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -20,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
 // The blocks each of the issue's own documents holds and the blocks each linking document holds in
@@ -29,22 +29,23 @@ const (
 	linkedIntoLinkingBlocks = 20
 )
 
-// referencesGrowthBound is the most refs.Closure's read of the issue 10,000 blocks link into may
-// take, as a multiple of its read of the issue 2,000 blocks link into, each time the median of 3
-// reads that no budget cuts short (closureRead), in
-// TestTheReferencesReadAnswersAnIssueLinkedIntoByTenThousandBlocks. It is set from that ratio as
-// measured on 2026-11-22 with the test's two issues. The anti-join the read leaves the issue's own
-// targets out by (refs' oneRowPerNode) gave 2.87 and 3.46 in the implementer's pod (2 CPUs) and
-// 3.59, 2.86 and 3.37 on the build farm (a Job of 12 CPUs running PostgreSQL 18). The array
-// exclusion of the test's negative control gave 11.52 and 12.36 in the pod and 14.84, 14.84 and
-// 14.23 on the build farm that day, and from 13.21 to 16.33 in its build-farm runs from
-// 2026-11-22 to 2026-11-24. 6.5 is about the geometric middle of the anti-join's highest ratio and
-// the array's lowest: 1.81 times the one, and the other 1.77 times it.
-const referencesGrowthBound = 6.5
+// referencesGrowthBound is the most rows the plans of refs.Closure's read of the issue 10,000
+// blocks link into may handle, as a multiple of the rows they handle for the issue 2,000 blocks
+// link into, under each plan-cache mode (closureWork), in
+// TestTheReferencesReadAnswersAnIssueLinkedIntoByTenThousandBlocks. Every count of the large
+// issue's seed is 5 times the small one's, so a read linear in its links and its own targets
+// handles at most 5 times the rows, and a term in the links times the own targets, or times the
+// own documents, grows 25 times. On PostgreSQL 18.6 (2026-12-14) the read handled 4.39 times the
+// rows under both modes, and the test's negative controls 4.11 times with the array, whose
+// comparisons add no row, 24.05 with a scan of the own targets for each link, and 10.34 with an
+// anti-join keyed by the kind alone, which tests each link against each own document. 7 is about
+// the geometric middle of 5 and 10.34: 1.4 times the one, and the other 1.48 times it. A count of
+// rows does not move with the load on the machine, so the bound keeps no margin for that.
+const referencesGrowthBound = 7
 
 // The references read of an issue that 10,000 blocks of other documents link into answers 200
 // through the server's own route inside its 2 s budget (referencesClosureBound), and linked_from
-// lists each of the 500 documents that hold those blocks once; and the read's time grows with the
+// lists each of the 500 documents that hold those blocks once; and the read's work grows with the
 // links it reads, not with the links times the issue's own targets.
 //
 // The seed stands for production, where 17 issues never got a 200 from the route and 57 of its 65
@@ -56,58 +57,62 @@ const referencesGrowthBound = 6.5
 // links, 5 into each block. The server's sessions run with JIT off, as production's Cloud SQL runs
 // every statement: it does not support PostgreSQL's LLVM JIT.
 //
-// The budget alone measures the machine as much as the query: the negative control below reads that
-// issue in 0.9 s on the build farm, inside it, and in about 6 s in the implementer's pod. So the
-// test also seeds an issue a fifth the size: its spec and 8 documents of 50 blocks, so 410 own
-// targets, and 100 documents of 20 blocks that link into them, 2,000 links, 5 into each block. A
-// read linear in its links reads 5 times the rows at the large issue as at the small one; a test of
-// each link against every own target makes 10,000 × 2,042 comparisons at the one and 2,000 × 410 at
-// the other, 25 times as many. refs.Closure, the read the route makes, reads each issue 3 times,
-// the two in turn, with no budget (closureRead), and the median of the large issue's reads is at
-// most referencesGrowthBound times the median of the small one's. The route then reads the large
-// issue 3 times, and their median answers 200 inside the budget: one read a slow spell of the
-// machine pushes past it does not fail the test, and two do. Each issue has a database and a server
-// of its own (seedLinkedIntoIssue).
+// The budget alone measures the machine as much as the query: the array of the negative controls
+// below reads that issue in 0.9 s on the build farm, inside it, and in about 6 s in the
+// implementer's pod. So the test also seeds an issue a fifth the size: its spec and 8 documents of
+// 50 blocks, so 410 own targets, and 100 documents of 20 blocks that link into them, 2,000 links, 5
+// into each block. A read linear in its links reads 5 times the rows at the large issue as at the
+// small one; a test of each link against every own target makes 10,000 × 2,042 comparisons at the
+// one and 2,000 × 410 at the other, 25 times as many.
+//
+// The growth is counted, not timed, since a ratio of two read times moves with the load on the
+// machine. Each statement refs.Closure sends for each issue is explained with ANALYZE under each
+// plan-cache mode, since pgx prepares every statement and the server may run either plan, and the
+// rows its plan's nodes handled are summed over the read (closureWork); the large issue's sum is
+// at most referencesGrowthBound times the small one's. The count sees a read that grows with the
+// links times the own nodes wherever that growth shows as rows, in any statement of the read: an
+// own node read again for each link, or a join that tests each link against each own node of its
+// kind. It does not see comparisons inside one expression, as the array's test of each link row
+// makes: TestTheReferencesInStatementLeavesTheIssuesOwnNodesOutByAnAntiJoin holds the in
+// statement's plan to an anti-join and fails on the array, so neither check alone holds the whole
+// read. The route then reads the large issue 3 times, and their median answers 200 inside the
+// budget: one read a slow spell of the machine pushes past it does not fail the test, and two do.
+// Each issue has a database and a server of its own (seedLinkedIntoIssue).
 //
 // One document of each side is written through the API, and the rest are copies of its rows
 // written in SQL (seedDocumentCopies), so the rows the read reads are as the server's own writes
 // make them. The database is then vacuumed and analyzed, as dispatch-seed leaves the database it
 // seeds.
 //
-// Negative control: with oneRowPerNode's exclusion written back as the array, `where not
-// (row(f.node_kind, f.node_id) = any(array(select row(x.kind, x.id) from ` + own + ` x)))`, the
-// test fails at the ratio: 11.52 and 12.36 in the implementer's pod (2026-11-22), where it also
-// fails at the budget, every route read answering 503 REFERENCES_TIMEOUT, and from 13.21 to 16.33
-// on the build farm (2026-11-22 to 2026-11-24), where every route read answers 200 inside the
-// budget: the runs referencesGrowthBound's comment names.
-// TestTheReferencesInStatementLeavesTheIssuesOwnNodesOutByAnAntiJoin holds the in statement's plan
-// to the anti-join, so it fails on the array whatever the machine's speed.
+// Negative controls, each written into oneRowPerNode's exclusion in place of its `not exists`,
+// with the rows of each mode's plans on PostgreSQL 18.6 and what
+// TestTheReferencesInStatementLeavesTheIssuesOwnNodesOutByAnAntiJoin, the plan test, makes of it:
+//   - the array, `where not (row(f.node_kind, f.node_id) = any(array(select row(x.kind, x.id) from
+//     ` + own + ` x)))`: 4.11 times the rows, under the bound, and every route read answers 200
+//     inside the budget on a fast machine; the plan test fails on it.
+//   - a scan of the own targets for each link, `offset 0` in the `not exists`' subquery: 24.05
+//     times the rows, and the plan test fails on it too.
+//   - an anti-join keyed by the kind alone, `x.kind = f.node_kind and x.id >= f.node_id and x.id
+//     <= f.node_id`, which tests each link against every own node of its kind: 10.34 times the
+//     rows, and the plan test passes, since its anti-join's condition names x.kind and x.id.
+//
+//nolint:paralleltest // it holds the route's reads to their 2 s budget (referencesClosureBound), wall clock that the load of the tests beside it can push past.
 func TestTheReferencesReadAnswersAnIssueLinkedIntoByTenThousandBlocks(t *testing.T) {
-	// Not parallel: it holds the route's reads to their 2 s budget (referencesClosureBound) and
-	// refs.Closure's read times to a ratio (referencesGrowthBound), wall clock that the load of the
-	// tests beside it can push past.
 	small := seedLinkedIntoIssue(t, 8, 100)
 	large := seedLinkedIntoIssue(t, 40, 500)
 	const reads = 3
 
-	// The growth, on reads no budget cuts short (closureRead); the two issues are read in turn, so
-	// that a slow spell of the machine falls on both.
-	smallTook := make([]time.Duration, 0, reads)
-	largeTook := make([]time.Duration, 0, reads)
-	for number := 1; number <= reads; number++ {
-		smallRead, largeRead := closureRead(t, small), closureRead(t, large)
-		smallTook, largeTook = append(smallTook, smallRead), append(largeTook, largeRead)
-		t.Logf("closure read %d: %s for the issue %d blocks link into, %s for the issue %d blocks link into",
-			number, smallRead.Round(time.Millisecond), small.links, largeRead.Round(time.Millisecond), large.links)
-	}
-	smallMedian, largeMedian := medianTook(smallTook), medianTook(largeTook)
-	ratio := float64(largeMedian) / float64(smallMedian)
-	if ratio > referencesGrowthBound {
-		t.Errorf("refs.Closure's read of an issue %d blocks link into took a median %s of %d reads, %.2f times the median %s of an issue %d blocks link into; want at most %v times (referencesGrowthBound)",
-			large.links, largeMedian.Round(time.Millisecond), reads, ratio, smallMedian.Round(time.Millisecond), small.links, referencesGrowthBound)
-	} else {
-		t.Logf("median of %d closure reads: %s for the issue %d blocks link into, %s for the issue %d blocks link into, %.2f times as long, at most %v",
-			reads, smallMedian.Round(time.Millisecond), small.links, largeMedian.Round(time.Millisecond), large.links, ratio, referencesGrowthBound)
+	smallWork, largeWork := closureWork(t, small), closureWork(t, large)
+	for _, mode := range explaintest.PlanCacheModes {
+		smallRows, largeRows := sumRows(smallWork[mode]), sumRows(largeWork[mode])
+		ratio := largeRows / smallRows
+		if ratio > referencesGrowthBound {
+			t.Errorf("under %s the plans of refs.Closure's read of an issue %d blocks link into handled %.0f rows (%s), %.2f times the %.0f (%s) of an issue %d blocks link into; want at most %v times (referencesGrowthBound)",
+				mode, large.links, largeRows, describeRows(largeWork[mode]), ratio, smallRows, describeRows(smallWork[mode]), small.links, referencesGrowthBound)
+		} else {
+			t.Logf("under %s the plans of refs.Closure's read handled %.0f rows (%s) for the issue %d blocks link into and %.0f rows (%s) for the issue %d blocks link into, %.2f times as many, at most %v",
+				mode, smallRows, describeRows(smallWork[mode]), small.links, largeRows, describeRows(largeWork[mode]), large.links, ratio, referencesGrowthBound)
+		}
 	}
 
 	// The budget, on the route's reads of the large issue: their median, so at least 2 of the 3,
@@ -170,21 +175,44 @@ func TestTheReferencesReadAnswersAnIssueLinkedIntoByTenThousandBlocks(t *testing
 // requests name (issueReferencesRequest).
 var linkedIntoReader = model.Actor{Kind: "user", ID: "alice", Proven: true}
 
-// closureRead reads the references of issue as the route reads them, refs.Closure for alice in a
-// transaction of its own on the issue's database, but with no budget (the route's inClosureRead),
-// so that the read runs to its end however long it takes, and answers the time refs.Closure took.
-// It fails t unless the read lists each of the issue's linking documents in linked_from.
-func closureRead(t *testing.T, issue linkedIntoIssue) time.Duration {
+// closureWork is the rows the plans of refs.Closure's read of issue handled under each of
+// explaintest.PlanCacheModes, statement by statement in the order the read sent them
+// (planRowsHandled). Each statement is the one the read sent, with the arguments it bound
+// (closureStatements), explained with ANALYZE in a transaction that is rolled back
+// (explaintest.ExplainBuffered). It fails t where the plans handled fewer rows than the issue's
+// links, each of which the read reads: a count blind to the read answers 0 at both issues, and a
+// ratio of 0 to 0 passes any bound.
+func closureWork(t *testing.T, issue linkedIntoIssue) map[string][]float64 {
 	t.Helper()
 	ctx := context.Background()
+	statements := closureStatements(t, ctx, issue)
+	work := map[string][]float64{}
+	for _, mode := range explaintest.PlanCacheModes {
+		for _, statement := range statements {
+			plan := explaintest.ExplainBuffered(t, ctx, issue.served.Pool, statement, mode, "json")
+			work[mode] = append(work[mode], planRowsHandled(explaintest.Nodes(t, plan)))
+		}
+		if rows := sumRows(work[mode]); rows < float64(issue.links) {
+			t.Fatalf("under %s the plans of refs.Closure's %d statements for %s handled %.0f rows (%s), fewer than its %d links",
+				mode, len(statements), issue.key, rows, describeRows(work[mode]), issue.links)
+		}
+	}
+	return work
+}
+
+// closureStatements is every statement refs.Closure sent to read the references of issue as the
+// route reads them, for alice in a transaction of its own on the issue's database, but with no
+// budget (the route's inClosureRead), through explaintest.RecordedTx. It fails t unless the read
+// lists each of the issue's linking documents in linked_from.
+func closureStatements(t *testing.T, ctx context.Context, issue linkedIntoIssue) []explaintest.Statement {
+	t.Helper()
 	tx, err := issue.served.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the references read of %s: %v", issue.key, err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	started := time.Now()
-	references, err := refs.Closure(ctx, tx, linkedIntoReader, issue.key, text.Origins{})
-	took := time.Since(started)
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	recorded := &explaintest.RecordedTx{Tx: tx}
+	references, err := refs.Closure(ctx, recorded, linkedIntoReader, issue.key, text.Origins{})
 	if err != nil {
 		t.Fatalf("refs.Closure's read of the references of %s: %v", issue.key, err)
 	}
@@ -192,14 +220,36 @@ func closureRead(t *testing.T, issue linkedIntoIssue) time.Duration {
 		t.Fatalf("refs.Closure's read of the references of %s lists %d nodes in linked_from, want its %d linking documents",
 			issue.key, len(references.LinkedFrom), len(issue.linking))
 	}
-	return took
+	return recorded.Sent
 }
 
-// medianTook is the middle of an odd number of read times.
-func medianTook(times []time.Duration) time.Duration {
-	sorted := slices.Clone(times)
-	slices.Sort(sorted)
-	return sorted[len(sorted)/2]
+// planRowsHandled is the rows the nodes of an analyzed plan handled, over every time each ran:
+// the rows each answered, and the rows its filter, its join filter or its index recheck removed.
+// A node reports each count per time it ran.
+func planRowsHandled(nodes []explaintest.Node) float64 {
+	var rows float64
+	for _, node := range nodes {
+		rows += (node.Rows + node.RowsRemovedByFilter + node.RowsRemovedByJoinFilter + node.RowsRemovedByIndexRecheck) * node.Loops
+	}
+	return rows
+}
+
+// sumRows is the rows of every statement of one read.
+func sumRows(statements []float64) float64 {
+	var rows float64
+	for _, statementRows := range statements {
+		rows += statementRows
+	}
+	return rows
+}
+
+// describeRows is the rows of each statement of one read, in the order the read sent them.
+func describeRows(statements []float64) string {
+	described := make([]string, len(statements))
+	for at, rows := range statements {
+		described[at] = strconv.FormatFloat(rows, 'f', 0, 64)
+	}
+	return strings.Join(described, " + ")
 }
 
 // linkedIntoIssue is an issue seedLinkedIntoIssue seeded: the server that reads its database,

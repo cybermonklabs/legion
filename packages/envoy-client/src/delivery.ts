@@ -38,7 +38,7 @@ import {
 } from "@legion/contracts";
 import { encode, encodeLines, escapeString } from "@toon-format/toon";
 import { z } from "zod";
-import { deletedMark, withEditedMark } from "./actor-text";
+import { deletedMark, editedMark } from "./actor-text";
 import { askAnswerText, dispatchWordsText, textHead } from "./ask-answer";
 import { commandLine } from "./dispatch-command";
 import type { ActiveDispatchConfig } from "./dispatch-config";
@@ -556,25 +556,34 @@ function carriedBodyNote(event: DispatchEvent): string | undefined {
   return item === undefined ? what : `${what}; read it whole with ${wholeItemRoute(item)}`;
 }
 
+/** The body of a comment or message read whole from the server (`wholeCarriedBody`), and the mark
+ *  every read prints for a post its author corrected since the event: `editedMark` for an edit,
+ *  `deletedMark` for a delete, whose body the delete cleared. A card prints the mark as its
+ *  `body_note`, so its body is the stored body alone. */
+export interface WholeBody {
+  readonly body: string;
+  readonly mark?: string;
+}
+
 /** The whole body of a comment or message, read from the server, at `read`'s cut where it names
  *  one. Undefined when the read fails
  *  or its answer does not hold the item, so the caller keeps the part its event carried: a body
  *  the server will not answer is still better read in part than not at all. A direct message,
  *  which belongs to no issue, is read through the session it was delivered to. An item its
- *  author deleted since answers the deleted line every read prints for one (`deletedMark`) in
- *  place of the body the delete cleared. An item its author edited answers its current body
- *  followed by the mark every line prints for one (` · edited <time>`, `editedMark`): the card a
- *  host renders with this body re-read the post, so it prints the words the post holds now, which
- *  an edit since the event may have changed. A card that prints only what its frame carried reads
- *  nothing here, and keeps the delivery Dispatch sent as it was sent. A read at a cut whose answer
- *  leaves out the body (`Dispatch-As-Of-Absent`) answers undefined as well, so the caller keeps
- *  the part its event carried. */
+ *  author deleted since answers an empty body and the deleted line every read prints for one
+ *  (`deletedMark`). An item its author edited answers its current body and the mark every line
+ *  prints for one (`editedMark`): the card a host renders with this body re-read the post, so it
+ *  prints the words the post holds now, which an edit since the event may have changed. A card
+ *  that prints only what its frame carried reads nothing here, and keeps the delivery Dispatch
+ *  sent as it was sent. A read at a cut whose answer leaves out the body
+ *  (`Dispatch-As-Of-Absent`) answers undefined as well, so the caller keeps the part its event
+ *  carried. */
 export async function wholeCarriedBody(
   client: DispatchClient,
   item: CarriedItem,
   session?: string,
   read: AsOfRead = {}
-): Promise<string | undefined> {
+): Promise<WholeBody | undefined> {
   try {
     let posts: readonly (CommentRead["comment"] | MessageRead["message"])[];
     if (item.resource === "comment") {
@@ -590,12 +599,37 @@ export async function wholeCarriedBody(
     }
     const post = posts.find((candidate) => candidate.id === item.id);
     if (post === undefined) return undefined;
-    if (post.deleted_at != null) return deletedMark(post.deleted_at, post.deleted_by);
+    if (post.deleted_at != null) {
+      return { body: "", mark: deletedMark(post.deleted_at, post.deleted_by) };
+    }
     const body: string | undefined = post.body;
-    return body === undefined ? undefined : withEditedMark(body, post.edited_at);
+    if (body === undefined) return undefined;
+    return post.edited_at == null ? { body } : { body, mark: editedMark(post.edited_at) };
   } catch {
     return undefined;
   }
+}
+
+/** How long a host waits on Dispatch for the whole body of an item an event carried in part
+ *  (`renderWithWholeBody`); past it, the card goes out with that part and the note saying so. */
+export const WHOLE_BODY_TIMEOUT_MS = 10_000;
+
+/** `rendered` again, by `render`, with the body its event carried in part read whole
+ *  (`wholeCarriedBody`) through the client `dispatch` gives for `WHOLE_BODY_TIMEOUT_MS`, so the
+ *  card holds the stored body; `rendered` itself where the event carried the body whole, where
+ *  `dispatch` gives no client, and where the read fails, when the card keeps that part and the
+ *  note that says so. Every host reads a card's cut body through this. */
+export async function renderWithWholeBody(
+  rendered: RenderInboundResult,
+  session: string,
+  dispatch: (ms: number) => Promise<DispatchClient | undefined>,
+  render: (whole: WholeBody) => RenderInboundResult
+): Promise<RenderInboundResult> {
+  const item = rendered.cutItem;
+  if (item === undefined) return rendered;
+  const client = await dispatch(WHOLE_BODY_TIMEOUT_MS).catch(() => undefined);
+  const whole = client === undefined ? undefined : await wholeCarriedBody(client, item, session);
+  return whole === undefined ? rendered : render(whole);
 }
 
 export function senderLabel(envelope: DeliveryEnvelope): string {
@@ -1029,6 +1063,11 @@ const DISPATCH_BOOKKEEPING: ReadonlySet<string> = new Set([
  * `reply_to` names, and `answers` names it on a reply to a thread's root.
  *
  * A `target` that names this session on a card with no `to:` reads `you (<target>)`.
+ *
+ * A `check.state_changed` that names one check leaves out `checks`, the head's whole set of
+ * checks, which the Legion daemon keeps each head's set from: printed, it repeats every check name
+ * of the issue on the card of each one check's state. The set form names no check, and its
+ * `checks` is all it says, so it keeps them.
  */
 function dispatchPayloadForReader(
   event: DispatchEvent,
@@ -1047,7 +1086,7 @@ function dispatchPayloadForReader(
       ((key === "suggestion" || key === "forced") && item !== null && item !== undefined)
   );
   if (!isObject(payload) || Array.isArray(payload)) return payload;
-  const { reply_to: replyTo } = payload;
+  const { reply_to: replyTo, check } = payload;
   const actor: Readonly<Record<string, unknown>> = event.actor;
   const repeatsTheCard = (key: string, value: unknown): boolean => {
     switch (key) {
@@ -1069,6 +1108,8 @@ function dispatchPayloadForReader(
         return typeof replyTo === "string" && value === replyTo;
       case "target":
         return toReader && value === `session:${sessionID}`;
+      case "checks":
+        return event.type === "check.state_changed" && typeof check === "string";
       default:
         return DISPATCH_BOOKKEEPING.has(key);
     }
@@ -1368,6 +1409,20 @@ export function inboundTimestamp(milliseconds: number | undefined): string {
   return Number.isNaN(date.getTime()) ? "unknown" : date.toISOString().replace(".000Z", "Z");
 }
 
+/** How `renderInbound` renders one frame. */
+export interface RenderInboundOptions {
+  /**
+   * Render every frame as a card, for a session that is told every message Envoy delivers to it
+   * (a Legion controller): a quiet Dispatch event, the session's own Dispatch event, and a
+   * subscription removal or a follower change that names another session are each laid out as
+   * any other Dispatch event is; a frame that is no envelope shows its topic and the text it came
+   * as; and a Dispatch frame whose event cannot be read shows its topic, its summary and its
+   * payload's text. Without it each of the first renders `skip`, a frame that is no envelope
+   * names only what was unrecognised, and an unreadable Dispatch frame shows no payload.
+   */
+  readonly skipNothing?: boolean;
+}
+
 /** What an inbound frame's bytes read as: the envelope, with the path of each field the strict
  *  schema refused (`parseIssues`, which the card lists as unrecognised), or the card of bytes
  *  that are no envelope. */
@@ -1381,9 +1436,14 @@ export type InboundEnvelopeReading =
 
 /** `raw` read as an inbound envelope: by the strict schema, else by the tolerant one, which keeps
  *  every field it can read and names each one it could not. Bytes that are no JSON get a card
- *  that names the subject they came on (`subject`) and none of their text; JSON that no schema
- *  reads as an envelope gets a card that names what it lacked. */
-export function readInboundEnvelope(raw: string, subject?: string): InboundEnvelopeReading {
+ *  that names the subject they came on (`subject`); JSON that no schema reads as an envelope gets
+ *  a card that names what it lacked. Neither card holds any of the bytes' text, except for a
+ *  session told every message (`skipNothing`), whose card holds the text and names the subject. */
+export function readInboundEnvelope(
+  raw: string,
+  subject?: string,
+  { skipNothing = false }: RenderInboundOptions = {}
+): InboundEnvelopeReading {
   let value: unknown;
   try {
     value = parseFrameJSON(raw);
@@ -1391,7 +1451,11 @@ export function readInboundEnvelope(raw: string, subject?: string): InboundEnvel
     return {
       kind: "unrecognised",
       content: encode({
-        envoy: { topic: subject ?? "unknown", unrecognised: "payload was not JSON" },
+        envoy: {
+          topic: subject ?? "unknown",
+          unrecognised: "payload was not JSON",
+          ...(skipNothing ? { text: raw } : {}),
+        },
       }),
     };
   }
@@ -1400,9 +1464,14 @@ export function readInboundEnvelope(raw: string, subject?: string): InboundEnvel
   const parseIssues = parsed.error.issues.map((issue) => issue.path.join(".") || "envelope");
   const tolerant = TolerantInboundEnvelopeSchema.safeParse(value);
   if (!tolerant.success) {
+    const unrecognised = parseIssues.join(", ") || "envelope";
     return {
       kind: "unrecognised",
-      content: encode({ envoy: { unrecognised: parseIssues.join(", ") || "envelope" } }),
+      content: encode({
+        envoy: skipNothing
+          ? { topic: subject ?? "unknown", unrecognised, text: raw }
+          : { unrecognised },
+      }),
     };
   }
   const data = tolerant.data as Partial<InboundEnvelope>;
@@ -1428,13 +1497,14 @@ export function dispatchFrameDropped(
   // carrying nothing to read is dropped here rather than shown or recorded. Dispatch
   // states that as `quiet` (`events.Quiet`): a delivery receipt, an anchor refresh,
   // settings or per-viewer bookkeeping, a targeted message its session already had, an ask
-  // edit that only moved a version, a rewrite of an already closed ask's resolution, or a
-  // version nobody named. `notify` is a different
+  // edit that only moved a version, a rewrite of an already closed ask's resolution, a
+  // version nobody named, a check state its payload marks `quiet`, or the Legion daemon's
+  // own records of its role holders, its plans and its step runs. `notify` is a different
   // question — whether to wake the issue's route and claimant — and it is false for every
   // event an agent wrote, so a skip on it would drop exactly the activity a session that
   // subscribed to `notifications.dispatch.issue.<KEY>.>` asked for
-  // (skills/using-dispatch/SKILL.md). A frame that carries no `quiet` is judged by `notify`
-  // alone: it is quiet where `notify` is false.
+  // (docs/site/src/content/docs/dispatch/for-agents.md). A frame that carries no `quiet` is
+  // judged by `notify` alone: it is quiet where `notify` is false.
   const quiet = frame.quiet === undefined ? frame.notify === false : frame.quiet === true;
   if (quiet && topic?.startsWith(DISPATCH_TOPIC_PREFIX) === true) return true;
   return frame.event.actor.kind === "session" && frame.event.actor.id === sessionID;
@@ -1694,14 +1764,18 @@ export function dispatchPayloadSessions(reading: DispatchEventReading): readonly
 }
 
 /** The note a cut body earns on the card (`carriedBodyNote`), and the item whose whole body the
- *  host can read in its place (`cutItem`); neither when the event carried the body whole, as it
- *  does after a render that was given that body (`wholeBody`). */
-export function dispatchCutBody(event: DispatchEvent): {
+ *  host can read in its place (`cutItem`); no item when the event carried the body whole, as it
+ *  does after a render that was given that body (`wholeBody`), whose note is then `mark`, the
+ *  mark of an edit or a delete since the event (`WholeBody`'s), where there is one. */
+export function dispatchCutBody(
+  event: DispatchEvent,
+  mark?: string
+): {
   readonly bodyNote?: string;
   readonly cutItem?: CarriedItem;
 } {
   const bodyNote = carriedBodyNote(event);
-  if (bodyNote === undefined) return {};
+  if (bodyNote === undefined) return mark === undefined ? {} : { bodyNote: mark };
   const cutItem = carriedItem(event);
   return cutItem === undefined ? { bodyNote } : { bodyNote, cutItem };
 }
@@ -1715,14 +1789,17 @@ export function humanEditTrailer(event: DispatchEvent): string {
 }
 
 /** What the card steps read once of an envelope: the fields of it a Dispatch card reads, the
- *  session that reads it, the topic the card reads a Dispatch event's owner from, and whether the
- *  envelope's own topic names the reader (`topicNamesReader`). `dispatchCardContext` makes one. */
+ *  session that reads it, the topic the card reads a Dispatch event's owner from, whether the
+ *  envelope's own topic names the reader (`topicNamesReader`), and whether the session is told
+ *  every message Envoy delivers to it (`skipNothing`, `RenderInboundOptions`).
+ *  `dispatchCardContext` makes one. */
 export type DispatchCardContext = {
   readonly envelope: Pick<InboundEnvelope, "topic" | "in_reply_to" | "issued_at">;
   readonly sessionID: string;
   /** The subject the host read the frame on, else the envelope's own topic. */
   readonly topic: string | undefined;
   readonly toReader: boolean;
+  readonly skipNothing: boolean;
 };
 
 /** The context of the card the session `sessionID` reads of `envelope`, which its host read on
@@ -1730,13 +1807,15 @@ export type DispatchCardContext = {
 export function dispatchCardContext(
   envelope: Pick<InboundEnvelope, "topic" | "in_reply_to" | "issued_at">,
   sessionID: string,
-  subject: string | undefined
+  subject: string | undefined,
+  { skipNothing = false }: RenderInboundOptions = {}
 ): DispatchCardContext {
   return {
     envelope,
     sessionID,
     topic: subject ?? envelope.topic,
     toReader: topicNamesReader(envelope.topic, sessionID),
+    skipNothing,
   };
 }
 
@@ -1759,11 +1838,13 @@ export type DispatchEventCard = {
 };
 
 /** The card of the event `frame` carries, for the session `context` names, from the steps above:
- *  the delivery it requests, the reader's standing, the payload laid out, the actor, the cut body,
- *  the pictures and the trailer. */
+ *  the delivery it requests, the reader's standing, the payload laid out, the actor, the cut body
+ *  (with `bodyMark`, the mark of an edit or a delete since of a body read whole), the pictures and
+ *  the trailer. */
 export function dispatchEventCard(
   frame: DispatchEventFrame,
-  context: DispatchCardContext
+  context: DispatchCardContext,
+  bodyMark?: string
 ): DispatchEventCard {
   const { envelope, sessionID, topic } = context;
   const reading = readDispatchEvent(frame.event, sessionID, topic);
@@ -1800,7 +1881,7 @@ export function dispatchEventCard(
     delivery: targeted?.delivery,
     payloadSessions: dispatchPayloadSessions(reading),
     pictures: eventPictures(event),
-    ...dispatchCutBody(event),
+    ...dispatchCutBody(event, bodyMark),
     trailer: humanEditTrailer(event),
   };
 }
@@ -1819,24 +1900,27 @@ export type DispatchRendering =
 
 /** `payload`, a Dispatch envelope's payload, read for the card of the session `context` names.
  *  `wholeBody`, when given, is the body the card shows: it replaces the body of any event whose
- *  payload is an object and clears its cut markers (`withWholeBody`, `parseDispatchFrame`). A
- *  host passes the body of the item the event named as cut, read from the server since. */
+ *  payload is an object and clears its cut markers (`withWholeBody`, `parseDispatchFrame`), and
+ *  its mark of an edit or a delete since is the card's note (`dispatchCutBody`). A host passes
+ *  the body of the item the event named as cut, read from the server since. A session told every
+ *  message (`context.skipNothing`) drops no frame (`dispatchFrameDropped`), and reads an event
+ *  whose notice is another session's (`dispatchNotice`) as the event's card. */
 export function renderDispatchPayload(
   payload: string,
   context: DispatchCardContext,
-  wholeBody?: string
+  wholeBody?: WholeBody
 ): DispatchRendering {
-  const frame = parseDispatchFrame(payload, wholeBody);
+  const frame = parseDispatchFrame(payload, wholeBody?.body);
   // A payload readDispatchPayload reads no event of is shown as nothing but the note that
-  // it was unrecognised: the edge listener passes a Dispatch frame only by the event that
-  // same reader shows, so text around an event it cannot read is no event of a project
-  // either judged.
+  // it was unrecognised, and its text to a session told every message (`inboundCardRecord`):
+  // the edge listener passes a Dispatch frame only by the event that same reader shows, so
+  // text around an event it cannot read is no event of a project either judged.
   if (!("event" in frame)) return { kind: "unrecognised", ...frame };
-  if (dispatchFrameDropped(frame, context.sessionID, context.topic)) return { kind: "skip" };
-  return (
-    dispatchNotice(frame.event, context.sessionID, context.topic) ??
-    dispatchEventCard(frame, context)
-  );
+  const { sessionID, topic, skipNothing } = context;
+  if (!skipNothing && dispatchFrameDropped(frame, sessionID, topic)) return { kind: "skip" };
+  const notice = dispatchNotice(frame.event, sessionID, topic);
+  if (notice?.kind === "notice" || (notice?.kind === "skip" && !skipNothing)) return notice;
+  return dispatchEventCard(frame, context, wholeBody?.mark);
 }
 
 /** What the card of an envelope that brings no Dispatch event shows of its message: the payload,
@@ -1909,8 +1993,10 @@ export type InboundCardRecord = {
   readonly reply_with?: ReplyHint;
   readonly reply_role?: ReplyHint;
   readonly dispatch?: DispatchCardEvent;
+  readonly topic?: string;
   readonly summary?: string;
   readonly message?: unknown;
+  readonly text?: string;
   readonly body_note?: string;
   readonly note?: string;
   readonly unrecognised?: string;
@@ -1920,9 +2006,11 @@ export type InboundCardRecord = {
  *  it answers; the reply hints, which a sender that wants no reply gets none of; the Dispatch event
  *  the card shows (from `dispatch`, what `renderDispatchPayload` made of a Dispatch envelope's
  *  payload, undefined for an envelope that carries none), or the message of any other envelope
- *  (`envelopeMessage`); the note of a foreign session the text names (`foreignSessionNamed`); and
- *  what the card could not read: each field `parseIssues` names, a source it does not know, and
- *  the payload of a Dispatch envelope that shows no event. */
+ *  (`envelopeMessage`); for a session told every message (`context.skipNothing`), the topic,
+ *  summary and text of a Dispatch envelope whose payload shows no event; the note of a foreign
+ *  session the text names (`foreignSessionNamed`); and what the card could not read: each field
+ *  `parseIssues` names, a source it does not know, and the payload of a Dispatch envelope that
+ *  shows no event. */
 export function inboundCardRecord(
   envelope: InboundEnvelope,
   context: DispatchCardContext,
@@ -1976,9 +2064,15 @@ export function inboundCardRecord(
         }),
     ...(dispatch === undefined
       ? envelopeMessage(envelope)
-      : event === undefined
-        ? {}
-        : { dispatch: event.card }),
+      : event !== undefined
+        ? { dispatch: event.card }
+        : context.skipNothing
+          ? {
+              topic: context.topic ?? "unknown",
+              summary: envelope.payload_summary ?? "unknown",
+              ...(envelope.payload === undefined ? {} : { text: envelope.payload }),
+            }
+          : {}),
     ...(event?.bodyNote === undefined ? {} : { body_note: event.bodyNote }),
     ...(foreignSession === undefined
       ? {}
@@ -2051,18 +2145,20 @@ export function encodeInboundCard(
 /** One inbound envelope's JSON as a card for the agent, with what the host does with it. A body
  *  is bounded block by block, so one event can carry its first part alone, or none of it, and
  *  the result names that item as `cutItem`: a host that reads it whole
- *  (`wholeCarriedBody`) renders again with the body in `wholeBody`, and the card then holds the
- *  body the comment or message route answers rather than one that stops mid-thought. */
+ *  (`renderWithWholeBody`) renders again with the body in `wholeBody`, and the card then holds the
+ *  body the comment or message route answers rather than one that stops mid-thought, with the
+ *  mark of an edit or delete since as its `body_note`. */
 export function renderInbound(
   raw: string,
   sessionID: string,
   subject?: string,
-  wholeBody?: string
+  wholeBody?: WholeBody,
+  options: RenderInboundOptions = {}
 ): RenderInboundResult {
-  const reading = readInboundEnvelope(raw, subject);
+  const reading = readInboundEnvelope(raw, subject, options);
   if (reading.kind === "unrecognised") return { skip: false, content: reading.content };
   const { envelope, parseIssues } = reading;
-  const context = dispatchCardContext(envelope, sessionID, subject);
+  const context = dispatchCardContext(envelope, sessionID, subject, options);
   const dispatch =
     envelope.source === "dispatch" && envelope.payload !== undefined
       ? renderDispatchPayload(envelope.payload, context, wholeBody)
@@ -2074,7 +2170,7 @@ export function renderInbound(
   const { card, payloadShownAsText } = encodeInboundCard(
     inboundCardRecord(envelope, context, parseIssues, dispatch),
     envelope.payload,
-    inboundCardBound(raw, wholeBody)
+    inboundCardBound(raw, wholeBody?.body)
   );
 
   return {

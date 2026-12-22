@@ -1,5 +1,5 @@
+import { agentSubject, NO_PROJECT } from "@legion/contracts";
 import {
-  agentSubject,
   buildServiceFrame,
   CATCHUP_AUTHORITY_PART_MAX_BYTES,
   CATCHUP_UNAVAILABLE_RETRY_AFTER_MS,
@@ -45,7 +45,6 @@ import {
   type InheritedReadAnswer,
   type InheritedReadRequest,
   MARKER_HEADER,
-  NO_PROJECT,
   nativePositionKeySubject,
   ORIGIN_PROJECT_HEADER,
   ORIGIN_SUBJECT_HEADER,
@@ -60,7 +59,7 @@ import {
   sessionLiveSubject,
   sessionMailboxSubject,
   sessionServiceSubject,
-} from "@legion/contracts";
+} from "@legion/contracts/envoy-native";
 import { type JetStreamManager, jetstreamManager, type StoredMsg } from "@nats-io/jetstream";
 import { type KV, Kvm } from "@nats-io/kv";
 import { headers, type Msg, type MsgHdrs, type NatsConnection } from "@nats-io/nats-core";

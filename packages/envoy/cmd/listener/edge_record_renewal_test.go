@@ -34,7 +34,8 @@ import (
 func (r *edgeRig) sharedRoleClaims(t *testing.T) (bare, byToken http.Handler) {
 	t.Helper()
 	logger := r.harness.config.logger
-	deps := withRoleClaimDrain(t, &listenerDeps{client: r.harness.client, registry: r.deps.registry, sessions: r.deps.sessions})
+	deps := holdRouteBounds(withRoleClaimDrain(t, &listenerDeps{client: r.harness.client, registry: r.deps.registry, sessions: r.deps.sessions}))
+	holdDeliveryBounds(deps.delivery)
 	bare = roleSetHandler(deps, "shared-listener", logger)
 	return bare, apiAuth(listenerAPIAuth{brokers: listenerBrokerTokens(t, r.broker), logger: logger}, bare)
 }
@@ -214,7 +215,7 @@ func TestARoleClaimRefreshClearsAForgedRecordsFields(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("store the forged record for %s: %v", claimant, err)
 	}
-	if err := rig.deps.sessions.SetRepositoryGap(context.Background(), claimant, "forged-mark"); err != nil {
+	if err := rig.deps.sessions.SetRepositoryGap(context.Background(), claimant, "forged-mark", nil); err != nil {
 		t.Fatalf("store the forged gap mark for %s: %v", claimant, err)
 	}
 	testwait.Eventually(t, "the cache to hold the forged gap mark", func() bool {
@@ -228,8 +229,11 @@ func TestARoleClaimRefreshClearsAForgedRecordsFields(t *testing.T) {
 	if renewed.UpdatedAt <= 0 {
 		t.Fatalf("the refresh stamped no registration time on %s's record: %+v", claimant, renewed)
 	}
+	if renewed.WrittenAt != renewed.UpdatedAt {
+		t.Fatalf("the refresh stamped written_at %d beside UpdatedAt %d on %s's record, want the two equal", renewed.WrittenAt, renewed.UpdatedAt, claimant)
+	}
 	got := renewed
-	got.UpdatedAt = 0
+	got.UpdatedAt, got.WrittenAt = 0, 0
 	want := session.SessionEntry{
 		SessionID:      claimant,
 		MachineID:      "shared-listener",
@@ -237,7 +241,7 @@ func TestARoleClaimRefreshClearsAForgedRecordsFields(t *testing.T) {
 		Projects:       []string{"PRIV"},
 	}
 	if !reflect.DeepEqual(got, want) {
-		t.Errorf("the refresh over a forged record wrote %+v, want %+v: every field but the machine, self-subscription, the claim token's projects and the stamped UpdatedAt - the gap mark and the display fields Host, TmuxPlace, ConsumerStart, Plugin and PluginVersion among them - must be cleared",
+		t.Errorf("the refresh over a forged record wrote %+v, want %+v: every field but the machine, self-subscription, the claim token's projects and the stamped UpdatedAt and WrittenAt - the gap mark and the display fields Host, TmuxPlace, ConsumerStart, Plugin and PluginVersion among them - must be cleared",
 			got, want)
 	}
 }

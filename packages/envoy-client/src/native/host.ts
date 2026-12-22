@@ -3,7 +3,7 @@ import type {
   NativeOrigin,
   ROLE_GAP_KINDS,
   SESSION_GAP_KINDS,
-} from "@legion/contracts";
+} from "@legion/contracts/envoy-native";
 import type { AcceptedGap } from "./frame-acceptance";
 
 /**

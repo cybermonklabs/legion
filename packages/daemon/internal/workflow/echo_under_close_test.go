@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // The echo of a phase status the daemon wrote before a close can reach the record after the close
@@ -30,17 +31,17 @@ func TestTheEchoOfAPhaseStatusUnderACloseKeepsTheCommittedDone(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
-			seedIssue(t, pool, record.Issue{Key: "LEGION-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-1", Project: "LEGION",
-				Title: "Root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "U", LastDispatchSeq: 1})
+			seedAt(t, pool, record.Issue{Key: "LEGION-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-1", Project: "LEGION",
+				Title: "Root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "U", LastDispatchSeq: 1}, phase.Implementing)
 			seedTreeLifecycle(t, pool, "LEGION-1")
-			seedIssue(t, pool, record.Issue{Key: "LEGION-2", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-1", Project: "LEGION",
-				Parent: record.ParentOf("LEGION-1"), Title: "Child", Phase: phase.Done, Generation: 1, Status: record.DoneStatus, DispatchStatus: "retro", Rank: "V", LastDispatchSeq: 1})
+			seedAt(t, pool, record.Issue{Key: "LEGION-2", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-1", Project: "LEGION",
+				Parent: record.ParentOf("LEGION-1"), Title: "Child", Phase: phase.Done, Generation: 1, Status: record.DoneStatus, DispatchStatus: "retro", Rank: "V", LastDispatchSeq: 1}, phase.Done)
 			fact := intake.DispatchIssue{Key: "LEGION-2", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: tc.status, Title: "Child",
 				Parent: "LEGION-1", Rank: "V", DaemonActor: tc.daemon}
 			if tc.move {
 				fact.StatusMoveSeq = fact.Seq
 			}
-			if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", "echo", fact, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+			if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "dispatch", "echo", fact, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 				t.Fatalf("apply the event: %v", err)
 			}
 			got := *issueRecord(t, pool, "LEGION-2")

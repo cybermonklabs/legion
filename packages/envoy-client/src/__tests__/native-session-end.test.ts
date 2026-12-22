@@ -5,7 +5,7 @@ import {
   sessionServiceSubject,
   type TokenAnswer,
   tokenAnswerContextId,
-} from "@legion/contracts";
+} from "@legion/contracts/envoy-native";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, until } from "@legion/test-fixtures/wait";
 import type { ConnectionOptions, NatsConnection } from "@nats-io/nats-core";

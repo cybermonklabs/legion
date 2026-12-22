@@ -10,5 +10,6 @@ go_library(
 go_test(
     name = "refuse_test",
     srcs = ["refuse_test.go"],
+    deadline = 900,  # keep
     deps = [":refuse"],
 )

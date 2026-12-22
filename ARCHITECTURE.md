@@ -1,8 +1,9 @@
 # Legion architecture
 
-This file holds the design principles of the repository and the layout of its components.
-Each package under `packages/` has an `ARCHITECTURE.md` of its own, which holds that package's layers, modules, interfaces and dependency rules.
-`AGENTS.md` says how to work in the code.
+Legion runs coding agents on issues tracked in Dispatch and brings each one back as a pull request.
+This file holds what the code cannot show for the repository as a whole: the design principles, the parts and why the work is split between them, what crosses between them, and how they are built and run.
+Each package under `packages/` has an `ARCHITECTURE.md` of its own, which answers the same questions inside that package.
+`AGENTS.md` says how to work in the code, and `README.md` describes each part for the people who use it.
 
 ## Design principles
 
@@ -38,22 +39,32 @@ A measurement outranks any line here.
 
 ## Components
 
-Legion has three parts: the daemon, which runs agents on a project's issue tree; Envoy, the event bus the agents coordinate over; and Dispatch, the workspace where people and agents meet.
-Each package below belongs to one of them or is shared by several, and its line names the package's own `ARCHITECTURE.md`; the skills follow the packages.
+Legion has three parts, and each one writes its own kind of fact.
+The daemon decides: admission, the workflow, the issue record, process supervision and credentials.
+Envoy carries events and messages between sessions and holds no workflow policy.
+Dispatch records the issues, the specs, the asks and each decision a person makes.
 
-- `packages/daemon/ARCHITECTURE.md`: the Go daemon and `legion` CLI, with admission, the workflow, the issue record, architects, phase workers and the project's controller.
-  Each tree has a root architect, and each child issue has its own architect.
-  They run in tmux panes or Agent Sandbox pods: one pod per issue, and the controller has its own.
+Each package below belongs to one part or is shared by several; its line names the package's own `ARCHITECTURE.md`.
 
-- `packages/envoy/ARCHITECTURE.md`: the Go module of the Envoy listener, the Dispatch server and the secrets broker, with the Pulumi components in its separate `infra/` module.
+- `packages/daemon/ARCHITECTURE.md`: the Go daemon and the `legion` CLI.
+  Each issue tree has a root architect and each child issue its own, and the daemon starts the phase workers.
+  They run in tmux panes or in Agent Sandbox pods: one pod per issue, and the project's controller has its own.
+  Pure cores (`internal/core`) hold the rules they decide; they import only `internal/core`, read no clock or database and start no goroutine.
+  One runner (`internal/corerun`) applies each event of a core once and commits its state and effects in one transaction; it holds no core's rules.
+  The workflow core reaches the engine through its adapter's own `Engine` interface (`internal/corerun/workflowcore`), and the engine takes its door to the core as a constructor argument, so the engine imports no adapter.
+  The composed step (`internal/core/daemon`) holds the one obligation table every core opens, closes and withdraws through, and times every obligation's points and notices.
+  Those points run as `core_point` outbox rows on a lane of their own, on the core's clock, so no start or notice delays them.
+  Each core has an exact Lean copy (`internal/core/lean`) in which its theorems are proved, and a `leancopy` build compares the Go step with the copy after each event.
+
+- `packages/envoy/ARCHITECTURE.md`: the Go module of the Envoy listener, the Dispatch server and the secrets broker, three servers released in one image, with the Pulumi components that deploy them in its separate `infra/` module.
 
 - `packages/dispatch/ARCHITECTURE.md`: Dispatch's web app, in React, which the Dispatch server serves.
 
-- `packages/proof-editor/ARCHITECTURE.md`: Dispatch's document editor, on Milkdown and ProseMirror.
+- `packages/proof-editor/ARCHITECTURE.md`: Dispatch's document editor, on Milkdown and ProseMirror, partly copied from a fork and kept apart from legion's own modules.
 
-- `packages/contracts/ARCHITECTURE.md`: the shapes the TypeScript and the Go code share, and the Go generated from them.
+- `packages/contracts/ARCHITECTURE.md`: the shapes the TypeScript and the Go code share, each with one source, and the Go generated from them; that file names the copies written by hand.
 
-- `packages/envoy-client/ARCHITECTURE.md`: the native NATS session library, listener client, `dispatch` command and message renderer that every agent host shares.
+- `packages/envoy-client/ARCHITECTURE.md`: the one layer through which every agent host reaches the Envoy listener and Dispatch, with the `dispatch` command.
 
 - `packages/cipher-client/ARCHITECTURE.md`: the TypeScript client of the secrets broker's token exchange.
 
@@ -78,7 +89,7 @@ Each package below belongs to one of them or is shared by several, and its line 
 
 - Issues live in Dispatch, never in GitHub issues.
 
-- Every TypeScript package but `packages/test-fixtures` imports the shapes it shares with another component from `@legion/contracts`.
+- Every TypeScript package but `packages/test-fixtures` and `packages/design` imports the shapes it shares with another component from `@legion/contracts`.
 
 - An agent session reaches the Envoy listener and Dispatch through `@legion/envoy-client`, which pi-envoy, pi-legion, pi-shared and claude-envoy build on.
   It trades the machine's identity, or the sign-in of a person on the machine, for a broker token through `@legion/cipher-client`.
@@ -88,7 +99,22 @@ Each package below belongs to one of them or is shared by several, and its line 
 - `packages/daemon` and `packages/envoy` are two Go modules.
   The daemon imports only packages of the Envoy module that are outside `packages/envoy/internal/`, since Go's internal rule bars it from those.
 
-- `packages/test-fixtures` depends on no workspace package, and each of the nine other TypeScript packages depends on it for its tests alone.
+- `packages/test-fixtures` depends on no workspace package, and each of the nine other TypeScript packages but `packages/design` depends on it for its tests alone.
+
+## How it is built and run
+
+- The TypeScript packages are one Bun workspace.
+  The root `go.work` binds the Go modules (`packages/daemon`, `packages/envoy`, `packages/envoy/infra` and `tools`), so Go and Bazel resolve one version of each dependency across them.
+  CI runs the tests through Bazel; `README.md`, "Development", has the commands.
+
+- Deploys come only from `main`: a merge releases what it changed, and no long-lived deployment branch exists.
+  `.github/workflows/release.yaml` releases the `legion` binary, which embeds the role prompts, the Oh My Pi and Claude Code plugins on npm, and the worker image with the pair of Oh My Pi plugins that `legion` links.
+  `.github/workflows/release-envoy-listener.yaml` releases the Envoy image, which holds the listener, the Dispatch server with the web app's build, the broker and `agent-secrets`.
+  `.github/workflows/release-envoy-infra.yaml` releases the Pulumi plugin of `packages/envoy/infra`.
+
+- Each project runs one daemon: on a shared box, with its tmux server (`docs/deployment.md`), or on Kubernetes, with one Agent Sandbox pod per issue (`docs/kubernetes/kubernetes-runtime-the-go-daemon-on-agent-sandbox.md`).
+  A host runs one Envoy listener for its sessions (`packages/envoy/docs/architecture.md`); a pod reaches the listener at the deployment's `envoy_url`.
+  The Dispatch server's processes share one Postgres database, and NATS JetStream hubs carry Envoy's streams.
 
 ## Component notes
 
@@ -103,6 +129,5 @@ The root notes are:
 
 - `.dispatch/architecture/release-engineering.md`: the cross-package CI and release automation.
 
-When a component's responsibilities or dependencies change, update its package's `ARCHITECTURE.md`.
-When its code layout or dependencies change, update the front matter (`paths`, `parent`, `depends_on`) of its `.dispatch/architecture/<id>.md` note.
-Make each update in the same pull request as the change.
+When a component's code layout or dependencies change, update the front matter (`paths`, `parent`, `depends_on`) of its `.dispatch/architecture/<id>.md` note in the same pull request.
+`AGENTS.md`, "Architecture", says when an `ARCHITECTURE.md` changes.

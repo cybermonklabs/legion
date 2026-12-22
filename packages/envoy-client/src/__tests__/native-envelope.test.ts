@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { CATCHUP_LIMITS, decodeCatchup, encodeCatchup } from "@legion/contracts";
+import { CATCHUP_LIMITS, decodeCatchup, encodeCatchup } from "@legion/contracts/envoy-native";
 import vectors from "../../../contracts/fixtures/envelope-blank-fields.json";
 import { envelopeRefusal, readEnvelope } from "../native/envelope";
 

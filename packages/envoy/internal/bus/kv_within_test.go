@@ -365,7 +365,7 @@ func TestKeyValueWithinWithStreamMessageReadsSendsNoDirectGet(t *testing.T) {
 	if err != nil {
 		t.Fatalf("subscribe stream message gets: %v", err)
 	}
-	if err := watcher.Conn.Flush(); err != nil {
+	if err := watcher.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush: %v", err)
 	}
 
@@ -489,7 +489,7 @@ func TestABoundWriteNoStreamTakesStopsAtTheResendLimitUnderALongCaller(t *testin
 				return nil, nil
 			}}
 			sends := 0
-			_, err := writtenWithin(kv, caller, nil, func(given context.Context) (int, error) {
+			_, err := writtenWithin(kv, caller, "retried", func(given context.Context) (int, error) {
 				sends++
 				deadline, ok := given.Deadline()
 				if sends == 1 {

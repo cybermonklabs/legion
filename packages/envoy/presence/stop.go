@@ -7,9 +7,9 @@ import (
 	"slices"
 	"time"
 
-	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/internal/kvpublish"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -86,19 +86,18 @@ func kept(reason KeptReason) StopOutcome {
 // under the process's own key. The process's entry is kept when the server stored it after
 // conditions.EndedAt (RegisteredAfter). Otherwise the entry is deleted only at
 // conditions.Revision, by a header-only publish to its key's subject with KV-Operation: DEL and
-// Nats-Expected-Last-Subject-Sequence: <Revision>, so a write the key took after the read the
-// conditions come from refuses the delete, which answers Kept with NewerWrite; a delete the bucket
-// takes answers Stopped. A successor that writes a new instance id writes a key of its own, which
-// the stop never reaches. Conditions that name no one process, no revision or no moment are
-// refused before anything is sent.
+// Nats-Expected-Last-Subject-Sequence: <Revision> (kvpublish.Delete) on js's connection, within
+// ctx or js's default timeout, so a write the key took after the read the conditions come from
+// refuses the delete, which answers Kept with NewerWrite; a delete the bucket takes answers
+// Stopped. A successor that writes a new instance id writes a key of its own, which the stop never
+// reaches. Conditions that name no one process, no revision or no moment are refused before
+// anything is sent.
 func StopIf(ctx context.Context, js jetstream.JetStream, sid string, conditions StopConditions) (StopOutcome, error) {
 	op := "stop the presence of " + sid
 	key, err := conditions.key(sid)
 	if err != nil {
 		return StopOutcome{}, &Refused{Op: op, Err: err}
 	}
-	conn := js.Conn()
-	before := conn.LastError()
 	entries, err := readSession(ctx, js, sid, op)
 	if err != nil {
 		return StopOutcome{}, err
@@ -115,25 +114,17 @@ func StopIf(ctx context.Context, js jetstream.JetStream, sid string, conditions 
 	case entries[own].StoredAt.After(conditions.EndedAt):
 		return kept(RegisteredAfter), nil
 	}
-	marker := &nats.Msg{Subject: keyPrefix + key, Header: nats.Header{kvOperationHeader: []string{kvDeleteMarker}}}
-	_, err = js.PublishMsg(ctx, marker, jetstream.WithExpectLastSequencePerSubject(conditions.Revision))
+	ctx, cancel := withinDefault(ctx, js)
+	defer cancel()
+	err = kvpublish.Delete(ctx, js.Conn(), keyPrefix+key, conditions.Revision)
 	switch {
-	case wrongLastSequence(err):
+	case errors.Is(err, jetstream.ErrKeyRevisionMismatch):
 		return kept(NewerWrite), nil
 	case err != nil:
-		return StopOutcome{}, publishFailure(ctx, op+": delete "+key, err, conn, before, func(ctx context.Context) error {
+		return StopOutcome{}, deleteFailure(ctx, op+": delete "+key, err, func(ctx context.Context) error {
 			_, err := js.Stream(ctx, presenceStream)
 			return err
 		})
 	}
 	return StopOutcome{Result: Stopped}, nil
-}
-
-// wrongLastSequence reports whether err is the stream's refusal of a publish whose expected last
-// subject sequence is not the subject's: code 10071, or 10164 from a replicated stream whose
-// winning write is still being replicated (nats.go v1.55.0 jetstream/errors.go:59-65).
-func wrongLastSequence(err error) bool {
-	var apiErr *jetstream.APIError
-	return errors.As(err, &apiErr) &&
-		(apiErr.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequence || apiErr.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequenceConstant)
 }

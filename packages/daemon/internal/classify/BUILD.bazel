@@ -14,6 +14,7 @@ go_library(
     deps = [
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/record",
+        "//packages/envoy/commitid",
     ],
 )
 
@@ -48,7 +49,9 @@ go_test(
         "//packages/contracts:files_fixtures_classification_all",  # keep
         "//packages/contracts:files_fixtures_hash_gate_all",  # keep
     ],
+    deadline = 900,  # keep
     embed = [":classify"],
+    env_inherit = ["LEGION_RUN_FUZZ_ITERS"],  # keep
     tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/claim",

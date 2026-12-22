@@ -7,10 +7,10 @@ import { readFileSync } from "node:fs";
 
 import { type FakeSession, setLiveSessions } from "./agents";
 import { answerAsk, createIssue, createProject } from "./api";
-import type { Drawn, Lines } from "./ask-header-reader";
+import type { Drawn, Lines } from "./ask-header-geometry";
 import { indexedBlockAsk } from "./editor";
 import { asSession } from "./inbox-threads";
-import { resetDatabase } from "./seed";
+import { resetDatabase } from "./reset";
 import { sessionIds } from "./session-ids";
 
 /** The one session every ask here is asked by, and whose turn an agent's turn is: its title is

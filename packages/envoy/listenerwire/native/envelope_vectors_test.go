@@ -80,71 +80,45 @@ type envelopeVectors struct {
 func TestEnvelopeFormatVectors(t *testing.T) {
 	var vectors envelopeVectors
 	readVectors(t, "envelope", &vectors)
-	readers := map[string]func([]byte) (float64, error){
-		"native": func(body []byte) (float64, error) {
-			item, err := native.DecodeEnvelope(body)
-			return float64(item.Format), err
-		},
-		"listenerwire": func(body []byte) (float64, error) {
-			item, err := listenerwire.DecodeEnvelope(body)
-			return float64(item.Format), err
-		},
-	}
-	for name, decode := range readers {
-		for _, row := range vectors.Formats {
-			t.Run(name+"/"+row.Name, func(t *testing.T) {
-				format, err := decode([]byte(row.Body))
-				var unsupported *native.UnsupportedEnvelopeFormatError
-				var parentUnsupported *listenerwire.UnsupportedEnvelopeFormatError
-				higher := errors.As(err, &unsupported) || errors.As(err, &parentUnsupported)
-				higherFormat := float64(0)
-				if unsupported != nil {
-					higherFormat = unsupported.Format
+	for _, row := range vectors.Formats {
+		t.Run(row.Name, func(t *testing.T) {
+			item, err := listenerwire.DecodeEnvelope([]byte(row.Body))
+			var unsupported *listenerwire.UnsupportedEnvelopeFormatError
+			higher := errors.As(err, &unsupported)
+			switch row.Status {
+			case "supported":
+				if err != nil || float64(item.Format) != row.Format {
+					t.Fatalf("DecodeEnvelope = %v, %v; want format %v", item.Format, err, row.Format)
 				}
-				if parentUnsupported != nil {
-					higherFormat = parentUnsupported.Format
+			case "unsupported":
+				if !higher || unsupported.Format != row.Format {
+					t.Fatalf("DecodeEnvelope error = %v; want unsupported format %v", err, row.Format)
 				}
-				switch row.Status {
-				case "supported":
-					if err != nil || format != row.Format {
-						t.Fatalf("DecodeEnvelope = %v, %v; want format %v", format, err, row.Format)
-					}
-				case "unsupported":
-					if !higher || higherFormat != row.Format {
-						t.Fatalf("DecodeEnvelope error = %v; want unsupported format %v", err, row.Format)
-					}
-				default:
-					if err == nil || higher {
-						t.Fatalf("DecodeEnvelope error = %v; want malformed", err)
-					}
+			default:
+				if err == nil || higher {
+					t.Fatalf("DecodeEnvelope error = %v; want malformed", err)
 				}
-			})
-		}
+			}
+		})
 	}
 	t.Run("typed format survives JSON decoding and encoding", func(t *testing.T) {
-		for name, item := range map[string]any{
-			"native":       &native.Envelope{},
-			"listenerwire": &listenerwire.Envelope{},
-		} {
-			t.Run(name, func(t *testing.T) {
-				if err := json.Unmarshal([]byte(`{"format":2,"FORMAT":0}`), item); err != nil {
-					t.Fatal(err)
-				}
-				encoded, err := json.Marshal(item)
-				if err != nil {
-					t.Fatal(err)
-				}
-				var fields map[string]json.RawMessage
-				if err := json.Unmarshal(encoded, &fields); err != nil {
-					t.Fatal(err)
-				}
-				if string(fields["format"]) != "2" {
-					t.Fatalf("encoded format = %s; want 2", fields["format"])
-				}
-				if raw, present := fields["FORMAT"]; present {
-					t.Fatalf("encoded unknown FORMAT = %s; want it omitted", raw)
-				}
-			})
+		var item listenerwire.Envelope
+		if err := json.Unmarshal([]byte(`{"format":2,"FORMAT":0}`), &item); err != nil {
+			t.Fatal(err)
+		}
+		encoded, err := json.Marshal(item)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(encoded, &fields); err != nil {
+			t.Fatal(err)
+		}
+		if string(fields["format"]) != "2" {
+			t.Fatalf("encoded format = %s; want 2", fields["format"])
+		}
+		if raw, present := fields["FORMAT"]; present {
+			t.Fatalf("encoded unknown FORMAT = %s; want it omitted", raw)
 		}
 	})
 }

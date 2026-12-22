@@ -7,7 +7,6 @@ import (
 	"sync"
 	"testing"
 	"testing/synctest"
-	"time"
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	natsgo "github.com/nats-io/nats.go"
@@ -114,8 +113,8 @@ func (noSweepCursor) Get(string) (natsgo.KeyValueEntry, error) {
 
 type noSweepDeliveries struct{}
 
-func (noSweepDeliveries) Deliveries(_ context.Context, _ time.Time, before func() error) ([]githubapp.Delivery, error) {
-	return nil, before()
+func (noSweepDeliveries) DeliveryPage(context.Context, string) (githubapp.DeliveryPage, error) {
+	return githubapp.DeliveryPage{}, nil
 }
 func (noSweepDeliveries) Redeliver(context.Context, int64) error {
 	return errors.New("an empty dry run must not request a redelivery")

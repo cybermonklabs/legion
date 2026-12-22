@@ -3,7 +3,7 @@ import {
   type EnvoyPresence,
   encodeEnvoyPresence,
   presenceKeySubject,
-} from "@legion/contracts";
+} from "@legion/contracts/envoy-native";
 import type { NativePeriods } from "./clock";
 import type { ContextInbox } from "./inbox";
 import { writeKvKey } from "./kv-record";

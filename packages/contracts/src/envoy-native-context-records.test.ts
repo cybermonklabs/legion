@@ -53,6 +53,8 @@ import {
   ENVOY_RETIRE_PREFIX,
   retirementRequestSubject,
 } from "./envoy-native-subjects";
+import { textBytes } from "./envoy-native-text";
+import { refusalOf, type VectorSplice, vectorBody } from "./envoy-native-vectors.test-support";
 import { NO_PROJECT, SUBJECT_MAX_BYTES } from "./subject";
 import { subjectProject, subjectProjectFamilies } from "./subject-project";
 
@@ -99,6 +101,8 @@ interface Valid {
 interface Refused {
   name: string;
   value: string;
+  splice?: VectorSplice;
+  reason?: string;
 }
 
 interface PartRequestRow {
@@ -353,14 +357,19 @@ test("each head, sync and retirement-request subject is its vector and names no 
   }
 });
 
-// Each change codec writes its vector's bytes from its record and reads its record back from them:
-// a commit answer naming registration_seq and registration_stream, a part request whose items give
-// back their bytes unchanged (one of them no UTF-8 text), a manifest of each kind and a refusal
-// answer of each word; and each refused vector is refused.
+// Each change codec writes its vector's bytes from its record and reads its record back from them,
+// as text and as bytes: a commit answer naming registration_seq and registration_stream, a part
+// request whose items give back their bytes unchanged (one of them no UTF-8 text), a manifest of
+// each kind and a refusal answer of each word; and each refused vector is refused, for its reason
+// where it names one, a JSON form that is not UTF-8 among them.
 test("each change codec encodes to its vector and decodes to its record", () => {
   for (const { name, value, record } of records.commit_answers) {
     const decoded = decodeEnvoyContextCommitAnswer(value);
     expect({ name, decoded }).toEqual({ name, decoded: record as never });
+    expect({ name, decoded: decodeEnvoyContextCommitAnswer(textBytes(value)) }).toEqual({
+      name,
+      decoded: record as never,
+    });
     expect({ name, encoded: encodeEnvoyContextCommitAnswer(decoded) }).toEqual({
       name,
       encoded: value,
@@ -371,6 +380,10 @@ test("each change codec encodes to its vector and decodes to its record", () => 
   for (const { name, value, record } of records.manifests) {
     const decoded = decodeEnvoyContextManifest(value);
     expect({ name, decoded }).toEqual({ name, decoded: record as never });
+    expect({ name, decoded: decodeEnvoyContextManifest(textBytes(value)) }).toEqual({
+      name,
+      decoded: record as never,
+    });
     expect({ name, encoded: encodeEnvoyContextManifest(decoded) }).toEqual({
       name,
       encoded: value,
@@ -382,6 +395,10 @@ test("each change codec encodes to its vector and decodes to its record", () => 
   for (const { name, value, record } of records.part_answers) {
     const decoded = decodeEnvoyContextPartAnswer(value);
     expect({ name, decoded }).toEqual({ name, decoded: record as never });
+    expect({ name, decoded: decodeEnvoyContextPartAnswer(textBytes(value)) }).toEqual({
+      name,
+      decoded: record as never,
+    });
     expect({ name, encoded: encodeEnvoyContextPartAnswer(decoded) }).toEqual({
       name,
       encoded: value,
@@ -390,6 +407,10 @@ test("each change codec encodes to its vector and decodes to its record", () => 
   for (const { name, value, record } of records.refusals) {
     const decoded = decodeEnvoyContextRefusal(value);
     expect({ name, decoded }).toEqual({ name, decoded: record as never });
+    expect({ name, decoded: decodeEnvoyContextRefusal(textBytes(value)) }).toEqual({
+      name,
+      decoded: record as never,
+    });
     expect({ name, encoded: encodeEnvoyContextRefusal(decoded) }).toEqual({ name, encoded: value });
   }
   expect(records.refusals.map(({ record }) => record.refused)).toEqual([...ENVOY_CONTEXT_REFUSALS]);
@@ -420,31 +441,23 @@ test("each change codec encodes to its vector and decodes to its record", () => 
     }
   }
   expect(notText).toBeGreaterThan(0);
-  const refusals: [string, { name: string }[], (row: never) => unknown][] = [
-    [
-      "commit answer",
-      records.commit_answer_refused,
-      (row: Refused) => decodeEnvoyContextCommitAnswer(row.value),
-    ],
-    ["manifest", records.manifest_refused, (row: Refused) => decodeEnvoyContextManifest(row.value)],
-    [
-      "part answer",
-      records.part_answer_refused,
-      (row: Refused) => decodeEnvoyContextPartAnswer(row.value),
-    ],
-    [
-      "refusal answer",
-      records.refusal_refused,
-      (row: Refused) => decodeEnvoyContextRefusal(row.value),
-    ],
-    [
-      "part request",
-      records.part_request_refused,
-      (row: { body: string }) => decodeEnvoyContextPartRequest(hexBytes(row.body)),
-    ],
+  const refusals: [string, Refused[], (body: string | Uint8Array) => unknown][] = [
+    ["commit answer", records.commit_answer_refused, decodeEnvoyContextCommitAnswer],
+    ["manifest", records.manifest_refused, decodeEnvoyContextManifest],
+    ["part answer", records.part_answer_refused, decodeEnvoyContextPartAnswer],
+    ["refusal answer", records.refusal_refused, decodeEnvoyContextRefusal],
   ];
   for (const [form, rows, decode] of refusals) {
-    for (const row of rows) expect(() => decode(row as never), `${form}: ${row.name}`).toThrow();
+    for (const row of rows) {
+      const body = vectorBody(row.value, row.splice);
+      expect(
+        refusalOf(() => decode(body)),
+        `${form}: ${row.name}`
+      ).toEndWith(row.reason ?? "");
+    }
+  }
+  for (const row of records.part_request_refused) {
+    expect(() => decodeEnvoyContextPartRequest(hexBytes(row.body)), row.name).toThrow();
   }
   expect(records.manifest_refused.map(({ name }) => name)).toContain("a manifest of another kind");
 });

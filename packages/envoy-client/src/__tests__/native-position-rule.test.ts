@@ -12,7 +12,7 @@ import {
   nativePositionDirectGetSubject,
   nativePositionKeySubject,
   sessionMailboxSubject,
-} from "@legion/contracts";
+} from "@legion/contracts/envoy-native";
 import { settled } from "@legion/test-fixtures/wait";
 import contextRecords from "../../../contracts/fixtures/envoy-native/context-records.json";
 import positionVectors from "../../../contracts/fixtures/envoy-native/position.json";

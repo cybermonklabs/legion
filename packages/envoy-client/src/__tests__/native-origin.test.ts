@@ -1,13 +1,13 @@
 import { describe, expect, test } from "bun:test";
+import { agentSubject } from "@legion/contracts";
 import {
   AGENT_INPUT_REFUSED,
   type AgentInputRefusalCase,
   agentInputSubject,
-  agentSubject,
   buildFanoutCopyHeader,
   msgIdPublicationId,
   type NativeHeaders,
-} from "@legion/contracts";
+} from "@legion/contracts/envoy-native";
 import {
   activatedMachine,
   CONTEXT_CAP,

@@ -179,7 +179,7 @@ func TestNativeReceiptEmitterUsesSharedFixturesAndRetainsResetDrift(t *testing.T
 			t.Fatal(err)
 		}
 		request.Header.Set("Authorization", "Bearer invented-token")
-		response, err := (&http.Client{Transport: counter.Transport(base)}).Do(request)
+		response, err := (&http.Client{Transport: counter.Transport("", base)}).Do(request)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -259,7 +259,7 @@ func TestNativeReceiptGraphQLClassificationRequiresPOST(t *testing.T) {
 				t.Fatal(err)
 			}
 			request.Header.Set("Authorization", "Bearer invented-token")
-			response, err := (&http.Client{Transport: counter.Transport(base)}).Do(request)
+			response, err := (&http.Client{Transport: counter.Transport("", base)}).Do(request)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -313,7 +313,7 @@ func TestNativeReceiptAnswerPanicReleasesStreamLock(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			transport := counter.Transport(nativeTransport(func(*http.Request) (*http.Response, error) {
+			transport := counter.Transport("", nativeTransport(func(*http.Request) (*http.Response, error) {
 				if kind == "unanswered" {
 					return nil, io.ErrUnexpectedEOF
 				}
@@ -759,6 +759,58 @@ func TestNativeCostMalformedReceiptsStayUnknown(t *testing.T) {
 			}
 			if result := ReadNativeCost(path); result.Verdict != "UNKNOWN" || result.Complete {
 				t.Fatalf("malformed evidence passed: %+v", result)
+			}
+		})
+	}
+}
+
+// A linked person's user-token calls by the judged caller, one priced REST read and one GraphQL
+// read left unpriced, spend no installation's budget: the interval stays complete and its verdict
+// stands, and those calls are totalled apart. The same calls made with a token no registration
+// names still make it UNKNOWN.
+func TestNativeCostUserTokenCallsSpendNoInstallation(t *testing.T) {
+	for _, row := range []struct{ credential, verdict string }{{"user", "PASS"}, {"unknown", "UNKNOWN"}} {
+		t.Run(row.credential, func(t *testing.T) {
+			m, membership, events := nativeFixture(t)
+			at := func(minutes, seconds int) time.Time {
+				return m.Start.Add(time.Duration(minutes)*time.Minute + time.Duration(seconds)*time.Second)
+			}
+			one := int64(1)
+			process := events[1].ProcessIdentity
+			calls := []Receipt{
+				{Kind: "attempt", At: at(45, 0), Attempt: 1, Caller: m.Caller, Credential: row.credential, API: "rest"},
+				{Kind: "answer", At: at(45, 1), Attempt: 1, Status: 200, Resource: "core", Amount: &one},
+				{Kind: "attempt", At: at(46, 0), Attempt: 2, Caller: m.Caller, Credential: row.credential, API: "graphql"},
+				{Kind: "answer", At: at(46, 1), Attempt: 2, Status: 200, Resource: "graphql"},
+				{Kind: "price", At: at(46, 2), Attempt: 2, Outcome: "unpriced"},
+			}
+			for i := range calls {
+				calls[i].Schema, calls[i].ProcessIdentity = ReceiptSchema, process
+			}
+			checkpoint := slices.IndexFunc(events, func(e Receipt) bool { return e.Kind == "checkpoint" && e.ProcessIdentity == process })
+			events = resequenceNative(slices.Insert(events, checkpoint, calls...))
+			result := ReadNativeCost(writeNativeCase(t, m, membership, events))
+			if result.Verdict != row.verdict || result.Complete != (row.verdict == "PASS") {
+				t.Fatalf("verdict %s complete %v, want %s: %+v", result.Verdict, result.Complete, row.verdict, result)
+			}
+			for _, total := range result.Totals {
+				if total.Credential == row.credential && (total.Installation != "" || total.Caller != m.Caller) {
+					t.Fatalf("%s calls totalled under an installation or another caller: %+v", row.credential, total)
+				}
+			}
+			if row.verdict != "PASS" {
+				return
+			}
+			for _, budget := range result.Budgets {
+				if budget.Verdict != "PASS" {
+					t.Fatalf("a user-token call moved an installation budget: %+v", result.Budgets)
+				}
+			}
+			judged := slices.IndexFunc(result.Totals, func(total NativeTotal) bool {
+				return total.Credential == "installation" && total.Caller == m.Caller && total.API == "graphql"
+			})
+			if judged < 0 || result.Totals[judged].Lower != 7 || result.Totals[judged].Upper == nil || *result.Totals[judged].Upper != 7 {
+				t.Fatalf("judged installation charge changed: %+v", result.Totals)
 			}
 		})
 	}

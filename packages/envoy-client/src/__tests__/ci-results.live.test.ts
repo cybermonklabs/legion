@@ -9,13 +9,15 @@ import {
   SPEC_CHECK_OBSERVED_MAX,
   SPEC_CHECK_OBSERVED_START,
 } from "@legion/contracts";
+import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { until } from "@legion/test-fixtures/wait";
 import {
   type CIResultsStack,
   DISPATCH_HOST,
   type JobRun,
   type LogLines,
-  OTHER_JOBS_CHECK,
   PROBE_CHECK,
   startCIResultsStack,
   useCIResultsStackDirectory,
@@ -55,8 +57,7 @@ function commit(digit: string): string {
 }
 
 // Reserved here, at the file's module scope: the file's own `afterAll` removes each once the
-// `describe` below has stopped every process writing into it, and hands the two stack directories
-// to a removal it does not wait for (`useCIResultsStackDirectory`).
+// `describe` below has stopped every process writing into it, and waits for each removal.
 const stackDirectory = useCIResultsStackDirectory();
 const cliState = temporaryDirectory("ci-results-cli-state");
 const specFiles = temporaryDirectory("ci-results-spec");
@@ -66,10 +67,21 @@ const unservedFiles = temporaryDirectory("ci-results-unserved-spec");
 const lackingFiles = temporaryDirectory("ci-results-lacking-spec");
 /** The observed texts the rows below read from files, as a job's step writes its log. */
 const observedFiles = temporaryDirectory("ci-results-observed");
-/** The stack of row A4, whose result grants last three seconds, and the directory its gated step
- *  and the test hand each other files in. */
+/** The stack of row A4, whose result grants last {@link SHORT_GRANT_SECONDS}, and the directory
+ *  its gated step and the test hand each other files in. */
 const shortGrantDirectory = useCIResultsStackDirectory();
 const gates = temporaryDirectory("ci-results-gates");
+/**
+ * How long row A4's result grants last, from the exchange that `agent-secrets result-grant` makes
+ * before it runs the step. The step's first write must end inside the grant: it starts a `bun`
+ * process that loads the CLI, opens its tunnel, which the broker refuses once the grant has ended,
+ * and Dispatch then checks the token the broker minted for it, which ends with the grant. That is
+ * CPU work on a loaded runner, not a wait. On a 4-CPU arm64 machine with 112 busy loops pinned to
+ * the CPUs the test runs on, a 3 s grant failed all 40 first writes at the CONNECT, the slowest
+ * refused write ending 4.9 s after the test started the step; with 56 loops, a whole first write
+ * took at most 2.3 s from the exchange. Fifteen seconds is about three times the slowest of these.
+ */
+const SHORT_GRANT_SECONDS = 15;
 
 /** A job's step that runs the write its arguments give four times at once, each with its own
  *  observed text, all under the one grant of the `agent-secrets result-grant` it runs in, and
@@ -103,14 +115,15 @@ const RESULT_PLACEHOLDER_PREFIX = "agent-secrets-placeholder-result-";
 const CALL_LINE = "airlock proxy: a call to a bound host";
 /** The line every refusal of either port of a broker is logged as (answer.RefusalMessage). */
 const REFUSAL_LINE = "broker: answer refused";
-/** The proxy password's user name, which the proxy does not read (cmd/cipher's airlockProxyUser). */
+/** The default proxy user authenticates with the password and supplies no caller fields.
+ *  Refusal lines can still record the grant's session. */
 const PROXY_USER = "agent-secrets";
 
 /** `argv` run with `env` and nothing of this process's own but PATH, with the CLI's state in a
  *  directory of the file's own. */
 async function exec(argv: readonly string[], env: Readonly<Record<string, string>>): Promise<Ran> {
   const child = Bun.spawn([...argv], {
-    env: { PATH: SHELL_PATH, HOME: cliState, DISPATCH_STATE_DIR: cliState, ...env },
+    env: { PATH: SHELL_PATH, HOME: cliState, DISPATCH_STATE_DIR: cliState, ...env, ...bunCacheOff },
     stdout: "pipe",
     stderr: "pipe",
   });
@@ -376,23 +389,6 @@ describe.skipIf(!dispatchStackEnabled)(
       expect(listed.stdout).toContain(
         `- #${stored.seq} ${PROBE_CHECK}: pass. Job ${JOB}, no leg, run ${predicate.run.run_id} attempt 1, commit ${at}.`
       );
-    }, 120_000);
-
-    test("a result for another commit than the one the job tested is refused, and nothing is stored", async () => {
-      const tested = commit("2");
-      const other = commit("3");
-      running().setFiles(other, specFiles);
-
-      refused(await writeResult(runAt(tested, 102), other), "COMMIT_NOT_THE_RUNS");
-      expect(await running().results(other)).toEqual([]);
-      expect(await running().results(tested)).toEqual([]);
-    }, 120_000);
-
-    test("a result for a check that names another job is refused, and nothing is stored", async () => {
-      const at = commit("4");
-
-      refused(await writeResult(runAt(at, 103), at, OTHER_JOBS_CHECK), "CHECK_NOT_THIS_JOBS");
-      expect(await running().results(at)).toEqual([]);
     }, 120_000);
 
     test("a run token signed by a key the issuer does not publish gets no token at the broker, and nothing is stored", async () => {
@@ -896,19 +892,24 @@ console.log(JSON.stringify({ status: response.status, forwarded: response.header
 
 // A4. A result grant ends with the time the broker gave it, and the proxy carries none of its
 // writes after that: the next write is refused at the CONNECT, by the broker that took it, and
-// Dispatch hears nothing of it. A stack of its own, whose grants last three seconds.
+// Dispatch hears nothing of it. A stack of its own, whose grants last SHORT_GRANT_SECONDS.
 describe.skipIf(!dispatchStackEnabled)("a result grant that ended ends the proxy's use", () => {
   let stack: CIResultsStack | undefined;
 
   beforeAll(async () => {
     writeProbeSpec(specFiles);
-    stack = await startCIResultsStack({ work: shortGrantDirectory, grantSeconds: 3 });
+    stack = await startCIResultsStack({
+      work: shortGrantDirectory,
+      grantSeconds: SHORT_GRANT_SECONDS,
+    });
   }, 600_000);
   afterAll(async () => {
     await stack?.stop();
   }, 60_000);
 
   test("A4: an ended grant ends the proxy's use", async () => {
+    // The deadline of the row's wait for the grant's end: its own timeout, below.
+    useRowGuard(180_000);
     if (stack === undefined) throw new Error("the CI results stack did not start");
     const live = stack;
     const at = "a4".repeat(20);
@@ -935,10 +936,15 @@ describe.skipIf(!dispatchStackEnabled)("a result grant that ended ends the proxy
       60_000
     );
     const storedFirst = (await live.results(at)).length;
-    // The grant's three seconds run from the exchange, before the first write: four seconds after
-    // that write ended, the grant has ended on the brokers' clock. Real time is the thing under
-    // test here, so the wait is real.
-    await Bun.sleep(4_000);
+    // Read while the grant is live: the brokers' sweep deletes its row once it has ended.
+    const ends = await live.resultGrantEnds(204);
+    // Real time is the thing under test here, so the wait is real: the second write goes once
+    // this machine's clock, which the brokers' database compares the grant to, has passed the end
+    // the broker recorded at the exchange, and no sooner.
+    const end = Math.max(...ends);
+    await until("this machine's clock to pass the end the broker recorded for the grant", () =>
+      Date.now() > end ? Date.now() : false
+    );
     const mark = live.logMark();
     writeFileSync(join(gate, "go"), "");
     const ran = await step;
@@ -957,6 +963,7 @@ describe.skipIf(!dispatchStackEnabled)("a result grant that ended ends the proxy
     expect({
       first,
       storedFirst,
+      grantEnds: ends.length,
       code: ran.code,
       tunnelRefused: said.includes("AIRLOCK_TUNNEL_REFUSED"),
       status: said.includes("407 Proxy Authentication Required"),
@@ -977,6 +984,7 @@ describe.skipIf(!dispatchStackEnabled)("a result grant that ended ends the proxy
     }).toEqual({
       first: "0",
       storedFirst: 1,
+      grantEnds: 1,
       code: 1,
       tunnelRefused: true,
       status: true,

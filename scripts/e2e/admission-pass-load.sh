@@ -45,11 +45,14 @@
 #                      default); its sha256 is printed on each ARM line, and an arm it does not
 #                      apply to is refused
 #   LOAD_TURN_PATCH    the temporary rig-only patch that logs each fact holding the fact turn longer
-#                      than 5 s (50 ms in a smoke, so its short run writes the line too),
-#                      scripts/e2e/admission-pass-load-turn-holder.patch of this checkout by
-#                      default, applied after the sleeps to the arms LOAD_TURN_PATCH_ARMS names
-#                      (`base head`, the default, `head`, or `none`); its sha256, or none, is
-#                      printed on each ARM line
+#                      than 5 s (50 ms in a smoke, so its short run writes the line too). Each arm
+#                      applies the patch of its own tree
+#                      (scripts/e2e/admission-pass-load-turn-holder.patch of that arm's commit),
+#                      because the patch instruments the tree it lives in; LOAD_TURN_PATCH names
+#                      one patch for both arms instead. It is applied after the sleeps to the arms
+#                      LOAD_TURN_PATCH_ARMS names (`base head`, the default, `head`, or `none`);
+#                      the patch's sha256, or none, is printed on each ARM line, and an arm its
+#                      patch does not apply to is refused by name
 #   LOAD_RANK_PATCH    the temporary rig-only patch that logs each ask the rank reader takes,
 #                      scripts/e2e/admission-pass-load-rank-reader.patch of this checkout by
 #                      default, applied after the turn patch to the arms LOAD_RANK_PATCH_ARMS names
@@ -80,6 +83,10 @@ case "$mode" in
 esac
 
 here=$(cd "$(dirname "$0")" && pwd)
+# shellcheck source-path=SCRIPTDIR source=lib/nats-server.sh
+. "$here/lib/nats-server.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/port-range.sh
+. "$here/lib/port-range.sh"
 source_dir=${LOAD_SOURCE:-$(cd "$here/../.." && pwd)}
 : "${LOAD_WORK:?LOAD_WORK must name a scratch directory for the run}"
 : "${LOAD_HEAD:?LOAD_HEAD must name the head commit}"
@@ -94,7 +101,7 @@ delay=${LOAD_DELAY_MS:-1}
 live_issues_y=${LOAD_LIVE_ISSUES_SLEEP:-0s}
 pass_read_x=${LOAD_PASS_READ_SLEEP:-0s}
 sleep_patch=${LOAD_SLEEP_PATCH:-$here/admission-pass-load-read-sleeps.patch}
-turn_patch=${LOAD_TURN_PATCH:-$here/admission-pass-load-turn-holder.patch}
+turn_patch=${LOAD_TURN_PATCH:-}
 turn_arms=${LOAD_TURN_PATCH_ARMS:-base head}
 case "$turn_arms" in
   'base head' | head | none) ;;
@@ -159,12 +166,17 @@ upload() {
 
 pids=()
 pg_data=''
+# PostgreSQL's unix socket goes in a short directory of its own, which cleanup removes: a unix
+# socket path holds at most 107 bytes, and a long LOAD_WORK puts $work/sock past it.
+pg_socket_dir=$(umask 077 && mktemp -d /tmp/apl-pg.XXXXXXXX) ||
+  fail "prerequisites: could not create a private PostgreSQL socket directory in /tmp"
 cleanup() {
   local pid
   for pid in "${pids[@]}"; do kill -TERM "$pid" 2>/dev/null || true; done
   if [ -n "$pg_data" ]; then
     "$PGBIN/pg_ctl" --pgdata "$pg_data" --wait --mode fast stop >/dev/null 2>&1 || true
   fi
+  rm -rf "$pg_socket_dir"
 }
 trap cleanup EXIT
 
@@ -175,6 +187,13 @@ done
 
 head=$(git -C "$source_dir" rev-parse "$LOAD_HEAD^{commit}")
 mark "admission-pass-load $mode: head $head, scale $scale, delay ${delay}ms, Y $live_issues_y, X $pass_read_x, source $source_dir"
+# PostgreSQL's port for every arm. PostgreSQL can take neither a held socket nor port 0 with a
+# report, so the port is fixed, held by no other proof, and below the machine's ephemeral port
+# range (lib/port-range.sh): a gVisor pod's range is 16000-65535, and a port inside it can be held
+# by a client socket of the run itself, which fails the server's bind.
+pg_port=15100
+ports_below_ephemeral_range "admission pass load" "$pg_port" ||
+  fail "PostgreSQL's port $pg_port lies inside the ephemeral port range (above)"
 
 # Each arm's tree is its commit's archive, so neither arm reads the other's files.
 tree_of() {
@@ -184,13 +203,26 @@ tree_of() {
   git -C "$source_dir" archive "$commit" | tar -x -C "$dir"
 }
 
-# patch_tree applies the patch FILE to the arm's tree DIR, or refuses the arm; git apply works
-# outside a repository, and the ceiling keeps it from taking a repository that holds LOAD_WORK for
-# the tree's own.
+# patch_tree applies the patch FILE to the arm's tree DIR, or refuses the arm by name, naming the
+# files of FILE's diff that the arm's tree does not hold; git apply works outside a repository, and
+# the ceiling keeps it from taking a repository that holds LOAD_WORK for the tree's own.
 patch_tree() {
-  local file=$1 dir=$2 what=$3
-  (cd "$dir" && GIT_CEILING_DIRECTORIES=$work git apply --verbose "$file") ||
-    fail "prerequisites: $what does not apply to the $(basename "$dir") tree"
+  local file=$1 dir=$2 what=$3 arm absent
+  arm=$(basename "$dir")
+  (cd "$dir" && GIT_CEILING_DIRECTORIES=$work git apply --verbose "$file") || {
+    absent=$(files_absent "$file" "$dir")
+    [ -z "$absent" ] || absent=": the $arm tree has no $absent"
+    fail "prerequisites: $what does not apply to the $arm tree$absent"
+  }
+}
+
+# files_absent lists the files FILE's diff changes that the tree DIR does not hold, comma
+# separated, and nothing where it holds every one of them.
+files_absent() {
+  local file=$1 dir=$2 path
+  while read -r path; do
+    [ -e "$dir/$path" ] || printf '%s\n' "$path"
+  done < <(sed -n 's|^--- a/||p' "$file" | sort -u) | paste -sd, - | sed 's/,/, /g'
 }
 
 # The temporary refresh timing line, in the non-test Go sources alone: the readers' tests and the
@@ -202,17 +234,38 @@ instrumented() {
 [ -f "$sleep_patch" ] || fail "prerequisites: LOAD_SLEEP_PATCH names no file: $sleep_patch"
 sleep_patch=$(cd "$(dirname "$sleep_patch")" && pwd)/$(basename "$sleep_patch")
 sleep_hash=$(sha256sum "$sleep_patch" | awk '{print $1}')
-turn_hash=none
 turn_long=5s
 [ "$mode" != smoke ] || turn_long=50ms
-if [ "$turn_arms" != none ]; then
+if [ -n "$turn_patch" ]; then
   [ -f "$turn_patch" ] || fail "prerequisites: LOAD_TURN_PATCH names no file: $turn_patch"
   turn_patch=$(cd "$(dirname "$turn_patch")" && pwd)/$(basename "$turn_patch")
-  turn_hash=$(sha256sum "$turn_patch" | awk '{print $1}')
 fi
-# turn_of is the turn patch's sha256 an arm runs with, none where it runs without one.
+# turn_patch_of is the turn patch file an arm applies: the one LOAD_TURN_PATCH names, which both
+# arms take, or, by default, the patch of that arm's own tree. The patch instruments the tree it
+# lives in, and the arms are two commits whose instrumented sources differ, so one checkout's patch
+# does not fit the other arm.
+turn_patch_of() {
+  if [ -n "$turn_patch" ]; then
+    echo "$turn_patch"
+  else
+    echo "$work/$1/scripts/e2e/admission-pass-load-turn-holder.patch"
+  fi
+}
+declare -A turn_hashes=()
+# take_turn_patch applies ARM's turn patch to its tree, where LOAD_TURN_PATCH_ARMS names ARM, and
+# keeps its sha256 for the arm's ARM line.
+take_turn_patch() {
+  local arm=$1 file
+  turn_hashes[$arm]=none
+  [[ " $turn_arms " == *" $arm "* ]] || return 0
+  file=$(turn_patch_of "$arm")
+  [ -f "$file" ] || fail "prerequisites: the $arm arm's turn patch names no file: $file"
+  turn_hashes[$arm]=$(sha256sum "$file" | awk '{print $1}')
+  patch_tree "$file" "$work/$arm" "the turn patch"
+}
+# turn_of is the sha256 of the turn patch an arm ran with, none where it ran without one.
 turn_of() {
-  if [ "$turn_hash" != none ] && [[ " $turn_arms " == *" $1 "* ]]; then echo "$turn_hash"; else echo none; fi
+  echo "${turn_hashes[$1]:-none}"
 }
 rank_hash=none
 if [ "$rank_arms" != none ]; then
@@ -226,7 +279,7 @@ rank_of() {
 }
 tree_of "$head" "$work/head"
 patch_tree "$sleep_patch" "$work/head" "the read sleeps patch"
-[ "$(turn_of head)" = none ] || patch_tree "$turn_patch" "$work/head" "the turn patch"
+take_turn_patch head
 [ "$(rank_of head)" = none ] || patch_tree "$rank_patch" "$work/head" "the rank patch"
 # c-hot-tree's daemon logs each acknowledgement (the rig's acknowledgement record) unless
 # LOAD_ACK_RECORD=off, the control that leaves every envelope with no fact without a completion.
@@ -242,7 +295,7 @@ if [ -z "$base_reports" ] && [ "$mode" != c-keeps-up-9x ] && [ "$mode" != c-hot-
   base=$(git -C "$source_dir" rev-parse "$LOAD_BASE^{commit}")
   tree_of "$base" "$work/base"
   patch_tree "$sleep_patch" "$work/base" "the read sleeps patch"
-  [ "$(turn_of base)" = none ] || patch_tree "$turn_patch" "$work/base" "the turn patch"
+  take_turn_patch base
   [ "$(rank_of base)" = none ] || patch_tree "$rank_patch" "$work/base" "the rank patch"
   patch_hash=none
   if [ -n "${LOAD_BASE_PATCH:-}" ]; then
@@ -284,22 +337,22 @@ if [ -n "${LEGION_E2E_NATS_BIN:-}" ]; then
 else
   nats_version=$(awk -F= '/^nats_version=/ {print $2; exit}' "$work/head/scripts/e2e/lib/live-daemon-proof.sh")
   [ -n "$nats_version" ] || fail "build: scripts/e2e/lib/live-daemon-proof.sh names no nats_version"
-  GOBIN="$work/bin" go install "github.com/nats-io/nats-server/v2@$nats_version" || fail "build: nats-server $nats_version did not install"
   nats_bin=$work/bin/nats-server
+  build_nats_server "$work/head/packages/envoy" "$nats_version" "$nats_bin" || fail "build: nats-server $nats_version did not build"
 fi
 mark "nats-server $("$nats_bin" --version)"
 
 # run_arm ARM TEST DIR runs the driver's TEST for ARM into DIR, on a PostgreSQL 18 and a
 # nats-server of the run's own, both started fresh and stopped after it.
 run_arm() {
-  local arm=$1 test_name=$2 dir=$3 port=55433 status=0 nats_port commit=$head
+  local arm=$1 test_name=$2 dir=$3 port=$pg_port status=0 nats_port commit=$head
   [ "$arm" = head ] || commit=$base
   rm -rf "$dir" "$work/pg" "$work/nats-store"
-  mkdir -p "$dir" "$work/sock" "$work/nats-store"
+  mkdir -p "$dir" "$work/nats-store"
   pg_data=$work/pg
   "$PGBIN/initdb" --pgdata "$pg_data" --username postgres --auth=trust --encoding=UTF8 --no-sync >"$dir/initdb.log" ||
     fail "$arm: initdb failed; see $dir/initdb.log"
-  "$PGBIN/pg_ctl" --pgdata "$pg_data" --log "$dir/postgres.log" --wait --timeout 300 --options "-p $port -k $work/sock \
+  "$PGBIN/pg_ctl" --pgdata "$pg_data" --log "$dir/postgres.log" --wait --timeout 300 --options "-p $port -k $pg_socket_dir \
     -c listen_addresses=127.0.0.1 -c max_connections=300 -c shared_buffers=2GB -c shared_preload_libraries=pg_stat_statements \
     -c pg_stat_statements.max=10000 -c track_activity_query_size=65536 -c fsync=off -c synchronous_commit=off -c full_page_writes=off -c jit=off" start ||
     fail "$arm: PostgreSQL did not start; see $dir/postgres.log"

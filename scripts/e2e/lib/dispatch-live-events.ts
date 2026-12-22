@@ -1,9 +1,7 @@
 import { parseArgs } from "node:util";
-import {
-  LIVE_SOCKET_MAX_AGE_CLOSE,
-  LIVE_SOCKET_WEB_BUILD_PARAM,
-} from "../../../packages/contracts/src/dispatch-api";
+import { LIVE_SOCKET_MAX_AGE_CLOSE } from "../../../packages/contracts/src/dispatch-api";
 import { bodyForText } from "../../../packages/envoy-client/src/excerpt";
+import { liveSocketURL, SCRIPT_WEB_BUILD } from "./live-socket";
 
 const USAGE =
   "usage: bun scripts/e2e/lib/dispatch-live-events.ts --url <dispatch> [--bearer-file <file> | --cookie-file <file> | --user <email>] [--web-build <build>] [--since <id> | --from-whoami [--subscribe-after <s>]] [--until <substring>] [--timeout <s>]";
@@ -164,7 +162,7 @@ async function optionsFrom(argv: readonly string[]): Promise<Options> {
     webBuild:
       values["web-build"] === undefined
         ? bearerFile === undefined
-          ? "dev"
+          ? SCRIPT_WEB_BUILD
           : undefined
         : required(values["web-build"], "--web-build"),
   };
@@ -294,11 +292,7 @@ function write(line: object): void {
 }
 
 async function watch(options: Options): Promise<boolean> {
-  const socketURL = new URL("/ws/live", options.url);
-  socketURL.protocol = options.url.protocol === "https:" ? "wss:" : "ws:";
-  if (options.webBuild !== undefined) {
-    socketURL.searchParams.set(LIVE_SOCKET_WEB_BUILD_PARAM, options.webBuild);
-  }
+  const socketURL = liveSocketURL(options.url, options.webBuild);
   const done = Promise.withResolvers<boolean>();
   let attempt = 0;
   let cursor = options.since;

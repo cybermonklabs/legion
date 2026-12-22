@@ -1,11 +1,16 @@
 import { readFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
-import type { ConnectionOptions, NatsConnection } from "@nats-io/nats-core";
+import {
+  type ConnectionOptions,
+  type NatsConnection,
+  type WsConnectionOptions,
+  wsconnect,
+} from "@nats-io/nats-core";
 // Not part of nats.js's public surface: nats-core's `/internal` export, which nats.js keeps for
-// its transports, has its connection and its server list. A move would fail the typecheck here,
-// and the rows that dial real nats.js (nats-connection-log and nats-handshake tests) would fail on
-// a change of what they return.
-import { NatsConnectionImpl, Servers } from "@nats-io/nats-core/internal";
+// its transports, has its connection, its server list and the WebSocket transport's URL parser. A
+// move would fail the typecheck here, and the rows that dial real nats.js (nats-connection-log and
+// nats-handshake tests) would fail on a change of what they return.
+import { NatsConnectionImpl, Servers, wsUrlParseFn } from "@nats-io/nats-core/internal";
 import {
   INVALID_INFO,
   LoggableError,
@@ -93,6 +98,24 @@ export function clientConnectionName(name: string, build: string | undefined): s
   return build === undefined ? name : `${name} ${build}`;
 }
 
+/** A WSS server's scheme, as a server list names it. */
+const WSS_SERVER = /^wss:\/\//i;
+
+/** Refuses a WSS server that is no URL, or that carries URL credentials or a fragment. */
+function checkWssServer(server: string): void {
+  let url: URL;
+  try {
+    url = new URL(server.trim());
+  } catch {
+    throw new LoggableError("a NATS WebSocket server address is invalid");
+  }
+  if (url.protocol !== "wss:" || url.username !== "" || url.password !== "" || url.hash !== "") {
+    throw new LoggableError(
+      "a NATS WebSocket server must use WSS without URL credentials or a fragment"
+    );
+  }
+}
+
 /** The `connect` options every session plugin dials NATS with: its credential (`natsAuthOptions`:
  * a seed's nkey user, the session's broker token, or none), reconnect attempts without limit, the
  * ping check above, and, for the broker token alone, never giving up over a refused credential. A
@@ -100,7 +123,12 @@ export function clientConnectionName(name: string, build: string | undefined): s
  * twice in a row still closes the connection for good, as below; a broker token presented to a
  * server that sends no nonce fails the CONNECT (`noAuthService`, `./nats-credential`).
  *
- * That last one matters on a hub whose connections an auth service admits
+ * A WSS server list dials through nats-core's WebSocket transport (`connectNats`), holds every
+ * dial, reconnects included, to WSS (`wssOnly`), and ignores cluster advertisements: its
+ * configured addresses are the reachable load-balancer route. A WSS server list cannot include TCP
+ * or cleartext WebSocket addresses.
+ *
+ * The broker-token nonce check matters on a hub whose connections an auth service admits
  * (packages/envoy/internal/cipher/natscallout): while that service is away, which a restart of the
  * hub itself causes, or while the session's token lapses with the broker away, the server refuses
  * the session. nats.js closes a connection for good on an authorization error that follows another
@@ -123,9 +151,17 @@ export function natsConnectionOptions(input: {
   readonly servers: readonly string[];
   readonly name: string;
   readonly credential: NatsCredential;
-}): ConnectionOptions {
+}): WsConnectionOptions {
+  const websocket = input.servers.some((server) => WSS_SERVER.test(server.trim()));
+  if (websocket) {
+    if (input.servers.some((server) => !WSS_SERVER.test(server.trim()))) {
+      throw new LoggableError("NATS WebSocket servers cannot be mixed with other transports");
+    }
+    for (const server of input.servers) checkWssServer(server);
+  }
   return {
     servers: [...input.servers],
+    ...(websocket ? { wssOnly: true, ignoreClusterUpdates: true } : {}),
     name: input.name,
     ...natsAuthOptions(input.credential),
     timeout: NATS_DIAL_TIMEOUT_MS,
@@ -312,20 +348,27 @@ export function brokerRedialDelays(
 /**
  * The host and port nats.js dials for `server`, as nats.js itself finds them: the entry its own
  * server list (`Servers`, servers.js) makes of it, as each connection's list does of every server
- * it is given, with no URL parser: a list's default is the transport's parser, and the node
- * transport sets none, which is what the connection's list is given too (protocol.js
- * constructor). The entry is its `hostPort`'s: it takes what follows the last `://`, takes the
- * port from the first `:` followed by digits anywhere in it (a password's included), and reads
- * the rest as an http: URL, which ends the host at `\`, takes the last of a comma list written in
- * one entry, percent-decodes, writes a Unicode name in punycode and lowercases. So the address a
- * URL parse names can differ from the one dialed; a caller that checks which host a server
- * reaches (the e2e bridge's upstream) checks this one. Undefined where nats.js cannot read the
- * server either, which it refuses before it dials. Never for a log: no line names any part of a
- * server (`natsServersForLog`).
+ * it is given, with the URL parser of the transport that dials it (protocol.js constructor): none
+ * for TCP, since the node transport sets none, and `wsUrlParseFn` for WSS (`wsconnect`,
+ * ws_transport.js), which writes the default port 443 where a server names none. The list here is
+ * handed its parser, for TCP one that keeps each entry as written, which is what no parser does,
+ * since a list handed none takes that of the last transport the process dialed with.
+ * The entry is its `hostPort`'s: it takes what follows the last `://`, takes the port from the
+ * first `:` followed by digits anywhere in it (a password's included), and reads the rest as an
+ * http: URL, which ends the host at `\`, takes the last of a comma list written in one entry,
+ * percent-decodes, writes a Unicode name in punycode and lowercases. So the address a URL parse
+ * names can differ from the one dialed; a caller that checks which host a server reaches (the e2e
+ * bridge's upstream) checks this one. Undefined where nats.js cannot read the server either, or
+ * where `natsConnectionOptions` refuses a WSS server (`checkWssServer`), each refused before a
+ * dial. Never for a log: no line names any part of a server (`natsServersForLog`).
  */
 export function natsDialedAddress(server: string): { host: string; port: number } | undefined {
   try {
-    const list = new Servers();
+    const websocket = WSS_SERVER.test(server.trim());
+    if (websocket) checkWssServer(server);
+    const list = new Servers({
+      urlParseFn: websocket ? wsUrlParseFn : (entry: string) => entry,
+    });
     list.setServers([server]);
     const { hostname, port } = list.getCurrentServer();
     return { host: hostname.toLowerCase(), port };
@@ -578,6 +621,11 @@ function brokerDialRefusals(
  * `plan` says while a redial can cure the failure (`redialCures`). It answers the first connection
  * that opens, and otherwise fails with the last dial's own error, unchanged.
  *
+ * Options that hold every dial to WSS (`wssOnly`, which `natsConnectionOptions` sets for a WSS
+ * server list) dial through nats-core's `wsconnect` in place of `connect`: nats.js gives a
+ * connection the transport of the function that opens it, and transport-node's `connect` refuses
+ * a WebSocket server.
+ *
  * Under a broker token (`hooks.credential`), the hub's refusal waits as the open connection's own
  * redials do rather than as `plan` says: the wait after the `n`-th refusal is drawn anew,
  * uniformly, from `brokerRedialWaitBounds(n)`, 2-4 s, 4-8 s, 8-16 s, then 10-20 s, and the plan's
@@ -610,6 +658,7 @@ export async function connectNats(
   plan: NatsDialPlan,
   hooks: NatsDialHooks = {}
 ): Promise<NatsConnection> {
+  const dial = "wssOnly" in options && options.wssOnly === true ? wsconnect : connect;
   const clock = hooks.clock ?? PROCESS_CLOCK;
   const started = clock.now();
   const elapsed = () => clock.now() - started;
@@ -635,7 +684,7 @@ export async function connectNats(
     const dialedAt = Date.now();
     try {
       const nc = await boundedDial(
-        connect,
+        dial,
         {
           ...options,
           timeout: Math.min(bound, Math.max(NATS_MIN_REDIAL_BOUND_MS, Math.floor(bound / servers))),

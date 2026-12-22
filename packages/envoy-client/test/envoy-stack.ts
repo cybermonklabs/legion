@@ -7,10 +7,12 @@ import type { Subprocess } from "bun";
 import { z } from "zod";
 
 // Destructured: claude-envoy's typecheck, which compiles this file, forbids `process.env.X`.
-// LEGION_ENVOY_STACK_BIN names an absolute directory holding natsd, fixturebuckets and listener
-// built from this checkout. The stall job links them once before its Bazel step, which passes the
-// directory to each target it runs (--test_env=LEGION_ENVOY_STACK_BIN). Each stack uses those
-// binaries without running Go, so none links them beside rows that read real clocks.
+// LEGION_ENVOY_STACK_BIN, when set and not empty, names an absolute directory holding the Go
+// commands the stacks start, each built from this checkout ({@link checkoutBinaries}): each stack
+// uses those binaries without running Go. In CI the test-arm64 leg's prepare step
+// (.github/scripts/ci-leg.sh prepare) builds them once as //packages/envoy:envoy_stack_binaries,
+// before any test runs, and passes LEGION_ENVOY_STACK_BIN, their directory, to the targets that
+// inherit it, so no suite compiles them beside rows that read real clocks.
 const { LEGION_E2E_ENVOY_STACK, LEGION_ENVOY_STACK_BIN } = process.env;
 
 /**
@@ -55,15 +57,14 @@ export interface EnvoyStack {
  * that makes the directory where it is called, and Bun evaluates an imported module once per
  * process, so a hook here would take the scope of whichever test file imported this one first.
  *
- * The `afterAll` hands the directory to a removal in a process of its own and does not wait for it
- * (`removeInBackground`): the directory can hold the stack's built binaries, and on a slow disk their
- * removal can outlast Bun's default hook limit of 5 s, which Bun reports as a hook that timed out
- * and a failed file. So no removal of it runs under a time limit of the runner. The hook is
- * registered at module scope so that it runs after every `describe` of the file has stopped the
- * processes writing into the directory.
+ * The `afterAll` waits for the removal, so the directory is gone before the `bun test` process
+ * ends (`temporaryDirectory` says why that matters). Bun gives the hook no time limit, and a file
+ * that states none through `fileLimit` gives the removal none either, so a slow disk's removal of
+ * the stack's built binaries fails no such file. The hook is registered at module scope so that it
+ * runs after every `describe` of the file has stopped the processes writing into the directory.
  */
 export function useEnvoyStackDirectory(): string {
-  return temporaryDirectory("envoy-stack", { removeInBackground: true });
+  return temporaryDirectory("envoy-stack");
 }
 
 /**
@@ -111,6 +112,43 @@ const TAIL_LINES = 10;
 /** How long `stopProcess` gives a process to stop on its signal before it kills it. */
 export const STOP_GRACE_MS = 10_000;
 
+/**
+ * Every Go command these TypeScript stack helpers and the suites that call them start from
+ * LEGION_ENVOY_STACK_BIN, by the name it takes there, and the main package of packages/envoy it is
+ * built from: the whole list such a caller may ask for ({@link prebuiltStackBin} and
+ * {@link checkoutBinaries} refuse any other). packages/pi-envoy/scripts/smoke-role-takeover.sh
+ * reads the directory itself, for natsd, fixturebuckets and listener. The bundle
+ * //packages/envoy:envoy_stack_binaries holds each name here, and
+ * //packages/envoy-client:stack_commands_bundle (test/stack-commands-bundle.ts) fails when the
+ * bundle lacks a name here or holds one the list lacks.
+ */
+export const STACK_COMMANDS: Readonly<Record<string, string>> = {
+  natsd: "./internal/testnats/cmd/natsd",
+  fixturebuckets: "./internal/testnats/cmd/fixturebuckets",
+  listener: "./cmd/listener",
+  dispatch: "./cmd/dispatch",
+  calloutd: "./internal/testnats/cmd/calloutd",
+  cipherd: "./cmd/cipherd",
+  "dev-oidc-issuer": "./cmd/dev-oidc-issuer",
+  "dev-proxy-stands": "./cmd/dev-proxy-stands",
+  // The CI results stack runs ./cmd/cipher by the name a job's step runs it by.
+  "agent-secrets": "./cmd/cipher",
+  "ci-report": "./cmd/ci-report",
+  "spec-check": "./cmd/spec-check",
+};
+
+/** Throws, naming each, for any of `entries` (`[name, package]`) STACK_COMMANDS does not list. */
+function refuseUnlisted(entries: readonly (readonly [string, string])[]): void {
+  const unlisted = entries
+    .filter(([name, pkg]) => !Object.hasOwn(STACK_COMMANDS, name) || STACK_COMMANDS[name] !== pkg)
+    .map(([, pkg]) => pkg);
+  if (unlisted.length > 0) {
+    throw new Error(
+      `STACK_COMMANDS (packages/envoy-client/test/envoy-stack.ts) names no ${unlisted.join(" and no ")}: add each there and to //packages/envoy:envoy_stack_binaries`
+    );
+  }
+}
+
 /** What a rig builds, and how it names itself when the build cannot run. */
 export interface GoBuild {
   /** The directory the binaries go in, one named after each package's own directory. */
@@ -138,8 +176,11 @@ export async function buildGoBinaries(build: GoBuild): Promise<void> {
   }
   const module = build.module ?? ENVOY_MODULE;
   // An -o ending in a separator names a directory: each main package's binary goes in it, named
-  // after the package's directory.
-  const spawned = Bun.spawn(["go", "build", "-o", `${build.bin}${path.sep}`, ...build.packages], {
+  // after the package's directory. The build has testhooks: a stack's Dispatch server holds the
+  // test hooks and DISPATCH_TEST_* settings the stacks set. This one build gives the tag to every
+  // binary it makes, where Bazel's stack bundle tags only the server; the others are unchanged by it.
+  const args = ["build", "-tags", "testhooks", "-o", `${build.bin}${path.sep}`, ...build.packages];
+  const spawned = Bun.spawn(["go", ...args], {
     cwd: module,
     ...(build.env === undefined ? {} : { env: { ...build.env } }),
     stdout: "pipe",
@@ -155,6 +196,39 @@ export async function buildGoBinaries(build: GoBuild): Promise<void> {
   if (code !== 0) {
     throw new Error(`go build ${build.packages.join(" ")} in ${module} exited ${code}: ${stderr}`);
   }
+}
+
+/**
+ * The directory LEGION_ENVOY_STACK_BIN names, which holds each of `names` as a regular file, or
+ * undefined when the variable is unset. A value that is no absolute directory holding them throws,
+ * naming what it lacks; so does a name {@link STACK_COMMANDS} does not list, set or not.
+ */
+export function prebuiltStackBin(names: readonly string[]): string | undefined {
+  refuseUnlisted(names.map((name) => [name, STACK_COMMANDS[name] ?? name] as const));
+  if (!LEGION_ENVOY_STACK_BIN) return undefined;
+  const bin = LEGION_ENVOY_STACK_BIN;
+  const setting = `LEGION_ENVOY_STACK_BIN=${JSON.stringify(bin)}`;
+  if (!path.isAbsolute(bin)) throw new Error(`${setting} names no absolute directory`);
+  const missing = names.filter(
+    (name) => statSync(path.join(bin, name), { throwIfNoEntry: false })?.isFile() !== true
+  );
+  if (missing.length > 0) {
+    throw new Error(`${setting} holds no ${missing.join(" and no ")} as a regular file`);
+  }
+  return bin;
+}
+
+/**
+ * The directory that holds a binary of each of `build.packages`, built from this checkout and
+ * named after the package's own directory: the one LEGION_ENVOY_STACK_BIN names
+ * ({@link prebuiltStackBin}), else `build.bin`, which {@link buildGoBinaries} fills here.
+ */
+export async function checkoutBinaries(build: Omit<GoBuild, "module" | "env">): Promise<string> {
+  refuseUnlisted(build.packages.map((pkg) => [path.basename(pkg), pkg] as const));
+  const prebuilt = prebuiltStackBin(build.packages.map((pkg) => path.basename(pkg)));
+  if (prebuilt !== undefined) return prebuilt;
+  await buildGoBinaries(build);
+  return build.bin;
 }
 
 /** How a stack starts one of its servers. */
@@ -450,31 +524,17 @@ export async function startEnvoyStack(options: EnvoyStackOptions): Promise<Envoy
   // Left out when unset: claude-envoy compiles this file with exactOptionalPropertyTypes.
   const stopping = options.signal === undefined ? {} : { signal: options.signal };
   try {
-    let bin: string;
-    if (LEGION_ENVOY_STACK_BIN) {
-      bin = LEGION_ENVOY_STACK_BIN;
-      const setting = `LEGION_ENVOY_STACK_BIN=${JSON.stringify(bin)}`;
-      if (!path.isAbsolute(bin)) throw new Error(`${setting} names no absolute directory`);
-      const missing = ["natsd", "fixturebuckets", "listener"].filter(
-        (binary) => statSync(path.join(bin, binary), { throwIfNoEntry: false })?.isFile() !== true
-      );
-      if (missing.length > 0) {
-        throw new Error(`${setting} holds no ${missing.join(" and no ")} as a regular file`);
-      }
-    } else {
-      bin = path.join(work, "bin");
-      await buildGoBinaries({
-        bin,
-        packages: [
-          "./internal/testnats/cmd/natsd",
-          "./internal/testnats/cmd/fixturebuckets",
-          "./cmd/listener",
-        ],
-        stack: "Envoy",
-        binaries: "natsd, fixturebuckets and the listener",
-        ...stopping,
-      });
-    }
+    const bin = await checkoutBinaries({
+      bin: path.join(work, "bin"),
+      packages: [
+        "./internal/testnats/cmd/natsd",
+        "./internal/testnats/cmd/fixturebuckets",
+        "./cmd/listener",
+      ],
+      stack: "Envoy",
+      binaries: "natsd, fixturebuckets and the listener",
+      ...stopping,
+    });
     const natsHome = path.join(work, "nats-home");
     const listenerHome = path.join(work, "listener-home");
     mkdirSync(natsHome);

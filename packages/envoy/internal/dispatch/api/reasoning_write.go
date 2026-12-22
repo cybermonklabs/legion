@@ -320,12 +320,11 @@ var deletedStandingDocumentQuery = `select stood.slug, stood.name, mark.deleted_
 // issue, so a lens invoked on one is FindNodeUnderIssue's 404 before this; where its block index
 // is owed, FindNodeUnderIssue answers 409 BLOCK_INDEX_OWED before this, or finds the node of a
 // decision or a reading (documentBlockNode), which this refuses. A write of the new build to a
-// deleted document is refused, as a comment, an anchor or an ask on it is, and writes nothing. The
-// delete and the restore of an issue's document take the issue's owner lock too
-// (beginDocumentMarkWrite), so the mark read here is the one that stands when the write commits.
-// What stood on the document before its delete stays as it was, and its restore brings it back
-// with the document. A parent the request writes itself, a finding's lens written in the same
-// request, is none of these.
+// document an earlier build's delete marked is refused, as a comment, an anchor or an ask on it is,
+// and writes nothing. No route of this build writes or clears the mark, so the mark read here is the
+// one that stands when the write commits, and what stood on the document before the mark stays as
+// it was. A parent the request writes itself, a finding's lens written in the same request, is none
+// of these.
 func refuseDeletedDocumentParents(ctx context.Context, tx pgx.Tx, nodes []reasoningNode) error {
 	read := make(map[storedEnd]bool, len(nodes)*2)
 	for _, node := range nodes {
@@ -345,12 +344,11 @@ func refuseDeletedDocumentParents(ctx context.Context, tx pgx.Tx, nodes []reason
 }
 
 // refuseDeletedStandingDocument is the 410 ARTIFACT_DELETED (artifactDeletedError) of a write on
-// or under the node the store keys as end, where that node stands on a document its delete marked
-// (deletedStandingDocumentQuery): the document's own node, and a lens, a finding, a risk or any
-// node whose part_of walk ends at the document or at one of its blocks, whenever it was written;
-// nil where the node stands on no document or on a live one. Its caller holds the issue's owner
-// lock, which the delete and the restore of an issue's document take too (beginDocumentMarkWrite),
-// so the mark read is the one that stands when the write commits.
+// or under the node the store keys as end, where that node stands on a document an earlier build's
+// delete marked (deletedStandingDocumentQuery): the document's own node, and a lens, a finding, a
+// risk or any node whose part_of walk ends at the document or at one of its blocks, whenever it
+// was written; nil where the node stands on no document or on a live one. No route of this build
+// writes or clears the mark, so the mark read is the one that stands when the write commits.
 func refuseDeletedStandingDocument(ctx context.Context, tx pgx.Tx, end storedEnd) error {
 	var document model.Artifact
 	var deletedAt *time.Time
@@ -579,12 +577,11 @@ var errNodeNotHeld = errors.New("the store holds no row of the node")
 // nothing. A write that moves it marks the node changed (graphstore.Node's Changed), so one made
 // for a run names the node as changed by that run.
 //
-// A node that stands on a document its delete marked - the document's own node, or a lens, a
-// finding or a risk whose part_of walk ends at it, whenever it was written - is 410
+// A node that stands on a document an earlier build's delete marked - the document's own node, or
+// a lens, a finding or a risk whose part_of walk ends at it, whenever it was written - is 410
 // ARTIFACT_DELETED (refuseDeletedStandingDocument), read under the issue's owner lock once the
-// node is found not gone and before the route's rule. The delete and the restore of an issue's
-// document take that lock too, so no write stores a state on a deleted document, and its restore
-// brings the node back as it stood at the delete.
+// node is found not gone and before the route's rule. No route of this build writes or clears the
+// mark, so no write stores a state on a deleted document.
 //
 // The write that takes a node to gone - a lens, a finding, a risk or a constraint, the route's
 // only nodes that take gone (stateRefusal) - takes its whole current part_of subtree that is not

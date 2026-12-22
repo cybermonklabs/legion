@@ -1,0 +1,28 @@
+# proxy-values-held-by-names: the proxy holds a grant's values under the names it releases rather than under the grant,
+# so one grant's read serves another grant of the same names without that grant's own release
+# (AirlockValues) and its checks: a grant a lowered max-grant ends is carried on another's values.
+# Applied with patch -p1 from a copy.
+# must fail: TestALoweredMaxGrantEndsTheLongerGrantOfAScopeAndTheShorterKeepsItsToken
+# must fail: TestTwoGrantsOfOneScopeShareOneTokenAndItsRevalidations
+
+--- a/packages/envoy/internal/cipher/proxy/bound.go
++++ b/packages/envoy/internal/cipher/proxy/bound.go
+@@ -182,7 +182,8 @@
+ 	// lock held, and every later request of every grant behind it.
+ 	now := s.clock.Now()
+ 	s.valuesMu.Lock()
+-	held, ok := s.values[grant.GrantID]
++	heldBy := strings.Join(slices.Sorted(maps.Keys(grant.Names)), " ") // MUTANT: held by the names, not the grant.
++	held, ok := s.values[heldBy]
+ 	if !ok {
+ 		for id, other := range s.values {
+ 			if !other.ends.IsZero() && !now.Before(other.ends) {
+@@ -193,7 +194,7 @@
+ 		if grant.Expires != nil {
+ 			held.ends = *grant.Expires
+ 		}
+-		s.values[grant.GrantID] = held
++		s.values[heldBy] = held
+ 	}
+ 	s.valuesMu.Unlock()
+ 

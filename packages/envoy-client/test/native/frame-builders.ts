@@ -1,5 +1,5 @@
+import { agentSubject, roleSubject } from "@legion/contracts";
 import {
-  agentSubject,
   buildFanoutCopyHeader,
   buildFanoutMarkerHeader,
   buildRoleCopyHeader,
@@ -28,11 +28,10 @@ import {
   ROLE_PREDECESSOR_HEADER,
   registrationStream,
   roleMailboxSubject,
-  roleSubject,
   type SESSION_GAP_KINDS,
   sessionLiveSubject,
   sessionMailboxSubject,
-} from "@legion/contracts";
+} from "@legion/contracts/envoy-native";
 import {
   FrameAcceptance,
   type FrameDecision,

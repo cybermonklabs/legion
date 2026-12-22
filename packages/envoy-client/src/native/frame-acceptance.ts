@@ -20,7 +20,7 @@ import {
   parseSessionMailboxSubject,
   sessionLiveSubject,
   sessionMailboxSubject,
-} from "@legion/contracts";
+} from "@legion/contracts/envoy-native";
 import { isActivationPoint, type RegistrationInForce, type StreamRestore } from "./activation";
 import { zeroCounts } from "./counts";
 import type { RegistrationPair } from "./positions";

@@ -159,6 +159,23 @@ describe("readInboundEnvelope", () => {
     }
   });
 
+  test("for a session told every message, the card of bytes that are no envelope holds their text and names their subject", () => {
+    const told = { skipNothing: true };
+
+    expect(
+      unrecognisedCard(readInboundEnvelope("not json: raw bytes", "notifications.example", told))
+    ).toEqual({
+      envoy: {
+        topic: "notifications.example",
+        unrecognised: "payload was not JSON",
+        text: "not json: raw bytes",
+      },
+    });
+    expect(unrecognisedCard(readInboundEnvelope("[1,2]", undefined, told))).toEqual({
+      envoy: { topic: "unknown", unrecognised: "envelope", text: "[1,2]" },
+    });
+  });
+
   test("an envelope the strict schema reads has no parse issues, and reads the retired spelling of no reply as false", () => {
     const reading = readInboundEnvelope(
       JSON.stringify({ event_id: "evt-1", source: "agent", expects_reply: "none", extra: 1 })
@@ -501,7 +518,9 @@ describe("renderDispatchPayload", () => {
     });
 
     const cut = renderDispatchPayload(payload, context({ topic: issueTopic }));
-    const whole = renderDispatchPayload(payload, context({ topic: issueTopic }), "First and last.");
+    const whole = renderDispatchPayload(payload, context({ topic: issueTopic }), {
+      body: "First and last.",
+    });
 
     expect(cut).toMatchObject({ kind: "event", cutItem: { id: "c-4" } });
     expect(whole).toMatchObject({
@@ -510,6 +529,51 @@ describe("renderDispatchPayload", () => {
     });
     expect(whole).not.toHaveProperty("bodyNote");
     expect(whole).not.toHaveProperty("cutItem");
+  });
+
+  test("a body read whole that its author edited since carries the edit's mark as its note", () => {
+    const payload = wireEvent("comment.created", {
+      id: "c-4",
+      body: "First",
+      body_truncated: true,
+    });
+    const mark = "edited 2026-09-10T00:00:00Z";
+
+    const whole = renderDispatchPayload(payload, context({ topic: issueTopic }), {
+      body: "First, then edited.",
+      mark,
+    });
+
+    expect(whole).toMatchObject({
+      kind: "event",
+      card: { payload: { id: "c-4", body: "First, then edited." } },
+      bodyNote: mark,
+    });
+    expect(whole).not.toHaveProperty("cutItem");
+  });
+
+  test("a session told every message drops no frame and reads another session's notice as the event's card", () => {
+    const told = dispatchCardContext({ topic: issueTopic }, reader, undefined, {
+      skipNothing: true,
+    });
+    const self = { kind: "session", id: reader };
+
+    for (const payload of [
+      wireEvent("comment.created", { id: "c-1", body: "hi" }, { quiet: true }),
+      wireEvent("comment.created", { id: "c-1", body: "hi" }, { actor: self }),
+      wireEvent("ask.follower_added", { ask_id: "ask-1", session_id: "ses_someone_else" }),
+    ]) {
+      expect(renderDispatchPayload(payload, context({ topic: issueTopic })), payload).toEqual({
+        kind: "skip",
+      });
+      expect(renderDispatchPayload(payload, told).kind, payload).toBe("event");
+    }
+    expect(
+      renderDispatchPayload(
+        wireEvent("ask.follower_added", { ask_id: "ask-1", session_id: reader }),
+        told
+      ).kind
+    ).toBe("notice");
   });
 });
 
@@ -917,6 +981,23 @@ describe("dispatchCutBody", () => {
       {}
     );
   });
+
+  test("a body carried whole earns the mark of an edit or a delete since as its note, and a cut body its own note", () => {
+    const mark = "Deleted by user alice at 2026-09-10T00:00:00Z";
+
+    expect(dispatchCutBody(eventOf("comment.created", { id: "c-4", body: "" }), mark)).toEqual({
+      bodyNote: mark,
+    });
+    expect(
+      dispatchCutBody(
+        eventOf("comment.created", { id: "c-4", body: "First", body_truncated: true }),
+        mark
+      )
+    ).toEqual({
+      bodyNote: "the body is its first part only; read it whole with GET /api/v1/comments/c-4",
+      cutItem: { resource: "comment", id: "c-4", issueKey: "DSP-1" },
+    });
+  });
 });
 
 describe("humanEditTrailer", () => {
@@ -1259,6 +1340,27 @@ describe("inboundCardRecord", () => {
     expect(unread).not.toHaveProperty("message");
     expect(unread).not.toHaveProperty("dispatch");
     expect(empty).toMatchObject({ summary: "DSP-1 ask answered", unrecognised: "payload" });
+  });
+
+  test("for a session told every message, a Dispatch envelope that shows no event lays out its topic, summary and text", () => {
+    const dispatch: InboundEnvelope = {
+      event_id: "d-1",
+      source: "dispatch",
+      topic: issueTopic,
+      payload_summary: "DSP-1 ask answered",
+      payload: "not json",
+    };
+    const told = dispatchCardContext(dispatch, reader, undefined, { skipNothing: true });
+
+    const record = inboundCardRecord(dispatch, told, [], { kind: "unrecognised" });
+
+    expect(record).toMatchObject({
+      topic: issueTopic,
+      summary: "DSP-1 ask answered",
+      text: "not json",
+      unrecognised: "payload",
+    });
+    expect(record).not.toHaveProperty("dispatch");
   });
 
   test("a Dispatch event's card holds its block, the ref of the thread it continues and its cut body's note", () => {

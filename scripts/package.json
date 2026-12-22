@@ -1,0 +1,18 @@
+{
+  "name": "@legion/scripts",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "//": [
+    "The packages the code under scripts/ imports, which is in no other workspace: the root manifest lists no runtime dependency, and Bun's isolated install links into a workspace's node_modules only what that workspace's own manifest lists. An inline `bun -e` that imports one runs from this directory (scripts/e2e/envoy-session-states.sh, envoy-session-delivery.sh, packages/envoy/scripts/e2e-local.sh)."
+  ],
+  "dependencies": {
+    "@nats-io/jetstream": "3.5.0",
+    "@nats-io/kv": "3.5.0",
+    "@nats-io/nats-core": "3.5.0",
+    "@nats-io/transport-node": "3.5.0",
+    "@toon-format/toon": "^4.1.1",
+    "zod": "4.3.6"
+  }
+}

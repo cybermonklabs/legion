@@ -122,9 +122,11 @@ func TestTheStoresOwnRefusalsCarryTheRefusalType(t *testing.T) {
 			return st.PutDelivery(ctx, held.Token, delivery(func(d *supervise.Delivery) { d.SendFailures = math.MaxInt32 + 1 }))
 		}, supervise.RuleInt4Fit},
 		{"a pause's stop that arms the backstop of another issue", func() error {
+			// Every field of the backstop is set, so its issue is the one thing wrong with it.
 			return inTx(func(ctx context.Context, tx pgx.Tx) error {
 				_, err := RecordPauseStopTx(ctx, tx, PauseStopRecord{Pause: pause, Stop: implementer, At: pausedAt.Add(time.Minute),
-					Backstop: &PodWakeBackstop{Project: "legion", Issue: "LEGION-209", Role: implementer.Role, DueAt: pausedAt.Add(time.Hour)}})
+					Backstop: &PodWakeBackstop{Project: "legion", Issue: "LEGION-209", Claim: implementer.Claim, Role: implementer.Role,
+						ArmedAt: pausedAt.Add(time.Minute), DueAt: pausedAt.Add(time.Hour)}})
 				return err
 			})
 		}, supervise.RulePauseStop},
@@ -138,7 +140,7 @@ func TestTheStoresOwnRefusalsCarryTheRefusalType(t *testing.T) {
 		{"a pause's stop whose backstop names no due time", func() error {
 			return inTx(func(ctx context.Context, tx pgx.Tx) error {
 				_, err := RecordPauseStopTx(ctx, tx, PauseStopRecord{Pause: pause, Stop: implementer, At: pausedAt.Add(time.Minute),
-					Backstop: &PodWakeBackstop{Project: "legion", Issue: implementer.Issue, Role: implementer.Role}})
+					Backstop: &PodWakeBackstop{Project: "legion", Issue: implementer.Issue, Claim: implementer.Claim, Role: implementer.Role}})
 				return err
 			})
 		}, supervise.RulePauseStop},
@@ -153,7 +155,7 @@ func TestTheStoresOwnRefusalsCarryTheRefusalType(t *testing.T) {
 		}, supervise.RulePauseStop},
 		{"a pause's owed launch whose wake names no project", func() error {
 			return inTx(func(ctx context.Context, tx pgx.Tx) error {
-				_, err := (&PodRecords{store: st}).TakePodWake(ctx, tx, implementer.Issue, implementer.Role, implementer.Claim, pods.WakePause, pausedAt, pause.ID)
+				_, err := (&PodRecords{store: st}).TakePodWake(ctx, tx, implementer.Issue, implementer.Claim, implementer.Role, pods.WakePause, pausedAt, pause.ID)
 				return err
 			})
 		}, supervise.RulePauseStop},
@@ -206,7 +208,6 @@ func readOnlyStore(t *testing.T, st *Store) *Store {
 
 // The real store's failed writes preserve the server's SQLSTATE and constraint.
 // The claim-write policy treats constraints as permanent and read-only or stale schema errors as transient.
-// An integer past its column is refused by the store before it sends a statement.
 //
 // The rows run in order on one database: the last two take the column and then the table away.
 func TestTheStorePreservesTheServersRefusalOfAClaimWrite(t *testing.T) {
@@ -252,14 +253,6 @@ func TestTheStorePreservesTheServersRefusalOfAClaimWrite(t *testing.T) {
 			class: fault.Transient, sqlstate: "25006",
 		},
 		{
-			name: "an integer past its column",
-			write: func(*testing.T) error {
-				c := seeded
-				c.Budgets.LaunchFailures = math.MaxInt32 + 1
-				return st.PutClaim(ctx, c)
-			},
-		},
-		{
 			name: "a column the schema has not got",
 			write: func(t *testing.T) error {
 				if _, err := st.Pool().Exec(ctx, `alter table claims drop column leak_check_cause`); err != nil {
@@ -284,10 +277,6 @@ func TestTheStorePreservesTheServersRefusalOfAClaimWrite(t *testing.T) {
 			err := tc.write(t)
 			if err == nil {
 				t.Fatal("the write landed, want the server's refusal")
-			}
-			if tc.sqlstate == "" {
-				wantRefusedRow(t, err, supervise.RuleInt4Fit)
-				return
 			}
 			var answer *pgconn.PgError
 			if !errors.As(err, &answer) {

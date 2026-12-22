@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The `envoy` skill says that each `check_runs` entry of a CI settlement can hold `app_id`, the id
+  of the GitHub App that posted the run.
+time: 2026-12-15T03:19:44Z
+custom:
+    Issue: INFRA-4192

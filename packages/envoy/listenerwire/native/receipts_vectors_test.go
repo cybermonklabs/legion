@@ -13,8 +13,9 @@ import (
 // project's current position 30 for a new commit of receipt 30, success with the current position
 // 40 for a same-pair resend of receipt 30, retry with its Retry-After interval, old-pair and
 // old-holder refusals when the project's position is already 40, and answers the library must not
-// act on. A success keeps the project's position, never the receipt's sequence, a refusal stays a
-// refusal whatever the covered sequence, and each answer encodes back to its committed bytes.
+// act on, one that is not UTF-8 among them. A success keeps the project's position, never the
+// receipt's sequence, a refusal stays a refusal whatever the covered sequence, and each answer
+// encodes back to its committed bytes.
 func TestRoleReceiptAnswerVectors(t *testing.T) {
 	var vectors struct {
 		Answers []struct {
@@ -31,14 +32,15 @@ func TestRoleReceiptAnswerVectors(t *testing.T) {
 				RetryAfterMs uint64 `json:"retry_after_ms"`
 				Reason       string `json:"reason"`
 			} `json:"decoded"`
-			Refused bool `json:"refused"`
+			Refused bool        `json:"refused"`
+			Splice  *byteSplice `json:"splice"`
 		} `json:"answers"`
 	}
 	readVectors(t, "receipts", &vectors)
 	atLeast(t, "answers", len(vectors.Answers), 27)
 	for _, vector := range vectors.Answers {
 		t.Run(vector.Name, func(t *testing.T) {
-			answer, err := native.DecodeRoleReceiptAnswer([]byte(vector.Answer))
+			answer, err := native.DecodeRoleReceiptAnswer(spliced(vector.Answer, vector.Splice))
 			if vector.Refused {
 				if err == nil {
 					t.Fatalf("taken as %+v, want refused", answer)

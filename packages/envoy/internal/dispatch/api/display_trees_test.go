@@ -119,8 +119,9 @@ func sameShape(t *testing.T, tree json.RawMessage) json.RawMessage {
 // pmdoc.ReadForDisplay makes of exactly that text, and the document the route table emits
 // declares that tree where the answer carries it. The routes covered here are the issue's
 // comment list and one comment's thread, the issue's ask list and one ask, the answer of an ask
-// the issue's Decisions read lists, the issue's message list, the issue's event log, a
-// document's text, the caller's own answers, the caller's own replies (each row's subject line),
+// the issue's Decisions read lists, the issue's message list, the issue's event log, the whole
+// event log (GET /api/v1/events/log) and its /api/v2 page (GET /api/v2/events), a document's
+// text, the caller's own answers, the caller's own replies (each row's subject line),
 // a project's architecture, one node's references and the excerpt of each of its backlinks; the
 // search snippet, whose tree is cut and marked rather than read whole, has its own test below.
 func TestEveryReadCarriesItsDisplayTreesOnlyUnderTheHeader(t *testing.T) {
@@ -231,48 +232,80 @@ func TestEveryReadCarriesItsDisplayTreesOnlyUnderTheHeader(t *testing.T) {
 		})
 	}
 
-	// The event log's trees ride in the envelope's own map, keyed by the payload field's path.
-	t.Run("the issue's event log", func(t *testing.T) {
-		target := "/api/v1/issues/" + issue.Key + "/events"
-		bare := treesRequest(t, handler, target, false)
-		if strings.Contains(bare.Body.String(), `"trees"`) {
-			t.Errorf("GET %s without the header carries trees: %s", target, bare.Body.String())
-		}
-		var events []struct {
-			Type  string                     `json:"type"`
-			Trees map[string]json.RawMessage `json:"trees"`
-		}
-		if err := json.Unmarshal(treesRequest(t, handler, target, true).Body.Bytes(), &events); err != nil {
-			t.Fatalf("decode the event log: %v", err)
-		}
-		want := map[string]json.RawMessage{
-			"comment.created": pmdoc.DisplayJSON(commentBody, pmdoc.DisplayLatest),
-			"message.created": pmdoc.DisplayJSON(messageBody, pmdoc.DisplayLatest),
-		}
-		seen := map[string]bool{}
-		for _, event := range events {
-			if tree, carried := want[event.Type]; carried {
-				seen[event.Type] = true
-				if !bytes.Equal(event.Trees["payload.body"], tree) {
-					t.Errorf("%s trees[payload.body] = %s, want %s", event.Type, event.Trees["payload.body"], tree)
+	// The event logs' trees ride in the envelope's own map, keyed by the payload field's path: the
+	// issue's log, the whole log by id (GET /api/v1/events/log) and its /api/v2 page, whose events
+	// stand under items.
+	for _, log := range []struct {
+		name, target string
+		paged        bool
+	}{
+		{"the issue's event log", "/api/v1/issues/" + issue.Key + "/events", false},
+		{"the whole event log", "/api/v1/events/log", false},
+		{"the whole event log's /api/v2 page", "/api/v2/events?limit=100", true},
+	} {
+		t.Run(log.name, func(t *testing.T) {
+			// Without the header no event carries a trees map at all, so no text has a tree there:
+			// an ask.answered event's answer text no more than a comment's body.
+			bare := treesRequest(t, handler, log.target, false)
+			if strings.Contains(bare.Body.String(), `"trees"`) {
+				t.Errorf("GET %s without the header carries trees: %s", log.target, bare.Body.String())
+			}
+			type event struct {
+				Type  string                     `json:"type"`
+				Trees map[string]json.RawMessage `json:"trees"`
+			}
+			var events []event
+			answer := treesRequest(t, handler, log.target, true)
+			if answer.Code != http.StatusOK {
+				t.Fatalf("GET %s: status=%d body=%s", log.target, answer.Code, answer.Body.String())
+			}
+			if log.paged {
+				var page struct {
+					Items []event `json:"items"`
+				}
+				if err := json.Unmarshal(answer.Body.Bytes(), &page); err != nil {
+					t.Fatalf("decode %s: %v", log.target, err)
+				}
+				events = page.Items
+			} else if err := json.Unmarshal(answer.Body.Bytes(), &events); err != nil {
+				t.Fatalf("decode %s: %v", log.target, err)
+			}
+			want := map[string]json.RawMessage{
+				"comment.created": pmdoc.DisplayJSON(commentBody, pmdoc.DisplayLatest),
+				"message.created": pmdoc.DisplayJSON(messageBody, pmdoc.DisplayLatest),
+			}
+			seen := map[string]bool{}
+			for _, event := range events {
+				if tree, carried := want[event.Type]; carried {
+					seen[event.Type] = true
+					if !bytes.Equal(event.Trees["payload.body"], tree) {
+						t.Errorf("%s trees[payload.body] = %s, want %s", event.Type, event.Trees["payload.body"], tree)
+					}
+				}
+				if event.Type == "ask.opened" || event.Type == "ask.answered" {
+					if !bytes.Equal(event.Trees["payload.question"], pmdoc.DisplayJSON(askQuestion, pmdoc.DisplayLatest)) {
+						t.Errorf("%s trees[payload.question] = %s", event.Type, event.Trees["payload.question"])
+					}
+					if !bytes.Equal(event.Trees["payload.options.0.label"], pmdoc.DisplayJSON(optionLabel, pmdoc.DisplayLatest)) {
+						t.Errorf("%s trees[payload.options.0.label] = %s", event.Type, event.Trees["payload.options.0.label"])
+					}
+					seen[event.Type] = true
+				}
+				// The answer an ask.answered event carries draws in the Activity tab beside the
+				// question it answers, from its own tree.
+				if event.Type == "ask.answered" {
+					if want := pmdoc.DisplayJSON(answerText, pmdoc.DisplayLatest); !bytes.Equal(event.Trees["payload.answer.text"], want) {
+						t.Errorf("ask.answered trees[payload.answer.text] = %s, want %s", event.Trees["payload.answer.text"], want)
+					}
 				}
 			}
-			if event.Type == "ask.opened" {
-				if !bytes.Equal(event.Trees["payload.question"], pmdoc.DisplayJSON(askQuestion, pmdoc.DisplayLatest)) {
-					t.Errorf("ask.opened trees[payload.question] = %s", event.Trees["payload.question"])
+			for _, kind := range []string{"comment.created", "message.created", "ask.opened", "ask.answered"} {
+				if !seen[kind] {
+					t.Errorf("%s carried no %s", log.target, kind)
 				}
-				if !bytes.Equal(event.Trees["payload.options.0.label"], pmdoc.DisplayJSON(optionLabel, pmdoc.DisplayLatest)) {
-					t.Errorf("ask.opened trees[payload.options.0.label] = %s", event.Trees["payload.options.0.label"])
-				}
-				seen["ask.opened"] = true
 			}
-		}
-		for _, kind := range []string{"comment.created", "message.created", "ask.opened"} {
-			if !seen[kind] {
-				t.Errorf("the event log carried no %s", kind)
-			}
-		}
-	})
+		})
+	}
 }
 
 // A comment that replies to an ask carries that ask's question in its event (ask_question), which
@@ -851,6 +884,38 @@ func TestReadersOfOneListAtOnceAreAnsweredTheSameTrees(t *testing.T) {
 			if !bytes.Equal(read.BodyTree, want[index].BodyTree) {
 				t.Fatalf("reader %d reads row %d as %s, want %s", reader, index, read.BodyTree, want[index].BodyTree)
 			}
+		}
+	}
+}
+
+// The read shapes that declare a row's members themselves, rather than embed the row, hold every
+// member of it in its order, each tree beside its text: a member the row gains that a shape does
+// not would vanish from every answer the shape writes, with or without the header.
+func TestTheReadShapesThatCopyARowHoldEveryMemberOfIt(t *testing.T) {
+	t.Parallel()
+	// withTrees is the members of row with each tree named in after inserted after its text.
+	withTrees := func(row reflect.Type, after map[string]string) []string {
+		var members []string
+		for _, member := range jsonFieldNames(row) {
+			members = append(members, member)
+			if tree, beside := after[member]; beside {
+				members = append(members, tree)
+			}
+		}
+		return members
+	}
+	for _, mirror := range []struct {
+		shape, row any
+		trees      map[string]string
+	}{
+		{artifactReferencesRead{}, model.ArtifactReferences{}, nil},
+		{displaymodel.SessionAnswerWithTrees{}, model.SessionAnswer{}, map[string]string{"text": "text_tree", "selected": "selected_trees"}},
+		{askRewriteRead{}, model.TextRewrite{}, nil},
+		{rewriteWordingRead{}, model.TextWording{}, map[string]string{"body": "body_tree"}},
+	} {
+		shape, row := reflect.TypeOf(mirror.shape), reflect.TypeOf(mirror.row)
+		if got, want := jsonFieldNames(shape), withTrees(row, mirror.trees); !slices.Equal(got, want) {
+			t.Errorf("%s declares %q, want %s's members in its order with their trees, %q", shape, got, row, want)
 		}
 	}
 }

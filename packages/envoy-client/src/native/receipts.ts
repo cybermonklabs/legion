@@ -10,7 +10,7 @@ import {
   type RoleReceiptRequestRefusal,
   roleMailboxSubject,
   roleSessionSubject,
-} from "@legion/contracts";
+} from "@legion/contracts/envoy-native";
 import { NATIVE_TIMER_MAX_MS, type NativeClock, type NativePeriods } from "./clock";
 import { zeroCounts } from "./counts";
 import type { ContextInbox, InboxOutcome } from "./inbox";

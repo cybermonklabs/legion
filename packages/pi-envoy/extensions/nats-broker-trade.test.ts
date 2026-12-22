@@ -6,8 +6,9 @@
 // `describe` is "envoy OMP extension", the one `envoy.test.ts` uses, so a row's full name is the
 // same in every file. The files share one harness (`../test/extension-harness`).
 import { describe, expect, test } from "bun:test";
-import { writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { signedIn, stubIssuer, writeSignIn } from "@legion/cipher-client/test/sign-ins";
 import { AGENT_STREAM_LIMITS } from "@legion/contracts";
 import { NATS_DIAL_TOKEN_DROPPED } from "@legion/envoy-client/nats-connection";
 import { TRADE_DEADLINE_MS } from "@legion/envoy-client/nats-credential";
@@ -20,6 +21,7 @@ import type { EnvoyModule } from "../test/envoy-module";
 import {
   configDirectory,
   createPi,
+  forwardedRoleEnvelope,
   onPassClock,
   type PassClock,
   rowLogSink,
@@ -34,6 +36,7 @@ import {
   inRow,
   natsStandIn,
   natsState,
+  originalFetch,
   responseWithRegistration,
   rowCheck,
   rowFetch,
@@ -280,12 +283,15 @@ describe("envoy OMP extension", () => {
       await withEnvoyTimings({ heartbeatMs: passMs, passDeadlineMs: passMs }, async () => {
         brokerPod(() => "503");
         // How many trades the broker has answered. The pod's fetch is `rowFetch()`, as in the
-        // switch-follow row.
+        // switch-follow row. A trade's body is a stream the broker client watches (`observedBody`,
+        // broker-request.ts), which one request reads once: `pod` reads it, so this wrapper reads
+        // only the URL.
         const pod = rowFetch();
         let answered = 0;
         globalThis.fetch = standInFetch(async (input, init) => {
+          const url = new URL(input instanceof Request ? input.url : input.toString());
           const answer = await pod(input, init);
-          if (new URL(requestOf(input, init).url).host === "broker.test") answered += 1;
+          if (url.host === "broker.test") answered += 1;
           return answer;
         });
         const { default: envoyExtension }: EnvoyModule = await import(
@@ -401,6 +407,130 @@ describe("envoy OMP extension", () => {
       await stop();
       // What can hang is a wait for a trade's read of the pod's token from disk or for the start's
       // dial (`clock.wait`, `clock.waitOn`), which has no bound of turns: the read is real I/O.
+    })
+  );
+
+  // A session whose launcher handed it the broker and the machine identity but not the sign-in
+  // client, on a machine where its person signed in and whose settings file names that client
+  // (`~/.config/agent-secrets/config`, which `agent-secrets` reads). Its trade for its token was
+  // refused for want of a client, so it held no relay subject and the listener gave it no
+  // consumer, at every heartbeat for the process's life. The client is now read from the file,
+  // and a trade the factory refused is asked again at the next pass, so a session whose file
+  // comes after its start registers with its relay then, with no restart.
+  test(
+    "a session whose sign-in client is in the machine's settings file alone registers with its relay once the file is there, with no restart",
+    inRow(async () => {
+      const person = "ada@example.com";
+      const clientId = "example-device-client";
+      const issuer = await stubIssuer({ clientId, person });
+      try {
+        const tokenFile = join(configDirectory, "projected-token");
+        writeFileSync(tokenFile, `${MACHINE_IDENTITY_TOKEN}\n`);
+        const signins = join(configDirectory, "signins");
+        // The sign-in names an enrollment the broker answers live, so the sign-in this machine
+        // cannot renew before the file is written is refused, not passed over for the machine's
+        // own identity.
+        await writeSignIn(
+          signins,
+          await signedIn(person, { client_id: clientId, enrollment_id: "enr-live" })
+        );
+        const secretFile = join(configDirectory, "client-secret");
+        writeFileSync(secretFile, `secret-${crypto.randomUUID()}\n`, { mode: 0o600 });
+        const home = join(configDirectory, "home");
+        const settings = join(home, ".config", "agent-secrets", "config");
+        process.env.HOME = home;
+        process.env.NATS_AUTH = "broker";
+        process.env.AGENT_SECRETS_URL = "http://broker.test";
+        process.env.AGENT_SECRETS_MACHINE_IDENTITY = "kubernetes";
+        process.env.AGENT_SECRETS_MACHINE_TOKEN_FILE = tokenFile;
+        process.env.AGENT_SECRETS_SIGNIN_DIR = signins;
+        process.env.AGENT_SECRETS_SIGNIN_ISSUER = issuer.url;
+        const issuerHost = new URL(issuer.url).host;
+        const minted = new Map<string, string>();
+        globalThis.fetch = standInFetch(async (input, init) => {
+          const request = requestOf(input, init);
+          const { host } = new URL(request.url);
+          if (host === issuerHost) return originalFetch(request);
+          if (host !== "broker.test") return responseWithRegistration(input, init, []);
+          if (new URL(request.url).pathname === "/v1/enrollments/self") {
+            return Response.json({ enrollment_id: "enr-live" });
+          }
+          const token = fixtureSecret("nats");
+          minted.set(token, new URLSearchParams(await request.text()).get("session") ?? "");
+          return Response.json({
+            access_token: token,
+            issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
+            token_type: "DPoP",
+            expires_in: 900,
+          });
+        });
+        const session = "ses_signin_settings_file";
+        const relay = `notifications.envoy.deliver.${session}`;
+        const intervals: { callback: () => void; intervalMs: number }[] = [];
+        const { notifications, context: noticed } = noticeContext(session);
+        const context: SessionContext = {
+          ...noticed,
+          setInterval: (callback, intervalMs) => intervals.push({ callback, intervalMs }),
+          // The retry a failed start arms is not run: the row reads the heartbeat's pass.
+          setTimeout: () => undefined,
+        };
+        const { default: envoyExtension }: EnvoyModule = await import(
+          "./envoy.ts?signin-client-in-settings-file"
+        );
+        const fixture = createPi();
+        await envoyExtension(fixture.pi);
+        const stop = rowSessionShutdown(fixture, context);
+        await fixture.handlers.get("session_start")?.({}, context);
+
+        // Refused before the broker was asked, and the notice names why in words a person can act
+        // on: the settings file and the two settings, where it said only "Error (message
+        // withheld)". Its words are fixed, so it names neither the person nor this HOME.
+        expect(minted.size).toBe(0);
+        expect(natsState.subscriptions.has(relay)).toBe(false);
+        const why =
+          "a person is signed in on this machine, and neither this process's environment nor ~/.config/agent-secrets/config names a sign-in client to renew that sign-in with";
+        expect(
+          notifications.some((message) => message.includes(why)),
+          notifications.join(" | ")
+        ).toBe(true);
+        expect(notifications.join(" | ")).not.toContain(home);
+
+        mkdirSync(dirname(settings), { recursive: true });
+        writeFileSync(
+          settings,
+          `AGENT_SECRETS_SIGNIN_CLIENT_ID=${clientId}\nAGENT_SECRETS_SIGNIN_CLIENT_SECRET_FILE=${secretFile}\n`,
+          { mode: 0o600 }
+        );
+        const heartbeat = intervals.at(-1);
+        if (heartbeat === undefined) throw new Error("the heartbeat interval was not registered");
+        heartbeat.callback();
+        await until(
+          "the heartbeat's pass to trade the person, open the relay subject and register the session",
+          rowProbe(
+            () =>
+              natsState.subscriptions.has(relay) &&
+              notifications.some((message) => message.includes("this session is registered"))
+          )
+        );
+        // The person's trade: the issuer renewed the sign-in, and the connection presented the
+        // token the broker minted for this session.
+        expect(issuer.requests.some((request) => request.path === "/token")).toBe(true);
+        expect(natsState.presented.map((token) => minted.get(token))).toEqual([session]);
+        // And the session receives: a message its consumer relays reaches it.
+        const text = "a message after the settings file named the sign-in client";
+        const own = natsState.controls.get(`notifications.agent.${session}`);
+        if (own === undefined) throw new Error("the session's own subject is not relayed");
+        own.push(forwardedRoleEnvelope("legion-controller", text, "settings-file"));
+        await until(
+          "the relayed message to reach the session",
+          rowProbe(() => fixture.messages.some((message) => message.includes(text)))
+        );
+        await stop();
+      } finally {
+        issuer.stop();
+      }
+      // What can hang is the wait for the heartbeat's pass (`until`), whose trade reads the pod's
+      // token from disk and asks the stub issuer over loopback.
     })
   );
 
@@ -604,12 +734,20 @@ describe("envoy OMP extension", () => {
         const pod = rowFetch();
         let followTraded = false;
         globalThis.fetch = standInFetch(async (input, init) => {
+          const url = new URL(input instanceof Request ? input.url : input.toString());
+          if (url.host !== "broker.test") return await pod(input, init);
+          // A trade's body is a stream the broker client watches (`observedBody`,
+          // broker-request.ts), which one request reads once, so the row reads it here and hands
+          // its bytes on to the pod, as a proxy forwards what it read.
           const request = requestOf(input, init);
-          if (new URL(request.url).host === "broker.test") {
-            const session = new URLSearchParams(await request.clone().text()).get("session");
-            if (session === "ses_follow_to") followTraded = true;
-          }
-          return await pod(input, init);
+          const body = await request.text();
+          if (new URLSearchParams(body).get("session") === "ses_follow_to") followTraded = true;
+          return await pod(request.url, {
+            method: request.method,
+            headers: request.headers,
+            body,
+            signal: request.signal,
+          });
         });
         const before = noticeContext("ses_follow_from");
         const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?follow-bound");
@@ -825,7 +963,7 @@ describe("envoy OMP extension", () => {
     (await replayAnswer(session, inbox)).frames;
 
   /** What a viewer that attaches to `session` is replayed of its conversation: each message's id,
-   *  role and Dispatch message, and each tool result's call, in the order the answer gives them. */
+   *  role and Dispatch message, each event's visible parts, and each tool result's call, in order. */
   const viewerReplay = async (session: string, inbox: string) =>
     (await replayFrames(session, inbox)).flatMap((frame) => {
       if (frame.kind === "tool-result") {
@@ -833,9 +971,15 @@ describe("envoy OMP extension", () => {
       }
       if (frame.kind !== "message") return [];
       const message = z
-        .object({ dispatchMessageId: z.string().optional(), id: z.string(), role: z.string() })
+        .object({
+          dispatchMessageId: z.string().optional(),
+          id: z.string(),
+          parts: z.array(z.unknown()),
+          role: z.string(),
+        })
         .parse(frame.message);
-      return [{ dispatchMessageId: message.dispatchMessageId, id: message.id, role: message.role }];
+      const { dispatchMessageId, id, parts, role } = message;
+      return [{ dispatchMessageId, id, role, ...(id.startsWith("e:") && { parts }) }];
     });
 
   /** A session's transcript as Oh My Pi's `getBranch` lists it: a person's Send the session took
@@ -935,6 +1079,15 @@ describe("envoy OMP extension", () => {
     { dispatchMessageId: undefined, id: "a20", role: "assistant" },
     { call: "call-1" },
     { dispatchMessageId: undefined, id: "c40:card-1", role: "user" },
+    {
+      dispatchMessageId: undefined,
+      id: "e:omp:e6",
+      parts: [
+        { text: "Envoy notice:", type: "text" },
+        { text: "A card the session kept out of sight.", type: "text" },
+      ],
+      role: "user",
+    },
     { dispatchMessageId: undefined, id: "u50:other-input", role: "user" },
     { dispatchMessageId: undefined, id: "a60", role: "assistant" },
   ];

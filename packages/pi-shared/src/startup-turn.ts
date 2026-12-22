@@ -1,5 +1,8 @@
 import { envoyPluginInterface, readEnvoyPluginInterface } from "./interface";
 
+/** Oh My Pi keeps this non-Dispatch tag on the operator-launched controller's native user turn. */
+export const CONTROLLER_START_TAG = "legion:controller-start";
+
 // The startup-turn mark (`EnvoyPluginInterface.startupTurn`) names a session whose first run has
 // not started while its start is due or on the way: the start message the operator-launched
 // controller's `/legion-controller-start` sends after Oh My Pi's startup, or the daemon's prompt

@@ -9,7 +9,6 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/kvpublish"
-	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // Outage is a failure of an operation that asking again can clear: NATS down or the connection
@@ -41,14 +40,6 @@ func (e *Refused) Error() string { return "presence: " + e.Op + ": refused: " + 
 
 func (e *Refused) Unwrap() error { return e.Err }
 
-// grantRefusal is the permissions violation the server sent conn since before, the asynchronous
-// error conn held when the operation began, when it names a subject of the presence bucket: the
-// server's answer to a request the grant does not cover, which it drops unanswered, so the request
-// itself ends only as its context does. It is nil when conn is nil or holds no such violation.
-func grantRefusal(conn *nats.Conn, before error) error {
-	return kvpublish.GrantRefusal(conn, before, "KV_"+native.PresenceBucket, "$KV."+native.PresenceBucket+".")
-}
-
 // serverRefused reports whether err is a JetStream API error, of nats.go's jetstream package or of
 // its legacy JetStream context, whose code is not kvpublish.Unavailable.
 func serverRefused(err error) bool {
@@ -64,16 +55,13 @@ func serverRefused(err error) bool {
 }
 
 // failure is err, the failure of op, as the *Outage or *Refused it is. conn is the connection op's
-// requests went out on, nil where the caller handed op none, and before the asynchronous error it
-// held when op began (grantRefusal). An err that is already one of the two is returned as it is.
-func failure(op string, err error, conn *nats.Conn, before error) error {
-	var outage *Outage
-	var refused *Refused
-	switch {
-	case errors.As(err, &outage), errors.As(err, &refused):
-		return err
-	}
-	if violation := grantRefusal(conn, before); violation != nil {
+// requests went out on, nil where the caller handed op none, before the asynchronous error it held
+// when op began, and subjects the subjects of the requests that failed. A permissions violation
+// conn received since, naming a publish to one of subjects, is the server's refusal of that
+// request, which it drops unanswered, so the request itself ends only as its context does
+// (kvpublish.GrantRefusal).
+func failure(op string, err error, conn *nats.Conn, before error, subjects ...string) error {
+	if violation := kvpublish.GrantRefusal(conn, before, subjects...); violation != nil {
 		return &Refused{Op: op, Err: fmt.Errorf("%w (%w)", violation, err)}
 	}
 	if serverRefused(err) || errors.Is(err, jetstream.ErrBucketNotFound) || errors.Is(err, jetstream.ErrInvalidKey) {
@@ -91,15 +79,15 @@ func writeFailure(op string, err error) error {
 	return &Refused{Op: op, Err: err}
 }
 
-// publishFailure is failure for StopIf's delete, a publish to a key of the presence bucket through
-// the caller's JetStream client. A publish no stream answered is a refusal when readStream, a read
-// of the bucket's stream, shows the bucket gone, since no stream then captures the key, and an
-// outage otherwise: a stream electing a leader answers no publish either.
-func publishFailure(ctx context.Context, op string, err error, conn *nats.Conn, before error, readStream func(context.Context) error) error {
-	if errors.Is(err, jetstream.ErrNoStreamResponse) && grantRefusal(conn, before) == nil {
+// deleteFailure is writeFailure for StopIf's delete through kvpublish, but for a delete the server
+// answered "no responders", since no stream captures the key's subject: a refusal when readStream,
+// a read of the bucket's stream, shows the bucket gone, and an outage otherwise, as a stream
+// electing a leader answers no publish either.
+func deleteFailure(ctx context.Context, op string, err error, readStream func(context.Context) error) error {
+	if errors.Is(err, nats.ErrNoResponders) {
 		if streamErr := readStream(ctx); errors.Is(streamErr, jetstream.ErrStreamNotFound) {
 			return &Refused{Op: op, Err: fmt.Errorf("%w: the bucket's stream is gone: %w", err, streamErr)}
 		}
 	}
-	return failure(op, err, conn, before)
+	return writeFailure(op, err)
 }

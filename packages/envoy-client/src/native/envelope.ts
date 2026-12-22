@@ -1,12 +1,11 @@
 import {
-  CATCHUP_LIMITS,
   decodeEnvelope,
   type Envelope,
   hasControlCharacter,
-  type RoleReceiptRequestRefusal,
   UnsupportedEnvelopeFormatError,
   utf8Bytes,
 } from "@legion/contracts";
+import { CATCHUP_LIMITS, type RoleReceiptRequestRefusal } from "@legion/contracts/envoy-native";
 import { goBlankPattern } from "@legion/contracts/go-blank";
 import { wireText } from "./wire-text";
 

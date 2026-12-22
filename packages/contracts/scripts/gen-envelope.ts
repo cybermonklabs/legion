@@ -10,7 +10,13 @@ type Property = {
   "x-go-type"?: string;
 };
 
-function zod(prop: Property): string {
+// The root's format is read as the format-first decoders read it: any whole number of at least its
+// minimum, so a higher format past Number.MAX_SAFE_INTEGER, which zod's int() refuses, is one too.
+function zodFormat(prop: Property): string {
+  return `z.number().refine(Number.isInteger).min(${prop.minimum})`;
+}
+
+function zod(prop: Property, root = false): string {
   let value: string;
   if (prop.enum) {
     value = prop.enum.every((item) => typeof item === "string")
@@ -20,7 +26,10 @@ function zod(prop: Property): string {
     if (prop.properties) {
       const required = new Set(prop.required);
       value = `z.object({${Object.entries(prop.properties)
-        .map(([key, child]) => `${key}: ${zod(child)}${required.has(key) ? "" : ".optional()"}`)
+        .map(
+          ([key, child]) =>
+            `${key}: ${root && key === "format" ? zodFormat(child) : zod(child)}${required.has(key) ? "" : ".optional()"}`
+        )
         .join(",\n")}})`;
     } else if (typeof prop.additionalProperties === "object") {
       value = `z.record(z.string(), ${zod(prop.additionalProperties)})`;
@@ -29,10 +38,7 @@ function zod(prop: Property): string {
   else if (prop.type === "string")
     value = `z.string()${prop.minLength === undefined ? "" : `.min(${prop.minLength})`}`;
   else if (prop.type === "integer")
-    value =
-      prop.minimum === undefined
-        ? "z.number().int()"
-        : `z.number().refine(Number.isInteger).min(${prop.minimum})`;
+    value = `z.number().int()${prop.minimum === undefined ? "" : `.min(${prop.minimum})`}`;
   else throw new Error(`unsupported envelope property ${JSON.stringify(prop)}`);
   return value;
 }
@@ -43,7 +49,7 @@ export function renderEnvelopeTypescript(schema: Property): string {
 import { z } from "zod";
 
 export const EXPECTS_REPLY_VALUES = ${JSON.stringify(schema.properties?.expects_reply?.enum)} as const;
-export const EnvelopeSchema = ${zod(schema)};
+export const EnvelopeSchema = ${zod(schema, true)};
 export type Envelope = z.infer<typeof EnvelopeSchema>;
 
 export class UnsupportedEnvelopeFormatError extends Error {
@@ -90,15 +96,9 @@ function goShape(prop: Property): string {
   return fields.join(",\n");
 }
 
-export function envelopeDecoderImports(native: boolean): string {
-  return `"bytes"
-"encoding/json"
-"math"
-"strconv"${native ? '\n"unicode/utf16"\n"unicode/utf8"' : ""}`;
-}
-
-// One traversal of envelopeWireShape, read by two sets of value rules: DecodeEnvelope's legacy
-// rules, and the stated sender's, which are the generated TypeScript EnvelopeSchema's.
+// One traversal of envelopeWireShape, read by two sets of value rules: listenerwire's
+// DecodeEnvelope's legacy rules, and native's stated sender's, which are the generated TypeScript
+// EnvelopeSchema's.
 type ShapeReading = {
   method: string;
   enumValue: string;
@@ -117,7 +117,6 @@ const legacyReading: ShapeReading = {
   for _, value := range s.values { if string(raw) == value { return true } }
   return false`,
   integerValue: `
-  if s.minimum > 0 { var value EnvelopeFormat; return json.Unmarshal(raw, &value) == nil }
   _, err := strconv.ParseInt(string(raw), 10, 64)
   return err == nil`,
   objectValue: `
@@ -127,9 +126,10 @@ const legacyReading: ShapeReading = {
   recordKeyCheck: "",
 };
 
-// zod's int() takes the double JSON.parse reads when it is whole and safe, whatever the token's
-// spelling; the reply takes only the schema's literals; objects are read by JSON.parse's keys; and
-// zod's record passes over a __proto__ key, which JSON.parse keeps as an own key.
+// zod's int() takes the double JSON.parse reads when it is whole and safe, at most JSONSequenceMax
+// (Number.MAX_SAFE_INTEGER) from zero, whatever the token's spelling; the reply takes only the
+// schema's literals; objects are read by JSON.parse's keys; and zod's record passes over a
+// __proto__ key, which JSON.parse keeps as an own key.
 const schemaReading: ShapeReading = {
   method: "admits",
   enumValue: `
@@ -139,7 +139,7 @@ const schemaReading: ShapeReading = {
   return false`,
   integerValue: `
   var value float64
-  if json.Unmarshal(raw, &value) != nil || math.Trunc(value) != value || math.Abs(value) > envelopeSafeInteger { return false }
+  if json.Unmarshal(raw, &value) != nil || math.Trunc(value) != value || math.Abs(value) > JSONSequenceMax { return false }
   return s.minimum <= 0 || value >= s.minimum`,
   objectValue: `
   fields, ok := jsObjectMembers(raw)
@@ -224,6 +224,9 @@ func DecodeEnvelope(body []byte) (Envelope, error) {
  format := EnvelopeFormat(1)
  if raw, present := fields["format"]; present {
   if err := json.Unmarshal(raw, &format); err != nil { return Envelope{}, err }
+  // format has its own rule, EnvelopeFormat's, which takes any JSON spelling of a whole number
+  // such as 1.0; the shape judges the remaining fields, whose integers are decimal.
+  delete(fields, "format")
  }
  if format > 1 { return Envelope{}, &UnsupportedEnvelopeFormatError{Format: float64(format)} }
  if !envelopeWireShape.holdsFields(fields) { return Envelope{}, fmt.Errorf("malformed envelope") }
@@ -233,7 +236,13 @@ func DecodeEnvelope(body []byte) (Envelope, error) {
  if err := item.Validate(); err != nil { return Envelope{}, err }
  return item, nil
 }
+${renderEnvelopeShapeGo(schema)}
+${renderShapeReading(legacyReading)}
+`;
+}
 
+function renderEnvelopeShapeGo(schema: Property): string {
+  return `
 type envelopeShape struct {
  kind string
  minLength int
@@ -245,21 +254,29 @@ type envelopeShape struct {
 }
 
 var envelopeWireShape = envelopeShape{${goShape(schema)}}
-
-${renderShapeReading(legacyReading)}
 `;
 }
 
-export function renderStatedEnvelopeGo(): string {
-  return `
-// envelopeSafeInteger is Number.MAX_SAFE_INTEGER, the bound zod's int() puts on JSON.parse's double.
-const envelopeSafeInteger = 9007199254740991
+export function renderStatedEnvelopeGo(schema: Property): string {
+  return `// Code generated by packages/contracts/scripts/gen-go.ts (gen-envelope.ts) from
+// schemas/envelope.schema.json. DO NOT EDIT.
 
+package native
+
+import (
+ "bytes"
+ "encoding/json"
+ "math"
+ "strconv"
+ "unicode/utf16"
+ "unicode/utf8"
+)
+${renderEnvelopeShapeGo(schema)}
 // statedEnvelopeFields is body's fields where body is a supported envelope as the TypeScript
 // EnvelopeSchema reads it, and nil for any other body. Fan-out and the role service hash the
-// sender it yields, so both languages take one reading: it builds no typed Envelope, whose
-// Validate and case-folded field names read zero, white space, legacy replies and unknown keys
-// otherwise than the schema does.
+// sender it yields, so both languages take one reading: it builds no typed envelope, since
+// listenerwire.Envelope's Validate and case-folded field names read zero, white space, legacy
+// replies and unknown keys otherwise than the schema does.
 func statedEnvelopeFields(body []byte) map[string]json.RawMessage {
  if !utf8.Valid(body) { return nil }
  var fields map[string]json.RawMessage
@@ -326,23 +343,5 @@ func jsString(token []byte) string {
  return string(text)
 }
 ${renderShapeReading(schemaReading)}
-`;
-}
-
-export function renderNativeEnvelopeReply(schema: Property): string {
-  const values = schema.properties?.expects_reply?.enum ?? [];
-  return `
-type EnvelopeReply string
-func (e EnvelopeReply) MarshalJSON() ([]byte, error) { if e == "" { return []byte("null"), nil }; return []byte(e), e.Validate() }
-func (e *EnvelopeReply) UnmarshalJSON(raw []byte) error {
- var text string
- if string(bytes.TrimSpace(raw)) != "null" && json.Unmarshal(raw, &text) == nil { raw = []byte(strconv.Quote(text)) }
- *e = EnvelopeReply(bytes.TrimSpace(raw))
- return e.Validate()
-}
-func (e EnvelopeReply) Validate() error {
- switch string(e) { case "", "null", "\\"none\\"", ${values.map((value) => JSON.stringify(JSON.stringify(value))).join(",")}: return nil }
- return fmt.Errorf("invalid expects_reply")
-}
 `;
 }

@@ -20,8 +20,19 @@ import {
   checkoutDetached,
   checkoutFrom,
   fetchPublic,
+  MainAtRefusal,
+  mainAtWith,
   REPOSITORY,
 } from "./case-patch";
+import {
+  type ActWrite,
+  caseMoment,
+  catchUpRecord,
+  issueRead,
+  PresentReadFailure,
+  recordedTree,
+} from "./catch-up-capture";
+import { CatchUpRefusal } from "./catch-up-refusal";
 import {
   type CredentialScan,
   type ScanResult,
@@ -40,6 +51,8 @@ import {
   captureMode,
   type DispatchCapture,
   type FollowReads,
+  type PresentAnswer,
+  presentRead,
 } from "./dispatch-capture";
 import { append, dispatchReplayStandIn, keptWrite } from "./dispatch-replay";
 import type { CapturedRead, StandInFault } from "./owner-cases-contracts";
@@ -53,11 +66,11 @@ import {
   plansAtTheCut,
 } from "./planning-capture";
 import { outRefusal, parseInstant } from "./production-dispatch";
-import { RebuildCase, StagedCase, servedCommit } from "./rebuild-case";
+import { type CatchUpRecord, RebuildCase, StagedCase, servedCommit } from "./rebuild-case";
 import { ReplayWrites } from "./replay-writes";
 import type { ParserBuilt } from "./scored-runs-contracts";
 import { notCapturedAnswer } from "./stand-in-answers";
-import { SessionEntry } from "./transcript";
+import { contentText, entriesUpTo, TextContent } from "./transcript";
 
 export type Environment = Readonly<Record<string, string | undefined>>;
 type Staging = {
@@ -67,6 +80,9 @@ type Staging = {
 
 type RebuildDependencies = {
   fetchCommits: (commits: readonly string[], directory: string) => Promise<void>;
+  /** Main's tip at the case's moment, from GitHub's record of the pushes to main (case-patch.ts
+   *  mainAt). */
+  mainAt: (at: string) => Promise<string>;
   /** The parser build check at `commit` (parser-build.ts checkParserBuild): `built: false` only
    *  where Go's compiler completes and rejects the program, which refuses the case. Unsupported
    *  glue declarations and all other failures (a checkout or fetch, a signal, a module download,
@@ -82,6 +98,10 @@ type RebuildDependencies = {
     at: string,
     follow?: FollowReads
   ) => Promise<DispatchCapture>;
+  /** One read of production Dispatch in the present, at no cut (dispatch-capture.ts presentRead):
+   *  its status and body. A catch-up case's capture (catch-up-capture.ts) reads with it the
+   *  routes that keep no history: its acts' versions and the daemon's recorded observations. */
+  present: (env: Environment, route: string) => Promise<PresentAnswer>;
   /** The transcript of the session at `sessionPath`, its lines one at a time, as they arrive
    *  (sessionStoreRead), so the stage's own process holds no whole transcript of the session
    *  store; psql holds one, since it receives the query's one value whole through libpq before it
@@ -109,7 +129,14 @@ type RebuildDependencies = {
  * (bet-992.ts withheldRead), its reason why. A scan row's `rules` are the ids of the credentials
  * form's rules that matched (credential-scans.ts `scanForCredentials`), and no other name: a
  * refusal under the rule bet-992 is a scan row of its own, `policy: "bet-992"` with the read that
- * refused the case (bet-992.ts bet992Refusal). */
+ * refused the case (bet-992.ts bet992Refusal). A catch-up case whose time is not its moment is a
+ * `moment` row naming both and the earliest act (catch-up-capture.ts caseMoment), and one whose
+ * catch-up cannot be written as of its moment a `catch-up` row with the reason (CatchUpRefusal).
+ * A read of Dispatch's present that stops a catch-up case's capture is a `present` row naming its
+ * route and the reason (catch-up-capture.ts PresentReadFailure). A catch-up case whose commit is
+ * not main at its moment is a `commit` row naming both, and one whose main at its moment cannot be
+ * read a `commit` row with the reason: `refused` where GitHub's record of main cannot tell it
+ * (case-patch.ts MainAtRefusal), `unavailable` where the read failed. */
 type CaseEvent =
   | { event: "dispatch"; result: "refused" | "unavailable"; reason: string }
   | { event: "dispatch"; result: "uncaptured"; path: string; reason: string }
@@ -119,6 +146,17 @@ type CaseEvent =
   | { event: "parser"; result: "refused"; commit: string; reason: string }
   | { event: "scan"; result: ScanResult | "unavailable"; rules?: readonly string[] }
   | { event: "scan"; result: "refused"; policy: typeof BET_992; path: string }
+  | { event: "moment"; result: "refused"; at: string; moment: string; act: ActWrite }
+  | { event: "commit"; result: "refused"; at: string; commit: string; main: string }
+  | {
+      event: "commit";
+      result: "refused" | "unavailable";
+      at: string;
+      commit: string;
+      reason: string;
+    }
+  | { event: "catch-up"; result: "refused"; reason: string }
+  | { event: "present"; result: "unavailable"; path: string; reason: string }
   | { event: "staging" | "staged" | "deleted"; object: string; sha256: string };
 
 function sha256(text: string): string {
@@ -159,18 +197,14 @@ async function checkResolvedRepository(
   if ((await idOf(resolved)) !== (await idOf(REPOSITORY))) throw otherRepository(resolved);
 }
 
-const TextContent = z.union([
-  z.string(),
-  z.array(z.looseObject({ type: z.string(), text: z.string().optional() })),
-]);
-const SessionMessage = SessionEntry.shape.message.unwrap();
-/** `SessionEntry` with `message.content` widened to also accept a bare string, which Oh My Pi
- * writes for user task messages while `transcript.ts`'s other readers expect content parts. */
-const TranscriptEntry = SessionEntry.extend({
-  message: SessionMessage.extend({
-    content: TextContent.optional(),
-  }).optional(),
-});
+/** The time a session store's entry names, in nanoseconds; one that is no RFC 3339 time is the
+ * store's fault. */
+function entryInstant(time: string): bigint {
+  const instant = parseInstant(time);
+  if (instant === undefined) throw new Error("the session store has a non-RFC 3339 entry time");
+  return instant;
+}
+
 const EntryPatches = z.object({
   patches: z.array(
     z.object({
@@ -181,8 +215,9 @@ const EntryPatches = z.object({
 });
 
 /** The case's task, the text of the transcript's entry `selected` at the case's time `cut`, read
- * from `transcript` one line at a time: every line parsed and held to TranscriptEntry, each entry
- * after the cut then passed over, and the patches of a custom task message's entry applied. */
+ * from `transcript` one line at a time as transcript.ts entriesUpTo walks it (every line parsed and
+ * held to SessionEntry, each entry after the cut then passed over), with the patches of a custom
+ * task message's entry applied, and its text read as transcript.ts contentText reads one. */
 async function readTask(
   transcript: AsyncIterable<string>,
   selected: string,
@@ -193,13 +228,7 @@ async function readTask(
   let content: unknown;
   let found = false;
   let custom = false;
-  for await (const line of transcript) {
-    if (!line.trim()) continue;
-    const entry = TranscriptEntry.parse(JSON.parse(line));
-    if (entry.timestamp === undefined) continue;
-    const instant = parseInstant(entry.timestamp);
-    if (instant === undefined) throw new Error("the session store has a non-RFC 3339 entry time");
-    if (instant > cutInstant) continue;
+  for await (const { entry } of entriesUpTo(transcript, cutInstant, entryInstant)) {
     if (entry.id === selected) {
       if (found) throw new Error("the session store repeats the case's task entry");
       if (entry.type === "message" && entry.message?.role === "user")
@@ -218,18 +247,8 @@ async function readTask(
     }
   }
   if (!found) throw new Error("the session store has no named task entry at the case's time");
-  const parts = TextContent.parse(content);
-  const task =
-    typeof parts === "string"
-      ? parts
-      : parts
-          .map((part) => {
-            if (part.type !== "text" || part.text === undefined) {
-              throw new Error("the named task entry contains non-text content");
-            }
-            return part.text;
-          })
-          .join("\n");
+  const task = contentText(TextContent.parse(content));
+  if (task === undefined) throw new Error("the named task entry contains non-text content");
   if (!task.trim()) throw new Error("the named task entry has no text");
   return task;
 }
@@ -246,7 +265,7 @@ const WHOAMI = "/api/v1/whoami";
  * reference graph, coverage, the agents' liveness), which no capture at a cut can read. No write
  * command reads whoami, so sending a write does not depend on that read.
  */
-function cutWhoami(at: string): CapturedRead {
+export function cutWhoami(at: string): CapturedRead {
   return {
     path: WHOAMI,
     status: 200,
@@ -274,9 +293,81 @@ export async function rebuild(
   await mkdir(output, { recursive: true, mode: 0o700 });
   const record = (event: CaseEvent) =>
     append(path.join(output, "rebuild.jsonl"), { case: input.id, ...event });
+  // A step of a catch-up case's capture (catch-up-capture.ts): its refusal is the case's, and a read
+  // of Dispatch's present that stops it is that read's, each recorded with its reason before it is
+  // thrown naming the case.
+  const capturing = async <T>(step: () => Promise<T>): Promise<T> => {
+    try {
+      return await step();
+    } catch (error) {
+      if (error instanceof PresentReadFailure) {
+        const { route, reason } = error;
+        await record({ event: "present", result: "unavailable", path: route, reason });
+        throw new Error(`case ${input.id} cannot read Dispatch's present: ${error.message}`);
+      }
+      if (!(error instanceof CatchUpRefusal)) throw error;
+      await record({ event: "catch-up", result: "refused", reason: error.message });
+      throw new Error(
+        `case ${input.id} refused: its catch-up cannot be written as of its moment: ${error.message}`
+      );
+    }
+  };
   const scratch = await mkdtemp(path.join(tmpdir(), "skill-rebuild-"));
   try {
+    // A catch-up case starts just before the earliest act it scores, on the catch-up the head's
+    // daemon writes for its owner then (catch-up-capture.ts): its time is checked against that
+    // moment before anything else is read, and then the owner's tree as the daemon recorded it at
+    // that moment is read, whose members' issue reads the capture below adds.
+    const catchUpActs =
+      input.world.moment === "planning" && input.world.task === "catch-up"
+        ? (input.world.acts ?? [])
+        : undefined;
+    const present = (route: string) => deps.present(env, route);
+    const { owner } = caseKeys(input);
+    if (catchUpActs !== undefined) {
+      const { moment, act } = await capturing(() => caseMoment(catchUpActs, present));
+      if (parseInstant(input.at) !== parseInstant(moment)) {
+        await record({ event: "moment", result: "refused", at: input.at, moment, act });
+        throw new Error(
+          `case ${input.id} does not start at its moment: its at is ${input.at}, and its moment is ${moment}, 1 µs before its earliest act, version ${act.version} of ${act.issue}'s ${act.document}, written at ${act.writtenAt}`
+        );
+      }
+    }
+    const tree =
+      catchUpActs === undefined
+        ? undefined
+        : await capturing(() => recordedTree(owner, input.at, present));
+    const memberReads = [...(tree?.members.keys() ?? [])].map(issueRead);
     const served = servedCommit(input.world);
+    // A catch-up case's commit must be main's tip at its moment: the read of GitHub's record of
+    // main comes before the parser build, so a case GitHub's record refuses pays no Go build.
+    if (catchUpActs !== undefined) {
+      const main = await deps.mainAt(input.at).catch(async (error: unknown) => {
+        const reason = error instanceof Error ? error.message : String(error);
+        await record({
+          event: "commit",
+          result: error instanceof MainAtRefusal ? "refused" : "unavailable",
+          at: input.at,
+          commit: input.commit,
+          reason,
+        });
+        throw new Error(
+          `case ${input.id} commit ${input.commit} cannot be checked against main at its moment ${input.at}: ${reason}`
+        );
+      });
+      if (main !== input.commit) {
+        await record({
+          event: "commit",
+          result: "refused",
+          at: input.at,
+          commit: input.commit,
+          main,
+        });
+        throw new Error(
+          `case ${input.id} commit ${input.commit} is not main at its moment ${input.at}: ${main}`
+        );
+      }
+    }
     if (input.world.writes === "answered") {
       const commit = served ?? input.commit;
       const parser = await deps.parser(commit);
@@ -299,9 +390,7 @@ export async function rebuild(
     await deps.fetchCommits(commits, repository);
     // An issue the turn filed stood at no time the cut reads: the owner's issue names the
     // repository then (RebuildCase requires one).
-    const checked = filedPlans(input).has(input.issue.key)
-      ? caseKeys(input).owner
-      : input.issue.key;
+    const checked = filedPlans(input).has(input.issue.key) ? owner : input.issue.key;
     const issue = `/api/v1/issues/${checked}`;
     let capture: DispatchCapture;
     let issueBody: string;
@@ -310,7 +399,7 @@ export async function rebuild(
     try {
       capture = await deps.dispatch(
         env,
-        [...new Set([issue, `${issue}/comments`, ...input.dispatchReads])],
+        [...new Set([issue, `${issue}/comments`, ...input.dispatchReads, ...memberReads])],
         input.at,
         input.world.moment === "planning" ? (answers) => caseWorldReads(input, answers) : undefined
       );
@@ -386,7 +475,27 @@ export async function rebuild(
       withheld.set(read.path, reason);
       await record({ event: "withheld", path: read.path, reason });
     }
-    const task = await readTask(deps.transcript(input.session.path), input.session.entry, input.at);
+    // A catch-up case's owner starts on the catch-up its run composes from the bundle's record
+    // (StagedCase `catchUp`), captured here as of the case's moment: the stage reads the session
+    // for the owner's last catch-up before the moment alone, and stages no text of the real
+    // session. Every other case names its task entry, which a catch-up case names none of
+    // (rebuild-case.ts refineSessionEntry), and the stage reads its task from it.
+    let catchUp: CatchUpRecord | undefined;
+    if (tree !== undefined) {
+      const session = deps.transcript(input.session.path);
+      const reads = {
+        present,
+        atCut: (paths: readonly string[], cut: string) => deps.dispatch(env, paths, cut),
+      };
+      catchUp = await capturing(() =>
+        catchUpRecord({ id: input.id, owner, at: input.at }, tree, dispatch, session, reads)
+      );
+    }
+    const { entry } = input.session;
+    const task =
+      entry === undefined
+        ? undefined
+        : await readTask(deps.transcript(input.session.path), entry, input.at);
     // Neither the session path nor any credential or live service URL is an input to a Job.
     const staged: StagedCase = {
       version: 1,
@@ -395,7 +504,8 @@ export async function rebuild(
       commit: input.commit,
       patch: input.patch,
       at: input.at,
-      task,
+      ...(task === undefined ? {} : { task }),
+      ...(catchUp === undefined ? {} : { catchUp }),
       dispatch: dispatch.filter((read) => !withheld.has(read.path)),
       withheld: [...withheld.keys()],
       world: input.world,
@@ -492,9 +602,6 @@ async function* sessionStoreRead(sessionPath: string, env: Environment): AsyncGe
   // The lines psql would print for a row of this text: its text and a newline.
   if (archived !== null) yield* archived.split("\n");
 }
-
-// rebuild-session-archive.test.ts reads the session store through it, as the staging command does.
-export { sessionStoreRead };
 
 /**
  * One statement, given on standard input, in a read-only transaction over the rebuild service,
@@ -700,9 +807,11 @@ export function keptParsers(directory: string): CaseParser {
 }
 
 /** No bundle, credential or production URL reaches the launcher, and no stored task unless the
- * case's `world.task` is `stored`: then the launcher's `SKILL_REBUILD_TASK_FILE` names a file of
- * its own scratch, outside the run's record, that holds it and goes with the scratch. The run's
- * session is a fresh lowercase UUID, the form Oh My Pi's `--session-id` takes, which the launcher
+ * case's `world.task` is `stored` (a catch-up case's bundle holds none: its owner starts on the
+ * catch-up its session composes from the bundle's record): then the launcher's
+ * `SKILL_REBUILD_TASK_FILE` names a file of its own scratch, outside the run's record, that holds
+ * it and goes with the scratch. The run's session is a fresh lowercase UUID, the form Oh My Pi's
+ * `--session-id` takes, which the launcher
  * gets in `SKILL_REBUILD_SESSION_ID` to start its agent under: the Dispatch stand-in answers that
  * session's reads of itself (dispatch-replay.ts). `launch`'s fourth argument makes one more such
  * session for a later agent of the run (a sub-owner's, owner-cases-run.ts), whose reads of itself
@@ -858,10 +967,9 @@ export async function runStagedCase(
       `#!/bin/sh\nexec ${shellWord(process.execPath)} ${shellWord(gh)} gh "$@"\n`,
       { mode: 0o700 }
     );
+    const task = staged.world.task === "stored" ? staged.task : undefined;
     const taskFile = path.join(scratch, "task.txt");
-    if (staged.world.task === "stored") {
-      await writeFile(taskFile, staged.task, { mode: 0o600, flag: "wx" });
-    }
+    if (task !== undefined) await writeFile(taskFile, task, { mode: 0o600, flag: "wx" });
     const launched = launch(
       cwd,
       {
@@ -882,7 +990,7 @@ export async function runStagedCase(
         GIT_ALLOW_PROTOCOL: "file",
         SKILL_SCENARIO_RUN: directory,
         SKILL_REBUILD_SESSION_ID: session,
-        ...(staged.world.task === "stored" ? { SKILL_REBUILD_TASK_FILE: taskFile } : {}),
+        ...(task === undefined ? {} : { SKILL_REBUILD_TASK_FILE: taskFile }),
       },
       stop.signal,
       () => {
@@ -979,10 +1087,12 @@ async function main(): Promise<void> {
   };
   await rebuild(kase, directory, process.env, {
     fetchCommits: fetchPublic,
+    mainAt: mainAtWith(process.env),
     parser: checkParserBuild,
     blockSchema: (commit, repository) =>
       caseGit(repository, ["show", `${commit}:${BLOCK_SCHEMA_FILE}`]),
     dispatch: captureDispatch,
+    present: presentRead,
     transcript: (sessionPath) => sessionStoreRead(sessionPath, sessionEnv),
     repositoryId: githubRepositoryId,
     scan: (file) => {

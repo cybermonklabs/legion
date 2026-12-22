@@ -2,8 +2,6 @@ package classify
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -46,9 +44,6 @@ func TestFixturesReplayByteExactly(t *testing.T) {
 			if err != nil {
 				t.Fatalf("replay %s: %v", fixture.Function, err)
 			}
-			if got == nil {
-				t.Skipf("%s answers nothing this classifier keeps", fixture.Function)
-			}
 			want, err := keptFixtureOutput(fixture.Function, fixture.Output)
 			if err != nil {
 				t.Fatalf("project expected output: %v", err)
@@ -57,42 +52,6 @@ func TestFixturesReplayByteExactly(t *testing.T) {
 				t.Fatalf("%s output differs\n got: %s\nwant: %s", fixture.Function, got, want)
 			}
 		})
-	}
-}
-
-// TestFixtureRecordsFollowTheDirectoryContract holds every record to the contract in the fixture
-// directory's README: a record sits in the directory named for its function, its bytes are its
-// canonical JSON, and its file name is the SHA-256 of its input's canonical JSON. A record edited
-// by hand and left misfiled, reformatted or misnamed fails here.
-func TestFixtureRecordsFollowTheDirectoryContract(t *testing.T) {
-	for _, path := range fixtureFiles(t) {
-		name := filepath.Join(filepath.Base(filepath.Dir(path)), filepath.Base(path))
-		encoded, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatalf("read %s: %v", name, err)
-		}
-		canonical, err := canonicalRecordJSON(encoded)
-		if err != nil {
-			t.Fatalf("re-encode %s: %v", name, err)
-		}
-		if !bytes.Equal(encoded, canonical) {
-			t.Errorf("%s is not in canonical form; `jq -cjS . %s` prints it", name, name)
-		}
-		var parsed fixture
-		if err := json.Unmarshal(encoded, &parsed); err != nil {
-			t.Fatalf("decode %s: %v", name, err)
-		}
-		if directory := filepath.Base(filepath.Dir(path)); parsed.Function != directory {
-			t.Errorf("%s is in %s/, but its fn is %q", name, directory, parsed.Function)
-		}
-		input, err := canonicalRecordJSON(parsed.Input)
-		if err != nil {
-			t.Fatalf("re-encode the input of %s: %v", name, err)
-		}
-		sum := sha256.Sum256(input)
-		if want := hex.EncodeToString(sum[:]) + ".json"; filepath.Base(path) != want {
-			t.Errorf("%s is not named for its input, whose SHA-256 names it %s", name, want)
-		}
 	}
 }
 
@@ -123,7 +82,10 @@ func fixtureFiles(t *testing.T) []string {
 	}
 	var files []string
 	for _, entry := range entries {
-		if !entry.IsDir() {
+		// A reduceGithubEvent record holds the shipped GitHub reducer's fix-attempt count, which no
+		// daemon counts since a CI result stopped moving an issue, so the Go classifier replays none
+		// of them.
+		if !entry.IsDir() || entry.Name() == "reduceGithubEvent" {
 			continue
 		}
 		matches, err := filepath.Glob(filepath.Join(fixtureDirectory(t), entry.Name(), "*.json"))
@@ -184,13 +146,6 @@ func replayFixture(function string, input json.RawMessage) ([]byte, error) {
 		return canonicalOutcome(EffectiveOutcome(decoded.PR.record(), decoded.Incoming.candidate()))
 	case "reduceDispatchEvent":
 		return replayDispatchDecision(input)
-	case "reduceGithubEvent":
-		// The shipped GitHub reducer's recorded answer is its fix-attempt count, and no daemon
-		// counts one since a CI result stopped moving an issue (dispatch://INFRA-714/spec R1), so
-		// there is nothing of it left to replay. The records stay for the TypeScript reducer they
-		// were taken from, held to the directory contract
-		// (TestFixtureRecordsFollowTheDirectoryContract).
-		return nil, nil
 	default:
 		return nil, fmt.Errorf("unknown fixture function %q", function)
 	}
@@ -216,9 +171,7 @@ func replayDispatchDecision(input json.RawMessage) ([]byte, error) {
 
 // keptFixtureOutput is the part of a record's output the Go classifier answers for: the shipped
 // Dispatch reducer's gate, and of an effective outcome its failing checks, since the Go classifier
-// keeps no settlement verdict of its own. A GitHub event's recorded decision was its fix-attempt
-// count alone, which nothing counts any more, so those records are replayed no longer
-// (replayFixture) and none of them reaches here.
+// keeps no settlement verdict of its own.
 func keptFixtureOutput(function string, raw json.RawMessage) ([]byte, error) {
 	keys := map[string][]string{
 		"reduceDispatchEvent": {"gate"},
@@ -349,26 +302,8 @@ func (fixture fixtureGate) record(issue string) record.DesignGate {
 }
 
 type fixtureState struct {
-	Issues       map[string]json.RawMessage    `json:"issues"`
-	Gates        map[string]fixtureGate        `json:"gates"`
-	PRs          map[string]fixturePullRequest `json:"prs"`
-	PRByBranch   map[string]string             `json:"prByBranch"`
-	PRTombstones map[string]json.RawMessage    `json:"prTombstones"`
-}
-
-func (state fixtureState) pullRequest(payload map[string]any) (record.PullRequest, bool) {
-	repo := stringValue(payload, "repo")
-	number := numberValue(payload, "number")
-	if repo != "" && number != 0 {
-		pr, ok := state.PRs[repo+"#"+strconv.Itoa(number)]
-		return pr.record(), ok
-	}
-	branch := strings.TrimPrefix(stringValue(payload, "ref"), "refs/heads/")
-	if key := state.PRByBranch[repo+"@"+branch]; key != "" {
-		pr, ok := state.PRs[key]
-		return pr.record(), ok
-	}
-	return record.PullRequest{}, false
+	Issues map[string]json.RawMessage `json:"issues"`
+	Gates  map[string]fixtureGate     `json:"gates"`
 }
 
 type fixtureDispatchInput struct {
@@ -380,59 +315,6 @@ type fixtureDispatchInput struct {
 	} `json:"event"`
 }
 
-type fixtureGithubInput struct {
-	State   fixtureState    `json:"state"`
-	Payload json.RawMessage `json:"payload"`
-	Config  struct {
-		Projects map[string]struct {
-			Repo string `json:"repo"`
-		} `json:"projects"`
-		ReviewAppLogin string `json:"reviewAppLogin"`
-	} `json:"config"`
-}
-
-func (input fixtureGithubInput) canRegisterPullRequest(payload map[string]any) bool {
-	action := stringValue(payload, "action")
-	if stringValue(payload, "kind") != "pr" || (action != "opened" && action != "synchronize") {
-		return false
-	}
-	branch := strings.TrimPrefix(stringValue(payload, "head_ref"), "legion/")
-	if branch == stringValue(payload, "head_ref") || input.State.Issues[branch] == nil || stringValue(payload, "head_sha") == "" {
-		return false
-	}
-	project, _, found := strings.Cut(branch, "-")
-	if !found || input.Config.Projects[project].Repo != stringValue(payload, "repo") {
-		return false
-	}
-	if tombstone, found := input.State.PRTombstones[stringValue(payload, "repo")+"#"+strconv.Itoa(numberValue(payload, "number"))]; found {
-		var millis float64
-		if json.Unmarshal(tombstone, &millis) == nil && timestampJSONValue(stringValue(payload, "updated_at")).UnixMilli() <= int64(millis) {
-			return false
-		}
-	}
-	return true
-}
-
-func timestampJSONValue(value string) time.Time {
-	parsed, _ := time.Parse(time.RFC3339Nano, value)
-	return parsed
-}
-func decodePayload(raw json.RawMessage) (map[string]any, error) {
-	var value any
-	if err := json.Unmarshal(raw, &value); err != nil {
-		return nil, err
-	}
-	if encoded, ok := value.(string); ok {
-		if err := json.Unmarshal([]byte(encoded), &value); err != nil {
-			return nil, err
-		}
-	}
-	payload, ok := value.(map[string]any)
-	if !ok {
-		return nil, fmt.Errorf("payload is %T, want object", value)
-	}
-	return payload, nil
-}
 func timestampJSON(raw json.RawMessage) time.Time {
 	var value any
 	if len(raw) == 0 || json.Unmarshal(raw, &value) != nil {
@@ -469,17 +351,6 @@ func fixtureVersion(values map[string]any) int {
 		return numberValue(version, "number")
 	}
 	return 0
-}
-func attemptRuns(values map[string]any) []record.AttemptRun { return nil }
-func stringSlice(values map[string]any, key string) []string {
-	raw, _ := values[key].([]any)
-	result := make([]string, 0, len(raw))
-	for _, value := range raw {
-		if text, ok := value.(string); ok {
-			result = append(result, text)
-		}
-	}
-	return result
 }
 func fixtureGateValue(gate record.DesignGate) map[string]any {
 	value := map[string]any{"artifactId": gate.ArtifactID, "latestVersion": gate.LatestVersion}

@@ -26,17 +26,19 @@ var SweepActor = model.Actor{Kind: "system", ID: "dispatch-block-index"}
 // project census reads as orphaned at an issue's address: a node at any state but gone at an
 // address no artifacts row holds, whose address names an issue. It reads through the artifacts
 // table's unique index on ref_key and the issues table's key, so a read with nothing to find costs
-// an index scan of the document nodes alone (README's cost of the pass).
+// an index scan of the document nodes alone.
+// See docs/site/src/content/docs/dispatch/server/store-census.md ("Node and tuple store census")
+// for how the census reports orphaned nodes.
 //
 // A document is the one kind of the four whose row a build deletes: no build deletes an issue, an
-// ask or a message, and none of the four tables cascades a delete from another. This build
-// deletes no document's row either: its delete keeps the row and marks it, and states nothing of
-// the node (api's deleteArtifactAs). Only an issue's document is removable, by the removal of an
-// untouched document the releases before this one served. A release whose removal states the
-// node gone does so in the transaction that deletes the row; a build that writes no node states
-// none gone, so a document it removes after a later build wrote the node leaves the node standing
-// behind no row, which is all this read can find. No writer of this build commits a node before
-// its row: each writes it in the transaction that writes its row.
+// ask or a message, and none of the four tables cascades a delete from another. Only an issue's
+// document is removable, by the removal of an untouched document (api's removeArtifact), and this
+// build's removal states the node gone in the transaction that deletes the row, as every release
+// whose removal writes nodes does. A build of the marked delete deletes no document's row: it keeps
+// the row, marks it and states nothing of the node. A build that writes no node states none gone,
+// so a document it removes after a later build wrote the node leaves the node standing behind no
+// row, which is all this read can find. No writer of this build commits a node before its row:
+// each writes it in the transaction that writes its row.
 func OrphanedDocumentNodes(ctx context.Context, q store.Queryer, limit int) ([]string, error) {
 	rows, err := q.Query(ctx, `
 		select n.id from graph_nodes n

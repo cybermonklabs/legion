@@ -14,6 +14,16 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// contextCutLockTimeout is the lock_timeout a row gives its migration where the row's own steps
+// must all come before Postgres cancels the migration's wait, and nothing the row judges reads that
+// timeout: an observer's read of pg_locks, the move of a fake clock and the lock watch's dial and
+// first query. Postgres enforces it on the wall clock, and a starved database took longer than
+// production's 5 s for those steps, so the row ran out of its window with nothing wrong. Ten
+// minutes outlasts the Bazel target's 300 s give-up and go test's default 10 m, so in practice the
+// row ends the wait, not Postgres; a longer -timeout or -timeout 0 would not reach the cancel either
+// way, since the row lets the holder go first.
+const contextCutLockTimeout = 10 * time.Minute
+
 // contextCutRig is a runner whose migration waits on a lock a holder takes first, and an observer
 // that reads, on a connection of its own, what the runner and the lock watch do. Each wait is for a
 // fact the observer reads or the lock watch's fake clock shows, through testwait, so a fact that
@@ -24,9 +34,10 @@ import (
 type contextCutRig struct {
 	runner, observer *pgx.Conn
 	holder           pgx.Tx
-	// done carries Exec's result. newContextCutRig makes it, buffered for that one result, so it
-	// is never nil.
-	done chan error
+	// done carries Exec's result. A test sets it from goUntilCleanup, so the test's cleanup waits
+	// for the goroutine that uses runner before the cleanup that closes runner runs. It is nil
+	// until then, and a receive on a nil channel blocks, which each wait's select handles.
+	done <-chan error
 }
 
 func newContextCutRig(t *testing.T) *contextCutRig {
@@ -35,7 +46,7 @@ func newContextCutRig(t *testing.T) *contextCutRig {
 	url := testpg.URL(t)
 	runner := connect(t, ctx, url)
 	holderConn := connect(t, ctx, url)
-	rig := &contextCutRig{runner: runner, observer: connect(t, ctx, url), done: make(chan error, 1)}
+	rig := &contextCutRig{runner: runner, observer: connect(t, ctx, url)}
 	if _, err := rig.runner.Exec(ctx, "create table things (kind text)"); err != nil {
 		t.Fatal(err)
 	}
@@ -134,27 +145,29 @@ func (r *contextCutRig) watchReads(t *testing.T, fake *clocktest.Fake, interval 
 // watch keeps the wait it read after the migration got past it (watch.observe), so the wait it
 // answers says nothing of whether the migration still waited when the context ended.
 //
-// The runner applies the migration through a Locking at production's Timeout on a fake clock, so
-// the watch reads only where the test moves the fake to its tick: once while the runner waits on
-// the holder's lock, which the watch records, and once after the runner holds it and sleeps,
-// which reads no wait and keeps that record. The first reading must finish inside the 5 s the
-// runner waits before Postgres cancels it: the observer's read of pg_locks, the move of the fake
-// and the watch's one query, each a few milliseconds on a database of the test's own.
+// The runner applies the migration through a Locking on a fake clock, so the watch reads only where
+// the test moves the fake to its tick: once while the runner waits on the holder's lock, which the
+// watch records, and once after the runner holds it and sleeps, which reads no wait and keeps that
+// record. Its Timeout is contextCutLockTimeout, not production's 5 s: Postgres enforces it on the
+// wall clock, and the observer's read of pg_locks, the move of the fake and the watch's dial and
+// query must all come inside it, which a starved database can take longer than 5 s to do
+// (Postgres then cancelled the runner and Exec returned before the watch read). No verdict reads
+// the Timeout's length.
 func TestACancelAfterTheLockWaitEndedIsNoLockTimeout(t *testing.T) {
 	t.Parallel()
 	rig := newContextCutRig(t)
 	fake := clocktest.New(time.Unix(0, 0).UTC())
-	locking := Locking{Clock: fake}
+	locking := Locking{Timeout: contextCutLockTimeout, Clock: fake}
 	cut, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go func() {
-		rig.done <- pgx.BeginFunc(cut, rig.runner, func(tx pgx.Tx) error {
+	rig.done = goUntilCleanup(t, cut, func(cut context.Context) error {
+		return pgx.BeginFunc(cut, rig.runner, func(tx pgx.Tx) error {
 			return locking.Exec(cut, tx, Migration{
 				Name: "0001_added.up.sql",
 				SQL:  "alter table things add column added int; select pg_sleep(60)",
 			}, nil)
 		})
-	}()
+	})
 	rig.watchReads(t, fake, watchInterval(locking.timeout()), rig.runnerWaits(t))
 	if err := rig.holder.Rollback(context.Background()); err != nil {
 		t.Fatalf("end the holder: %v", err)

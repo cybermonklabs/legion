@@ -86,6 +86,7 @@ import {
   SESSION_SERVICE_FRAME_HEADER_BASE_BYTES,
   SOURCE_SEQ_HEADER,
   SOURCE_STREAM_ID_HEADER,
+  STORED_READ_ITEM_FIXED_MAX_BYTES,
   STORED_READ_MAX_WAIT_MS,
   STORED_READ_PAGE_MAX_ITEMS,
   STORED_READ_PAGE_METADATA_MAX_BYTES,
@@ -239,6 +240,8 @@ ${wordList("sessionGapKinds", "GapKind", SESSION_GAP_KINDS)}
 ${wordList("roleGapKinds", "GapKind", ROLE_GAP_KINDS)}
 	// catchupGapKinds are the kinds a catch-up answer's gap names.
 ${wordList("catchupGapKinds", "GapKind", CATCHUP_GAP_KINDS)}
+	// coveredCopyStates are the states of a covered message's copy, in COVERED_COPY_STATES's order.
+${wordList("coveredCopyStates", "CoveredCopy", COVERED_COPY_STATES)}
 ${wordList("receiptRefusals", "ReceiptRefusal", ROLE_RECEIPT_REFUSALS)}
 )
 
@@ -259,6 +262,7 @@ ${constBlock(
     ["RepublishHeaderGrowthBytes", REPUBLISH_HEADER_GROWTH_BYTES],
     ["SessionServiceFrameHeaderBaseBytes", SESSION_SERVICE_FRAME_HEADER_BASE_BYTES],
     ["RoleServiceFrameHeaderMaxBytes", ROLE_SERVICE_FRAME_HEADER_MAX_BYTES],
+    ["StoredReadItemFixedMaxBytes", STORED_READ_ITEM_FIXED_MAX_BYTES],
     ["StoredReadPageMetadataMaxBytes", STORED_READ_PAGE_METADATA_MAX_BYTES],
     ["StoredReadPageMaxItems", STORED_READ_PAGE_MAX_ITEMS],
     ["StoredReadMaxWaitMs", STORED_READ_MAX_WAIT_MS],

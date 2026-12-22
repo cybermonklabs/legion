@@ -1,4 +1,4 @@
-import { tokenAnswerContextId } from "@legion/contracts";
+import { tokenAnswerContextId } from "@legion/contracts/envoy-native";
 import type { ConsumerDelivery } from "../consumer-delivery";
 import type { DeliveryRequest } from "../transport";
 import { type NativeSession, type NativeSessionOptions, startScopedContext } from "./session";

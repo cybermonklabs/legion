@@ -64,7 +64,7 @@ const (
 
 // sessionIDPattern is the characters of a session id of either path, which a NATS KV key token
 // holds. Generated from ENVOY_SESSION_ID_PATTERN, whose comment gives its derivation.
-var sessionIDPattern = regexp.MustCompile("^[-/_=A-Za-z0-9]+$")
+var sessionIDPattern = regexp.MustCompile(`^[-/_=A-Za-z0-9]+$`)
 
 // CatchupVerbMaxBytes is the most bytes a catch-up verb holds, so that no session service subject
 // is longer than the presence key subject that sets NativeSessionIDMaxBytes, and catchupVerbPattern
@@ -72,7 +72,7 @@ var sessionIDPattern = regexp.MustCompile("^[-/_=A-Za-z0-9]+$")
 // ENVOY_CATCHUP_VERB_MAX_BYTES and ENVOY_CATCHUP_VERB_PATTERN.
 const CatchupVerbMaxBytes = 15
 
-var catchupVerbPattern = regexp.MustCompile("^[a-z][a-z0-9_-]{0,14}$")
+var catchupVerbPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,14}$`)
 
 // RoleCatchupVerb is the verb of the ordered role catch-up, whose request goes on the session
 // service subject of the context that sends it (RoleCatchupSubject). Generated from
@@ -130,6 +130,9 @@ const (
 	AgentInputRefusalMalformed                = "malformed"
 )
 
+// agentInputRefusalCases is every case, in AGENT_INPUT_REFUSAL_CASES's order.
+var agentInputRefusalCases = []string{AgentInputRefusalRoleMailbox, AgentInputRefusalOtherSession, AgentInputRefusalProjectMismatch, AgentInputRefusalUnsupportedVersionOrKind, AgentInputRefusalMalformed}
+
 // ContextDomain is the first member of the array a context id hashes. Generated from
 // ENVOY_CONTEXT_DOMAIN.
 const ContextDomain = "envoy-context-v1"
@@ -144,4 +147,4 @@ const (
 	subjectSegmentReplaced = "." + " " + "\t" + "\r" + "\n" + "*" + ">"
 )
 
-var projectKeyPattern = regexp.MustCompile("^[A-Z][A-Z0-9]{1,9}$")
+var projectKeyPattern = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,9}$`)

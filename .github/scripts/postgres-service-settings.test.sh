@@ -3,18 +3,24 @@
 # and the read-back of it from the running server that each such job's "Read the service's
 # settings back" step runs. --command prints the line; a server on every setting, with a 1 GiB
 # /dev/shm, passes and prints what it read; a server off any of them fails the step, naming the
-# service and every value that is off; a read docker cannot make, an empty container id and a
-# wrong call each fail it by name.
+# service and every value that is off; a step that names its data directory's tmpfs passes on a
+# container that mounts one there and fails, naming what docker reported, on one that mounts
+# none or another, and a step that names none asks docker nothing about tmpfs; a read docker
+# cannot make, an empty container id and a wrong call each fail it by name.
 #
 # The step names the workflow revision that defined the service in its own env:, as
 # WORKFLOW_REPOSITORY and WORKFLOW_SHA, and the read-back holds the server to that revision's
 # list. A server started on main's list (A), beside a checkout of a branch whose list adds a
-# setting (B), passes with A named, leaving the checkout at B and shallow, and fails with a value
-# off A's list; with neither variable set, as the step of a workflow file older than them runs
-# it, the read-back holds the server to the checkout's list, so a server on B's list passes and
-# one on A's fails; a revision that is the checkout's own commit takes the checkout's list and
-# fetches nothing; a full-history checkout fetches a revision it lacks and stays full; a copy in
-# no git checkout reads its own list when no revision is named. Each of these fails by name before
+# setting (B), passes with A named, leaving the checkout at B, shallow and still without A: a
+# revision the checkout lacks is fetched into a scratch repository of the script's own, which it
+# deletes. A server off A's list fails with A named. With neither variable set, as the step of a
+# workflow file older than them runs it, the read-back holds the server to the checkout's list,
+# so a server on B's list passes and one on A's fails; a revision that is the checkout's own
+# commit takes the checkout's list and fetches nothing; the checkout of a job that reads history
+# reads a revision it holds with no server in reach, and one it lacks through the scratch
+# repository, staying whole and without it; a whole clone reads a revision it lacks the same way
+# and stays whole; a copy in no git checkout reads its own list when no revision is named. Each
+# of these fails by name before
 # docker is asked anything: a revision the server does not hold; one whose tree holds no copy of
 # the script; one whose copy exits 3 with --command; one whose copy prints with --command a line
 # of another shape (a first word other than postgres, a setting name that starts with a digit or
@@ -32,25 +38,30 @@
 # default, `default`) unless FAKE_PG_VALUES names another, and `docker inspect --format
 # {{.HostConfig.ShmSize}} <id>` with 1073741824 for the container c0ffee (unless FAKE_SHM says
 # otherwise) and with docker's default of 67108864 for any other, so an inspect of the wrong
-# container fails as it would on a runner. FAKE_DOCKER_FAIL=exec or =inspect makes that call fail,
-# and FAKE_PG_LINES=<n> keeps only the first n lines of the exec's answer.
+# container fails as it would on a runner. `docker inspect --format {{json .HostConfig.Tmpfs}}
+# <id>` answers FAKE_TMPFS, else docker's `null` for a container with no tmpfs mount.
+# FAKE_DOCKER_FAIL=exec or =inspect makes that call fail, and FAKE_PG_LINES=<n> keeps only the
+# first n lines of the exec's answer.
 #
 # The revision cases run on real git repositories in the test's scratch directory, with git's
 # global and system config left out. A bare repository at server/cybermonklabs/legion stands for
-# GitHub, the script's GITHUB_SERVER_URL being file://<scratch>/server: its main holds commit A,
-# whose .github/scripts/postgres-service-settings.sh and .github/scripts/fetch-depth-if-shallow.sh,
-# which the script fetches through, are the files beside this file verbatim, and then B, whose
-# copy of the script adds log_error_verbosity=verbose to the settings array; C, an empty commit
-# on A, is on another branch, and each revision whose list the read-back cannot read is a commit
-# on A on a branch of its own, its copy of the script deleted or replaced by one that exits 3 or
-# prints the line its case names. checkout is a `git clone --depth=1` of main, at B and without A
-# or any commit of another branch, as actions/checkout leaves a job's checkout, and full is a
-# full clone of main alone, without C; each revision case runs B's copy from one of them. loose
-# holds the script beside this file in no git checkout. The test stops before its first revision
-# case when a fixture is not so.
+# GitHub, the script's GITHUB_SERVER_URL being file://<scratch>/server: it serves any commit
+# reachable from a ref by its sha, and a filtered fetch, as GitHub does. Its main holds commit A,
+# whose .github/scripts/postgres-service-settings.sh is the file beside this one verbatim, and
+# then B, whose copy of the script adds log_error_verbosity=verbose to the settings array; C, an
+# empty commit on A, is on another branch, and each revision whose list the read-back cannot read
+# is a commit on A on a branch of its own, its copy of the script deleted or replaced by one that
+# exits 3 or prints the line its case names. checkout is a `git clone --depth=1` of main, at B
+# and without A or any commit of another branch, as actions/checkout leaves the checkout of a job
+# that reads no history; history is that
+# clone after .github/scripts/fetch-main-history.sh, the step a job that reads history runs, so
+# it holds A too and no file older than B; full is a full clone of main alone, without C, as a
+# developer's clone is; and each revision case runs B's copy from one of them. loose holds the
+# script beside this file in no git checkout. The test stops before its first revision case when
+# a fixture is not so.
 #
 # Run from anywhere: .github/scripts/postgres-service-settings.test.sh
-# CI runs it in ci.yaml's test job.
+# CI runs it as //.github/scripts:postgres_service_settings_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -77,7 +88,7 @@ case $1 in
       setting=${2#show }
       case $setting in
         fsync | full_page_writes | synchronous_commit) value=off ;;
-        max_connections) value=1030 ;;
+        max_connections) value=1255 ;;
         max_prepared_transactions) value=10 ;;
         pg_textsearch.compress_segments) value=off ;;
         shared_memory_size) value=171MB ;;
@@ -94,13 +105,26 @@ case $1 in
     ;;
   inspect)
     [ "${FAKE_DOCKER_FAIL:-}" != inspect ] || { echo "Error: No such object: $4" >&2; exit 1; }
-    [ "$#" -eq 4 ] && [ "$2 $3" = "--format {{.HostConfig.ShmSize}}" ] || { echo "fake docker: unexpected inspect: $*" >&2; exit 2; }
-    if [ "$4" = c0ffee ]; then echo "${FAKE_SHM:-1073741824}"; else echo 67108864; fi
+    [ "$#" -eq 4 ] || { echo "fake docker: unexpected inspect: $*" >&2; exit 2; }
+    case "$2 $3" in
+      "--format {{.HostConfig.ShmSize}}")
+        if [ "$4" = c0ffee ]; then echo "${FAKE_SHM:-1073741824}"; else echo 67108864; fi ;;
+      "--format {{json .HostConfig.Tmpfs}}") echo "${FAKE_TMPFS:-null}" ;;
+      *) echo "fake docker: unexpected inspect: $*" >&2; exit 2 ;;
+    esac
     ;;
   *) echo "fake docker: unexpected call: $*" >&2; exit 2 ;;
 esac
 EOF
 chmod +x "$work/bin/docker"
+
+# The stand-ins for the history step's cleanup: fetch-main-history.sh kills every git and
+# git-remote-http process of the runner between its attempts, which on a shared machine would be
+# the harness's own. These kill nothing and find no process.
+for tool in pkill pgrep; do
+  printf '#!/usr/bin/env bash\nexit 1\n' > "$work/bin/$tool"
+  chmod +x "$work/bin/$tool"
+done
 
 # run_script <script> [VAR=value ...] -- <arguments>: that script under the fake docker, with
 # WORKFLOW_REPOSITORY and WORKFLOW_SHA unset unless a VAR=value sets them, its output and status
@@ -115,7 +139,7 @@ run_script() {
   shift
   : > "$work/docker.log"
   set +e
-  out=$(env -u WORKFLOW_REPOSITORY -u WORKFLOW_SHA PATH="$work/bin:$PATH" FAKE_DOCKER_LOG="$work/docker.log" \
+  out=$(env -u WORKFLOW_REPOSITORY -u WORKFLOW_SHA -u DATA_TMPFS PATH="$work/bin:$PATH" FAKE_DOCKER_LOG="$work/docker.log" \
     "${env[@]}" "$under_test" "$@" 2>&1)
   status=$?
   set -e
@@ -125,13 +149,13 @@ run_script() {
 # run [VAR=value ...] -- <arguments>: run_script with the script beside this file.
 run() { run_script "$script" "$@"; }
 
-all="fsync=off full_page_writes=off synchronous_commit=off max_connections=1030 max_prepared_transactions=10 pg_textsearch.compress_segments=off shm_size=1073741824"
+all="fsync=off full_page_writes=off synchronous_commit=off max_connections=1255 max_prepared_transactions=10 pg_textsearch.compress_segments=off shm_size=1073741824"
 
 echo "case: --command prints the server's command line"
 run -- --command
 check "exits 0" "$(is "$status" 0)"
 check "prints postgres and one -c per setting, in the read-back's order" \
-  "$(is "$out" "postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off")"
+  "$(is "$out" "postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1255 -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off")"
 check "asks docker nothing" "$(is "$calls" "")"
 
 echo "case: a server on every setting, with a 1 GiB /dev/shm"
@@ -179,7 +203,7 @@ check "and refuses nothing else" "$(is "$(grep -c '::error::' <<<"$out")" 1)"
 echo "case: a server off two settings, as a service with no command: line runs"
 run FAKE_PG_VALUES="max_connections=100 max_prepared_transactions=0" -- c0ffee db
 check "exits 1" "$(is "$status" 1)"
-check "names the first" "$(contains "$out" '^::error::the Postgres service db reports max_connections=100, not 1030$')"
+check "names the first" "$(contains "$out" '^::error::the Postgres service db reports max_connections=100, not 1255$')"
 check "names the second" "$(contains "$out" '^::error::the Postgres service db reports max_prepared_transactions=0, not 10$')"
 check "and no value that is as asked" "$(is "$(grep -c '::error::' <<<"$out")" 2)"
 
@@ -189,6 +213,32 @@ check "exits 1" "$(is "$status" 1)"
 check "names the service, what it read and what it wants" \
   "$(contains "$out" '^::error::the Postgres service postgres has a /dev/shm of 67108864 bytes, not 1073741824 (--shm-size=1g)$')"
 check "and refuses nothing else" "$(is "$(grep -c '::error::' <<<"$out")" 1)"
+
+echo "case: a step that names the data directory's tmpfs, on a container that mounts it"
+run DATA_TMPFS=/var/lib/postgresql 'FAKE_TMPFS={"/var/lib/postgresql":"rw,size=4g"}' -- c0ffee postgres
+check "exits 0" "$(is "$status" 0)"
+check "prints the tmpfs it read after the /dev/shm" \
+  "$(is "$(sed 1d <<<"$out")" "postgres: c0ffee: $all data_tmpfs=/var/lib/postgresql (shared_memory_size=171MB)")"
+check "and inspects that container's tmpfs mounts" \
+  "$(contains "$calls" '^inspect --format {{json .HostConfig.Tmpfs}} c0ffee$')"
+
+echo "case: a step that names the data directory's tmpfs, on a container that mounts none"
+run DATA_TMPFS=/var/lib/postgresql -- c0ffee postgres
+check "exits 1" "$(is "$status" 1)"
+check "names the service, the directory and what docker reported" \
+  "$(contains "$out" '^::error::the Postgres service postgres has no tmpfs at /var/lib/postgresql (--tmpfs /var/lib/postgresql); docker reports null$')"
+check "and refuses nothing else" "$(is "$(grep -c '::error::' <<<"$out")" 1)"
+
+echo "case: a step that names the data directory's tmpfs, on a container that mounts another"
+run DATA_TMPFS=/var/lib/postgresql 'FAKE_TMPFS={"/tmp":"rw"}' -- c0ffee postgres
+check "exits 1" "$(is "$status" 1)"
+check "names what docker reported" \
+  "$(contains "$out" '^::error::the Postgres service postgres has no tmpfs at /var/lib/postgresql (--tmpfs /var/lib/postgresql); docker reports {"/tmp":"rw"}$')"
+
+echo "case: a step that names no tmpfs"
+run 'FAKE_TMPFS={"/var/lib/postgresql":"rw,size=4g"}' -- c0ffee postgres
+check "exits 0" "$(is "$status" 0)"
+check "asks docker about no tmpfs" "$(is "$(contains "$calls" 'HostConfig.Tmpfs')" false)"
 
 echo "case: a docker exec that fails"
 run FAKE_DOCKER_FAIL=exec -- c0ffee postgres
@@ -260,9 +310,8 @@ source_repo=$work/source
 copy_in_source=$source_repo/.github/scripts/postgres-service-settings.sh
 mkdir -p "$source_repo/.github/scripts"
 fixture_git init -q "$source_repo"
-cp "$script" "$copy_in_source"
-cp "$script_dir/fetch-depth-if-shallow.sh" "$source_repo/.github/scripts/fetch-depth-if-shallow.sh"
-fixture_git -C "$source_repo" add .github/scripts/postgres-service-settings.sh .github/scripts/fetch-depth-if-shallow.sh
+cp "$script" "$copy_in_source" && chmod u+w "$copy_in_source" || exit 1
+fixture_git -C "$source_repo" add .github/scripts/postgres-service-settings.sh
 fixture_git -C "$source_repo" commit -q -m A
 rev_a=$(fixture_git -C "$source_repo" rev-parse HEAD)
 sed 's/^settings=(\(.*\))$/settings=(\1 log_error_verbosity=verbose)/' "$script" > "$copy_in_source"
@@ -300,25 +349,59 @@ unreadable=("$rev_no_copy" "$rev_exits" "$rev_not_postgres" "$rev_digit_name" "$
   "$rev_not_c" "$rev_two_lines" "$rev_carriage")
 # The bare clone's HEAD is the source's, so the clones below check out main.
 fixture_git -C "$source_repo" checkout -q main
-fixture_git clone -q --bare "$source_repo" "$work/server/cybermonklabs/legion"
-fixture_git clone -q --depth=1 "file://$work/server/cybermonklabs/legion" "$work/checkout"
-fixture_git clone -q --single-branch --branch main "file://$work/server/cybermonklabs/legion" "$work/full"
+server=$work/server/cybermonklabs/legion
+fixture_git clone -q --bare "$source_repo" "$server"
+# The server serves any commit reachable from a ref by its sha, and a filtered fetch, as GitHub
+# does; a bare repository serves only its tips, and no filter, unless it is told otherwise.
+fixture_git -C "$server" config uploadpack.allowReachableSHA1InWant true
+fixture_git -C "$server" config uploadpack.allowFilter true
+fixture_git clone -q --depth=1 --no-tags --single-branch --branch main "file://$server" "$work/checkout"
+fixture_git clone -q --depth=1 --no-tags --single-branch --branch main "file://$server" "$work/history"
+# The history step, run in that checkout as a job of ci.yaml that reads history runs it after
+# actions/checkout: it leaves the checkout whole, and the files of the older commits out of it.
+(cd "$work/history" && PATH="$work/bin:$PATH" "$script_dir/fetch-main-history.sh") > "$work/history.log" 2>&1 ||
+  fixture_broken "the history step failed in the history checkout: $(cat "$work/history.log")"
+fixture_git clone -q --single-branch --branch main "file://$server" "$work/full"
 mkdir -p "$work/loose/.github/scripts"
 cp "$script" "$work/loose/.github/scripts/postgres-service-settings.sh"
+# The scratch repository the script fetches a revision into is mktemp's, so the runs below give
+# it a TMPDIR of its own: what it leaves there is what it did not delete.
+scratch_home=$work/scratch-home
+mkdir -p "$scratch_home"
 
+# stored <clone> <object id>: true when the clone's own object store holds the object. The history
+# step's fetch leaves the files out (--filter=blob:none), which makes that checkout a partial
+# clone of the server, where git fetches any object it lacks as it reads it: a read such as
+# `git cat-file -e` would answer true for every object the server holds, and fetch it into the
+# checkout. The list of the store's objects reads no further than the store. A list git could not
+# make answers neither true nor false.
+stored() {
+  local objects
+  objects=$(fixture_git -C "$work/$1" cat-file --batch-all-objects --batch-check='%(objectname)' 2>/dev/null) || {
+    echo unreadable
+    return
+  }
+  grep -qxF -- "$2" <<<"$objects" && echo true || echo false
+}
 # holds <clone> <sha>: true when the clone holds that commit.
-holds() { fixture_git -C "$work/$1" cat-file -e "$2^{commit}" 2>/dev/null && echo true || echo false; }
+holds() { stored "$1" "$2"; }
 [ "$(fixture_git -C "$work/checkout" rev-parse HEAD)" = "$rev_b" ] || fixture_broken "checkout is not at B"
 [ "$(holds checkout "$rev_a")" = false ] || fixture_broken "checkout holds A, so no case would fetch it"
+[ "$(fixture_git -C "$work/checkout" rev-parse --is-shallow-repository)" = true ] || fixture_broken "checkout is not shallow"
+[ "$(fixture_git -C "$work/history" rev-parse HEAD)" = "$rev_b" ] || fixture_broken "history is not at B"
+[ "$(fixture_git -C "$work/history" rev-parse --is-shallow-repository)" = false ] ||
+  fixture_broken "the history step left history shallow"
+[ "$(holds history "$rev_a")" = true ] || fixture_broken "history lacks A, which the history step fetches"
+[ "$(holds history "$rev_c")" = false ] || fixture_broken "history holds C, so no case would fetch it"
 [ "$(fixture_git -C "$work/full" rev-parse --is-shallow-repository)" = false ] || fixture_broken "full is shallow"
 [ "$(holds full "$rev_c")" = false ] || fixture_broken "full holds C, so no case would fetch it"
 for rev in "${unreadable[@]}"; do
   [ "$(holds checkout "$rev")" = false ] || fixture_broken "checkout holds $rev, so no case would fetch it"
 done
 
-# at <checkout|full|loose> [VAR=value ...] -- <arguments>: run_script with that directory's copy,
-# git kept from the machine's config and from any repository above the scratch directory, and
-# the bare repository as the server.
+# at <checkout|history|full|loose> [VAR=value ...] -- <arguments>: run_script with that
+# directory's copy, git kept from the machine's config and from any repository above the scratch
+# directory, and the bare repository as the server.
 at() {
   local copy="$work/$1/.github/scripts/postgres-service-settings.sh"
   shift
@@ -332,15 +415,39 @@ listed="postgres: the settings list of cybermonklabs/legion"
 defined="the workflow revision that defined the service"
 
 echo "case: a server started on main's list (A), beside a checkout of a branch (B) whose list adds a setting, with A named"
-at checkout WORKFLOW_REPOSITORY=cybermonklabs/legion WORKFLOW_SHA="$rev_a" -- c0ffee postgres
+# The trace checks below read each record by the time and source line it starts with, which a
+# GIT_TRACE_BARE in the harness's environment would drop.
+unset GIT_TRACE_BARE
+: > "$work/git-trace"
+at checkout "TMPDIR=$scratch_home" "GIT_TRACE=$work/git-trace" WORKFLOW_REPOSITORY=cybermonklabs/legion \
+  WORKFLOW_SHA="$rev_a" -- c0ffee postgres
 check "exits 0" "$(is "$status" 0)"
 check "names A's list, beside B, and reads A's five settings back" \
   "$(is "$out" "$listed@$rev_a, $defined, beside the checked-out commit $rev_b"$'\n'"$read_back_a")"
 check "asks the server nothing of log_error_verbosity" \
   "$(is "$(contains "$calls" log_error_verbosity)" false)"
-check "fetches A into the checkout" "$(holds checkout "$rev_a")"
+check "it reads A through a scratch repository of its own: the checkout still lacks A" \
+  "$(is "$(holds checkout "$rev_a")" false)"
+check "and deletes that repository: its TMPDIR is empty" "$(is "$(ls -A "$scratch_home")" "")"
+# A fetch can start git's automatic maintenance in the background. If it creates an entry after
+# the EXIT trap's rm lists its parent, rm can fail and replace the run's exit code under errexit.
+# GIT_TRACE writes each command git starts to the file, each record starting a line with its time
+# and source line. A path argument holding a newline and then a whole launch record would read as
+# a launch and fail this check; it cannot hide a real one.
+trace=$(cat "$work/git-trace")
+trace_record='^[^[:space:]]\{1,\}[[:space:]][^[:space:]]\{1,\}[[:space:]]*trace: '
+check "the trace holds the scratch repository's fetch of A, so it saw the run's git" \
+  "$(contains "$trace" "${trace_record}built-in: git fetch --quiet --depth=1 --no-tags --filter=blob:none origin $rev_a\$")"
+maintenance_launch="${trace_record}run_command: git maintenance run --auto\([[:space:]]\|\$\)"
+check "a fetch path containing git maintenance is not a maintenance launch" \
+  "$(is "$(contains '0 run-command.c:1 trace: run_command: git fetch /tmp/git maintenance/repo' "$maintenance_launch")" false)"
+check "a maintenance launch is recognized" \
+  "$(contains '0 run-command.c:1 trace: run_command: git maintenance run --auto --quiet --detach' "$maintenance_launch")"
+check "and neither it nor git show's fetch of the file starts git maintenance, which would outlive the run" \
+  "$(is "$(contains "$trace" "$maintenance_launch")" false)"
 check "leaves the checkout at B" "$(is "$(fixture_git -C "$work/checkout" rev-parse HEAD)" "$rev_b")"
-check "and shallow" "$(is "$(fixture_git -C "$work/checkout" rev-parse --is-shallow-repository)" true)"
+check "and shallow, one commit deep" \
+  "$(is "$(fixture_git -C "$work/checkout" rev-parse --is-shallow-repository):$(fixture_git -C "$work/checkout" rev-list --count HEAD)" true:1)"
 check "and its files as they were" "$(is "$(fixture_git -C "$work/checkout" status --porcelain)" "")"
 
 echo "case: the same checkout, with neither WORKFLOW_REPOSITORY nor WORKFLOW_SHA set, as the step of an older workflow file runs it"
@@ -362,7 +469,7 @@ at checkout FAKE_PG_VALUES=max_connections=100 WORKFLOW_REPOSITORY=cybermonklabs
   c0ffee postgres
 check "exits 1" "$(is "$status" 1)"
 check "names the setting, what it read and what A's list wants" \
-  "$(contains "$out" '^::error::the Postgres service postgres reports max_connections=100, not 1030$')"
+  "$(contains "$out" '^::error::the Postgres service postgres reports max_connections=100, not 1255$')"
 check "and refuses nothing else" "$(is "$(grep -c '::error::' <<<"$out")" 1)"
 
 echo "case: a revision that is the checkout's own commit (B), with no server to fetch from"
@@ -377,21 +484,47 @@ check "a server without the setting B adds exits 1" "$(is "$status" 1)"
 check "naming it" \
   "$(contains "$out" '^::error::the Postgres service postgres reports log_error_verbosity=default, not verbose$')"
 
-echo "case: a full-history checkout, with a revision it lacks (C, on A's list) named"
-at full WORKFLOW_REPOSITORY=cybermonklabs/legion WORKFLOW_SHA="$rev_c" -- c0ffee postgres
+echo "case: a whole clone, as a developer's is, with a revision it lacks (C, on A's list) named"
+at full "TMPDIR=$scratch_home" WORKFLOW_REPOSITORY=cybermonklabs/legion WORKFLOW_SHA="$rev_c" -- c0ffee postgres
 check "exits 0" "$(is "$status" 0)"
 check "names C's list, beside B, and reads A's five settings back" \
   "$(is "$out" "$listed@$rev_c, $defined, beside the checked-out commit $rev_b"$'\n'"$read_back_a")"
-check "fetches C into the checkout" "$(holds full "$rev_c")"
-check "and leaves it full" "$(is "$(fixture_git -C "$work/full" rev-parse --is-shallow-repository)" false)"
+check "it reads C through a scratch repository of its own: the clone still lacks C" \
+  "$(is "$(holds full "$rev_c")" false)"
+check "and deletes that repository" "$(is "$(ls -A "$scratch_home")" "")"
+check "the clone is still whole: no fetch of this script's makes a clone shallow" \
+  "$(is "$(fixture_git -C "$work/full" rev-parse --is-shallow-repository)" false)"
 check "and at B" "$(is "$(fixture_git -C "$work/full" rev-parse HEAD)" "$rev_b")"
+
+echo "case: the checkout of a job that reads history, with a revision it holds (A) named and GITHUB_SERVER_URL at no server"
+at history GITHUB_SERVER_URL="file://$work/nowhere" WORKFLOW_REPOSITORY=cybermonklabs/legion WORKFLOW_SHA="$rev_a" -- \
+  c0ffee postgres
+check "exits 0" "$(is "$status" 0)"
+check "names A's list, beside B, and reads A's five settings back: it reads A from the checkout, whose own origin serves A's file" \
+  "$(is "$out" "$listed@$rev_a, $defined, beside the checked-out commit $rev_b"$'\n'"$read_back_a")"
+check "and leaves the checkout whole" \
+  "$(is "$(fixture_git -C "$work/history" rev-parse --is-shallow-repository)" false)"
+
+echo "case: the same checkout, with a revision it lacks (C) named"
+at history "TMPDIR=$scratch_home" WORKFLOW_REPOSITORY=cybermonklabs/legion WORKFLOW_SHA="$rev_c" -- c0ffee postgres
+check "exits 0" "$(is "$status" 0)"
+check "names C's list, beside B, and reads A's five settings back" \
+  "$(is "$out" "$listed@$rev_c, $defined, beside the checked-out commit $rev_b"$'\n'"$read_back_a")"
+check "it reads C through a scratch repository of its own: the checkout still lacks C" \
+  "$(is "$(holds history "$rev_c")" false)"
+check "and deletes that repository" "$(is "$(ls -A "$scratch_home")" "")"
+check "and leaves the checkout whole" \
+  "$(is "$(fixture_git -C "$work/history" rev-parse --is-shallow-repository)" false)"
 
 echo "case: a revision the server does not hold"
 missing=0123456789abcdef0123456789abcdef01234567
-at checkout WORKFLOW_REPOSITORY=cybermonklabs/legion WORKFLOW_SHA="$missing" -- c0ffee postgres
+at checkout "TMPDIR=$scratch_home" WORKFLOW_REPOSITORY=cybermonklabs/legion WORKFLOW_SHA="$missing" -- c0ffee postgres
 check "exits 1" "$(is "$status" 1)"
 check "names the service, the revision and the fetch that failed" \
-  "$(contains "$out" "^::error::postgres: git could not fetch the workflow revision cybermonklabs/legion@$missing from file://$work/server/cybermonklabs/legion into the checkout")"
+  "$(contains "$out" "^::error::postgres: git could not fetch the workflow revision cybermonklabs/legion@$missing from file://$work/server/cybermonklabs/legion into a scratch repository of its own\$")"
+check "deletes the scratch repository the fetch failed in" "$(is "$(ls -A "$scratch_home")" "")"
+check "leaves the checkout shallow and at B" \
+  "$(is "$(fixture_git -C "$work/checkout" rev-parse --is-shallow-repository):$(fixture_git -C "$work/checkout" rev-parse HEAD)" "true:$rev_b")"
 check "asks docker nothing" "$(is "$calls" "")"
 
 at_revision="the workflow revision cybermonklabs/legion"

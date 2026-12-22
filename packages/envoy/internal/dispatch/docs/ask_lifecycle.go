@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // BlockRef names one block of one document: the document's artifact id and the block's id.
@@ -46,17 +47,17 @@ func logUnindexedAskBlocks(logger *slog.Logger, issueKey string, blocks []BlockR
 var errSettleJoined = errors.New("docs: an issue's documents settle outside every transaction")
 
 // issueDocumentIDs lists the documents of the issue $1 that are neither deleted nor retired, in
-// id order: the order WriteIssueAskStates writes them. Deleted documents are left unchanged until
-// their restore writes and settles them (WriteDocumentAskStates, SettleRestoredDocument).
-// WriteIssueAskStates reads each document's retirement again under its owner's lock before it
-// writes into it (retiredUnderOwnerLock).
+// id order: the order WriteIssueAskStates writes them. A document an earlier build marked deleted
+// is left unchanged, and no route of this build restores it. WriteIssueAskStates reads each
+// document's retirement again under its owner's lock before it writes into it
+// (retiredUnderOwnerLock).
 const issueDocumentIDs = `select a.id::text from artifacts a where a.issue_key = $1 and a.kind = 'doc' and not exists (select 1 from artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null) and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id) order by a.id`
 
 // issueDocumentRooms lists the non-deleted documents of the issue $1, a retired one too, in id
 // order: the order SettleIssueDocuments settles them. A retired document's settlement stores the
 // updates it reads and writes no version (commitVersion, which reads artifactOwner.Retired under
-// the owner's lock the settlement takes). A deleted document keeps its pending settlement until
-// its restore (SettleRestoredDocument).
+// the owner's lock the settlement takes). A document an earlier build marked deleted keeps its
+// pending settlement, and no route of this build restores it.
 const issueDocumentRooms = `select a.id::text from artifacts a where a.issue_key = $1 and a.kind = 'doc' and not exists (select 1 from artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null) order by a.id`
 
 type lifecycleWriteContextKey struct{}
@@ -202,55 +203,6 @@ func (s *Service) WriteIssueAskStates(ctx context.Context, issueKey string, asks
 	return unindexed, nil
 }
 
-// WriteDocumentAskStates is WriteIssueAskStates for one document, artifactID, of an issue or of a
-// project: it writes the state of each of asks into the blocks that show it in that document
-// alone - an ask's own block, and a block readCopiedAskSources classifies as a copy of one of
-// asks - and leaves every other document as it is. The restore of a deleted document calls it
-// with the asks it opens again, or on a closed issue makes withdrawn (api.restoreDocumentAsks), as
-// the reopen writes the asks it restores: the delete wrote nothing into the document, and a close
-// while it was deleted wrote nothing into it either (issueDocumentIDs), so its blocks show its asks
-// as they stood before the delete, and this brings them to the rows as the restore leaves them. It
-// marks no unindexed block. A retired document is left unchanged, as WriteIssueAskStates leaves it:
-// restoring its deleted mark does not clear its retirement or let it take new text.
-//
-// It runs as WriteIssueAskStates runs: in the transaction ctx joined (errUnjoined otherwise),
-// whose caller holds the document owner's lock, owner-verified and crediting no one
-// (withLifecycleWrite), as the fleet stands (anotherBuildServes), and a document outside the
-// Proof schema or whose history cannot load is logged and left as it is. A document no room holds
-// is forked from the store (coldFork), so the write loads no room of the document while its row
-// still reads deleted, which no load of a room would take (issueOpen).
-func (s *Service) WriteDocumentAskStates(ctx context.Context, artifactID string, asks []model.Ask, actor model.Actor) error {
-	tx, joined := txFromContext(ctx)
-	if !joined {
-		return errUnjoined
-	}
-	if len(asks) == 0 {
-		return nil
-	}
-	retired, err := retiredUnderOwnerLock(ctx, tx, artifactID)
-	if err != nil {
-		return fmt.Errorf("read whether document %s is retired: %w", artifactID, err)
-	}
-	if retired {
-		return nil
-	}
-	owner, err := documentOwner(ctx, tx, artifactID)
-	if err != nil {
-		return err
-	}
-	// kept for one release: roll-window-attributes
-	// kept for one release: stored-ask-state
-	twoBuilds, err := anotherBuildServes(ctx, tx)
-	if err != nil {
-		return err
-	}
-	given := asksByID(asks)
-	if _, err := s.writeDocumentAskStates(withLifecycleWrite(withOwnerVerified(ctx)), tx, artifactID, owner, given, actor, false, twoBuilds); err != nil {
-		return fmt.Errorf("write the ask states of document %s: %w", artifactID, err)
-	}
-	return nil
-}
-
 // asksByID is asks by id, the asks the ask-state writes are given (writeDocumentAskStates).
 func asksByID(asks []model.Ask) map[string]model.Ask {
 	given := make(map[string]model.Ask, len(asks))
@@ -258,34 +210,6 @@ func asksByID(asks []model.Ask) map[string]model.Ask {
 		given[ask.ID] = ask
 	}
 	return given
-}
-
-// SettleRestoredDocument marks the document artifactID owing a settlement, in the transaction ctx
-// joined (errUnjoined otherwise), and arms that settlement once the transaction commits
-// (Ledger.Commit), as SettleCopiesOf arms a copy's. The restore of a deleted document calls it
-// (api.restoreArtifact). A settlement of a deleted document ends without a word and keeps its
-// pending row (settlement.documentRemoved), so the settlement that row names - an edit a person
-// typed before the delete that no settlement saved - runs once the restore has committed, and the
-// edit is in the document's next version. A document that owed none settles all the same, so its
-// blocks show each ask as the restore leaves it, and a copy it holds of another document's ask
-// shows that ask as it now stands, which no settlement of copies wrote while the document was
-// deleted (owedCopiesQuery). A settlement that finds nothing to change writes no version.
-//
-// The mark sets marked_at to now and leaves the latest edit source and the latest person sender a
-// standing row names as they are, as owedCopiesOf's mark does, and it is queued for the write phase
-// (markSettlementPending). Its caller holds the document owner's lock and its room's, which every
-// settlement of the document takes before it reads or deletes the row.
-func (s *Service) SettleRestoredDocument(ctx context.Context, artifactID string) error {
-	tx, joined := txFromContext(ctx)
-	if !joined {
-		return errUnjoined
-	}
-	if err := markSettlementPending(ctx, tx, []string{artifactID}, nil, false, true, nil, false); err != nil {
-		return err
-	}
-	ledger := ledgerFrom(ctx)
-	ledger.owedSettlements = append(ledger.owedSettlements, artifactID)
-	return nil
 }
 
 // writeDocumentAskStates is WriteIssueAskStates for one document, artifactID, in one live write,
@@ -352,9 +276,9 @@ func (s *Service) writeDocumentAskStates(
 // whose rows the table still reads withdrawn); and one that is the block document of an ask a
 // settlement retracted. The retraction is settlementRetraction's rule in SQL, read off the stored
 // resolution: kind "retracted", and an actor $2 (kind) and $3 (id) or a reason that opens with $4
-// (SettlementActor, SettlementRetractionReason), so the two change together. A deleted document is
-// left out, as issueDocumentIDs leaves it out: no settlement of it runs, and its restore marks the
-// settlement it owes (SettleRestoredDocument).
+// (SettlementActor, SettlementRetractionReason), so the two change together. A document marked
+// deleted is left out, as issueDocumentIDs leaves it out: no settlement of it runs, and no route of
+// this build restores it.
 const reopenOwedAskDocuments = `
 	select a.id::text from artifacts a
 	where a.issue_key = $1 and a.kind = 'doc'
@@ -447,11 +371,13 @@ func (s *Service) MarkReopenOwedAskDocuments(ctx context.Context, issueKey strin
 
 // ClosedIssueVersion is the latest version of one document of an issue that the issue's reopen
 // follows (ClosedIssueVersions): the version that the open approval request naming the document
-// moves to, and the version that an approval is carried to, in mover's name.
+// moves to, and the version that an approval is carried to, in mover's name, with the row it
+// stores (stored: its markdown and the schema version it declares, which admits that markdown
+// before any parse of it).
 type ClosedIssueVersion struct {
 	artifactID string
 	version    model.Version
-	markdown   string
+	stored     versions.Stored
 	mover      model.Actor
 }
 
@@ -568,7 +494,7 @@ func (s *Service) ClosedIssueVersions(ctx context.Context, issueKey string) ([]C
 			return nil, fmt.Errorf("read the updates of document %s after its latest version: %w", document.artifactID, err)
 		}
 		if !owed {
-			versions = append(versions, ClosedIssueVersion{artifactID: document.artifactID, version: latest.Version, markdown: latest.markdown, mover: mover})
+			versions = append(versions, ClosedIssueVersion{artifactID: document.artifactID, version: latest.Version, stored: latest.stored(), mover: mover})
 		}
 	}
 	return versions, nil
@@ -645,7 +571,10 @@ const dropSettledClosedEditSources = `
 	where a.id = kept.artifact_id and a.issue_key = $1 and a.kind = 'doc'
 		and not exists (select from doc_settlements_pending p where p.artifact_id = kept.artifact_id)`
 
-// followVersion is FollowClosedIssueVersions for one document's version.
+// followVersion is FollowClosedIssueVersions for one document's version. Each parse of the
+// version's stored markdown, the keep-turn rule's (changesAskAttributesAlone) and the carry's,
+// admits it first by the schema version it declares, so one that declares a version this build
+// does not read is refused as newer content (skipUnreadableVersion) before it is parsed.
 func (s *Service) followVersion(ctx context.Context, tx pgx.Tx, latest ClosedIssueVersion) error {
 	// A latest version the request does not name yet was written while the issue was closed,
 	// since every version written while it was open moved the request: by a settlement, or by a
@@ -653,7 +582,7 @@ func (s *Service) followVersion(ctx context.Context, tx pgx.Tx, latest ClosedIss
 	// a closed issue's version. No stored version says which wrote it, so the move reads it as a
 	// settlement's and keeps the person's turn where that settlement's own version write would
 	// have kept it.
-	if err := MoveApprovalAsk(ctx, tx, s.events, latest.artifactID, latest.version, latest.markdown, latest.mover, true, s.origins); err != nil {
+	if err := moveApprovalAsk(ctx, tx, s.events, latest.artifactID, latest.version, latest.stored, nil, latest.mover, nil, true, s.origins); err != nil {
 		return err
 	}
 	if err := refuseSecondCarry(ctx, tx, latest.artifactID); err != nil {
@@ -665,11 +594,11 @@ func (s *Service) followVersion(ctx context.Context, tx pgx.Tx, latest ClosedIss
 	}
 	// The answer carry reads the version's blocks from its tree, as the version's own write reads
 	// the live tree it rendered: the stored text's read-back is that tree.
-	tree, err := pmdoc.ParseRendering(latest.markdown)
+	tree, err := latest.stored.Tree()
 	if err != nil {
 		return skipUnreadableVersion(s.logger, latest.artifactID, latest.version.Number, err)
 	}
-	return s.carryStandingApproval(ctx, tx, latest.artifactID, latest.version.Number, renderedTree{tree: tree, markdown: latest.markdown}, *newest, decisionStepCases{}, eventSink(ctx))
+	return s.carryStandingApproval(ctx, tx, latest.artifactID, latest.version.Number, renderedTree{tree: tree, markdown: latest.stored.Text}, *newest, decisionStepCases{}, eventSink(ctx))
 }
 
 // issueAskStateWrites is what WriteIssueAskStates writes into one document of an issue, read off
@@ -995,7 +924,7 @@ const (
 //
 // It opens a transaction of its own for each settlement, which takes the issue's owner lock, so it
 // is refused inside a transaction: a joined context's, or, for a context the pool tracks, any
-// (store.ErrNestedAcquire).
+// (poolguard.ErrNestedAcquire).
 func (s *Service) SettleIssueDocuments(ctx context.Context, issueKey string) error {
 	if ledgerFrom(ctx).inTransaction() {
 		return errSettleJoined

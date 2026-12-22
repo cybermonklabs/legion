@@ -3,8 +3,8 @@
  *
  * How the counter reaches the built page: the dashboard the server serves is a Vite build, so no
  * hook of this suite is inside it. This rewrites every JavaScript asset the browser asks for as
- * it is served (`rewriteScripts`, `e2e/rewrite-scripts.ts`), turning each call of a parse
- * function into the same call through a counting property name:
+ * it is served (`context.route`), an `/assets/` file once for the whole worker (`keptRewrites`),
+ * turning each call of a parse function into the same call through a counting property name:
  *
  *   engine.parseMarkdown(markdown, softBreaks)  ->  engine[count("display")](markdown, softBreaks)
  *   editor.setMarkdown(markdown)                ->  editor[count("editor")](markdown)
@@ -23,12 +23,13 @@
  * `postMessage` of every worker built from the parse worker's own bundle: zero bodies posted is
  * zero parses in the worker, whether or not that bundle was rewritten too.
  *
- * `rewrittenParseCallSites` is how many call sites the rewrite replaced: a build that renames
- * them leaves it at zero, so a row that asserts it is above zero cannot pass vacuously.
+ * `rewrittenParseCallSites` is how many call sites the rewrite replaced in what a context's pages
+ * were served, a kept file's on each serve of it: a build that renames them leaves it at zero,
+ * so a row that asserts it is above zero cannot pass vacuously.
  */
 import type { BrowserContext, Page } from "@playwright/test";
 
-import { rewriteScripts } from "./rewrite-scripts";
+import { keptRewrites } from "./kept-assets";
 
 /** The parses one page made, by the engine that made them. */
 export interface ParseCounts {
@@ -63,18 +64,22 @@ const prelude =
   "};";
 
 /** `source` with every parse call site counted, and how many were rewritten. */
-function counted(source: string): { code: string; rewritten: number } {
-  let rewritten = 0;
+function counted(source: string): { code: string; sites: number } {
+  let sites = 0;
   const code = source.replace(/\.(parseMarkdown|setMarkdown)\(/g, (_match, name: string) => {
-    rewritten += 1;
+    sites += 1;
     const kind = name === "setMarkdown" ? "editor" : "display";
     return `[globalThis.__dispatchCountParse("${kind}")](`;
   });
-  return { code: rewritten === 0 ? source : `${prelude}\n${code}`, rewritten };
+  return { code: sites === 0 ? source : `${prelude}\n${code}`, sites };
 }
 
-/** How many call sites the rewrite has replaced so far in the assets each context was served. */
-const rewrittenCallSites = new WeakMap<BrowserContext, () => number>();
+/** How many call sites the rewrite replaced in the assets each context was served. */
+const rewrittenCallSites = new WeakMap<BrowserContext, number>();
+
+/** Each script a context's pages ask for, counted: an `/assets/` file once for the whole worker
+ *  and every context that asks for it after the first (`keptRewrites`). */
+const countedAsset = keptRewrites(counted);
 
 /**
  * Counts every markdown parse the pages of `context` make, from now on. Install it before the
@@ -110,12 +115,18 @@ export async function countParses(context: BrowserContext): Promise<void> {
       }
     };
   });
-  rewrittenCallSites.set(context, await rewriteScripts(context, counted));
+  await context.route(/\.js(\?|$)/, async (route) => {
+    const asset = await countedAsset(route);
+    // Every serve adds its file's call sites, the kept ones too: the count is of what this
+    // context's pages were served, whichever context's page fetched it first.
+    rewrittenCallSites.set(context, (rewrittenCallSites.get(context) ?? 0) + asset.sites);
+    await route.fulfill(asset.answer);
+  });
 }
 
 /** How many parse call sites `countParses` has rewritten for `context` so far. */
 export function rewrittenParseCallSites(context: BrowserContext): number {
-  return rewrittenCallSites.get(context)?.() ?? 0;
+  return rewrittenCallSites.get(context) ?? 0;
 }
 
 /** The parses `page` has made since it was opened. */

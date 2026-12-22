@@ -3,11 +3,13 @@ import {
   AGENT_STREAM_PROTOCOL,
   agentStreamControlSubject,
   agentSubject,
+  type Envelope,
+} from "@legion/contracts";
+import {
   buildFanoutCopyHeader,
   decodeEnvoyNativePosition,
   ENVOY_MAILBOXES_STREAM,
   ENVOY_POSITIONS_BUCKET,
-  type Envelope,
   type EnvoyNativePosition,
   envoyNativePositionKey,
   formatNatsTimeStamp,
@@ -19,7 +21,7 @@ import {
   sessionMailboxSubject,
   type TokenAnswer,
   tokenAnswerContextId,
-} from "@legion/contracts";
+} from "@legion/contracts/envoy-native";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { jetstreamManager } from "@nats-io/jetstream";
 import { Kvm } from "@nats-io/kv";

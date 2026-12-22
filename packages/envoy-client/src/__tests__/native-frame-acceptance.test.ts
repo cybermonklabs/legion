@@ -11,7 +11,7 @@ import {
   type NativeHeaders,
   SESSION_CONTEXTS_HEADER,
   sessionMailboxSubject,
-} from "@legion/contracts";
+} from "@legion/contracts/envoy-native";
 import { NOTIFICATIONS_STREAM } from "../../test/native/cluster";
 import {
   activate,

@@ -20,8 +20,8 @@ import (
 // names (the one the issue's own repository routes to, RouteDir; the controller's asked-for or
 // first owner), Dirs, each directory's Rendered files keyed by the directory's name under the
 // bundle root, and Pairs, the configured renames that route a request by repository. A
-// directory's name is a lowercased owner login (IsOwner) and nothing narrower, whose token is that
-// account's installation lease and reaches every repository it holds. A workflow role's every
+// directory's name is a lowercased owner login (IsOwner), whose token reaches that account's
+// installation. A workflow role's every
 // directory carries that lease at the role's own permissions, cut to what the installation is
 // granted and so read-only where it grants reads alone; a controller's bundle is the one made of
 // reading leases (appauth's GitHubCredential and ControllerCredential, INFRA-2543). The name

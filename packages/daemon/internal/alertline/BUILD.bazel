@@ -14,6 +14,7 @@ go_library(
 go_test(
     name = "alertline_test",
     srcs = ["alertline_test.go"],
+    deadline = 900,  # keep
     embed = [":alertline"],
     tags = ["x86_64"],
     deps = ["@org_golang_google_api//option"],

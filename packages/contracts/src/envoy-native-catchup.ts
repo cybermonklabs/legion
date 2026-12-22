@@ -1,20 +1,15 @@
+import { utf8Bytes } from "./dispatch-text-rules";
 import { gapDigest, gapRangeDigest } from "./envoy-native-digest";
 import {
   type FrameGap,
-  isStreamId,
   JSON_SEQUENCE_MAX,
   type NativeFrame,
   ROLE_GAP_KINDS,
   storedReadPageBudgetBytes,
 } from "./envoy-native-frames";
+import { RecordReader, readBody } from "./envoy-native-record-reader";
 import { isNativeSessionId, roleMailboxSubject } from "./envoy-native-subjects";
-import {
-  isRandomId,
-  isWholeNumber,
-  RANDOM_ID_HEX_LENGTH,
-  readNativeJson,
-  wholeNumberText,
-} from "./envoy-native-text";
+import { isRandomId, RANDOM_ID_HEX_LENGTH, wholeNumberText } from "./envoy-native-text";
 
 /**
  * The wire forms of two catch-up reads, the pieces of catch-up's tail check that this package
@@ -47,10 +42,11 @@ import {
  * The requests and answers are JSON in the rules of the context records: one object with no white
  * space and its fields in the order each encoder writes them, `v` (CATCHUP_FORM_VERSION) first; a
  * request id as 32 lowercase hexadecimal characters, 128 random bits; and each sequence a whole
- * number in decimal from 0 to JSON_SEQUENCE_MAX. Each decoder refuses, with an Error naming why,
- * text that `readNativeJson` refuses, a `v` other than CATCHUP_FORM_VERSION, a missing or unknown
- * field and a value of another form, and each encoder refuses what its decoder refuses, so no
- * writer sends a form a reader cannot read.
+ * number in decimal from 0 to JSON_SEQUENCE_MAX. Each decoder takes a form's bytes or its text and
+ * reads it with `RecordReader` (`envoy-native-record-reader.ts`), refusing, with an Error naming
+ * why, a body that is not UTF-8, text that `readNativeJson` refuses, a `v` other than
+ * CATCHUP_FORM_VERSION, a missing or unknown field and a value of another form, and each encoder
+ * refuses what its decoder refuses, so no writer sends a form a reader cannot read.
  */
 
 /** The version every request and answer here carries in its `v`. */
@@ -174,71 +170,8 @@ function refuse(what: string, reason: string): never {
   throw new Error(`${what}: ${reason}`);
 }
 
-function parse(what: string, text: string): unknown {
-  try {
-    return readNativeJson(text);
-  } catch (error) {
-    return refuse(what, `not JSON: ${(error as Error).message}`);
-  }
-}
-
-/** `value` as an object holding exactly the fields `names`. */
-function objectOf<K extends string>(
-  what: string,
-  value: unknown,
-  names: readonly K[]
-): Record<K, unknown> {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    refuse(what, "not a JSON object");
-  }
-  const fields = value as Record<string, unknown>;
-  for (const key of Object.keys(fields)) {
-    if (!(names as readonly string[]).includes(key)) refuse(what, `unknown field ${key}`);
-  }
-  for (const key of names) {
-    if (!(key in fields)) refuse(what, `missing field ${key}`);
-  }
-  return fields as Record<K, unknown>;
-}
-
-/** The fields `names` of the one JSON object `text` holds, with `v` at CATCHUP_FORM_VERSION. */
-function readForm<K extends string>(
-  what: string,
-  text: string,
-  names: readonly K[]
-): Record<K, unknown> {
-  const fields = objectOf(what, parse(what, text), names);
-  const version = (fields as Record<string, unknown>)["v"];
-  if (version !== CATCHUP_FORM_VERSION) refuse(what, `unknown version ${String(version)}`);
-  return fields;
-}
-
-/** A sequence field: a whole number from `least` to JSON_SEQUENCE_MAX. */
-function seqField(what: string, key: string, value: unknown, least = 0n): bigint {
-  if (!isWholeNumber(value, JSON_SEQUENCE_MAX) || BigInt(value) < least) {
-    refuse(what, `${key} is not a whole number from ${least} to ${JSON_SEQUENCE_MAX}`);
-  }
-  return BigInt(value);
-}
-
-function requestField(what: string, value: unknown): string {
-  if (typeof value !== "string" || !isRandomId(value)) {
-    refuse(what, "request is not 32 lowercase hexadecimal characters");
-  }
-  return value;
-}
-
-function sessionField(what: string, key: string, value: unknown): string {
-  if (typeof value !== "string" || !isNativeSessionId(value)) {
-    refuse(what, `${key} is not a session id of the native path`);
-  }
-  return value;
-}
-
-function textField(what: string, key: string, value: unknown): string {
-  if (typeof value !== "string") refuse(what, `${key} is not a string`);
-  return value;
-}
+/** A form's request id: 128 random bits. */
+const REQUEST_ID = "32 lowercase hexadecimal characters";
 
 /** A sequence as a form writes it, refused past JSON_SEQUENCE_MAX. */
 function seqText(value: bigint): string {
@@ -250,16 +183,14 @@ function jsonText(value: string): string {
   return JSON.stringify(value);
 }
 
-/** The entries `value` lists, each `{session, last_seq}` with `last_seq` at least `least`, no
+/** The entries `values` lists, each `{session, last_seq}` with `last_seq` at least `least`, no
  *  predecessor named twice. */
-function readEntries(what: string, value: unknown, least: bigint): PredecessorSeq[] {
-  if (!Array.isArray(value)) refuse(what, "not a JSON list");
+function readEntries(what: string, values: readonly unknown[], least: number): PredecessorSeq[] {
   const seen = new Set<string>();
-  return value.map((item: unknown, i) => {
-    const entry = `${what} entry ${i}`;
-    const fields = objectOf(entry, item, ENTRY_FIELDS);
-    const session = sessionField(entry, "session", fields.session);
-    const lastSeq = seqField(entry, "last_seq", fields.last_seq, least);
+  return values.map((item, i) => {
+    const entry = RecordReader.of(`${what} entry ${i}`, item).keys(ENTRY_FIELDS);
+    const session = entry.session("session");
+    const lastSeq = BigInt(entry.integer("last_seq", JSON_SEQUENCE_MAX, least));
     if (seen.has(session)) refuse(what, `predecessor ${session} is named twice`);
     seen.add(session);
     return { session, last_seq: lastSeq };
@@ -276,8 +207,10 @@ function entriesText(entries: readonly PredecessorSeq[]): string {
 /** Decodes a progress report, the JSON list a tail check's or an inherited-read request's
  *  PROGRESS_REPORT_FIELD holds: each entry a predecessor's session id and a `last_seq` of at least
  *  1, no predecessor named twice, and an empty list for a report of none. */
-export function decodeProgressReport(text: string): ProgressReport {
-  return readEntries(PROGRESS_REPORT, parse(PROGRESS_REPORT, text), 1n);
+export function decodeProgressReport(body: string | Uint8Array): ProgressReport {
+  const value = readBody(PROGRESS_REPORT, body);
+  if (!Array.isArray(value)) refuse(PROGRESS_REPORT, "not a JSON list");
+  return readEntries(PROGRESS_REPORT, value, 1);
 }
 
 /** Writes a progress report, the bytes `native.EncodeProgressReport` writes, refusing what
@@ -309,8 +242,8 @@ export function progressReportWithin(
 
 /** Decodes the tail check's predecessor answer, the JSON boolean its PREDECESSOR_MAIL_FIELD holds:
  *  true where a predecessor holds a copy that can reach N, so the library sends an inherited read. */
-export function decodePredecessorMail(text: string): PredecessorMail {
-  const value = parse(PREDECESSOR_MAIL, text);
+export function decodePredecessorMail(body: string | Uint8Array): PredecessorMail {
+  const value = readBody(PREDECESSOR_MAIL, body);
   if (typeof value !== "boolean") refuse(PREDECESSOR_MAIL, "not true or false");
   return value;
 }
@@ -322,16 +255,19 @@ export function encodePredecessorMail(held: PredecessorMail): string {
 
 /** Decodes an inherited-read request: its request id, its progress report (`decodeProgressReport`)
  *  and the predecessor it goes on from, null for a read from the start of N's chain. */
-export function decodeInheritedReadRequest(text: string): InheritedReadRequest {
-  const fields = readForm(INHERITED_READ_REQUEST, text, INHERITED_READ_REQUEST_FIELDS);
+export function decodeInheritedReadRequest(body: string | Uint8Array): InheritedReadRequest {
+  const reader = RecordReader.parse(INHERITED_READ_REQUEST, body).keys(
+    INHERITED_READ_REQUEST_FIELDS
+  );
+  reader.version(CATCHUP_FORM_VERSION);
   return {
-    request: requestField(INHERITED_READ_REQUEST, fields.request),
+    request: reader.matching("request", isRandomId, REQUEST_ID),
     progress: readEntries(
       `${INHERITED_READ_REQUEST} ${PROGRESS_REPORT_FIELD}`,
-      fields.progress,
-      1n
+      reader.array(PROGRESS_REPORT_FIELD),
+      1
     ),
-    from: fields.from === null ? null : sessionField(INHERITED_READ_REQUEST, "from", fields.from),
+    from: reader.isNull("from") ? null : reader.session("from"),
   };
 }
 
@@ -348,15 +284,16 @@ export function encodeInheritedReadRequest(request: InheritedReadRequest): strin
 /** Decodes an inherited read's answer. It refuses a predecessor covered twice, a `next` that the
  *  answer also covers, and a `next` beside no covered predecessor, since every page covers at least
  *  one. */
-export function decodeInheritedReadAnswer(text: string): InheritedReadAnswer {
-  const fields = readForm(INHERITED_READ_ANSWER, text, INHERITED_READ_ANSWER_FIELDS);
-  const request = requestField(INHERITED_READ_ANSWER, fields.request);
-  const covered = readEntries(`${INHERITED_READ_ANSWER} covered`, fields.covered, 0n);
-  if (fields.next === null) return { request, covered, next: null };
-  const next = sessionField(INHERITED_READ_ANSWER, "next", fields.next);
-  if (covered.length === 0) refuse(INHERITED_READ_ANSWER, "next beside no covered predecessor");
+export function decodeInheritedReadAnswer(body: string | Uint8Array): InheritedReadAnswer {
+  const reader = RecordReader.parse(INHERITED_READ_ANSWER, body).keys(INHERITED_READ_ANSWER_FIELDS);
+  reader.version(CATCHUP_FORM_VERSION);
+  const request = reader.matching("request", isRandomId, REQUEST_ID);
+  const covered = readEntries(`${INHERITED_READ_ANSWER} covered`, reader.array("covered"), 0);
+  if (reader.isNull("next")) return { request, covered, next: null };
+  const next = reader.session("next");
+  if (covered.length === 0) reader.fail("next beside no covered predecessor");
   if (covered.some((entry) => entry.session === next)) {
-    refuse(INHERITED_READ_ANSWER, `next ${next} is a covered predecessor`);
+    reader.fail(`next ${next} is a covered predecessor`);
   }
   return { request, covered, next };
 }
@@ -371,14 +308,17 @@ export function encodeInheritedReadAnswer(answer: InheritedReadAnswer): string {
   return text;
 }
 
-/** An answer's bytes beside its entries, the commas between them and its `next`'s value. */
-const ANSWER_FIXED_BYTES =
-  `{"v":${CATCHUP_FORM_VERSION},"request":"","covered":[],"next":}`.length + RANDOM_ID_HEX_LENGTH;
+/** The request id of the answer `inheritedReadPageTake` measures: every request id is
+ *  RANDOM_ID_HEX_LENGTH lowercase hexadecimal characters, which JSON writes as they are, so any one
+ *  gives an answer its size. The Go twin measures with the same id. */
+const INHERITED_READ_PAGE_REQUEST = "0".repeat(RANDOM_ID_HEX_LENGTH);
 
 /**
- * The number of predecessor entries one answer takes, in chain order. It counts their exact
- * encoded bytes, including the continuation, against `storedReadPageBudgetBytes(sourceLimit)`.
- * The first entry that would exceed that budget belongs to the next page.
+ * The number of predecessor entries one answer takes, in chain order: the most whose answer, as
+ * `encodeInheritedReadAnswer` writes it with the first predecessor left out as its `next`, fits
+ * `storedReadPageBudgetBytes(sourceLimit)`. The first entry that would pass that budget belongs to
+ * the next page. An answer grows with each entry it covers, so a search by doubling and then
+ * halving finds the count, encoding O(k log k) entries for a page of k.
  */
 export function inheritedReadPageTake(
   predecessors: readonly PredecessorSeq[],
@@ -387,26 +327,36 @@ export function inheritedReadPageTake(
   const budget = storedReadPageBudgetBytes(sourceLimit);
   const seen = new Set<string>();
   for (const entry of predecessors) {
-    sessionField(INHERITED_READ_PAGE, "session", entry.session);
+    if (!isNativeSessionId(entry.session)) {
+      refuse(INHERITED_READ_PAGE, "session is not a session id of the native path");
+    }
     seqText(entry.last_seq);
     if (seen.has(entry.session)) refuse(INHERITED_READ_PAGE, "a predecessor is named twice");
     seen.add(entry.session);
   }
-  let used = ANSWER_FIXED_BYTES;
-  let taken = 0;
-  for (const entry of predecessors) {
-    const bytes =
-      `{"session":"","last_seq":}`.length +
-      entry.session.length +
-      entry.last_seq.toString().length +
-      (taken === 0 ? 0 : 1);
-    const nextEntry = predecessors[taken + 1];
-    const next = nextEntry === undefined ? "null".length : nextEntry.session.length + 2;
-    if (used + bytes + next > budget) break;
-    used += bytes;
-    taken++;
+  const fits = (taken: number): boolean =>
+    utf8Bytes(
+      encodeInheritedReadAnswer({
+        request: INHERITED_READ_PAGE_REQUEST,
+        covered: predecessors.slice(0, taken),
+        next: predecessors[taken]?.session ?? null,
+      })
+    ) <= budget;
+  let fitting = 0;
+  let past = predecessors.length + 1;
+  for (let taken = 1; taken < past; taken *= 2) {
+    if (!fits(taken)) {
+      past = taken;
+      break;
+    }
+    fitting = taken;
   }
-  return taken;
+  while (past - fitting > 1) {
+    const taken = fitting + Math.floor((past - fitting) / 2);
+    if (fits(taken)) fitting = taken;
+    else past = taken;
+  }
+  return fitting;
 }
 
 /** Builds one inherited-read answer within R5's stored-read page budget. The next request starts
@@ -416,7 +366,7 @@ export function buildInheritedReadAnswer(
   predecessors: readonly PredecessorSeq[],
   sourceLimit: number
 ): InheritedReadAnswer {
-  requestField(INHERITED_READ_ANSWER, request);
+  if (!isRandomId(request)) refuse(INHERITED_READ_ANSWER, `request is not ${REQUEST_ID}`);
   const taken = inheritedReadPageTake(predecessors, sourceLimit);
   return {
     request,
@@ -451,22 +401,18 @@ export function acceptFrameMailbox(frame: NativeFrame, context: FrameAcceptanceC
 
 /** Decodes an ordered role catch-up request. It refuses a project that is neither a project key
  *  nor NO_PROJECT, and a role that is not one subject token, as `roleMailboxSubject` does. */
-export function decodeRoleCatchupRequest(text: string): RoleCatchupRequest {
-  const fields = readForm(ROLE_CATCHUP_REQUEST, text, ROLE_CATCHUP_REQUEST_FIELDS);
-  const request = requestField(ROLE_CATCHUP_REQUEST, fields.request);
-  const project = textField(ROLE_CATCHUP_REQUEST, "project", fields.project);
-  const role = textField(ROLE_CATCHUP_REQUEST, "role", fields.role);
+export function decodeRoleCatchupRequest(body: string | Uint8Array): RoleCatchupRequest {
+  const reader = RecordReader.parse(ROLE_CATCHUP_REQUEST, body).keys(ROLE_CATCHUP_REQUEST_FIELDS);
+  reader.version(CATCHUP_FORM_VERSION);
+  const request = reader.matching("request", isRandomId, REQUEST_ID);
+  const project = reader.string("project");
+  const role = reader.string("role");
   try {
     roleMailboxSubject(project, role);
   } catch (error) {
-    refuse(ROLE_CATCHUP_REQUEST, `names no role mailbox: ${(error as Error).message}`);
+    reader.fail(`names no role mailbox: ${(error as Error).message}`);
   }
-  return {
-    request,
-    project,
-    role,
-    position: seqField(ROLE_CATCHUP_REQUEST, "position", fields.position),
-  };
+  return { request, project, role, position: BigInt(reader.integer("position")) };
 }
 
 /** Writes an ordered role catch-up request, fields in this order: `v`, `request`, `project`, `role`
@@ -482,19 +428,11 @@ export function encodeRoleCatchupRequest(request: RoleCatchupRequest): string {
 /** One gap of a role catch-up answer: a scalar gap `{kind, covered_seq}` of a covered sequence of
  *  at least 1, or a retention descriptor's gap `{kind, from, through}`, its kind `retention` and
  *  0 ≤ `from` < `through`, each with its digest over the role mailbox and the stream identity. */
-function readRoleGap(what: string, value: unknown, subject: string, streamId: string): FrameGap {
-  const kindOf = (fields: { kind: unknown }) => {
-    if (!(ROLE_GAP_KINDS as readonly unknown[]).includes(fields.kind)) {
-      refuse(what, `kind ${JSON.stringify(fields.kind)} is none of ${ROLE_GAP_KINDS.join(", ")}`);
-    }
-    return fields.kind as (typeof ROLE_GAP_KINDS)[number];
-  };
-  const isRange =
-    typeof value === "object" && value !== null && ("from" in value || "through" in value);
-  if (!isRange) {
-    const fields = objectOf(what, value, SCALAR_GAP_FIELDS);
-    const kind = kindOf(fields);
-    const covered = seqField(what, "covered_seq", fields.covered_seq, 1n);
+function readRoleGap(gap: RecordReader, subject: string, streamId: string): FrameGap {
+  const kind = gap.oneOf("kind", ROLE_GAP_KINDS);
+  if (!gap.has("from") && !gap.has("through")) {
+    gap.keys(SCALAR_GAP_FIELDS);
+    const covered = BigInt(gap.integer("covered_seq", JSON_SEQUENCE_MAX, 1));
     return {
       kind,
       form: "scalar",
@@ -502,12 +440,11 @@ function readRoleGap(what: string, value: unknown, subject: string, streamId: st
       digest: gapDigest(subject, streamId, covered),
     };
   }
-  const fields = objectOf(what, value, RANGE_GAP_FIELDS);
-  const kind = kindOf(fields);
-  if (kind !== "retention") refuse(what, `a ${kind} gap has no range form`);
-  const from = seqField(what, "from", fields.from);
-  const through = seqField(what, "through", fields.through);
-  if (from >= through) refuse(what, `the interval (${from}, ${through}] is empty`);
+  gap.keys(RANGE_GAP_FIELDS);
+  const from = BigInt(gap.integer("from"));
+  const through = BigInt(gap.integer("through"));
+  if (kind !== "retention") gap.fail(`a ${kind} gap has no range form`);
+  if (from >= through) gap.fail(`the interval (${from}, ${through}] is empty`);
   return {
     kind,
     form: "range",
@@ -525,23 +462,23 @@ function readRoleGap(what: string, value: unknown, subject: string, streamId: st
  * is the range form with the range digest `gapRangeDigest` computes, never a scalar gap.
  */
 export function decodeRoleCatchupAnswer(
-  text: string,
+  body: string | Uint8Array,
   request: RoleCatchupRequest
 ): RoleCatchupAnswer {
   const subject = roleMailboxSubject(request.project, request.role);
-  const fields = readForm(ROLE_CATCHUP_ANSWER, text, ROLE_CATCHUP_ANSWER_FIELDS);
-  if (fields.request !== request.request) {
-    refuse(ROLE_CATCHUP_ANSWER, `request ${JSON.stringify(fields.request)} is not the request's`);
+  const reader = RecordReader.parse(ROLE_CATCHUP_ANSWER, body).keys(ROLE_CATCHUP_ANSWER_FIELDS);
+  reader.version(CATCHUP_FORM_VERSION);
+  reader.matching("request", (id) => id === request.request, `the request's id ${request.request}`);
+  const streamId = reader.streamIdentity("mailbox_stream_id");
+  const lastSeq = BigInt(reader.integer("last_seq"));
+  if (lastSeq < request.position) {
+    reader.fail(`last_seq ${lastSeq} is below the requested position ${request.position}`);
   }
-  if (typeof fields.mailbox_stream_id !== "string" || !isStreamId(fields.mailbox_stream_id)) {
-    refuse(ROLE_CATCHUP_ANSWER, "mailbox_stream_id is no stream identity");
-  }
-  const streamId = fields.mailbox_stream_id;
-  const lastSeq = seqField(ROLE_CATCHUP_ANSWER, "last_seq", fields.last_seq, request.position);
-  if (!Array.isArray(fields.gaps)) refuse(ROLE_CATCHUP_ANSWER, "gaps is not a JSON list");
-  const gaps = fields.gaps.map((gap: unknown, i) =>
-    readRoleGap(`${ROLE_CATCHUP_ANSWER} gap ${i}`, gap, subject, streamId)
-  );
+  const gaps = reader
+    .array("gaps")
+    .map((gap, i) =>
+      readRoleGap(RecordReader.of(`${ROLE_CATCHUP_ANSWER} gap ${i}`, gap), subject, streamId)
+    );
   return { request: request.request, mailbox_stream_id: streamId, last_seq: lastSeq, gaps };
 }
 

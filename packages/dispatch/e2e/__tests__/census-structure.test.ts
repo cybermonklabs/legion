@@ -49,8 +49,41 @@ async function census(
   names: readonly string[]
 ): Promise<{ code: number; lines: string[] }> {
   const lines: string[] = [];
-  const code = await runCensus(groups, root, names, (line) => lines.push(line));
+  const code = await runCensus(groups, root, names, { print: (line) => lines.push(line) });
   return { code, lines: lines.map((line) => line.replaceAll(root, "<repo>")) };
+}
+
+/** A group file named `name`, scoped or not, whose run counts each prefix its options hand it. */
+function pathsGroup(name: string, scoped: boolean): string {
+  return (
+    `export default {\n  name: ${JSON.stringify(name)},\n  scoped: ${scoped},\n` +
+    "  async run(_root, options) {\n" +
+    '    const counts = Object.fromEntries(options.paths.map((path) => ["path " + path, 1]));\n' +
+    "    return { filesRead: 1, hits: [], counts };\n  },\n};\n"
+  );
+}
+
+/** A directory of the group files `scoped` and `plain`, made by `pathsGroup`. */
+function pathsDirectory(): string {
+  const groupsDirectory = join(scratch(), "groups");
+  mkdirSync(groupsDirectory);
+  writeFileSync(join(groupsDirectory, "scoped.ts"), pathsGroup("scoped", true));
+  writeFileSync(join(groupsDirectory, "plain.ts"), pathsGroup("plain", false));
+  return groupsDirectory;
+}
+
+/** The runner over `groups` with the flags `names` and the prefixes `paths`. */
+async function scopedCensus(
+  groups: string,
+  names: readonly string[],
+  paths: readonly string[]
+): Promise<{ code: number; lines: string[] }> {
+  const lines: string[] = [];
+  const code = await runCensus(groups, "/repo", names, {
+    print: (line) => lines.push(line),
+    paths,
+  });
+  return { code, lines };
 }
 
 const clean = (filesRead: number, kind: string): CensusResult => ({
@@ -155,6 +188,44 @@ test("CS6: a group's hits, each a CensusHit, print their path and detail in thei
   });
 });
 
+test("CS8: --paths with no --group exits 2 naming the flag, and runs no group", async () => {
+  expect(await scopedCensus(pathsDirectory(), [], ["web/src/a/"])).toEqual({
+    code: 2,
+    lines: ["UNKNOWN: --paths takes exactly one --group, whose group is scoped; it names 0"],
+  });
+});
+
+test("CS9: --paths with a group that is not scoped exits 2 naming the flag and the group", async () => {
+  expect(await scopedCensus(pathsDirectory(), ["plain"], ["web/src/a/"])).toEqual({
+    code: 2,
+    lines: ["UNKNOWN: --paths takes a scoped group, and group plain is not scoped"],
+  });
+});
+
+test("CS10: --paths with two groups exits 2 naming the flag, and runs no group", async () => {
+  expect(await scopedCensus(pathsDirectory(), ["scoped", "plain"], ["web/src/a/"])).toEqual({
+    code: 2,
+    lines: ["UNKNOWN: --paths takes exactly one --group, whose group is scoped; it names 2"],
+  });
+});
+
+test("CS11: a scoped group gets each --paths prefix, and with no --paths every group runs with none", async () => {
+  const groups = pathsDirectory();
+  expect(await scopedCensus(groups, ["scoped"], ["web/src/a/", "web/src/b.ts"])).toEqual({
+    code: 0,
+    lines: [
+      "group scoped",
+      "files read: 1",
+      "count path web/src/a/: 1",
+      "count path web/src/b.ts: 1",
+    ],
+  });
+  expect(await scopedCensus(groups, [], [])).toEqual({
+    code: 0,
+    lines: ["group plain", "files read: 1", "group scoped", "files read: 1"],
+  });
+});
+
 /** The census command with the arguments `args`, run in the repository `repo`: its exit status
  *  and the lines it printed. It prints nothing on stderr. */
 async function command(
@@ -191,7 +262,9 @@ test(
     expect(groups?.split(", ")).toContain("names");
     const malformed = (fault: string) => ({
       code: 2,
-      lines: [`UNKNOWN: ${fault}; each argument is --group <name>, and the groups are: ${groups}`],
+      lines: [
+        `UNKNOWN: ${fault}; each argument is --group <name> or --paths <prefix>, and the groups are: ${groups}`,
+      ],
     });
     expect(await command(repo, ["--group", "names", "--group"])).toEqual(
       malformed("Option '--group <value>' argument missing")

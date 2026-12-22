@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // The stored-order check: whether a document's stored history replays. Folding its stored updates
@@ -235,18 +236,30 @@ func checkStoredOrderTx(ctx context.Context, tx pgx.Tx, artifactID string, since
 	if count == 0 {
 		return nil
 	}
-	return foldStoredOrder(ctx, tx, artifactID, since, at, report)
+	// Both the fold and its parked-prefix replays cut the same marked bytes from this snapshot.
+	cuts, err := readGuardedCuts(ctx, tx, artifactID, last)
+	if err != nil {
+		return err
+	}
+	return foldStoredOrder(ctx, tx, artifactID, since, at, cuts, report)
 }
+
+// storedVersionsRead reads document $1's versions in number order: each one's number, the update
+// it records, its date, the md5 of its text (versions.TextOf, the empty text for a version that
+// stores a file), that text's length in bytes (versions.DocumentSizeOf, 0 for a file's) and its
+// renderer version.
+var storedVersionsRead = `
+		select v.number, v.doc_update_version, v.created_at, md5(coalesce(` + versions.TextOf("v") + `, '')),
+		       coalesce(` + versions.DocumentSizeOf("v") + `, 0), v.renderer_version
+		from artifact_versions v where v.artifact_id = $1 order by v.number
+	`
 
 // readStoredVersions reads the document's versions in number order, each markdown as Postgres
 // hashes and measures it, so no document text leaves the database here: the markdown of a version
 // another renderer version wrote is read after the fold, and only where it differs from the fold's
 // render (judgeRespelledVersions).
 func readStoredVersions(ctx context.Context, tx pgx.Tx, artifactID string) ([]storedVersion, error) {
-	rows, err := tx.Query(ctx, `
-		select number, doc_update_version, created_at, md5(coalesce(markdown, '')), octet_length(coalesce(markdown, '')), renderer_version
-		from artifact_versions where artifact_id = $1 order by number
-	`, artifactID)
+	rows, err := tx.Query(ctx, storedVersionsRead, artifactID)
 	if err != nil {
 		return nil, fmt.Errorf("read the document's versions: %w", err)
 	}
@@ -311,7 +324,7 @@ func renderStoredFold(doc *crdt.Doc) storedRender {
 // (judgeRespelledVersions), since the fold's read of the updates holds the transaction until then;
 // until then the fold keeps, by that version's number, the sum of the render it was compared with
 // (pmdoc.RenderingSum), not the render, which is as large as the document.
-func foldStoredOrder(ctx context.Context, tx pgx.Tx, artifactID string, since time.Time, at map[int64][]storedVersion, report *StoredOrderReport) error {
+func foldStoredOrder(ctx context.Context, tx pgx.Tx, artifactID string, since time.Time, at map[int64][]storedVersion, cuts *guardedCuts, report *StoredOrderReport) error {
 	rows, err := tx.Query(ctx, `
 		select version, update, content_changed, created_at from doc_updates where artifact_id = $1 order by version
 	`, artifactID)
@@ -320,6 +333,15 @@ func foldStoredOrder(ctx context.Context, tx pgx.Tx, artifactID string, since ti
 	}
 	defer rows.Close()
 	doc := newDocumentCopy()
+	defer doc.Destroy()
+	var guardedIDs *crdt.IDSet
+	var refusedGuarded map[crdt.ClientID]uint64
+	doc.OnGuardedRefused(func(items []crdt.ID, _ error) {
+		if refusedGuarded == nil {
+			refusedGuarded = make(map[crdt.ClientID]uint64)
+		}
+		lowerRefusedClocks(refusedGuarded, items)
+	})
 	// previous is the fold's render before the row being read, valid while rendered says so: a row
 	// folded unchecked is rendered only when a version records it, so a check over the rows after
 	// a since time does not render every row before it.
@@ -341,8 +363,23 @@ func foldStoredOrder(ctx context.Context, tx pgx.Tx, artifactID string, since ti
 		if checked && !rendered {
 			previous = renderStoredFold(doc)
 		}
+		update, guarded, err := cuts.split(version, update)
+		if err != nil {
+			return err
+		}
+		if len(guarded) > 0 {
+			ids, err := crdt.ContentIDsFromUpdateV1(guarded)
+			if err != nil {
+				return fmt.Errorf("read guarded content at update %d: %w", version, err)
+			}
+			guardedIDs = crdt.MergeIDSets(guardedIDs, ids.Inserts)
+		}
 		if err := decodeStoredState(doc, update); err != nil {
 			report.Refused = fmt.Sprintf("update %d does not apply to the fold before it: %v", version, err)
+			return nil
+		}
+		if err := restoreGuardedScratch(doc, guarded); err != nil {
+			report.Refused = fmt.Sprintf("update %d's guarded part does not apply to the fold before it: %v", version, err)
 			return nil
 		}
 		now := doc.PendingStats()
@@ -355,6 +392,12 @@ func foldStoredOrder(ctx context.Context, tx pgx.Tx, artifactID string, since ti
 				return fmt.Errorf("read parked content at update %d: %w", version, err)
 			}
 			pending.Deletes = crdt.ExcludeIDSet(pending.Deletes, crdt.DeleteSetFromDoc(doc))
+		}
+		if now.Guarded > 0 {
+			if clocks == nil {
+				clocks = doc.StateVector()
+			}
+			pending.Inserts = crdt.MergeIDSets(pending.Inserts, unlandedGuardedIDs(guardedIDs, clocks, refusedGuarded))
 		}
 		recorded := at[version]
 		rendered = checked || len(recorded) > 0
@@ -378,7 +421,7 @@ func foldStoredOrder(ctx context.Context, tx pgx.Tx, artifactID string, since ti
 			if needed := addedParkedClocks(parked, pending); len(needed) > 0 {
 				waiting = append(waiting, &parkedRow{
 					mismatch: StoredOrderMismatch{
-						Kind: StoredOrderPending, Update: version, ParkedItems: now.Items, ParkedDeleteRanges: now.DeleteRanges,
+						Kind: StoredOrderPending, Update: version, ParkedItems: now.Items + now.Guarded, ParkedDeleteRanges: now.DeleteRanges,
 					},
 					needed: needed,
 				})
@@ -427,7 +470,26 @@ func foldStoredOrder(ctx context.Context, tx pgx.Tx, artifactID string, since ti
 	if len(resolved) == 0 {
 		return nil
 	}
-	return judgeParkedRows(ctx, tx, artifactID, resolved, report)
+	return judgeParkedRows(ctx, tx, artifactID, resolved, cuts, report)
+}
+
+// Guarded structs appear in no document encode. Track their clocks from the marked rows
+// instead, excluding integrated and refused suffixes, for the same awaiting-row diagnostic
+// ordinary pending structs receive. This changes no content-class comparison.
+func unlandedGuardedIDs(ids *crdt.IDSet, held crdt.StateVector, refused map[crdt.ClientID]uint64) *crdt.IDSet {
+	pending := crdt.NewIDSet()
+	for _, client := range ids.Clients() {
+		for _, span := range ids.Ranges(client) {
+			from, to := max(span.Clock, held[client]), span.Clock+span.Len
+			if clock, ok := refused[client]; ok {
+				to = min(to, clock)
+			}
+			if from < to {
+				pending.Add(client, from, to-from)
+			}
+		}
+	}
+	return pending
 }
 
 // addedParkedClocks records the ends of the newly parked runs. Extending a pending delete range
@@ -471,7 +533,7 @@ type parkedRow struct {
 // judgeParkedRows advances one shared prefix in omitted-version order. Each comparison copies
 // that prefix and replays only the omitted row's unresolved span, not the older history. Three
 // documents suffice regardless of how many rows wait; suffix work follows the unresolved spans.
-func judgeParkedRows(ctx context.Context, tx pgx.Tx, artifactID string, resolved []*parkedRow, report *StoredOrderReport) error {
+func judgeParkedRows(ctx context.Context, tx pgx.Tx, artifactID string, resolved []*parkedRow, cuts *guardedCuts, report *StoredOrderReport) error {
 	ordered := slices.Clone(resolved)
 	slices.SortFunc(ordered, func(a, b *parkedRow) int {
 		return cmp.Compare(a.mismatch.Update, b.mismatch.Update)
@@ -482,14 +544,17 @@ func judgeParkedRows(ctx context.Context, tx pgx.Tx, artifactID string, resolved
 	differs := make(map[*parkedRow]bool, len(resolved))
 	for _, row := range ordered {
 		before := row.mismatch.Update - 1
-		if err := replayStoredRange(ctx, tx, artifactID, through, before, func(_ int64, update []byte) error {
-			return decodeStoredState(prefix, update)
+		if err := replayStoredRange(ctx, tx, artifactID, through, before, cuts, func(_ int64, update, guarded []byte) error {
+			if err := decodeStoredState(prefix, update); err != nil {
+				return err
+			}
+			return restoreGuardedScratch(prefix, guarded)
 		}); err != nil {
 			return err
 		}
 		through = before
 		var err error
-		differs[row], err = compareParkedPrefix(ctx, tx, artifactID, prefix, row)
+		differs[row], err = compareParkedPrefix(ctx, tx, artifactID, prefix, row, cuts)
 		if err != nil {
 			return err
 		}
@@ -503,7 +568,7 @@ func judgeParkedRows(ctx context.Context, tx pgx.Tx, artifactID string, resolved
 	return nil
 }
 
-func compareParkedPrefix(ctx context.Context, tx pgx.Tx, artifactID string, prefix *crdt.Doc, omitted *parkedRow) (bool, error) {
+func compareParkedPrefix(ctx context.Context, tx pgx.Tx, artifactID string, prefix *crdt.Doc, omitted *parkedRow, cuts *guardedCuts) (bool, error) {
 	full, without := newDocumentCopy(), newDocumentCopy()
 	defer full.Destroy()
 	defer without.Destroy()
@@ -516,7 +581,7 @@ func compareParkedPrefix(ctx context.Context, tx pgx.Tx, artifactID string, pref
 		}
 	}
 	applies := true
-	err := replayStoredRange(ctx, tx, artifactID, omitted.mismatch.Update-1, omitted.through, func(version int64, update []byte) error {
+	err := replayStoredRange(ctx, tx, artifactID, omitted.mismatch.Update-1, omitted.through, cuts, func(version int64, update, guarded []byte) error {
 		var unsubscribe func()
 		if applies && version == omitted.mismatch.Update {
 			// OnUpdate carries only what integrated, not what parked. Earlier rows' parked
@@ -533,8 +598,15 @@ func compareParkedPrefix(ctx context.Context, tx pgx.Tx, artifactID string, pref
 		if err != nil {
 			return err
 		}
+		if err := restoreGuardedScratch(full, guarded); err != nil {
+			return err
+		}
 		if applies && version != omitted.mismatch.Update {
 			applies = decodeStoredState(without, update) == nil
+		}
+		if applies {
+			// Guarded parts are not the omitted row's ordinary parked content; both sides get them.
+			applies = restoreGuardedScratch(without, guarded) == nil
 		}
 		return nil
 	})
@@ -544,7 +616,7 @@ func compareParkedPrefix(ctx context.Context, tx pgx.Tx, artifactID string, pref
 	return !applies || !sameStoredState(without, full), nil
 }
 
-func replayStoredRange(ctx context.Context, tx pgx.Tx, artifactID string, after, through int64, apply func(int64, []byte) error) error {
+func replayStoredRange(ctx context.Context, tx pgx.Tx, artifactID string, after, through int64, cuts *guardedCuts, apply func(version int64, kept, guarded []byte) error) error {
 	if after >= through {
 		return nil
 	}
@@ -561,7 +633,11 @@ func replayStoredRange(ctx context.Context, tx pgx.Tx, artifactID string, after,
 		if err := rows.Scan(&version, &update); err != nil {
 			return fmt.Errorf("scan a stored document update: %w", err)
 		}
-		if err := apply(version, update); err != nil {
+		kept, guarded, err := cuts.split(version, update)
+		if err != nil {
+			return err
+		}
+		if err := apply(version, kept, guarded); err != nil {
 			return fmt.Errorf("replay the fold through update %d: %w", version, err)
 		}
 	}
@@ -622,14 +698,16 @@ func compareStoredVersion(version storedVersion, fold storedRender) (StoredOrder
 	return mismatch, mismatch.FoldMD5 != version.md5 || mismatch.FoldLength != version.length
 }
 
-// judgeRespelledVersions reads the markdown of each version respelled names, and of no other, and
-// takes out of the report the version mismatch of each whose markdown reads as the fold's render
-// it was compared with, whose sum respelled holds by the version's number: this build renders that
-// markdown again (renderAgain, as readsAs does), and the sum of what it renders is the fold's
-// (pmdoc.RenderingSum, the sum of what pmdoc.SameRendering compares), so the markdown is its
-// renderer's spelling of the fold's tree. The fold compares each version once, at the one update
-// it records, so a version gives at most one mismatch, which its kind and its version's number
-// name. Every other mismatch keeps its place.
+// judgeRespelledVersions reads the markdown of each version respelled names (versions.TextOf),
+// and of no other, and takes out of the report the version mismatch of each whose markdown reads
+// as the fold's render it was compared with, whose sum respelled holds by the version's number:
+// this build renders that markdown again (renderAgain, as readsAs does), and the sum of what it
+// renders is the fold's (pmdoc.RenderingSum, the sum of what pmdoc.SameRendering compares), so the
+// markdown is its renderer's spelling of the fold's tree. A version that declares a schema
+// version this build does not read (versions.Stored.Admit) is not rendered, as one holding an
+// element it does not know renders nothing, and its mismatch keeps its place. The fold compares
+// each version once, at the one update it records, so a version gives at most one mismatch, which
+// its kind and its version's number name. Every other mismatch keeps its place.
 func judgeRespelledVersions(ctx context.Context, tx pgx.Tx, artifactID string, respelled map[int][sha256.Size]byte, report *StoredOrderReport) error {
 	if len(respelled) == 0 {
 		return nil
@@ -639,7 +717,8 @@ func judgeRespelledVersions(ctx context.Context, tx pgx.Tx, artifactID string, r
 		numbers = append(numbers, number)
 	}
 	rows, err := tx.Query(ctx, `
-		select number, coalesce(markdown, '') from artifact_versions where artifact_id = $1 and number = any($2::int[])
+		select v.number, coalesce(`+versions.TextOf("v")+`, ''), coalesce(`+versions.SchemaVersionOf("v")+`, 0)
+		from artifact_versions v where v.artifact_id = $1 and v.number = any($2::int[])
 	`, artifactID, numbers)
 	if err != nil {
 		return fmt.Errorf("read the markdown of the document's versions another renderer wrote: %w", err)
@@ -647,13 +726,15 @@ func judgeRespelledVersions(ctx context.Context, tx pgx.Tx, artifactID string, r
 	defer rows.Close()
 	readsAsFold := make(map[int]bool, len(respelled))
 	for rows.Next() {
-		var number int
-		var markdown string
-		if err := rows.Scan(&number, &markdown); err != nil {
+		var version versions.Stored
+		if err := rows.Scan(&version.Number, &version.Text, &version.SchemaVersion); err != nil {
 			return fmt.Errorf("scan a document version's markdown: %w", err)
 		}
-		if again, rendered := renderAgain(markdown); rendered && pmdoc.RenderingSum(again) == respelled[number] {
-			readsAsFold[number] = true
+		if version.Admit() != nil {
+			continue
+		}
+		if again, rendered := renderAgain(version.Text); rendered && pmdoc.RenderingSum(again) == respelled[version.Number] {
+			readsAsFold[version.Number] = true
 		}
 	}
 	if err := rows.Err(); err != nil {

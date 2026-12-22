@@ -24,6 +24,7 @@ go_test(
     name = "roles_test",
     srcs = [
         "buckets_handshake_test.go",
+        "buckets_loss_test.go",
         "buckets_test.go",
         "forward_fence_test.go",
         "roles_test.go",

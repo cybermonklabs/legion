@@ -125,7 +125,9 @@ var (
 	roleGapKinds = []string{GapKindExpired, GapKindLost, GapKindRetention}
 	// catchupGapKinds are the kinds a catch-up answer's gap names.
 	catchupGapKinds = []string{GapKindRetention, GapKindStreamReplaced, GapKindExpired, GapKindLost}
-	receiptRefusals = []string{ReceiptRefusalOtherHolder, ReceiptRefusalOtherPair}
+	// coveredCopyStates are the states of a covered message's copy, in COVERED_COPY_STATES's order.
+	coveredCopyStates = []string{CoveredCopyPresent, CoveredCopyDeleted, CoveredCopyLost}
+	receiptRefusals   = []string{ReceiptRefusalOtherHolder, ReceiptRefusalOtherPair}
 )
 
 // The bounds of the native wire, each derived in src/envoy-native-frames.ts. SubjectMaxBytes is
@@ -154,6 +156,7 @@ const (
 	RepublishHeaderGrowthBytes         = 4206
 	SessionServiceFrameHeaderBaseBytes = 6742
 	RoleServiceFrameHeaderMaxBytes     = 10526
+	StoredReadItemFixedMaxBytes        = 24288
 	StoredReadPageMetadataMaxBytes     = 224
 	StoredReadPageMaxItems             = 100
 	StoredReadMaxWaitMs                = 30000
@@ -242,4 +245,4 @@ const (
 
 // streamIDPattern is STREAM_ID_PATTERN of src/envoy-native-frames.ts, the form of a mailbox or
 // source stream identity (ValidStreamID).
-var streamIDPattern = regexp.MustCompile("^[A-Za-z0-9._-]{1,64}$")
+var streamIDPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)

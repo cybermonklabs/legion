@@ -38,8 +38,8 @@ import { z } from "zod";
 // keeps it, records the session that takes the role, and hands the kept message over the moment
 // the claim is granted, as a card forwarded on the role's lane to the session's agent subject.
 // LEGION_TEST_OMP names the binary and LEGION_TEST_NATS_URL the NATS server, as in this package's
-// other real-binary tests. A run without both skips, except on GitHub Actions, where the
-// pi-legion job supplies both (GITHUB_ACTIONS, not CI: agent harnesses on the devbox export
+// other real-binary tests. A run without both skips, except on GitHub Actions, where ci.yaml's
+// test-x86_64 leg supplies both (GITHUB_ACTIONS, not CI: agent harnesses on the devbox export
 // CI=true).
 const omp = process.env.LEGION_TEST_OMP;
 const natsUrl = process.env.LEGION_TEST_NATS_URL;

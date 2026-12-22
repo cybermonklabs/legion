@@ -51,8 +51,8 @@ import { errors } from "@nats-io/nats-core";
 // LEGION_* environment against a stand-in daemon, real NATS, and no `--config` overlay and no
 // `async` or `bash` settings in the profile, so the pin's own `--mode rpc` defaults decide.
 // LEGION_TEST_OMP names the binary and LEGION_TEST_NATS_URL the NATS server, as in
-// controller-start-omp.test.ts. A run without both skips, except on GitHub Actions, where the
-// pi-legion job supplies both (`ompNatsGuard`). The message is published over the core NATS
+// controller-start-omp.test.ts. A run without both skips, except on GitHub Actions, where ci.yaml's
+// test-x86_64 leg supplies both (`ompNatsGuard`). The message is published over the core NATS
 // client protocol on a socket of the file's own (`natsRelay`).
 const { skip, setup } = ompNatsGuard();
 

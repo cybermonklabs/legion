@@ -1,11 +1,11 @@
 package bus
 
 import (
-	"context"
 	"errors"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A session whose consumer the server removed while its listener was down (an outside delete, the
@@ -18,6 +18,13 @@ import (
 // at the sequence after the resume point. The fresh mode must give the session the same: a
 // consumer the relay restart created at the record's safe start, below the resume point, hands the
 // session again the messages it had taken.
+//
+// Every call is made under the shared wait's context (testwait.Context), so no call ends at a bound
+// the code under it arms for a caller with no deadline, the fresh mode's five-second selection
+// store read among them, and a call that sent nothing because the session consumers' client read
+// its connection down, which a loaded runner can read for a connection that is up
+// (connForRequest), is made again once the connection is back (madeAgainOnceBack). A call the
+// server answered is the row's verdict, whatever it took.
 func TestARemovedSessionConsumerAfterARestartHandsNothingAtOrBelowTheResumePoint(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []string{"fixed", "fresh"} {
@@ -30,7 +37,7 @@ func TestARemovedSessionConsumerAfterARestartHandsNothingAtOrBelowTheResumePoint
 			} else {
 				owner, consumers = sessionConsumersOnStream(t)
 			}
-			ctx := context.Background()
+			ctx := testwait.Context(t)
 			session := "ses_resume_restart_" + mode
 			agent := contracts.LegacyAgentSubject(session)
 			filters := []string{agent}
@@ -38,8 +45,11 @@ func TestARemovedSessionConsumerAfterARestartHandsNothingAtOrBelowTheResumePoint
 			for _, body := range []string{"one", "two", "three", "four", "five"} {
 				seqs = append(seqs, publishStored(t, owner, agent, body))
 			}
-			first, err := consumers.Ensure(ctx, session, filters, 0)
-			if err != nil || !first.Created {
+			var first SessionConsumerStart
+			if err := madeAgainOnceBack(ctx, func() (err error) {
+				first, err = consumers.Ensure(ctx, session, filters, 0)
+				return err
+			}); err != nil || !first.Created {
 				t.Fatalf("Ensure = %+v, %v; want the session's consumer created", first, err)
 			}
 			// The session takes and acknowledges the first three messages: its resume point is the
@@ -65,12 +75,19 @@ func TestARemovedSessionConsumerAfterARestartHandsNothingAtOrBelowTheResumePoint
 			seqs = append(seqs, publishStored(t, owner, agent, "six"), publishStored(t, owner, agent, "seven"))
 			// The restarted listener restarts the session's relay before the session registers: it
 			// finds no consumer and creates none, in either mode.
-			if start, err := consumers.RestartAtFloor(ctx, session, filters); !errors.Is(err, ErrSessionConsumerNotFound) {
+			var start SessionConsumerStart
+			if err := madeAgainOnceBack(ctx, func() (err error) {
+				start, err = consumers.RestartAtFloor(ctx, session, filters)
+				return err
+			}); !errors.Is(err, ErrSessionConsumerNotFound) {
 				t.Fatalf("the relay restart = %+v, %v; want ErrSessionConsumerNotFound and no consumer created", start, err)
 			}
 			// The session registers with its resume point on the stream's identity.
-			back, err := consumers.Ensure(ctx, session, filters, resume+1)
-			if err != nil {
+			var back SessionConsumerStart
+			if err := madeAgainOnceBack(ctx, func() (err error) {
+				back, err = consumers.Ensure(ctx, session, filters, resume+1)
+				return err
+			}); err != nil {
 				t.Fatalf("the registration with the resume point %d: %v", resume, err)
 			}
 			again := pullSessionNamed(t, consumers, session, back.Name)

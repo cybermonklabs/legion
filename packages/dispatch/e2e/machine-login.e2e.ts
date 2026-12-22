@@ -9,6 +9,7 @@ import {
   setSignIns,
 } from "./fake-broker-helpers";
 import { answerTo, keyedWrite } from "./keyed-writes";
+import { expectColumnFills } from "./layout-check";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser, withAlice } from "./users";
 
@@ -165,10 +166,9 @@ async function denyBoxApprove(browser: Browser, alice: Page): Promise<void> {
 // admit (NOT_APPROVER), so an approval that goes through is one Dispatch named alice on. The
 // reload at the end drops everything the page knew: the decision it shows afterwards can only
 // have come from the broker's own record.
-// The box-approve checks share this row to keep the pull-request lane inside its real-stack budget.
-// @pr: Sign-in and tokens: machine approval, box approval and refusal, and the resulting scope in Settings.
+// The box-approve checks share this row.
 // SLOW(>=2s): Two people use the machine-code page, with a reload and Settings reads to check broker state.
-test("the machine-login page finds a pending login by its typed code and Approve decides it on the broker @pr", async ({
+test("the machine-login page finds a pending login by its typed code and Approve decides it on the broker", async ({
   browser,
 }) => {
   await withAlice(browser, async (page) => {
@@ -176,6 +176,13 @@ test("the machine-login page finds a pending login by its typed code and Approve
 
     await page.goto("/credentials/machine");
     const code = page.getByLabel("Code shown on the machine");
+    // The lookup's error and the looked-up login draw only after a lookup, which no layout row's
+    // recording makes, so their width is read here.
+    await code.fill("zzzz9999");
+    await page.getByRole("button", { name: "Look up" }).click();
+    await expect(page.getByText("no pending machine login has this code")).toBeVisible();
+    await expectColumnFills(page);
+
     await code.fill(typedCode);
     await expect(code).toHaveValue("WXYZ-4321");
     await page.getByRole("button", { name: "Look up" }).click();
@@ -186,6 +193,7 @@ test("the machine-login page finds a pending login by its typed code and Approve
     await expect(
       page.getByText("Approving lets worker-7.example.com start agent sessions as you.")
     ).toBeVisible();
+    await expectColumnFills(page);
 
     await page.getByRole("button", { name: "Approve" }).click();
     await expect(
@@ -221,8 +229,7 @@ test("the machine-login page finds a pending login by its typed code and Approve
 // packages/envoy/internal/dispatch/cipher/client.go): a change at the broker reaches a
 // reloaded page within it, which is what `expect.poll` waits for here rather than a fixed sleep.
 // The row serves the grant again at the end, so it leaves the broker as it found it.
-// @pr: Sign-in and tokens: the machine-code page is served only while the broker serves the device grant.
-test("the machine-code page is served only while the broker serves the device grant @pr", async ({
+test("the machine-code page is served only while the broker serves the device grant", async ({
   browser,
 }) => {
   test.setTimeout(60_000);
@@ -259,8 +266,6 @@ test("the machine-code page is served only while the broker serves the device gr
   });
 });
 
-// This row carries no `@pr` tag: the pull-request lane's real-stack share is at its cap
-// (`realStackBudget`, e2e/__tests__/pull-request-lane.test.ts), so the full lane runs it.
 test("a Dispatch sign-in asking only issue-create offers and approves only Create issues", async ({
   page,
 }) => {

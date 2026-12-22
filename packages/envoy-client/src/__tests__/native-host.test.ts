@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { gapDigest, gapRangeDigest, type NativeHeaders } from "@legion/contracts";
+import { gapDigest, gapRangeDigest, type NativeHeaders } from "@legion/contracts/envoy-native";
 import {
   activatedMachine,
   IDENTITY_I,

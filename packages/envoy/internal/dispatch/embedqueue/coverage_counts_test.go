@@ -416,9 +416,9 @@ func deltaRows(t *testing.T, database *store.Store) int64 {
 	return rows
 }
 
-// requirePoolWriteKept is requireWriteKept for a write of this package that sends its one
-// statement on the pool itself (scanPending, claimRenewal.renew, commitEmbeddings, retryRows), so
-// that the test holds no transaction of it: each is one update of rows of embeddings, which writes
+// requirePoolWriteKept is requireWriteKept for a write of this package that sends its statements
+// on the pool itself (scanPending, claimRenewal.renew, commitEmbeddings, retryRows), so that the
+// test holds no transaction of them: each is an update of rows of embeddings, which writes
 // no other counted table, so the rows it changed are the rows it answers (run's answer), and the
 // delta rows it inserted are how many more search_coverage_deltas holds after it, since nothing in
 // the test folds or recounts. It answers those delta rows.
@@ -1746,9 +1746,9 @@ func requireBackoffWaits(t *testing.T, waits []time.Duration, drawn []float64) {
 // loop logs each failure at ERROR and waits after it the injected fraction of its bound, the first
 // bound 10 s and each later one twice the one before up to 10 minutes, never past them; no fold
 // runs while no fill has ended.
+//
+//nolint:paralleltest // it makes every fill fail (FailCoverageFillsForTest, a count the whole process reads) and swaps the default logger (logtest.SetDefault).
 func TestTheFillBacksOffExponentiallyWithFullJitter(t *testing.T) {
-	// Not parallel: it makes every fill fail (FailCoverageFillsForTest, a count the whole process
-	// reads) and swaps the default logger (logtest.SetDefault).
 	database := storetest.Open(t)
 	FailCoverageFillsForTest(1000)
 	t.Cleanup(func() { FailCoverageFillsForTest(0) })

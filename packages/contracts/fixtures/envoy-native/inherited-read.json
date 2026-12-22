@@ -1,5 +1,5 @@
 {
-  "description": "The inherited read's wire form (src/envoy-native-catchup.ts and native's catchup.go): progress reports (decodeProgressReport, encodeProgressReport) and their refusals, the heartbeat tail check's predecessor answer (decodePredecessorMail), inherited-read requests and answers and their refusals, whether a report keeps to the answer before it (progressReportWithin), the pages of a chain (inheritedReadPageTake) under the stored-read page budget, an inherited read's catch-up frames, which decodeFrame gives the predecessor's session and context, and the frame-acceptance check (acceptFrameMailbox) of a context with a pending inherited-read request. A sequence is a decimal string. A page vector's chain lists N's predecessors from the start of the chain, each with the last sequence a read of it sends; each read covers the next `taken` of them and its answer names the first it left out.",
+  "description": "The inherited read's wire form (src/envoy-native-catchup.ts and native's catchup.go): progress reports (decodeProgressReport, encodeProgressReport) and their refusals, the heartbeat tail check's predecessor answer (decodePredecessorMail), inherited-read requests and answers and their refusals, whether a report keeps to the answer before it (progressReportWithin), the pages of a chain (inheritedReadPageTake) under the stored-read page budget, an inherited read's catch-up frames, which decodeFrame gives the predecessor's session and context, and the frame-acceptance check (acceptFrameMailbox) of a context with a pending inherited-read request. A sequence is a decimal string. A page vector's chain lists N's predecessors from the start of the chain, each with the last sequence a read of it sends; each read covers the next `taken` of them and its answer names the first it left out. A refusal's splice puts raw bytes, which a JSON string cannot hold, in place of the first of its at, and its reason, where it has one, ends each decoder's refusal.",
   "progress_reports": [
     {
       "name": "a heartbeat tail check's progress report of two predecessors, each with the last sequence the library handled",
@@ -79,6 +79,12 @@
     {
       "name": "null",
       "encoded": "null"
+    },
+    {
+      "name": "a session id holding a byte that is not UTF-8",
+      "encoded": "[{\"session\":\"ses_pSPLICE\",\"last_seq\":17}]",
+      "splice": { "at": "SPLICE", "bytes": [255] },
+      "reason": "not UTF-8"
     }
   ],
   "predecessor_mail": [
@@ -113,6 +119,12 @@
     {
       "name": "a list",
       "encoded": "[true]"
+    },
+    {
+      "name": "true after a byte that is not UTF-8",
+      "encoded": "SPLICEtrue",
+      "splice": { "at": "SPLICE", "bytes": [255] },
+      "reason": "not UTF-8"
     }
   ],
   "requests": [
@@ -198,6 +210,12 @@
     {
       "name": "a field the request does not name",
       "encoded": "{\"v\":1,\"request\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"progress\":[],\"from\":null,\"next\":null}"
+    },
+    {
+      "name": "a from holding an encoded surrogate",
+      "encoded": "{\"v\":1,\"request\":\"1a2b3c4d5e6f708192a3b4c5d6e7f809\",\"progress\":[{\"session\":\"ses_p1\",\"last_seq\":17}],\"from\":\"ses_pSPLICE\"}",
+      "splice": { "at": "SPLICE", "bytes": [237, 160, 128] },
+      "reason": "not UTF-8"
     }
   ],
   "answers": [
@@ -293,6 +311,12 @@
     {
       "name": "a field the answer does not name",
       "encoded": "{\"v\":1,\"request\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"covered\":[],\"next\":null,\"progress\":[]}"
+    },
+    {
+      "name": "a next holding an overlong encoding",
+      "encoded": "{\"v\":1,\"request\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"covered\":[{\"session\":\"ses_p1\",\"last_seq\":17}],\"next\":\"ses_pSPLICE\"}",
+      "splice": { "at": "SPLICE", "bytes": [192, 178] },
+      "reason": "not UTF-8"
     }
   ],
   "within": [

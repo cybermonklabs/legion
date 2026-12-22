@@ -51,6 +51,15 @@ describe("EnvelopeSchema", () => {
     expectInvalidFields({ format: 0 }, ["format"]);
   });
 
+  // A higher format names the reader its body waits for, as decodeEnvelope and Go's EnvelopeFormat
+  // read it, so a whole format past Number.MAX_SAFE_INTEGER is one too; other integers stay safe.
+  test("takes a whole format past the safe integers, where issued_at stays a safe integer", () => {
+    for (const format of [2 ** 53, 1e30]) {
+      expect(EnvelopeSchema.safeParse(buildEnvelope({ format })).success).toBe(true);
+    }
+    expectInvalidFields({ issued_at: 2 ** 53 }, ["issued_at"]);
+  });
+
   test("accepts the envoy envelope shape", () => {
     const item = EnvelopeSchema.parse(buildEnvelope());
 

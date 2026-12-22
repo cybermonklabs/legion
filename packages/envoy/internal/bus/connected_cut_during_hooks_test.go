@@ -9,6 +9,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // connectedClearedWithin is how long Connected may go on reading up after the link was cut while
@@ -24,9 +25,9 @@ const connectedClearedWithin = time.Second
 // disconnect callback behind it: the client read connected for as long as the hooks ran, which a
 // deep review saw last 12.19 s after a cut. The client runs the hooks on a goroutine of its own
 // instead, so the callback returns at once and the cut's clear lands on the dispatcher behind it.
+//
+//nolint:paralleltest // Connected must read down within connectedClearedWithin (1 s) of the cut, a wall-clock bound.
 func TestConnectedReadsDownAtACutWhileTheReconnectHooksRun(t *testing.T) {
-	// Not parallel: Connected must read down within connectedClearedWithin (1 s) of the cut, a
-	// wall-clock bound.
 	_, uri := startNATS(t)
 	proxy := startRelayProxy(t, uri)
 	client, err := bus.ConnectOwningStream([]string{proxy.url()}, bus.WithName(t.Name()))
@@ -56,11 +57,10 @@ func TestConnectedReadsDownAtACutWhileTheReconnectHooksRun(t *testing.T) {
 	// The first cut: the relay forwards again at once, so nats.go reconnects in place and the
 	// reconnect's run of the hooks blocks in the hook above.
 	proxy.drop()
-	select {
-	case <-running:
-	case <-time.After(30 * time.Second):
-		t.Fatal("the reconnect hooks never ran after the reconnect")
-	}
+	// The hooks' first run is the row's setup, not what it asserts, so the wait for it is the
+	// shared wait, which gives up 30 s before the test binary's deadline and names what it waited
+	// for.
+	testwait.Receive(t, "the reconnect hooks to run after the reconnect", running)
 	if !client.Connected() {
 		t.Fatal("the client reads disconnected while the reconnect's hooks run on a live connection")
 	}

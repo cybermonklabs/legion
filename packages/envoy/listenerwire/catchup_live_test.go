@@ -631,9 +631,15 @@ func deref(s *string) string {
 // vectors refuse is refused inside the container.
 func TestEachCatchupContainerCarriesTheNativePiecesBytes(t *testing.T) {
 	t.Parallel()
+	// Splice holds raw bytes a refused row puts in place of the first At of its text: bytes that are
+	// not UTF-8, which a fixture's JSON string cannot hold.
 	type row struct {
 		Name    string `json:"name"`
 		Encoded string `json:"encoded"`
+		Splice  *struct {
+			At    string `json:"at"`
+			Bytes []byte `json:"bytes"`
+		} `json:"splice"`
 	}
 	var fixture struct {
 		ProgressReports         []row `json:"progress_reports"`
@@ -674,7 +680,11 @@ func TestEachCatchupContainerCarriesTheNativePiecesBytes(t *testing.T) {
 			}
 		}
 		for _, r := range c.refused {
-			if encoded, err := c.roundTrip([]byte(c.contain(r.Encoded))); err == nil {
+			text := []byte(c.contain(r.Encoded))
+			if r.Splice != nil {
+				text = bytes.Replace(text, []byte(r.Splice.At), r.Splice.Bytes, 1)
+			}
+			if encoded, err := c.roundTrip(text); err == nil {
 				t.Errorf("container %d, %s: the refused piece decodes, and encodes to %s", i, r.Name, encoded)
 			}
 		}

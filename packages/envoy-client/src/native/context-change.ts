@@ -11,7 +11,7 @@ import {
   encodeEnvoyContextManifest,
   encodeEnvoyContextPartRequest,
   envoyTopicDigest,
-} from "@legion/contracts";
+} from "@legion/contracts/envoy-native";
 import type { CatchupRequestBody, ContextChangeVerb } from "./catchup-client";
 
 /**

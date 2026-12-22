@@ -22,7 +22,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // minimalDeployment is the smallest legion.yaml that loads, under this package's own project
@@ -197,7 +199,7 @@ func seedPullRequest(t *testing.T, pool *pgxpool.Pool, issue string, number int,
 // measure reads are written through the daemon's own store, as the supervisor writes them.
 func claimStore(t *testing.T, pool *pgxpool.Pool) *store.Store {
 	t.Helper()
-	records, err := store.Open(context.Background(), pool.Config().ConnString())
+	records, err := testpg.OpenStore(context.Background(), pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -1215,6 +1217,11 @@ func TestAWaitByDesignIsNeverToldAsAStall(t *testing.T) {
 		freePool, freeAdmission := deadlockedProject(t, supervise.StateIdle, true)
 		freeSettled := settleMovements(t, freePool, deadAwaiting, deadParent, deadChild)
 		freeAdmission.now = func() time.Time { return freeSettled.Add(7 * time.Hour) }
+		// The engine reads the admission's clock, as in the daemon: the start the pass gives the
+		// child is then a movement at the measure's own moment, and the pass of the fresh read
+		// that follows the grant measures a tree that moved just now.
+		freeAdmission.engine = workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
+			Steps: config.DesignGate("").Steps(), Clock: freeAdmission.now}, nil, workflowtest.Core)
 
 		seedFixtureRank(t, freePool, freeAdmission)
 		tick(t, freePool, freeAdmission, "released-slot-moves-the-line")

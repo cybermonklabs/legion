@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -36,10 +37,17 @@ import (
 // anywhere, this one included. id is the row's own identity, which /api/v1 never answers and
 // /api/v2 answers beside edited_at as the position of a post's corrections (postCorrectionV2):
 // edited_at is clock_timestamp(), unique per post in no constraint, and the id breaks a tie.
+//
+// BodyTree is the ProseMirror tree Body is shown as, read in the body mode a comment's and a
+// message's body is read in (pmdoc.DisplayBody, displayTreeReader.body), present only for a
+// caller that sent `Dispatch-Trees: 1` and only for a body that is not empty. It stands on this
+// entry rather than on a read shape of its own because no event payload carries a kept body:
+// this entry is the history reads' alone.
 type postHistoryEntry struct {
-	Body     string      `json:"body"`
-	EditedBy model.Actor `json:"edited_by"`
-	EditedAt time.Time   `json:"edited_at"`
+	Body     string                   `json:"body"`
+	BodyTree displaymodel.DisplayTree `json:"body_tree,omitempty"`
+	EditedBy model.Actor              `json:"edited_by"`
+	EditedAt time.Time                `json:"edited_at"`
 	id       int64
 }
 
@@ -144,11 +152,11 @@ var errDeleteContended error = &apiError{
 // search trigger rewrites the row's vector once from the cleared body. A search of the present
 // ranks the post's search_items row, which the search items worker rewrites from the cleared body
 // only a tick after the delete commits, so it leaves out a post whose row stamps the delete
-// (searchBM25PostStands), and the deleted post stops matching a keyword search as the delete
+// (searchBM25OwnerFilter), and the deleted post stops matching a keyword search as the delete
 // commits. Each form of that update is one literal statement, so every column it sets is read
-// where it is written (api's TestNoProjectionRowIsWrittenWithoutTheStore): none
-// is a column a tuple of the store projects, since the anchor's quote key keeps the artifact its
-// anchored_to tuple names, so the clear writes no node and no tuple. (A delete that rejects a
+// where it is written (the code-rule analyzer projectionwrites): none is a column a tuple of the
+// store projects, since the anchor's quote key keeps the artifact its anchored_to tuple names, so
+// the clear writes no node and no tuple. (A delete that rejects a
 // pending insert suggestion also settles the document's version in its transaction, which writes
 // the document's block nodes and tuples: comment_delete.go.) The post's embedding
 // windows go in this transaction too (refs.TombstoneItem): the cleared body splits into no block,
@@ -348,6 +356,9 @@ func (s *server) getMessageHistory(w http.ResponseWriter, r *http.Request) {
 
 // writePostHistory answers the /api/v1 history read of the post the path's {id} names: one page of
 // contracts.PostHistoryPageLimit kept bodies, newest first, below ?before= where it names one.
+// Each kept body carries its display tree for a caller that sent the header and for no other,
+// read in the body mode every body is read in (displayTreeReader.body): a kept body is the body
+// the post showed before the write that replaced it, so it draws as that post drew it.
 func (s *server) writePostHistory(w http.ResponseWriter, r *http.Request, kind refs.ItemKind) {
 	before, err := parseOptionalRFC3339(r.URL.Query(), "before", time.Time{})
 	if err != nil {
@@ -363,6 +374,11 @@ func (s *server) writePostHistory(w http.ResponseWriter, r *http.Request, kind r
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+	for index := range read.Entries {
+		reader.body(&read.Entries[index].BodyTree, read.Entries[index].Body)
+	}
+	reader.resolve()
 	WriteJSON(w, http.StatusOK, read)
 }
 

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
@@ -43,9 +44,14 @@ const (
 // migrateBeforePullRequestRekey migrates st as main's daemon left it: through every embedded
 // migration but pullRequestRekeyMigration, nextChangeFollowsRepoMigration and
 // dropOutboxKindsMigration, so the store keeps pull_requests keyed by the issue and the branch,
-// has no issues.next_change_follows_repo and still holds outbox_kinds, and the daemon's boot
-// upgrades it by applying the three, in the order of their versions, whose versions schema_version
-// does not record.
+// has no issues.next_change_follows_repo and still holds outbox_kinds. It also skips this
+// release's stepRunsMigration, legacyReviewerRunsMigration, generationBoundsMigration,
+// signOffTimeMigration, noRoundCountMigration and ownerPlanSelectionMigration: main holds none of
+// them, the step-run fill reads pull_requests.merged_as_own, which the rekey adds, the generation
+// bounds check a column the step runs add, the sign-off moment is a column of a table they make,
+// main's writers still name the round counts, and the owner-plan selections read the runs'
+// generation and plan version, which the step runs add. The daemon's boot applies all nine in
+// version order, whose versions schema_version does not record.
 // It does not stop at the rekey's version: a version is the moment its author made the migration,
 // not the order main merged them in, and main holds migrations numbered above the rekey that a
 // store of main's records and this release's writers need (20261205154717's claims.starting_since,
@@ -60,7 +66,9 @@ func migrateBeforePullRequestRekey(t *testing.T, st *store.Store) {
 	widened := false
 	for _, migration := range all {
 		switch migration.Version {
-		case pullRequestRekeyMigration, nextChangeFollowsRepoMigration, dropOutboxKindsMigration:
+		case pullRequestRekeyMigration, nextChangeFollowsRepoMigration, dropOutboxKindsMigration, stepRunsMigration,
+			legacyReviewerRunsMigration, generationBoundsMigration, signOffTimeMigration, noRoundCountMigration,
+			ownerPlanSelectionMigration:
 			continue
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -216,11 +224,11 @@ func TestAClosedIssueIsNotReopenedByItsLinks(t *testing.T) {
 		func(r *stepRecordsRig, created createdIssue, _ string) bool {
 			linked := r.linkInDispatch(r.linkedNumber(), map[string]any{"status": "done"})
 			if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-				if err := r.records.PutIssue(ctx, tx, record.Issue{
+				if _, err := seedIssueAt(ctx, tx, r.records, record.Issue{
 					Key: r.key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: r.key, Project: r.cfg.Project,
 					Title: r.title, Phase: phase.Done, Generation: 1, Status: "done", DispatchStatus: "done",
 					Rank: created.Rank, LastDispatchSeq: linked.LastSeq, HandedOver: true,
-				}); err != nil {
+				}, phase.Done); err != nil {
 					return err
 				}
 				pr := stepRecordsPullRequest(r.key, r.number)
@@ -267,8 +275,9 @@ func TestAClosedIssueIsNotReopenedByItsLinks(t *testing.T) {
 // The fault it catches: a boot that looks at the task's branch alone or skips an issue whose
 // implementer has not handed off, under which the record lacks one or both pull requests, or
 // GitHub intake does not hear acme/deploy.
+//
+//nolint:paralleltest // it stops and starts a daemon over the scratch-Dispatch rig, which holds the boot, Dispatch's readiness (2 min) and each read of the record (stepRecordsWait) to fixed spans that the load of rigs running beside it can push it past.
 func TestTheSetIsFoundAgainAtBoot(t *testing.T) {
-	// Not parallel: it stops and starts a daemon over the scratch-Dispatch rig, which holds the boot, Dispatch's readiness (2 min) and each read of the record (stepRecordsWait) to fixed spans that the load of rigs running beside it can push it past.
 	r := newStepRecordsRigSeeded(t, newLiveProofOn(t, workflowNATS(t)), behindTheWebhookCheck(t, startScratchDispatchOn(t, scratchDispatchOptions{})), 1,
 		func(r *stepRecordsRig, created createdIssue, spec string) bool {
 			// Close the rig's default pull request on GitHub before the first boot so the record
@@ -276,7 +285,7 @@ func TestTheSetIsFoundAgainAtBoot(t *testing.T) {
 			r.github.closedUnmerged(r.number)
 			approved := 1
 			if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-				if err := r.records.PutIssue(ctx, tx, record.Issue{
+				if err := recordtest.WriteIssue(ctx, tx, r.records, record.Issue{
 					Key: r.key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: r.key, Project: r.cfg.Project,
 					Title: r.title, Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
 					Rank: created.Rank, LastDispatchSeq: created.LastSeq, HandedOver: true,
@@ -327,7 +336,7 @@ func TestTheSetIsFoundAgainAtBoot(t *testing.T) {
 	if got := linkedRow(t, r.st.Pool(), linkedDeploy, linked); got == nil || !got.Linked {
 		t.Errorf("%s#%d is %+v, want a pull request %s links", linkedDeploy, linked, got, r.key)
 	}
-	subject := "notifications.github." + strings.ReplaceAll(linkedDeploy, "/", ".") + ".>"
+	subject := "notifications.github." + strings.ReplaceAll(linkedDeploy, "/", ".") + ".pr.>"
 	var heard []string
 	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
 		heard = r.githubFilterSubjects()
@@ -337,8 +346,8 @@ func TestTheSetIsFoundAgainAtBoot(t *testing.T) {
 	}
 }
 
-// githubFilterSubjects is the subjects the daemon's GitHub consumer hears on the walk's broker, a
-// subject for each repository it hears.
+// githubFilterSubjects is the filter subjects of the daemon's GitHub consumer on the walk's broker:
+// for each repository it hears, a pair for each GitHub kind but ci.
 func (r *stepRecordsRig) githubFilterSubjects() []string {
 	r.t.Helper()
 	ctx := context.Background()

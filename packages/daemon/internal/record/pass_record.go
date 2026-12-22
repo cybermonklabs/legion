@@ -49,6 +49,9 @@ const (
 	// parent that stands in awaiting_children, which keeps no slot (NeedsSlot, admit's
 	// releaseSlots).
 	TakenChildrenWait SlotTakenReason = "children_wait"
+	// TakenDeclaredWait is the release for a wait of a started issue whose worker declared a wait
+	// that stands on its run, and that waits on no issue besides (admit's releaseSlotsForWaits).
+	TakenDeclaredWait SlotTakenReason = "declared_wait"
 	// TakenOutOfWork is the release of an issue out of the workflow: done, a Dispatch status the
 	// workflow does not run, or a tree that no longer runs (NeedsSlot, admit's releaseSlots).
 	TakenOutOfWork SlotTakenReason = "out_of_work"
@@ -69,12 +72,24 @@ const (
 	PassedCap SlotPassedReason = "cap"
 	// PassedWaits is a candidate that waits on another issue (blockers.LineWaitsOn).
 	PassedWaits SlotPassedReason = "waits"
+	// PassedDeclaredWait is a candidate whose worker's declared wait still stands
+	// (LineEntry.WaitingOn).
+	PassedDeclaredWait SlotPassedReason = "declared_wait"
 	// PassedHeldKey is the candidate a hold stopped the pass at: one the Dispatch consumer has
 	// still to catch up on, or one the boot's catch-up still holds.
 	PassedHeldKey SlotPassedReason = "held_key"
-	// PassedTreeCleanup is a queued root whose tree's cleanup, or another authority over its
-	// tree, has still to end before the tree can open.
+	// PassedTreeCleanup is a queued root whose tree's cleanup is reserved and has still to confirm
+	// before the tree can open its next epoch (treelifecycle.ErrCleanupReserved): a workflow tree's,
+	// or that of a tree the operator opened, once its close has reserved the cleanup; before that
+	// close the pass records PassedOperatorTree.
 	PassedTreeCleanup SlotPassedReason = "tree_cleanup"
+	// PassedOperatorTree is a queued root whose tree the operator holds: an operator spawn opened
+	// that tree under the root's key, and no close has reserved its cleanup yet
+	// (treelifecycle.ErrAuthorityHeld). The root waits for the operator's close of that tree and
+	// its confirmation, not for a slot or for a workflow tree's cleanup. Once the operator's close
+	// has reserved the cleanup, the pass meets treelifecycle.ErrCleanupReserved and records
+	// PassedTreeCleanup, though OperatorHoldsTree still answers true until the cleanup confirms.
+	PassedOperatorTree SlotPassedReason = "operator_tree"
 	// PassedNotResumable is an answered root that may not resume in its own session
 	// (workflow.Unresumable).
 	PassedNotResumable SlotPassedReason = "not_resumable"

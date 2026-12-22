@@ -982,19 +982,22 @@ const RULES: Record<string, (what: string, out: Fields) => void> = {
 };
 
 /**
- * The catch-up value of type `type` that JSON `text` holds. Throws for text its type refuses: not
- * one JSON value, a missing or malformed field, a value past its bound, an answer with neither or
- * both of result and refusal, a form its type does not allow, and for a record or a context value
- * a field it does not know, another protocol or `v`, or an encoding past its shape's bound.
+ * The catch-up value of type `type` that JSON `body` holds, as text or as bytes, which must be
+ * UTF-8. Throws for a body its type refuses: bytes that are not UTF-8, not one JSON value, a
+ * missing or malformed field, a value past its bound, an answer with neither or both of result and
+ * refusal, a form its type does not allow, and for a record or a context value a field it does not
+ * know, another protocol or `v`, or an encoding past its shape's bound.
  */
 export function decodeCatchup<K extends CatchupWireTypeName>(
   type: K,
-  text: string
+  body: string | Uint8Array
 ): CatchupWireTypes[K] {
   const shape: CatchupShape = CATCHUP_SHAPES[type];
-  if (shape.maxBytes !== undefined && utf8Bytes(text) > shape.maxBytes) {
+  const size = typeof body === "string" ? utf8Bytes(body) : body.length;
+  if (shape.maxBytes !== undefined && size > shape.maxBytes) {
     fail(type, `an encoding longer than ${shape.maxBytes} bytes`);
   }
+  const text = typeof body === "string" ? body : utf8Text(type, body);
   let value: unknown;
   try {
     value = readNativeJson(text);

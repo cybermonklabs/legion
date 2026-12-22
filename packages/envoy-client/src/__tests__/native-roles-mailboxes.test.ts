@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import type { RoleClaimAnswer } from "@legion/contracts";
 import {
   decodeRoleCatchupAnswer,
   encodeRoleCatchupAnswer,
@@ -8,8 +9,7 @@ import {
   gapRangeDigest,
   type NativeHeaders,
   type RoleCatchupRequest,
-  type RoleClaimAnswer,
-} from "@legion/contracts";
+} from "@legion/contracts/envoy-native";
 import { until } from "@legion/test-fixtures/wait";
 import { drivenClock } from "../../test/native/driven-clock";
 import {

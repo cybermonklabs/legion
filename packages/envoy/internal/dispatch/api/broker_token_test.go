@@ -9,6 +9,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,9 +19,11 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -32,8 +35,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -203,7 +209,15 @@ func liveDaemonToken(jkt string) ciphertoken.Introspection {
 	return token
 }
 
-// liveIssueCreateToken is the broker's answer for a marked project controller's own token:
+// liveDaemonTokenOf is the daemon token the broker grants for one named project's daemon.
+func liveDaemonTokenOf(jkt, key string) ciphertoken.Introspection {
+	token := liveNamedToken(jkt)
+	token.Session, token.Scope, token.Projects = legionDaemonSessionPrefix+key, ciphertoken.ScopeLegionStatus, []string{key}
+	return token
+}
+
+// liveIssueCreateToken is the broker's answer for the token of the pod
+// BROKER_EXCHANGE_ISSUE_CREATE_PODS names for its account, such as a project's controller pod:
 // ProjectScopeNamed for project under dynamic session, holding ScopeIssueCreate alone.
 func liveIssueCreateToken(jkt, project, session string) ciphertoken.Introspection {
 	token := liveNamedToken(jkt)
@@ -334,7 +348,7 @@ func stubBrokerTokens(t *testing.T, broker *ciphertokentest.StubBroker, options 
 			BrokerURL: broker.Server.URL,
 			Account:   ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", accountTokenFile(t, credentialTestAccountToken)),
 			Origins:   []string{testServerURL},
-			Replay:    store.NewDPoPProofs(database.Pool),
+			Replay:    dpopreplay.NewDPoPProofs(database.Pool),
 			// What Dispatch itself passes: the check keys its bucket on the address
 			// Dispatch's own proxy-trust rule reads, never one of its own, and serves a
 			// read-only token on the reads of its read class, a results token on the routes its
@@ -344,6 +358,10 @@ func stubBrokerTokens(t *testing.T, broker *ciphertokentest.StubBroker, options 
 			ServesReadOnly:    true,
 			ServesResults:     true,
 			ServesApproveOnly: true,
+			// The rig's tests read what the broker answers, not the five-second introspection
+			// bound, and a runner busy enough to stall the whole test binary holds the stub's
+			// answer past it.
+			WaitArm: testwait.BoundArm(t),
 		}
 		for _, option := range options {
 			option(&opts)
@@ -947,6 +965,285 @@ func TestBrokerTokenRefusalsEachHaveTheirOwnCode(t *testing.T) {
 	})
 }
 
+// proofStoreLine and brokerUnreachableLine are the two log lines a broker-token presentation that
+// was never judged writes (brokerTokenActor): Dispatch's own proof store's, and the broker's.
+const (
+	proofStoreLine        = `msg="dispatch: the DPoP proof store could not record a proof"`
+	brokerUnreachableLine = `msg="dispatch: the secrets broker could not be reached to check an access token"`
+)
+
+// failingProofStoreMessage is what failingProofStore's database says, which no log line repeats.
+const failingProofStoreMessage = "terminating connection due to administrator command"
+
+// failingProofStore is a DPoP replay store whose database refuses every spend: the primary ends
+// the statement's connection, as a primary that is going down does (SQLSTATE 57P01). It wraps the
+// refusal as dpopreplay.DPoPProofs wraps its own.
+type failingProofStore struct{}
+
+func (failingProofStore) CheckAndSetDPoPProofUsed(context.Context, string, string, string, string, string, time.Time) (bool, error) {
+	return false, fmt.Errorf("record DPoP proof: %w", &pgconn.PgError{Severity: "FATAL", Code: "57P01", Message: failingProofStoreMessage})
+}
+
+// blockingProofStore is a DPoP replay store that never answers: each spend says it arrived on
+// entered, then blocks until its context ends, and fails with that context's error.
+type blockingProofStore struct {
+	entered chan struct{}
+}
+
+func (s blockingProofStore) CheckAndSetDPoPProofUsed(ctx context.Context, _, _, _, _, _ string, _ time.Time) (bool, error) {
+	s.entered <- struct{}{}
+	<-ctx.Done()
+	return false, fmt.Errorf("record DPoP proof: %w", ctx.Err())
+}
+
+// countingProofStore is a DPoP replay store that records every proof as fresh and counts the
+// spends it was asked for.
+type countingProofStore struct {
+	asked *atomic.Int64
+}
+
+func (s countingProofStore) CheckAndSetDPoPProofUsed(context.Context, string, string, string, string, string, time.Time) (bool, error) {
+	s.asked.Add(1)
+	return false, nil
+}
+
+// requireProofStoreRefusal fails t unless response is the proof store's own refusal: 503
+// PROOF_STORE_UNAVAILABLE with Retry-After: 1, which asks the caller to come back in a second.
+func requireProofStoreRefusal(t *testing.T, response *httptest.ResponseRecorder) {
+	t.Helper()
+	refusal := decodeBody[refusalAnswer](t, response)
+	if response.Code != http.StatusServiceUnavailable || refusal.Code != apicode.ProofStoreUnavailable.Name() {
+		t.Fatalf("status=%d refusal=%+v, want 503 PROOF_STORE_UNAVAILABLE", response.Code, refusal)
+	}
+	if got := response.Header().Get("Retry-After"); got != "1" {
+		t.Fatalf("Retry-After = %q, want 1: nothing ran, and the caller is asked to come back", got)
+	}
+	if strings.Contains(refusal.Error, "broker") {
+		t.Fatalf("the proof store's refusal names the broker: %q", refusal.Error)
+	}
+}
+
+// A proof store that cannot record a live token's proof refuses the request 503
+// PROOF_STORE_UNAVAILABLE with Retry-After: 1, never as the broker's fault or as a
+// refusal of the token, and its one log line names the store and the failure's class alone: not
+// the broker, not the database's words and not the token.
+func TestAProofStoreThatFailsGets503ProofStoreUnavailable(t *testing.T) {
+	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
+	rig := newBrokerTokenRig(t, func(o *ciphertoken.Options) { o.Replay = failingProofStore{} })
+	caller := newBrokerCaller(t)
+	const access = "a-token-whose-proof-cannot-be-recorded"
+	rig.broker.Says(access, liveNamedToken(caller.jkt))
+	logged := captureLog(t)
+
+	response := rig.serve(caller.presenting(t, http.MethodGet, "/api/v1/whoami", access, nil))
+	requireProofStoreRefusal(t, response)
+	if rig.broker.Count() != 1 {
+		t.Fatalf("the broker was asked %d times, want once: its answer came before the spend", rig.broker.Count())
+	}
+	lines := logged.String()
+	if !strings.Contains(lines, proofStoreLine) || !strings.Contains(lines, `reason="sqlstate 57P01"`) {
+		t.Fatalf("the log holds no line naming the proof store with the failure's class:\n%s", lines)
+	}
+	for _, unwanted := range []string{brokerUnreachableLine, "secrets broker", failingProofStoreMessage, access} {
+		if strings.Contains(lines, unwanted) {
+			t.Fatalf("the log names %q, want the proof store's line and its class alone:\n%s", unwanted, lines)
+		}
+	}
+}
+
+// canceledTimeoutError stands for pgx's already-done error on a canceled context, which wraps
+// context.Canceled and also reports Timeout() == true (pgconn.Timeout).
+type canceledTimeoutError struct{}
+
+func (canceledTimeoutError) Error() string { return "context canceled" }
+func (canceledTimeoutError) Unwrap() error { return context.Canceled }
+func (canceledTimeoutError) Timeout() bool { return true }
+
+// proofStoreFault logs a canceled context as canceled even when pgconn reports it as a timeout,
+// and classifies timeouts, unreachable primaries, SQLSTATE refusals and other failures by name.
+func TestProofStoreFaultClassifiesCanceledBeforeTimeout(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"a canceled context", fmt.Errorf("record DPoP proof: %w", context.Canceled), "canceled"},
+		{"a canceled context pgconn reports as a timeout", fmt.Errorf("record DPoP proof: %w", canceledTimeoutError{}), "canceled"},
+		{"a deadline exceeded", fmt.Errorf("record DPoP proof: %w", context.DeadlineExceeded), "timeout"},
+		{"a connect error", fmt.Errorf("record DPoP proof: %w", &pgconn.ConnectError{}), "unreachable"},
+		{"a Postgres refusal", fmt.Errorf("record DPoP proof: %w", &pgconn.PgError{Code: "57P01"}), "sqlstate 57P01"},
+		{"any other error", errors.New("something else"), "failed"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if got := proofStoreFault(row.err); got != row.want {
+				t.Errorf("proofStoreFault(%v) = %q, want %q", row.err, got, row.want)
+			}
+		})
+	}
+}
+
+// A broker that cannot be reached is still the broker's fault, 503 BROKER_UNAVAILABLE, and its log
+// line names the broker: the proof store's refusal is only the residue the broker's check leaves,
+// and the store is never asked about a token the broker did not answer for.
+func TestABrokerThatCannotBeReachedStillGets503BrokerUnavailable(t *testing.T) {
+	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
+	refused := "http://" + testport.Refused(t)
+	asked := &atomic.Int64{}
+	rig := newBrokerTokenRig(t, func(o *ciphertoken.Options) {
+		o.BrokerURL = refused
+		o.Replay = countingProofStore{asked: asked}
+	})
+	caller := newBrokerCaller(t)
+	logged := captureLog(t)
+
+	response := rig.serve(caller.presenting(t, http.MethodGet, "/api/v1/whoami", "a-token-nobody-can-be-asked-about", nil))
+	refusal := decodeBody[refusalAnswer](t, response)
+	if response.Code != http.StatusServiceUnavailable || refusal.Code != apicode.BrokerUnavailable.Name() {
+		t.Fatalf("status=%d refusal=%+v, want 503 BROKER_UNAVAILABLE", response.Code, refusal)
+	}
+	if asked.Load() != 0 {
+		t.Fatalf("the proof store was asked %d times for a token the broker never answered for, want none", asked.Load())
+	}
+	lines := logged.String()
+	if !strings.Contains(lines, brokerUnreachableLine) || strings.Contains(lines, proofStoreLine) {
+		t.Fatalf("the log does not name the broker alone:\n%s", lines)
+	}
+}
+
+// A proof store that does not answer holds no request past its bound. A double that blocks until
+// its context ends is answered PROOF_STORE_UNAVAILABLE once that context ends, and Dispatch's own
+// store, whose table another transaction holds locked, is answered PROOF_STORE_UNAVAILABLE while
+// the lock is still held: the spend's own bound (dpopreplay.DPoPProofs, proofSpendTimeout) ended its
+// wait, since nothing else would have.
+func TestAProofStoreThatHangsRefusesWithinItsBound(t *testing.T) {
+	t.Parallel()
+	t.Run("a double that blocks until its context ends", func(t *testing.T) {
+		entered := make(chan struct{}, 1)
+		rig := newBrokerTokenRig(t, func(o *ciphertoken.Options) { o.Replay = blockingProofStore{entered: entered} })
+		caller := newBrokerCaller(t)
+		const access = "a-token-whose-proof-store-hangs"
+		rig.broker.Says(access, liveNamedToken(caller.jkt))
+
+		ctx, end := context.WithCancel(context.Background())
+		defer end()
+		request := caller.presenting(t, http.MethodGet, "/api/v1/whoami", access, nil).WithContext(ctx)
+		answered := make(chan *httptest.ResponseRecorder, 1)
+		go func() { answered <- rig.serve(request) }()
+		testwait.Receive(t, "the spend to reach the proof store", entered)
+		end()
+		requireProofStoreRefusal(t, testwait.Receive(t, "the answer once the spend's context ended", answered))
+	})
+	t.Run("Dispatch's store behind a held lock", func(t *testing.T) {
+		rig := newBrokerTokenRig(t)
+		caller := newBrokerCaller(t)
+		const access = "a-token-whose-proof-table-is-locked"
+		rig.broker.Says(access, liveNamedToken(caller.jkt))
+
+		ctx := context.Background()
+		holder, err := rig.database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin the transaction that holds the proof table: %v", err)
+		}
+		defer func() { _ = holder.Rollback(ctx) }()
+		if _, err := holder.Exec(ctx, `lock table dpop_proofs in exclusive mode`); err != nil {
+			t.Fatalf("lock the proof table: %v", err)
+		}
+		request := caller.presenting(t, http.MethodGet, "/api/v1/whoami", access, nil)
+		answered := make(chan *httptest.ResponseRecorder, 1)
+		go func() { answered <- rig.serve(request) }()
+		response := testwait.Receive(t, "the answer while the proof table is locked", answered)
+		if err := holder.Rollback(ctx); err != nil {
+			t.Fatalf("let go of the proof table: %v", err)
+		}
+		requireProofStoreRefusal(t, response)
+	})
+}
+
+// proofJTI is the 'jti' claim of proof, a compact JWS, read without checking its signature.
+func proofJTI(t *testing.T, proof string) string {
+	t.Helper()
+	parts := strings.Split(proof, ".")
+	if len(parts) != 3 {
+		t.Fatalf("the proof has %d parts, want a compact JWS's 3", len(parts))
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		t.Fatalf("decode the proof's payload: %v", err)
+	}
+	var claims struct {
+		JTI string `json:"jti"`
+	}
+	if err := json.Unmarshal(payload, &claims); err != nil || claims.JTI == "" {
+		t.Fatalf("read the proof's jti: %v", err)
+	}
+	return claims.JTI
+}
+
+// The spend stays one statement on the primary. Every statement the server's store sends is read
+// off its connections (storetest.SentStore), the primary pool
+// dpopreplay.DPoPProofs spends on among them. Each broker-token request, a whoami, a create that
+// resolves its caller twice and a replay of the whoami's proof, sends exactly one statement
+// naming dpop_proofs: the insert … on conflict of CheckAndSetDPoPProofUsed, bound to that
+// request's own proof's jti and target URI.
+func TestASpendIsOneStatementOnThePrimaryPool(t *testing.T) {
+	t.Parallel()
+	sent := &storetest.SentStatements{}
+	rig := newBrokerTokenRigOn(t, testServerOptions{store: storetest.SentStore(t, storetest.Open(t), sent)})
+	caller := newBrokerCaller(t)
+	const access = "a-token-whose-spends-are-counted"
+	rig.broker.Says(access, liveNamedToken(caller.jkt))
+	if created := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": brokerTestProject, "name": "Broker"}); created.Code != http.StatusCreated {
+		t.Fatalf("create the project as a person: status=%d body=%s", created.Code, created.Body.String())
+	}
+
+	whoami := caller.presenting(t, http.MethodGet, "/api/v1/whoami", access, nil)
+	replay := brokerRequest(t, http.MethodGet, "/api/v1/whoami", nil, whoami.Header.Get("Authorization"), whoami.Header.Get("DPoP"))
+	create := caller.presenting(t, http.MethodPost, "/api/v1/issues", access, map[string]any{
+		"project": brokerTestProject, "title": "Written under one spend", "spec": "# Spec",
+		"actor": map[string]any{"kind": "session", "id": brokerTestSession},
+	})
+	for _, request := range []struct {
+		name    string
+		request *http.Request
+		target  string
+		status  int
+	}{
+		{name: "whoami", request: whoami, target: "/api/v1/whoami", status: http.StatusOK},
+		{name: "an issue create", request: create, target: "/api/v1/issues", status: http.StatusCreated},
+		{name: "the whoami's proof again", request: replay, target: "/api/v1/whoami", status: http.StatusUnauthorized},
+	} {
+		jti := proofJTI(t, request.request.Header.Get("DPoP"))
+		from := len(sent.Statements())
+		if response := rig.serve(request.request); response.Code != request.status {
+			t.Fatalf("%s: status=%d body=%s, want %d", request.name, response.Code, response.Body.String(), request.status)
+		}
+		if blind := sent.Blind(); len(blind) > 0 {
+			t.Fatalf("the statement recorder could not read what the server sent: %v", blind)
+		}
+		var spends []storetest.SentStatement
+		for _, statement := range sent.Statements()[from:] {
+			if strings.Contains(statement.SQL, "dpop_proofs") {
+				spends = append(spends, statement)
+			}
+		}
+		if len(spends) != 1 {
+			t.Fatalf("%s sent %d statements on dpop_proofs, want the one spend: %+v", request.name, len(spends), spends)
+		}
+		spend := spends[0]
+		sql := strings.Join(strings.Fields(spend.SQL), " ")
+		if !strings.HasPrefix(sql, "insert into dpop_proofs (jti, htu, expires_at) values ($1, $2, $3) on conflict (jti, htu) do update") || spend.Failed {
+			t.Fatalf("%s's statement on dpop_proofs is %q (failed %v), want CheckAndSetDPoPProofUsed's insert … on conflict", request.name, sql, spend.Failed)
+		}
+		if bound, _ := spend.Text(0); bound != jti {
+			t.Fatalf("%s's spend is bound to jti %q, want its own proof's %q", request.name, bound, jti)
+		}
+		if bound, _ := spend.Text(1); bound != testServerURL+request.target {
+			t.Fatalf("%s's spend is bound to htu %q, want %q", request.name, bound, testServerURL+request.target)
+		}
+	}
+}
+
 // TestABrokerTokenTheBrokerCouldNotCheckIsAnswered503WithItsRetryAfter: the broker answers an
 // introspection 503 asking for a wait when it could not check Dispatch's own account token
 // because the key set of that token's issuer could not be read. Dispatch answers 503
@@ -1158,6 +1455,43 @@ func TestABrokerTokensReresolutionIsNotProofCheckedAgain(t *testing.T) {
 	if err := served.callerStillResolves(admitted); err == nil {
 		t.Fatalf("a revoked token kept resolving on an open connection %s after its answer was remembered; want the refusal once AffirmativeCacheTTL has passed",
 			ciphertoken.AffirmativeCacheTTL)
+	}
+}
+
+// TestDispatchKeepsABrokerAnswerTenMinutesAtMost: once the broker stops holding a token live,
+// Dispatch refuses it no later than ten minutes after the live answer it remembered, on a new
+// request (`dispatch whoami`'s route) and on an open socket's re-resolution (callerStillResolves),
+// so a person the broker stops serving loses Dispatch within that bound. The broker's live answer
+// expires an hour after it was given, so the token's own expiry ends nothing here. The cache reads
+// the verifier's clock (ciphertoken.Options.Now), a fake the row moves to ten minutes past the
+// remembered answer; a proof's acceptance stays on the real clock. Control: a cache that keeps a
+// live answer past ten minutes still serves both there, and the row fails naming each.
+func TestDispatchKeepsABrokerAnswerTenMinutesAtMost(t *testing.T) {
+	t.Parallel()
+	cacheClock := clocktest.New(time.Now())
+	rig := newBrokerTokenRig(t, func(options *ciphertoken.Options) { options.Now = cacheClock.Now })
+	caller := newBrokerCaller(t)
+	const token = "a-token-the-broker-stops-holding-live"
+	rig.broker.Says(token, liveNamedTokenAt(caller.jkt, cacheClock.Now()))
+	served := directServer(rig.deps)
+	remembered := cacheClock.Now()
+
+	if who := rig.serve(caller.presenting(t, http.MethodGet, "/api/v1/whoami", token, nil)); who.Code != http.StatusOK {
+		t.Fatalf("whoami while the broker holds the token live: status=%d body=%s", who.Code, who.Body.String())
+	}
+	socket := caller.presenting(t, http.MethodGet, "/ws/live", token, nil)
+	if _, _, err := served.optionalActor(socket); err != nil {
+		t.Fatalf("the socket's upgrade while the broker holds the token live: %v", err)
+	}
+
+	rig.broker.Says(token, ciphertoken.Introspection{Active: false})
+	cacheClock.Set(remembered.Add(10 * time.Minute))
+	who := rig.serve(caller.presenting(t, http.MethodGet, "/api/v1/whoami", token, nil))
+	if refusal := decodeBody[refusalAnswer](t, who); who.Code != http.StatusUnauthorized || refusal.Code != "BROKER_TOKEN_NOT_ACTIVE" {
+		t.Errorf("whoami ten minutes after the live answer, the broker no longer holding the token live: status=%d refusal=%+v, want 401 BROKER_TOKEN_NOT_ACTIVE", who.Code, refusal)
+	}
+	if err := served.callerStillResolves(socket); err == nil {
+		t.Errorf("the open socket's caller still resolves ten minutes after the live answer, the broker no longer holding the token live")
 	}
 }
 
@@ -1513,15 +1847,16 @@ func TestAServiceOnlyBrokerTokenWithNoProofIsRefused(t *testing.T) {
 // comment on it and a change of its status. Each write's event names the session the token proved
 // as its actor, the job's identity as the service it acted for, and no owner; each write's
 // access-log line names that session as its caller and the broker token as its credential, with
-// the identity under the `service:` prefix. It captures the default logger, so it runs alone.
+// the identity under the `service:` prefix. It reads its own server's lines (serverLog).
 func TestAJobBrokerTokenWritesAsItsSessionForItsService(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
-	rig := newBrokerTokenRig(t)
+	t.Parallel()
+	logged, logger := serverLog()
+	rig := newBrokerTokenRigOn(t, testServerOptions{logger: logger})
 	caller := newBrokerCaller(t)
 	const token = "a-job-token-naming-one-project"
 	rig.broker.Says(token, liveJobNamedToken(caller.jkt))
 	seedProject(t, rig, brokerTestProject, "Broker")
-	logged := captureLog(t)
+	before := len(accessLines(t, logged))
 
 	created := rig.serve(caller.presenting(t, http.MethodPost, "/api/v1/issues", token, map[string]any{
 		"project": brokerTestProject, "title": "Filed by a job", "spec": "# Spec",
@@ -1545,7 +1880,7 @@ func TestAJobBrokerTokenWritesAsItsSessionForItsService(t *testing.T) {
 		t.Fatalf("a job's status change: status=%d body=%s, want 200", moved.Code, moved.Body.String())
 	}
 
-	lines := accessLines(t, logged)
+	lines := accessLines(t, logged)[before:]
 	if len(lines) != 3 {
 		t.Fatalf("three writes wrote %d access-log lines:\n%s", len(lines), strings.Join(lines, "\n"))
 	}
@@ -2004,17 +2339,14 @@ func TestNoMintHoldsLegionStatus(t *testing.T) {
 	}
 	t.Run("a row written straight into the table", func(t *testing.T) {
 		for _, scopes := range [][]string{{model.ScopeLegionStatus}, {model.ScopePerson, model.ScopeLegionStatus}} {
-			plaintext, hash, err := newAgentToken()
-			if err != nil {
-				t.Fatalf("make a token: %v", err)
-			}
-			_, err = rig.database.Pool.Exec(context.Background(), `
+			plaintext, hash := newAgentToken()
+			_, err := rig.database.Pool.Exec(context.Background(), `
 				insert into agent_tokens (owner, name, token_hash, prefix, scopes)
 				values ($1, $2, $3, $4, $5)
 			`, brokerTestPerson, "straight", hash[:], plaintext[len("dsp_"):len("dsp_")+agentTokenPrefixLength], scopes)
-			var refusal *pgconn.PgError
-			if !errors.As(err, &refusal) || refusal.Code != "23514" || refusal.ConstraintName != "agent_tokens_scopes_check" {
-				t.Errorf("an insert of a token holding %q: %v, want SQLSTATE 23514 naming agent_tokens_scopes_check", scopes, err)
+			state := store.ReadSQLState(err)
+			if !state.Is(pgerrcode.CheckViolation) || state.PgError().ConstraintName != "agent_tokens_scopes_check" {
+				t.Errorf("an insert of a token holding %q: %v, want SQLSTATE %s naming agent_tokens_scopes_check", scopes, err, pgerrcode.CheckViolation)
 			}
 		}
 	})

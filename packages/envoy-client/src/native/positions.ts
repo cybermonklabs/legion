@@ -9,7 +9,7 @@ import {
   nativePositionDirectGetSubject,
   nativePositionKeySubject,
   sessionMailboxSubject,
-} from "@legion/contracts";
+} from "@legion/contracts/envoy-native";
 import type { NativeClock, NativePeriods } from "./clock";
 import type { ContextInbox } from "./inbox";
 import { readKvKey, writeKvKey } from "./kv-record";

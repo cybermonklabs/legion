@@ -299,8 +299,9 @@ func expectRecordNames(t *testing.T, capture *logtest.Recorder, what string, bod
 // the refusal names the session; bob's is served. While Dispatch refuses the broker's own account
 // every such session is 503 HOLD_UNCHECKABLE, and a pod's, whose enrollment names no person, is
 // asked nothing and served.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestHeldSessionRouteIsRefused(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
 	b := newHoldBroker(t)
@@ -338,8 +339,9 @@ func TestHeldSessionRouteIsRefused(t *testing.T) {
 //
 // Control: rereadSecret asking no hold after the proof verifies, as it did: ada's reread answers
 // 200 with whether the broker serves the name, and the test fails there.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestHeldSessionRereadIsRefused(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
 	b := newHoldBroker(t)
@@ -371,8 +373,9 @@ func TestHeldSessionRereadIsRefused(t *testing.T) {
 // is refused 403 MEMBERSHIP_HELD on a launcher route, enrolling nothing, and the broker's record
 // of the refusal names the machine login; bob's is served. While Dispatch refuses the broker's
 // own account, each is 503 HOLD_UNCHECKABLE.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestHeldLauncherRouteIsRefused(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
 	b := newHoldBroker(t)
@@ -393,6 +396,8 @@ func TestHeldLauncherRouteIsRefused(t *testing.T) {
 	if n := b.count(t, `select count(*) from enrollments where launcher_credential_id = $1`, adaCredential); n != 0 {
 		t.Errorf("ada's refused enrollment made %d enrollments, want none", n)
 	}
+	status, body = b.launcher(t, adaKey, adaCredential, http.MethodPut, "/v1/operator/containers/githubtoken.ada", map[string]string{"value": "token"})
+	expectRefused(t, "ada's container write while Dispatch holds her", heldAda, status, body)
 	status, body = enrol(bobCredential, bobKey)
 	expectServed(t, "bob's enrollment", status, body)
 

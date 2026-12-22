@@ -3,11 +3,14 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { decodeCatchupGap } from "./envoy-native-frames";
 import { decodeRoleReceiptAnswer, encodeRoleReceiptAnswer } from "./envoy-native-receipts";
+import { textBytes } from "./envoy-native-text";
+import { type VectorSplice, vectorBody } from "./envoy-native-vectors.test-support";
 
 // fixtures/envoy-native/receipts.json, which the Go twin runs too
 // (packages/envoy/listenerwire/native/receipts_vectors_test.go), so the two decoders of a role
 // receipt answer cannot drift apart. `context` names the receipt and the project's position the
-// answer was given at, which the decoder never reads: the answer alone decides.
+// answer was given at, which the decoder never reads: the answer alone decides. Each answer it
+// takes, it takes from its bytes too, and one that is not UTF-8 it refuses.
 const fixture = JSON.parse(
   readFileSync(path.join(import.meta.dir, "../fixtures/envoy-native/receipts.json"), "utf8")
 ) as {
@@ -17,6 +20,7 @@ const fixture = JSON.parse(
     context?: { receipt_seq: number; project_position: number };
     decoded?: Record<string, string | number>;
     refused?: true;
+    splice?: VectorSplice;
   }[];
 };
 
@@ -27,13 +31,14 @@ test("the shared receipt fixture holds its rows", () => {
 describe("decodeRoleReceiptAnswer", () => {
   for (const vector of fixture.answers) {
     test(`${vector.name} is ${vector.refused ? "refused" : `a ${vector.decoded?.outcome}`}`, () => {
-      const answer = decodeRoleReceiptAnswer(vector.answer);
+      const answer = decodeRoleReceiptAnswer(vectorBody(vector.answer, vector.splice));
       if (vector.refused) {
         expect(answer).toBeUndefined();
         return;
       }
       expect(answer).toBeDefined();
       if (answer === undefined) return;
+      expect(decodeRoleReceiptAnswer(textBytes(vector.answer))).toEqual(answer);
       const decoded = Object.fromEntries(
         Object.entries(answer).map(([key, value]) => [
           key,

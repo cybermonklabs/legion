@@ -1,11 +1,15 @@
 import {
-  AGENT_INPUT_REFUSAL_CASES,
   AGENT_STREAM_PROTOCOL,
-  type AgentInputRefusalCase,
   type AgentStreamControlMessage,
   type AgentStreamHistoryRequest,
   type AgentStreamInterrupt,
   agentStreamControlSubject,
+  parseAgentStreamHistoryRequest,
+  parseAgentStreamInterrupt,
+} from "@legion/contracts";
+import {
+  AGENT_INPUT_REFUSAL_CASES,
+  type AgentInputRefusalCase,
   type CatchupFramesResult,
   type CatchupRefusal,
   type CatchupTailResult,
@@ -14,8 +18,6 @@ import {
   type NativeHeaders,
   type NativeOrigin,
   type ProgressReport,
-  parseAgentStreamHistoryRequest,
-  parseAgentStreamInterrupt,
   parseSessionMailboxSubject,
   type RoleCatchupAnswer,
   type RoleCatchupRequest,
@@ -25,7 +27,7 @@ import {
   sessionReplyPrefix,
   type TokenAnswer,
   tokenAnswerContextId,
-} from "@legion/contracts";
+} from "@legion/contracts/envoy-native";
 import type {
   ConnectionOptions,
   Msg,

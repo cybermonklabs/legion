@@ -34,8 +34,7 @@ func (o *options) startBazelRemote(ctx context.Context, rec *recorder, dir strin
 	}
 	grpcAddr := net.JoinHostPort("127.0.0.1", strconv.Itoa(o.grpcPort))
 	httpAddr := net.JoinHostPort("127.0.0.1", strconv.Itoa(o.httpPort))
-	args := o.bazelRemoteArgs()
-	args = append(args, "--dir="+dir, "--max_size=1", "--grpc_address="+grpcAddr, "--http_address="+httpAddr)
+	args := []string{o.bazelRemote, "--dir=" + dir, "--max_size=1", "--grpc_address=" + grpcAddr, "--http_address=" + httpAddr}
 	args = append(args, extra...)
 	c := command{dir: o.scratch, args: args}
 	rec.lines = append(rec.lines, c.String()+" &")
@@ -75,15 +74,7 @@ func (o *options) startBazelRemote(ctx context.Context, rec *recorder, dir strin
 	return br, nil
 }
 
-func (o *options) bazelRemoteArgs() []string {
-	if o.bazelRemote != "" {
-		return []string{o.bazelRemote}
-	}
-	return []string{"go", "run", "github.com/buchgr/bazel-remote/v2@" + bazelRemoteVersion}
-}
-
-// stop ends bazel-remote (its whole process group, so a go run's child ends too); a second stop
-// does nothing.
+// stop ends bazel-remote's process group, which bazel-remote leads; a second stop does nothing.
 func (br *bazelRemote) stop() {
 	if br == nil || br.cmd.Process == nil {
 		return

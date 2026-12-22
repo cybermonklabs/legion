@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { agentSubject } from "@legion/contracts";
 import {
-  agentSubject,
   buildFanoutMarkerHeader,
   contextId,
   decodeEnvoyNativePosition,
@@ -22,7 +22,7 @@ import {
   SOURCE_STREAM_ID_HEADER,
   sessionLiveSubject,
   sessionMailboxSubject,
-} from "@legion/contracts";
+} from "@legion/contracts/envoy-native";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { JetStreamApiCodes, jetstreamManager } from "@nats-io/jetstream";

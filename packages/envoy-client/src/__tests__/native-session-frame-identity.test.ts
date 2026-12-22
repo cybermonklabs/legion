@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { roleSubject } from "@legion/contracts";
 import {
   buildRoleCopyHeader,
   buildServiceFrame,
@@ -9,10 +10,9 @@ import {
   type NativeHeaders,
   publicationDigest,
   roleMailboxSubject,
-  roleSubject,
   sessionLiveSubject,
   sessionMailboxSubject,
-} from "@legion/contracts";
+} from "@legion/contracts/envoy-native";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, until } from "@legion/test-fixtures/wait";
 import type { NatsConnection } from "@nats-io/nats-core";

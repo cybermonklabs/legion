@@ -22,7 +22,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // The tree the tests of this file run (dispatch://INFRA-3178): a root with two children, each child
@@ -135,7 +137,7 @@ func seedOwnerTree(t *testing.T, shape func(map[string]*record.Issue)) *ownerRig
 	rig := &ownerRig{t: t, pool: pool, admission: newAdmission(t, 10, slog.New(slog.NewTextHandler(io.Discard, nil))),
 		engine: workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
 			Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, ProductionCheckRole: claim.RoleTester,
-			ProductionCheckBound: 48 * time.Hour, Clock: func() time.Time { return fixedNow }}, nil)}
+			ProductionCheckBound: 48 * time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)}
 	issues := map[string]*record.Issue{
 		ownerRoot:       ownedMember(ownerRoot, "", "A", phase.Implementing, "in_progress"),
 		ownerChild:      ownedMember(ownerChild, ownerRoot, "B", phase.Implementing, "in_progress"),
@@ -150,7 +152,7 @@ func seedOwnerTree(t *testing.T, shape func(map[string]*record.Issue)) *ownerRig
 		records, ctx := record.NewStore(), context.Background()
 		keys := slices.Sorted(maps.Keys(issues))
 		for _, key := range keys {
-			if err := records.PutIssue(ctx, tx, *issues[key]); err != nil {
+			if err := seedPut(ctx, tx, records, *issues[key]); err != nil {
 				t.Fatalf("put %s: %v", key, err)
 			}
 		}
@@ -678,7 +680,7 @@ func (r *ownerRig) readPasses(key string, number int) {
 			r.t.Fatalf("seed the recorded production check of %s: %v", key, err)
 		}
 	})
-	if result, err := intake.ApplyFact(context.Background(), r.pool, "outbox", "read-"+key, intake.CloseChecksRead{Issue: key, Generation: recorded.Generation,
+	if result, err := intake.ApplyFact(context.Background(), testpg.ForProject(r.pool), "outbox", "read-"+key, intake.CloseChecksRead{Issue: key, Generation: recorded.Generation,
 		ReadAt: fixedNow.Add(time.Second), Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: key}}}, r.engine, r.admission); err != nil || result.Refusal != nil {
 		r.t.Fatalf("read the checks of %s: %+v, %v", key, result.Refusal, err)
 	}
@@ -841,7 +843,9 @@ func TestTheOwningArchitectsMoveInALingeringTreeIsAPersonsMove(t *testing.T) {
 // A person's done on a merged child that waits in verifying closes it before its checks close it,
 // with its production check open (workflow's personClosedPast, then its leave). The owner's backlog
 // on it, which the architect's texts tell it not to write, gets what a person's backlog on the same
-// record gets: the checking role's claim is suspended with the rest and the check's pod goes.
+// record gets: the other claims of the child are suspended, while the checking role's claim and
+// the pod stay and the check runs on, since a park of a merged closed child keeps a running check
+// (workflow's leave).
 func TestTheOwningArchitectsMoveOfAChildAPersonClosedAfterItsMergeIsAPersonsMove(t *testing.T) {
 	t.Parallel()
 	type outcome struct {
@@ -878,8 +882,11 @@ func TestTheOwningArchitectsMoveOfAChildAPersonClosedAfterItsMergeIsAPersonsMove
 		return outcome{child: withoutMovement(issue(t, rig.pool, ownerChild)), check: check, rows: rows}, rows[len(before):]
 	}
 	person, added := move("")
-	if !slices.Contains(rolesOf(rowsFor(added, ownerChild), "suspend"), claim.RoleTester) || len(payloadsOf[record.IssueSuspend](rowsFor(added, ownerChild))) != 1 {
-		t.Fatalf("the rows a person's backlog on %s added = %#v, want the tester's claim suspended and the pod suspended: the comparison would be of two writes that did nothing", ownerChild, added)
+	suspended := rolesOf(rowsFor(added, ownerChild), "suspend")
+	if len(suspended) == 0 || slices.Contains(suspended, claim.RoleTester) || len(payloadsOf[record.IssueSuspend](rowsFor(added, ownerChild))) != 0 ||
+		person.check == nil || !person.check.Open() {
+		t.Fatalf("the rows a person's backlog on %s added = %#v, with its check %+v, want the other claims suspended, the tester's claim and the pod kept and the check open: the comparison would be of two writes that did nothing",
+			ownerChild, added, person.check)
 	}
 	if owner, _ := move(rootArchitect); !reflect.DeepEqual(owner, person) {
 		t.Fatalf("the owning architect's backlog on %s, which a person closed after its merge before its checks closed it, left %+v, want what a person's left, %+v", ownerChild, owner, person)

@@ -11,6 +11,7 @@ The caller sets `set -euo pipefail` and `root`, the checkout it sources the file
 It sources [`lib/rig.sh`](./rig.md#librigsh) and [`lib/transcript.sh`](./transcript.md#libtranscriptsh) itself, so the caller has their bounded waits, ports and process helpers too, and it defines `begin`, `note`, `observed`, `pass`, `refuse` (an input of the caller's, exit 2) and `fail` (the box, or a condition that did not hold, exit 1).
 The daemon is started inside a tmux server of the run's own, because what a pane inherits is read from the daemon's own environment and an operator's daemon is often started from a terminal that is itself a tmux pane.
 Its own PATH and its `pane_env` PATH both lead with the daemon's launcher directory ([`legion_path`](./rig.md#librigsh)) and are two different strings, so a pane that inherited the daemon's own is read as the failure it is.
+Behind that directory both carry the run's links to the real `python3` and `tmux` ([`lib/host-tools.sh`](./host-tools.md#libhost-toolssh)), which `pane_rig_setup` makes while HOME is still the caller's: the daemon, the outer tmux server and the panes run under the run's own HOME, the outer pane starts `python3` by name, and `LEGION_TMUX_PATH` names the first `tmux` on that PATH.
 
 Five inputs a caller may set before the run:
 
@@ -57,7 +58,7 @@ Each item below names a function, then what it does.
 
 - `pane_rig_services`
 
-  finds the host's nats-server or builds the pinned version with `go run`, starts it on a port of its own and creates the run's own database on the server `LEGION_E2E_PG_DSN` names, so the run writes nothing of the database the caller named
+  finds the host's nats-server or builds the version `packages/envoy` pins, starts it on a port of its own and creates the run's own database on the server `LEGION_E2E_PG_DSN` names, so the run writes nothing of the database the caller named
 
 - `pane_rig_daemon [PANE_USER]`
 

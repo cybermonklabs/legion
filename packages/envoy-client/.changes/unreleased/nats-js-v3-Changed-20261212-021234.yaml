@@ -8,8 +8,9 @@ body: |-
   session's reconnects nor counts toward the two refusals in a row that close it. A logged NATS
   failure names nats.js v3's own words (`connection refused`, `timeout`, `closed connection`) and
   nats-server's (`Authorization Violation`) in place of the 2.29 codes (`CONNECTION_REFUSED`,
-  `TIMEOUT`, `AUTHORIZATION_VIOLATION`), and a `ws://` or `wss://` server is refused before the
-  client reads it, as the Node transport speaks plain NATS only.
+  `TIMEOUT`, `AUTHORIZATION_VIOLATION`), and a `ws://` server is refused before the client reads
+  it, as the Node transport speaks plain NATS only; a `wss://` server dials through nats-core's
+  WebSocket transport.
 time: 2026-12-12T02:12:34Z
 custom:
   Issue: pr9105

@@ -267,9 +267,8 @@ func (s *server) revokeReplacedControllers(generation uint64) {
 }
 
 // controllerGitHubCredential is `legion controller start`'s refresh call: proving the current
-// controller capability buys the review App's fresh read-only tokens for every owner that App
-// is installed on, each reaching every repository its own installation holds
-// (appauth.ControllerCredential), each rendered as the two files `gh` reads. The capability
+// controller capability buys the review App's fresh read-only tokens for its installed owners,
+// each rendered as the two files `gh` reads. The capability
 // compare runs under controllerMu, the same lock the mint and the controller-session grant take,
 // so a capability a concurrent mint just replaced is never matched; the token mints run after the
 // lock is released, since GitHub is the slow step and holding the lock across it would block every
@@ -288,8 +287,9 @@ func (s *server) revokeReplacedControllers(generation uint64) {
 // account grants the App those permissions. A caller that names no owner is answered from the
 // owners the mint did reach, so this is the recorded default's case alone.
 //
-// A review App installed on no account (runtime.ErrNoGitHubOwner) leaves the controller no GitHub
-// owner, and the answer says exactly that. Its code stays GITHUB_OWNER_UNCONFIGURED, although no
+// A bundle with no directory at all (runtime.ErrNoGitHubOwner) — the review App installed on no
+// account, or on none of the accounts the project's repositories are of — leaves the controller no
+// GitHub owner, and the answer says so. Its code stays GITHUB_OWNER_UNCONFIGURED, although no
 // configuration names an owner: a `legion controller start` already deployed reads that code as a
 // daemon with nothing to act as (cmd/legion's controllerStartGitHubCredential), and a deployed
 // client must still read the answer.
@@ -463,14 +463,18 @@ func (s *server) registerController(w http.ResponseWriter, r *http.Request, req 
 // (controllerSkills), which no read of GitHub repeats here.
 func (s *server) registerLaunchedController(w http.ResponseWriter, r *http.Request, req claim.RegisterRequest, launch BootToken, m *supervise.Machine) {
 	ctx, decided := s.decision(r, launch.Claim)
-	defer decided()
 	secret := rand.Text()
 	s.controllerMu.Lock()
 	defer s.controllerMu.Unlock()
-	if err := m.Handle(ctx, supervise.RequestRegister{
+	ended, err := s.registration(ctx, w, r, decided, m, supervise.RequestRegister{
 		Claim: launch.Claim, Generation: launch.Generation, Session: req.SessionID, SessionFile: req.OmpSessionFile,
 		CapabilityHash: capabilityHash(secret), PluginContract: req.PluginContract,
-	}); err != nil {
+	})
+	if !ended {
+		return
+	}
+	defer decided()
+	if err != nil {
 		s.claimFailure(w, r, "register", launch.Claim, err)
 		return
 	}
@@ -534,13 +538,20 @@ func (s *server) controllerSessionGrant(w http.ResponseWriter, r *http.Request, 
 }
 
 // controllerSessionRegistered is the one authentication of a controller session against its
-// record: the current capability's registration, naming this session, whose secret hashes to the
-// recorded one. controllerSessionGrant and refuseIfStaleControllerSession both authenticate by it.
-// The record holds the session as the store keeps it, so the caller's is compared as the store
-// would keep it (storetext.Text).
+// record: the controller's secret (controllerSecretHeld), held by the session the record names.
+// controllerSessionGrant and refuseIfStaleControllerSession both authenticate by it. The record
+// holds the session as the store keeps it, so the caller's is compared as the store would keep it
+// (storetext.Text).
 func controllerSessionRegistered(stored controller.Record, session, secret string) bool {
-	return stored.Registered() && stored.Session == storetext.Text(session) &&
-		subtle.ConstantTimeCompare(stored.SecretHash, capabilityHash(secret)) == 1
+	return controllerSecretHeld(stored, secret) && stored.Session == storetext.Text(session)
+}
+
+// controllerSecretHeld is the one check of a secret against the controller's record: the current
+// capability's registration, whose secret hashes to the recorded one. controllerSessionRegistered
+// adds the session to it, and a state read presenting the controller token in Legion-Claim
+// (readsState) checks the bearer by it alone.
+func controllerSecretHeld(stored controller.Record, secret string) bool {
+	return stored.Registered() && subtle.ConstantTimeCompare(stored.SecretHash, capabilityHash(secret)) == 1
 }
 
 // refuseIfStaleController is the stale-caller refusal for the operator's controller record

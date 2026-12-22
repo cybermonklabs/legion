@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // leftVerifyingLine is the one line a close-wait notice writes when its delivery finds it no
@@ -91,24 +92,47 @@ func byHand(moves ...record.Issue) func(*closeWaitRig) {
 	}
 }
 
+// personMoves applies a person's Dispatch move of the child through the runner's workflow, as the
+// daemon applies that event (workflow's dispatchIssue, then leave), and answers the record it
+// left.
+func personMoves(r *closeWaitRig, id, kind, status string) record.Issue {
+	r.t.Helper()
+	open := readIssue(r.t, r.pool, "LEGION-2")
+	applyFact(r.t, r.pool, "dispatch", id, intake.DispatchIssue{Key: "LEGION-2", ResolvedRepo: "acme/widgets",
+		Seq: open.LastDispatchSeq + 1, Type: kind, Status: status, Title: open.Title, Parent: "LEGION-1", Rank: "V"}, r.runner.engine)
+	moved := readIssue(r.t, r.pool, "LEGION-2")
+	r.t.Logf("after the person's %s LEGION-2 stands in %s with status %s at generation %d, next change %d",
+		status, moved.Phase, moved.Status, moved.Generation, moved.NextChange)
+	return *moved
+}
+
 // closedByAPersonOnANextChange takes LEGION-2 into its first next change, written by hand, and
-// has a person close it there: Dispatch's issue.closed with status done and no session behind
-// it, applied through the runner's workflow as the daemon applies that event (workflow's
-// dispatchIssue, then leave). It fails the test unless the leave left LEGION-2 done with that
-// change still open (record.OnNextChange), so a delivery that read the open change rather than
-// the record's standing would take the closed issue for one still at work.
+// has a person close it there: Dispatch's issue.closed with status done and no session behind it.
+// A person's close ends the change (workflow's personClosedPast), so the record it leaves is done
+// with a status the workflow runs in and no change open, and only its phase takes it out of the
+// workflow.
 func closedByAPersonOnANextChange(r *closeWaitRig) {
 	r.t.Helper()
 	byHand(onNextChange())(r)
-	open := readIssue(r.t, r.pool, "LEGION-2")
-	applyFact(r.t, r.pool, "dispatch", "LEGION-2-closed-by-a-person", intake.DispatchIssue{Key: "LEGION-2", ResolvedRepo: "acme/widgets",
-		Seq: open.LastDispatchSeq + 1, Type: "issue.closed", Status: "done", Title: open.Title, Parent: "LEGION-1", Rank: "V"}, r.runner.engine)
-	closed := readIssue(r.t, r.pool, "LEGION-2")
-	r.t.Logf("after the person's close LEGION-2 stands in %s with status %s at generation %d, next change %d",
-		closed.Phase, closed.Status, closed.Generation, closed.NextChange)
-	if closed.Phase != phase.Done || !record.OnNextChange(*closed) {
-		r.t.Fatalf("after the person's close LEGION-2 stands in %s at generation %d with next change %d, want done with its next change still open",
-			closed.Phase, closed.Generation, closed.NextChange)
+	closed := personMoves(r, "LEGION-2-closed-by-a-person", "issue.closed", "done")
+	if closed.Phase != phase.Done || record.OnNextChange(closed) || record.OutOfWorkflow(closed.Status) {
+		r.t.Fatalf("after the person's close LEGION-2 stands in %s with status %s and next change %d, want done with a status of the workflow and its change ended",
+			closed.Phase, closed.Status, closed.NextChange)
+	}
+}
+
+// parkedByAPersonOnANextChange takes the child into its first next change, written by hand, and
+// has a person park it there: Dispatch's issue.updated with status backlog. No leave ends a
+// change, so the record it leaves is done with that change still open, under a lifecycle status
+// the workflow runs in: a delivery that read the open change, or the status, rather than the
+// phase the record holds would take the parked issue for one still at work.
+func parkedByAPersonOnANextChange(r *closeWaitRig) {
+	r.t.Helper()
+	byHand(onNextChange())(r)
+	parked := personMoves(r, "LEGION-2-parked-by-a-person", "issue.updated", "backlog")
+	if parked.Phase != phase.Done || !record.OnNextChange(parked) || record.OutOfWorkflow(parked.Status) {
+		r.t.Fatalf("after the person's park LEGION-2 stands in %s with status %s at generation %d and next change %d, want done with a status of the workflow and its change still open",
+			parked.Phase, parked.Status, parked.Generation, parked.NextChange)
 	}
 }
 
@@ -147,7 +171,7 @@ func newCloseWaitRig(t *testing.T, checkRole claim.Role) *closeWaitRig {
 	if err != nil {
 		t.Fatalf("mint the architect's locator: %v", err)
 	}
-	if r.architect, _, err = sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: root, Issue: root,
+	if r.architect, _, err = createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: root, Issue: root,
 		Role: claim.RoleArchitect, Generation: 1, ServingGeneration: 1, State: supervise.StateIdle, Locator: &locator,
 		Session: "ses-architect", SessionFile: t.TempDir() + "/session.jsonl"}, ""); err != nil {
 		t.Fatalf("create the root architect's claim: %v", err)
@@ -155,9 +179,9 @@ func newCloseWaitRig(t *testing.T, checkRole claim.Role) *closeWaitRig {
 	r.trees = outboxTreeStore(t, r.pool, root)
 	r.publisher.setAbsent(architectTopic(t, root))
 	engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
-		Linger: time.Hour, ProductionCheckRole: checkRole}, quietLogger())
+		Linger: time.Hour, ProductionCheckRole: checkRole}, quietLogger(), workflowtest.Core)
 	r.runner = &outbox{log: slog.New(slog.NewJSONHandler(&r.logged, nil)), pool: r.pool, dispatchProject: "LEGION", records: r.records,
-		notices: r.publisher, supervisor: sup, trees: r.trees, engine: engine, project: "legion", now: r.clock.Now, clock: r.clock}
+		notices: r.publisher, supervisor: sup, trees: r.trees, engine: engine, project: "legion", now: r.clock.Now, clock: r.clock, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: r.clock.Now}
 	return r
 }
 
@@ -429,19 +453,22 @@ func TestACloseWaitStandingNoticeIsToldOnlyWhileItsIssueVerifies(t *testing.T) {
 // its read finds holds the issue out of the workflow, by its status or by its phase done, and
 // reads neither the project's `production_check`, nor whether a next change is open
 // (record.OnNextChange), nor the notice's text: each form of the notice, under either setting,
-// meets the same five standings alike. A drop finishes the row before anything wakes the
+// meets the same six standings alike. A drop finishes the row before anything wakes the
 // architect, as close-wait-standing's does, and a published or drop line names the phase and the
 // status the read found and the runner's clock at that read. A person's close during a next
-// change is applied through the workflow, which leaves the issue done with its change still open,
-// so the phase half of record.InWorkflow drops that notice; a status out of the workflow on an
-// issue still in verifying, written by hand, proves the status half.
+// change is applied through the workflow, which ends that change and leaves the issue done with a
+// status the workflow runs in, so the phase half of record.InWorkflow alone drops that notice; a
+// person's park during a next change leaves that change open, so a delivery that asked whether a
+// change is open would publish there; and a status out of the workflow on an issue still in
+// verifying, written by hand, proves the status half.
 func TestACloseWaitNoResultNoticeIsDroppedOnlyOutOfTheWorkflow(t *testing.T) {
 	t.Parallel()
 	cases := []closeWaitCase{
 		{name: "in verifying", phase: phase.Verifying, status: "testing"},
 		{name: "on an open next change", move: byHand(onNextChange()), phase: phase.Implementing, status: "in_progress"},
 		{name: "done from verifying", move: byHand(closeWaitChild(phase.Done, "done")), phase: phase.Done, status: "done", dropped: true},
-		{name: "closed by a person on a next change", move: closedByAPersonOnANextChange, phase: phase.Done, dropped: true},
+		{name: "closed by a person on a next change", move: closedByAPersonOnANextChange, phase: phase.Done, status: "in_progress", dropped: true},
+		{name: "parked by a person on a next change", move: parkedByAPersonOnANextChange, phase: phase.Done, status: "in_progress", dropped: true},
 		{name: "in backlog while in verifying", move: byHand(closeWaitChild(phase.Verifying, "backlog")), phase: phase.Verifying, status: "backlog", dropped: true},
 	}
 	for _, form := range noResultForms {

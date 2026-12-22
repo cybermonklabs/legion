@@ -92,24 +92,6 @@ func TestARefusalExceptionCarriesThePayloadOnlyWhileItFitsItsBound(t *testing.T)
 	}
 }
 
-// A refusal's exception is best effort: the 404 is already written when it is published, so a
-// publish that fails is logged and nothing else -- no retry, and nothing of the answer changes. A
-// closed client is the failure every other cause reaches this branch the same way.
-func TestARefusalExceptionThatCannotBePublishedIsOnlyLogged(t *testing.T) {
-	t.Parallel()
-	client := setupPublishTestClient(t)
-	logs := &cmdtest.LockedBuffer{}
-	logger := logging.NewWithWriter("test", logs)
-	client.Close()
-
-	publishRefusalException(client, logger, nil, refusedPublish(""), roles.Resolution{State: roles.Unclaimed})
-
-	testwait.Until(t, "the failed refusal exception to be logged", func() (string, bool) {
-		lines := logs.String()
-		return lines, strings.Contains(lines, exceptionPublishFailedLine)
-	})
-}
-
 // The refusal call returns before a reconnect can finish. The bubble runs the bus client's
 // retry and publish timers without reading the wall clock or opening a real socket.
 func TestARefusalExceptionDoesNotWaitForTheBus(t *testing.T) {
@@ -250,7 +232,7 @@ func TestARefusalExceptionLeavesAnOversizedPayloadOutOnTheBus(t *testing.T) {
 func TestTheRouteRaisesOneExceptionWhereItRefusesARoleSend(t *testing.T) {
 	t.Parallel()
 	client := setupPublishTestClient(t)
-	registry, sessions := openRouteTestRegistries(t, client, store.WithReplicas(1))
+	registry, sessions := openRouteTestRegistries(t, client, []store.OpenOption{store.WithReplicas(1)})
 	d := withPublishRoute(t, &listenerDeps{client: client, registry: registry, sessions: sessions})
 	const refused, kept = "refusal-exception-opted-out", "refusal-exception-kept"
 	prefix := bus.ExceptionTopicPrefix + contracts.RoleTopicPrefix

@@ -45,7 +45,7 @@ func editedDispatchArgs(base func() *gcp.DispatchArgs, edit func(*gcp.DispatchAr
 
 // appOriginEnv is the app's envoy-dispatch environment from DISPATCH_SERVER_URL up to
 // DISPATCH_LISTEN_HOST, which follows Dispatch's addresses and its proxy ranges where
-// parentStatusRule is not set, as in every fixture here, each variable as NAME=value, in the
+// parentStatusRuleProjects is not set, as in every fixture here, each variable as NAME=value, in the
 // order the pod template lists them.
 func appOriginEnv(t *testing.T, m *pulumitest.Mocks) []string {
 	t.Helper()
@@ -383,15 +383,15 @@ func TestDispatchWithNoNewInputRendersTheBaseGoldens(t *testing.T) {
 		{"dispatch-pod.golden", dispatchArgs},
 		{"dispatch-pod-with-broker-and-app.golden", func() *gcp.DispatchArgs { return dispatchBrokerAndAppArgs(t) }},
 		{"dispatch-pod-with-verdict-app.golden", func() *gcp.DispatchArgs { return dispatchVerdictAppArgs(t) }},
+		{dispatchGitHubLinkGolden, dispatchArgsWith(setGitHubLink)},
 		{"dispatch-pod-with-azure-key.golden", dispatchArgsWith(setAzureKey)},
 		{"dispatch-pod-with-azure-federation.golden", dispatchArgsWith(setAzureFederation)},
-		{"dispatch-pod-with-azure-answerer.golden", dispatchArgsWith(setAzureChat)},
-		{"dispatch-pod-with-chat-endpoint.golden", dispatchArgsWith(setChatEndpoint)},
 		{dispatchOutsideGolden, dispatchOutsideArgs},
 		{dispatchPasskeyGolden, dispatchPasskeyArgs},
 		{dispatchPublicOriginGolden, dispatchPublicOriginArgs},
 		{dispatchIAPGolden, dispatchIAPArgs},
 		{dispatchServiceIdentityGolden, dispatchServiceIdentityArgs},
+		{dispatchEventStoreGolden, dispatchArgsWith(setEventStore)},
 	}
 	committed, err := filepath.Glob("testdata/dispatch-pod*.golden")
 	require.NoError(t, err)

@@ -20,10 +20,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testgolden"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -77,6 +80,7 @@ admission_cap: 1
 postgres_dsn: postgres://legion@127.0.0.1:5432/legion
 dispatch_url: https://dispatch.internal.example
 dispatch_token_file: /var/run/legion/DISPATCH_TOKEN
+dispatch_token_broker: true
 envoy_url: http://envoy-listener.internal.example:9020
 nats_urls: [nats://nats.internal.example:4222]
 projects:
@@ -164,6 +168,15 @@ func (r *stateGoldenRig) stamped(t *testing.T, live time.Time) time.Time {
 	return time.Time{}
 }
 
+func (r *stateGoldenRig) fixedKey(t *testing.T, key string) string {
+	t.Helper()
+	id, createdAt, ok := record.ParseOutboxKey(key)
+	if !ok || createdAt.IsZero() {
+		t.Fatalf("a state message went out under %q, which names no row and its created_at", key)
+	}
+	return record.OutboxPublishKey(id, r.stamped(t, createdAt))
+}
+
 // onFixedClock is a time the state serves, put on the fixed clock: nil where the state serves none,
 // the time itself where it is the instant of a step, since every time the rig hands a write is its
 // clock's instant (now), and otherwise the fixed instant of a time the database stamped (stamped),
@@ -190,7 +203,7 @@ func (r *stateGoldenRig) onFixedClock(t *testing.T, at *time.Time) *time.Time {
 func (r *stateGoldenRig) pass(t *testing.T, write func(ctx context.Context, tx pgx.Tx) error) {
 	t.Helper()
 	ctx := context.Background()
-	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := write(ctx, tx); err != nil {
 			return err
 		}
@@ -283,7 +296,7 @@ func (r *stateGoldenRig) record(t *testing.T, name string) stateEventsStep {
 		decodeState(t, publish.topic, publish.message, publish.key, encoded)
 		step.Messages = append(step.Messages, listenerEnvelope{
 			EventID: stateGoldenID("event", message.FirstSeq), Source: "agent", SourceEventID: stateGoldenID("source event", message.FirstSeq),
-			Topic: publish.topic, DedupeKey: publish.key, IssuedAt: at.UnixMilli(), PayloadSummary: publish.message,
+			Topic: publish.topic, DedupeKey: r.fixedKey(t, publish.key), IssuedAt: at.UnixMilli(), PayloadSummary: publish.message,
 			Payload: string(encoded), TraceID: stateGoldenID("trace", message.FirstSeq),
 		})
 	}
@@ -404,7 +417,7 @@ func TestStateEventsGolden(t *testing.T) {
 	r.begin(t, stateGoldenStart.Add(-time.Minute))
 	r.seed(t, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
 		for _, seeded := range []record.Issue{issue("LEGION-2", phase.Admitted, "todo", "B"), shipped} {
-			if err := records.PutIssue(ctx, tx, seeded); err != nil {
+			if _, err := seedIssueAt(ctx, tx, records, seeded, seeded.Phase); err != nil {
 				return err
 			}
 		}
@@ -430,7 +443,9 @@ func TestStateEventsGolden(t *testing.T) {
 		write func(t *testing.T)
 	}{
 		{"the daemon boots", func(t *testing.T) {
-			if err := r.workflow.queueStateBoot(ctx, stateTestRun, api.SettingsOf(r.cfg), stateGoldenSchemaVersion); err != nil {
+			if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+				return r.workflow.queueStateBoot(ctx, tx, stateTestRun, api.SettingsOf(r.cfg), stateGoldenSchemaVersion, nil)
+			}); err != nil {
 				t.Fatalf("queue the boot event: %v", err)
 			}
 			if _, err := r.claims.RecordBoot(ctx, r.cfg.Project, r.now); err != nil {
@@ -445,10 +460,13 @@ func TestStateEventsGolden(t *testing.T) {
 					Status: record.Carry("todo"), Parent: record.Carry(""), Blockers: record.Carry([]string{})}); err != nil {
 					return err
 				}
-				if err := r.scoped.PutIssue(ctx, tx, root); err != nil {
+				if err := recordtest.WriteIssue(ctx, tx, r.scoped, root); err != nil {
 					return err
 				}
 				if err := r.scoped.PutSlot(ctx, tx, record.Slot{Issue: root.Key, Index: 0, AdmittedAt: r.now}); err != nil {
+					return err
+				}
+				if err := testpg.TakeExclusive(ctx, tx); err != nil {
 					return err
 				}
 				_, err := r.scoped.OpenTreeLifecycle(ctx, tx, "legion", root.Key, treelifecycle.AuthorityWorkflow)
@@ -479,12 +497,18 @@ func TestStateEventsGolden(t *testing.T) {
 		}},
 		{"the root waits on a person", func(t *testing.T) {
 			root.Phase, root.Awaiting = phase.AwaitingPerson, &record.Awaiting{Ask: "ask-1", Since: record.EventMark{Seq: 2, At: r.now}}
-			r.pass(t, func(ctx context.Context, tx pgx.Tx) error { return r.scoped.PutIssue(ctx, tx, root) })
+			r.pass(t, func(ctx context.Context, tx pgx.Tx) error {
+				_, err := seedIssueAt(ctx, tx, r.scoped, root, phase.AwaitingPerson)
+				return err
+			})
 		}},
 		{"the person answers the root", func(t *testing.T) {
 			answered := r.now
 			root.Awaiting.AnsweredAt, root.Awaiting.AnsweredBy, root.Awaiting.AnsweredDetail = &answered, record.AnsweredByAsk, "ask-1"
-			r.pass(t, func(ctx context.Context, tx pgx.Tx) error { return r.scoped.PutIssue(ctx, tx, root) })
+			r.pass(t, func(ctx context.Context, tx pgx.Tx) error {
+				_, err := seedIssueAt(ctx, tx, r.scoped, root, phase.AwaitingPerson)
+				return err
+			})
 		}},
 		// One pass takes the root's slot away for a wait and grants it again, as promotion does,
 		// clearing the wait's mark: the slot the transaction commits is the one it began with.
@@ -501,7 +525,10 @@ func TestStateEventsGolden(t *testing.T) {
 		}},
 		{"the shipped root's tree is cleared", func(t *testing.T) {
 			shipped.Tree = ""
-			r.pass(t, func(ctx context.Context, tx pgx.Tx) error { return r.scoped.PutIssue(ctx, tx, shipped) })
+			r.pass(t, func(ctx context.Context, tx pgx.Tx) error {
+				_, err := seedIssueAt(ctx, tx, r.scoped, shipped, phase.Done)
+				return err
+			})
 		}},
 		// An operator's claim on an issue the workflow does not record lists the issue at
 		// unrecorded (projection/project.go), so its first claim write names that phase too.
@@ -514,6 +541,22 @@ func TestStateEventsGolden(t *testing.T) {
 			r.pass(t, func(ctx context.Context, tx pgx.Tx) error {
 				return r.scoped.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: "LEGION-2", Project: "LEGION", Seq: 2,
 					Status: record.Carry("todo"), Parent: record.Carry(""), Blockers: record.Carry([]string{"LEGION-8", "LEGION-9"})})
+			})
+		}},
+		// The root's spec gate opens and closes on the lane: its registration, which holds the
+		// tree's work, is a designGate change of the spec step from null to closed, and a person's
+		// approval of its version moves it to open. Dispatch observes neither.
+		{"the root's architect registers its spec", func(t *testing.T) {
+			r.pass(t, func(ctx context.Context, tx pgx.Tx) error {
+				return r.scoped.PutGate(ctx, tx, record.DesignGate{Issue: root.Key, Step: record.DesignStepSpec,
+					ArtifactID: "artifact-legion-1-spec", LatestVersion: 1})
+			})
+		}},
+		{"a person approves the root's spec", func(t *testing.T) {
+			r.pass(t, func(ctx context.Context, tx pgx.Tx) error {
+				return r.scoped.PutGate(ctx, tx, record.DesignGate{Issue: root.Key, Step: record.DesignStepSpec,
+					ArtifactID: "artifact-legion-1-spec", LatestVersion: 1, ApprovedVersion: new(1),
+					ApprovedMark: record.EventMark{Seq: 3, At: r.now}})
 			})
 		}},
 	}

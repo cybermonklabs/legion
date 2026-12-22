@@ -69,7 +69,7 @@ func newDelivererRig(t *testing.T) *delivererRig {
 	}
 	t.Cleanup(client.Close)
 	clock := &stateClock{}
-	consumers := newSessionConsumerRigOn(t, client, url, session.WithSessionTTL(2*session.GoneHorizon), session.WithSessionClock(clock.Now))
+	consumers := newSessionConsumerRigAt(t, client, url, clock.Now, session.WithSessionTTL(2*session.GoneHorizon))
 	// The routes' bounds hold on a clock nothing moves (holdRouteBounds), set before any request,
 	// and so do the bounds of the listener's configuration (holdRigDeliveryBounds), set before the
 	// relays take their copy of it.
@@ -788,6 +788,7 @@ func newRelayBench(b *testing.B) *relayBench {
 		deliveryDuration:    met.NewHistogram("bench_delivery_duration", "bench", metrics.DefaultBuckets),
 		roleKeptExpired:     met.NewCounter("bench_role_kept_expired", "bench"),
 		roleDeadLetters:     met.NewCounter("bench_role_dead_letters", "bench"),
+		roleReceipts:        met.NewCounter("bench_role_receipts", "bench"),
 		roleKeptUndecodable: met.NewCounter("bench_role_kept_undecodable", "bench"),
 		publishDeadLetter:   client.PublishStoredAs,
 		publishExpiryNotice: client.PublishKeptCopyExpiry,
@@ -825,9 +826,9 @@ func newRelayBench(b *testing.B) *relayBench {
 			_ = msg.Respond([]byte(relayReplyDone))
 			return
 		}
-		seq, err := strconv.ParseUint(msg.Header.Get(relayHeaderStreamSeq), 10, 64)
+		seq, err := strconv.ParseUint(msg.Header.Get(bus.RelayHeaderStreamSeq), 10, 64)
 		if err != nil {
-			b.Errorf("a frame carries stream sequence %q: %v", msg.Header.Get(relayHeaderStreamSeq), err)
+			b.Errorf("a frame carries stream sequence %q: %v", msg.Header.Get(bus.RelayHeaderStreamSeq), err)
 			return
 		}
 		bench.frames <- seq

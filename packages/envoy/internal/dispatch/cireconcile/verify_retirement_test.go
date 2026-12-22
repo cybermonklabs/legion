@@ -78,8 +78,9 @@ func TestRunningSuiteRetirementIsPerPullRequestNotPerSHA(t *testing.T) {
 	}
 	h.noSettlement(obsoleteSettlements, "while the obsolete pull's episodes retire")
 	h.noSettlementAt(heldSettlements, "while the other pull at the same SHA remains current", gitHubOwner, gitHubName, "8")
-	if got := h.proofEpisodeErrors(held.Revision); got != 1 {
-		t.Fatalf("the current pull logged %d ten-minute ERRORs, want one:\n%s", got, h.loopLogs.String())
+	if got := h.proofEpisodeErrors(held.Revision); got != 0 || h.proofEpisodeHolds(held.Revision) == 0 {
+		t.Fatalf("the current pull, which Dispatch holds, logged %d ten-minute ERRORs and %d held lines, want none and some:\n%s",
+			got, h.proofEpisodeHolds(held.Revision), h.loopLogs.String())
 	}
 	if got := h.proofEpisodeErrors(obsolete.Revision); got != 0 {
 		t.Fatalf("the retired pull logged %d ERRORs:\n%s", got, h.loopLogs.String())
@@ -162,8 +163,9 @@ func TestInconclusiveRunningSuiteEvidenceKeepsTheRequestAndBoundsAttempts(t *tes
 				}
 			}
 			h.noSettlement(settlements, "after inconclusive evidence past the ten-minute ERROR point")
-			if got := h.proofEpisodeErrors(request.Revision); got != 3 {
-				t.Fatalf("the unproved request logged %d ERRORs, want its three unanswered ERRORs:\n%s", got, h.loopLogs.String())
+			if got := h.proofEpisodeErrors(request.Revision); got != 0 || h.proofEpisodeHolds(request.Revision) == 0 {
+				t.Fatalf("the unproved request, which Dispatch holds, logged %d ERRORs and %d held lines, want none and some:\n%s",
+					got, h.proofEpisodeHolds(request.Revision), h.loopLogs.String())
 			}
 			if len(h.lines(verifyRetired)) != 0 || strings.Contains(h.loopLogs.String(), listenerVerifyGaveUp) {
 				t.Fatalf("inconclusive evidence ended the episode:\n%s\n%s", h.logs.String(), h.loopLogs.String())
@@ -203,7 +205,11 @@ func TestRunningSuiteCurrentnessSendsNothingUnderALimitOrCancellation(t *testing
 				}
 				h.reconciler.Verify(ctx)
 				h.requireProofHold(request)
-				h.advanceSummaryTo(h.ciClock.Now().Add(11 * time.Minute))
+				until := h.ciClock.Now().Add(13 * time.Minute)
+				// The store can hold Dispatch's mark before the listener's watch delivers it.
+				// Wait for a summary pass on that revision before driving the verify timeouts.
+				h.noSettlement(settlements, "before the first verify timeout")
+				h.advanceSummaryTo(until)
 				h.noSettlement(settlements, "while a limit or cancellation prevents currentness evidence")
 				whole := 0
 				if afterWhole {
@@ -213,8 +219,17 @@ func TestRunningSuiteCurrentnessSendsNothingUnderALimitOrCancellation(t *testing
 				if got := h.verifyRequestWrites(writes); got != 1 {
 					t.Fatalf("request puts = %d, want one held request", got)
 				}
-				if got := h.proofEpisodeErrors(request.Revision); got != 1 {
-					t.Fatalf("the unanswered request logged %d ERRORs, want one", got)
+				// A whole read that ends under a limit has found the suite running and holds the
+				// answer: its hold starts the listener's count again at the look that finds it, so the
+				// ERROR comes ten minutes after that look rather than after the request. A read the
+				// limit stopped first, or a cancelled pass, writes no hold.
+				holds := 0
+				if afterWhole && gate != "cancellation" {
+					holds = 1
+				}
+				if got := h.proofEpisodeErrors(request.Revision); got != 1 || h.proofEpisodeHolds(request.Revision) != holds {
+					t.Fatalf("the unanswered request logged %d ERRORs and %d held lines, want one and %d:\n%s",
+						got, h.proofEpisodeHolds(request.Revision), holds, h.loopLogs.String())
 				}
 			})
 		}
@@ -414,6 +429,9 @@ func TestRunningSuiteRetirementPreservesAMarkedListenerRecord(t *testing.T) {
 	want.Claim = nil
 	want.Generation++
 	want.VerifyStopped, want.VerifyStops, want.VerifyRetryAt = before.Claim.Hash, 1, readAt.Add(5*time.Minute).UnixMilli()
+	// The whole read held its answer on the running suite before the retirement, and wrote that
+	// hold (cistore.Writer.MarkHeld), which the stop leaves as it is.
+	want.VerifyHeldRev, want.VerifyHeldStream, want.VerifyHeldAt = request.Revision, request.Stream, readAt.UnixMilli()
 	if !reflect.DeepEqual(after, want) {
 		t.Fatalf("retirement changed more than the guarded listener transition:\nwant %+v\n got %+v", want, after)
 	}

@@ -6,29 +6,44 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 )
 
-// SyncInterval is the longest the server waits between two passes that re-import every enabled
-// architecture source: each wait is more than 0.9 of it and at most it (duty.RunJittered). While
-// delivery settings are saved, a push of a source's branch imports that source at once
-// (Importer.Pushed, through the delivery intake, which runs only then), and the Refresh button and
-// the `dispatch architecture-sync` command are the impatient paths; this pass is the repair where
-// a push event never arrives (GitHub did not deliver it, or no process took it), and it keeps a
-// model honest on its own.
+// SyncInterval is the longest the server waits between two passes over the enabled architecture
+// sources: each wait is more than 0.9 of it and at most it (duty.RunJittered). While a process's
+// delivery intake holds its durable, it hands each push of a source's branch to its importer,
+// which imports that source at once (Importer.Pushed), and the Refresh button and the `dispatch
+// architecture-sync` command are the impatient paths; this pass is the repair where a push event
+// never arrives (GitHub did not deliver it, or no process took it), and it keeps a model honest on
+// its own, reading each source once its last successful sync is syncCover old. Where no intake
+// holds it, as without NATS, no push reaches an importer, and every pass reads every enabled
+// source.
 const SyncInterval = 5 * time.Minute
 
-// architectureImportLease names the lease one import pass runs under. Every pass re-reads each
-// enabled source's tree from GitHub against one installation's rate limit, so N processes
-// importing is N times those calls for one result.
+// syncCover is how long a successful sync covers its source, whatever started it, while a
+// process's delivery intake holds its durable (Importer.PushIntakeHold): the pass skips a source
+// whose latest sync succeeded less than syncCover ago. A push of the branch
+// that never reached the importer is repaired by the first pass once syncCover has passed, or
+// sooner by Dispatch's webhook redelivery sweep where GitHub's delivery of it failed; an
+// importer's read of the sources that fails hands the push back to the intake (delivery's
+// errPushNotHandedOver), and a push that reached an importer and that no import covered marks its
+// source for the next pass (Importer.readAtNextPass). The intake takes its hold before it reaches
+// NATS and keeps it while the database answers (delivery.PushIntakeHold), so syncCover also bounds
+// the lag while that NATS is out of reach.
+const syncCover = time.Hour
+
+// architectureImportLease names the lease one import pass runs under. Every pass reads each source
+// due an import from GitHub against one installation's rate limit, so N processes importing is N
+// times those calls for one result.
 const architectureImportLease = "architecture-import"
 
-// Run re-imports every enabled architecture source about every SyncInterval, one source at a time,
-// until ctx is cancelled. The first tick is jittered within one interval so a restart does not
-// stampede GitHub, each later one comes at most SyncInterval after the pass before it ended, and a
-// server without App credentials logs once and stops: no sync can be signed. Shares its
-// jittered-ticker loop with delivery.Reconcile.Run via duty.RunJittered.
+// Run imports the enabled architecture sources that are due about every SyncInterval,
+// one source at a time, until ctx is cancelled. The first tick is jittered within one interval so
+// a restart does not stampede GitHub, each later one comes at most SyncInterval after the pass
+// before it ended, and a server without App credentials logs once and stops: no sync can be
+// signed. Shares its jittered-ticker loop with delivery.Reconcile.Run via duty.RunJittered.
 //
 // Each pass runs under architectureImportLease for one period of duty.LeasePeriod(SyncInterval),
 // so one process imports per period however many serve the database - the second process's tick,
@@ -77,10 +92,15 @@ func syncAllLeased(ctx context.Context, importer *Importer, leases duty.Leases, 
 }
 
 func syncAll(ctx context.Context, importer *Importer) {
-	sources, err := importer.ListEnabled(ctx)
+	log := importer.ScheduledLog
+	if log == nil {
+		log = slog.Default()
+	}
+	passAt := time.Now().UTC()
+	sources, err := importer.scheduledSources(ctx)
 	if err != nil {
 		if !errors.Is(err, context.Canceled) {
-			slog.Error("dispatch architecture: list sources", "error", err)
+			log.Error("dispatch architecture: list sources", "pass_at", passAt, "error", err)
 		}
 		return
 	}
@@ -88,20 +108,28 @@ func syncAll(ctx context.Context, importer *Importer) {
 		if ctx.Err() != nil {
 			return
 		}
-		source, err := importer.Sync(ctx, enabled.Project, enabled.Repo)
-		switch {
-		case err == nil:
-			commit := ""
-			if source.LastCommit != nil {
-				commit = *source.LastCommit
+		var requests int64
+		if enabled.due {
+			sourceCtx, count := accesslog.CountGitHubCalls(ctx)
+			source, err := importer.Sync(sourceCtx, enabled.Project, enabled.Repo)
+			requests = count.Load()
+			switch {
+			case err == nil:
+				commit := ""
+				if source.LastCommit != nil {
+					commit = *source.LastCommit
+				}
+				slog.Debug("dispatch architecture: synced", "project", enabled.Project, "repo", enabled.Repo, "commit", commit)
+			case errors.Is(err, context.Canceled):
+				return
+			default:
+				slog.Warn("dispatch architecture: sync failed", "project", enabled.Project, "repo", enabled.Repo, "error", err)
 			}
-			slog.Debug("dispatch architecture: synced", "project", enabled.Project, "repo", enabled.Repo, "commit", commit)
-		case errors.Is(err, context.Canceled):
-			return
-		default:
-			// The failure is already on the source row (and, on a change, in a
-			// sync_failed event); the log is for the operator watching stderr.
-			slog.Warn("dispatch architecture: sync failed", "project", enabled.Project, "repo", enabled.Repo, "error", err)
 		}
+		log.Info("dispatch architecture: scheduled source", "pass_at", passAt, "project", enabled.Project, "repo", enabled.Repo,
+			"due", enabled.due, "github_requests", requests)
+	}
+	if ctx.Err() == nil {
+		log.Info("dispatch architecture: scheduled pass finished", "pass_at", passAt, "sources", len(sources))
 	}
 }

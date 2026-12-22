@@ -4,7 +4,7 @@ import {
   ENVOY_NATIVE_SESSION_ID_MAX_BYTES,
   sessionReplyPrefix,
   sessionServiceSubject,
-} from "@legion/contracts";
+} from "@legion/contracts/envoy-native";
 import { settled } from "@legion/test-fixtures/wait";
 import type { NatsConnection } from "@nats-io/nats-core";
 import {

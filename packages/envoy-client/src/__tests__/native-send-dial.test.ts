@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { agentSubject } from "@legion/contracts";
 import {
-  agentSubject,
   decodeCatchup,
   ENVOY_POSITIONS_BUCKET,
   ENVOY_PRESENCE_BUCKET,
@@ -11,7 +11,7 @@ import {
   sessionLiveSubject,
   sessionReplyPrefix,
   sessionServiceSubject,
-} from "@legion/contracts";
+} from "@legion/contracts/envoy-native";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, timeLeft, until } from "@legion/test-fixtures/wait";
 import { jetstreamManager } from "@nats-io/jetstream";

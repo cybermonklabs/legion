@@ -44,7 +44,8 @@ package pgmigrate
 // them. If the answers differ under both settings, the marker was a token of its own under
 // both, and nothing may swallow it: that half asks our own reading nothing either, so a reading
 // that hides too much is caught by the same oracle as one that hides too little. The leg skips
-// without DISPATCH_TEST_DATABASE_URL, which CI's envoy-go lane sets.
+// without DISPATCH_TEST_DATABASE_URL, which the Postgres service of
+// //packages/envoy/internal/pgmigrate:pgmigrate_test sets.
 //
 // Two kinds of text the oracle cannot settle, both counted and reported rather than dropped
 // quietly: one whose error sits before the marker, where the parser stopped and nothing the
@@ -782,7 +783,8 @@ func replacedMarker(text string) string {
 
 // fixtureServer is the URL of the server DISPATCH_TEST_DATABASE_URL names, at its postgres
 // database, which testdb.DatabaseOn makes a test's own database from, and skips the test with
-// skip when that variable is unset. It does not call testpg.URL, which starts a container when
+// skip when that variable is unset, or fails it so on GitHub Actions (testdb.SkipOutsideCI). It
+// does not call testpg.URL, which starts a container when
 // the variable is unset. It makes nothing and connects to nothing, so a test that splits into
 // subtests skips at its start and makes its database in the subtest that uses it
 // (TestRedactionAgainstServerOutcomes).
@@ -790,7 +792,7 @@ func fixtureServer(t *testing.T, skip string) string {
 	t.Helper()
 	raw := os.Getenv("DISPATCH_TEST_DATABASE_URL")
 	if raw == "" {
-		t.Skip(skip)
+		testdb.SkipOutsideCI(t, "%s", skip)
 	}
 	adminURL, err := url.Parse(raw)
 	if err != nil {

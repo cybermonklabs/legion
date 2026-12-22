@@ -52,6 +52,8 @@ import {
   ENVOY_NATIVE_SESSION_ID_MAX_BYTES,
   sessionServiceSubject,
 } from "./envoy-native-subjects";
+import { textBytes } from "./envoy-native-text";
+import { type VectorSplice, vectorBody } from "./envoy-native-vectors.test-support";
 
 // The committed vectors of every catch-up wire type, packages/envoy/listenerwire/testdata/catchup/,
 // which the Go codec runs too (listenerwire/catchup_live_test.go). A valid value decodes, encodes
@@ -204,6 +206,7 @@ interface RestoredThroughRow {
 interface EncodedRow {
   name: string;
   encoded: string;
+  splice?: VectorSplice;
 }
 
 function nativeFixture<T>(name: string): T {
@@ -285,9 +288,13 @@ test("each container carries the native pieces' own bytes", () => {
         name,
         text,
       });
+      expect(decodeCatchup(type, textBytes(text)), `${type} ${name} as bytes`).toEqual(
+        decodeCatchup(type, text)
+      );
     }
-    for (const { name, encoded } of refused) {
-      expect(() => decodeCatchup(type, contain(encoded)), `${type} ${name}`).toThrow();
+    for (const { name, encoded, splice } of refused) {
+      const body = vectorBody(contain(encoded), splice);
+      expect(() => decodeCatchup(type, body), `${type} ${name}`).toThrow();
     }
   }
 });
