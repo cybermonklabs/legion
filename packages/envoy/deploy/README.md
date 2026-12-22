@@ -184,6 +184,7 @@ The deployer creates a `pg_dump`, then pulls and starts
 only the `dispatch` service. It retains the ten newest pre-deploy dumps. Its
 defaults target the devbox; set `REPO`, `COMPOSE_PROJECT`, or `BACKUPS` to run
 against another checkout, Compose project, or dump directory.
+It skips a deployment when fetching fails or origin's `main` bookmark is missing or conflicted.
 
 Both the deployer and `scripts/up-dispatch.sh` need a running Docker daemon, the Compose plugin
 (`docker compose version` must succeed), and `python3`. The deployer also needs `docker buildx`
