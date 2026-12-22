@@ -71,12 +71,13 @@ The CODEOWNERS query uses the same bounded retries as the other GitHub fact read
 `pull_request_window_files` holds, for each open pull request the window reads in such a repository, its changed files at the head and base they were read at, a renamed file's earlier path too, or why the read failed.
 A complete pass reads them for each repository whose read it completed and whose pull requests it then chose, after every repository's read and the mergeability repair, in the order the pass read the repositories.
 It first chooses each repository's pull requests, within 10 seconds, and a repository whose pull requests are not chosen when those 10 seconds end waits for the next pass, named in a WARN line (`readPassFiles`); then it reads until the later of the pass's four-minute deadline and 35 seconds after the choosing ends: neither the repositories' reads nor the choosing can leave the reads less, and a pass at its longest, 4 minutes 45 seconds (`windowPassMost`), still leaves 15 seconds before the next is due.
-It reads at most 100 pull requests a repository, first those whose own read never failed at their head and base, in number order, then the least recently failed (`merge_window_file_failures`).
+It reads at most 100 pull requests a repository, first those whose readiness answers their code owners unread (`mergewindow.Ready` answers `code_owners`), such as an approved pull request whose required checks passed, whose readiness stays unread until the window reads their files, then the rest, whose files decide nothing yet; within each part, first those whose own read never failed at their head and base, in number order, then the least recently failed (`merge_window_file_failures`).
+It reads the first part of every repository, in the order the pass read them, before the rest of any, so a repository whose turn comes first cannot spend the reads on lists that decide nothing while another's pull request waits on its owners.
 The refresh that confirms a pull request's approval reads them too.
 Each wakes the evaluator when it records any list, reads a list again only once that head or base changes, and records a list only where GitHub's pull request is still at that head and base after the listing; a pass's own stage before its record forgets the files and failed reads of a pull request that is no longer open.
 Each page of the list is read within 16 MiB, the bound of the other large GitHub listings; a page of 100 files past it is read again from the first page as pages of 10, and a successful page of 10 still past it is recorded as unread at that head and base, so it is not listed again until either changes.
 One pull request's file read, its pages and the read that confirms its head and base, takes at most 30 seconds, less than the file reads' least time, so the first read of every pass meets its own bound before their end; a read that bound cuts short records no list, so that pull request's code owners stay unread until a later read, and the reads go on to the next pull request.
-A read that fails on its own, its bound among the reasons, records its failure, which puts that pull request behind those whose read never failed there; a read the end of the file reads or a rate limit cut records none and keeps its place.
+A read that fails on its own, its bound among the reasons, records its failure, which puts that pull request behind those of its part whose read never failed there; a read the end of the file reads or a rate limit cut records none and keeps its place.
 The end of the file reads stops them where they stand and is no failure of the pass, so a backlog of file lists never keeps a repository's read from completing; a rate limit ends that repository's file reads and is a failure of the pass.
 The pass's log line counts the repositories read completely (`complete`), the lists recorded whole (`files_read`), those recorded unread because GitHub lists its most files or a page passes the bound (`files_capped`), those whose read failed on its own (`files_failed`), and those chosen and not read once a rate limit or the end of the reads stopped them, a repository they never reached included (`files_left`), and gives the time the choosing took (`files_choosing`) and the longest a read that recorded its list took (`files_longest`); none of them is the `unread` of a pull request's facts.
 Statements that change rows of the first five notify the evaluator on `dispatch_merge_window`; `merge_window_queues`, which each queue read writes whole, notifies nobody, and neither do the last two: a complete read writes `merge_window_code_owners` before its write of `merge_window_repositories` wakes the evaluator, and the file reads wake it themselves.
@@ -126,7 +127,8 @@ Replicas share the rotation across lease handoffs; a repository started near the
 It reads the merge queue, the default branch's rules and GitHub's list of open pull requests, 100 a page.
 Within the pass or refresh deadline, each GitHub read that times out or returns HTTP 502 or 504 is tried up to three times, with waits of one second and then two seconds.
 This applies to installation and permission lookups, queue and branch-rule pages, the open list and direct pull request reads, further review pages, and the mergeability and CODEOWNERS queries.
-Each GraphQL attempt uses the same request pacing as an initial query.
+Each GraphQL attempt takes its slot again, and it releases that slot before any retry wait.
+The retry rule does not apply if a local slot wait ends before the query is sent.
 The retry rule does not apply to a rate limit, cancellation, GraphQL field error or unreadable response.
 From that list, it reads and records each pull request with an approval at any commit or reviews beyond the first page.
 In a repository whose merge bot mode is not `off`, it records every pull request the list answers (`WindowReconcile.WithEveryPullRequest`).
@@ -136,7 +138,7 @@ For an unchanged, complete short page of branch rules, Dispatch reuses the decod
 It reads paginated rules in full.
 A branch-rule read that still fails does not refresh the stored rule facts.
 A pass due while the lease is held elsewhere, by a sibling's refresh say, stays owed: it is tried again about two seconds later, with no refresh of this process in between, until it runs or another process's pass serves those five minutes.
-A refresh notification (`delivery.MergeWindowRefreshChannel`) wakes one refresh (`WindowReconcile.Refresh`), at least two seconds after the last read began, under the same lease, deadline and pacing as a complete pass.
+A refresh notification (`delivery.MergeWindowRefreshChannel`) wakes one refresh (`WindowReconcile.Refresh`), at least two seconds after the last read began, under the same lease and deadline as a complete pass.
 For each repository in turn, the refresh reads directly each open pull request with an approval no writers-only read has returned, then that repository's merge queue if a queue move is due, then at most 20 of the pull requests an issue link owes the window a read of and whose read is due, the longest owed first; where it took 20 and more were due when it began, it asks for another refresh, which the loop holds two seconds.
 Both a complete pass and a refresh repair stale mergeability for live print-mode processes, taking at most one minute of their four-minute deadline: a refresh before its reads, and a complete pass after its repository reads, with the time they left, so the first repository of a pass has the whole deadline.
 [`readStaleMergeability`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/delivery/window_mergeable.go) bounds each batch, orders stale heads by the later of their last read and last repair attempt, and sends each repository's batch in the order of its first selected head, so omitted aliases and a slow repository cannot keep other heads from their turn.
@@ -251,11 +253,22 @@ A GraphQL error GitHub answers for one pull request of a direct read, other than
 A whole batch that still fails after any retries leaves the reviews of that batch's pull requests unread.
 Either way the direct read goes on to the rest and the pass fails, but GitHub's answer that no such pull request exists (`NOT_FOUND`) is an answer and fails nothing (`readDirect`).
 A rate limit, the pass's deadline or a cancellation stops the list or the direct reads at once.
-One repository's failed read, a rate limit's included, does not stop the next one's: GitHub budgets each installation of the App apart, its GraphQL points as well as its REST calls, so a limit met on one repository's installation leaves another installation's repository to be read, and a repository on the limited installation has its reads held by the [shared ledger](/legion/dispatch/server/processes/#running-more-than-one-process) before any is sent (`github_rate_limits`).
-The pass's error names each repository whose read failed, and only the pass's deadline or a cancellation ends the repositories' reads; the file reads after them run until the later of that deadline and 35 seconds after their choosing (above).
+One repository's failed read does not stop the next one's, a rate limit's included.
+GitHub budgets each installation's primary GraphQL points and REST calls apart, and the [shared ledger](/legion/dispatch/server/processes/#running-more-than-one-process) holds reads under that installation's limit before they are sent (`github_rate_limits`).
+The pass's error names each repository whose read failed, and only the pass's deadline or a cancellation ends the repositories' reads.
+The file reads after them run until the later of that deadline and 35 seconds after their choosing (above).
 
-Window queries and a process's first [CI-reconcile rollup queries](/legion/dispatch/server/ci-reconcile/) share the App's GraphQL processing allowance with delivery's search and other reads.
-`delivery.WindowGraphQLTimePerMinute` and [`cireconcile.RollupGraphQLTimePerMinute`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/cireconcile/start.go) own their separate pacing shares; `githubapp.GraphQLWait` spaces the queries.
+Across Dispatch processes, each GitHub App installation has one GraphQL slot for bulk reads and a separate slot for targeted reads.
+The full merge-window pass uses the bulk slot, and refreshes, queue-move intake and snippets use the targeted slot.
+A targeted read can use its slot while a census page is in flight on the same installation.
+Each process queues calls for the same installation and slot before taking a database connection, so one installation cannot fill the lane's connection pool with waiters.
+Each lane uses up to four connections per process.
+At that limit, another installation can wait for a connection.
+A call that cannot take its slot within 20 seconds, or within the caller's earlier deadline, returns a slot-wait error without sending a query.
+The merge window does not sleep after a query.
+The pass and refresh log slot acquisition time as `wait` and the HTTP request time as `github_time`.
+On an explicit secondary refusal from GitHub, Dispatch records the installation's backoff and pauses installation GraphQL across the App for GitHub's indicated wait as a precaution.
+A process's first [CI-reconcile rollup queries](/legion/dispatch/server/ci-reconcile/) also keep their own share, [`cireconcile.RollupGraphQLTimePerMinute`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/cireconcile/start.go).
 A query without a mutation costs one point of GitHub's secondary limit of 2,000 a minute.
 The live driver observed one primary point per queue query and per list query without the approval check's selection.
 On 2026-12-07 GitHub's dry run (`rateLimit(dryRun: true)`) priced a list page of cybermonklabs/legion at 1 primary point, without the approval check's selection.
@@ -263,7 +276,7 @@ The same day it priced the approval check's selection alone on a list page of 10
 An installation has 5,000 primary points an hour (more as the organization grows, up to 12,500, or 10,000 on Enterprise Cloud).
 Each pass logs its queries, points, open pull request list pages (`open_pages`), GitHub time, waits, unread facts, and wall time (`dispatch: merge window reconcile pass`).
 It also logs each attempted repository's completion, stage, error and wall time as `dispatch: merge window repository read`.
-GitHub read errors name the stage and the call or pacing wait that was cut short.
+GitHub read errors name the stage and the call or slot wait that was cut short.
 It counts head lookups GitHub answered separately: missing heads (`heads_written`), mismatched heads or branches (`heads_repaired`), and completed owed attribution reads (`heads_read`); a lookup GitHub refused counts in none of them.
 Each pass and each refresh also logs one WARN line for each pull request a read left a fact of unread (`dispatch: merge window reconcile: a pull request's facts are left unread`): the repository, the number, and under `unread` each fact with the whole answer that left it so, GitHub's own or the read's failure (`WindowReconcile.logUnread`).
 The `requests` field in each pass and refresh log counts HTTP attempts by method and endpoint template, configured repository, App installation ID, and HTTP status.
