@@ -173,6 +173,35 @@ func TestWorkingCopyUsesTheTaskDirectoryForAnImportedRef(t *testing.T) {
 	}
 }
 
+func TestWorkingCopyClassifiesImportedRefErrors(t *testing.T) {
+	t.Parallel()
+	v := newIssueVolume(t).withRemote(t, "main")
+	v.issueCopy(t)
+	const branch = "legion/DEMO-1.a"
+
+	t.Run("invalid Git grammar is a usage error", func(t *testing.T) {
+		const ref = "../x"
+		code, stdout, stderr := v.workingCopy("--branch", branch, "--ref", ref)
+		if code != 2 || stdout != "" || !strings.Contains(stderr, "--ref") || !strings.Contains(stderr, ref) {
+			t.Fatalf("working-copy with --ref %q = exit %d, stdout %q, stderr %q; want exit 2 and a refusal naming --ref and %q", ref, code, stdout, stderr, ref)
+		}
+	})
+
+	t.Run("failure to start Git is not a usage error", func(t *testing.T) {
+		gitDir := t.TempDir()
+		git := filepath.Join(gitDir, "git")
+		// PATH finds an executable file, but the OS cannot start it as a program.
+		if err := execfile.Write(git, []byte("not a Git executable\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		v.env["PATH"] = gitDir + string(filepath.ListSeparator) + v.env["PATH"]
+		code, stdout, stderr := v.workingCopy("--branch", branch, "--ref", "main")
+		if code != 1 || stdout != "" || !strings.Contains(stderr, "check-ref-format") || !strings.Contains(stderr, git) {
+			t.Fatalf("working-copy with unstartable Git = exit %d, stdout %q, stderr %q; want exit 1 and a Git start failure for check-ref-format", code, stdout, stderr)
+		}
+	})
+}
+
 // Every role of a task runs the task's `legion working-copy --branch legion/<KEY>.<part>` in its
 // own turn, and each is given the one working copy of the task, a workspace of the issue's shared
 // clone: the tester and the reviewer reuse the copy the implementer made, and an edit the
@@ -496,7 +525,11 @@ func TestWorkingCopyRefusesWhatItCannotActOn(t *testing.T) {
 		{name: "--base with a task's branch", args: []string{"--branch", "legion/" + workingCopyIssue + ".a", "--base", "main", "--merged-head", head}, code: 1, says: "a task's branch"},
 		{name: "--ref cannot start a next change", args: []string{"--branch", "legion/" + workingCopyIssue, "--ref", "deps/x", "--base", "main", "--merged-head", head}, code: 2, says: "--ref"},
 		{name: "--ref needs a task directory", args: []string{"--branch", "legion/" + workingCopyIssue, "--ref", "deps/x"}, code: 2, says: "task"},
-		{name: "--ref must be a branch", args: []string{"--branch", "legion/" + workingCopyIssue + ".a", "--ref", "../x"}, code: 2, says: "not a literal Git branch name"},
+		{name: "--ref cannot be explicitly empty", args: []string{"--branch", "legion/" + workingCopyIssue + ".a", "--ref="}, code: 2, says: "--ref"},
+		{name: "--ref cannot name HEAD", args: []string{"--branch", "legion/" + workingCopyIssue + ".a", "--ref", "HEAD"}, code: 2, says: "--ref"},
+		{name: "--ref cannot start with a dash", args: []string{"--branch", "legion/" + workingCopyIssue + ".a", "--ref=-deps/x"}, code: 2, says: "--ref"},
+		{name: "--ref cannot be qualified", args: []string{"--branch", "legion/" + workingCopyIssue + ".a", "--ref", "refs/heads/deps/x"}, code: 2, says: "--ref"},
+		{name: "--ref cannot contain NUL", args: []string{"--branch", "legion/" + workingCopyIssue + ".a", "--ref", "deps/x\x00y"}, code: 2, says: "--ref"},
 		{name: "a branch of another issue", args: []string{"--branch", "legion/OTHER-2.a"}, code: 1, says: "legion/OTHER-2.a"},
 		{name: "no LEGION_WORKSPACE", args: []string{"--branch", "legion/" + workingCopyIssue + ".a"}, noWorkspace: true, code: 1, says: "LEGION_WORKSPACE"},
 	} {
