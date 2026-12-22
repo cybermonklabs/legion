@@ -2,11 +2,14 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -16,7 +19,7 @@ import (
 func describeJSON(tier, edition, availability, diskType, diskGB string, extra string) string {
 	return fmt.Sprintf(`{
   "kind": "sql#instance",
-  "name": "dispatch-scratch-a",
+  "name": "example-scratch-a",
   "project": "example-project",
   "region": "us-west1",
   "gceZone": "us-west1-a",
@@ -38,28 +41,38 @@ func describeJSON(tier, edition, availability, diskType, diskGB string, extra st
 }`, tier, edition, availability, diskType, diskGB, extra)
 }
 
-// priceInstance runs shape-price on describe with the rates file rates, or the embedded one where
-// rates is "", and any further flags.
-func priceInstance(t *testing.T, describe, rates string, flags ...string) (shapePriceOut, error) {
-	t.Helper()
-	dir := t.TempDir()
-	instance := filepath.Join(dir, "instance.json")
-	if err := os.WriteFile(instance, []byte(describe), 0o644); err != nil {
-		t.Fatal(err)
+// instanceLine is the scratch tool's `instance {json}` line for a shape, its whole numbers written
+// as numbers or, copied from the API, as strings (quoted).
+func instanceLine(zone, tier, edition, diskType string, diskGB, iops, throughput int, cache, quoted bool) string {
+	n := func(v int) string {
+		if quoted {
+			return fmt.Sprintf("%q", fmt.Sprint(v))
+		}
+		return fmt.Sprint(v)
 	}
-	args := append([]string{"-instance", instance}, flags...)
-	if rates != "" {
-		args = append(args, "-rates", rates)
-	}
-	return shapePriceRun(t, args...)
+	return fmt.Sprintf(`{"name": "example-scratch-a", "secret": "example-scratch-a-login", "address": "10.20.0.5",
+  "databaseVersion": "POSTGRES_18", "zone": %q, "tier": %q, "edition": %q, "availabilityType": "ZONAL",
+  "dataDiskType": %q, "dataDiskSizeGb": %s, "dataDiskProvisionedIops": %s, "dataDiskProvisionedThroughput": %s,
+  "dataCacheEnabled": %t, "databaseFlags": [{"name": "max_connections", "value": "1000"}]}`,
+		zone, tier, edition, diskType, n(diskGB), n(iops), n(throughput), cache)
 }
 
-// shapePriceRun runs shape-price with args and an -out of its own, and decodes what it wrote.
-func shapePriceRun(t *testing.T, args ...string) (shapePriceOut, error) {
+func priceTestFile(t *testing.T, name, body string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), name)
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// shapePriceWith runs shape-price with args on the catalog file catalog, with an -out of its own,
+// and decodes what it wrote.
+func shapePriceWith(t *testing.T, catalog string, args ...string) (shapePriceOut, error) {
 	t.Helper()
 	out := filepath.Join(t.TempDir(), "price.json")
 	var stderr bytes.Buffer
-	if err := shapePriceCommand(append(args, "-out", out), &bytes.Buffer{}, &stderr); err != nil {
+	if err := shapePriceCommand(append(args, "-catalog", catalog, "-out", out), &bytes.Buffer{}, &stderr); err != nil {
 		return shapePriceOut{}, err
 	}
 	var got shapePriceOut
@@ -73,136 +86,421 @@ func shapePriceRun(t *testing.T, args ...string) (shapePriceOut, error) {
 	return got, nil
 }
 
+// shapePriceRun runs shape-price with args on a catalog file of the stored Catalog answer.
+func shapePriceRun(t *testing.T, args ...string) (shapePriceOut, error) {
+	t.Helper()
+	return shapePriceWith(t, writeCatalogFile(t, readCatalogFixture(t)), args...)
+}
+
 func closeTo(a, b float64) bool { return math.Abs(a-b) < 0.006 }
 
-// The us-west1 figures are the page's: Enterprise $0.0413 and HA $0.0826 a vCPU hour, $0.007 and
-// $0.014 a GiB hour; Enterprise Plus N2 $0.0537 and $0.1074, $0.0091 and $0.0182, its data cache
-// $0.16 and $0.32 a GiB month; PD-SSD $0.17 and $0.34 a GiB month; Hyperdisk Balanced $0.115 and
-// $0.23 a GiB month, $0.02 and $0.04 an IOPS month and $0.08 and $0.16 an MBps month above 3,000
-// IOPS and 140 MBps; 730 hours a month. Each want below is worked from those by hand.
-func TestShapePriceWorksEachShapesMonthlyPriceZonalAndRegional(t *testing.T) {
-	for _, c := range []struct {
-		name               string
-		describe           string
-		zonal, regional    shapePriceBreakdown
-		vcpus              int
-		memoryGiB, cacheGB float64
+func sameBreakdown(g, w shapePriceBreakdown) bool {
+	return closeTo(g.Compute, w.Compute) && closeTo(g.Memory, w.Memory) && closeTo(g.Storage, w.Storage) &&
+		closeTo(g.IOPSThroughput, w.IOPSThroughput) && closeTo(g.DataCache, w.DataCache) && closeTo(g.Total, w.Total)
+}
+
+func checkMonthly(t *testing.T, what string, got, want shapeMonthlyUSD) {
+	t.Helper()
+	for _, side := range []struct {
+		name      string
+		got, want shapePriceBreakdown
 	}{
-		{
-			// 32 × 0.0826 × 730, 208 × 0.014 × 730, 1000 × 0.34; zonal 32 × 0.0413 × 730,
-			// 208 × 0.007 × 730, 1000 × 0.17.
-			name:     "production's tier, Enterprise on PD-SSD",
-			describe: describeJSON("db-custom-32-212992", "ENTERPRISE", "REGIONAL", "PD_SSD", "1000", ""),
-			regional: shapePriceBreakdown{Compute: 1929.536, Memory: 2125.76, Storage: 340, Total: 4395.296},
-			zonal:    shapePriceBreakdown{Compute: 964.768, Memory: 1062.88, Storage: 170, Total: 2197.648},
-			vcpus:    32, memoryGiB: 208,
-		},
-		{
-			// 32 × 0.1074 × 730, 256 × 0.0182 × 730, 1000 × 0.34, 1500 × 0.32; zonal
-			// 32 × 0.0537 × 730, 256 × 0.0091 × 730, 1000 × 0.17, 1500 × 0.16.
-			name: "Enterprise Plus N2-32 with its data cache",
-			describe: describeJSON("db-perf-optimized-N-32", "ENTERPRISE_PLUS", "ZONAL", "PD_SSD", "1000",
-				`, "dataCacheConfig": {"dataCacheEnabled": true}`),
-			regional: shapePriceBreakdown{Compute: 2508.864, Memory: 3401.216, Storage: 340, DataCache: 480, Total: 6730.08},
-			zonal:    shapePriceBreakdown{Compute: 1254.432, Memory: 1700.608, Storage: 170, DataCache: 240, Total: 3365.04},
-			vcpus:    32, memoryGiB: 256, cacheGB: 1500,
-		},
-		{
-			name: "Enterprise Plus N2-32 with its data cache off",
-			describe: describeJSON("db-perf-optimized-N-32", "ENTERPRISE_PLUS", "ZONAL", "PD_SSD", "1000",
-				`, "dataCacheConfig": {"dataCacheEnabled": false}`),
-			regional: shapePriceBreakdown{Compute: 2508.864, Memory: 3401.216, Storage: 340, Total: 6250.08},
-			zonal:    shapePriceBreakdown{Compute: 1254.432, Memory: 1700.608, Storage: 170, Total: 3125.04},
-			vcpus:    32, memoryGiB: 256,
-		},
-		{
-			// 48 × 0.0413 × 730, 384 × 0.007 × 730, 2000 × 0.115, (10000 − 3000) × 0.02 +
-			// (400 − 140) × 0.08; regional 48 × 0.0826 × 730, 384 × 0.014 × 730, 2000 × 0.23,
-			// 7000 × 0.04 + 260 × 0.16.
-			name: "Enterprise N4-48 on Hyperdisk Balanced above its baseline",
-			describe: describeJSON("db-custom-N4-48-393216", "ENTERPRISE", "ZONAL", "HYPERDISK_BALANCED", "2000",
-				`, "dataDiskProvisionedIops": "10000", "dataDiskProvisionedThroughput": "400"`),
-			regional: shapePriceBreakdown{Compute: 2894.304, Memory: 3924.48, Storage: 460, IOPSThroughput: 321.6, Total: 7600.384},
-			zonal:    shapePriceBreakdown{Compute: 1447.152, Memory: 1962.24, Storage: 230, IOPSThroughput: 160.8, Total: 3800.192},
-			vcpus:    48, memoryGiB: 384,
-		},
-		{
-			name: "Hyperdisk Balanced at its baseline bills no IOPS or throughput",
-			describe: describeJSON("db-custom-N4-48-393216", "ENTERPRISE", "ZONAL", "HYPERDISK_BALANCED", "2000",
-				`, "dataDiskProvisionedIops": "3000", "dataDiskProvisionedThroughput": "140"`),
-			regional: shapePriceBreakdown{Compute: 2894.304, Memory: 3924.48, Storage: 460, Total: 7278.784},
-			zonal:    shapePriceBreakdown{Compute: 1447.152, Memory: 1962.24, Storage: 230, Total: 3639.392},
-			vcpus:    48, memoryGiB: 384,
-		},
+		{"regional", got.Regional, want.Regional}, {"zonal", got.Zonal, want.Zonal},
+		{"committed_1y", got.Committed1Y, want.Committed1Y}, {"committed_3y", got.Committed3Y, want.Committed3Y},
 	} {
+		if !sameBreakdown(side.got, side.want) {
+			t.Errorf("%s %s: got %+v, want %+v", what, side.name, side.got, side.want)
+		}
+	}
+}
+
+// specShapeDiskGB is the disk the readings name for every spec shape: production's 642.6 GiB at
+// multiple 10 with 30% free.
+const specShapeDiskGB = "9180"
+
+// The us-west1 and us-central1 SKUs of the stored answer, the pricing page's figures: Enterprise
+// (general purpose and N4) $0.0826 a vCPU hour regional and $0.0413 zonal, $0.014 and $0.007 a GiB
+// hour; Enterprise Plus N2 $0.1074 and $0.0537, $0.0182 and $0.0091, its data cache $0.32 and $0.16
+// a GiB month; PD-SSD $0.34 and $0.17 a GiB month on either edition; Hyperdisk Balanced $0.23 and
+// $0.115 a GiB month, $0.04 and $0.02 an IOPS month and $0.16 and $0.08 a MiB/s month above 3,000
+// IOPS and 140 MiB/s. 730 hours a month; committed use takes 25% (one year) or 52% (three years)
+// off vCPU and memory alone. Each want is worked from those by hand, on 9180 GB of disk.
+var (
+	// 32 × 0.0826 × 730 = 1929.536, 208 × 0.014 × 730 = 2125.76, 9180 × 0.34 = 3121.2; zonal at half;
+	// 1y 1929.536 × 0.75 + 2125.76 × 0.75 + 3121.2; 3y × 0.48.
+	wantProd32 = shapeMonthlyUSD{
+		Regional:    shapePriceBreakdown{Compute: 1929.536, Memory: 2125.76, Storage: 3121.2, Total: 7176.496},
+		Zonal:       shapePriceBreakdown{Compute: 964.768, Memory: 1062.88, Storage: 1560.6, Total: 3588.248},
+		Committed1Y: shapePriceBreakdown{Compute: 1447.152, Memory: 1594.32, Storage: 3121.2, Total: 6162.672},
+		Committed3Y: shapePriceBreakdown{Compute: 926.17728, Memory: 1020.3648, Storage: 3121.2, Total: 5067.74208},
+	}
+	// 48 × 0.0826 × 730 = 2894.304, 312 × 0.014 × 730 = 3188.64, 9180 × 0.34.
+	wantLarge48 = shapeMonthlyUSD{
+		Regional:    shapePriceBreakdown{Compute: 2894.304, Memory: 3188.64, Storage: 3121.2, Total: 9204.144},
+		Zonal:       shapePriceBreakdown{Compute: 1447.152, Memory: 1594.32, Storage: 1560.6, Total: 4602.072},
+		Committed1Y: shapePriceBreakdown{Compute: 2170.728, Memory: 2391.48, Storage: 3121.2, Total: 7683.408},
+		Committed3Y: shapePriceBreakdown{Compute: 1389.26592, Memory: 1530.5472, Storage: 3121.2, Total: 6041.01312},
+	}
+	// 48 × 0.0826 × 730, 384 × 0.014 × 730 = 3924.48, 9180 × 0.23 = 2111.4, (70000 − 3000) × 0.04 +
+	// (1200 − 140) × 0.16 = 2680 + 169.6; zonal 9180 × 0.115 = 1055.7, 67000 × 0.02 + 1060 × 0.08.
+	wantN448 = shapeMonthlyUSD{
+		Regional:    shapePriceBreakdown{Compute: 2894.304, Memory: 3924.48, Storage: 2111.4, IOPSThroughput: 2849.6, Total: 11779.784},
+		Zonal:       shapePriceBreakdown{Compute: 1447.152, Memory: 1962.24, Storage: 1055.7, IOPSThroughput: 1424.8, Total: 5889.892},
+		Committed1Y: shapePriceBreakdown{Compute: 2170.728, Memory: 2943.36, Storage: 2111.4, IOPSThroughput: 2849.6, Total: 10075.088},
+		Committed3Y: shapePriceBreakdown{Compute: 1389.26592, Memory: 1883.7504, Storage: 2111.4, IOPSThroughput: 2849.6, Total: 8234.01632},
+	}
+	// 32 × 0.1074 × 730 = 2508.864, 256 × 0.0182 × 730 = 3401.216, 9180 × 0.34, 1500 × 0.32 = 480.
+	wantEP32Cache = shapeMonthlyUSD{
+		Regional:    shapePriceBreakdown{Compute: 2508.864, Memory: 3401.216, Storage: 3121.2, DataCache: 480, Total: 9511.28},
+		Zonal:       shapePriceBreakdown{Compute: 1254.432, Memory: 1700.608, Storage: 1560.6, DataCache: 240, Total: 4755.64},
+		Committed1Y: shapePriceBreakdown{Compute: 1881.648, Memory: 2550.912, Storage: 3121.2, DataCache: 480, Total: 8033.76},
+		Committed3Y: shapePriceBreakdown{Compute: 1204.25472, Memory: 1632.58368, Storage: 3121.2, DataCache: 480, Total: 6438.0384},
+	}
+)
+
+// specShape is one of the six shapes of the spec as the scratch tool describes its clone: zonal,
+// in production's zone, on a disk the clone was raised to, priced at the disk the readings name.
+type specShape struct {
+	name, instance string
+	vcpus          int
+	memoryGiB      float64
+	cacheGiB       float64
+	want           shapeMonthlyUSD
+}
+
+func specShapes() []specShape {
+	n4 := instanceLine("us-west1-b", "db-custom-N4-48-393216", "ENTERPRISE", "HYPERDISK_BALANCED", 9500, 70000, 1200, false, false)
+	return []specShape{
+		{"prod-32", instanceLine("us-west1-b", "db-custom-32-212992", "ENTERPRISE", "PD_SSD", 9500, 0, 0, false, false), 32, 208, 0, wantProd32},
+		{"large-48", instanceLine("us-west1-b", "db-custom-48-319488", "ENTERPRISE", "PD_SSD", 9500, 0, 0, false, false), 48, 312, 0, wantLarge48},
+		{"alone-32", instanceLine("us-west1-b", "db-custom-32-212992", "ENTERPRISE", "PD_SSD", 9500, 0, 0, false, true), 32, 208, 0, wantProd32},
+		{"n4-48", n4, 48, 384, 0, wantN448},
+		{"n4-48-inrow", n4, 48, 384, 0, wantN448},
+		{"ep-32-cache", instanceLine("us-west1-b", "db-perf-optimized-N-32", "ENTERPRISE_PLUS", "PD_SSD", 9500, 0, 0, true, false), 32, 256, 1500, wantEP32Cache},
+	}
+}
+
+// Each of the six shapes is priced from the stored Catalog answer as a regional instance in
+// us-west1 at 730 hours, with the zonal and the committed-use prices beside it, on the disk the
+// readings name.
+func TestShapePricePricesTheSixShapesFromTheCatalog(t *testing.T) {
+	for _, c := range specShapes() {
 		t.Run(c.name, func(t *testing.T) {
-			got, err := priceInstance(t, c.describe, "")
+			got, err := shapePriceRun(t, "-instance", priceTestFile(t, "instance.json", c.instance), "-disk-gb", specShapeDiskGB)
 			if err != nil {
 				t.Fatalf("shape-price: %v", err)
 			}
-			if got.VCPUs != c.vcpus || got.MemoryGiB != c.memoryGiB || got.DataCacheGiB != c.cacheGB {
-				t.Errorf("shape: %d vCPUs, %v GiB, %v GiB cache; want %d, %v, %v", got.VCPUs, got.MemoryGiB, got.DataCacheGiB, c.vcpus, c.memoryGiB, c.cacheGB)
+			if got.Region != "us-west1" || got.VCPUs != c.vcpus || got.MemoryGiB != c.memoryGiB || got.DataCacheGiB != c.cacheGiB {
+				t.Errorf("shape in %s: %d vCPUs, %v GiB, %v GiB cache; want us-west1, %d, %v, %v", got.Region, got.VCPUs, got.MemoryGiB, got.DataCacheGiB, c.vcpus, c.memoryGiB, c.cacheGiB)
 			}
-			for _, side := range []struct {
-				name      string
-				got, want shapePriceBreakdown
-			}{{"zonal", got.MonthlyUSD.Zonal, c.zonal}, {"regional", got.MonthlyUSD.Regional, c.regional}} {
-				g, w := side.got, side.want
-				if !closeTo(g.Compute, w.Compute) || !closeTo(g.Memory, w.Memory) || !closeTo(g.Storage, w.Storage) ||
-					!closeTo(g.IOPSThroughput, w.IOPSThroughput) || !closeTo(g.DataCache, w.DataCache) || !closeTo(g.Total, w.Total) {
-					t.Errorf("%s: got %+v, want %+v", side.name, g, w)
+			if got.DiskGiB != 9180 || got.InstanceDiskGiB != 9500 || got.DiskPriced != "-disk-gb" {
+				t.Errorf("priced %d GB from %q of the instance's %d; want 9180 from -disk-gb of 9500", got.DiskGiB, got.DiskPriced, got.InstanceDiskGiB)
+			}
+			if got.Basis.HoursPerMonth != 730 {
+				t.Errorf("hours a month %v, want 730", got.Basis.HoursPerMonth)
+			}
+			checkMonthly(t, c.name, got.MonthlyUSD, c.want)
+		})
+	}
+}
+
+// Each SKU the price sums is posted with its id, its description, its unit price and unit, the
+// quantity of the shape it bills and what that comes to, and the price names the catalog file and
+// the time catalog-fetch read the Catalog, which is the price's date.
+func TestShapePricePostsEachSKUItsUnitPriceAndTheDateRead(t *testing.T) {
+	catalog := writeCatalogFile(t, readCatalogFixture(t))
+	got, err := shapePriceWith(t, catalog, "-instance", priceTestFile(t, "instance.json", specShapes()[3].instance), "-disk-gb", specShapeDiskGB)
+	if err != nil {
+		t.Fatalf("shape-price: %v", err)
+	}
+	pages := readCatalogFixture(t)
+	type key struct{ component, availability string }
+	want := map[key]struct {
+		id       string
+		usd      float64
+		unit     string
+		quantity float64
+	}{
+		{"vcpu", "regional"}: {"7D78-5211-83A3", 0.0826, "h", 48 * 730}, {"vcpu", "zonal"}: {"9D08-083B-47B7", 0.0413, "h", 48 * 730},
+		{"memory", "regional"}: {"F992-CFAD-D065", 0.014, "GiBy.h", 384 * 730}, {"memory", "zonal"}: {"49EB-6C64-85FE", 0.007, "GiBy.h", 384 * 730},
+		{"disk", "regional"}: {"7C13-DE37-DFED", 0.23, "GiBy.mo", 9180}, {"disk", "zonal"}: {"12F2-4F93-7F2D", 0.115, "GiBy.mo", 9180},
+		{"iops", "regional"}: {"9E37-33E5-1EDE", 0.04, "mo", 67000}, {"iops", "zonal"}: {"A4A4-DB06-B181", 0.02, "mo", 67000},
+		{"throughput", "regional"}: {"C148-5D22-B790", 0.16, "mo", 1060}, {"throughput", "zonal"}: {"921F-1252-A0F4", 0.08, "mo", 1060},
+	}
+	if len(got.SKUs) != len(want) {
+		t.Errorf("%d SKUs posted, want %d: %+v", len(got.SKUs), len(want), got.SKUs)
+	}
+	for _, s := range got.SKUs {
+		w, ok := want[key{s.Component, s.Availability}]
+		if !ok {
+			t.Errorf("posted %s %s, which the shape is not billed for", s.Availability, s.Component)
+			continue
+		}
+		sku, _ := pages.sku(w.id)
+		if s.SKUID != w.id || sku == nil || s.Description != sku["description"] || !closeTo(s.UnitPriceUSD, w.usd) || s.Unit != w.unit ||
+			s.Quantity != w.quantity || !closeTo(s.MonthlyUSD, w.quantity*w.usd) || s.EffectiveTime.IsZero() {
+			t.Errorf("%s %s: posted %+v, want SKU %s at %g per %s for %g", s.Availability, s.Component, s, w.id, w.usd, w.unit, w.quantity)
+		}
+	}
+	b := got.Basis
+	if !b.ReadAt.Equal(catalogTestFetchedAt) || b.ReadOn != "2026-12-22" {
+		t.Errorf("read at %v on %q, want the catalog file's fetched_at %v, on 2026-12-22", b.ReadAt, b.ReadOn, catalogTestFetchedAt)
+	}
+	if b.Catalog != catalog || b.Service != catalogCloudSQLService || b.API != catalogSKUsURL(catalogBase) || b.SKUsRead != 62 {
+		t.Errorf("basis %+v does not name the catalog file, the Catalog's service, the list it read and its 62 SKUs", b)
+	}
+}
+
+// Beside us-west1's price stands the same shape's price in us-central1, from that region's SKUs;
+// an empty -beside-region leaves it out.
+func TestShapePriceGivesTheSamePriceInUSCentral1(t *testing.T) {
+	for _, c := range []struct {
+		shape  specShape
+		vcpuID string
+	}{
+		{specShapes()[0], "1912-86A6-9950"},
+		{specShapes()[3], "7546-1C79-A87B"},
+		{specShapes()[5], "B5F6-F956-AC3A"},
+	} {
+		t.Run(c.shape.name, func(t *testing.T) {
+			got, err := shapePriceRun(t, "-instance", priceTestFile(t, "instance.json", c.shape.instance), "-disk-gb", specShapeDiskGB)
+			if err != nil {
+				t.Fatalf("shape-price: %v", err)
+			}
+			if len(got.BesideRegions) != 1 || got.BesideRegions[0].Region != "us-central1" {
+				t.Fatalf("beside regions %+v, want us-central1 alone", got.BesideRegions)
+			}
+			central := got.BesideRegions[0]
+			checkMonthly(t, "us-central1", central.MonthlyUSD, c.shape.want)
+			for _, s := range central.SKUs {
+				if s.Component == "vcpu" && s.Availability == "regional" && s.SKUID != c.vcpuID {
+					t.Errorf("us-central1's regional vCPU priced from %s %q, want %s", s.SKUID, s.Description, c.vcpuID)
 				}
 			}
-			if got.Basis.Region != "us-west1" || got.Basis.ReadOn != "2026-12-22" || got.Basis.RatesFile != shapePriceDefaultRatesName+" (embedded)" {
-				t.Errorf("basis %+v does not name the rates file, its date and region", got.Basis)
+		})
+	}
+	got, err := shapePriceRun(t, "-instance", priceTestFile(t, "instance.json", specShapes()[0].instance), "-beside-region", "")
+	if err != nil {
+		t.Fatalf("shape-price -beside-region '': %v", err)
+	}
+	if len(got.BesideRegions) != 0 {
+		t.Errorf("an empty -beside-region priced %+v", got.BesideRegions)
+	}
+}
+
+// A component of the shape that no SKU of the region prices is refused, naming the component, the
+// region and the description it looked for; so is a region's.
+func TestShapePriceRefusesAComponentNoSKUPrices(t *testing.T) {
+	for _, c := range []struct {
+		name, drop, instance string
+		names                []string
+	}{
+		{"N4's regional vCPU in us-west1", "7D78-5211-83A3", specShapes()[3].instance, []string{"vcpu", "regional", "us-west1", "Enterprise N4 vCPU"}},
+		{"Hyperdisk's zonal IOPS in us-west1", "A4A4-DB06-B181", specShapes()[3].instance, []string{"iops", "zonal", "us-west1", "Hyperdisk Balanced IOPS"}},
+		{"Enterprise Plus's data cache in us-central1", "5AE6-95F2-7B2A", specShapes()[5].instance, []string{"data_cache", "regional", "us-central1", "Data Cache Storage"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			_, err := shapePriceWith(t, writeCatalogFile(t, readCatalogFixture(t).without(t, c.drop)), "-instance", priceTestFile(t, "instance.json", c.instance))
+			if err == nil {
+				t.Fatal("priced, want a refusal")
+			}
+			for _, want := range c.names {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("the refusal %q does not name %q", err, want)
+				}
 			}
 		})
 	}
 }
 
-// With -disk-gb the storage line prices that many GB of the instance's disk type in place of its own
-// disk, and Hyperdisk's IOPS and throughput stay the instance's provisioning; the output names both
-// sizes and which it priced. Worked by hand: 2500 × 0.17 and × 0.34 beside production's tier's
-// compute and memory; 3000 × 0.115 and × 0.23 beside the N4-48's, its IOPS and throughput as before.
-func TestShapePricePricesTheDiskTheReadingsCallFor(t *testing.T) {
-	for _, c := range []struct {
-		name, describe     string
-		flags              []string
-		instanceGB, priced int64
-		source             string
-		zonal, regional    shapePriceBreakdown
-	}{
-		{"production's tier at its own disk", describeJSON("db-custom-32-212992", "ENTERPRISE", "REGIONAL", "PD_SSD", "1000", ""),
-			nil, 1000, 1000, "instance",
-			shapePriceBreakdown{Compute: 964.768, Memory: 1062.88, Storage: 170, Total: 2197.648},
-			shapePriceBreakdown{Compute: 1929.536, Memory: 2125.76, Storage: 340, Total: 4395.296}},
-		{"production's tier at 2500 GB", describeJSON("db-custom-32-212992", "ENTERPRISE", "REGIONAL", "PD_SSD", "1000", ""),
-			[]string{"-disk-gb", "2500"}, 1000, 2500, "-disk-gb",
-			shapePriceBreakdown{Compute: 964.768, Memory: 1062.88, Storage: 425, Total: 2452.648},
-			shapePriceBreakdown{Compute: 1929.536, Memory: 2125.76, Storage: 850, Total: 4905.296}},
-		{"N4-48 on Hyperdisk at 3000 GB", describeJSON("db-custom-N4-48-393216", "ENTERPRISE", "ZONAL", "HYPERDISK_BALANCED", "2000",
-			`, "dataDiskProvisionedIops": "10000", "dataDiskProvisionedThroughput": "400"`),
-			[]string{"-disk-gb", "3000"}, 2000, 3000, "-disk-gb",
-			shapePriceBreakdown{Compute: 1447.152, Memory: 1962.24, Storage: 345, IOPSThroughput: 160.8, Total: 3915.192},
-			shapePriceBreakdown{Compute: 2894.304, Memory: 3924.48, Storage: 690, IOPSThroughput: 321.6, Total: 7830.384}},
+// A shape this price cannot bill is refused by name before the catalog file is read: here a file
+// that is not there.
+func TestShapePriceRefusesAShapeItCannotBill(t *testing.T) {
+	for _, c := range []struct{ name, instance, names string }{
+		{"a disk type no SKU description names", describeJSON("db-custom-32-212992", "ENTERPRISE", "REGIONAL", "PD_HDD", "1000", ""), "PD_HDD"},
+		{"a machine type it does not know", describeJSON("db-perf-optimized-C4-8", "ENTERPRISE_PLUS", "ZONAL", "HYPERDISK_BALANCED", "100", ""), "db-perf-optimized-C4-8"},
+		{"a tier of another edition than the instance's", describeJSON("db-custom-32-212992", "ENTERPRISE_PLUS", "REGIONAL", "PD_SSD", "1000", ""), "ENTERPRISE_PLUS"},
+		{"a data cache on a tier without one", describeJSON("db-custom-32-212992", "ENTERPRISE", "REGIONAL", "PD_SSD", "1000", `, "dataCacheConfig": {"dataCacheEnabled": true}`), "data cache"},
+		{"no zone", instanceLine("", "db-custom-32-212992", "ENTERPRISE", "PD_SSD", 1000, 0, 0, false, false), "zone"},
+		{"a disk size that is no whole number", strings.Replace(instanceLine("us-west1-b", "db-custom-32-212992", "ENTERPRISE", "PD_SSD", 1000, 0, 0, false, false),
+			`"dataDiskSizeGb": 1000`, `"dataDiskSizeGb": "a lot"`, 1), "a lot"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			got, err := priceInstance(t, c.describe, "", c.flags...)
+			_, err := shapePriceWith(t, filepath.Join(t.TempDir(), "no-catalog.json"), "-instance", priceTestFile(t, "instance.json", c.instance))
+			if err == nil || !strings.Contains(err.Error(), c.names) {
+				t.Fatalf("shape-price answered %v; want a refusal naming %q", err, c.names)
+			}
+		})
+	}
+}
+
+// A catalog file shape-price cannot price from is refused, naming -catalog: none given, none there,
+// one that is no catalog-fetch file, another service's, one with no fetched_at and one with no SKU.
+func TestShapePriceRefusesACatalogFileItCannotRead(t *testing.T) {
+	inst := priceTestFile(t, "instance.json", specShapes()[0].instance)
+	edited := func(change func(map[string]any)) string {
+		var f map[string]any
+		b, err := os.ReadFile(writeCatalogFile(t, readCatalogFixture(t)))
+		if err == nil {
+			err = json.Unmarshal(b, &f)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		change(f)
+		b, _ = json.Marshal(f)
+		return priceTestFile(t, "catalog.json", string(b))
+	}
+	for _, c := range []struct {
+		name, catalog, names string
+	}{
+		{"none there", filepath.Join(t.TempDir(), "absent.json"), "-catalog"},
+		{"not catalog-fetch's", priceTestFile(t, "catalog.json", `[1, 2]`), "-catalog"},
+		{"another service", edited(func(f map[string]any) { f["service"] = "6F81-5844-456A" }), "6F81-5844-456A"},
+		{"no fetched_at", edited(func(f map[string]any) { delete(f, "fetched_at") }), "fetched_at"},
+		{"no SKU", edited(func(f map[string]any) { f["skus"] = []any{} }), "no SKU"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if _, err := shapePriceWith(t, c.catalog, "-instance", inst); err == nil || !strings.Contains(err.Error(), c.names) {
+				t.Fatalf("shape-price answered %v; want a refusal naming %q", err, c.names)
+			}
+		})
+	}
+	if err := shapePriceCommand([]string{"-instance", inst}, &bytes.Buffer{}, &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "-catalog") {
+		t.Errorf("no -catalog answered %v, want a refusal naming -catalog", err)
+	}
+}
+
+// A catalog file whose regions lack -region or -beside-region is refused, naming the missing
+// region, though its SKUs serve both; one whose regions hold every region the price is made in
+// prices it.
+func TestShapePriceRefusesACatalogWithoutItsRegions(t *testing.T) {
+	pages := readCatalogFixture(t)
+	inst := priceTestFile(t, "instance.json", specShapes()[0].instance)
+	west := writeCatalogFileFor(t, pages, "us-west1")
+	central := writeCatalogFileFor(t, pages, "us-central1")
+	for _, c := range []struct {
+		name, catalog string
+		args          []string
+		names         string
+	}{
+		{"us-west1's file beside us-central1", west, nil, "us-central1"},
+		{"us-central1's file in us-west1", central, nil, "us-west1"},
+		{"us-central1's file in us-west1 alone", central, []string{"-beside-region", ""}, "us-west1"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if _, err := shapePriceWith(t, c.catalog, append([]string{"-instance", inst}, c.args...)...); err == nil || !strings.Contains(err.Error(), c.names) {
+				t.Fatalf("shape-price answered %v; want a refusal naming %q", err, c.names)
+			}
+		})
+	}
+	for _, c := range []struct {
+		catalog string
+		args    []string
+	}{
+		{west, []string{"-beside-region", ""}},
+		{central, []string{"-region", "us-central1", "-beside-region", ""}},
+	} {
+		if got, err := shapePriceWith(t, c.catalog, append([]string{"-instance", inst, "-disk-gb", specShapeDiskGB}, c.args...)...); err != nil || !closeTo(got.MonthlyUSD.Regional.Total, wantProd32.Regional.Total) {
+			t.Errorf("shape-price %v on a file of its region answered %v, regional %v; want %v", c.args, err, got.MonthlyUSD.Regional.Total, wantProd32.Regional.Total)
+		}
+	}
+}
+
+// A shape is priced in the region the price names, whichever region its instance ran in.
+func TestShapePricePricesTheShapeInTheRegionItNames(t *testing.T) {
+	inst := instanceLine("us-central1-a", "db-custom-N4-48-393216", "ENTERPRISE", "HYPERDISK_BALANCED", 9500, 70000, 1200, false, false)
+	got, err := shapePriceRun(t, "-instance", priceTestFile(t, "instance.json", inst), "-disk-gb", specShapeDiskGB, "-region", "us-central1", "-beside-region", "us-west1")
+	if err != nil {
+		t.Fatalf("shape-price: %v", err)
+	}
+	if got.Region != "us-central1" || len(got.BesideRegions) != 1 || got.BesideRegions[0].Region != "us-west1" {
+		t.Fatalf("priced in %s beside %+v, want us-central1 beside us-west1", got.Region, got.BesideRegions)
+	}
+	checkMonthly(t, "us-central1", got.MonthlyUSD, wantN448)
+	for _, s := range got.SKUs {
+		if s.Component == "vcpu" && s.Availability == "regional" && s.SKUID != "7546-1C79-A87B" {
+			t.Errorf("priced us-central1's vCPU from %s", s.SKUID)
+		}
+	}
+	if _, err := shapePriceRun(t, "-instance", priceTestFile(t, "instance.json", inst), "-region", "us-west1", "-beside-region", "us-west1"); err == nil || !strings.Contains(err.Error(), "-beside-region") {
+		t.Errorf("the same region twice answered %v, want a refusal naming -beside-region", err)
+	}
+}
+
+// With -peak-iops and -peak-mibps the price of the Hyperdisk provisioning a measured peak needs
+// stands beside the shape's own, which stays the provisioning it ran with. Worked by hand on n4-48:
+// a peak of 41,234.5 IOPS and 812.2 MiB/s needs 41,235 and 813, so (41235 − 3000) × 0.04 +
+// (813 − 140) × 0.16 = 1529.4 + 107.68 regional and 764.7 + 53.84 zonal beside its compute, memory
+// and 9180 GB; a peak under the baseline needs the baseline, which bills nothing.
+func TestShapePricePricesTheProvisioningAPeakNeeds(t *testing.T) {
+	n4 := priceTestFile(t, "instance.json", specShapes()[3].instance)
+	got, err := shapePriceRun(t, "-instance", n4, "-disk-gb", specShapeDiskGB, "-peak-iops", "41234.5", "-peak-mibps", "812.2")
+	if err != nil {
+		t.Fatalf("shape-price: %v", err)
+	}
+	checkMonthly(t, "the shape's own", got.MonthlyUSD, wantN448)
+	p := got.Peak
+	if p == nil || p.PeakIOPS != 41234.5 || p.PeakThroughputMiBps != 812.2 || p.ProvisionedIOPS != 41235 || p.ProvisionedThroughputMiBps != 813 {
+		t.Fatalf("peak %+v, want 41234.5 IOPS and 812.2 MiB/s needing 41235 and 813", p)
+	}
+	if !sameBreakdown(p.MonthlyUSD.Regional, shapePriceBreakdown{Compute: 2894.304, Memory: 3924.48, Storage: 2111.4, IOPSThroughput: 1637.08, Total: 10567.264}) ||
+		!sameBreakdown(p.MonthlyUSD.Zonal, shapePriceBreakdown{Compute: 1447.152, Memory: 1962.24, Storage: 1055.7, IOPSThroughput: 818.54, Total: 5283.632}) {
+		t.Errorf("peak's price %+v", p.MonthlyUSD)
+	}
+	low, err := shapePriceRun(t, "-instance", n4, "-disk-gb", specShapeDiskGB, "-peak-iops", "2100", "-peak-mibps", "90")
+	if err != nil {
+		t.Fatalf("shape-price: %v", err)
+	}
+	if low.Peak == nil || low.Peak.ProvisionedIOPS != 3000 || low.Peak.ProvisionedThroughputMiBps != 140 || low.Peak.MonthlyUSD.Regional.IOPSThroughput != 0 {
+		t.Errorf("a peak under the baseline: %+v, want the baseline's 3000 IOPS and 140 MiB/s, billing nothing", low.Peak)
+	}
+	for _, c := range []struct {
+		name     string
+		instance string
+		args     []string
+		names    string
+	}{
+		{"a disk with no provisioning", specShapes()[0].instance, []string{"-peak-iops", "41234", "-peak-mibps", "812"}, "HYPERDISK_BALANCED"},
+		{"IOPS with no throughput", specShapes()[3].instance, []string{"-peak-iops", "41234"}, "-peak-mibps"},
+		{"throughput with no IOPS", specShapes()[3].instance, []string{"-peak-mibps", "812"}, "-peak-iops"},
+		{"a peak of none", specShapes()[3].instance, []string{"-peak-iops", "0", "-peak-mibps", "812"}, "-peak-iops"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			args := append([]string{"-instance", priceTestFile(t, "instance.json", c.instance)}, c.args...)
+			if _, err := shapePriceRun(t, args...); err == nil || !strings.Contains(err.Error(), c.names) {
+				t.Fatalf("shape-price %v answered %v; want a refusal naming %q", c.args, err, c.names)
+			}
+		})
+	}
+}
+
+// With -disk-gb the disk line prices that many GB of the instance's disk type in place of its own
+// disk, and Hyperdisk's IOPS and throughput stay the instance's provisioning; the output names both
+// sizes and which it priced. Worked by hand: 1000 × 0.34 and 2500 × 0.34 beside production's tier's
+// compute and memory.
+func TestShapePricePricesTheDiskTheReadingsCallFor(t *testing.T) {
+	prod := describeJSON("db-custom-32-212992", "ENTERPRISE", "REGIONAL", "PD_SSD", "1000", "")
+	for _, c := range []struct {
+		name               string
+		flags              []string
+		priced             int64
+		source             string
+		regional, zonalTot float64
+	}{
+		{"at its own disk", nil, 1000, "instance", 1929.536 + 2125.76 + 340, 964.768 + 1062.88 + 170},
+		{"at 2500 GB", []string{"-disk-gb", "2500"}, 2500, "-disk-gb", 1929.536 + 2125.76 + 850, 964.768 + 1062.88 + 425},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			got, err := shapePriceRun(t, append([]string{"-instance", priceTestFile(t, "instance.json", prod)}, c.flags...)...)
 			if err != nil {
 				t.Fatalf("shape-price: %v", err)
 			}
-			if got.InstanceDiskGiB != c.instanceGB || got.DiskGiB != c.priced || got.DiskPriced != c.source {
-				t.Errorf("instance disk %d GB, priced %d GB from %q; want %d, %d from %q", got.InstanceDiskGiB, got.DiskGiB, got.DiskPriced, c.instanceGB, c.priced, c.source)
+			if got.InstanceDiskGiB != 1000 || got.DiskGiB != c.priced || got.DiskPriced != c.source {
+				t.Errorf("instance disk %d GB, priced %d GB from %q; want 1000, %d from %q", got.InstanceDiskGiB, got.DiskGiB, got.DiskPriced, c.priced, c.source)
 			}
-			for _, side := range []struct {
-				name      string
-				got, want shapePriceBreakdown
-			}{{"zonal", got.MonthlyUSD.Zonal, c.zonal}, {"regional", got.MonthlyUSD.Regional, c.regional}} {
-				g, w := side.got, side.want
-				if !closeTo(g.Compute, w.Compute) || !closeTo(g.Memory, w.Memory) || !closeTo(g.Storage, w.Storage) ||
-					!closeTo(g.IOPSThroughput, w.IOPSThroughput) || !closeTo(g.DataCache, w.DataCache) || !closeTo(g.Total, w.Total) {
-					t.Errorf("%s: got %+v, want %+v", side.name, g, w)
-				}
+			if !closeTo(got.MonthlyUSD.Regional.Total, c.regional) || !closeTo(got.MonthlyUSD.Zonal.Total, c.zonalTot) {
+				t.Errorf("totals %v regional and %v zonal, want %v and %v", got.MonthlyUSD.Regional.Total, got.MonthlyUSD.Zonal.Total, c.regional, c.zonalTot)
 			}
 		})
 	}
@@ -211,175 +509,52 @@ func TestShapePricePricesTheDiskTheReadingsCallFor(t *testing.T) {
 		args  []string
 		names string
 	}{
-		{"a disk under Cloud SQL's least", []string{"-disk-gb", "5"}, "-disk-gb"},
+		{"a disk under Cloud SQL's least", []string{"-instance", priceTestFile(t, "instance.json", prod), "-disk-gb", "5"}, "-disk-gb"},
 		{"-disk-gb beside -cpu-target", []string{"-cpu-target", "3.1", "-storage-gb", "100", "-disk-gb", "200"}, "-disk-gb"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			args := c.args
-			if args[0] == "-disk-gb" {
-				_, err := priceInstance(t, describeJSON("db-custom-32-212992", "ENTERPRISE", "REGIONAL", "PD_SSD", "1000", ""), "", args...)
-				if err == nil || !strings.Contains(err.Error(), c.names) {
-					t.Fatalf("shape-price %v answered %v; want a refusal naming %q", args, err, c.names)
-				}
-				return
-			}
-			if _, err := shapePriceRun(t, args...); err == nil || !strings.Contains(err.Error(), c.names) {
-				t.Fatalf("shape-price %v answered %v; want a refusal naming %q", args, err, c.names)
+			if _, err := shapePriceRun(t, c.args...); err == nil || !strings.Contains(err.Error(), c.names) {
+				t.Fatalf("shape-price %v answered %v; want a refusal naming %q", c.args, err, c.names)
 			}
 		})
 	}
 }
 
-// writeRates writes the committed rates file with edit applied to its decoded JSON, so a test can
-// take one figure out.
-func writeRates(t *testing.T, edit func(map[string]any)) string {
-	t.Helper()
-	var doc map[string]any
-	if err := json.Unmarshal(shapePriceDefaultRates, &doc); err != nil {
-		t.Fatal(err)
-	}
-	edit(doc)
-	path := filepath.Join(t.TempDir(), "rates.json")
-	out, err := json.Marshal(doc)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, out, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	return path
-}
-
-// A shape that needs a figure the rates file left out is refused, naming the figure; the same
-// shape without that need is priced from the same file.
-func TestShapePriceRefusesAShapeWhoseRateIsMissing(t *testing.T) {
-	noCache := writeRates(t, func(doc map[string]any) {
-		delete(doc["series"].(map[string]any)["enterprise-plus-n2"].(map[string]any), "data_cache")
-	})
-	noHyperdiskIOPS := writeRates(t, func(doc map[string]any) {
-		delete(doc["storage"].(map[string]any)["HYPERDISK_BALANCED"].(map[string]any), "iops")
-	})
-	for _, c := range []struct {
-		name, describe, rates, names string
-	}{
-		{"a data cache with no data cache rate",
-			describeJSON("db-perf-optimized-N-32", "ENTERPRISE_PLUS", "ZONAL", "PD_SSD", "1000", `, "dataCacheConfig": {"dataCacheEnabled": true}`),
-			noCache, "data_cache"},
-		{"IOPS above the baseline with no IOPS rate",
-			describeJSON("db-custom-N4-48-393216", "ENTERPRISE", "ZONAL", "HYPERDISK_BALANCED", "2000", `, "dataDiskProvisionedIops": "10000", "dataDiskProvisionedThroughput": "140"`),
-			noHyperdiskIOPS, "iops"},
-		{"a disk type the file has no rate for",
-			describeJSON("db-custom-32-212992", "ENTERPRISE", "REGIONAL", "PD_HDD", "1000", ""),
-			"", "PD_HDD"},
-		{"a machine type the file does not hold",
-			describeJSON("db-perf-optimized-C4-8", "ENTERPRISE_PLUS", "ZONAL", "HYPERDISK_BALANCED", "100", ""),
-			"", "db-perf-optimized-C4-8"},
-		{"a tier of another edition than the instance's",
-			describeJSON("db-custom-32-212992", "ENTERPRISE_PLUS", "REGIONAL", "PD_SSD", "1000", ""),
-			"", "ENTERPRISE_PLUS"},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			_, err := priceInstance(t, c.describe, c.rates)
-			if err == nil || !strings.Contains(err.Error(), c.names) {
-				t.Fatalf("shape-price answered %v; want a refusal naming %q", err, c.names)
-			}
-		})
-	}
-	if _, err := priceInstance(t, describeJSON("db-perf-optimized-N-32", "ENTERPRISE_PLUS", "ZONAL", "PD_SSD", "1000", `, "dataCacheConfig": {"dataCacheEnabled": false}`), noCache); err != nil {
-		t.Errorf("a shape with its data cache off needs no data cache rate, yet: %v", err)
-	}
-	if _, err := priceInstance(t, describeJSON("db-custom-N4-48-393216", "ENTERPRISE", "ZONAL", "HYPERDISK_BALANCED", "2000", `, "dataDiskProvisionedIops": "3000", "dataDiskProvisionedThroughput": "140"`), noHyperdiskIOPS); err != nil {
-		t.Errorf("a disk at its baseline needs no IOPS rate, yet: %v", err)
-	}
-}
-
-// An instance of another region than the rates file's is refused, naming both: a price from
-// another region's rates is no price of it.
-func TestShapePriceRefusesAnInstanceOfAnotherRegion(t *testing.T) {
-	describe := strings.Replace(describeJSON("db-custom-32-212992", "ENTERPRISE", "REGIONAL", "PD_SSD", "1000", ""),
-		`"region": "us-west1"`, `"region": "us-central1"`, 1)
-	_, err := priceInstance(t, describe, "")
-	if err == nil || !strings.Contains(err.Error(), "us-central1") || !strings.Contains(err.Error(), "us-west1") {
-		t.Fatalf("shape-price answered %v; want a refusal naming us-central1 and us-west1", err)
-	}
-}
-
-// instanceLine is the scratch tool's `instance {json}` line for a shape, its whole numbers written
-// as numbers or, copied from the API, as strings (quoted).
-func instanceLine(zone, tier, edition, diskType string, diskGB, iops, throughput int, cache, quoted bool) string {
-	n := func(v int) string {
-		if quoted {
-			return fmt.Sprintf("%q", fmt.Sprint(v))
-		}
-		return fmt.Sprint(v)
-	}
-	return fmt.Sprintf(`{"name": "dispatch-scratch-a", "secret": "dispatch-scratch-a-login", "address": "10.20.0.5",
-  "databaseVersion": "POSTGRES_18", "zone": %q, "tier": %q, "edition": %q, "availabilityType": "ZONAL",
-  "dataDiskType": %q, "dataDiskSizeGb": %s, "dataDiskProvisionedIops": %s, "dataDiskProvisionedThroughput": %s,
-  "dataCacheEnabled": %t, "databaseFlags": [{"name": "max_connections", "value": "1000"}]}`,
-		zone, tier, edition, diskType, n(diskGB), n(iops), n(throughput), cache)
-}
-
-// The scratch tool's instance line prices as describe's form of the same instance does, its region
-// taken from its zone and its whole numbers read as numbers or strings.
+// The scratch tool's instance line prices as describe's form of the same instance does, its whole
+// numbers read as numbers or strings.
 func TestShapePriceReadsTheScratchToolsInstanceLineAsDescribe(t *testing.T) {
-	cacheShape := shapePriceBreakdown{Total: 3365.04}
-	cacheRegional := shapePriceBreakdown{Total: 6730.08}
-	diskShape := shapePriceBreakdown{Total: 3800.192}
-	diskRegional := shapePriceBreakdown{Total: 7600.384}
 	for _, c := range []struct {
-		name, instance  string
-		zonal, regional shapePriceBreakdown
+		name, instance string
+		want           shapeMonthlyUSD
 	}{
 		{"describe, N2-32 with its data cache",
-			describeJSON("db-perf-optimized-N-32", "ENTERPRISE_PLUS", "ZONAL", "PD_SSD", "1000", `, "dataCacheConfig": {"dataCacheEnabled": true}`),
-			cacheShape, cacheRegional},
+			describeJSON("db-perf-optimized-N-32", "ENTERPRISE_PLUS", "ZONAL", "PD_SSD", "9180", `, "dataCacheConfig": {"dataCacheEnabled": true}`), wantEP32Cache},
 		{"instance line, N2-32 with its data cache",
-			instanceLine("us-west1-b", "db-perf-optimized-N-32", "ENTERPRISE_PLUS", "PD_SSD", 1000, 0, 0, true, false),
-			cacheShape, cacheRegional},
+			instanceLine("us-west1-b", "db-perf-optimized-N-32", "ENTERPRISE_PLUS", "PD_SSD", 9180, 0, 0, true, false), wantEP32Cache},
 		{"describe, N4-48 on Hyperdisk above its baseline",
-			describeJSON("db-custom-N4-48-393216", "ENTERPRISE", "ZONAL", "HYPERDISK_BALANCED", "2000", `, "dataDiskProvisionedIops": "10000", "dataDiskProvisionedThroughput": "400"`),
-			diskShape, diskRegional},
-		{"instance line with numbers, N4-48 on Hyperdisk above its baseline",
-			instanceLine("us-west1-a", "db-custom-N4-48-393216", "ENTERPRISE", "HYPERDISK_BALANCED", 2000, 10000, 400, false, false),
-			diskShape, diskRegional},
+			describeJSON("db-custom-N4-48-393216", "ENTERPRISE", "ZONAL", "HYPERDISK_BALANCED", "9180", `, "dataDiskProvisionedIops": "70000", "dataDiskProvisionedThroughput": "1200"`), wantN448},
 		{"instance line with strings, N4-48 on Hyperdisk above its baseline",
-			instanceLine("us-west1-c", "db-custom-N4-48-393216", "ENTERPRISE", "HYPERDISK_BALANCED", 2000, 10000, 400, false, true),
-			diskShape, diskRegional},
+			instanceLine("us-west1-c", "db-custom-N4-48-393216", "ENTERPRISE", "HYPERDISK_BALANCED", 9180, 70000, 1200, false, true), wantN448},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			got, err := priceInstance(t, c.instance, "")
+			got, err := shapePriceRun(t, "-instance", priceTestFile(t, "instance.json", c.instance))
 			if err != nil {
 				t.Fatalf("shape-price: %v", err)
 			}
-			if got.Instance != "dispatch-scratch-a" || got.Region != "us-west1" {
-				t.Errorf("instance %q in %q, want dispatch-scratch-a in us-west1", got.Instance, got.Region)
+			if got.Instance != "example-scratch-a" || got.DiskPriced != "instance" {
+				t.Errorf("instance %q priced from %q, want example-scratch-a from its own disk", got.Instance, got.DiskPriced)
 			}
-			if !closeTo(got.MonthlyUSD.Zonal.Total, c.zonal.Total) || !closeTo(got.MonthlyUSD.Regional.Total, c.regional.Total) {
-				t.Errorf("totals %v zonal and %v regional, want %v and %v", got.MonthlyUSD.Zonal.Total, got.MonthlyUSD.Regional.Total, c.zonal.Total, c.regional.Total)
-			}
-		})
-	}
-	for _, c := range []struct{ name, instance, names string }{
-		{"no zone", instanceLine("", "db-custom-32-212992", "ENTERPRISE", "PD_SSD", 1000, 0, 0, false, false), "zone"},
-		{"a zone of another region", instanceLine("us-central1-a", "db-custom-32-212992", "ENTERPRISE", "PD_SSD", 1000, 0, 0, false, false), "us-central1"},
-		{"a disk size that is no whole number", strings.Replace(instanceLine("us-west1-b", "db-custom-32-212992", "ENTERPRISE", "PD_SSD", 1000, 0, 0, false, false),
-			`"dataDiskSizeGb": 1000`, `"dataDiskSizeGb": "a lot"`, 1), "a lot"},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			if _, err := priceInstance(t, c.instance, ""); err == nil || !strings.Contains(err.Error(), c.names) {
-				t.Fatalf("shape-price answered %v; want a refusal naming %q", err, c.names)
-			}
+			checkMonthly(t, c.name, got.MonthlyUSD, c.want)
 		})
 	}
 }
 
 // Sized from a CPU target, shape-price takes the fewest vCPUs a db-custom tier takes (1, or an even
-// count up to 96 in us-west1) whose 65% covers the target, production's 6.5 GiB a vCPU
-// (db-custom-32-212992, 6656 MiB) and PD-SSD of -storage-gb, priced as an instance of that tier is.
-// Each want is worked by hand: 3.1 / 0.65 = 4.77, so 6 vCPUs and 39 GiB, zonal 6 × 0.0413 × 730 +
-// 39 × 0.007 × 730 + 100 × 0.17, regional at 0.0826, 0.014 and 0.34; 0.5 / 0.65 = 0.77, so 1 vCPU
-// and 6.5 GiB; 0.66 / 0.65 = 1.02, so 2 vCPUs; 62.4 / 0.65 = 96 exactly.
+// count up to 96) whose 65% covers the target, production's 6.5 GiB a vCPU (db-custom-32-212992,
+// 6656 MiB) and PD-SSD of -storage-gb, priced as an instance of that tier is. Each want is worked by
+// hand: 3.1 / 0.65 = 4.77, so 6 vCPUs and 39 GiB, regional 6 × 0.0826 × 730 + 39 × 0.014 × 730 +
+// 100 × 0.34, zonal at 0.0413, 0.007 and 0.17; 0.5 / 0.65 = 0.77, so 1 vCPU and 6.5 GiB;
+// 0.66 / 0.65 = 1.02, so 2 vCPUs; 62.4 / 0.65 = 96 exactly.
 func TestShapePriceSizesATierFromACPUTarget(t *testing.T) {
 	for _, c := range []struct {
 		target, storage string
@@ -417,14 +592,115 @@ func TestShapePriceSizesATierFromACPUTarget(t *testing.T) {
 			if s == nil || fmt.Sprint(s.CPUTarget) != c.target || s.Utilization != 0.65 || s.VCPUs != c.vcpus || s.MemoryGiB != c.memoryGiB || s.Rule == "" {
 				t.Errorf("sizing %+v, want the target %s at 0.65 giving %d vCPUs and %v GiB with its rule", s, c.target, c.vcpus, c.memoryGiB)
 			}
-			for _, side := range []struct {
-				name      string
-				got, want shapePriceBreakdown
-			}{{"zonal", got.MonthlyUSD.Zonal, c.zonal}, {"regional", got.MonthlyUSD.Regional, c.regional}} {
-				g, w := side.got, side.want
-				if !closeTo(g.Compute, w.Compute) || !closeTo(g.Memory, w.Memory) || !closeTo(g.Storage, w.Storage) ||
-					g.IOPSThroughput != 0 || g.DataCache != 0 || !closeTo(g.Total, w.Total) {
-					t.Errorf("%s: got %+v, want %+v", side.name, g, w)
+			if !sameBreakdown(got.MonthlyUSD.Zonal, c.zonal) || !sameBreakdown(got.MonthlyUSD.Regional, c.regional) {
+				t.Errorf("zonal %+v and regional %+v, want %+v and %+v", got.MonthlyUSD.Zonal, got.MonthlyUSD.Regional, c.zonal, c.regional)
+			}
+		})
+	}
+}
+
+// neighbourTierTestProfile is a profile neighbour-profile could write, its databases 250 and 50 GiB
+// (broker), 400 GiB and 1 MiB (legion) and none measured (ledger): 700 GiB and 1 MiB in all.
+func neighbourTierTestProfile() string {
+	const gib = 1 << 30
+	return fmt.Sprintf(`{"hour": "2026-11-30T22:00:00Z", "multiple": 10, "databases": [
+  {"name": "broker", "group": "broker", "relations": [{"name": "secrets", "kind": "table", "bytes": %d}, {"name": "secrets_pkey", "kind": "index", "bytes": %d}]},
+  {"name": "legion", "group": "daemons", "relations": [{"name": "events", "kind": "table", "bytes": %d}]},
+  {"name": "ledger", "group": "daemons", "relations": []}]}`, 250*gib, 50*gib, 400*gib+1<<20)
+}
+
+// neighbourDecidedTier is the tier a calibration's runs of the whole load decided.
+const neighbourDecidedTier = `{"tier": "db-custom-48-319488", "vcpus": 48, "memory_mib": 319488,
+  "why": "32 vCPUs are the fewest that hold the target; the load alone measured on 32 vCPUs, which miss; on 48, which hold: db-custom-48-319488",
+  "target_p95_s_per_s": 20, "target_peak_s_per_s": 26, "target_vcpus": 32}`
+
+// neighbourTierFiles writes profile and the neighbour-cpu.json of a calibration run on it that
+// posts tier, with an own work tier beside it, and returns the two paths.
+func neighbourTierFiles(t *testing.T, tier, profile string) (tierPath, profilePath string) {
+	t.Helper()
+	sum := sha256.Sum256([]byte(profile))
+	return priceTestFile(t, "neighbour-cpu.json", fmt.Sprintf(`{"profile_sha256": %q, "vcpus": 48, "meets": true, "tier": %s,
+  "own_work_tier": {"tier": "db-custom-32-212992", "vcpus": 32, "memory_mib": 212992, "why": "the own work target", "target_p95_s_per_s": 9, "target_peak_s_per_s": 12}}`,
+			hex.EncodeToString(sum[:]), tier)),
+		priceTestFile(t, "neighbour-profile.json", profile)
+}
+
+// The neighbours' own instance is the tier the calibration's neighbour-cpu.json posts, not its
+// own work tier, on PD-SSD of the profile's databases' total size plus 30%: 700 GiB and 1 MiB give
+// 910.0013, so 911 GB. Worked by hand for db-custom-48-319488: 48 × 0.0826 × 730 + 312 × 0.014 ×
+// 730 + 911 × 0.34 regional, and 48 × 0.0413 × 730 + 312 × 0.007 × 730 + 911 × 0.17 zonal.
+func TestShapePricePricesTheNeighboursTier(t *testing.T) {
+	tierPath, profilePath := neighbourTierFiles(t, neighbourDecidedTier, neighbourTierTestProfile())
+	got, err := shapePriceRun(t, "-neighbour-tier", tierPath, "-neighbour-profile", profilePath)
+	if err != nil {
+		t.Fatalf("shape-price: %v", err)
+	}
+	if got.Instance != "neighbours" || got.Tier != "db-custom-48-319488" || got.Edition != "ENTERPRISE" || got.DiskType != "PD_SSD" ||
+		got.DiskGiB != 911 || got.DiskPriced != "-neighbour-profile" || got.Sizing != nil {
+		t.Errorf("priced %q as %s %s on %s %d GB from %q, sizing %+v; want neighbours as db-custom-48-319488 ENTERPRISE on PD_SSD 911 GB from -neighbour-profile",
+			got.Instance, got.Tier, got.Edition, got.DiskType, got.DiskGiB, got.DiskPriced, got.Sizing)
+	}
+	tierBytes, _ := os.ReadFile(tierPath)
+	tierSum := sha256.Sum256(tierBytes)
+	profileSum := sha256.Sum256([]byte(neighbourTierTestProfile()))
+	n := got.NeighbourTier
+	if n == nil || n.File != tierPath || n.SHA256 != hex.EncodeToString(tierSum[:]) || n.Tier != "db-custom-48-319488" || n.VCPUs != 48 || n.MemoryMiB != 319488 ||
+		n.Why == "" || n.Profile != profilePath || n.ProfileSHA256 != hex.EncodeToString(profileSum[:]) || n.DatabasesBytes != 700<<30+1<<20 ||
+		len(n.Unsized) != 1 || n.Unsized[0] != "ledger" || n.StorageGB != 911 || n.StorageRule == "" {
+		t.Errorf("neighbour_tier %+v; want the file, its sha256, its tier, the profile and its sha256, 700 GiB and 1 MiB with ledger unsized, and 911 GB", n)
+	}
+	checkMonthly(t, "neighbours", got.MonthlyUSD, shapeMonthlyUSD{
+		Regional:    shapePriceBreakdown{Compute: 2894.304, Memory: 3188.64, Storage: 309.74, Total: 6392.684},
+		Zonal:       shapePriceBreakdown{Compute: 1447.152, Memory: 1594.32, Storage: 154.87, Total: 3196.342},
+		Committed1Y: shapePriceBreakdown{Compute: 2170.728, Memory: 2391.48, Storage: 309.74, Total: 4871.948},
+		Committed3Y: shapePriceBreakdown{Compute: 1389.26592, Memory: 1530.5472, Storage: 309.74, Total: 3229.55312},
+	})
+	named, err := shapePriceRun(t, "-neighbour-tier", tierPath, "-neighbour-profile", profilePath, "-name", "neighbours-of-alone-32")
+	if err != nil || named.Instance != "neighbours-of-alone-32" {
+		t.Errorf("-name priced %q (%v), want neighbours-of-alone-32", named.Instance, err)
+	}
+}
+
+// A neighbour-cpu.json that posts no tier or no tier yet, or a tier that is no Enterprise db-custom
+// tier of the vCPUs and memory it posts, a profile other than the one it names, a profile with no
+// database size, and a mix of -neighbour-tier with the flags of another mode are refused by name.
+func TestShapePriceRefusesANeighboursTierItCannotPrice(t *testing.T) {
+	profile := neighbourTierTestProfile()
+	tierOf := func(tier string) []string {
+		tierPath, profilePath := neighbourTierFiles(t, tier, profile)
+		return []string{"-neighbour-tier", tierPath, "-neighbour-profile", profilePath}
+	}
+	decided := tierOf(neighbourDecidedTier)
+	noSizes := tierOf(neighbourDecidedTier)
+	noSizes[1], noSizes[3] = neighbourTierFiles(t, neighbourDecidedTier, `{"multiple": 10, "databases": [{"name": "ledger", "relations": []}]}`)
+	instance := priceTestFile(t, "instance.json", specShapes()[0].instance)
+	for _, c := range []struct {
+		name  string
+		args  []string
+		names []string
+	}{
+		{"no tier", tierOf(`null`), []string{"posts no tier"}},
+		{"no tier yet", tierOf(`{"why": "no run of the load alone on 48 vCPUs measured it yet: run it there", "next_run_vcpus": 48, "target_p95_s_per_s": 20, "target_peak_s_per_s": 26}`),
+			[]string{"no tier yet", "run it there"}},
+		{"a tier of other vCPUs", tierOf(`{"tier": "db-custom-48-319488", "vcpus": 64, "memory_mib": 319488, "why": "w"}`), []string{"db-custom-48-319488", "64"}},
+		{"an N4 tier", tierOf(`{"tier": "db-custom-N4-48-393216", "vcpus": 48, "memory_mib": 393216, "why": "w"}`), []string{"db-custom-N4-48-393216"}},
+		{"another profile", []string{"-neighbour-tier", decided[1], "-neighbour-profile", priceTestFile(t, "other.json", profile+"\n")}, []string{"-neighbour-profile", "is of profile"}},
+		{"a profile with no size", noSizes, []string{"no database size"}},
+		{"a tier with no profile", decided[:2], []string{"-neighbour-profile"}},
+		{"a profile with no tier", decided[2:], []string{"-neighbour-tier"}},
+		{"a tier beside -storage-gb", append(slices.Clone(decided), "-storage-gb", "100"), []string{"-storage-gb"}},
+		{"a tier beside -cpu-target", append(slices.Clone(decided), "-cpu-target", "3.1"), []string{"-cpu-target", "-neighbour-tier"}},
+		{"a tier beside -instance", append(slices.Clone(decided), "-instance", instance), []string{"-instance"}},
+		{"a tier beside -disk-gb", append(slices.Clone(decided), "-disk-gb", "100"), []string{"-disk-gb"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			_, err := shapePriceRun(t, c.args...)
+			if err == nil {
+				t.Fatalf("shape-price %v priced, want a refusal", c.args)
+			}
+			for _, want := range c.names {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("the refusal %q does not name %q", err, want)
 				}
 			}
 		})
@@ -434,10 +710,7 @@ func TestShapePriceSizesATierFromACPUTarget(t *testing.T) {
 // A target past the most a db-custom tier takes is refused, naming that most, and so is a mix of
 // the two modes or a sizing missing its storage.
 func TestShapePriceRefusesASizingItCannotMake(t *testing.T) {
-	instance := filepath.Join(t.TempDir(), "instance.json")
-	if err := os.WriteFile(instance, []byte(describeJSON("db-custom-32-212992", "ENTERPRISE", "REGIONAL", "PD_SSD", "1000", "")), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	instance := priceTestFile(t, "instance.json", describeJSON("db-custom-32-212992", "ENTERPRISE", "REGIONAL", "PD_SSD", "1000", ""))
 	for _, c := range []struct {
 		name  string
 		args  []string
@@ -448,6 +721,7 @@ func TestShapePriceRefusesASizingItCannotMake(t *testing.T) {
 		{"a sizing with no storage", []string{"-cpu-target", "3.1"}, "-storage-gb"},
 		{"a target of none", []string{"-cpu-target", "0", "-storage-gb", "100"}, "-cpu-target"},
 		{"storage with no target", []string{"-instance", instance, "-storage-gb", "100"}, "-storage-gb"},
+		{"nothing to price", []string{}, "-instance"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			if _, err := shapePriceRun(t, c.args...); err == nil || !strings.Contains(err.Error(), c.names) {

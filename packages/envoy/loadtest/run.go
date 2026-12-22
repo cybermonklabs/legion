@@ -83,6 +83,15 @@ type runConfig struct {
 	events        float64
 	requests      float64
 	warmup        time.Duration
+	// warmupMin and warmupEndFile are -warmup-min and -warmup-end-file: with the file the warm-up
+	// ends at the first look for it, every endFilePoll from warmupMin on, that finds it, or at
+	// warmup (newWarmupGate); without it the warm-up is warmup. windowEndFile is -window-end-file:
+	// with it the window ends at the first look for it from the window's opening on that finds it,
+	// or at duration (newWindowEnd).
+	warmupMin     time.Duration
+	warmupEndFile string
+	windowEndFile string
+	endFilePoll   time.Duration
 	duration      time.Duration
 	grace         time.Duration
 	mix           eventMix
@@ -249,6 +258,20 @@ Schedule and recovery:
   updates land on (%d<<32) + i. Live socket i uses (%d<<32) + i for reconnect jitter.
   A loop-only step draws writes with -loop-event-mix if set, or -event-mix otherwise.
 
+Warm-up and window end:
+  The window opens -warmup after the generators start. With -warmup-end-file it
+  opens at the first look for that file, every %s from -warmup-min on, that
+  finds it, or at -warmup if no look does. The window ends -duration after it
+  opens; with -window-end-file at the first look for that file, as often from
+  the opening on, that finds it, if that comes first. Everything keyed to the
+  window follows its actual start and end: the -schedule factors, the in-window
+  counts and rates, the probes and samplers, and meta.json's window. Under
+  -window-end-file the step takes no CPU profile, since a profile request is
+  fixed at the window's length when it starts. summary.json's warmup records
+  start, end, ended_by (file or bound), min_s and max_s, and its window ended_by
+  (file or duration) and end. Neither end file can be used with -source replay,
+  -editors or -unit-starts, whose schedules are fixed at the start.
+
 Set-aside rule:
   The step is neither a pass nor a failure if either generator sends more than
   %s over its schedule in any measured second (minimum denominator %d).
@@ -321,15 +344,18 @@ Other environment:
 `, replayReadEventLimit, replayReadEventLimit, replaySearchLimit,
 		recoveryWindow, percent(recoveryMinSuccess), percent(recoveryMinCommitted), recoveryMaxP99Ratio,
 		eventStream, requestStream, unitStartStream, loopEventStream, loopRequestStream,
-		editorUpdateStreams, editorPositionStreams, socketJitterStreams,
+		editorUpdateStreams, editorPositionStreams, socketJitterStreams, endFilePoll,
 		percent(overScheduleLimit), minJudgedSchedule, lateTolerance, sampleInterval, num(float64(lostPairLimit), 0)))
 	var ef endpointFlags
 	ef.register(fs)
 	events := fs.Float64("events", -1, "events per second, the step's total over both populations (required; 0 starts no event generator)")
 	sessions := fs.Int("sessions", -1, "sessions (required)")
 	requests := fs.Float64("requests", -1, "requests per second, the step's total over both populations (required; 0 starts no request generator)")
-	warmup := fs.Duration("warmup", 30*time.Second, "warm-up before the measured window")
-	duration := fs.Duration("duration", 180*time.Second, "measured window; must be greater than 0 and -restart-at even when a replay measures its own window")
+	warmup := fs.Duration("warmup", 30*time.Second, "warm-up before the measured window; with -warmup-end-file, the longest warm-up")
+	warmupMin := fs.Duration("warmup-min", 0, "with -warmup-end-file, the shortest warm-up: the first look for the file is this long after the start; 0 to -warmup")
+	warmupEndFile := fs.String("warmup-end-file", "", fmt.Sprintf("a file whose appearance ends the warm-up: looked for every %s from -warmup-min on, the window opening at the first look that finds it, or at -warmup", endFilePoll))
+	duration := fs.Duration("duration", 180*time.Second, "measured window; must be greater than 0 and -restart-at even when a replay measures its own window; with -window-end-file, the longest window")
+	windowEndFile := fs.String("window-end-file", "", fmt.Sprintf("a file whose appearance ends the window: looked for every %s from the window's opening on, the window ending at the first look that finds it, or at -duration", endFilePoll))
 	grace := fs.Duration("grace", 20*time.Second, "wait for late deliveries once the generators finish")
 	mixFlag := fs.String("event-mix", defaultEventMix, "event mix of the baseline population, drawn from seed.json: a preset ("+eventMixPresetNames()+") or kind=weight,... (a step whose only population is the loop's draws it with this mix too, unless it names -loop-event-mix)")
 	loopMixFlag := fs.String("loop-event-mix", loopEventMix, "event mix of the loop population, drawn from the loop seed, when the step drives both (-seed with -loop-seed), or when the step's only population is the loop's and the step names it: a preset ("+eventMixPresetNames()+") or kind=weight,...; it applies only with -loop-seed")
@@ -515,6 +541,22 @@ Other environment:
 		return fmt.Errorf("-human must be between 0 and 1")
 	case *warmup < 0 || *grace < 0 || *duration <= 0:
 		return fmt.Errorf("-warmup and -grace must be 0 or more, -duration more than 0")
+	case *warmupMin < 0:
+		return fmt.Errorf("-warmup-min must be 0 or more, not %s", *warmupMin)
+	case *warmupMin > *warmup:
+		return fmt.Errorf("-warmup-min %s is more than -warmup %s: -warmup is the longest warm-up", *warmupMin, *warmup)
+	case *warmupEndFile != "" && replay:
+		return fmt.Errorf("-warmup-end-file cannot be used with -source replay: the replay's window is fixed at the step's start")
+	case *warmupEndFile != "" && *editors > 0:
+		return fmt.Errorf("-warmup-end-file cannot be used with -editors: the editors' schedule is fixed at the step's start")
+	case *warmupEndFile != "" && *unitStarts > 0:
+		return fmt.Errorf("-warmup-end-file cannot be used with -unit-starts: the unit sessions' schedule is fixed at the step's start")
+	case *windowEndFile != "" && replay:
+		return fmt.Errorf("-window-end-file cannot be used with -source replay: the replay's window is fixed at the step's start")
+	case *windowEndFile != "" && *editors > 0:
+		return fmt.Errorf("-window-end-file cannot be used with -editors: the editors' schedule is fixed at the step's start")
+	case *windowEndFile != "" && *unitStarts > 0:
+		return fmt.Errorf("-window-end-file cannot be used with -unit-starts: the unit sessions' schedule is fixed at the step's start")
 	case *natsConns < 1:
 		return fmt.Errorf("-nats-conns must be at least 1")
 	case *live < -1:
@@ -699,7 +741,8 @@ Other environment:
 		bothSeeds: bothSeeds, loopMix: loopMix, baselineRoutes: baselineRoutes,
 		baselineEvents: *baselineEvents, baselineRequests: *baselineRequests,
 		sessions: *sessions, events: *events, requests: *requests,
-		warmup: *warmup, duration: *duration, grace: *grace, mix: mix, routes: routes,
+		warmup: *warmup, warmupMin: *warmupMin, warmupEndFile: *warmupEndFile, windowEndFile: *windowEndFile, endFilePoll: endFilePoll,
+		duration: *duration, grace: *grace, mix: mix, routes: routes,
 		loopFactor: *loopFactor, generatorRole: *generatorRole,
 		human: *human, live: *live, liveResume: *liveResume, liveStale: *liveStale,
 		restartAt: *restartAt, stackSh: stackSh, mentionFrac: *mentionFrac, mentions: *mentions,
@@ -937,6 +980,11 @@ type summary struct {
 	Config   summaryConfig   `json:"config"`
 	Events   eventsSummary   `json:"events"`
 	Requests requestsSummary `json:"requests"`
+	// Warmup is the warm-up the window opened after: -warmup, or under -warmup-end-file the look
+	// that found the file. Window is how the window ended: at -duration, or under
+	// -window-end-file the look that found the file.
+	Warmup warmupRecord `json:"warmup"`
+	Window windowRecord `json:"window"`
 	// Populations is each population's own counts and latencies, in the order the step drove
 	// them, for a step that drove both (-seed with -loop-seed): production's own load from
 	// seed.json beside the spec loop's from the loop seed. Events and Requests above count the
@@ -1180,24 +1228,31 @@ func execute(cfg runConfig, sf seedFile) error {
 	lp := st.startLoopSessions(ctx, ns)
 
 	st.openWindow(time.Now())
-	meta.Start, meta.WindowStart, meta.WindowEnd = st.start, st.winStart, st.winEnd
-	writeJSONFile(filepath.Join(cfg.out, "meta.json"), meta, metaMode, lg)
-	lg.Printf("window %s to %s", st.winStart.UTC().Format(time.RFC3339), st.winEnd.UTC().Format(time.RFC3339))
+	go st.warm.watch(ctx)
+	go st.windowEnd.watch(ctx)
+	if cfg.warmupEndFile != "" {
+		lg.Printf("warm-up: %s to %s, ending at the first look for %s, every %s from its minimum on, that finds it",
+			cfg.warmupMin, cfg.warmup, cfg.warmupEndFile, cfg.endFilePoll)
+	}
+	if cfg.windowEndFile != "" {
+		lg.Printf("window: %s at the longest, ending at the first look for %s, every %s from its opening on, that finds it",
+			cfg.duration, cfg.windowEndFile, cfg.endFilePoll)
+	}
+	// winCtx ends where the window end file ends the window, for the parts that run to its end.
+	winCtx, endWindow := context.WithCancel(ctx)
+	defer endWindow()
+	go func() {
+		if _, ok := st.windowEnd.wait(ctx); ok {
+			if _, by := st.windowEnd.endedAs(); by == endedByFile {
+				endWindow()
+			}
+		}
+	}()
 
 	live := st.startDashboard(ctx, dashURL, a)
 	// Part E's access probe starts here, inside the measured window's run, and stops below once the
 	// generators and the grace are done. Part D's samplers are separate processes cluster.sh runs.
 	accessProbe := st.startAccessProbe(ctx)
-	var githubFake chan githubFakeWindow
-	if cfg.githubFake != "" {
-		githubFake = make(chan githubFakeWindow, 1)
-		go func() {
-			githubFake <- readGitHubFakeWindow(ctx, shortClient, cfg.githubFake, st.winStart, st.winEnd, sleepUntil)
-		}()
-	}
-	if merges != nil {
-		merges.publish(ctx, st.winStart, st.winEnd)
-	}
 	// Each population's writes and reads are sent by generators of its own, from its own seed
 	// with its own mixes (newStep): one population under one seed, two under both. A replay
 	// sends the bundle's own writes in place of the route mix, and its step has the one
@@ -1219,10 +1274,33 @@ func execute(cfg runConfig, sf seedFile) error {
 	}
 	var mixSockets, mixMessages *sync.WaitGroup
 	if st.mix != nil {
-		mixSockets, mixMessages = st.startDocSockets(ctx), st.startMessages(ctx, a)
+		mixSockets = st.startDocSockets(ctx)
 	}
 	ed := st.startEditors(ctx)
-	pr := st.startProbes(ctx, ns.pulls)
+	pr := st.startProbes(ctx, winCtx, ns.pulls)
+
+	// A window known at the start is set already, and read by goroutines running since.
+	if winStart, _ := st.warm.wait(ctx); st.winStart.IsZero() {
+		st.setWindow(winStart)
+	}
+	meta.Start, meta.WindowStart, meta.WindowEnd = st.start, st.winStart, st.winEnd
+	writeJSONFile(filepath.Join(cfg.out, "meta.json"), meta, metaMode, lg)
+	lg.Printf("window %s to %s: the warm-up ended after %s, by its %s", st.winStart.UTC().Format(time.RFC3339), st.winEnd.UTC().Format(time.RFC3339),
+		st.winStart.Sub(st.start).Round(time.Second), st.warm.record().EndedBy)
+	var githubFake chan githubFakeWindow
+	if cfg.githubFake != "" {
+		githubFake = make(chan githubFakeWindow, 1)
+		go func() {
+			githubFake <- readGitHubFakeWindow(ctx, shortClient, cfg.githubFake, st.winStart, st.winEnd, st.windowEnd.waitUntil)
+		}()
+	}
+	if merges != nil {
+		merges.publish(winCtx, st.winStart, st.winEnd)
+	}
+	if st.mix != nil {
+		mixMessages = st.startMessages(ctx, a)
+	}
+	st.startWindowProbes(ctx, winCtx, pr)
 	var unitsDone <-chan struct{}
 	if lp != nil {
 		unitsDone = lp.runUnits(ctx, st.start, st.winStart, st.winEnd)
@@ -1292,6 +1370,9 @@ func execute(cfg runConfig, sf seedFile) error {
 	if lp != nil {
 		lp.stop()
 	}
+	st.windowEnded(&meta)
+	_, endedBy := st.windowEnd.endedAs()
+	lg.Printf("window ended at %s, by its %s", st.winEnd.UTC().Format(time.RFC3339), endedBy)
 
 	sum := st.buildSummary(ns, lp, reg, live, ed, pr, liveSocketsOpen)
 	sum.BoxBusyBefore, sum.BoxBusyGate = meta.BoxBusyBefore, meta.BoxBusyGate
@@ -1352,8 +1433,12 @@ type step struct {
 	// inflight counts the requests the step holds open, over both populations: the in-flight
 	// cap is one loadgen's, not one generator's (maxRequestsInFlight).
 	inflight atomic.Int64
-	// start is when the generators start; the window runs from winStart to winEnd.
+	// start is when the generators start; the window runs from winStart to winEnd, which are set
+	// once the warm-up has ended (setWindow), winEnd to the actual end once every part of the
+	// window has stopped (windowEnded). Until then only warm, the warm-up's end, and windowEnd, the
+	// window's, say where the window is (openLoop, windowAt).
 	start, winStart, winEnd time.Time
+	warm, windowEnd         *spanEnd
 	// consumers is ENVOY_NOTIFICATIONS's consumer_count at the step's start and at its end
 	// (readStreamConsumers), which summary.json carries under sessions.stream_consumers.
 	consumers streamConsumers
@@ -1530,16 +1615,39 @@ func (p *population) topics(s session) []string {
 // events to notifications.dispatch.issue.<key>.<kind>).
 func issueTopicOf(key string) string { return "notifications.dispatch.issue." + key + ".>" }
 
-// openWindow starts the generators' clock at start: the window opens after the warm-up. The
-// restart of -restart-at is due that long after the window opens.
+// openWindow starts the generators' clock at start. The window opens when the warm-up ends: -warmup
+// after start, set here, or under -warmup-end-file once watch finds the file or reaches -warmup,
+// which execute then sets (setWindow). It ends -duration after it opens, or under -window-end-file
+// once watch finds that file, which execute sets once the window's parts have stopped
+// (windowEnded).
 func (st *step) openWindow(start time.Time) {
 	st.start = start
-	st.winStart = start.Add(st.cfg.warmup)
-	st.winEnd = st.winStart.Add(st.cfg.duration)
+	st.warm = newWarmupGate(start, st.cfg.warmupMin, st.cfg.warmup, st.cfg.warmupEndFile, st.cfg.endFilePoll)
+	st.windowEnd = newWindowEnd(st.warm, st.cfg.duration, st.cfg.windowEndFile, st.cfg.endFilePoll)
 	if st.cfg.restartAt > 0 {
-		st.restart = &restarter{stackSh: st.cfg.stackSh, at: st.winStart.Add(st.cfg.restartAt), done: make(chan struct{}),
-			sum: restartSummary{AtS: st.cfg.restartAt.Seconds()}}
+		st.restart = &restarter{stackSh: st.cfg.stackSh, done: make(chan struct{}), sum: restartSummary{AtS: st.cfg.restartAt.Seconds()}}
 	}
+	if winStart, ok := st.warm.ended(); ok {
+		st.setWindow(winStart)
+	}
+}
+
+// setWindow sets the window from its start, the warm-up's end, to -duration after it. The restart
+// of -restart-at is due that long after its start.
+func (st *step) setWindow(winStart time.Time) {
+	st.winStart, st.winEnd = winStart, winStart.Add(st.cfg.duration)
+	if st.restart != nil {
+		st.restart.at = winStart.Add(st.cfg.restartAt)
+	}
+}
+
+// windowEnded sets the window's end, and meta's, to the one windowEnd set, once every part of the
+// window has stopped.
+func (st *step) windowEnded(meta *metaFile) {
+	if end, ok := st.windowEnd.ended(); ok {
+		st.winEnd = end
+	}
+	meta.WindowEnd = st.winEnd
 }
 
 // ratePlan is a generator's rate plan for its 1x rate: the warm-up at 1x, then the window's
@@ -1548,9 +1656,235 @@ func (st *step) ratePlan(base float64) []rateSegment {
 	return ratePlan(base, st.start, st.winStart, st.cfg.schedule)
 }
 
-func (st *step) inWindow(t time.Time) bool { return inWindow(t, st.winStart, st.winEnd) }
+// knownWindow answers the measured window as it is known at t, a time that has come: zero times
+// and false while t is before its start.
+type knownWindow func(t time.Time) (winStart, winEnd time.Time, ok bool)
+
+// windowAt is the step's knownWindow, which the warm-up's end and the window's set: it reads no
+// field the window's opening or end writes, so a goroutine started before them asks it.
+func (st *step) windowAt(t time.Time) (winStart, winEnd time.Time, ok bool) {
+	if winStart, ok = st.warm.endBy(t); !ok {
+		return time.Time{}, time.Time{}, false
+	}
+	winEnd, _ = st.windowEnd.endBy(t)
+	return winStart, winEnd, true
+}
+
+// inWindow says whether t, a time that has come, is in the window.
+func (st *step) inWindow(t time.Time) bool {
+	winStart, winEnd, ok := st.windowAt(t)
+	return ok && inWindow(t, winStart, winEnd)
+}
 
 func inWindow(t, winStart, winEnd time.Time) bool { return !t.Before(winStart) && t.Before(winEnd) }
+
+// endFilePoll is how often a span with an end file (-warmup-end-file, -window-end-file) looks for
+// it.
+const endFilePoll = 10 * time.Second
+
+// What ended a span: its end file, found by a look, or its bound, -warmup for the warm-up and
+// -duration for the window.
+const (
+	endedByFile           = "file"
+	warmupEndedByBound    = "bound"
+	windowEndedByDuration = "duration"
+)
+
+// warmupRecord is a warm-up as summary.json and neighbour.json record it: when it started and
+// ended, what ended it, and its shortest and longest length in seconds. End and EndedBy are absent
+// for a warm-up the run stopped in.
+type warmupRecord struct {
+	Start   time.Time `json:"start"`
+	End     time.Time `json:"end,omitzero"`
+	EndedBy string    `json:"ended_by,omitempty"`
+	MinS    float64   `json:"min_s"`
+	MaxS    float64   `json:"max_s"`
+}
+
+// windowRecord is how the window ended, as summary.json records it.
+type windowRecord struct {
+	EndedBy string    `json:"ended_by,omitempty"`
+	End     time.Time `json:"end,omitzero"`
+}
+
+// spanEnd is the end of a span, the warm-up or the window, that starts at start, or at after's
+// end: length after its start at the latest, and with an end file the first look for it, every
+// `every` from minimum after the start on, that finds it (watch). The end is set once, under mu,
+// and opened closes then. A look's end is the time it is set, so an end not yet set is later than
+// every time that has come, and the bound is known once the start is: a generator tells an arrival
+// inside the span from one past it by the time it is due (endBy).
+type spanEnd struct {
+	after           *spanEnd
+	start           time.Time
+	minimum, length time.Duration
+	every           time.Duration
+	file            string
+	boundBy         string
+	opened          chan struct{}
+	mu              sync.Mutex
+	end             time.Time
+	endedBy         string
+}
+
+// newWarmupGate is a warm-up from start of minimum to maximum, ended early by file; without a file
+// its end, maximum after start, is set at once.
+func newWarmupGate(start time.Time, minimum, maximum time.Duration, file string, every time.Duration) *spanEnd {
+	g := &spanEnd{start: start, minimum: minimum, length: maximum, every: every, file: file, boundBy: warmupEndedByBound, opened: make(chan struct{})}
+	if file == "" {
+		g.open(start.Add(maximum), false)
+	}
+	return g
+}
+
+// newWindowEnd is the end of a window that opens at warm's end and lasts length, ended early by
+// file.
+func newWindowEnd(warm *spanEnd, length time.Duration, file string, every time.Duration) *spanEnd {
+	return &spanEnd{after: warm, length: length, every: every, file: file, boundBy: windowEndedByDuration, opened: make(chan struct{})}
+}
+
+// startBy is the span's start when that is at or before t.
+func (g *spanEnd) startBy(t time.Time) (time.Time, bool) {
+	if g.after == nil {
+		return g.start, !t.Before(g.start)
+	}
+	return g.after.endBy(t)
+}
+
+// watch looks for the end file from start + minimum on, every `every`, and ends the span at the
+// first look that finds it, else at the bound. It returns once the span has ended or ctx has.
+func (g *spanEnd) watch(ctx context.Context) {
+	if _, ok := g.ended(); ok {
+		return
+	}
+	start := g.start
+	if g.after != nil {
+		var ok bool
+		if start, ok = g.after.wait(ctx); !ok {
+			return
+		}
+	}
+	bound := start.Add(g.length)
+	if g.file != "" {
+		for at := start.Add(g.minimum); at.Before(bound); at = at.Add(g.every) {
+			if !sleepUntil(ctx, at) {
+				return
+			}
+			if _, err := os.Stat(g.file); err == nil {
+				g.open(bound, true)
+				return
+			}
+		}
+	}
+	if sleepUntil(ctx, bound) {
+		g.open(bound, false)
+	}
+}
+
+// open ends the span: by the file now, unless the look that found it ran to the bound or past it,
+// and otherwise at the bound.
+func (g *spanEnd) open(bound time.Time, byFile bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.end, g.endedBy = bound, g.boundBy
+	if now := time.Now(); byFile && now.Before(bound) {
+		g.end, g.endedBy = now, endedByFile
+	}
+	close(g.opened)
+}
+
+// ended is the span's end, once it is set.
+func (g *spanEnd) ended() (time.Time, bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.end, !g.end.IsZero()
+}
+
+// endedAs is the span's end and what ended it, zero and "" until it is set.
+func (g *spanEnd) endedAs() (time.Time, string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.end, g.endedBy
+}
+
+// endBy is the span's end when that is at or before t: the end set, or the bound, which no end is
+// after. Otherwise it is false, with the end or the bound where the start is known. For a t that
+// has come, false means t is in the span or before it.
+func (g *spanEnd) endBy(t time.Time) (time.Time, bool) {
+	if end, ok := g.ended(); ok {
+		return end, !t.Before(end)
+	}
+	start, ok := g.startBy(t)
+	if !ok {
+		return time.Time{}, false
+	}
+	bound := start.Add(g.length)
+	return bound, !t.Before(bound)
+}
+
+// wait waits for the span's end to be set; false when ctx ended first.
+func (g *spanEnd) wait(ctx context.Context) (time.Time, bool) {
+	select {
+	case <-g.opened:
+		return g.ended()
+	case <-ctx.Done():
+		return time.Time{}, false
+	}
+}
+
+// waitBefore waits for t before the span's end: true once t has come inside the span, false once
+// the span has ended at or before t, or ctx has.
+func (g *spanEnd) waitBefore(ctx context.Context, t time.Time) bool {
+	if _, ended := g.endBy(t); ended {
+		return false
+	}
+	timer := time.NewTimer(time.Until(t))
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+	case <-g.opened:
+		// An end set from the start, the warm-up's without an end file, can still be after t.
+		if _, ended := g.endBy(t); ended || !sleepUntil(ctx, t) {
+			return false
+		}
+	}
+	_, ended := g.endBy(t)
+	return !ended
+}
+
+// waitUntil waits for t, or for the span's end if that comes first; false when ctx ended first.
+func (g *spanEnd) waitUntil(ctx context.Context, t time.Time) bool {
+	if end, ended := g.endBy(t); ended {
+		t = end
+	}
+	timer := time.NewTimer(time.Until(t))
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	case <-g.opened:
+		if end, _ := g.ended(); end.Before(t) {
+			t = end
+		}
+		return sleepUntil(ctx, t)
+	}
+}
+
+// record is the warm-up as summary.json and neighbour.json record it.
+func (g *spanEnd) record() warmupRecord {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return warmupRecord{Start: g.start, End: g.end, EndedBy: g.endedBy, MinS: g.minimum.Seconds(), MaxS: g.length.Seconds()}
+}
+
+// window is how the window ended, as summary.json records it.
+func (g *spanEnd) window() windowRecord {
+	end, by := g.endedAs()
+	return windowRecord{EndedBy: by, End: end}
+}
 
 // startAccessProbe starts Part E's access probe when -probe is given (and the run drove a mix), and
 // returns it (nil otherwise). The probe reads copy.json's probe block from the mix setup
@@ -1677,18 +2011,96 @@ func openLoop(ctx context.Context, rngSeed, stream uint64, plan []rateSegment, w
 	})
 }
 
+// openLoop sends one generator's open loop at its 1x rate base (ratePlan) from the step's start,
+// as openLoop does with a window fixed from the start. While the warm-up's end is not known the
+// plan is the warm-up's rate alone; the arrival it puts at or past that end is drawn again, from
+// the same draw, under the window's plan, so the schedule is the one openLoopPlan walks with the
+// window there. The window's arrivals stop at its end, which a window end file can bring before
+// -duration. pace is the generator's pacer, which this loop's goroutine owns: the loop moves its
+// window as it learns it, and with no rate at all waits for the window for that alone.
+func (st *step) openLoop(ctx context.Context, stream uint64, base float64, pace *pacer, fire func(r *rand.Rand, at time.Time, in bool)) {
+	warm, closing := st.warm, st.windowEnd
+	window := func(winStart time.Time) []rateSegment {
+		pace.open(winStart, winStart.Add(st.cfg.duration))
+		return ratePlan(base, st.start, winStart, st.cfg.schedule)
+	}
+	winStart, known := warm.ended()
+	if known && st.cfg.windowEndFile == "" {
+		openLoop(ctx, st.cfg.rngSeed, stream, window(winStart), winStart, winStart.Add(st.cfg.duration), fire)
+		return
+	}
+	defer func() {
+		if end, ok := closing.ended(); ok {
+			pace.endAt(end)
+		}
+	}()
+	if base <= 0 {
+		if winStart, ok := warm.wait(ctx); ok {
+			window(winStart)
+			if st.cfg.windowEndFile != "" {
+				closing.wait(ctx)
+			}
+		}
+		return
+	}
+	r := rand.New(rand.NewPCG(st.cfg.rngSeed, stream))
+	plan := []rateSegment{{from: st.start, rate: base}}
+	if known {
+		plan = window(winStart)
+	}
+	next, e := st.start, r.ExpFloat64()
+	at, ok := nextArrival(plan, next, e)
+	for ok && warm.waitBefore(ctx, at) {
+		if winStart, ended := warm.ended(); ended && !known {
+			// A warm-up arrival sent once the window has opened is counted sent in the window.
+			pace.open(winStart, winStart.Add(st.cfg.duration))
+		}
+		fire(r, at, false)
+		next, e = at, r.ExpFloat64()
+		at, ok = nextArrival(plan, next, e)
+	}
+	if !ok || ctx.Err() != nil {
+		return
+	}
+	if !known {
+		if winStart, known = warm.wait(ctx); !known {
+			return
+		}
+		plan = window(winStart)
+		at, ok = nextArrival(plan, next, e)
+	}
+	for ; ok && closing.waitBefore(ctx, at); at, ok = nextArrival(plan, at, r.ExpFloat64()) {
+		if end, ended := closing.ended(); ended {
+			// A window arrival sent once the window has ended is counted sent after it.
+			pace.endAt(end)
+		}
+		fire(r, at, true)
+	}
+}
+
+// newPacer is a generator's pacer: its window the step's, or while the warm-up lasts one from
+// -warmup after the start, the latest the window can open. openLoop moves it to the window it
+// learns, and ends it where a window end file ends the window.
+func (st *step) newPacer() *pacer {
+	winStart, ok := st.warm.ended()
+	if !ok {
+		winStart = st.start.Add(st.cfg.warmup)
+	}
+	return newPacer(st.start, winStart, winStart.Add(st.cfg.duration))
+}
+
 // runEvents starts one population's event generator, open-loop on its own stream; done closes
 // once every write it sent has returned. Its records go to the population's own collector, and
 // its markers come from the step's one counter, which every population's writes share.
 func (st *step) runEvents(ctx context.Context, p *population) (done <-chan struct{}) {
 	p.writes = newCollector[writeRec](1 << 14)
-	p.eventPace = newPacer(st.start, st.winStart, st.winEnd)
+	p.eventPace = st.newPacer()
 	closed := make(chan struct{})
 	go func() {
 		defer close(closed)
 		var wg sync.WaitGroup
 		defer wg.Wait()
-		openLoop(ctx, st.cfg.rngSeed, p.eventStream, st.ratePlan(p.events), st.winStart, st.winEnd, func(r *rand.Rand, at time.Time, in bool) {
+		st.openLoop(ctx, p.eventStream, p.events, p.eventPace, func(r *rand.Rand, at time.Time, in bool) {
 			p.eventPace.record(at, time.Now())
 			plan := planEvent(r, p, st.cfg, st.marker.Add(1))
 			wg.Go(func() {
@@ -1742,14 +2154,14 @@ func (st *step) runRequests(ctx context.Context, a *api, p *population) (load *r
 	load = &requestLoad{
 		recs:   newCollector[reqRec](1 << 16),
 		routes: map[string]routeSchedule{},
-		pace:   newPacer(st.start, st.winStart, st.winEnd),
+		pace:   st.newPacer(),
 	}
 	closed := make(chan struct{})
 	go func() {
 		defer close(closed)
 		var wg sync.WaitGroup
 		defer wg.Wait()
-		openLoop(ctx, st.cfg.rngSeed, p.requestStream, st.ratePlan(p.requests), st.winStart, st.winEnd, func(r *rand.Rand, at time.Time, in bool) {
+		st.openLoop(ctx, p.requestStream, p.requests, load.pace, func(r *rand.Rand, at time.Time, in bool) {
 			load.pace.record(at, time.Now())
 			rt, path := st.requestPath(p, r)
 			id := who{}
@@ -1810,6 +2222,7 @@ func (st *step) requestPath(p *population, r *rand.Rand) (*route, string) {
 type probes struct {
 	smp      *sampler
 	smpDone  chan struct{} // closed when the sampler, which runs until ctx ends, has returned
+	accDone  chan struct{} // closed when the accept-backlog sampler has returned
 	lp       *lockProbe
 	ls       *lockSampler
 	acc      *acceptSampler
@@ -1820,38 +2233,50 @@ type probes struct {
 	// rs is nil in a step without editors.
 	roomsStart, roomsEnd windowReading
 	rs                   *roomSampler
-	wg                   sync.WaitGroup // every probe but the sampler
+	wg                   sync.WaitGroup // every probe but the sampler and the accept-backlog sampler
 	// throttleStart and throttleEnd are the pod's cgroup cpu.stat at the window's start and end
 	// (readCPUThrottle), whose difference summary.json records (throttledOver).
 	throttleStart, throttleEnd cpuThrottle
 }
 
-// startProbes starts the probes. The two lock samplers run from 20 s into the window to its end,
-// the accept-backlog sampler from the step's start to the window's end, the room sampler from the
-// window's start to its end, and the transaction-id hold sampler, unless -xact-interval 0 turned
-// it off, over the whole window. The sampler reads pulls' counts at each sample, when pulls is not
-// nil, and Dispatch's heap every 15 s under -heap-samples.
-func (st *step) startProbes(ctx context.Context, pulls *pullSpy) *probes {
-	p := &probes{smp: newSampler(st.cfg.ep), smpDone: make(chan struct{}), lp: &lockProbe{}, ls: &lockSampler{},
+// startProbes starts the probes that run from the step's start: the sampler, until ctx ends, and
+// the accept-backlog sampler, to the latest end the window can have, or until winCtx ends where a
+// window end file ends the window, each marking its readings by the window as it is known at each
+// (windowAt). The sampler reads pulls' counts at each sample, when pulls is not nil, and Dispatch's
+// heap every 15 s under -heap-samples.
+func (st *step) startProbes(ctx, winCtx context.Context, pulls *pullSpy) *probes {
+	p := &probes{smp: newSampler(st.cfg.ep), smpDone: make(chan struct{}), accDone: make(chan struct{}), lp: &lockProbe{}, ls: &lockSampler{},
 		acc: newAcceptSampler(st.cfg.ep.dispatch), xs: &xactSampler{tr: newXactTracker(st.cfg.xactInterval)}}
 	p.smp.pulls = pulls
 	p.smp.heapSamples = st.cfg.heapSamples
-	p.wg.Go(func() { p.acc.loop(ctx, st.start, st.winStart, st.winEnd, st.lg) })
+	go func() {
+		defer close(p.accDone)
+		p.acc.loop(winCtx, st.start, st.start.Add(st.cfg.warmup+st.cfg.duration), st.windowAt, st.lg)
+	}()
 	go func() {
 		defer close(p.smpDone)
-		p.smp.loop(ctx, st.winStart, st.winEnd, st.lg)
+		p.smp.loop(ctx, st.windowAt, st.lg)
 	}()
+	return p
+}
+
+// startWindowProbes starts, once the window is set, the probes of the window, each stopping at its
+// end: the polling ones when winCtx ends where a window end file ends the window, the reads at its
+// end then. The two lock samplers run from 20 s into the window to its end, the room sampler from
+// the window's start to its end, and the transaction-id hold sampler, unless -xact-interval 0
+// turned it off, over the whole window.
+func (st *step) startWindowProbes(ctx, winCtx context.Context, p *probes) {
 	lockFrom := st.winStart.Add(lockProbeDelay)
 	if lockFrom.After(st.winEnd) {
 		lockFrom = st.winStart
 	}
 	pg := st.cfg.ep.pg
-	p.wg.Go(func() { p.lp.loop(ctx, pg, lockFrom, st.winEnd, st.lg) })
-	p.wg.Go(func() { p.ls.loop(ctx, pg, lockFrom, st.winEnd, st.lg) })
+	p.wg.Go(func() { p.lp.loop(winCtx, pg, lockFrom, st.winEnd, st.lg) })
+	p.wg.Go(func() { p.ls.loop(winCtx, pg, lockFrom, st.winEnd, st.lg) })
 	if st.cfg.xactInterval > 0 {
-		p.wg.Go(func() { p.xs.loop(ctx, pg, "dispatch", st.winStart, st.winEnd, st.lg) })
+		p.wg.Go(func() { p.xs.loop(winCtx, pg, "dispatch", st.winStart, st.winEnd, st.lg) })
 	}
-	p.wg.Go(func() { p.xidsPerS, p.xidErr = xidRate(ctx, pg, st.winStart, st.winEnd, st.lg) })
+	p.wg.Go(func() { p.xidsPerS, p.xidErr = xidRate(ctx, pg, st.winStart, st.winEnd, st.windowEnd.waitUntil, st.lg) })
 	p.wg.Go(func() { st.profile(ctx) })
 	p.wg.Go(func() {
 		if !sleepUntil(ctx, st.winStart) {
@@ -1861,7 +2286,7 @@ func (st *step) startProbes(ctx context.Context, pulls *pullSpy) *probes {
 		// database.
 		p.throttleStart = readCPUThrottle(st.cfg.cgroupRoot)
 		p.roomsStart = readWindow(ctx, st.cfg.ep)
-		if !sleepUntil(ctx, st.winEnd) {
+		if !st.windowEnd.waitUntil(ctx, st.winEnd) {
 			return
 		}
 		p.throttleEnd = readCPUThrottle(st.cfg.cgroupRoot)
@@ -1871,23 +2296,26 @@ func (st *step) startProbes(ctx context.Context, pulls *pullSpy) *probes {
 		p.rs = &roomSampler{}
 		p.wg.Go(func() { p.rs.loop(ctx, pg, st.winStart, st.winEnd, st.lg) })
 	}
-	return p
 }
 
 // wait checks once more, after the grace, that every stack process is alive, then waits for the
-// probes and the profiles.
+// window's probes and the profiles.
 func (p *probes) wait() {
 	p.smp.checkAlive(time.Now())
 	p.wg.Wait()
 }
 
 // waitSampler waits, once ctx has ended, for the sampler to take its last sample and log the
-// totals of its failed reads.
-func (p *probes) waitSampler() { <-p.smpDone }
+// totals of its failed reads, and for the accept-backlog sampler.
+func (p *probes) waitSampler() {
+	<-p.smpDone
+	<-p.accDone
+}
 
 // profile fetches Dispatch's profiles. The CPU profile covers the whole window, or with a restart
 // the window from the restarted Dispatch's /healthz to the window's end (a profile cannot span two
-// processes); the goroutine dump and the heap profile are taken once it has finished, outside it,
+// processes); under -window-end-file there is none, since its one request is fixed at the window's
+// length. The goroutine dump and the heap profile are taken once the window has ended, outside it,
 // and under -source replay after the replay's window-end reads (heap-end.pprof, then Dispatch's
 // /proc read). heap.txt is the run's one read of /debug/pprof/heap?debug=1 (the sampler reads the
 // binary profile), for codepaths' runtime.MemStats; it has 10 minutes: with a heap of tens of GiB
@@ -1896,20 +2324,27 @@ func (st *step) profile(ctx context.Context) {
 	if !sleepUntil(ctx, st.winStart) {
 		return
 	}
-	from := st.winStart
-	if st.restart != nil {
-		select {
-		case <-st.restart.done:
-		case <-ctx.Done():
+	pprof, out := st.cfg.ep.pprof, st.cfg.out
+	if st.cfg.windowEndFile != "" {
+		st.lg.Printf("cpu profile: none under -window-end-file, whose end a request fixed at the window's length would run past")
+		if !st.windowEnd.waitUntil(ctx, st.winEnd) {
 			return
 		}
-		from = time.Now()
-	}
-	pprof, out := st.cfg.ep.pprof, st.cfg.out
-	if secs := int(math.Ceil(st.winEnd.Sub(from).Seconds())); secs > 0 {
-		fetchTo(pprof+"/debug/pprof/profile?seconds="+strconv.Itoa(secs), filepath.Join(out, "cpu.pprof"), st.winEnd.Sub(from)+60*time.Second, st.lg)
 	} else {
-		st.lg.Printf("cpu profile: none, the restart ended after the window")
+		from := st.winStart
+		if st.restart != nil {
+			select {
+			case <-st.restart.done:
+			case <-ctx.Done():
+				return
+			}
+			from = time.Now()
+		}
+		if secs := int(math.Ceil(st.winEnd.Sub(from).Seconds())); secs > 0 {
+			fetchTo(pprof+"/debug/pprof/profile?seconds="+strconv.Itoa(secs), filepath.Join(out, "cpu.pprof"), st.winEnd.Sub(from)+60*time.Second, st.lg)
+		} else {
+			st.lg.Printf("cpu profile: none, the restart ended after the window")
+		}
 	}
 	if st.replay != nil {
 		select {
@@ -1958,7 +2393,7 @@ func (st *step) buildSummary(ns *natsSessions, lp *loopSessions, reg *registrar,
 			watcherCount[p.sf.Issues[i].Key] = len(subscribed)
 		}
 	}
-	durS := cfg.duration.Seconds()
+	durS := st.winEnd.Sub(st.winStart).Seconds()
 	receipts := ns.receipts.snapshot()
 	var windows []sessionWindow
 	if lp != nil {
@@ -1969,6 +2404,8 @@ func (st *step) buildSummary(ns *natsSessions, lp *loopSessions, reg *registrar,
 	events, lost := join.join()
 	sum := summary{
 		Config:   st.summaryConfig(),
+		Warmup:   st.warm.record(),
+		Window:   st.windowEnd.window(),
 		Events:   events,
 		Requests: summarizeRequests(reqs, dropped, st.routeSchedules(), cfg.requests*cfg.schedule.meanFactor(), durS),
 		Sessions: sessionsSummary{

@@ -16,7 +16,7 @@
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: restore
+  name: __P__restore
   namespace: __NAMESPACE__
   labels:
     app.kubernetes.io/part-of: dispatch-loadtest

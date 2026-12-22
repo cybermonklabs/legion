@@ -98,6 +98,27 @@ func newPacer(start, winStart, winEnd time.Time) *pacer {
 		window: make([]secondCount, wholeSeconds(winEnd.Sub(winStart)))}
 }
 
+// open sets the window of a pacer made, while the warm-up lasted, with a window from the warm-up's
+// bound (step.newPacer): the warm-up's seconds end at winStart, none of them recorded past it yet.
+func (p *pacer) open(winStart, winEnd time.Time) {
+	if p.winStart.Equal(winStart) && p.winEnd.Equal(winEnd) {
+		return
+	}
+	p.winStart, p.winEnd = winStart, winEnd
+	p.warmup = p.warmup[:min(len(p.warmup), wholeSeconds(winStart.Sub(p.start)))]
+	p.window = make([]secondCount, wholeSeconds(winEnd.Sub(winStart)))
+}
+
+// endAt ends a pacer's window at winEnd, where a window end file ended the window before the end
+// it was made with; no window second past winEnd is recorded yet.
+func (p *pacer) endAt(winEnd time.Time) {
+	if !winEnd.Before(p.winEnd) {
+		return
+	}
+	p.winEnd = winEnd
+	p.window = p.window[:min(len(p.window), wholeSeconds(winEnd.Sub(p.winStart)))]
+}
+
 func wholeSeconds(d time.Duration) int {
 	if d <= 0 {
 		return 0

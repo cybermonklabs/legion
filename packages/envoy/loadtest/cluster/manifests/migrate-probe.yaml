@@ -9,7 +9,7 @@
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: migrate-probe
+  name: __P__migrate-probe
   namespace: __NAMESPACE__
   labels:
     app.kubernetes.io/part-of: dispatch-loadtest

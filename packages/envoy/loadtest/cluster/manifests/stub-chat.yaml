@@ -7,7 +7,7 @@
 apiVersion: v1
 kind: Service
 metadata:
-  name: stub-chat
+  name: __P__stub-chat
   namespace: __NAMESPACE__
   labels:
     app.kubernetes.io/part-of: dispatch-loadtest

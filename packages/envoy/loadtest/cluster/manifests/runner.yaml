@@ -2,8 +2,10 @@
 # emptyDir /work into which cluster.sh copies a static loadgen, seed.json and each step's copy-meta
 # file, and from which it copies each step directory back, then removes it. loadgen runs detached
 # inside it through kubectl exec. A Job of one pod (backoffLimit 0, restartPolicy Never), so a
-# crash is not hidden by a restart and leaves a failed pod; activeDeadlineSeconds ends the pod 12
-# hours after it starts. ttlSecondsAfterFinished is unset, so the finished Job and its pod stay
+# crash is not hidden by a restart and leaves a failed pod; activeDeadlineSeconds ends the pod at the
+# run's deadline (cluster.sh job_pod_deadline): 12 hours after it starts, or, in a run of the
+# campaign's copies and shapes, the run-job Job's own deadline, so the runner ends no part of that
+# run early. ttlSecondsAfterFinished is unset, so the finished Job and its pod stay
 # until down deletes the Job with --cascade=foreground. The Job's one pod has a generated name, so
 # up waits for it, reads that name once and records it in state.json (runner_pod); every later call
 # that execs or copies into the runner names the pod by that recorded name. cluster.sh fills every
@@ -11,7 +13,7 @@
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: runner
+  name: __P__runner
   namespace: __NAMESPACE__
   # No session label here: the session label charges compute to its session and belongs on the
   # pod, not on the Job object, which incurs no cost. The run label alone lets down delete the Job.
@@ -21,7 +23,7 @@ metadata:
     dispatch-loadtest/role: runner
 spec:
   backoffLimit: 0
-  activeDeadlineSeconds: 43200
+  activeDeadlineSeconds: __RUNNER_DEADLINE__
   template:
     metadata:
       labels:

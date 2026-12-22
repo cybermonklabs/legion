@@ -234,7 +234,8 @@ Job in `dispatch-scratch` runs. The command `cluster.sh run-job`
 `/usr/local/bin/cluster.sh` from this image in in-cluster mode. The image is the stage named
 loadtest of `packages/envoy/docker/Dockerfile`, on the same pinned Debian base as the listener
 image, carrying `cluster.sh` and its manifests, `kubectl` and `jq` (each by a pinned version and a
-checked sha256, per platform, as the worker image pins its tools), the static `loadgen` and
+checked sha256, per platform, as the worker image pins its tools), Debian's `postgresql-client`
+(the psql the recall check's reference runs with), the static `loadgen` and
 `fixturebuckets` the loadgen-build stage builds (cluster.sh's up runs no go in in-cluster mode),
 and a non-root user. A stage of the listener Dockerfile, not a file of its own, so it shares that
 Dockerfile's Go source stage and the `packages/envoy/**` push paths already cover it.
@@ -243,7 +244,7 @@ Dockerfile's Go source stage and the `packages/envoy/**` push paths already cove
 smoke image in a step of its own, so the smoke step runs the built image before the OCI archive is
 built, and the archive build reuses that build's layers from the same builder; then the OCI archive
 `loadtest_push` pushes on main. The smoke step, `.github/scripts/check-loadtest-image.sh`, runs
-`loadgen --help`, `cluster.sh --help`, `kubectl version --client` and `jq --version` in the built
+`loadgen --help`, `cluster.sh --help`, `kubectl version --client`, `jq --version` and `psql --version` in the built
 image. Both help commands must exit 0 and print the expected text on stdout (`usage: loadgen`,
 `cluster.sh run-job`). This checks that the binaries load and that `cluster.sh` can source
 `/usr/local/common.sh`. The script is a file of its own, as the receiver's check is, to keep the

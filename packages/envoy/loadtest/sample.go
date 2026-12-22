@@ -418,8 +418,9 @@ func boxBusy(ctx context.Context, window time.Duration) (float64, bool) {
 // each sample takes the one that has ended since the last sample, if any, in place of reading the
 // heap itself. A heap read that ends once the last sample is taken is lost. Without heapSamples
 // readHeaps never starts, so the window holds no request to /debug/pprof/heap and no sample
-// carries a heap read.
-func (s *sampler) loop(ctx context.Context, winStart, winEnd time.Time, lg *log.Logger) {
+// carries a heap read. A sample is in the window by the window as window knows it at its time,
+// which under -warmup-end-file opens only once the warm-up has ended.
+func (s *sampler) loop(ctx context.Context, window knownWindow, lg *log.Logger) {
 	var pg *pgx.Conn
 	pgErrs := readErrors{name: "sampler: postgres", lg: lg}
 	pprofErrs := readErrors{name: "sampler: pprof", lg: lg}
@@ -445,7 +446,10 @@ func (s *sampler) loop(ctx context.Context, winStart, winEnd time.Time, lg *log.
 		natsErrs.done()
 		<-heapsDone // loop returns only once ctx has ended, which ends readHeaps
 	}()
-	inWindow := func(at time.Time) bool { return !at.Before(winStart) && !at.After(winEnd.Add(sampleInterval)) }
+	inWindow := func(at time.Time) bool {
+		_, winEnd, ok := window(at)
+		return ok && !at.After(winEnd.Add(sampleInterval))
+	}
 	ticks := clock.NewTicker(clk, sampleInterval, true)
 	defer func() { ticks.Stop() }() // the ticker current at return: a kick replaces it
 	self := os.Getpid()
@@ -771,12 +775,13 @@ func natsJsz(mon string) map[string]float64 {
 	return map[string]float64{"js_streams": v.Streams, "js_consumers": v.Consumers, "js_messages": v.Messages, "js_api_total": v.API.Total, "js_api_errors": v.API.Errors}
 }
 
-// xidRate reads the next transaction id to be assigned at from and at to, over one direct
-// Postgres connection, and returns the transaction ids assigned per second between the two reads.
-// When the connect or either read fails, or ctx ends first, it returns no rate and the error,
-// logged. pg_current_snapshot assigns no transaction id, so the probe does not count itself.
-func xidRate(ctx context.Context, url string, from, to time.Time, lg *log.Logger) (*float64, error) {
-	r, err := readXIDRate(ctx, url, from, to)
+// xidRate reads the next transaction id to be assigned at from and at to, each waited for by until,
+// over one direct Postgres connection, and returns the transaction ids assigned per second between
+// the two reads. When the connect or either read fails, or ctx ends first, it returns no rate and
+// the error, logged. pg_current_snapshot assigns no transaction id, so the probe does not count
+// itself.
+func xidRate(ctx context.Context, url string, from, to time.Time, until func(context.Context, time.Time) bool, lg *log.Logger) (*float64, error) {
+	r, err := readXIDRate(ctx, url, from, to, until)
 	if err != nil {
 		err = fmt.Errorf("xid probe: %w", err)
 		lg.Print(err)
@@ -785,14 +790,14 @@ func xidRate(ctx context.Context, url string, from, to time.Time, lg *log.Logger
 	return &r, nil
 }
 
-func readXIDRate(ctx context.Context, url string, from, to time.Time) (float64, error) {
+func readXIDRate(ctx context.Context, url string, from, to time.Time, until func(context.Context, time.Time) bool) (float64, error) {
 	conn, err := pgx.Connect(ctx, url)
 	if err != nil {
 		return 0, err
 	}
 	defer conn.Close(context.Background())
 	read := func(at time.Time) (xid int64, readAt time.Time, err error) {
-		if !sleepUntil(ctx, at) {
+		if !until(ctx, at) {
 			return 0, time.Time{}, fmt.Errorf("the step ended before the read at %s: %w", at.UTC().Format(time.RFC3339), context.Cause(ctx))
 		}
 		if err := conn.QueryRow(ctx, `select pg_snapshot_xmax(pg_current_snapshot())::text::bigint`).Scan(&xid); err != nil {

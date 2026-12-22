@@ -9,7 +9,7 @@
 apiVersion: v1
 kind: Service
 metadata:
-  name: stub-identity
+  name: __P__stub-identity
   namespace: __NAMESPACE__
   labels:
     app.kubernetes.io/part-of: dispatch-loadtest

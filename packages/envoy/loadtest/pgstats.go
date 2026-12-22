@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -38,6 +39,10 @@ const pgStatementsExtension = "pg_stat_statements"
 // pg_stat_activity twice, for the statement at each end of the wait -- so it reads half as often
 // beside it, which still sees a wait of a few seconds and costs the instance little.
 const pgLockInterval = 2 * time.Second
+
+// pgActivityInterval is how often the watcher counts pg_stat_activity's active backends by
+// wait-event type: once a minute, the grain of the instance's other readings by minute.
+const pgActivityInterval = time.Minute
 
 // pgTopStatements is how many statements the file keeps, slowest by total time first.
 const pgTopStatements = 50
@@ -107,6 +112,49 @@ type pgStatementsOut struct {
 	// MeaningGraphs is whether each meaning graph was walkable at the window's two edges, absent
 	// for a watcher not given -meaning-graphs.
 	MeaningGraphs *pgMeaningGraphsWindow `json:"meaning_graphs,omitempty"`
+	// DatabaseBytes is the database's size and SharedBuffersBytes the server's shared_buffers at
+	// the window's start, each null in a file written before the watcher read it; Extensions are
+	// the database's extensions and their versions then.
+	DatabaseBytes      *int64        `json:"database_bytes"`
+	SharedBuffersBytes *int64        `json:"shared_buffers_bytes"`
+	Extensions         []pgExtension `json:"extensions"`
+	// Activity is pg_stat_activity's active backends by wait-event type, read once every
+	// -activity-interval through the window.
+	Activity *pgActivityWindow `json:"activity"`
+	// SearchStatements are the window's statements of the search route, by -search-statements,
+	// absent for a watcher given no such list.
+	SearchStatements *pgSearchStatements `json:"search_statements,omitempty"`
+}
+
+// pgExtension is one extension of the database and its installed version.
+type pgExtension struct {
+	Name    string `json:"name"`
+	Version string `json:"version"`
+}
+
+// pgActivityWindow is the window's samples of pg_stat_activity, one every IntervalS seconds, and
+// how many reads of it failed.
+type pgActivityWindow struct {
+	IntervalS float64            `json:"interval_s"`
+	Samples   []pgActivitySample `json:"samples"`
+	Failures  int                `json:"failures"`
+}
+
+// pgActivitySample is one read of pg_stat_activity: the backends of every database in state active,
+// and those of them waiting, by wait_event_type; an active backend with none is not waiting. A
+// login without pg_read_all_stats reads no state of another login's backends, which then count for
+// none.
+type pgActivitySample struct {
+	At      time.Time      `json:"at"`
+	Active  int            `json:"active"`
+	Waiting map[string]int `json:"waiting"`
+}
+
+// pgSearchStatements are the window's statements whose text one of Patterns matches, every one of
+// them, ranked as the statements are, so none is lost below -top.
+type pgSearchStatements struct {
+	Patterns   []string          `json:"patterns"`
+	Statements []rankedStatement `json:"statements"`
 }
 
 // pgMeaningGraphsWindow is loadgen graph-walkable's reading (graph_walkable.go) at the window's
@@ -117,17 +165,20 @@ type pgMeaningGraphsWindow struct {
 }
 
 // pgIOWindow is pg_stat_io over the window: the end read minus the start read by (backend_type,
-// object, context), never a reset. Rows holds each of them that read in the window, most reads
-// first, Totals every row summed and ClientBackend the client backends' rows summed. A read's time
-// is counted only with track_io_timing on, so TrackIOTiming, on at both edges, says whether the
-// times are readings; ReadBytesSource names the column the bytes came from, empty where the server
-// gives none, whose bytes are null.
+// object, context), what a reset at the window's start would read, without the reset, which a
+// login needs a superuser's grant for and which would empty every other reader's counts. Rows
+// holds each of them that read in the window, most reads first, Totals every row summed,
+// ClientBackend the client backends' rows summed and Relation the rows of object relation, the
+// relations' reads. A read's time is counted only with track_io_timing on, so TrackIOTiming, on at
+// both edges, says whether the times are readings; ReadBytesSource names the column the bytes came
+// from, empty where the server gives none, whose bytes are null.
 type pgIOWindow struct {
 	TrackIOTiming   bool        `json:"track_io_timing"`
 	ReadBytesSource string      `json:"read_bytes_source"`
 	Rows            []pgIODelta `json:"rows"`
 	Totals          pgIOTotals  `json:"totals"`
 	ClientBackend   pgIOTotals  `json:"client_backend"`
+	Relation        pgIOTotals  `json:"relation"`
 }
 
 // pgIODelta is one pg_stat_io row's reads over the window.
@@ -227,9 +278,15 @@ type pgStatsDB interface {
 	statIO(ctx context.Context, bytesSource string) ([]pgIOReading, error)
 	ioTiming(ctx context.Context) (bool, error)
 	relationSizes(ctx context.Context, names []string) ([]pgRelationSizeReading, error)
-	// meaningGraphs reads whether each meaning graph is walkable, its partition's copies measured
-	// against bound (readMeaningGraphs).
-	meaningGraphs(ctx context.Context, bound int64) (meaningGraphsReading, error)
+	// meaningGraphs reads whether each meaning graph is walkable, its partition's copies of each
+	// kind judged by that kind's bound in bounds (readMeaningGraphs).
+	meaningGraphs(ctx context.Context, bounds map[string]meaningBound) (meaningGraphsReading, error)
+	// extensions are the database's extensions and their versions, by name.
+	extensions(ctx context.Context) ([]pgExtension, error)
+	// sharedBuffers is the server's shared_buffers in bytes.
+	sharedBuffers(ctx context.Context) (int64, error)
+	// activity reads pg_stat_activity's active backends by wait-event type now.
+	activity(ctx context.Context) (pgActivitySample, error)
 	close()
 }
 
@@ -394,8 +451,56 @@ order by u.i`, names)
 	return out, rows.Err()
 }
 
-func (d *pgxStatsDB) meaningGraphs(ctx context.Context, bound int64) (meaningGraphsReading, error) {
-	return readMeaningGraphs(ctx, d.conn, bound)
+func (d *pgxStatsDB) meaningGraphs(ctx context.Context, bounds map[string]meaningBound) (meaningGraphsReading, error) {
+	return readMeaningGraphs(ctx, d.conn, bounds)
+}
+
+func (d *pgxStatsDB) extensions(ctx context.Context) ([]pgExtension, error) {
+	rows, err := d.conn.Query(ctx, `select extname, extversion from pg_catalog.pg_extension order by extname`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []pgExtension{}
+	for rows.Next() {
+		var e pgExtension
+		if err := rows.Scan(&e.Name, &e.Version); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+func (d *pgxStatsDB) sharedBuffers(ctx context.Context) (int64, error) {
+	var bytes int64
+	err := d.conn.QueryRow(ctx, `select pg_catalog.pg_size_bytes(pg_catalog.current_setting('shared_buffers'))`).Scan(&bytes)
+	return bytes, err
+}
+
+// activity counts the backends of every database in state active, by wait_event_type, the
+// watcher's own left out; a null type is an active backend that waits on nothing.
+func (d *pgxStatsDB) activity(ctx context.Context) (pgActivitySample, error) {
+	rows, err := d.conn.Query(ctx, `select coalesce(wait_event_type, ''), count(*)::int from pg_catalog.pg_stat_activity
+where state = 'active' and pid <> pg_catalog.pg_backend_pid()
+group by 1`)
+	if err != nil {
+		return pgActivitySample{}, err
+	}
+	defer rows.Close()
+	s := pgActivitySample{At: time.Now().UTC(), Waiting: map[string]int{}}
+	for rows.Next() {
+		var kind string
+		var n int
+		if err := rows.Scan(&kind, &n); err != nil {
+			return pgActivitySample{}, err
+		}
+		s.Active += n
+		if kind != "" {
+			s.Waiting[kind] = n
+		}
+	}
+	return s, rows.Err()
 }
 
 // The columns pg_stat_io gives its read bytes in: Postgres 18's read_bytes, or 16 and 17's
@@ -426,7 +531,7 @@ func summarizePGIO(start, end []pgIOReading, bytesSource string, timing bool) pg
 	}
 	w := pgIOWindow{TrackIOTiming: timing, ReadBytesSource: bytesSource, Rows: []pgIODelta{}}
 	if bytesSource != "" {
-		w.Totals.ReadBytes, w.ClientBackend.ReadBytes = new(int64(0)), new(int64(0))
+		w.Totals.ReadBytes, w.ClientBackend.ReadBytes, w.Relation.ReadBytes = new(int64(0)), new(int64(0)), new(int64(0))
 	}
 	for _, e := range end {
 		s := base[key{e.BackendType, e.Object, e.Context}]
@@ -443,6 +548,9 @@ func summarizePGIO(start, end []pgIOReading, bytesSource string, timing bool) pg
 		if d.BackendType == "client backend" {
 			totals = append(totals, &w.ClientBackend)
 		}
+		if d.Object == pgIORelationObject {
+			totals = append(totals, &w.Relation)
+		}
 		for _, t := range totals {
 			t.Reads += d.Reads
 			t.ReadTimeMs += d.ReadTimeMs
@@ -455,7 +563,10 @@ func summarizePGIO(start, end []pgIOReading, bytesSource string, timing bool) pg
 	return w
 }
 
-// derefOr is *p, or 0 for nil.
+// pgIORelationObject is pg_stat_io's object of a relation's blocks; its others are temporary
+// relations and, from Postgres 18, the WAL.
+const pgIORelationObject = "relation"
+
 func derefOr(p *int64) int64 {
 	if p == nil {
 		return 0
@@ -582,14 +693,17 @@ func summarizePGLockWaits(samples []pgLockSample, interval time.Duration) []pgLo
 // --- loadgen pg-statements --------------------------------------------------------------------
 
 // pgStatementsOptions are the watcher's settings, as its flags give them; hotSet is the
-// -hot-set-relations list, nil for none.
+// -hot-set-relations list, nil for none, and searchStatements the -search-statements patterns,
+// nil for none.
 type pgStatementsOptions struct {
-	top           int
-	interval      time.Duration
-	window        time.Duration
-	hotSet        []string
-	meaningGraphs bool
-	lg            *log.Logger
+	top              int
+	interval         time.Duration
+	activityInterval time.Duration
+	window           time.Duration
+	hotSet           []string
+	searchStatements []*regexp.Regexp
+	meaningGraphs    map[string]meaningBound
+	lg               *log.Logger
 }
 
 // collectPGStatements reads every row of pg_stat_statements and pg_stat_statements_info.dealloc at
@@ -598,9 +712,11 @@ type pgStatementsOptions struct {
 // statistics: the window's statements are the increase of each row between the two reads, by
 // queryid, ranked by total execution time, and the list is partial when dealloc rose between the
 // reads (a statement the server evicted lost its start figures). pg_stat_io and track_io_timing
-// are read at the same two edges, and with meaningGraphs whether each meaning graph is walkable;
-// the hot set's sizes are read at the start. A database with no pg_stat_statements is refused,
-// since a step that read none is a reading a quiet step could not be told from.
+// are read at the same two edges, and, where meaningGraphs holds bounds, whether each meaning graph
+// is walkable at them; the hot set's sizes, the database's size, shared_buffers and the extensions
+// are read at the start, and pg_stat_activity once every activityInterval from it. A database with
+// no pg_stat_statements is refused, since a step that read none is a reading a quiet step could not
+// be told from.
 func collectPGStatements(ctx context.Context, db pgStatsDB, opt pgStatementsOptions) (pgStatementsOut, error) {
 	out := pgStatementsOut{
 		Extension:     pgStatementsExtension,
@@ -640,8 +756,7 @@ func collectPGStatements(ctx context.Context, db pgStatsDB, opt pgStatementsOpti
 	}
 	bytesSource := pgIOBytesSource(ioCols)
 
-	// The window's start edge: every row of pg_stat_statements, the dealloc counter, pg_stat_io,
-	// the hot set's sizes and the meaning graphs.
+	// The window's start edge.
 	startStatements, err := db.windowStatements(setup)
 	if err != nil {
 		return out, err
@@ -663,17 +778,33 @@ func collectPGStatements(ctx context.Context, db pgStatsDB, opt pgStatementsOpti
 			return out, err
 		}
 	}
-	if opt.meaningGraphs {
-		out.MeaningGraphs = &pgMeaningGraphsWindow{Start: meaningGraphsAt(setup, db)}
+	if opt.meaningGraphs != nil {
+		out.MeaningGraphs = &pgMeaningGraphsWindow{Start: meaningGraphsAt(setup, db, opt.meaningGraphs)}
+	}
+	size, err := db.databaseSize(setup)
+	if err != nil {
+		return out, err
+	}
+	buffers, err := db.sharedBuffers(setup)
+	if err != nil {
+		return out, err
+	}
+	out.DatabaseBytes, out.SharedBuffersBytes = &size, &buffers
+	if out.Extensions, err = db.extensions(setup); err != nil {
+		return out, err
 	}
 
-	// The window: every pgLockInterval until the step ends, which is a signal or -window.
+	// The window: every pgLockInterval until the step ends, which is a signal or -window, and
+	// pg_stat_activity at each slot that is activityInterval past its last read. One connection
+	// serves both, so the two reads take turns.
 	start := time.Now()
 	until := start.Add(365 * 24 * time.Hour)
 	if opt.window > 0 {
 		until = start.Add(opt.window)
 	}
 	samples := make([]pgLockSample, 0, 1024)
+	out.Activity = &pgActivityWindow{IntervalS: opt.activityInterval.Seconds(), Samples: []pgActivitySample{}}
+	nextActivity := start
 	out.LockSampleFailures = poll(ctx, start, until, opt.interval, "pg-statements lock waits", opt.lg, func(context.Context) error {
 		// The read has a context of its own rather than the window's: a signal that reached the
 		// watcher while a query was in flight would cancel it, and pgx closes a connection whose
@@ -681,6 +812,15 @@ func collectPGStatements(ctx context.Context, db pgStatsDB, opt pgStatementsOpti
 		// has ended. The loop still stops on the signal, at its next sleep.
 		read, cancel := context.WithTimeout(context.Background(), pgLockReadTimeout)
 		defer cancel()
+		if now := time.Now(); !now.Before(nextActivity) {
+			nextActivity = now.Add(opt.activityInterval)
+			if s, err := db.activity(read); err != nil {
+				out.Activity.Failures++
+				opt.lg.Printf("pg-statements activity: %v", err)
+			} else {
+				out.Activity.Samples = append(out.Activity.Samples, s)
+			}
+		}
 		waits, err := db.lockWaits(read, waitstart)
 		if err != nil {
 			return err
@@ -711,13 +851,19 @@ func collectPGStatements(ctx context.Context, db pgStatsDB, opt pgStatementsOpti
 	if err != nil {
 		return out, err
 	}
-	if opt.meaningGraphs {
-		out.MeaningGraphs.End = meaningGraphsAt(end, db)
+	if opt.meaningGraphs != nil {
+		out.MeaningGraphs.End = meaningGraphsAt(end, db, opt.meaningGraphs)
 	}
 	out.IO = new(summarizePGIO(startIO, endIO, bytesSource, startTiming && endTiming))
 	ranked, partial := topStatementsByIncrease(startStatements, endStatements, endDealloc > startDealloc, opt.top)
 	out.Statements = append(out.Statements, ranked...)
 	out.StatementsPartial = partial
+	if opt.searchStatements != nil {
+		out.SearchStatements = &pgSearchStatements{Statements: matchingStatements(startStatements, endStatements, opt.searchStatements)}
+		for _, re := range opt.searchStatements {
+			out.SearchStatements.Patterns = append(out.SearchStatements.Patterns, re.String())
+		}
+	}
 	out.EndedAt = time.Now().UTC()
 	out.WindowS = out.EndedAt.Sub(out.StartedAt).Seconds()
 	return out, nil
@@ -750,22 +896,28 @@ func runPGStatements(args []string) error {
 	interval := fs.Duration("interval", pgLockInterval, "how often pg_locks is read for the step's lock waits")
 	window := fs.Duration("window", 0, "how long to sample before writing the file; 0 samples until SIGTERM or SIGINT")
 	hotSetFile := fs.String("hot-set-relations", "", "file of relation names, one a line (# begins a comment), whose sizes are read at the window's start into hot_set (default: none)")
-	meaningGraphs := fs.Bool("meaning-graphs", false, "read at the window's start and at its end whether each meaning graph is walkable, at a bound of 10000 (loadgen graph-walkable's reading), into meaning_graphs")
+	searchFile := fs.String("search-statements", "", "file of regular expressions (RE2), one a line (# begins a comment), any of which matches the normalized text of a statement of the search route: every such statement of the window goes into search_statements, however low it ranks (default: none)")
+	activityInterval := fs.Duration("activity-interval", pgActivityInterval, "how often pg_stat_activity's active backends are counted by wait-event type into activity")
+	meaningGraphs := fs.Bool("meaning-graphs", false, "read at the window's start and at its end whether each meaning graph is walkable at the -bound given (loadgen graph-walkable's reading), into meaning_graphs")
+	meaningBounds := meaningBoundsFlag{}
+	fs.Var(meaningBounds, "bound", "with -meaning-graphs, a kind's exact-read bound, KIND>N or KIND>=N, repeated or comma-separated, as loadgen graph-walkable's -bound (required with -meaning-graphs)")
 	var pg, pgFile string
 	var pgGiven argvFlag
 	pgGiven.register(fs, "pg", &pg, pgValueRefusal, "direct Postgres URL of the step's database, with no password in it (required, or -pg-file)")
 	fs.StringVar(&pgFile, "pg-file", "", "file holding the -pg value, so no password reaches the command line")
 	fs.Usage = func() {
-		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen pg-statements -step <step dir> (-pg <postgres url> | -pg-file <path>) [-top <n>] [-interval <duration>] [-window <duration>] [-hot-set-relations <file>] [-meaning-graphs]")
+		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen pg-statements -step <step dir> (-pg <postgres url> | -pg-file <path>) [-top <n>] [-interval <duration>] [-activity-interval <duration>] [-window <duration>] [-hot-set-relations <file>] [-search-statements <file>] [-meaning-graphs -bound <KIND>N|KIND>=N>...]")
 		_, _ = fmt.Fprintln(fs.Output(), "Reads every row of "+pgStatementsExtension+" and pg_stat_io at the window's start, samples the lock waits of")
-		_, _ = fmt.Fprintln(fs.Output(), "pg_locks, and on SIGTERM reads every row again and writes the ranked increases, those waits and")
-		_, _ = fmt.Fprintln(fs.Output(), "pg_stat_io's reads over the window as "+pgStatementsFileName+"; neither view is reset.")
+		_, _ = fmt.Fprintln(fs.Output(), "pg_locks and the active backends of pg_stat_activity, and on SIGTERM reads every row again and writes the")
+		_, _ = fmt.Fprintln(fs.Output(), "ranked increases, those waits and backends and pg_stat_io's reads over the window as "+pgStatementsFileName+";")
+		_, _ = fmt.Fprintln(fs.Output(), "neither view is reset: the end read minus the start read is what a reset at the window's start would read.")
 		_, _ = fmt.Fprintln(fs.Output(), `
 pg-statements.json fields:
   database, server_version, extension, extension_version, started_at, ended_at,
   window_s, statements, statements_partial, lock_samples, lock_sample_failures,
-  lock_interval_s, lock_wait_source, lock_waits, io, with -hot-set-relations, hot_set and,
-  with -meaning-graphs, meaning_graphs.
+  lock_interval_s, lock_wait_source, lock_waits, io, database_bytes, shared_buffers_bytes,
+  extensions, activity, with -hot-set-relations, hot_set, with -search-statements,
+  search_statements and, with -meaning-graphs, meaning_graphs.
   Each statements entry has queryid, query, calls_increase, total_exec_time_increase,
   rows_increase, shared_blks_read_increase, shared_blks_hit_increase and
   shared_blk_read_time_increase (ms; pg_stat_statements' shared_blk_read_time, Postgres 17
@@ -776,15 +928,27 @@ pg-statements.json fields:
   track_io_timing (on at both edges, so read_time_ms is a reading), read_bytes_source
   (read_bytes on Postgres 18, op_bytes on 16 and 17, "" where the server gives neither),
   rows (backend_type, object, context, reads, read_time_ms and read_bytes, null without a
-  source, for each row that read in the window, most reads first), totals (every row) and
-  client_backend (the client backends' rows), each with reads, read_time_ms and read_bytes.
+  source, for each row that read in the window, most reads first), totals (every row),
+  client_backend (the client backends' rows) and relation (the rows of object relation,
+  the relations' reads), each with reads, read_time_ms and read_bytes.
+  database_bytes is pg_database_size of the database and shared_buffers_bytes the server's
+  shared_buffers, each at the window's start; extensions is each extension of the database
+  then, name and version.
+  activity is interval_s, failures (reads of pg_stat_activity that failed) and samples, one
+  every -activity-interval from the window's start: at, active (the backends of every
+  database in state active, the watcher's own left out) and waiting (those of them waiting,
+  by wait_event_type; an active backend with none waits on nothing). A login without
+  pg_read_all_stats reads no state of another login's backends, which then count for none.
+  search_statements is patterns (the -search-statements expressions) and statements, every
+  statement of the window whose text one of them matches, in the form of statements.
   hot_set is at (when the sizes were read), relations (name, bytes from pg_relation_size and
   total_bytes from pg_total_relation_size, which holds a table's indexes and TOAST),
   total_bytes (the relations' total_bytes summed) and missing (each listed name the
   database holds no relation of).
   meaning_graphs is start and end, each loadgen graph-walkable's reading without -wait at
-  its default bound (see loadgen graph-walkable -h for its fields); a reading that failed
-  is recorded with no graph and unmeasured, its error, and the watcher goes on.`)
+  the -bound given (see loadgen graph-walkable -h for its fields); a reading that failed,
+  or that found copies of a kind -bound names no bound for, is recorded with no graph and
+  unmeasured, its error, and the watcher goes on.`)
 		fs.PrintDefaults()
 	}
 	if err := parseCommandFlags(fs, args); err != nil {
@@ -806,12 +970,25 @@ pg-statements.json fields:
 		return fmt.Errorf("-interval must be above 0, not %s", *interval)
 	case *window < 0:
 		return fmt.Errorf("-window must not be below 0, not %s", *window)
+	case *activityInterval <= 0:
+		return fmt.Errorf("-activity-interval must be above 0, not %s", *activityInterval)
+	case *meaningGraphs && len(meaningBounds) == 0:
+		return errors.New("-meaning-graphs needs -bound: each kind's exact-read bound, as loadgen meaning-bounds prints them from the server's build")
+	case !*meaningGraphs && len(meaningBounds) > 0:
+		return errors.New("-bound is the bound of -meaning-graphs, which is not given")
 	}
 	var hotSet []string
 	if *hotSetFile != "" {
 		var err error
 		if hotSet, err = readRelationList(*hotSetFile); err != nil {
 			return fmt.Errorf("-hot-set-relations: %w", err)
+		}
+	}
+	var search []*regexp.Regexp
+	if *searchFile != "" {
+		var err error
+		if search, err = readStatementPatterns(*searchFile); err != nil {
+			return fmt.Errorf("-search-statements: %w", err)
 		}
 	}
 	if _, ok := parsePG(pg); !ok {
@@ -833,7 +1010,12 @@ pg-statements.json fields:
 	}
 	defer db.close()
 
-	f, err := collectPGStatements(ctx, db, pgStatementsOptions{top: *top, interval: *interval, window: *window, hotSet: hotSet, meaningGraphs: *meaningGraphs, lg: lg})
+	opt := pgStatementsOptions{top: *top, interval: *interval, activityInterval: *activityInterval, window: *window,
+		hotSet: hotSet, searchStatements: search, lg: lg}
+	if *meaningGraphs {
+		opt.meaningGraphs = meaningBounds
+	}
+	f, err := collectPGStatements(ctx, db, opt)
 	if err != nil {
 		return err
 	}
@@ -963,6 +1145,34 @@ func readRelationList(path string) ([]string, error) {
 	return names, nil
 }
 
+// readStatementPatterns reads the regular expressions of a statement list, one a line, as
+// readRelationList reads its names; one that does not compile is refused by its line, and a list of
+// none is refused, since a reading of no statement reads as a route that ran none.
+func readStatementPatterns(path string) ([]*regexp.Regexp, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("the statement list: %w", err)
+	}
+	var patterns []*regexp.Regexp
+	n := 0
+	for line := range strings.Lines(string(b)) {
+		n++
+		text, _, _ := strings.Cut(line, "#")
+		if text = strings.TrimSpace(text); text == "" {
+			continue
+		}
+		re, err := regexp.Compile(text)
+		if err != nil {
+			return nil, fmt.Errorf("the statement list %s line %d: %w", path, n, err)
+		}
+		patterns = append(patterns, re)
+	}
+	if len(patterns) == 0 {
+		return nil, fmt.Errorf("the statement list %s holds no expression", path)
+	}
+	return patterns, nil
+}
+
 // --- the window read of pg_stat_statements (Part D of dispatch://INFRA-7159's plan) -------------
 //
 // The judge's statements diagnostic is a window read: every row of pg_stat_statements for the
@@ -1050,6 +1260,19 @@ type rankedStatement struct {
 	SharedBlksReadIncrease    int64   `json:"shared_blks_read_increase"`
 	SharedBlksHitIncrease     int64   `json:"shared_blks_hit_increase"`
 	SharedBlkReadTimeIncrease float64 `json:"shared_blk_read_time_increase"`
+}
+
+// matchingStatements are the window's statements whose text one of patterns matches, every one of
+// them, ranked as topStatementsByIncrease ranks them.
+func matchingStatements(start, end []pgStatementReading, patterns []*regexp.Regexp) []rankedStatement {
+	all, _ := topStatementsByIncrease(start, end, false, 0)
+	out := []rankedStatement{}
+	for _, s := range all {
+		if slices.ContainsFunc(patterns, func(re *regexp.Regexp) bool { return re.MatchString(s.Query) }) {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 // topStatementsByIncrease subtracts the window's two reads by queryid and ranks the statements by

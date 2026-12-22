@@ -9,7 +9,7 @@
 apiVersion: v1
 kind: Service
 metadata:
-  name: github-fake
+  name: __P__github-fake
   namespace: __NAMESPACE__
   labels:
     app.kubernetes.io/part-of: dispatch-loadtest
@@ -27,7 +27,7 @@ spec:
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: github-fake
+  name: __P__github-fake
   namespace: __NAMESPACE__
   labels:
     app.kubernetes.io/part-of: dispatch-loadtest

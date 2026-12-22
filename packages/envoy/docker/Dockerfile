@@ -195,8 +195,9 @@ RUN if [ -n "$LEGION_COMMIT" ] && ! printf '%s' "$LEGION_COMMIT" | grep -Eqx '[0
 # listener image below: the Dispatch load test's own image, which the run's Job in dispatch-scratch
 # runs. packages/envoy/loadtest/cluster/cluster.sh's run-job prints that Job, which runs
 # /usr/local/bin/cluster.sh in in-cluster mode from this image. It carries cluster.sh and its
-# manifests, kubectl, jq and the static loadgen and fixturebuckets loadgen-build built, and nothing
-# of the listener.
+# manifests, kubectl, jq, psql (postgresql-client, which the recall check's psql reference runs in
+# recall's own Job), and the static loadgen and fixturebuckets loadgen-build built, and nothing of
+# the listener.
 # release-envoy-listener.yaml builds and smoke-tests it one leg per platform (loadtest_docker) and
 # publishes it beside envoy as loadtest:<sha>, exactly as the merge window image is published.
 # ghcr.io/cybermonklabs/legion/ci, the copy of debian:bookworm-slim (.github/ci-images.yaml)
@@ -218,7 +219,7 @@ ARG JQ_VERSION=1.7.1
 ARG JQ_SHA256_amd64=5942c9b0934e510ee61eb3e30273f1b3fe2590df93933a93d7c58b81d19c8ff5
 ARG JQ_SHA256_arm64=4dd2d8a0661df0b22f1bb9a1f9830f06b6f3b8f7d91211a1ef5d7c4f06a8b4a5
 RUN set -eu; \
-    apt-get update && apt-get install -y --no-install-recommends bash ca-certificates curl \
+    apt-get update && apt-get install -y --no-install-recommends bash ca-certificates curl postgresql-client \
     && rm -rf /var/lib/apt/lists/*; \
     case "$TARGETARCH" in \
       amd64) kubectl_sha="$KUBECTL_SHA256_amd64"; jq_sha="$JQ_SHA256_amd64" ;; \

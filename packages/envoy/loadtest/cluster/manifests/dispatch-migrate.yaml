@@ -35,6 +35,11 @@ spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
       restartPolicy: OnFailure
+      # The file store's host, storage.<namespace>.svc.cluster.local, is the run's own Service, as
+      # in dispatch.yaml.
+      hostAliases:
+        - ip: "__FILE_STORE_IP__"
+          hostnames: [storage.__NAMESPACE__.svc.cluster.local]
       containers:
         - name: envoy-dispatch
           image: __ENVOY_IMAGE__
@@ -58,7 +63,7 @@ spec:
             - name: DATABASE_URL
               valueFrom:
                 secretKeyRef:
-                  name: dispatch-credentials
+                  name: __P__dispatch-credentials
                   key: __DATABASE_URL_KEY__
             # @end
             # @cloudsql
@@ -95,19 +100,19 @@ spec:
             - name: DISPATCH_AGENT_TOKEN
               valueFrom:
                 secretKeyRef:
-                  name: dispatch-credentials
+                  name: __P__dispatch-credentials
                   key: DISPATCH_AGENT_TOKEN
             - name: DISPATCH_SIGNING_KEY
               valueFrom:
                 secretKeyRef:
-                  name: dispatch-credentials
+                  name: __P__dispatch-credentials
                   key: DISPATCH_SIGNING_KEY
             # Production's Google sign-in, as dispatch.yaml gives it. The migrate step signs nobody
             # in, so this pod has no host alias of the issuer's.
             - name: DISPATCH_SIGNIN_CLIENT_SECRET
               valueFrom:
                 secretKeyRef:
-                  name: dispatch-credentials
+                  name: __P__dispatch-credentials
                   key: SIGN_IN_CLIENT_SECRET
             - name: DISPATCH_SIGNIN_ISSUER
               value: https://accounts.google.com
@@ -127,17 +132,17 @@ spec:
             - name: DISPATCH_FINAL_METRICS_LOG
               value: "1"
             - name: NATS_URLS
-              value: nats://nats.__NAMESPACE__.svc:4222
+              value: nats://__P__nats.__NAMESPACE__.svc:4222
             - name: ENVOY_ALLOW_REMOTE_NATS
               value: "1"
             - name: ENVOY_NATS_REPLICAS
               value: "3"
             - name: ENVOY_URL
-              value: http://listener.__NAMESPACE__.svc:9020
+              value: http://__P__listener.__NAMESPACE__.svc:9020
             - name: ENVOY_TOKEN
               valueFrom:
                 secretKeyRef:
-                  name: listener-credentials
+                  name: __P__listener-credentials
                   key: ENVOY_API_TOKEN
             # Dispatch's identity at the listener, the one it takes a send's source dispatch and
             # role mark from: the token cluster.sh up minted for the namespace's default
@@ -152,7 +157,7 @@ spec:
             - name: DISPATCH_ANSWERER
               value: endpoint
             - name: DISPATCH_CHAT_ENDPOINT
-              value: https://stub-chat.__NAMESPACE__.svc:8444/models
+              value: https://__P__stub-chat.__NAMESPACE__.svc:8444/models
             - name: DISPATCH_CHAT_MODEL
               value: grok-4.7
             - name: DISPATCH_CHAT_TOKEN_FILE
@@ -166,7 +171,7 @@ spec:
             - name: DISPATCH_REWRITE_DEFINE_MODEL_KIND
               value: anthropic
             - name: DISPATCH_REWRITE_DEFINE_MODEL_ENDPOINT
-              value: https://stub-chat.__NAMESPACE__.svc:8444
+              value: https://__P__stub-chat.__NAMESPACE__.svc:8444
             - name: DISPATCH_REWRITE_DEFINE_MODEL_DEPLOYMENT
               value: claude-opus-5-5
             - name: DISPATCH_REWRITE_DEFINE_MODEL_KEY_FILE
@@ -176,7 +181,7 @@ spec:
             # The secrets broker, as dispatch.yaml gives it: loadgen stub-broker behind the Service
             # stub-broker, with the run's throwaway token as Dispatch's account token.
             - name: DISPATCH_AGENT_SECRETS_URL
-              value: http://stub-broker.__NAMESPACE__.svc:8781
+              value: http://__P__stub-broker.__NAMESPACE__.svc:8781
             - name: DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE
               value: /var/run/secrets/stub-broker/token
             # The run's file store and Legion daemons, as dispatch.yaml gives them: loadgen
@@ -195,16 +200,16 @@ spec:
             # The run's GitHub is the fake (manifests/github-fake.yaml), with the run's throwaway App
             # from the run's Secret. No DISPATCH_DEV_SIGNIN, so the base names the fake's Service.
             - name: DISPATCH_GITHUB_API_BASE
-              value: http://github-fake.__NAMESPACE__.svc:9022
+              value: http://__P__github-fake.__NAMESPACE__.svc:9022
             - name: DISPATCH_APP_CLIENT_ID
               valueFrom:
                 secretKeyRef:
-                  name: dispatch-credentials
+                  name: __P__dispatch-credentials
                   key: DISPATCH_APP_CLIENT_ID
             - name: DISPATCH_APP_PEM_B64
               valueFrom:
                 secretKeyRef:
-                  name: dispatch-credentials
+                  name: __P__dispatch-credentials
                   key: DISPATCH_APP_PEM_B64
             # Production's App ids (agent-infra dispatch/Pulumi.prod.yaml's appId and verdictAppId),
             # which the copy's listener names too (manifests/listener.yaml).
@@ -224,12 +229,12 @@ spec:
             - name: DISPATCH_CANCEL_APP_CLIENT_ID
               valueFrom:
                 secretKeyRef:
-                  name: dispatch-credentials
+                  name: __P__dispatch-credentials
                   key: DISPATCH_CANCEL_APP_CLIENT_ID
             - name: DISPATCH_CANCEL_APP_PEM_B64
               valueFrom:
                 secretKeyRef:
-                  name: dispatch-credentials
+                  name: __P__dispatch-credentials
                   key: DISPATCH_CANCEL_APP_PEM_B64
             - name: DISPATCH_CANCEL_APP_ID
               value: "5341240"
@@ -242,13 +247,13 @@ spec:
             - name: DISPATCH_EMBEDDER
               value: azure
             - name: DISPATCH_AZURE_EMBED_ENDPOINT
-              value: https://stub-embed.__NAMESPACE__.svc:8443
+              value: https://__P__stub-embed.__NAMESPACE__.svc:8443
             - name: DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE
               value: "1000000"
             - name: DISPATCH_AZURE_EMBED_KEY
               valueFrom:
                 secretKeyRef:
-                  name: dispatch-credentials
+                  name: __P__dispatch-credentials
                   key: STUB_EMBED_KEY
             - name: SSL_CERT_FILE
               value: /var/run/stub-embed/cert.pem
@@ -298,40 +303,40 @@ spec:
             sizeLimit: 1Gi
         - name: envoy-listener-token
           secret:
-            secretName: dispatch-credentials
+            secretName: __P__dispatch-credentials
             items:
               - key: ENVOY_ACCOUNT_TOKEN
                 path: token
         - name: stub-chat-cert
           configMap:
-            name: stub-chat-cert
+            name: __P__stub-chat-cert
         - name: stub-chat-token
           secret:
-            secretName: dispatch-credentials
+            secretName: __P__dispatch-credentials
             items:
               - key: STUB_CHAT_KEY
                 path: token
         - name: stub-identity-cert
           configMap:
-            name: stub-identity-cert
+            name: __P__stub-identity-cert
         - name: stub-broker-token
           secret:
-            secretName: dispatch-credentials
+            secretName: __P__dispatch-credentials
             items:
               - key: STUB_BROKER_KEY
                 path: token
         - name: stub-file-store-cert
           configMap:
-            name: stub-file-store-cert
+            name: __P__stub-file-store-cert
         - name: stub-file-store-account
           secret:
-            secretName: stub-file-store-account
+            secretName: __P__stub-file-store-account
         - name: legion-state-tokens
           secret:
-            secretName: stub-legion-tokens
+            secretName: __P__stub-legion-tokens
             optional: true
         # @stubembed
         - name: stub-embed-cert
           configMap:
-            name: stub-embed-cert
+            name: __P__stub-embed-cert
             # @end

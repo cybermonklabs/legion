@@ -1,0 +1,999 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"maps"
+	"math"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+)
+
+// neighbourLeastRows is the rows a table the sizes do not hold takes where a statement of its
+// database reads it, or where a filled table's key refers to it: enough for each statement's
+// parameters to be drawn from rows that exist.
+const neighbourLeastRows = 1000
+
+// neighbourMaxBatchRows bounds one insert statement of the fill.
+const neighbourMaxBatchRows = 200000
+
+// neighbourIndexFloor is how far under its measured size an index may stay before the fill
+// rebuilds it at a lower fillfactor, which spreads the same entries over more pages.
+const neighbourIndexFloor = 0.9
+
+// fillTable is one table of a test-owned database as the fill makes its rows.
+type fillTable struct {
+	oid    uint32
+	schema string
+	name   string
+	ident  string
+	cols   []*fillColumn
+	fks    []fillFK
+	checks map[string]fillCheck
+	// target is the table's measured size, -1 where the sizes hold none; least is the rows it takes
+	// then, and why.
+	target      int64
+	least       int64
+	leastReason string
+	// rows is the rows the table holds, and next the last row number a fill's candidate took.
+	rows     int64
+	next     int64
+	bytes    int64
+	unfilled string
+	// k is the distinct values a column that is no key takes.
+	k int64
+}
+
+// fillColumn is one column and how its values are made.
+type fillColumn struct {
+	name      string
+	typ       string
+	typOID    uint32
+	notNull   bool
+	hasDef    bool
+	generated bool
+	identity  bool
+	unique    bool
+	values    []string
+	floor     *int64
+	null      bool
+	useDef    bool
+	// prime spreads the column's values over the table's rows differently from its neighbours'.
+	prime int64
+}
+
+// fillFK is a foreign key: the referring columns, the referred table's columns, and what a delete
+// of a referred row does (pg_constraint.confdeltype: a and r refuse it while a row refers to it).
+type fillFK struct {
+	name       string
+	cols       []string
+	parent     *fillTable
+	parentCols []string
+	onDelete   string
+}
+
+// fillCheck is a check constraint's columns.
+type fillCheck struct {
+	cols []string
+	def  string
+}
+
+// fillType is a type as the fill reads it: its base (a domain's), its element (an array's), and
+// its kind.
+type fillType struct {
+	name     string
+	typtype  string
+	category string
+	base     uint32
+	elem     uint32
+}
+
+// neighbourFillReport is one table as the fill left it.
+type neighbourFillReport struct {
+	Table       string `json:"table"`
+	Rows        int64  `json:"rows"`
+	TargetBytes *int64 `json:"target_bytes,omitempty"`
+	Bytes       int64  `json:"bytes"`
+	LeastSize   string `json:"least_size,omitempty"`
+	Unfilled    string `json:"unfilled,omitempty"`
+	// Nulled and Defaulted are columns the fill left null or at their default to meet a check.
+	Nulled    []string `json:"nulled,omitempty"`
+	Defaulted []string `json:"defaulted,omitempty"`
+}
+
+// neighbourIndexReport is one index as the fill left it.
+type neighbourIndexReport struct {
+	Index       string `json:"index"`
+	TargetBytes int64  `json:"target_bytes"`
+	Bytes       int64  `json:"bytes"`
+	Fillfactor  int    `json:"fillfactor,omitempty"`
+	Note        string `json:"note,omitempty"`
+}
+
+// neighbourFill fills every table of conn's database: each sized table to its measured size, each
+// other one a statement or a key needs to the least rows, every value by its column's type and
+// constraints, then each index the sizes hold that came out under its size rebuilt at a lower
+// fillfactor.
+type neighbourFill struct {
+	conn       *pgx.Conn
+	db         neighbourDatabase
+	statements []string
+	batchRows  int64
+	logger     *log.Logger
+	types      map[uint32]fillType
+	// versionTable is the table its runner records each migration in, which the fill leaves as
+	// the schema's migrations wrote it.
+	versionTable string
+}
+
+func (f *neighbourFill) run(ctx context.Context) ([]neighbourFillReport, []neighbourIndexReport, []string, error) {
+	f.types = map[uint32]fillType{}
+	tables, err := f.readTables(ctx)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	sized, catalogOnly := neighbourMatchSizes(f.db.Relations, tables)
+	for _, t := range tables {
+		t.target = -1
+		if b, ok := sized[t.oid]; ok {
+			t.target = b
+		}
+	}
+	f.leastRows(tables)
+	for _, t := range tables {
+		if _, err := f.conn.Exec(ctx, "alter table "+t.ident+" disable trigger user"); err != nil {
+			return nil, nil, nil, fmt.Errorf("disable %s's triggers: %w", t.ident, err)
+		}
+	}
+	for _, t := range fillOrder(tables) {
+		if err := f.fillTable(ctx, t); err != nil {
+			return nil, nil, nil, err
+		}
+	}
+	var reports []neighbourFillReport
+	for _, t := range tables {
+		if _, err := f.conn.Exec(ctx, "alter table "+t.ident+" enable trigger user"); err != nil {
+			return nil, nil, nil, fmt.Errorf("enable %s's triggers: %w", t.ident, err)
+		}
+		if err := f.setSequences(ctx, t); err != nil {
+			return nil, nil, nil, err
+		}
+		r := neighbourFillReport{Table: t.schema + "." + t.name, Rows: t.rows, Bytes: t.bytes, LeastSize: t.leastReason, Unfilled: t.unfilled}
+		if t.target >= 0 {
+			r.TargetBytes = new(t.target)
+		}
+		for _, c := range t.cols {
+			if c.null {
+				r.Nulled = append(r.Nulled, c.name)
+			}
+			if c.useDef {
+				r.Defaulted = append(r.Defaulted, c.name)
+			}
+		}
+		reports = append(reports, r)
+	}
+	if _, err := f.conn.Exec(ctx, "analyze"); err != nil {
+		return nil, nil, nil, err
+	}
+	indexes, err := f.sizeIndexes(ctx)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return reports, indexes, catalogOnly, nil
+}
+
+// neighbourMatchSizes is each table's measured size by its oid, and the sizes' tables the schema
+// lacks, which take no load. A relation is named as the catalog names it, with its schema or, in
+// public, without.
+func neighbourMatchSizes(rels []neighbourRelation, tables []*fillTable) (map[uint32]int64, []string) {
+	byName := map[string]*fillTable{}
+	for _, t := range tables {
+		byName[t.schema+"."+t.name] = t
+		if t.schema == "public" {
+			byName[t.name] = t
+		}
+	}
+	sized := map[uint32]int64{}
+	var missing []string
+	for _, r := range rels {
+		if r.Kind != "table" {
+			continue
+		}
+		if t, ok := byName[r.Name]; ok {
+			sized[t.oid] = r.Bytes
+		} else {
+			missing = append(missing, r.Name)
+		}
+	}
+	return sized, missing
+}
+
+// leastRows gives each table the sizes do not hold its least rows: neighbourLeastRows where a
+// statement of the database names it, or a table that takes rows refers to it by a key that may
+// not be null; none otherwise.
+func (f *neighbourFill) leastRows(tables []*fillTable) {
+	for _, t := range tables {
+		if t.target >= 0 {
+			continue
+		}
+		word := regexp.MustCompile(`\b` + regexp.QuoteMeta(t.name) + `\b`)
+		for _, s := range f.statements {
+			if word.MatchString(s) {
+				t.least, t.leastReason = neighbourLeastRows, "the sizes hold none of it, and a statement reads it"
+				break
+			}
+		}
+	}
+	for changed := true; changed; {
+		changed = false
+		for _, t := range tables {
+			if t.target <= 0 && t.least == 0 {
+				continue
+			}
+			for _, fk := range t.fks {
+				p := fk.parent
+				if p == t || p.target > 0 || p.least > 0 || !t.fkRequired(fk) {
+					continue
+				}
+				p.least, p.leastReason = neighbourLeastRows, "the sizes hold none of it, and "+t.name+" refers to it"
+				changed = true
+			}
+		}
+	}
+}
+
+// fkRequired says a row of t must refer to a row of fk's table: a referring column may not be null.
+func (t *fillTable) fkRequired(fk fillFK) bool {
+	for _, name := range fk.cols {
+		if c := t.col(name); c != nil && c.notNull {
+			return true
+		}
+	}
+	return false
+}
+
+func (t *fillTable) col(name string) *fillColumn {
+	for _, c := range t.cols {
+		if c.name == name {
+			return c
+		}
+	}
+	return nil
+}
+
+// fillOrder is tables with every table another refers to before it.
+func fillOrder(tables []*fillTable) []*fillTable {
+	var out []*fillTable
+	done := map[*fillTable]bool{}
+	var visit func(t *fillTable, path map[*fillTable]bool)
+	visit = func(t *fillTable, path map[*fillTable]bool) {
+		if done[t] || path[t] {
+			return
+		}
+		path[t] = true
+		for _, fk := range t.fks {
+			visit(fk.parent, path)
+		}
+		delete(path, t)
+		done[t] = true
+		out = append(out, t)
+	}
+	for _, t := range tables {
+		visit(t, map[*fillTable]bool{})
+	}
+	return out
+}
+
+// readTables reads every ordinary table of the database outside the system schemas and the
+// extensions, with its columns, keys and checks.
+func (f *neighbourFill) readTables(ctx context.Context) ([]*fillTable, error) {
+	rows, err := f.conn.Query(ctx, `select c.oid, n.nspname, c.relname from pg_class c join pg_namespace n on n.oid = c.relnamespace
+		where c.relkind in ('r', 'p') and not c.relispartition and n.nspname not in ('pg_catalog', 'information_schema')
+		and n.nspname not like 'pg\_toast%' and n.nspname not like 'pg\_temp%' and c.relname <> $1
+		and not exists (select 1 from pg_depend d where d.classid = 'pg_class'::regclass and d.objid = c.oid and d.deptype = 'e')
+		order by n.nspname, c.relname`, f.versionTable)
+	if err != nil {
+		return nil, fmt.Errorf("list the tables: %w", err)
+	}
+	var tables []*fillTable
+	byOID := map[uint32]*fillTable{}
+	var t fillTable
+	if _, err := pgx.ForEachRow(rows, []any{&t.oid, &t.schema, &t.name}, func() error {
+		nt := &fillTable{oid: t.oid, schema: t.schema, name: t.name, ident: pgx.Identifier{t.schema, t.name}.Sanitize(), checks: map[string]fillCheck{}}
+		tables = append(tables, nt)
+		byOID[nt.oid] = nt
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("list the tables: %w", err)
+	}
+	oids := make([]uint32, 0, len(tables))
+	for _, t := range tables {
+		oids = append(oids, t.oid)
+	}
+	rows, err = f.conn.Query(ctx, `select a.attrelid, a.attname, a.atttypid, format_type(a.atttypid, a.atttypmod), a.attnotnull, a.atthasdef,
+		a.attgenerated <> '', a.attidentity <> ''
+		from pg_attribute a where a.attrelid = any($1) and a.attnum > 0 and not a.attisdropped order by a.attrelid, a.attnum`, oids)
+	if err != nil {
+		return nil, fmt.Errorf("list the columns: %w", err)
+	}
+	var rel uint32
+	var c fillColumn
+	if _, err := pgx.ForEachRow(rows, []any{&rel, &c.name, &c.typOID, &c.typ, &c.notNull, &c.hasDef, &c.generated, &c.identity}, func() error {
+		nc := c
+		t := byOID[rel]
+		nc.prime = []int64{7919, 104729, 1299709, 15485863, 179424673, 2147483647}[len(t.cols)%6]
+		t.cols = append(t.cols, &nc)
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("list the columns: %w", err)
+	}
+	rows, err = f.conn.Query(ctx, `select conrelid, conname, contype::text, conkey, confrelid, confkey, confdeltype::text, pg_get_constraintdef(oid)
+		from pg_constraint where conrelid = any($1) and contype in ('p', 'u', 'f', 'c') order by conrelid, conname`, oids)
+	if err != nil {
+		return nil, fmt.Errorf("list the constraints: %w", err)
+	}
+	type constraint struct {
+		rel, parent  uint32
+		name, kind   string
+		keys, refers []int16
+		onDelete     string
+		def          string
+	}
+	var cons []constraint
+	var con constraint
+	if _, err := pgx.ForEachRow(rows, []any{&con.rel, &con.name, &con.kind, &con.keys, &con.parent, &con.refers, &con.onDelete, &con.def}, func() error {
+		cons = append(cons, con)
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("list the constraints: %w", err)
+	}
+	// Attribute numbers count dropped columns, which readTables leaves out, so each is read by name.
+	nums, err := f.attNums(ctx, oids)
+	if err != nil {
+		return nil, err
+	}
+	name := func(rel uint32, num int16) string { return nums[rel][num] }
+	for _, c := range cons {
+		t := byOID[c.rel]
+		var cols []string
+		for _, k := range c.keys {
+			cols = append(cols, name(c.rel, k))
+		}
+		switch c.kind {
+		case "p", "u":
+			for _, n := range cols {
+				if col := t.col(n); col != nil {
+					col.unique = true
+				}
+			}
+		case "f":
+			parent := byOID[c.parent]
+			if parent == nil {
+				continue
+			}
+			var pcols []string
+			for _, k := range c.refers {
+				pcols = append(pcols, name(c.parent, k))
+			}
+			t.fks = append(t.fks, fillFK{name: c.name, cols: cols, parent: parent, parentCols: pcols, onDelete: c.onDelete})
+			for _, n := range pcols {
+				if col := parent.col(n); col != nil {
+					col.unique = true
+				}
+			}
+		case "c":
+			t.checks[c.name] = fillCheck{cols: cols, def: c.def}
+			if len(cols) == 1 {
+				if col := t.col(cols[0]); col != nil {
+					applyCheck(col, c.def)
+				}
+			}
+		}
+	}
+	if err := f.readUniqueIndexes(ctx, oids, byOID); err != nil {
+		return nil, err
+	}
+	for _, t := range tables {
+		for _, c := range t.cols {
+			if err := f.readType(ctx, c.typOID); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return tables, nil
+}
+
+// attNums is each table's columns by attribute number.
+func (f *neighbourFill) attNums(ctx context.Context, oids []uint32) (map[uint32]map[int16]string, error) {
+	rows, err := f.conn.Query(ctx, `select attrelid, attnum, attname from pg_attribute where attrelid = any($1) and attnum > 0`, oids)
+	if err != nil {
+		return nil, fmt.Errorf("list the columns' numbers: %w", err)
+	}
+	out := map[uint32]map[int16]string{}
+	var rel uint32
+	var num int16
+	var name string
+	_, err = pgx.ForEachRow(rows, []any{&rel, &num, &name}, func() error {
+		if out[rel] == nil {
+			out[rel] = map[int16]string{}
+		}
+		out[rel][num] = name
+		return nil
+	})
+	return out, err
+}
+
+// readUniqueIndexes marks unique every column a unique index names, on a column or in an
+// expression, so no two rows share its key.
+func (f *neighbourFill) readUniqueIndexes(ctx context.Context, oids []uint32, byOID map[uint32]*fillTable) error {
+	rows, err := f.conn.Query(ctx, `select indrelid, pg_get_indexdef(indexrelid) from pg_index where indrelid = any($1) and indisunique`, oids)
+	if err != nil {
+		return fmt.Errorf("list the unique indexes: %w", err)
+	}
+	var rel uint32
+	var def string
+	_, err = pgx.ForEachRow(rows, []any{&rel, &def}, func() error {
+		t := byOID[rel]
+		_, keys, _ := strings.Cut(def, " USING ")
+		if i := strings.Index(keys, " WHERE "); i >= 0 {
+			keys = keys[:i]
+		}
+		for _, c := range t.cols {
+			if regexp.MustCompile(`\b` + regexp.QuoteMeta(c.name) + `\b`).MatchString(keys) {
+				c.unique = true
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("list the unique indexes: %w", err)
+	}
+	return nil
+}
+
+// readType reads oid's type, and its base's and element's, into f.types.
+func (f *neighbourFill) readType(ctx context.Context, oid uint32) error {
+	if _, ok := f.types[oid]; ok || oid == 0 {
+		return nil
+	}
+	var t fillType
+	if err := f.conn.QueryRow(ctx, `select typname, typtype::text, typcategory::text, typbasetype, typelem from pg_type where oid = $1`, oid).
+		Scan(&t.name, &t.typtype, &t.category, &t.base, &t.elem); err != nil {
+		return fmt.Errorf("read type %d: %w", oid, err)
+	}
+	f.types[oid] = t
+	if err := f.readType(ctx, t.base); err != nil {
+		return err
+	}
+	if t.category == "A" {
+		return f.readType(ctx, t.elem)
+	}
+	return nil
+}
+
+// The check constraints the fill reads values from: a column held to a list of values, and a
+// number held to a floor.
+var (
+	checkAnyPattern   = regexp.MustCompile(`^CHECK \(+\(?"?(\w+)"?\)?(?:::[\w ]+)? = ANY \(+ARRAY\[(.+?)\]`)
+	checkEqualPattern = regexp.MustCompile(`^CHECK \(+\(?"?(\w+)"?\)?(?:::[\w ]+)? = ('(?:[^']|'')*')(?:::[\w ]+)?\)+$`)
+	checkFloorPattern = regexp.MustCompile(`^CHECK \(+"?(\w+)"? (>=|>) \(?'?(-?\d+)'?(?:::\w+)?\)?\)+$`)
+	checkLiteral      = regexp.MustCompile(`'((?:[^']|'')*)'`)
+)
+
+// applyCheck reads a single column's check into how its values are made.
+func applyCheck(c *fillColumn, def string) {
+	if m := checkAnyPattern.FindStringSubmatch(def); m != nil && m[1] == c.name {
+		for _, lit := range checkLiteral.FindAllStringSubmatch(m[2], -1) {
+			c.values = append(c.values, strings.ReplaceAll(lit[1], "''", "'"))
+		}
+		return
+	}
+	if m := checkEqualPattern.FindStringSubmatch(def); m != nil && m[1] == c.name {
+		c.values = []string{strings.ReplaceAll(strings.Trim(m[2], "'"), "''", "'")}
+		return
+	}
+	if m := checkFloorPattern.FindStringSubmatch(def); m != nil && m[1] == c.name {
+		n, err := strconv.ParseInt(m[3], 10, 64)
+		if err == nil {
+			if m[2] == ">" {
+				n++
+			}
+			c.floor = &n
+		}
+	}
+}
+
+// resolved is oid's type with every domain followed to its base.
+func (f *neighbourFill) resolved(oid uint32) fillType {
+	t := f.types[oid]
+	for t.typtype == "d" {
+		t = f.types[t.base]
+	}
+	return t
+}
+
+// valueExpr is the SQL that makes a column's value from x, an int8 expression that is distinct for
+// distinct rows where the column is a key; false where the fill has no value of the column's type.
+func (f *neighbourFill) valueExpr(t *fillTable, c *fillColumn, x string) (string, bool) {
+	if len(c.values) > 0 {
+		lits := make([]string, len(c.values))
+		for i, v := range c.values {
+			lits[i] = "'" + strings.ReplaceAll(v, "'", "''") + "'"
+		}
+		return fmt.Sprintf("((array[%s])[1 + ((%s) %% %d)])::%s", strings.Join(lits, ", "), x, len(lits), c.typ), true
+	}
+	if c.floor != nil {
+		x = fmt.Sprintf("((%s) + %d)", x, *c.floor)
+	}
+	typ := f.resolved(c.typOID)
+	if typ.category == "A" {
+		elem := f.resolved(typ.elem)
+		e, ok := f.scalarExpr(t, c, elem, f.types[typ.elem].name, x, -1)
+		if !ok {
+			return "", false
+		}
+		return fmt.Sprintf("array[%s]::%s", e, c.typ), true
+	}
+	return f.scalarExpr(t, c, typ, c.typ, x, typmodOf(c.typ))
+}
+
+// typmodOf is the length or dimension a formatted type names, -1 where it names none.
+func typmodOf(formatted string) int {
+	open, close := strings.IndexByte(formatted, '('), strings.IndexByte(formatted, ')')
+	if open < 0 || close < open {
+		return -1
+	}
+	n, err := strconv.Atoi(strings.SplitN(formatted[open+1:close], ",", 2)[0])
+	if err != nil {
+		return -1
+	}
+	return n
+}
+
+// scalarExpr is the SQL of one value of typ from x, cast to formatted.
+func (f *neighbourFill) scalarExpr(t *fillTable, c *fillColumn, typ fillType, formatted string, x string, mod int) (string, bool) {
+	switch typ.name {
+	case "int2":
+		return fmt.Sprintf("((%s) %% 32767)::int2", x), true
+	case "int4", "oid":
+		return fmt.Sprintf("((%s) %% 2147483647)::int4", x), true
+	case "int8":
+		return fmt.Sprintf("(%s)::int8", x), true
+	case "numeric", "float4", "float8", "money":
+		return fmt.Sprintf("(%s)::%s", x, formatted), true
+	case "bool":
+		return fmt.Sprintf("((%s) %% 2 = 0)", x), true
+	case "text", "varchar", "bpchar", "citext", "name":
+		// Half the values are an upper-case word of letters and digits, which a check that holds
+		// the column to such a pattern passes; the rest are the column's name and a number.
+		v := fmt.Sprintf("case when ((%s) / 2) %% 2 = 0 then '%s-' || (%s) else 'X' || (%s) end", x, strings.ReplaceAll(c.name, "'", ""), x, x)
+		if mod > 0 {
+			v = fmt.Sprintf("right(%s, %d)", v, mod)
+		}
+		return fmt.Sprintf("(%s)::%s", v, formatted), true
+	case "uuid":
+		return fmt.Sprintf("md5('%s.%s:' || (%s))::uuid", strings.ReplaceAll(t.name, "'", ""), strings.ReplaceAll(c.name, "'", ""), x), true
+	case "timestamptz", "timestamp":
+		return fmt.Sprintf("(timestamptz '2026-01-01 00:00:00+00' + (%s) * interval '1 second')::%s", x, formatted), true
+	case "date":
+		return fmt.Sprintf("(date '2000-01-01' + ((%s) %% 3000000)::int4)", x), true
+	case "time", "timetz":
+		return fmt.Sprintf("(time '00:00' + ((%s) %% 86400) * interval '1 second')::%s", x, formatted), true
+	case "interval":
+		return fmt.Sprintf("((%s) * interval '1 second')", x), true
+	case "json", "jsonb":
+		return fmt.Sprintf("jsonb_build_object('v', %s)::%s", x, formatted), true
+	case "bytea":
+		return fmt.Sprintf("decode(md5((%s)::text), 'hex')", x), true
+	case "inet":
+		return fmt.Sprintf("('10.0.0.0'::inet + ((%s) %% 16000000))", x), true
+	case "tsvector":
+		return fmt.Sprintf("to_tsvector('simple', 'w' || (%s))", x), true
+	case "vector":
+		if mod <= 0 {
+			return "", false
+		}
+		return fmt.Sprintf("array_fill((((%s) %% 1000) + 1)::real / 1000, array[%d])::vector", x, mod), true
+	}
+	if typ.typtype == "e" {
+		return fmt.Sprintf("(enum_range(null::%s))[1 + ((%s) %% array_length(enum_range(null::%s), 1))]", formatted, x, formatted), true
+	}
+	return "", false
+}
+
+// rowExpr is the int8 SQL of a candidate row's number, the generate_series column g.
+const rowExpr = "g"
+
+// nullRows is the SQL that leaves a column that may be null empty in a row: a quarter of the rows
+// leave every such column empty, a quarter none, and the rest each by a draw of its own, so that a
+// check that ties several columns' emptiness together finds rows that meet it.
+func nullRows(prime int64) string {
+	return fmt.Sprintf("(g %% 4 = 0 or (g %% 4 >= 2 and ((g * %d) / 7) %% 2 = 0))", prime)
+}
+
+// distinctValues is the values a column that is no key takes over rows at ratio: odd, so that a
+// column's value taken from an even row number has either parity, as a check over several
+// columns' parities, through their listed values or their forms, needs.
+func distinctValues(rows int64, ratio float64) int64 {
+	return max(1, int64(float64(rows)*ratio)) | 1
+}
+
+// checkExpr is the condition a row meets a check constraint by: its expression from its
+// definition not false, since a check passes a row its expression answers null for, where a
+// WHERE would drop it.
+func checkExpr(def string) string {
+	return "(" + strings.TrimSuffix(strings.TrimPrefix(def, "CHECK "), " NOT VALID") + ") is not false"
+}
+
+// insertSQL is the statement that writes candidate rows $1 to $2 of t and keeps those that meet
+// every check of t: each foreign key takes a row its table holds, a column that may be null is
+// empty in some rows, and the rest take the values valueExpr makes. It answers the statement, the
+// candidate rows it selects from, and why where a column that may not be null has no value the
+// fill can make.
+func (f *neighbourFill) insertSQL(t *fillTable) (string, string, string) {
+	return f.rowsSQL(t, func(i int, fk fillFK, alias string, pcols []string) string {
+		return fmt.Sprintf("join (select row_number() over () as j, %s from %s) as %s on %s.j = ((g * %d) %% %d) + 1",
+			strings.Join(pcols, ", "), fk.parent.ident, alias, alias, t.cols[i%len(t.cols)].prime, fk.parent.rows)
+	})
+}
+
+// rowsSQL is insertSQL with join making the row each foreign key i of t takes from its table,
+// whose referred columns are pcols, under alias; a key to t itself, or to a table that holds no
+// row, takes no join.
+func (f *neighbourFill) rowsSQL(t *fillTable, join func(i int, fk fillFK, alias string, pcols []string) string) (string, string, string) {
+	fkOf := map[string]struct {
+		fk    fillFK
+		col   int
+		alias string
+	}{}
+	var joins []string
+	for i, fk := range t.fks {
+		alias := fmt.Sprintf("fk%d", i)
+		for j, c := range fk.cols {
+			fkOf[c] = struct {
+				fk    fillFK
+				col   int
+				alias string
+			}{fk, j, alias}
+		}
+		if fk.parent == t || fk.parent.rows == 0 {
+			continue
+		}
+		pcols := make([]string, len(fk.parentCols))
+		for j, c := range fk.parentCols {
+			pcols[j] = pgx.Identifier{c}.Sanitize()
+		}
+		joins = append(joins, join(i, fk, alias, pcols))
+	}
+	var cols, inner []string
+	for _, c := range t.cols {
+		if c.generated {
+			continue
+		}
+		ident := pgx.Identifier{c.name}.Sanitize()
+		var expr string
+		ok := !c.null && !c.useDef
+		if ok {
+			if ref, isFK := fkOf[c.name]; isFK {
+				switch p := ref.fk.parent; {
+				case p == t:
+					expr, ok = f.valueExpr(t, t.col(ref.fk.parentCols[ref.col]), rowExpr)
+				case p.rows == 0 && c.notNull:
+					return "", "", fmt.Sprintf("column %s refers to %s, which holds no row", c.name, p.name)
+				case p.rows == 0:
+					ok = false
+				default:
+					expr = ref.alias + "." + pgx.Identifier{ref.fk.parentCols[ref.col]}.Sanitize()
+				}
+			} else {
+				x := rowExpr
+				if !c.unique {
+					x = fmt.Sprintf("((g * %d) %% %d)", c.prime, t.k)
+				}
+				expr, ok = f.valueExpr(t, c, x)
+			}
+		}
+		if !ok {
+			if c.notNull && !c.hasDef && !c.useDef {
+				return "", "", fmt.Sprintf("column %s of type %s has no default and no value the fill makes", c.name, c.typ)
+			}
+			inner = append(inner, fmt.Sprintf("null::%s as %s", c.typ, ident))
+			continue
+		}
+		if !c.notNull {
+			expr = fmt.Sprintf("case when %s then null else %s end", nullRows(c.prime), expr)
+		}
+		cols = append(cols, ident)
+		inner = append(inner, expr+" as "+ident)
+	}
+	if len(cols) == 0 {
+		return "insert into " + t.ident + " select from generate_series($1::int8, $2::int8) as g", "", ""
+	}
+	where := "true"
+	if len(t.checks) > 0 {
+		var exprs []string
+		for _, name := range slices.Sorted(maps.Keys(t.checks)) {
+			exprs = append(exprs, checkExpr(t.checks[name].def))
+		}
+		where = strings.Join(exprs, " and ")
+	}
+	from := fmt.Sprintf("(select %s from generate_series($1::int8, $2::int8) as g %s) as fill_row", strings.Join(inner, ", "), strings.Join(joins, " "))
+	return fmt.Sprintf("insert into %s (%s) overriding system value select %s from %s where %s",
+		t.ident, strings.Join(cols, ", "), strings.Join(cols, ", "), from, where), from, ""
+}
+
+// unmetChecks is each check of t that none of the first candidates from meets.
+func (f *neighbourFill) unmetChecks(ctx context.Context, t *fillTable, from string) ([]string, error) {
+	names := slices.Sorted(maps.Keys(t.checks))
+	counts := make([]string, len(names))
+	for i, name := range names {
+		counts[i] = fmt.Sprintf("count(*) filter (where %s)", checkExpr(t.checks[name].def))
+	}
+	met := make([]int64, len(names))
+	dest := make([]any, len(names))
+	for i := range met {
+		dest[i] = &met[i]
+	}
+	if err := f.conn.QueryRow(ctx, "select "+strings.Join(counts, ", ")+" from "+from, 1, neighbourLeastRows).Scan(dest...); err != nil {
+		return nil, err
+	}
+	var out []string
+	for i, n := range met {
+		if n == 0 {
+			out = append(out, names[i])
+		}
+	}
+	return out, nil
+}
+
+// neighbourFillTries bounds the batches a table takes that write no row, and the repairs of one
+// batch a constraint refuses.
+const neighbourFillTries = 8
+
+// fillTable writes t's rows: to its measured size where the sizes hold it, else its least rows.
+// Each batch makes candidate rows and keeps those that meet t's checks; a batch a constraint still
+// refuses is tried again with that constraint's columns left null, at their default or unique,
+// and a table no candidate of which is kept, or no repair fills, is left empty, with why.
+func (f *neighbourFill) fillTable(ctx context.Context, t *fillTable) error {
+	if t.target <= 0 && t.least == 0 {
+		return nil
+	}
+	ratio := f.db.Distribution.DistinctRatio
+	t.k = distinctValues(max(t.least, neighbourLeastRows), ratio)
+	kept := 1.0
+	empty := 0
+	// insert writes n kept rows' worth of candidates, as many as the last batch's share kept asks.
+	insert := func(n int64) error {
+		candidates := min(f.batchRows, max(1, int64(math.Ceil(float64(n)/kept))))
+		for range neighbourFillTries {
+			sql, from, why := f.insertSQL(t)
+			if why != "" {
+				t.unfilled = why
+				return nil
+			}
+			if _, err := f.conn.Exec(ctx, "savepoint fill"); err != nil {
+				return err
+			}
+			tag, err := f.conn.Exec(ctx, sql, t.next+1, t.next+candidates)
+			if err == nil {
+				if _, err := f.conn.Exec(ctx, "release savepoint fill"); err != nil {
+					return err
+				}
+				t.next += candidates
+				t.rows += tag.RowsAffected()
+				kept = max(0.01, float64(tag.RowsAffected())/float64(candidates))
+				if tag.RowsAffected() == 0 {
+					if empty++; empty >= neighbourFillTries {
+						unmet, err := f.unmetChecks(ctx, t, from)
+						if err != nil {
+							return err
+						}
+						t.unfilled = fmt.Sprintf("no row of the %d candidates the fill made meets its checks; none meets %s", t.next, strings.Join(unmet, ", "))
+						if len(unmet) == 0 {
+							t.unfilled = fmt.Sprintf("no row of the %d candidates the fill made meets every one of its checks together, though each meets some", t.next)
+						}
+					}
+				}
+				return nil
+			}
+			if _, rbErr := f.conn.Exec(ctx, "rollback to savepoint fill"); rbErr != nil {
+				return rbErr
+			}
+			if !t.repair(err) {
+				t.unfilled = truncText(err.Error(), 300)
+				return nil
+			}
+		}
+		t.unfilled = "the fill's repairs of its constraints did not make a row it could write"
+		return nil
+	}
+	if _, err := f.conn.Exec(ctx, "begin"); err != nil {
+		return err
+	}
+	defer f.conn.Exec(context.WithoutCancel(ctx), "commit")
+	size := func() (int64, error) {
+		var b int64
+		err := f.conn.QueryRow(ctx, "select pg_table_size($1::oid)", t.oid).Scan(&b)
+		return b, err
+	}
+	if t.target < 0 {
+		for t.rows < t.least && t.unfilled == "" {
+			if err := insert(t.least - t.rows); err != nil {
+				return fmt.Errorf("fill %s: %w", t.ident, err)
+			}
+		}
+		var err error
+		t.bytes, err = size()
+		return err
+	}
+	for t.rows == 0 && t.unfilled == "" {
+		if err := insert(min(neighbourLeastRows, f.batchRows)); err != nil {
+			return err
+		}
+	}
+	if t.unfilled != "" {
+		return nil
+	}
+	have, err := size()
+	if err != nil {
+		return err
+	}
+	perRow := max(1, have/t.rows)
+	t.k = distinctValues(t.target/perRow, ratio)
+	for have < t.target && t.unfilled == "" {
+		if err := insert((t.target-have)/perRow + 1); err != nil {
+			return fmt.Errorf("fill %s: %w", t.ident, err)
+		}
+		if _, err := f.conn.Exec(ctx, "commit"); err != nil {
+			return err
+		}
+		if _, err := f.conn.Exec(ctx, "begin"); err != nil {
+			return err
+		}
+		if have, err = size(); err != nil {
+			return err
+		}
+		perRow = max(1, have/max(1, t.rows))
+		f.logger.Printf("%s: %s: %d rows, %d of %d bytes", f.db.Name, t.ident, t.rows, have, t.target)
+	}
+	t.bytes = have
+	return nil
+}
+
+// repair changes how t's values are made after err refused a batch, and false where it knows no
+// change that could meet it: a check's columns are left null where they may be, then at their
+// default; a key a row repeated is made unique.
+func (t *fillTable) repair(err error) bool {
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) {
+		return false
+	}
+	switch pgErr.Code {
+	case "23514":
+		check, ok := t.checks[pgErr.ConstraintName]
+		if !ok {
+			return false
+		}
+		for _, name := range check.cols {
+			if c := t.col(name); c != nil && !c.notNull && !c.null && !c.unique {
+				c.null = true
+				return true
+			}
+		}
+		for _, name := range check.cols {
+			if c := t.col(name); c != nil && c.hasDef && !c.useDef {
+				c.useDef, c.null = true, false
+				return true
+			}
+		}
+	case "23505":
+		key, _, _ := strings.Cut(strings.TrimPrefix(pgErr.Detail, "Key ("), ")=")
+		changed := false
+		for name := range strings.SplitSeq(key, ", ") {
+			if c := t.col(strings.Trim(name, `"`)); c != nil && !c.unique {
+				c.unique, changed = true, true
+			}
+		}
+		return changed
+	case "23503":
+		for _, fk := range t.fks {
+			if fk.name != pgErr.ConstraintName {
+				continue
+			}
+			for _, name := range fk.cols {
+				if c := t.col(name); c != nil && !c.notNull && !c.null {
+					c.null = true
+					return true
+				}
+			}
+		}
+	case "23502":
+		if c := t.col(pgErr.ColumnName); c != nil && c.null {
+			c.null = false
+			return true
+		}
+	}
+	return false
+}
+
+// setSequences moves each sequence a column of t takes its default from past the rows the fill
+// wrote, so a statement's insert takes a fresh value.
+func (f *neighbourFill) setSequences(ctx context.Context, t *fillTable) error {
+	if t.rows == 0 {
+		return nil
+	}
+	for _, c := range t.cols {
+		var seq *string
+		if err := f.conn.QueryRow(ctx, "select pg_get_serial_sequence($1, $2)", t.ident, c.name).Scan(&seq); err != nil {
+			return fmt.Errorf("read %s.%s's sequence: %w", t.ident, c.name, err)
+		}
+		if seq == nil {
+			continue
+		}
+		if _, err := f.conn.Exec(ctx, fmt.Sprintf("select setval($1, greatest((select max(%s) from %s)::int8, 1))", pgx.Identifier{c.name}.Sanitize(), t.ident), *seq); err != nil {
+			return fmt.Errorf("move %s past the fill's rows: %w", *seq, err)
+		}
+	}
+	return nil
+}
+
+// sizeIndexes reads each index the sizes hold, and rebuilds at a lower fillfactor each that came
+// out under neighbourIndexFloor of its measured size, where its access method takes one.
+func (f *neighbourFill) sizeIndexes(ctx context.Context) ([]neighbourIndexReport, error) {
+	var out []neighbourIndexReport
+	for _, r := range f.db.Relations {
+		if r.Kind != "index" {
+			continue
+		}
+		rep := neighbourIndexReport{Index: r.Name, TargetBytes: r.Bytes}
+		var oid *uint32
+		if err := f.conn.QueryRow(ctx, "select to_regclass($1)::oid", r.Name).Scan(&oid); err != nil {
+			return nil, err
+		}
+		if oid == nil {
+			rep.Note = "the schema holds no such index, so it takes no load"
+			out = append(out, rep)
+			continue
+		}
+		var am string
+		var ff *string
+		var filled bool
+		if err := f.conn.QueryRow(ctx, `select pg_relation_size(c.oid), a.amname, (select option_value from pg_options_to_table(c.reloptions) where option_name = 'fillfactor'),
+			(select reltuples > 0 from pg_class where oid = i.indrelid)
+			from pg_class c join pg_am a on a.oid = c.relam join pg_index i on i.indexrelid = c.oid where c.oid = $1`, *oid).Scan(&rep.Bytes, &am, &ff, &filled); err != nil {
+			return nil, err
+		}
+		if !filled {
+			rep.Note = "its table holds no row, so it stays empty"
+		} else if float64(rep.Bytes) < neighbourIndexFloor*float64(r.Bytes) {
+			current := map[string]int{"btree": 90, "hash": 75, "gist": 90, "spgist": 80}[am]
+			if ff != nil {
+				current, _ = strconv.Atoi(*ff)
+			}
+			if current == 0 {
+				rep.Note = "its access method " + am + " takes no fillfactor, so it stays under its size"
+			} else {
+				rep.Fillfactor = max(10, int(float64(current)*float64(rep.Bytes)/float64(r.Bytes)))
+				ident := pgx.Identifier{r.Name}.Sanitize()
+				if _, err := f.conn.Exec(ctx, fmt.Sprintf("alter index %s set (fillfactor = %d)", ident, rep.Fillfactor)); err != nil {
+					return nil, fmt.Errorf("set %s's fillfactor: %w", r.Name, err)
+				}
+				if _, err := f.conn.Exec(ctx, "reindex index "+ident); err != nil {
+					return nil, fmt.Errorf("rebuild %s: %w", r.Name, err)
+				}
+				if err := f.conn.QueryRow(ctx, "select pg_relation_size($1::oid)", *oid).Scan(&rep.Bytes); err != nil {
+					return nil, err
+				}
+			}
+		}
+		out = append(out, rep)
+	}
+	return out, nil
+}

@@ -76,6 +76,85 @@ func cloudsqlSeriesAnswer(metric string, int64Value bool, nextPageToken string, 
 	return b.String()
 }
 
+// cloudsqlLabeledAnswer is Cloud Monitoring's answer for a DOUBLE metric with a label: one series
+// for each value of label, each of its points.
+func cloudsqlLabeledAnswer(metric, label string, series map[string][]cloudsqlPoint) string {
+	var b strings.Builder
+	b.WriteString(`{"timeSeries":[`)
+	for i, value := range slices.Sorted(maps.Keys(series)) {
+		if i > 0 {
+			b.WriteString(",")
+		}
+		fmt.Fprintf(&b, `{"metric":{"type":%q,"labels":{%q:%q}},"resource":{"type":"cloudsql_database","labels":{"database_id":%q}},"metricKind":"GAUGE","valueType":"DOUBLE","points":[`,
+			metric, label, value, cloudsqlDatabaseID(cloudsqlTestProject, cloudsqlTestInstance))
+		for j, p := range series[value] {
+			if j > 0 {
+				b.WriteString(",")
+			}
+			fmt.Fprintf(&b, `{"interval":{"startTime":%q,"endTime":%q},"value":{"doubleValue":%g}}`,
+				p.At.Add(-cloudsqlAlignment).Format(time.RFC3339), p.At.Format(time.RFC3339), p.Value)
+		}
+		b.WriteString("]}")
+	}
+	b.WriteString(`],"unit":"%"}`)
+	return b.String()
+}
+
+// TestCloudSQLIOReadsTheWritesTheMemorysComponentsAndEachMinute: the IO read takes the disk's writes
+// and bytes written, each with its minutes' p95 a second, the memory's components by their label,
+// each with its mean and highest minute, and the data cache's use and hit ratio of each minute, a
+// minute no read reached left out.
+func TestCloudSQLIOReadsTheWritesTheMemorysComponentsAndEachMinute(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		metric := cloudsqlMetricOf(r)
+		series := map[string][]cloudsqlPoint{
+			cloudsqlDiskWriteOpsMetric:    minutePoints(600, 1200, 1800, 2400),
+			cloudsqlDiskWriteBytesMetric:  minutePoints(60e6, 120e6),
+			cloudsqlDataCacheQuotaMetric:  minutePoints(1500<<30, 1500<<30, 1500<<30),
+			cloudsqlDataCacheUsedMetric:   minutePoints(100<<30, 200<<30, 300<<30),
+			cloudsqlDataCacheHitsMetric:   minutePoints(90, 0, 30),
+			cloudsqlDataCacheMissesMetric: minutePoints(10, 0, 70),
+		}
+		if metric == cloudsqlMemoryComponentsMetric {
+			fmt.Fprint(w, cloudsqlLabeledAnswer(metric, cloudsqlMemoryComponentLabel, map[string][]cloudsqlPoint{
+				"Usage": minutePoints(40, 60, 50), "Free": minutePoints(10, 10, 10)}))
+			return
+		}
+		if points, ok := series[metric]; ok {
+			fmt.Fprint(w, cloudsqlSeriesAnswer(metric, true, "", points...))
+			return
+		}
+		fmt.Fprint(w, `{"unit":"1"}`)
+	}))
+	t.Cleanup(srv.Close)
+	tokens, _ := cloudsqlTestTokens(context.Background())
+	f, err := readCloudSQLIOForWindow(context.Background(), srv.URL, tokens, cloudsqlTestProject, cloudsqlTestInstance, cgWinStart, cgWinEnd, cloudsqlIOTestCPU)
+	if err != nil {
+		t.Fatalf("readCloudSQLIOForWindow: %v", err)
+	}
+	// 600 to 2,400 writes a minute are 10 to 40 a second; the p95 of four minutes is the fourth.
+	if f.WriteOps.Total != 6000 || f.WriteOps.PerSP95 == nil || *f.WriteOps.PerSP95 != 40 || f.WriteOps.PerSMax1m == nil || *f.WriteOps.PerSMax1m != 40 {
+		t.Errorf("write_ops is %+v (p95 %v), want 6000 over four minutes, p95 and highest 40 a second", f.WriteOps, shown(f.WriteOps.PerSP95))
+	}
+	if f.WriteBytes.Total != 180e6 || len(f.WriteBytes.Points) != 2 {
+		t.Errorf("write_bytes is %+v, want 180 MB over two minutes", f.WriteBytes)
+	}
+	got := map[string][2]float64{}
+	for _, c := range f.MemoryComponents.Components {
+		got[c.Component] = [2]float64{c.MeanPct, c.MaxPct}
+	}
+	if want := map[string][2]float64{"Usage": {50, 60}, "Free": {10, 10}}; !maps.Equal(got, want) {
+		t.Errorf("the memory's components are %v, want %v", got, want)
+	}
+	var ratios []float64
+	for _, p := range f.DataCache.HitRatioPoints {
+		ratios = append(ratios, p.Value)
+	}
+	if !slices.Equal(ratios, []float64{0.9, 0.3}) || len(f.DataCache.BytesUsedPoints) != 3 {
+		t.Errorf("the data cache's minutes are hit ratios %v and %d use points, want 0.9 and 0.3 and three", ratios, len(f.DataCache.BytesUsedPoints))
+	}
+}
+
 // The memory the test instance reports: two points of its total usage, and its RAM.
 var (
 	cloudsqlTestMemory = []cloudsqlPoint{

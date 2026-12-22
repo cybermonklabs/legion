@@ -139,17 +139,24 @@ type requestLine struct {
 	Credential           string
 	SearchKey            string
 	SearchShape          string
+	SearchFallback       string
 	SearchDegraded       string
 	SearchMeaningPartial string
+	// SearchDegradedMarked is whether the line carries searchDegradedField at all, empty included.
+	SearchDegradedMarked bool
 }
 
 // The request line's marks of a search answered with part of its work skipped: searchDegradedField
-// names the reason, absent from an answer not degraded, and searchMeaningPartialField, beside the
-// reason searchDegradedMeaningPartial, the cause. An answer marked meaning_partial for one of
-// searchColdGraphCauses was answered without a warm meaning graph, which voids a run and holds a
-// prewarm back.
+// names the reason, empty on an answer not degraded, and searchMeaningPartialField, beside the
+// reason searchDegradedMeaningPartial, the cause; searchShapeField names the statement the search
+// chose and searchFallbackField the statement it fell back to. A build whose search lines never
+// carry searchDegradedField writes no mark, so its answers without a warm meaning graph cannot be
+// told from the others. An answer marked meaning_partial for one of searchColdGraphCauses was
+// answered without a warm meaning graph, which voids a run and holds a prewarm back.
 const (
 	searchDegradedField          = "search_degraded"
+	searchShapeField             = "search_shape"
+	searchFallbackField          = "search_fallback"
 	searchMeaningPartialField    = "search_meaning_partial"
 	searchDegradedMeaningPartial = "meaning_partial"
 )
@@ -164,6 +171,91 @@ func searchColdGraph(reason, cause string) bool {
 
 func (l requestLine) coldGraph() bool {
 	return searchColdGraph(l.SearchDegraded, l.SearchMeaningPartial)
+}
+
+// The four classes a degraded search answer counts under: every meaning slot held through the
+// search's wait for one, no embedder answered, the meaning statement timed out, and any other mark.
+const (
+	searchClassBusy                = "busy"
+	searchClassEmbedderUnavailable = "embedder_unavailable"
+	searchClassMeaningTimeout      = "meaning_timeout"
+	searchClassOther               = "other"
+)
+
+// searchClasses are the four classes in the order their lines are reported.
+var searchClasses = []string{searchClassBusy, searchClassEmbedderUnavailable, searchClassMeaningTimeout, searchClassOther}
+
+// searchClassTable maps a 2xx search answer's line to its class, the first row that matches
+// deciding: a row with degraded matches a line whose search_degraded is that value, and one without
+// a line that carries no search_degraded, so that search_degraded decides wherever a line carries
+// it; a row's empty shape or fallback matches any, and a shape ending in "*" its prefix. A line
+// carrying search_degraded no row matches is other, unless empty, and one carrying none no row
+// matches is not degraded. The server marks a busy search embedder_unavailable, as it marks an
+// embedder's failure, and only its keyword-busy shape tells the two apart; a build whose lines
+// carry no search_degraded shows a meaning timeout as a keyword fallback of a meaning shape, and
+// cannot show other. The 503 SEARCH_BUSY answer carries the same shapes, so only a 2xx answer
+// counts.
+var searchClassTable = []searchClassRow{
+	{degraded: "embedder_unavailable", shape: "keyword-busy", class: searchClassBusy},
+	{degraded: "embedder_unavailable", class: searchClassEmbedderUnavailable},
+	{degraded: "meaning_timeout", class: searchClassMeaningTimeout},
+	{shape: "keyword-busy", class: searchClassBusy},
+	{shape: "keyword-degraded", class: searchClassEmbedderUnavailable},
+	{shape: "meaning-*", fallback: "keyword", class: searchClassMeaningTimeout},
+}
+
+type searchClassRow struct{ degraded, shape, fallback, class string }
+
+func (r searchClassRow) matches(l requestLine) bool {
+	if r.degraded != l.SearchDegraded || (r.fallback != "" && r.fallback != l.SearchFallback) {
+		return false
+	}
+	if prefix, ok := strings.CutSuffix(r.shape, "*"); ok {
+		return strings.HasPrefix(l.SearchShape, prefix)
+	}
+	return r.shape == "" || r.shape == l.SearchShape
+}
+
+// degradedClass is the class the line's answer counts under, "" for an answer not degraded or not
+// a 2xx answer.
+func (l requestLine) degradedClass() string {
+	if l.Status/100 != 2 || (l.SearchDegradedMarked && l.SearchDegraded == "") {
+		return ""
+	}
+	for _, row := range searchClassTable {
+		if row.matches(l) {
+			return row.class
+		}
+	}
+	if l.SearchDegradedMarked {
+		return searchClassOther
+	}
+	return ""
+}
+
+// searchClassMarks names the lines searchClassTable counts under class.
+func searchClassMarks(class string) string {
+	var marks []string
+	for _, row := range searchClassTable {
+		if row.class != class {
+			continue
+		}
+		parts := []string{"no " + searchDegradedField}
+		if row.degraded != "" {
+			parts = []string{searchDegradedField + "=" + row.degraded}
+		}
+		if row.shape != "" {
+			parts = append(parts, searchShapeField+"="+row.shape)
+		}
+		if row.fallback != "" {
+			parts = append(parts, searchFallbackField+"="+row.fallback)
+		}
+		marks = append(marks, strings.Join(parts, " with "))
+	}
+	if len(marks) == 0 {
+		return "any other " + searchDegradedField
+	}
+	return strings.Join(marks, " or ")
 }
 
 // errNotARequestLine is an entry whose message is not the request line's (accesslog.Message).
@@ -222,10 +314,12 @@ func requestLineOf(at time.Time, fields []lineField) (requestLine, error) {
 			line.Credential = field.Value
 		case "search_key":
 			line.SearchKey = field.Value
-		case "search_shape":
+		case searchShapeField:
 			line.SearchShape = field.Value
+		case searchFallbackField:
+			line.SearchFallback = field.Value
 		case searchDegradedField:
-			line.SearchDegraded = field.Value
+			line.SearchDegraded, line.SearchDegradedMarked = field.Value, true
 		case searchMeaningPartialField:
 			line.SearchMeaningPartial = field.Value
 		}

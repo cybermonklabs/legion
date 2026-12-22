@@ -66,9 +66,12 @@ func (t *mixTags) observe(reader, path string, status int, etag string) {
 // other 3xx is not.
 func mixSuccess(status int) bool { return status/100 == 2 || status == http.StatusNotModified }
 
-// mixEntryCounts are one entry's arrivals in the window and those the in-flight cap dropped.
+// mixEntryCounts are one entry's arrivals in the window and those the in-flight cap dropped, and,
+// for an entry of the search family, its 2xx answers in the window that list their items, those
+// that list at least one, and those that list none at all (searchItemsFound).
 type mixEntryCounts struct {
-	offered, dropped atomic.Int64
+	offered, dropped                         atomic.Int64
+	searchAnswers, searchFound, searchNoList atomic.Int64
 }
 
 // mixWrite is one write the replay sent: its marker, entry, status, project, primary event type and
@@ -548,14 +551,14 @@ func mixWords(texts []string) []string {
 // replica k of its item (drawCopies), and an arrival is dropped whole.
 func (st *step) runMix(ctx context.Context, a *api, p *population) (load *requestLoad, done <-chan struct{}) {
 	mr := st.mix
-	load = &requestLoad{recs: newCollector[reqRec](1 << 16), pace: newPacer(st.start, st.winStart, st.winEnd)}
+	load = &requestLoad{recs: newCollector[reqRec](1 << 16), pace: st.newPacer()}
 	d := newMixDrawer(mr.setup, st.ids, st.nonce, func() int64 { return st.marker.Add(1) })
 	closed := make(chan struct{})
 	go func() {
 		defer close(closed)
 		var wg sync.WaitGroup
 		defer wg.Wait()
-		openLoop(ctx, st.cfg.rngSeed, p.requestStream, st.ratePlan(mr.setup.drawnPerSecond()), st.winStart, st.winEnd, func(r *rand.Rand, at time.Time, in bool) {
+		st.openLoop(ctx, p.requestStream, mr.setup.drawnPerSecond(), load.pace, func(r *rand.Rand, at time.Time, in bool) {
 			load.pace.record(at, time.Now())
 			var reqs []mixRequest
 			if mr.setup.opt.phaseCopies > 0 {
@@ -617,6 +620,18 @@ func (mr *mixRun) send(ctx context.Context, a *api, req mixRequest, in bool, rec
 	if !in {
 		return
 	}
+	if req.entry.Family == familySearch && res.err == nil && res.status/100 == 2 {
+		c := mr.counts[req.entry.Name]
+		switch found, listed := searchItemsFound(res.body); {
+		case !listed:
+			c.searchNoList.Add(1)
+		case found:
+			c.searchAnswers.Add(1)
+			c.searchFound.Add(1)
+		default:
+			c.searchAnswers.Add(1)
+		}
+	}
 	mr.remapped.Add(int64(req.remapped))
 	recs.add(reqRec{
 		route: req.entry.Name, status: res.status, code: res.code, connFailure: res.connFailure,
@@ -626,6 +641,30 @@ func (mr *mixRun) send(ctx context.Context, a *api, req mixRequest, in bool, rec
 		latency:   time.Duration(res.end - res.arrival()),
 		connWait:  res.connWait,
 	})
+}
+
+// searchItemsFound reads a search answer's list of items: an array, as the related-items check
+// answers, or an object's results or items, as the search routes answer. listed is false for an
+// answer that holds no such list, and found whether the list holds at least one item.
+func searchItemsFound(body []byte) (found, listed bool) {
+	var list []json.RawMessage
+	if json.Unmarshal(body, &list) == nil {
+		return len(list) > 0, true
+	}
+	var page struct {
+		Results *[]json.RawMessage `json:"results"`
+		Items   *[]json.RawMessage `json:"items"`
+	}
+	if json.Unmarshal(body, &page) != nil {
+		return false, false
+	}
+	switch {
+	case page.Results != nil:
+		return len(*page.Results) > 0, true
+	case page.Items != nil:
+		return len(*page.Items) > 0, true
+	}
+	return false, false
 }
 
 // markers are the counters of the replay's writes in the window, whose commit rows the run reads.
@@ -901,7 +940,8 @@ func (s *mixSetup) docRooms(n int) []string {
 }
 
 // startMessages addresses one message to one in twenty of the registered sessions, each at a time
-// of the window drawn from its own stream, as a person, so some answers polls answer non-empty.
+// of the window drawn from its own stream, as a person, so some answers polls answer non-empty. A
+// message whose time a window end file's early end passes is not sent.
 func (st *step) startMessages(ctx context.Context, a *api) *sync.WaitGroup {
 	mr := st.mix
 	var wg sync.WaitGroup
@@ -914,7 +954,7 @@ func (st *step) startMessages(ctx context.Context, a *api) *sync.WaitGroup {
 		marker := st.marker.Add(1)
 		body := map[string]any{"body": markerTag(st.nonce, marker) + " a message to the session from the load test", "delivery": "btw"}
 		wg.Go(func() {
-			if !sleepUntil(ctx, at) {
+			if !st.windowEnd.waitBefore(ctx, at) {
 				return
 			}
 			mr.msgSent.Add(1)
@@ -1028,6 +1068,12 @@ type mixEntryRecord struct {
 	// LatencyMs is the harness's own latency of the entry, a diagnostic beside the server's series
 	// of its route, which the entries that share a label share.
 	LatencyMs stat `json:"latency_ms"`
+	// SearchAnswers are an entry of the search family's 2xx answers in the window that list their
+	// items, SearchFound those that list at least one, and SearchUnlisted its 2xx answers that list
+	// none at all; each absent for any other entry.
+	SearchAnswers  int64 `json:"search_answers,omitempty"`
+	SearchFound    int64 `json:"search_found,omitempty"`
+	SearchUnlisted int64 `json:"search_unlisted,omitempty"`
 }
 
 // record is the run's mixRecord from its in-window request records and the commit rows read.
@@ -1068,7 +1114,8 @@ func (mr *mixRun) record(recs []reqRec, commits []commitRow, frames []liveFrame,
 	for _, e := range s.entries {
 		c := mr.counts[e.Name]
 		rec := mixEntryRecord{Name: e.Name, Method: e.Method, Route: e.Route, Family: e.Family, Kind: e.Kind, PerSecond: e.total,
-			RequestsPerDay: e.perDay, Offered: c.offered.Load(), Dropped: c.dropped.Load(), MixNotModifiedShare: e.source.NotModifiedShare}
+			RequestsPerDay: e.perDay, Offered: c.offered.Load(), Dropped: c.dropped.Load(), MixNotModifiedShare: e.source.NotModifiedShare,
+			SearchAnswers: c.searchAnswers.Load(), SearchFound: c.searchFound.Load(), SearchUnlisted: c.searchNoList.Load()}
 		rec.Sent = rec.Offered - rec.Dropped
 		if t := by[e.Name]; t != nil {
 			rec.Answered, rec.OK = t.answered, t.ok

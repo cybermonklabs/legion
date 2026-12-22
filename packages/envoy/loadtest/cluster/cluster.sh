@@ -312,7 +312,7 @@
 #       multiply again (which itself resumes).
 #   cluster.sh replay-mix --namespace NS NAME --mix FILE --rate-multiple R --session-multiple S
 #                 --mix-hour day|peak|HH --duration D [--warmup 30s] [--probe both|one]
-#                 [--hot-set-relations FILE]
+#                 [--hot-set-relations FILE] [--graph-bound KIND>N|KIND>=N]...
 #                 [--merges-per-day N [--merge-views N]]
 #                 [--fault-delay '<METHOD> <route>=<duration>'] [--fault-plant '<METHOD> <route>=<key>']
 #                 [--kill-at OFFSET --kill dispatch-pod|outbox-holder]
@@ -329,9 +329,9 @@
 #       carries DISPATCH_FINAL_METRICS_LOG=1 from up), follows
 #       each Dispatch pod's log for its life (kubectl logs -f, a pod a rollout or kill replaces its
 #       own file), starts the per-process sampler (loadgen scrape-processes) and loadgen
-#       pg-statements -meaning-graphs (statements, the lock waits and the meaning graphs' state) at
-#       the window's start, runs loadgen run -source mix with the mix, the copy's copy.json and the
-#       copy's DSN, sends pg-statements its
+#       pg-statements (statements and the lock waits and, with -meaning-graphs -bound of each
+#       --graph-bound as given, the meaning graphs' state) at the window's start, runs loadgen run
+#       -source mix with the mix, the copy's copy.json and the copy's DSN, sends pg-statements its
 #       SIGTERM at the measured window's end before the drain, keeps every Dispatch process up for a
 #       drain of 60 s and two scrape intervals, stops each Dispatch pod so it writes its final
 #       metrics lines, writes pods.json and stops the sampler, writes <step>/images.json and runs
@@ -348,11 +348,16 @@
 #       passes -probe to loadgen run (the access probe). --warmup D is loadgen run's warm-up before
 #       the measured window (default 30s). --hot-set-relations FILE (one relation a line, # a
 #       comment) goes into the step directory and to loadgen pg-statements -hot-set-relations,
-#       which sizes each listed relation at the window's start. --embed-query-delays FILE goes into
+#       which sizes each listed relation at the window's start. Each --graph-bound is a kind's
+#       exact-read bound in the server's build, as loadgen meaning-bounds prints it, KIND>N or
+#       KIND>=N, held to that form alone (graph-walkable and pg-statements refuse a kind they do not
+#       know, and a catalog holding a kind given no bound); with none, pg-statements reads no
+#       meaning graph, and the step's meaning-graphs.json, which job-files ships, records
+#       meaning_graphs null and why. --embed-query-delays FILE goes into
 #       the runner, to loadgen stub-embed -query-delays (the stub embedder's delays by query) and to
 #       loadgen judge-input -embed-query-delays, which reads it beside the stub embedder's log, copied
 #       into the step directory as stub-embed.log; the run's build must carry stub-embed
-#       -query-delays (this branch's loadgen does not). --merges-per-day N runs loadgen run's
+#       -query-delays. --merges-per-day N runs loadgen run's
 #       merges driver, merging the copy's open heads that the GitHub fake's run seeded
 #       (/work/copy/seeded-heads.json) at N a day, with --merge-views N delivery views open while
 #       it does; it needs a run with --github-fake. The arms: --fault-delay and
@@ -592,8 +597,9 @@
 #   cluster.sh prepare --namespace NS --instance-part PART --delete-after TIME [create's SHAPE flags]
 #                  --instance-prefix P --tool-configmap NAME --tool-key KEY [--scratch-sql-image REF]
 #                  --prod-address IP --dump-bucket BUCKET --dump-prefix dumps/<snapshot>/ [restore's flags]
+#                  --mark-sql FILE --guard-sql FILE --neighbour-prefix P
 #                  --private-projects KEYS|none [copy's --multiple, --baseline-*, --run-start]
-#                  [--before-multiply-sql FILE]... [--maintenance-work-mem SIZE] [--neighbour-profile FILE]
+#                  [--before-multiply-sql FILE]... [--neighbour-profile FILE --neighbour-schema FILE]
 #                  [--graph-build-timeout D] [--dispatch-env NAME=VALUE]... <up's flags but the database's>
 #       The prepared copy at ten times on a new scratch instance, as one Job (run-job), each step
 #       timed in prepare.json: the tool's create from PART with the SHAPE flags (instance.json, its
@@ -601,54 +607,90 @@
 #       --db-instance its name and --db-empty (no default for --prod-address or the prefix; prepare
 #       takes none of up's database flags itself); the restore of the dump into it (restore's steps,
 #       its guard first), whose snapshot loadgen restore, and then copy, hold to 24 hours before
-#       --run-start (the time the first wave's clones are made, default now); the head's migrate
-#       Job on dispatch (migrate, for a build that carries the step; a build without it migrates at
-#       its fill server's boot); each --before-multiply-sql FILE, in the order given, once on
-#       dispatch in the SQL pod (psql -v ON_ERROR_STOP=1) behind the target guard (before-multiply-1,
-#       -2, ...); the meaning_vectors fill on dispatch by dispatch-fill, a Dispatch with no NATS,
+#       --run-start (the time the first wave's clones are made, default now); the restored size
+#       against the instance's disk: the restored bytes times --multiple (1 without it) over 0.7
+#       above instance.json's dataDiskSizeGb (in GiB) stops prepare, naming both, and the largest
+#       multiple the disk holds with 30% free is the multiply's -max-multiple, so a multiple the
+#       floors choose above it is refused before the multiply writes (prepare.json's disk); the
+#       mark, right after the restore and the target guard and before anything else connects (mark):
+#       in the SQL pod as the restoring login, the copy's guard --guard-sql FILE (psql -v copy_host,
+#       prod_address, neighbour_prefix --neighbour-prefix and instance_prefix --instance-prefix),
+#       then the mark --mark-sql FILE (psql -X -v copy_host the instance's address, prod_address
+#       --prod-address and copy_instance its name), which makes copy_scratch.marker and refuses
+#       another client session or database or a copy already marked, so a mark that fails stops
+#       prepare naming psql's error, then the guard again (prepare.json's mark {sha256, at,
+#       instance}, guard_sha256, guard_before and guard_after, each refused or passed); the
+#       head's migrate Job on dispatch (migrate, for a build that carries the step; a build without
+#       it migrates at its fill server's boot); each --before-multiply-sql FILE, in the order given,
+#       once on dispatch in the SQL pod (psql -v ON_ERROR_STOP=1) behind the target guard
+#       (before-multiply-1, -2, ...), in a session of its own, while a second session, once the
+#       first holds a lock on a table, takes on that table the lock a write takes (ROW EXCLUSIVE)
+#       with lock_timeout 1s in a transaction it rolls back: prepare.json's before_multiply gives
+#       each file's table and blocks_writes (true where that lock timed out, false where it was
+#       taken or the file held no lock on a table while the second session looked, null with
+#       lock_error where it failed otherwise); dispatch's settings and extensions (settings: the
+#       sha256 of SHOW ALL's name=setting lines in byte order, their count, track_io_timing and each
+#       extension's name and version), where a track_io_timing off stops prepare, naming it, as
+#       the statements' read times are zero without it (before up, the instance's track_io_timing
+#       flag as the tool's create answers it, and where that is not on the tool's set of --flag
+#       track_io_timing=on, which keeps its other flags, with its answer read again: a flag still not
+#       on stops prepare, naming it; prepare.json's track_io_flag {read, set, after}); the meaning_vectors fill on dispatch by
+#       dispatch-fill, a Dispatch with no NATS,
 #       until public.meaning_vectors_fill is done, read in the SQL pod every 30 s for at most
 #       --graph-build-timeout (default 20h, the most a fill or a meaning-graph build at ten times may
 #       take; it is also each seed-finish's -timeout below, its job bounded by it and 30 min more),
 #       then dispatch-fill stopped and deleted (fill), where a fill paused for a backup stops
 #       prepare before that server starts; every meaning graph its pass built, each index named
 #       <partition>_hnsw on a partition of meaning_vectors, dropped, the list, its query and each
-#       drop in prepare.json's meaning_graphs_dropped (drop-meaning-graphs); with
-#       --maintenance-work-mem SIZE, alter role current_user set maintenance_work_mem
-#       (maintenance-work-mem); the tool's clone of the instance, PART-m1, which the sweeper deletes
+#       drop in prepare.json's meaning_graphs_dropped (drop-meaning-graphs); the tool's clone of the
+#       instance, PART-m1, which the sweeper deletes
 #       12 hours on (clone-m1). Then two sides at once, of which a failure of either stops prepare
 #       and deletes the clone: on the clone, behind its guard, dispatch-m1, a Dispatch with no NATS,
 #       and loadgen seed-finish -only meaning_vectors, which waits for the graphs built at multiple
 #       1, then dispatch-m1 deleted (graph-build-1x), loadgen hnsw-count -multiple 1 on the clone
 #       into hnsw-m1.json, of each HNSW index of embeddings and of meaning_vectors' partitions
 #       (hnsw-m1), and the clone deleted (delete-m1); and on the instance, copy at --multiple or the
-#       floors' multiple (copy), whose seed-finish waits for the fills after the multiply
-#       (fills-after-multiply: search_items' rebuild and the word counts) and for the graphs built
-#       at the multiple. Once both are done, loadgen hnsw-count at copy.json's multiple on dispatch
+#       floors' multiple (copy, and its steps: ranking, the source's; multiply; probe, the probe
+#       projects), whose seed-finish waits for the fills after the multiply and for the graphs
+#       built at the multiple (fills-after-multiply), and its parts, each from the copy's Dispatch's
+#       start, which begins them, to seed-finish's read of it settled (the line after its wait in
+#       its log): graph-build-sized (meaning_vectors), search-items-rebuild (search_items_fill) and
+#       word-counts (the term statistics totals). Once both are done, loadgen hnsw-count at
+#       copy.json's multiple on dispatch
 #       with -compare hnsw-m1.json (hnsw-m10), which refuses each index whose bytes or distinct
 #       indexed values are below 0.9 times the multiples' ratio times its count at multiple 1,
 #       naming it (loadgen hnsw-count -h), and prepare stops there, before the freeze: such a copy
-#       is no copy at ten times. A Dispatch with no NATS is dispatch.yaml rendered under its own
+#       is no copy at ten times. Then the largest meaning graph's build time: the meaning graph of
+#       the most bytes in hnsw-m10.json, and the took= of the copy's Dispatch pods' log line
+#       'dispatch: built a meaning vector index' whose index= names it (prepare.json's
+#       largest_graph: index, bytes and build_took_s; null, with largest_graph_note saying why,
+#       where no such line names it). A Dispatch with no NATS is dispatch.yaml rendered under its own
 #       name, Services and role label, as dispatch-rank is, on its database's address and login,
 #       without the GitHub fake's settings (the App's and the merge window's), with the run's
 #       --dispatch-env and DISPATCH_NATS_DISABLED=1 set on it and ENVOY_ACCOUNT_TOKEN_FILE taken off:
 #       it fills and builds the graphs, and opens no NATS connection, publishes nothing and resends
-#       nothing through the copy's listener. With
-#       --neighbour-profile FILE (loadgen neighbour-profile's), loadgen neighbour-seed then makes the
-#       test-owned databases loadtest_neighbour_* the shared shape runs' neighbour load runs on, from
-#       the runner on the instance's DSN (neighbour-seed). Then VACUUM (FREEZE, ANALYZE) and
+#       nothing through the copy's listener. The instance's databases, pg_database's names, read in
+#       the SQL pod (databases; prepare.json's databases_before_neighbours). With
+#       --neighbour-profile FILE (loadgen neighbour-profile's) and --neighbour-schema FILE (loadgen
+#       neighbour-schema's; each needs the other), loadgen neighbour-seed -profile -schema then makes
+#       the test-owned databases loadtest_neighbour_* the shared shape runs' neighbour load runs on,
+#       from the runner on the instance's DSN (neighbour-seed). Then VACUUM (FREEZE, ANALYZE) and
 #       CHECKPOINT on dispatch in the SQL pod; loadgen job-files of instance.json, copy.json, the
 #       census and the rankings, hnsw-m1.json, hnsw-m10.json, prepare.json (the instance, whose name
 #       is the prepared copy's; the dump's snapshot, as snapshot; each step's start and end;
-#       frozen_at, the end of the checkpoint; the database's size, the dropped graphs, the run's
-#       --dispatch-env, --run-start and --graph-build-timeout) and neighbour-seed.json to the Job's
-#       log; and down, which keeps the instance
+#       frozen_at, the copy server's now() read once the checkpoint has ended; the database's size,
+#       the dropped graphs, the run's
+#       --dispatch-env, --run-start and --graph-build-timeout, and the records above) and
+#       neighbour-seed.json to the Job's log; and down, which keeps the instance
 #       until --delete-after, when the sweeper deletes it: shape and derive clone it before then, and
 #       every shape run starts within 24 hours of the dump's snapshot, which the judge holds it to
 #       (run.dump_age_hours). Any failure after the create runs down and leaves the instance for a
 #       person to read, naming it and its delete command. prepare refuses a --flag of
 #       shared_buffers or effective_cache_size: every shape keeps Cloud SQL's default of each. Each
 #       --dispatch-env NAME=VALUE is up's (above): set on every Dispatch Deployment the run starts,
-#       dispatch-rank among them, before it serves. derive takes none: it starts no Dispatch.
+#       dispatch-rank among them, before it serves. derive takes none: it starts no Dispatch. The
+#       instance's memory over each step is Cloud Monitoring's, which the issue pod reads over the
+#       step's times: the Job has no Google identity.
 #   cluster.sh derive --namespace NS --prepared NAME --instance-part PART --delete-after TIME [set's SHAPE flags]
 #                  --instance-prefix P --tool-configmap NAME --tool-key KEY [--scratch-sql-image REF]
 #                  --prod-address IP --shapes NAME[,NAME...] <up's flags but the database's>
@@ -661,44 +703,87 @@
 #       VACUUM (FREEZE, ANALYZE) and CHECKPOINT on dispatch; loadgen job-files of instance.json and
 #       derive.json (the instance cloned, the clone, each step's start and end, the database's size,
 #       and for the campaign's move route dump_snapshot, finished_at, the end of the checkpoint,
+#       frozen_at, the copy server's now() once the checkpoint ended,
 #       disk_type, the clone's dataDiskType, and shapes, --shapes: the shapes it serves, each of
 #       lower-case letters, digits and '-', once) to the Job's log; and down, which keeps the clone
 #       until --delete-after. Any failure after the clone runs down and leaves the clone for a person
 #       to read, naming it and its delete command.
 #   cluster.sh shape --namespace NS --prepared NAME --instance-part PART --delete-after TIME [set's SHAPE flags]
 #                  --instance-prefix P --tool-configmap NAME --tool-key KEY [--scratch-sql-image REF]
-#                  --prod-address IP --reuse-copy copy.json (--neighbour-profile FILE | --drop-neighbours)
-#                  --wave N --run-kind first|second|control|rerun|ladder
-#                  [--keep-instance] [--base-build] [--dispatch-env NAME=VALUE]... [--graph-bound N]
+#                  --prod-address IP --reuse-copy copy.json (--neighbour-profile FILE [--neighbour-conns N] | --drop-neighbours)
+#                  --wave N --run-kind first|second|control|control-delay|rerun|ladder
+#                  [--keep-instance] [--base-build] [--dispatch-env NAME=VALUE]... [--graph-bound KIND>N|KIND>=N]...
 #                  [--prewarm-log-pattern TEXT] [--headroom F[,F...] --headroom-duration D]
-#                  [--prewarm ITEM[,ITEM...] --prewarm-duration D --prewarm-at OFFSET]
-#                  <up's flags but the database's> <replay-mix's flags>
+#                  [--prewarm STEP[,STEP...] --prewarm-duration D --prewarm-at OFFSET
+#                   [--prewarm-past-60 ID [--prewarm-past-60-size D] --prewarm-scope-bytes N]]
+#                  [--hub-claim-bytes N] [--pause-after-measured --pause-max D]
+#                  <up's flags but the database's> <replay-mix's flags, --warmup of 30m or more>
 #       One shape's run, as one Job: the tool's clone of the prepared (or derived) instance from
 #       PART (its full name and login Secret from the tool's instance line, which every later verb
 #       and up take) and, given SHAPE flags, its set to them, each verb's request and return times in
 #       verbs.json; up --database cloudsql on the clone's address and its login Secret (the clone's
 #       own, which the tool names), with --dispatch-env on every Dispatch Deployment before it
-#       serves; start --reuse-copy with the prepared copy's copy.json; replay-mix shape with every
+#       serves; start --reuse-copy with the prepared copy's copy.json; dispatch's settings and
+#       extensions, read in the SQL pod as prepare reads them (shape.json's settings), where a
+#       track_io_timing off stops the run before its replay, naming it (before up, the clone's
+#       track_io_timing flag as the tool's last answer gives it, set on through the tool where it is
+#       not, as prepare does: shape.json's track_io_flag); replay-mix shape with every
 #       replay-mix flag given (its arms, --fault-delay among them, --warmup, --hot-set-relations and
 #       --embed-query-delays), which ships instance.json (the tool's last answer) with the step's
-#       files; the headroom steps; the prewarm steps; verbs.json and shape.json (the run's
-#       --dispatch-env and --graph-bound, each graph wait's start and end, the void or late step,
-#       each prewarm-rate exit, the prewarm gate's read) to the Job's log; down; and the tool's
-#       delete of the clone unless --keep-instance. Any exit after the clone runs down and that
-#       delete (or, with --keep-instance, names the clone and its delete command). Before the
+#       files; the headroom steps; the prewarm steps; with the clone still there (with
+#       --keep-instance too, before the campaign's delete), every column of each related_checks row
+#       created in the measured window (the measured step's meta.json window_start to window_end), read
+#       in a SQL pod as psql's one JSON document {"columns": [names in the table's order, from the
+#       catalog], "rows": [[values in that order]]} into related-checks.json (none where the
+#       measured step replayed nothing, and a failed read is said, not fatal); verbs.json, shape.json
+#       (the run's --dispatch-env, each --graph-bound, the neighbour load's connections, each graph
+#       wait's start and end, the void or late step, each prewarm-rate exit, the prewarm gate's read,
+#       the settings, and the measured warm-up), run.json and related-checks.json to the Job's log;
+#       down; and the tool's delete of the clone unless --keep-instance. Any exit after the clone
+#       runs down and that delete (or, with --keep-instance, names the clone and its delete
+#       command). The measured replay's warm-up at the ten-times rate is --warmup, which shape
+#       refuses under 30 minutes.
+#       On a clone whose data cache is on (instance.json's dataCacheEnabled) it lasts until the
+#       cache grows by under 1% in 10 minutes, for at most 2 hours: the Job has no Google identity
+#       and reads no Cloud Monitoring series, so the campaign in the issue pod reads the cache's
+#       growth (cloudsql.googleapis.com/database/data_cache/bytes_used) and, once it holds, touches
+#       /work/steps/shape/warmup-done in the runner pod, the one pod of the Job <run's prefix>runner
+#       (kubectl -n NS get pod -l job-name=<run's prefix>runner; state.json's runner_pod, and a line
+#       of the run names it): kubectl -n NS exec <pod> -c runner -- touch
+#       /work/steps/shape/warmup-done. The measured replay's loadgen run and its neighbour load take
+#       -warmup 7200s -warmup-min <--warmup> -warmup-end-file that file, and end their warm-up at it,
+#       once --warmup has passed, or at 2 hours. shape.json's warmup gives whether the cache is on,
+#       that file (null without the cache), the warm-up's least and most seconds, and the measured
+#       replay's own record of it (summary.json's warmup: its start, its end and what ended it).
+#       What follows the window follows the one loadgen run opened, as its meta.json gives it once
+#       written: a timed arm of the measured replay at or past --warmup waits for the window and
+#       fires that far past --warmup into it, and pg-statements and the neighbour load stop when the
+#       run ends its window. --webhook-rates, which sends for a planned time, is refused with
+#       --data-cache. The hub's claims hold that warm-up where the SHAPE flags give --data-cache; a
+#       clone with the cache on that no --data-cache turned on stops the run before its replay. Before the
 #       measured replay's warm-up and each headroom step's, once Dispatch serves, the Dispatch pods'
 #       log lines holding --prewarm-log-pattern (default 'meaning vector', which the prewarm's lines
 #       of each build hold, its pass's and its session reads'), each after "<pod>: ", stream into
-#       the runner's /work/steps/<step>/prewarm-log.txt as they come, while loadgen
+#       the runner's /work/steps/<step>/prewarm-log.txt as they come (a step after the measured
+#       one's is prewarm-log-<step>.txt, a prewarm step's <step> its id: one Job log holds every
+#       step's files, and a name there is one file), while loadgen
 #       graph-walkable -pg-file <the clone's DSN> -wait -interval 5s -stall-log that file
-#       -stall-after 30m [-deadline T] [-bound N] -out /work/steps/<step>/graphs-warm.json waits in
-#       the runner until the meaning graphs are walkable. T, given to the measured step's wait
+#       -stall-after 30m [-deadline T] -bound 'KIND>N'... -out /work/steps/<step>/graphs-warm.json
+#       (graphs-warm-<step>.json after the measured step, which also ships its judge-input.json,
+#       meta.json and summary.json as judge-input-<step>.json, meta-<step>.json and
+#       summary-<step>.json, and its fleet.json, images.json, layout.json, stand-ins.json,
+#       hub-store.json, background-start.json, background-end.json and meaning-graphs.json, where
+#       it has them, likewise as <name>-<step>.json) waits in the runner until the meaning graphs are walkable. Each -bound is a --graph-bound as
+#       given, a kind's exact-read bound in the server's build (replay-mix's), and shape needs one at
+#       least; graph-walkable refuses a catalog holding copies of a kind no bound names (exit 4,
+#       below). T, given to the measured step's wait
 #       alone, is the dump's snapshot (--reuse-copy's source.snapshot_time) plus 24 hours, after
 #       which its replay may not start, since the judge holds the measured replay's start to 24
 #       hours of it (run.dump_age_hours); a headroom step may start after it, so its wait has no
 #       deadline. The stream stops when it returns, and loadgen prewarm-rate -log <that
-#       file> -out prewarm-rate.json reads the log whatever its end (its exit 1, no pass ended, is
-#       recorded in shape.json's prewarm_rate_exit, not fatal); job-files ships graphs-warm.json and
+#       file> -out prewarm-rate.json (prewarm-rate-<step>.json after the measured step) reads the
+#       log whatever its end (its exit 1, no pass ended, is recorded in shape.json's
+#       prewarm_rate_exit, not fatal); job-files ships graphs-warm.json and
 #       both prewarm files with the step's files. Exit 0 goes on. Exit 1 (gave up: the log stalled)
 #       makes the step void for a cold graph, not failed, and exit 3 (the measured step's deadline
 #       reached) makes the run late, not void: either way job-files ships those three files, no
@@ -708,63 +793,205 @@
 #       and "the shape's own prewarm wait would have started the run after the dump turned 24
 #       hours old: the run is late, and the campaign's late-run rule decides whether its shape stops
 #       or the run moves to the next dump", and a line says to tell the architect. Exit 4 (a stall
-#       log it cannot read) and any other exit stop the
+#       log it cannot read, or a catalog kind no --graph-bound bounds) and any other exit stop the
 #       run. Each --headroom factor F (a number above 1) is one more replay-mix step, headroom-F,
 #       after the measured one, at --rate-multiple and --session-multiple times F for
 #       --headroom-duration, with no timed arm of the measured replay.
-#       Each --prewarm item, restart, stop or restart:NAME=VALUE (a restart whose step carries a
-#       server setting, NAME by --dispatch-env's rule), each at most once, is one prewarm step,
+#       Each --prewarm step, restart, stop, restart:NAME=VALUE[,NAME=VALUE...] or
+#       stop:NAME=VALUE[,NAME=VALUE...] (a restart, or a stop and start, whose step carries server
+#       settings: each NAME a DISPATCH_ setting, at most once in the step, each VALUE on one line,
+#       holding no comma, and a NAME=VALUE item belongs to the KIND: step before it), each at most
+#       once, whatever the order of its settings, is one prewarm step,
 #       prewarm-ID in the order given, ID its kind or, for a later one of a kind, KIND-N
 #       (prewarm-restart-2): one more replay-mix step at the same mix and multiples for
 #       --prewarm-duration, with no timed arm of the measured replay, after Dispatch is started
-#       again. Before that start, the step's setting is set on every Dispatch Deployment, and a
-#       setting an earlier step set that this one does not carry goes back to the run's
-#       --dispatch-env value (or is unset), so Dispatch serves with it before the restart;
-#       prewarm-arm-<step>.json and shape.json (prewarm_steps) name it. At --prewarm-at into the
+#       again. Before that start, one set env on every Dispatch Deployment sets each of the step's
+#       settings, and each setting an earlier step set that this one does not carry goes back to
+#       the run's --dispatch-env value (or is unset), so Dispatch serves with all of them before
+#       the restart; prewarm-arm-<step>.json and shape.json (prewarm_steps) name them as settings,
+#       {NAME: VALUE}; a stop step is timed, as a restart is, from the first connection accepted
+#       after the instance's start (accepting_at), and nothing restarts Dispatch or the instance
+#       between its stop and that connection. A malformed step or setting, a NAME twice in a step
+#       and a step twice (but the step --prewarm-past-60 names, below, which may repeat an earlier
+#       one) are refused, naming
+#       it. At --prewarm-at into the
 #       step the run calls the tool, restart for a restart, and stop then start for stop, which
-#       empties Enterprise Plus's data cache, recording the request and the tool's return; then the
+#       empties Enterprise Plus's data cache, recording the request and the tool's return; from the
+#       request on the runner tries a fresh connection to dispatch once a second, and the first one
+#       accepted after one refused is when the instance accepts connections again (restart_at,
+#       accepting_at and restart_to_accepting_s in prewarm-arm-<step>.json and shape.json's
+#       prewarm_steps, and prewarm-report's -accepting-at, at most 1800 s); after the tool's return the
 #       runner tries a fresh connection to dispatch once a second until one is accepted (the ready
 #       time, its source the first accepted connection, at most 1800 s); then, with the pods'
 #       prewarm lines streaming into the step's prewarm-log.txt as above, loadgen graph-walkable
 #       -wait -interval 5s -stall-log that file -stall-after 30m -timeout <the rest of the step's
-#       window> [-bound N] -out graphs-warm-<step>.json waits until the meaning graphs are walkable
-#       again (its exit 1, not back by then or the log stalled, is recorded, not fatal; exit 4 stops
-#       the run), and loadgen prewarm-rate reads the log; prewarm-arm-<step>.json records the times
-#       and that exit. After the step, loadgen
+#       window> -bound 'KIND>N'... -out graphs-warm-<step>.json, a runner job, waits until the meaning
+#       graphs are walkable again (its exit 1, not back by then, the log stalled or the step's yield,
+#       is recorded, not fatal; exit 4 stops the run), and loadgen prewarm-rate reads the log;
+#       prewarm-arm-<step>.json records the times and that exit. After the step, loadgen
 #       prewarm-report -step <its directory> -name <step> -restart-at <request time> -ready-at <ready
 #       time> -walkable graphs-warm-<step>.json -out prewarm-<step>.json in the runner, which
 #       job-files ships with the arm's record and graphs-warm-<step>.json. A replay running while
-#       Cloud SQL restarts meets failed requests: a prewarm step is never the judged window. A shape
+#       Cloud SQL restarts meets failed requests: a prewarm step is never the judged window.
+#       Each replay-mix step writes its name, one line, into the runner's /work/steps/current as it
+#       starts, which the campaign reads (kubectl -n NS exec <runner pod> -c runner -- cat
+#       /work/steps/current) before it touches a step's yield file, /work/steps/<step>/yield, when a
+#       run waits for this run's place, or its fix-room file, /work/steps/<step>/fix-room, where a
+#       named fix to the recall check would no longer fit after step 5. Each prewarm step's loadgen
+#       run takes -window-end-file
+#       /work/steps/<step>/window-end (a stale one removed first), and every 10 s, from the step's
+#       start until its loadgen run ends, the step looks for its yield file, then its fix-room file
+#       (the step past 60
+#       minutes, below, from its ready time on): at either the step touches window-end, at which loadgen
+#       run ends the window (at its next look, or at its opening while its warm-up runs), fires no
+#       restart it has not fired yet, and stops a graph wait still running; shape.json's
+#       prewarm_steps gives the step's yield_at, or its fix_room_at, and a step that ended at either
+#       before its restart has no prewarm report. A yield or a fix-room end, also one that comes in a
+#       step's after-work, leaves every
+#       later prewarm step unrun, each in prewarm_steps with skipped true and skip_reason naming it.
+#       --prewarm-past-60 ID names the one prewarm step, by its id (restart-3 for the third
+#       restart, or stop), that runs past --prewarm-duration until the prewarm's end: its loadgen
+#       run takes -duration up to the instance's life, --delete-after less
+#       SHAPE_PAST_60_LIFE_MARGIN_SECONDS (1800 s: the step's after-work, the run's record, down and
+#       the delete), never under --prewarm-duration. After its ready time its graph wait runs as a
+#       runner job bound by its stall alone, and every 10 s the step looks for its end, in this
+#       order, at which it touches window-end and loadgen run ends the window: its yield file
+#       (yield); its fix-room file (fix_room); the hub's store watch past its stop line (hub_store:
+#       while the step runs, the watch cuts it in place of stopping the run, and after a cut it stops
+#       nothing more of the run); the instance's life (instance_life); and the prewarm's end, the
+#       graph wait's end (the meaning graphs walkable, or the prewarm log stalled), once the window
+#       has run --prewarm-duration (prewarm_end). Once the prewarm has ended, any end is prewarm_end.
+#       A graph wait still running then gets a SIGTERM. The step writes prewarm-end-<id>.json:
+#       {"ended": "prewarm_end"|"yield"|"fix_room"|"instance_life"|"hub_store", "at": RFC3339,
+#       "bytes_read": the
+#       prewarm log's read bytes as prewarm-rate reads them (0 where it wrote none), "bytes_left":
+#       --prewarm-scope-bytes less those (at least 0), "projected_end": for a cut, at plus bytes_left
+#       at prewarm-rate's rate_bytes_per_s (null for prewarm_end or where it has no rate)}, which
+#       job-files ships with the step's files. Its prewarm-report takes -prewarm-rate
+#       prewarm-rate-<id>.json where prewarm-rate wrote one, and shape.json's prewarm_steps gives
+#       the step's past_60 {ended, at}. Its end at instance_life or hub_store (or a cut that came in
+#       its after-work) leaves every later prewarm step unrun as a yield does, so no replay follows a
+#       cut of the store watch, which stops nothing more of the run. A prewarm step that is not the
+#       step past 60 minutes does not start where the hub's store left cannot hold it: where, for a
+#       hub pod, its growth so far (the store watch's first and last readings of its used bytes, per
+#       second) over the step's warm-up and --prewarm-duration passes the room left below the stop
+#       line; it and every later prewarm step are skipped, its skip_reason naming the pod, those
+#       bytes and the room. --prewarm-past-60-size D, at least --prewarm-duration, sizes
+#       the hub's claims and replay-mix's check of them for that step's window, and is no cap; it is
+#       required without --hub-claim-bytes and sizes nothing with it.
+#       --prewarm-scope-bytes N is the copy's bytes in the restart's prewarm scope. Both are
+#       refused without --prewarm-past-60, it without --prewarm, and --webhook-rates with it. A shape
 #       whose measured replay already misses the search limit (judge-input.json's
 #       request_line_p95.search above 1 s) skips the prewarm steps, which measure the time back
 #       within it; shape.json records that p95 and the skip, and the headroom steps still run. A
 #       shape is shared or alone, and shape takes exactly one of --neighbour-profile FILE (shared:
-#       loadgen neighbour-drive in the runner, on the clone's DSN, for its 15 s calibration, the
-#       warm-up, the window and 2 min, into neighbour.json, which job-files ships; the replay starts
+#       loadgen neighbour-drive in the runner, on the clone's DSN, -warmup the measured replay's
+#       warm-up and -duration that warm-up, the window and 2 min, -conns --neighbour-conns (default
+#       64, so 256 calls in flight on each database), into neighbour.json, which job-files ships;
+#       the replay starts
 #       once its log says it drives, and it gets a SIGTERM at the window's end; the headroom and
 #       prewarm steps run without it) and --drop-neighbours (alone: each database
 #       loadtest_neighbour_* of the clone dropped with (force) after start --reuse-copy's guard,
-#       before the replay). run.json in the shape step, which job-files ships with verbs.json and
+#       before the replay). A second run, a control and a control-delay run (--run-kind second,
+#       control, control-delay) take no --headroom and no --prewarm: they hold the warm-up, the
+#       graph wait and the measured hour alone. control-delay is the head's run with a delay on the
+#       search route, and needs --fault-delay. run.json in the shape step, which job-files ships with verbs.json and
 #       shape.json, is the campaign command's read of the run for its late-run rule: dump_snapshot
 #       (--reuse-copy's source.snapshot_time), copy (--prepared), wave (--wave, 1 or more), kind
 #       (--run-kind) and replay_start, the measured replay's start or null where it replayed
-#       nothing (void or late). shape refuses a --flag of shared_buffers or effective_cache_size,
+#       nothing (void or late); job-files ships it also as run-measured.json right after the measured
+#       step's files, as their last, since the campaign judges that step while the Job runs on.
+#       --pause-after-measured --pause-max D (a whole number of s, m or h; each refused without the
+#       other): once run-measured.json is in the Job's log, the runner's /work/steps/paused holds
+#       one line, "shape <UTC time>", and the run looks every 10 s for /work/steps/resume, which the
+#       campaign touches (one there already ends the pause at the first look), for at most D; then
+#       paused is removed and the run goes on. shape.json's pause gives {start, end, ended_by:
+#       resume or max, max_s} (null without it). --hub-claim-bytes N (a whole number of bytes above
+#       0) makes each hub replica's claim N in whole GiB, the store watch's stop line 80% of it, and
+#       replay-mix makes no check of every byte sent against it; without it each claim holds every
+#       byte the run sends, as above. shape.json's hub_claim gives {basis: hub_claim_bytes or
+#       every_byte_sent, bytes, claim_gi} and, for every_byte_sent, the inputs that sized it:
+#       write_bytes_per_second, rate_multiple, warmup_seconds, window_seconds (every replay's window
+#       the claims hold) and past_60_size_seconds (--prewarm-past-60-size, null without it). In a
+#       run-job Job (LOADTEST_JOB_DEADLINE_SECONDS, which run-job sets to its
+#       --active-deadline-seconds), prepare, derive and shape give the runner's Job and each SQL
+#       pod's and restore's Job that deadline in place of their own 12 and 24 hours.
+#       shape refuses a --flag of shared_buffers or effective_cache_size,
 #       and --zone, which set does not move. --base-build is the base's control run on a build of
-#       main, whose --run-kind is control, as no other run's is; main has no meaning-vector reach,
+#       main, whose --run-kind is control, as no other run's is; the base's build has no meaning-vector reach,
 #       prewarm or degraded mark: no graph wait (each warm-up
 #       starts once the instance accepts a connection), pg-statements without -meaning-graphs,
-#       loadgen judge-input -base-build, prewarm steps with no graph wait and prewarm-report
-#       -base-build in place of -walkable, and shape.json records base_build true with that
-#       sentence; it refuses --graph-bound and --prewarm-log-pattern.
+#       loadgen judge-input -base-build, and shape.json records base_build true with that
+#       sentence; it refuses --graph-bound and --prewarm-log-pattern, and, as a control, --headroom
+#       and --prewarm.
+#   cluster.sh catalog --namespace NS --image REF@sha256:DIGEST --out FILE [--restore-service-account SA]
+#       Cloud SQL's SKU list from the Cloud Billing Catalog API into FILE, read by a Job of its own
+#       (manifests/catalog.yaml): one pod, backoffLimit 0, a deadline of 900 s, the copy's labels
+#       and a name of its own (catalog-<4 random bytes>, after the run's prefix with --own-names'
+#       LOADTEST_RUN_NAME), as the restore identity's ServiceAccount (--restore-service-account,
+#       default dispatch-copy-restore, as restore's), which the Catalog answers where it answers a
+#       federated workload identity token, such as the issue pod's, 401; its pod resolves
+#       cloudbilling.googleapis.com to Google's private API address. In it loadgen catalog-fetch of
+#       --image (the loadtest image) writes the list as one JSON file and loadgen job-files frames
+#       it into the pod's log, the Job's name the frame's run. Once the Job has ended, catalog reads
+#       its log (kept in CLUSTER_ROOT/catalog), deletes the Job either way, and writes FILE only
+#       where the frame reassembles to its header's bytes and sha256; a Job that failed or did not
+#       end, or a frame that does not reassemble, exits 1 naming it and writes no FILE.
+#   cluster.sh recall --namespace NS --instance NAME --instance-file FILE --deadline D --check-commit SHA
+#                  (--check-binary FILE | --command-file FILE [--check-input FILE]...)
+#                  [--check-arg ARG]... [--check-env NAME=VALUE]... [--check-dsn-env NAME]
+#                  [--name RUN] [--image REF@sha256:DIGEST]
+#       The recall check on the scratch instance NAME, in a Job of its own (manifests/recall.yaml):
+#       one pod, backoffLimit 0, a deadline of D (a whole number of s, m or h: the check's given
+#       time and a margin), a name of its own (recall-<4 random bytes>, after the run's prefix with
+#       --own-names' LOADTEST_RUN_NAME) and --image (default LOADTEST_IMAGE, the image of run-job's
+#       Job), with no ServiceAccount token and the instance's DSN in the env under NAME
+#       (--check-dsn-env, default DATABASE_URL) and nothing else of the copy: the form the shape
+#       replay's Dispatch takes (dbname dispatch, sslmode require), composed in the pod from the
+#       address and the login Secret of --instance-file, the tool's instance line of NAME (the
+#       instance.json of the shape run that kept it), which recall refuses unless it names NAME.
+#       The check is one of: --check-binary FILE, a test binary the pod waits for (at most 900 s),
+#       which recall copies in (kubectl cp, its sha256 checked in the pod) once the pod runs, so it
+#       runs only where FILE is, never in a Job of run-job; or --command-file FILE, a script run with
+#       bash beside each --check-input FILE, each under its own name. Each --check-arg goes after the
+#       binary or the script, in order; each --check-env NAME=VALUE (no line break; never the DSN's
+#       NAME) is in the check's env. The script, its files, the args and the env go in a ConfigMap,
+#       the Job's name and -command, under 1 MiB together. Once the Job has ended, recall reads its
+#       pod's log, recall.log, and its container's end, deletes the Job and the ConfigMap either way,
+#       and writes recall.json: instance; check (kind binary or psql, sha256 of the binary or the
+#       script, server_commit the --check-commit, inputs each --check-input's name and sha256);
+#       command_sha256 (the script's, or null); started_at and ended_at (the container's), took_s,
+#       exit_status (null for a Job cut at D); depths_passed (each -v <kind>_l, _d, _one or _x of the
+#       args); outcome: pass, miss, invalid or control_never_falls from the check's one verdict line
+#       (V|pass, V|miss, V|invalid, V|no_proof; both kinds print the same lines, and no other line
+#       decides it), and no_result, with
+#       reason, for a Job cut at D, a non-zero exit, no verdict line or more than one, an M line whose
+#       head, main or multiple is not the HEAD_SHA, MAIN_SHA or COPY_MULTIPLE --check-env gives, or a
+#       K line at depths other than those passed; verdict, m, readings (each K line by its fields'
+#       names), controls (each D line), wrapper
+#       (the E line), errors (psql's error lines), unparsed (a line of these forms that does not
+#       parse), refused_input (the name of a REFUSED|input|<name> line, as printed, wherever it is
+#       in the output, else null),
+#       post (the whole output after exit 0, else the E and error lines alone) and
+#       output_tail (the log's last 200 lines). loadgen job-files frames recall.json and recall.log
+#       into its own log under RUN (default LOADTEST_RUN_NAME, the name of run-job's Job), and both
+#       stay in CLUSTER_ROOT/recall/<the Job>. It exits 0 for any recorded outcome. A Job that did
+#       not end within D and a minute, or whose container holds no exit status, and a binary whose
+#       copy failed, record no check and exit 1, naming it. It takes no lock and deletes no instance
+#       (cluster.sh instance ... delete NAME does).
 #   cluster.sh run-job --name RUN --namespace dispatch-scratch --image REF@sha256:DIGEST
-#                  --active-deadline-seconds N -- <cluster.sh args...>
-#       Prints (never applies) the run's manifest for INFRA's controller to submit from a comment
-#       (dispatch://INFRA-7159): a v1 List of one batch/v1 Job and, when the args name a local
+#                  --active-deadline-seconds N [--create] [--own-names] -- <cluster.sh args...>
+#       Prints (and, without --create, never applies) the run's manifest for INFRA's controller to
+#       submit from a comment: a v1 List of one batch/v1 Job and, when the
+#       args name a local
 #       --mix or --reuse-copy file, a stand-in's sample (--chat-sample, --gateway-sample,
 #       --broker-sample, --merge-window-sample, --embed-sample, --identity-sample, --legion-sample),
 #       --webhook-rates, --background-base, --hot-set-relations, --embed-query-delays,
-#       --neighbour-profile or prepare's --before-multiply-sql (each of them, under keys
-#       before-multiply-sql, before-multiply-sql-2, ...), one ConfigMap holding them, mounted
+#       --neighbour-profile, prepare's --neighbour-schema, --mark-sql, --guard-sql and --before-multiply-sql
+#       (each of them, under keys
+#       before-multiply-sql, before-multiply-sql-2, ...) or recall's --instance-file, --command-file
+#       and --check-input (the last two each under its own name in a directory of its key), one
+#       ConfigMap holding them, mounted
 #       read-only; files
 #       over 1 MiB, alone or together, are refused, since Kubernetes holds one ConfigMap's data to
 #       1 MiB. The Job:
@@ -773,9 +1000,17 @@
 #       the cluster autoscaler may not evict (safe-to-evict false), the --image (the loadtest image,
 #       loadtest:<sha> by digest) carrying cluster.sh, kubectl, jq and a static loadgen and
 #       fixturebuckets, resources for cluster.sh alone, and the command cluster.sh <args...> in
-#       in-cluster mode (LOADTEST_CLUSTER_IN_CLUSTER=1). The output is plain YAML with no secret
+#       in-cluster mode (LOADTEST_CLUSTER_IN_CLUSTER=1), with the --image as LOADTEST_IMAGE. The
+#       output is plain YAML with no secret
 #       value. Submit it with kubectl create -f: kubectl apply's copy of each object in an annotation
 #       passes that annotation's 256 KiB limit for a ConfigMap holding a day's mix.
+#       --create creates the List itself (kubectl create -f -) in place of printing it, and prints
+#       the Job's name once it is made; an object of that name already there is not replaced.
+#       --own-names gives the run a name of its own, RUN, which the Job's command reads from
+#       LOADTEST_RUN_NAME: the run's lock and every object of its copy take the prefix RUN-, so
+#       runs given names of their own go at once in one namespace, each with its own lock, NATS hub,
+#       Dispatch, listener, runner and stand-ins. RUN is then at most 30 characters, and the run
+#       takes --database cloudsql (the in-cluster guard reads the namespace's one lock).
 #
 # An image for a commit
 # Outside in-cluster mode, up resolves --dispatch-commit to
@@ -986,10 +1221,19 @@
 # (tenfold then tears the copy down); and each runner job with no exit status gets a SIGTERM. Each
 # replay-mix step writes <step>/hub-store.json: stop_pct, poll_seconds, sizing
 # {write_bytes_per_second, rate_multiple, background_multiple, phase_seconds, warmup_seconds,
-# window_seconds, need_bytes, claim_bytes} and
+# window_seconds, need_bytes, claim_bytes},
 # pods [{pod, size_bytes, peak_used_bytes, peak_at, readings, errors, last_error}], each hub pod's
 # claim and its peak use from up to the window's end, a pod no read reached with a null size and
-# peak, which the judge's report gives (its hub_store part, loadgen run -step-parts).
+# peak, which the judge's report gives (its hub_store part, loadgen run -step-parts), and, from the
+# store watch's reads of each stream through the run's nats-box (nats stream info --json of each
+# stream nats stream ls names, at its first poll and every 3 polls after, within the step's window), streams [{stream,
+# replicas, first_at, last_at, first_bytes, last_bytes, growth_bytes_per_hour, max_bytes,
+# discard}]: each stream's stored bytes, which hold no message its retention dropped, at its first
+# and last read, their growth an hour between them (null within one second), which each replica of
+# it stores, and its own limit (config.max_bytes, -1 for none, and config.discard, old or new);
+# stream_growth_bytes_per_hour_per_replica, the streams' growth times their replicas over the hub's
+# 3 pods; and max_file_store, the hub's JetStream max_storage in bytes from nats-0's /varz (null
+# where that read fails).
 #
 # Output files
 # The worker keeps each run under LOADTEST_CLUSTER_ROOT/<run id>/ (root defaults to
@@ -1023,7 +1267,8 @@
 # at, role, deployment (a Dispatch pod's Deployment, "" for any other), pod, container,
 # usage_usec, throttled_usec, cpu_max, memory_current, inactive_file and memory_max, or an error
 # with no numbers. hub-store.jsonl holds each hub pod's data volume every 20 s: at, pod,
-# size_bytes and used_bytes, or an error with no number; hub-store-stop.txt, the store watch's stop
+# size_bytes and used_bytes, or an error with no number; hub-streams.jsonl each stream's read: at,
+# stream, replicas, bytes, max_bytes and discard; hub-store-stop.txt, the store watch's stop
 # of the run, where it stopped it (The hub's data volumes, above).
 # phases/<phase> lists steps in starting order; steps/<name>/ holds each step. replay/ holds the
 # parts and unpacked bundle; replay-prepared.json records the template, input digests, build,
@@ -1217,9 +1462,34 @@ fi
 export LC_ALL=C TZ=UTC
 
 CLUSTER_ROOT=${LOADTEST_CLUSTER_ROOT:-${TMPDIR:-/tmp}/dispatch-loadtest-cluster}
+# A run's own name, LOADTEST_RUN_NAME (run-job --own-names sets it to the Job's --name): every
+# object of its copy and its lock take the prefix P, NAME-, so runs with names of their own go at
+# once in one namespace. With none set, P is empty and every name is the namespace's one run's. At
+# most RUN_NAME_MAX characters, so the longest prefixed name stays a DNS label. The run id stays
+# one cluster.sh makes: down deletes by it, and the run-job Job's own label is its name.
+RUN_NAME=${LOADTEST_RUN_NAME:-} RUN_NAME_MAX=30
+P=${RUN_NAME:+$RUN_NAME-}
+# The deadline of the run-job Job this command runs in, LOADTEST_JOB_DEADLINE_SECONDS (run-job sets
+# it to its --active-deadline-seconds; empty outside one), and the runner's own where no such Job
+# deadline applies (job_pod_deadline).
+JOB_DEADLINE_SECONDS=${LOADTEST_JOB_DEADLINE_SECONDS:-} RUNNER_DEADLINE_SECONDS=43200
+# job_pod_deadline SECONDS: the activeDeadlineSeconds of a pod a run starts (its runner, its SQL pods
+# and its restore): in a run of the campaign's copies and shapes (prepare, derive, shape) inside a
+# run-job Job, that Job's own deadline, which outlasts the instance's life, so no pod of the run ends
+# before the run; else SECONDS, as a pod-database run's (tenfold, replay-mix) keeps.
+job_pod_deadline() {
+  if [[ " prepare derive shape " == *" ${CMD:-} "* ]] && [ -n "$JOB_DEADLINE_SECONDS" ]; then
+    [[ $JOB_DEADLINE_SECONDS =~ ^[1-9][0-9]{0,6}$ ]] ||
+      die "$CMD: LOADTEST_JOB_DEADLINE_SECONDS '$JOB_DEADLINE_SECONDS' is not a whole number of seconds: the run-job Job's own deadline, which its pods take"
+    echo "$JOB_DEADLINE_SECONDS"
+  else
+    echo "$1"
+  fi
+}
 # The lock's name and data keys are a contract with prove-loadtest (INFRA-690), which refuses to
-# run while it exists: holder-pod, holder-uid, issue, run, started, heartbeat.
-LOCK=dispatch-loadtest-lock
+# run while it exists: holder-pod, holder-uid, issue, run, started, heartbeat. A run with a name of
+# its own holds a lock of its own, which prove-loadtest does not read.
+LOCK=${P}dispatch-loadtest-lock
 STALE_SECONDS=900
 # What the guard (copy_is_ours) gives a read of the lock that fails: how many tries in all, and
 # how long it waits between two of them. A guarded write that reaches this many failed reads
@@ -1293,16 +1563,22 @@ ACCOUNT_TOKEN_LIFETIME=168h
 MANIFEST_TYPES='application/vnd.oci.image.index.v1+json,application/vnd.docker.distribution.manifest.list.v2+json,application/vnd.docker.distribution.manifest.v2+json,application/vnd.oci.image.manifest.v1+json'
 # The copy containers the sampler reads and the crash check compares, by role (cgroup.go).
 SAMPLE_ROLES=(dispatch pprof postgres nats-0 nats-1 nats-2 listener runner)
-# The hub's store watch (hub_store_watch): the hub's pods, where each mounts its claim, how often
-# the watch reads each, the percent of a claim past which it stops the run, the run's readings and
-# its stop, and each replay-mix step's hub_store file (loadgen's hubStoreFile).
+# The hub's store watch (hub_store_watch): the hub's pods by role (each named P<role>), where each
+# mounts its claim, how often the watch reads each, the percent of a claim past which it stops the
+# run, the run's readings and its stop, and each replay-mix step's hub_store file (loadgen's
+# hubStoreFile). While shape's step past 60 minutes runs, HUB_STORE_CUT_STEP names it, and the watch
+# cuts that step in place of stopping the run, its sentence in HUB_STORE_CUT (hub_store_stop).
 HUB_PODS=(nats-0 nats-1 nats-2)
-HUB_DATA_MOUNT=/data
+HUB_DATA_MOUNT=/data HUB_MONITOR_PORT=8222
 HUB_STORE_POLL_SECONDS=20
 HUB_STORE_STOP_PCT=80
 HUB_STORE_READINGS=hub-store.jsonl
 HUB_STORE_STOP=hub-store-stop.txt
+HUB_STORE_CUT_STEP=hub-store-cut-step.txt HUB_STORE_CUT=hub-store-cut.txt
 HUB_STORE_FILE=hub-store.json
+# Each stream's stored bytes, read with the store watch every HUB_STREAM_EVERY_POLLS polls into
+# HUB_STREAM_READINGS (hub_stream_poll), from which hub-store.json gives each stream's growth.
+HUB_STREAM_EVERY_POLLS=3 HUB_STREAM_READINGS=hub-streams.jsonl
 # Each hub pod's claim holds the run's own writes into its replica (nats-values.yaml): the
 # topology's measured loads at multiple 1, in bytes a second rounded up, at --background-multiple
 # over the pre-window phase and at --rate-multiple over the window's warm-up and its --duration,
@@ -1310,14 +1586,17 @@ HUB_STORE_FILE=hub-store.json
 # NATS's own state, the KV buckets and the Raft logs beside a short run's writes. up alone, which
 # knows no run's inputs, makes the default claim, the claim of a run at both multiples 10 with a
 # phase and a window of an hour each; tenfold sets HUB_CLAIM_GI from its own inputs before up, and
-# replay-mix refuses a run its copy's claims (state.json hub_claim_gi) cannot hold. A quota below
+# replay-mix refuses a run its copy's claims (state.json hub_claim_gi) cannot hold. shape --hub-claim-bytes
+# gives each claim's bytes itself (HUB_CLAIM_BYTES, state.json hub_claim_bytes), from the campaign's
+# measured store growth, which leaves fewer bytes than every byte sent: replay-mix then refuses
+# nothing, and the store watch alone guards the claims. A quota below
 # the claims refuses the StatefulSet's claims, and the runner's Role reads claims but neither the
 # quota nor its events, so up waits HUB_CLAIM_WAIT_SECONDS for the claims (hub_claims_wait).
 HUB_WRITE_BYTES_PER_SECOND=1351454
 HUB_WARMUP_SECONDS=30
 HUB_CLAIM_DEFAULT_GI=114
 HUB_CLAIM_FLOOR_GI=20
-HUB_CLAIM_GI=$HUB_CLAIM_DEFAULT_GI HUB_CLAIM_WHY=""
+HUB_CLAIM_GI=$HUB_CLAIM_DEFAULT_GI HUB_CLAIM_WHY="" HUB_CLAIM_BYTES=""
 HUB_CLAIM_WAIT_SECONDS=120
 HUB_CLAIM_POLL_SECONDS=10
 # The Postgres data volume: where postgres.yaml mounts the claim (PGDATA is under it), the
@@ -1361,8 +1640,8 @@ RESTORE_POD_SECONDS=900
 SQL_POD_SERVICE_ACCOUNT=default
 SQL_POD_PSQL_SECONDS=86400
 # prepare's servers with no NATS (prepare_natsfree_apply): the fill's row on dispatch as one word
-# (done, paused or filling; public.meaning_vectors_fill's singleton row, whose done
-# store.ReadMeaningVectorsFillDone reads at INFRA-7302's head), read every PREPARE_FILL_POLL_SECONDS
+# (done, paused or filling; public.meaning_vectors_fill's singleton row, whose done column the
+# server reads as the fill's end), read every PREPARE_FILL_POLL_SECONDS
 # for at most PREPARE_FILL_SECONDS (prepare's --graph-build-timeout) while dispatch-fill fills it;
 # and how many hours on the sweeper deletes the 1x clone, PART-m1, which prepare deletes once its
 # count is done. --graph-build-timeout's default is the most a fill or a meaning-graph build at ten
@@ -1401,10 +1680,26 @@ SCRATCH_SQL_IMAGE="" SCRATCH_TOOL_CONFIGMAP="" SCRATCH_TOOL_KEY="" SCRATCH_PREFI
 # The settings every shape run keeps at Cloud SQL's default, so the shapes compare at the defaults
 # each tier sets: prepare and shape refuse a --flag of either.
 SCRATCH_DEFAULT_FLAGS=" shared_buffers effective_cache_size "
+# cluster.sh catalog (manifests/catalog.yaml): the bound on its Job, which loadgen catalog-fetch's
+# read of every page of the Catalog's SKU list fits in, and how often cluster.sh reads the Job.
+CATALOG_SECONDS=900
+CATALOG_POLL_SECONDS=5
+# cluster.sh recall (manifests/recall.yaml): how often cluster.sh reads the Job, how many of the
+# log's last lines recall.json keeps, and how long the pod of a --check-binary check waits for its
+# binary before it ends without running it, should the cluster.sh that copies it in have gone.
+RECALL_POLL_SECONDS=5
+RECALL_TAIL_LINES=200
+RECALL_COPY_WAIT_SECONDS=900
 # shape --prewarm: the steps it takes, and how long a step's poll of a fresh connection to the
 # restarted instance goes on before the step stops the run.
 PREWARM_KINDS=" restart stop "
 PREWARM_READY_SECONDS=1800
+# shape --prewarm: how often a running prewarm step looks for its yield file (and the step past 60
+# minutes for its other ends: the graph wait's end, the store watch's cut and the instance's life),
+# and how long before --delete-after the instance's life ends the step past 60 minutes: the step's
+# after-work, the run's record, down and the clone's delete fit in that margin.
+SHAPE_PREWARM_POLL_SECONDS=10
+SHAPE_PAST_60_LIFE_MARGIN_SECONDS=1800
 # The graph wait before a shape run's measured replay and each headroom step: loadgen graph-walkable
 # polls every SHAPE_GRAPH_INTERVAL until the clone's meaning graphs are walkable, reading the
 # Dispatch pods' prewarm lines streamed into the step's prewarm-log.txt (-stall-log), and gives up
@@ -1413,12 +1708,15 @@ PREWARM_READY_SECONDS=1800
 # start (exit 3, late); exit 4 is a stall log it cannot read. The runner's exec of it is bounded by
 # the deadline, or for a headroom step's wait, which has none, by SHAPE_GRAPH_NO_DEADLINE_SECONDS,
 # and SHAPE_GRAPH_EXEC_MARGIN seconds more. --prewarm-log-pattern's default is the text every line
-# of Dispatch's meaning-vector prewarm holds, its pass's start and end lines and, at INFRA-7302's
-# head, its session reads' lines; the readers of the log skip any other line it lets in.
+# of Dispatch's meaning-vector prewarm holds, its pass's start and end lines and its session reads'
+# lines; the readers of the log skip any other line it lets in.
 SHAPE_GRAPH_INTERVAL=5s
 SHAPE_GRAPH_STALL_AFTER=30m
 SHAPE_GRAPH_EXEC_MARGIN=600 SHAPE_GRAPH_NO_DEADLINE_SECONDS=86400
 PREWARM_LOG_PATTERN_DEFAULT='meaning vector'
+# --graph-bound's form, graph-walkable's -bound: KIND>N or KIND>=N. Which kinds a build bounds is
+# graph-walkable's to judge, against the catalog it reads, so cluster.sh holds no list of them.
+GRAPH_BOUND_RE='^[a-z_]+>=?[0-9]+$'
 # --dispatch-env NAME=VALUE: the pairs (prepare, shape, up and tenfold; state.json dispatch_env) set
 # on every Dispatch Deployment of the run before it serves (dispatch_env_set); DISPATCH_ENV_JSON is
 # the command's pairs as one JSON object, which up_run records.
@@ -1428,13 +1726,24 @@ DISPATCH_ENV_JSON='{}'
 # request lines is above it already misses the limit, so its prewarm steps, which measure the time
 # until the p95 is back within it, are skipped.
 SHAPE_SEARCH_P95_MAX_S=1
-# The neighbour load (shape --neighbour-profile): the calibration loadgen neighbour-drive runs on
-# each script before its schedule (its -calibration default), the line its log prints once the
-# schedule starts, how long the replay waits for that line, and how long the driver gets to write
-# neighbour.json after its SIGTERM.
-NEIGHBOUR_CALIBRATION_SECONDS=15
+# The measured replay's warm-up at the ten-times rate: at least SHAPE_WARMUP_MIN_SECONDS, and on a
+# shape with the data cache on until the cache grows by under 1% in 10 minutes, for at most
+# SHAPE_CACHE_WARMUP_SECONDS. The run's Job has no Google identity and so reads no Cloud Monitoring
+# series: the campaign in the issue pod watches the cache's growth and, once it holds, touches
+# SHAPE_WARMUP_END_FILE in the runner, at which loadgen run and loadgen neighbour-drive end their
+# warm-up (-warmup-end-file), once --warmup has passed.
+SHAPE_WARMUP_MIN_SECONDS=1800
+SHAPE_CACHE_WARMUP_SECONDS=7200
+SHAPE_WARMUP_END_FILE=/work/steps/shape/warmup-done
+# The neighbour load's connections to each test-owned database (shape --neighbour-conns,
+# neighbour-drive -conns), whose calls in flight are 4 times that.
+NEIGHBOUR_CONNS_DEFAULT=64
+# The neighbour load (shape --neighbour-profile): the line loadgen neighbour-drive's log prints once
+# its schedule starts, how long the replay waits for that line, how long the schedule runs past the
+# measured window, and how long the driver gets to write neighbour.json after its SIGTERM.
 NEIGHBOUR_DRIVING_LINE='neighbour-drive: driving '
 NEIGHBOUR_START_SECONDS=600
+NEIGHBOUR_AFTER_SECONDS=120
 NEIGHBOUR_STOP_SECONDS=120
 # The counts of documents, comments and asks created on or before 2026-12-01 that a read of
 # production gave through the read-only login at 2026-12-18T20:07Z: tenfold's
@@ -1455,7 +1764,7 @@ DISPATCH_CPU_DEFAULT=16
 # server refuses a size for either on the Deployment of api,rooms; up refuses it first.
 # loadtest's TestClusterShSizesEachPoolOfThePoolTable holds both lists to the pool table in its
 # sizing_test.go (dispatchPoolTable).
-DISPATCH_WORKER=dispatch-worker
+DISPATCH_WORKER=${P}dispatch-worker
 POOL_SETTINGS=(DISPATCH_POOL_SIZE_SHARED DISPATCH_POOL_SIZE_ROOMS DISPATCH_POOL_SIZE_ROOM_APPENDS DISPATCH_POOL_SIZE_COMPACTION
   DISPATCH_POOL_SIZE_EVENT_HORIZON DISPATCH_POOL_SIZE_OUTBOX DISPATCH_POOL_SIZE_TEXT_TREES DISPATCH_POOL_SIZE_LEASES)
 POOL_SETTINGS_JSON="[$(printf '"%s",' "${POOL_SETTINGS[@]}")"
@@ -1612,8 +1921,9 @@ REPLAY_LOG_SEEN=" "
 # (instance.json); none outside shape.
 REPLAY_STEP_FILES=()
 # A shape run's --neighbour-profile while its measured replay runs, which loadgen neighbour-drive
-# drives beside it (replay_neighbour_start); empty for any other replay.
-REPLAY_NEIGHBOUR_PROFILE=""
+# drives beside it (replay_neighbour_start) on REPLAY_NEIGHBOUR_CONNS connections to each test-owned
+# database (--neighbour-conns, empty for an alone run); empty for any other replay.
+REPLAY_NEIGHBOUR_PROFILE="" REPLAY_NEIGHBOUR_CONNS=""
 # A shape run's measured replay and headroom steps start only once loadgen graph-walkable finds the
 # clone's meaning graphs walkable (replay_graphs_warm): REPLAY_GRAPHS_WARM is deadline for the
 # measured replay, whose wait also ends at the dump's snapshot plus 24 hours, stall for a headroom
@@ -1627,27 +1937,59 @@ REPLAY_GRAPHS_WARM="" REPLAY_VOID=""
 # prewarm-rate exit; PREWARM_STREAM_PIDS the followers streaming the Dispatch pods' prewarm lines.
 REPLAY_LATE="" SHAPE_LATE='{"late": false}' SHAPE_DUMP_SNAPSHOT="" SHAPE_DUMP_DEADLINE_S=0 SHAPE_PREWARM_RATES='{}' PREWARM_STREAM_PIDS=()
 SHAPE_LATE_NOTE="the shape's own prewarm wait would have started the run after the dump turned 24 hours old: the run is late, and the campaign's late-run rule decides whether its shape stops or the run moves to the next dump"
-# shape --graph-bound N (every graph-walkable call's -bound; empty for graph-walkable's default) and
-# --prewarm-log-pattern (PREWARM_LOG_PATTERN_DEFAULT unless given).
-SHAPE_GRAPH_BOUND="" SHAPE_PREWARM_LOG_PATTERN=""
-# shape --base-build: the run is the base's control on a build of main, which has no meaning-vector
+# --graph-bound KIND>N|KIND>=N, each as given (GRAPH_BOUNDS, graph_bound_split), every
+# graph-walkable call's and pg-statements -meaning-graphs' -bound; and shape's --prewarm-log-pattern
+# (PREWARM_LOG_PATTERN_DEFAULT unless given).
+GRAPH_BOUNDS=() SHAPE_PREWARM_LOG_PATTERN=""
+# shape's measured warm-up: --warmup's seconds (SHAPE_WARMUP_S); whether the shape's flags turn the
+# data cache on (--data-cache, SHAPE_CACHE_PLANNED), which sizes the hub's claims; and whether the
+# clone has it on (SHAPE_CACHE_ON, shape_warmup_plan). REPLAY_WARMUP_MIN and REPLAY_WARMUP_END_FILE
+# are the measured replay's -warmup-min and -warmup-end-file, given to its loadgen run and its
+# neighbour load where the cache is on, empty otherwise. SCRATCH_SETTINGS is scratch_settings' record
+# of the database's settings and extensions, and SCRATCH_TRACK_IO scratch_track_io's of the instance's
+# track_io_timing flag.
+SHAPE_WARMUP_S=0 SHAPE_CACHE_PLANNED="" SHAPE_CACHE_ON="" REPLAY_WARMUP_MIN="" REPLAY_WARMUP_END_FILE="" SCRATCH_SETTINGS=null SCRATCH_TRACK_IO=null
+# shape --base-build: the run is the base's control on a build of main, whose build has no meaning-vector
 # reach, prewarm or degraded mark, so its replays run no graph wait, read no meaning graphs
 # (pg-statements without -meaning-graphs) and are judged as the base's (judge-input -base-build);
 # empty for any other replay. SHAPE_BASE_BUILD_NOTE is the sentence shape.json records with it.
 REPLAY_BASE_BUILD=""
 SHAPE_BASE_BUILD_NOTE="the base's build has no meaning-vector reach, prewarm or degraded mark"
-# The epoch second at which the replay running now ends its window (its warm-up and window from the
-# start of its loadgen run), which a prewarm step's graph wait is bounded by; REPLAY_STARTED_AT is the
-# time its loadgen run was started, which shape's run.json records for the measured replay.
-REPLAY_WINDOW_END_S=0 REPLAY_STARTED_AT=""
+# The epoch second the replay running now started its loadgen run, and the window it measures: as
+# planned from its warm-up and window when it starts, then, once its meta.json in the runner holds
+# the window loadgen run writes as the window opens (replay_window_read), that window, which a
+# warm-up that ends at a file (REPLAY_WARMUP_END_FILE) opens at its own time. The timed arms inside
+# the window fire from its start, and a prewarm step's graph wait is bounded by its end.
+# REPLAY_STARTED_AT is the time its loadgen run was started, which shape's run.json records for the
+# measured replay. REPLAY_WINDOW_POLL_SECONDS is how often a wait for the window reads meta.json.
+REPLAY_START_S=0 REPLAY_WINDOW_START_S=0 REPLAY_WINDOW_END_S=0 REPLAY_STARTED_AT="" REPLAY_WINDOW_POLL_SECONDS=10
 # A shape run's prewarm step id (restart, stop, restart-2, ...; shape_prewarm_opts) that the replay
 # running now fires at its offset, PREWARM_AT seconds into it (replay_arm_prewarm); empty for any
-# other replay. The arm leaves the tool's request time and the ready time in PREWARM_REQUESTED_AT and
-# PREWARM_READY_AT. PREWARM_KIND and PREWARM_SETTING map each step id to its kind and its server
-# setting NAME=VALUE (or nothing); PREWARM_SET_PAIR is the setting the running step set on Dispatch
+# other replay. The arm leaves the tool's request time, the time the instance accepted connections
+# again and the ready time in PREWARM_REQUESTED_AT, PREWARM_ACCEPTING_AT and
+# PREWARM_READY_AT. PREWARM_KIND, PREWARM_SETTING and PREWARM_ITEM map each step id to its kind, its
+# server settings NAME=VALUE joined by commas (or nothing) and the step as --prewarm gave it;
+# PREWARM_SET holds the settings the running step set on Dispatch, joined by commas
 # (shape_prewarm_setting), which every roll keeps (dispatch_env_set).
-PREWARM_STEP="" PREWARM_AT=0 PREWARM_REQUESTED_AT="" PREWARM_READY_AT="" PREWARM_STEPS_JSON='[]' PREWARM_SET_PAIR=""
-declare -A PREWARM_KIND=() PREWARM_SETTING=()
+# PREWARM_YIELD_AT and PREWARM_FIX_ROOM_AT are when the running prewarm step saw its yield file or its
+# fix-room file (prewarm_yielded), each empty while it has not, PREWARM_CUT_WHY the reason a cut
+# gives the later steps' skip (prewarm_cut_record), and PREWARM_WRC the exit of its graph wait after
+# the ready time (prewarm_graph_wait) where it is not the step past 60 minutes.
+PREWARM_STEP="" PREWARM_AT=0 PREWARM_REQUESTED_AT="" PREWARM_ACCEPTING_AT="" PREWARM_READY_AT="" PREWARM_STEPS_JSON='[]' PREWARM_SET=""
+PREWARM_YIELD_AT="" PREWARM_FIX_ROOM_AT="" PREWARM_CUT_WHY="" PREWARM_WRC=""
+declare -A PREWARM_KIND=() PREWARM_SETTING=() PREWARM_ITEM=()
+# shape --prewarm-past-60 ID: the prewarm step that runs past --prewarm-duration until the
+# prewarm's end (SHAPE_PAST_60, empty for none), --prewarm-past-60-size's seconds, which size the
+# hub's claims where no --hub-claim-bytes does (--prewarm-duration's with it and no size), and --prewarm-scope-bytes. SHAPE_PAST_60_LIFE_END is the epoch second the instance's
+# life ends that step and SHAPE_PAST_60_DURATION its window at the most (shape_past_60_plan);
+# SHAPE_PAST_60_ENDED is how it ended, SHAPE_PAST_60_AT when, and SHAPE_PAST_60_WRC its graph wait's
+# exit (shape_past_60_watch). While it runs the replay's loadgen run ends its window at
+# REPLAY_WINDOW_END_FILE, empty for every other replay.
+SHAPE_PAST_60="" SHAPE_PAST_60_SIZE_SECONDS=0 SHAPE_SCOPE_BYTES=0 SHAPE_PAST_60_LIFE_END=0 SHAPE_PAST_60_DURATION=""
+SHAPE_PAST_60_ENDED="" SHAPE_PAST_60_AT="" SHAPE_PAST_60_WRC=null REPLAY_WINDOW_END_FILE=""
+# shape --pause-after-measured: --pause-max's seconds and the pause's record (shape_pause), null
+# without the flag; and the hub claims' sizing shape.json records (SHAPE_HUB_CLAIM).
+SHAPE_PAUSE_MAX_SECONDS=0 SHAPE_PAUSE=null SHAPE_PAUSE_POLL_SECONDS=10 SHAPE_HUB_CLAIM=null
 declare -A REPLAY_POD_DEPLOYMENT=() REPLAY_POD_ADDRESS=()
 # The values a render of manifests/dispatch.yaml or dispatch-migrate.yaml takes over
 # manifest_values' (apply_manifest: the Deployment of layout split it renders, a roll's replicas).
@@ -1724,7 +2066,7 @@ TYPING_STEP=()
 # DRIVE_POLL_SECONDS, and every DRIVE_STOP_POLL_SECONDS once the drive has been sent SIGTERM.
 # GCP_PROJECT_URL is the metadata server's answer for this pod's GCP project, whose Cloud Logging
 # open-docs-series reads the copy's access lines from.
-DRIVE_JOB=drive
+DRIVE_JOB=${P}drive
 DRIVE_MIX=$here/../open-docs-2026-11-30.json
 DRIVE_MIX_POD=/work/open-docs-2026-11-30.json
 DRIVE_PROJECT=LGD
@@ -1830,7 +2172,7 @@ valid() {
     repo) re='^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$' ;;
     image) re='^[a-z0-9.-]+\.[a-z]+(:[0-9]+)?/[a-z0-9._/-]+@sha256:[0-9a-f]{64}$' ;;
     hex) re='^[0-9a-f]{32,128}$' ;;
-    issuer) [[ ${NS:-} =~ ^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$ && $2 == "http://oidc-issuer.$NS.svc:8080" ]]; return ;;
+    issuer) [[ ${NS:-} =~ ^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$ && $2 == "http://${P}oidc-issuer.$NS.svc:8080" ]]; return ;;
     b64url256) re='^[A-Za-z0-9_-]{43}$' ;;
     jwt) re='^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$' ;;
     cpu) re='^[1-9][0-9]?$' ;;
@@ -1875,6 +2217,10 @@ valid() {
     # [/usr/local/bin/envoy-dispatch, migrate] or [/bin/sh, -ec]); render_manifest fills
     # __DISPATCH_COMMAND__ and the migrate Job's __MIGRATE_COMMAND__ with the database shape's.
     command) re='^\[[-/A-Za-z0-9, ._]+\]$' ;;
+    # An environment variable's name, and what the recall check's pod runs: the test binary
+    # cluster.sh copies into its /work/check, or the ConfigMap's script with bash.
+    env_name) re='^[A-Za-z_][A-Za-z0-9_]*$' ;;
+    recall_exec) re='^(/work/check/recall\.test|bash /etc/recall/[-._A-Za-z0-9]+)$' ;;
     dispatch_memory) re='^([1-9]|[1-8][0-9]|9[0-6])Gi$' ;;
     drive_deadline) re='^[1-9][0-9]{0,6}$' ;;
     multiple) re='^([1-9][0-9]?|100)$' ;;
@@ -1910,7 +2256,7 @@ valid() {
     words) re='^[^[:space:]"\\|&[:cntrl:]][^"\\|&[:cntrl:]]{0,199}$' ;;
     # The merge window under --github-fake: its worker, the stand-in's Service alone, and its
     # merge bot's modes and group sizes, owner/name=<value> entries.
-    worker_url) [[ ${NS:-} =~ ^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$ && $2 == "http://stub-merge-window.$NS.svc:$STUB_MERGE_WINDOW_PORT" ]]; return ;;
+    worker_url) [[ ${NS:-} =~ ^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$ && $2 == "http://${P}stub-merge-window.$NS.svc:$STUB_MERGE_WINDOW_PORT" ]]; return ;;
     bot_modes) re='^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+=(off|print|stage|drain|land)(,[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+=(off|print|stage|drain|land))*$' ;;
     bot_sizes) re='^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+=[1-9][0-9]{0,9}(,[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+=[1-9][0-9]{0,9})*$' ;;
     cancels) re='^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/[A-Za-z0-9_][A-Za-z0-9_.-]*\.ya?ml(,[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/[A-Za-z0-9_][A-Za-z0-9_.-]*\.ya?ml)*$' ;;
@@ -1918,7 +2264,7 @@ valid() {
     # project key bound to the Legion stand-in's Service alone.
     legion_urls)
       [[ ${NS:-} =~ ^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$ ]] || return 1
-      re="^[A-Z][A-Z0-9]{1,9}=http://stub-legion\\.$NS\\.svc:$STUB_LEGION_PORT(,[A-Z][A-Z0-9]{1,9}=http://stub-legion\\.$NS\\.svc:$STUB_LEGION_PORT)*\$"
+      re="^[A-Z][A-Z0-9]{1,9}=http://${P}stub-legion\\.$NS\\.svc:$STUB_LEGION_PORT(,[A-Z][A-Z0-9]{1,9}=http://${P}stub-legion\\.$NS\\.svc:$STUB_LEGION_PORT)*\$"
       ;;
     *) die "valid: no kind $1" ;;
   esac
@@ -2140,9 +2486,12 @@ declare -A PLACEHOLDER_KIND=(
   [OIDC_KEY_ID]=b64url256 [OIDC_KEY_X]=b64url256 [OIDC_KEY_Y]=b64url256 [OMP_SESSION]=label_value
   [DSN_HOST]=dsn_host [DSN_PORT]=port [DSN_LOGIN_SECRET]=pod [DSN_SSLMODE]=sslmode [DSN_INSTANCE]=pod
   [DSN_DBNAME]=dbname [DATABASE_URL_KEY]=secret_key [PG_COMPUTE_CLASS]=label_value
-  [RESTORE_SERVICE_ACCOUNT]=pod [RESTORE_DEADLINE]=restore_deadline [DUMP_BUCKET]=bucket [DUMP_PREFIX]=dump_prefix
+  [RESTORE_SERVICE_ACCOUNT]=pod [RESTORE_DEADLINE]=restore_deadline [RUNNER_DEADLINE]=restore_deadline [DUMP_BUCKET]=bucket [DUMP_PREFIX]=dump_prefix
   [SCRATCH_SQL_JOB]=pod [SCRATCH_SQL_RUN]=run [SCRATCH_SQL_IMAGE]=image [SCRATCH_SQL_ARGS]=scratch_args
   [SCRATCH_SQL_DEADLINE]=restore_deadline [SCRATCH_SQL_WAIT]=restore_deadline [SCRATCH_SQL_CONFIGMAP]=pod [SCRATCH_SQL_KEY]=secret_key
+  [CATALOG_JOB]=pod [CATALOG_IMAGE]=image [CATALOG_DEADLINE]=restore_deadline
+  [RECALL_JOB]=pod [RECALL_IMAGE]=image [RECALL_DEADLINE]=restore_deadline [RECALL_CONFIGMAP]=pod
+  [RECALL_DSN_ENV]=env_name [RECALL_COPY_WAIT]=seconds [RECALL_EXEC]=recall_exec
   [DISPATCH_NAME]=pod [DISPATCH_ROLE]=pod [DISPATCH_BUILD]=label_value [DISPATCH_COMMAND]=command [MIGRATE_COMMAND]=command
   [DISPATCH_MEMORY]=dispatch_memory [DRIVE_DEADLINE]=drive_deadline
   [GITHUB_FAKE_IMAGE]=image [GITHUB_FAKE_LATENCY]=latency [GITHUB_FAKE_REPOS]=repos
@@ -2152,7 +2501,7 @@ declare -A PLACEHOLDER_KIND=(
   [GRACE_SECONDS]=seconds [PRESTOP_SECONDS]=seconds [MIGRATE_NAME]=pod [MIGRATE_DEADLINE]=migrate_deadline
   [STUB_EMBED_KEY]=hex [STUB_MERGE_WINDOW_ANSWER_TIME]=answer_time [STUB_MERGE_WINDOW_NO_RECORD]=words [STUB_CHAT_KEY]=hex [STUB_BROKER_KEY]=hex [GITHUB_WEBHOOK_SECRET]=hex
   [MERGE_WINDOW_REPOS]=repos [MERGE_WINDOW_WORKER_URL]=worker_url [MERGE_BOT_MODES]=bot_modes [MERGE_BOT_GROUP_SIZES]=bot_sizes
-  [SIGN_IN_CLIENT_SECRET]=hex [SIGN_IN_ISSUER_IP]=ip
+  [SIGN_IN_CLIENT_SECRET]=hex [SIGN_IN_ISSUER_IP]=ip [FILE_STORE_IP]=ip
   [MERGE_GROUP_CANCELS]=cancels [CANCEL_APP_CLIENT_ID]=app_client_id [CANCEL_APP_PEM_B64]=pem_b64
   [LEGION_STATE_TOKEN_URLS]=legion_urls
 )
@@ -2227,6 +2576,7 @@ render_manifest() {
     [[ $LABEL_PLACEHOLDERS != *" $key "* ]] || value=\"$value\"
     script+="s|__${key}__|${value}|g"$'\n'
   done
+  script+="s|__P__|${P}|g"$'\n'
   out=$(sed -f - "$file" <<<"$script") || die "render: filling $file's placeholders failed"
   left=$(grep -o '__[A-Z][A-Z0-9_]*__' <<<"$out" | sort -u | tr '\n' ' ' || true)
   [ -z "$left" ] || die "render: $file still holds ${left% } once filled"
@@ -2267,7 +2617,7 @@ deployments_jq() {
 manifest_values() {
   # shellcheck disable=SC2016 # $grace and $prestop are jq's variables
   deployments_jq '"NAMESPACE=\(.namespace)", "RUN_ID=\(.run)", "STORAGE_CLASS=\(.storage_class)", "OIDC_ISSUER=\(.oidc_issuer)",
-    (deployments[0] | dispatch_values), "DISPATCH_SERVICE=dispatch", "DISPATCH_ROLE=dispatch", "DISPATCH_BUILD=", "DISPATCH_REPLICAS=0",
+    (deployments[0] | dispatch_values), "DISPATCH_SERVICE=\($p)dispatch", "DISPATCH_ROLE=dispatch", "DISPATCH_BUILD=", "DISPATCH_REPLICAS=0",
     "DISPATCH_COMMAND=\(if .database == "cloudsql" then "[/bin/sh, -ec]" else "[/usr/local/bin/envoy-dispatch]" end)",
     "MIGRATE_COMMAND=\(if .database == "cloudsql" then "[/bin/sh, -ec]" else "[/usr/local/bin/envoy-dispatch, migrate]" end)",
     "DISPATCH_MIGRATE_STEP=\(if .migrate_step == true then "on" else "" end)",
@@ -2277,7 +2627,7 @@ manifest_values() {
     "PG_IMAGE=\(.images.postgres)", "SOCAT_IMAGE=\(.images.socat)", "RUNNER_IMAGE=\(.images.runner)",
     "PG_TIER=\(.postgres.tier)", "PG_CPU=\(.postgres.cpu)", "PG_MEMORY=\(.postgres.memory)",
     "PG_VOLUME=\(.postgres.volume)", "PG_COMPUTE_CLASS=\(.postgres.compute_class // "")",
-    "NATS_CLAIM=\(.hub_claim_gi // $hub_claim_default)Gi",
+    "NATS_CLAIM=\(.hub_claim_gi // $hub_claim_default)Gi", "RUNNER_DEADLINE=\(.runner_deadline_seconds // $runner_deadline)",
     "PG_MAX_CONNECTIONS=\(.postgres.settings.max_connections)",
     "PG_SHARED_BUFFERS=\(.postgres.settings.shared_buffers)",
     "PG_EFFECTIVE_CACHE_SIZE=\(.postgres.settings.effective_cache_size)",
@@ -2302,7 +2652,7 @@ manifest_values() {
        "GITHUB_WEBHOOK_SECRET=\(.secrets.github_webhook_secret)",
        (if .github_fake.repos != null then "GITHUB_FAKE_REPOS=\(.github_fake.repos)" else empty end),
        "MERGE_WINDOW_REPOS=\(.github_fake.merge_window.repos // "")",
-       "MERGE_WINDOW_WORKER_URL=\(if (.github_fake.merge_window.repos // "") == "" then "" else "http://stub-merge-window.\(.namespace).svc:\($stub_port)" end)",
+       "MERGE_WINDOW_WORKER_URL=\(if (.github_fake.merge_window.repos // "") == "" then "" else "http://\($p)stub-merge-window.\(.namespace).svc:\($stub_port)" end)",
        "MERGE_BOT_MODES=\(.github_fake.merge_window.bot_modes // "")", "MERGE_BOT_GROUP_SIZES=\(.github_fake.merge_window.bot_group_sizes // "")",
        "MERGE_GROUP_CANCELS=\(.github_fake.merge_group_cancels // "")",
        "CANCEL_APP_CLIENT_ID=\(.github_fake.cancel_client_id)", "CANCEL_APP_PEM_B64=\(.secrets.cancel_app_pem_b64)",
@@ -2312,12 +2662,14 @@ manifest_values() {
         else empty end)
      else empty end),
     "STUB_CHAT_KEY=\(.secrets.stub_chat_token)", "STUB_BROKER_KEY=\(.secrets.stub_broker_token)",
-    "LEGION_STATE_TOKEN_URLS=\(.namespace as $ns | [(.stub_legion_projects // [])[] | "\(.project)=http://stub-legion.\($ns).svc:\($legion_port)"] | join(","))",
+    "LEGION_STATE_TOKEN_URLS=\(.namespace as $ns | [(.stub_legion_projects // [])[] | "\(.project)=http://\($p)stub-legion.\($ns).svc:\($legion_port)"] | join(","))",
     (if .secrets.sign_in_client_secret != null then "SIGN_IN_CLIENT_SECRET=" + .secrets.sign_in_client_secret else empty end),
     (if .sign_in_issuer_ip != null then "SIGN_IN_ISSUER_IP=\(.sign_in_issuer_ip)" else empty end),
+    (if .file_store_ip != null then "FILE_STORE_IP=\(.file_store_ip)" else empty end),
     (if .stub_embed != null then "STUB_EMBED_KEY=\(.secrets.stub_embed_key)" else empty end)' \
     --arg grace "$GRACE_SECONDS_DEFAULT" --arg prestop "$PRESTOP_SECONDS_DEFAULT" --arg stub_port "$STUB_MERGE_WINDOW_PORT" \
-    --arg mw_sample "$STUB_MERGE_WINDOW_SAMPLE_PATH" --arg legion_port "$STUB_LEGION_PORT" --arg hub_claim_default "$HUB_CLAIM_DEFAULT_GI"
+    --arg mw_sample "$STUB_MERGE_WINDOW_SAMPLE_PATH" --arg legion_port "$STUB_LEGION_PORT" --arg hub_claim_default "$HUB_CLAIM_DEFAULT_GI" --arg p "$P" \
+    --arg runner_deadline "$RUNNER_DEADLINE_SECONDS"
 }
 
 # require_own_issuer: refuse, before anything changes, a run whose state.json a cluster.sh from
@@ -2570,11 +2922,11 @@ endpoints() {
   JOB_SECRETS=$RUNNER_SECRETS/$1.$(random_hex 8)
   [[ $JOB_SECRETS =~ ^/work/secrets/[A-Za-z0-9._-]+$ ]] || die "the runner job name '$1' is not letters, digits, '.', '_' and '-' alone"
   ENDPOINTS=(
-    -url "http://dispatch.$NS.svc:8766" -token-file "$JOB_SECRETS/dispatch-token"
-    -listener "http://listener.$NS.svc:9020" -listener-token-file "$JOB_SECRETS/listener-token"
-    -nats "nats://nats.$NS.svc:4222" -nats-mon "http://nats-0.nats-headless.$NS.svc:8222"
-    -pprof "http://dispatch-pprof.$NS.svc:6061" -metrics "http://dispatch.$NS.svc:8766"
-    -pg-file "$JOB_SECRETS/pg-url" -nats-server-name nats-0
+    -url "http://${P}dispatch.$NS.svc:8766" -token-file "$JOB_SECRETS/dispatch-token"
+    -listener "http://${P}listener.$NS.svc:9020" -listener-token-file "$JOB_SECRETS/listener-token"
+    -nats "nats://${P}nats.$NS.svc:4222" -nats-mon "http://${P}nats-0.${P}nats-headless.$NS.svc:8222"
+    -pprof "http://${P}dispatch-pprof.$NS.svc:6061" -metrics "http://${P}dispatch.$NS.svc:8766"
+    -pg-file "$JOB_SECRETS/pg-url" -nats-server-name "${P}nats-0"
   )
 }
 
@@ -2917,7 +3269,7 @@ role_target() {
     dispatch) T_ROLE=dispatch T_CONTAINER=envoy-dispatch ;;
     pprof) T_ROLE=dispatch T_CONTAINER=pprof ;;
     postgres) T_ROLE=postgres T_CONTAINER=postgres ;;
-    nats-[0-2]) T_ROLE=nats T_CONTAINER=nats T_POD=$1 ;;
+    nats-[0-2]) T_ROLE=nats T_CONTAINER=nats T_POD=$P$1 ;;
     listener) T_ROLE=listener T_CONTAINER=envoy-listener ;;
     runner) T_ROLE=runner T_CONTAINER=runner ;;
     drive) T_ROLE=drive T_CONTAINER=drive ;;
@@ -3080,7 +3432,7 @@ cmd__sampler() {
       *) sample_role_loop "$role" "$RUN_DIR/cgroup.jsonl" & ;;
     esac
   done
-  hub_store_watch "$RUN_DIR/$HUB_STORE_READINGS" &
+  hub_store_watch "$RUN_DIR/$HUB_STORE_READINGS" "$RUN_DIR/$HUB_STREAM_READINGS" &
   sampler_wait
 }
 
@@ -3395,7 +3747,7 @@ pg_disk_watch_stop() {
 # --output. When the read or its parse fails it prints why, in one line, and returns 1.
 hub_store_read() {
   local out rc=0 kib size used
-  out=$(kube_read exec "$1" -c nats -- df -Pk "$HUB_DATA_MOUNT" 2>&1) || rc=$?
+  out=$(kube_read exec "$P$1" -c nats -- df -Pk "$HUB_DATA_MOUNT" 2>&1) || rc=$?
   if ((rc != 0)); then
     printf 'df of %s in %s failed (exit %s): %s\n' "$HUB_DATA_MOUNT" "$1" "$rc" "$(tr '\n' ' ' <<<"$out")"
     return 1
@@ -3426,27 +3778,64 @@ hub_store_poll() {
   done
 }
 
-# hub_store_watch FILE: hub_store_poll into FILE every HUB_STORE_POLL_SECONDS, a loop of the
-# sampler, which ends it with the run; a poll that fails ends no watch.
+# hub_store_watch FILE [STREAMS]: hub_store_poll into FILE every HUB_STORE_POLL_SECONDS, a loop of the
+# sampler, which ends it with the run; with STREAMS, at the first poll and every
+# HUB_STREAM_EVERY_POLLS polls after it, hub_stream_poll into STREAMS too. A poll that fails ends no
+# watch.
 hub_store_watch() {
+  local polls=0
   while :; do
     hub_store_poll "$1" || true
+    [ -z "${2:-}" ] || ((polls % HUB_STREAM_EVERY_POLLS)) || hub_stream_poll "$2" || true
+    polls=$((polls + 1))
     sleep "$HUB_STORE_POLL_SECONDS"
   done
+}
+
+# hub_stream_poll FILE: each JetStream stream's stored bytes (nats stream info's state.bytes, which
+# hold no message its retention dropped: an acknowledged one of a work queue, a KV bucket's
+# revisions past its history) and its limit (config.max_bytes, -1 for none, and config.discard, old
+# or new), read in one exec of the run's nats-box, into FILE, one JSON object a line, {at, stream,
+# replicas, bytes, max_bytes, discard}. A read that fails writes nothing and returns 1.
+hub_stream_poll() {
+  local pod out at
+  pod=$(find_pod nats-box) && [ -n "$pod" ] || return 1
+  at=$(utc_now)
+  # shellcheck disable=SC2016 # $1 and $s are the nats-box's sh's
+  out=$(kube_read exec "$pod" -c nats-box -- sh -c 'for s in $(nats --server "$1" stream ls --names); do nats --server "$1" stream info "$s" --json; done' \
+    sh "nats://${P}nats.$NS.svc:4222") || return 1
+  # shellcheck disable=SC2016 # $at is jq's variable
+  jq -c --arg at "$at" '{at: $at, stream: .config.name, replicas: .config.num_replicas, bytes: .state.bytes, max_bytes: .config.max_bytes,
+    discard: .config.discard}' <<<"$out" >>"$1"
+}
+
+# hub_max_file_store: the hub's JetStream max_file_store in bytes, as its first pod's monitoring
+# endpoint gives it (/varz jetstream.config.max_storage), read in its nats container; null where the
+# read fails.
+hub_max_file_store() {
+  kube_read exec "$P${HUB_PODS[0]}" -c nats -- wget -qO- "http://127.0.0.1:$HUB_MONITOR_PORT/varz" 2>/dev/null |
+    jq -e '.jetstream.config.max_storage | numbers' 2>/dev/null || echo null
 }
 
 # hub_store_stop POD SIZE USED: the run stopped once, naming POD, its use and its claim: the stop's
 # sentence into the run's HUB_STORE_STOP, which each command it stops says on its way out
 # (exit_on_signal); a TERM to each live command of the run, as run_command_alive tells them; and a
 # TERM to each runner job that has recorded no exit status, each through runner_stop's read of the
-# lock, so no load the run started goes on writing into the hub. A later reading past the line
-# does nothing more.
+# lock, so no load the run started goes on writing into the hub. While HUB_STORE_CUT_STEP names
+# shape's step past 60 minutes, the watch cuts that step instead: its sentence into HUB_STORE_CUT,
+# which the step reads as its end (shape_past_60_watch), and nothing is stopped, since that step's
+# --prewarm-past-60-size sized the claims and no step runs after a cut. A later reading past the
+# line does nothing more.
 hub_store_stop() {
-  local pod=$1 size=$2 used=$3 f pid jobs job guard
-  [ ! -e "$RUN_DIR/$HUB_STORE_STOP" ] || return 0
-  printf "the hub's store watch stopped run %s: %s's claim holds %s of its %s (%s%%), past the %s%% stop line\n" \
-    "$RUN" "$pod" "$(pg_disk_gib "$used")" "$(pg_disk_gib "$size")" \
-    "$(awk -v u="$used" -v s="$size" 'BEGIN { printf "%.1f", u * 100 / s }')" "$HUB_STORE_STOP_PCT" >"$RUN_DIR/$HUB_STORE_STOP"
+  local pod=$1 size=$2 used=$3 f pid jobs job guard held
+  [ ! -e "$RUN_DIR/$HUB_STORE_STOP" ] && [ ! -e "$RUN_DIR/$HUB_STORE_CUT" ] || return 0
+  held="$pod's claim holds $(pg_disk_gib "$used") of its $(pg_disk_gib "$size") ($(awk -v u="$used" -v s="$size" 'BEGIN { printf "%.1f", u * 100 / s }')%), past the $HUB_STORE_STOP_PCT% stop line"
+  if [ -s "$RUN_DIR/$HUB_STORE_CUT_STEP" ]; then
+    printf "the hub's store watch cut the step %s of run %s: %s\n" "$(<"$RUN_DIR/$HUB_STORE_CUT_STEP")" "$RUN" "$held" >"$RUN_DIR/$HUB_STORE_CUT"
+    note "$(<"$RUN_DIR/$HUB_STORE_CUT")"
+    return 0
+  fi
+  printf "the hub's store watch stopped run %s: %s\n" "$RUN" "$held" >"$RUN_DIR/$HUB_STORE_STOP"
   note "$(<"$RUN_DIR/$HUB_STORE_STOP")"
   for f in "$RUN_DIR"/commands/*; do
     [ -f "$f" ] || continue
@@ -3475,26 +3864,43 @@ hub_store_stop_say() {
   note "${CMD:-cluster.sh}: $(<"$RUN_DIR/$HUB_STORE_STOP")"
 }
 
-# hub_store_json: hub-store.json from the run's readings, from up to now: the stop line and the
+# hub_store_json [FROM TO]: hub-store.json from the run's readings, from up to now: the stop line and the
 # poll; the claims' sizing, the run's inputs (hub_claim_inputs), the bytes they write into each
 # replica and the claim each pod has (state.json hub_claim_gi); and each hub pod's claim (its
 # volume's size at its last reading), its peak use and when, its readings that gave a number, and
-# its failed reads with the last one's words; a pod no read reached has a null size and peak.
+# its failed reads with the last one's words; a pod no read reached has a null size and peak; and
+# each stream's growth over its reads (HUB_STREAM_READINGS) from the epoch second FROM to TO, a
+# step's window (every read without them): its replicas, its first and last reads' times and bytes
+# and the bytes an hour between them (null with one read or none), which each replica of it
+# stores, with its limit as its last read gives it (max_bytes, -1 for none, and discard, old or
+# new); stream_growth_bytes_per_hour_per_replica, the sum of each stream's growth times its
+# replicas over the hub's pods: one pod's growth an hour; and the hub's max_file_store
+# (hub_max_file_store), the most every stream together may hold.
 hub_store_json() {
-  local readings=$RUN_DIR/$HUB_STORE_READINGS claim
+  local readings=$RUN_DIR/$HUB_STORE_READINGS streams=$RUN_DIR/$HUB_STREAM_READINGS claim mfs
   [ -f "$readings" ] || readings=/dev/null
+  [ -f "$streams" ] || streams=/dev/null
   claim=$(state ".hub_claim_gi // $HUB_CLAIM_DEFAULT_GI") || return 1
   hub_claim_inputs
   hub_claim_size
-  # shellcheck disable=SC2016 # $all, $r, $ok, $peak, $failed, $p, $pct, $poll and $sizing are jq's variables
-  jq -s --argjson pct "$HUB_STORE_STOP_PCT" --argjson poll "$HUB_STORE_POLL_SECONDS" \
+  mfs=$(hub_max_file_store)
+  # shellcheck disable=SC2016 # $all, $r, $ok, $peak, $failed, $p, $pct, $poll, $sizing, $s, $f, $l, $dt, $g, $n, $mfs, $from, $to and $t are jq's variables
+  jq -s --argjson pct "$HUB_STORE_STOP_PCT" --argjson poll "$HUB_STORE_POLL_SECONDS" --slurpfile s "$streams" --argjson n "${#HUB_PODS[@]}" --argjson mfs "$mfs" \
+    --argjson from "${1:-0}" --argjson to "${2:-253402300799}" \
     --argjson sizing "{\"write_bytes_per_second\": $HUB_WRITE_BYTES_PER_SECOND, \"rate_multiple\": $HUB_R, \"background_multiple\": $HUB_M,
       \"phase_seconds\": $HUB_T, \"warmup_seconds\": $HUB_WU, \"window_seconds\": $HUB_W, \"need_bytes\": $HUB_NEED_BYTES,
       \"claim_bytes\": $((claim * 1073741824))}" '. as $all | {stop_pct: $pct, poll_seconds: $poll, sizing: $sizing,
     pods: [$ARGS.positional[] as $p | [$all[] | select(.pod == $p)] as $r | [$r[] | select(has("error") | not)] as $ok
       | ($ok | max_by(.used_bytes)) as $peak | [$r[] | select(has("error")) | .error] as $failed
       | {pod: $p, size_bytes: ($ok | last | .size_bytes), peak_used_bytes: $peak.used_bytes, peak_at: $peak.at,
-        readings: ($ok | length), errors: ($failed | length), last_error: ($failed | last)}]}' --args "${HUB_PODS[@]}" <"$readings"
+        readings: ($ok | length), errors: ($failed | length), last_error: ($failed | last)}]}
+    + ([$s[] | select((.at | fromdateiso8601) as $t | $t >= $from and $t <= $to)] | group_by(.stream) | map(sort_by(.at) | first as $f | last as $l
+        | (($l.at | fromdateiso8601) - ($f.at | fromdateiso8601)) as $dt
+        | {stream: $l.stream, replicas: $l.replicas, first_at: $f.at, last_at: $l.at, first_bytes: $f.bytes, last_bytes: $l.bytes,
+           growth_bytes_per_hour: (if $dt > 0 then (($l.bytes - $f.bytes) * 3600 / $dt | round) else null end), max_bytes: $l.max_bytes, discard: $l.discard}) as $g
+      | {streams: $g, stream_growth_bytes_per_hour_per_replica:
+          (if ($g | length) == 0 or any($g[]; .growth_bytes_per_hour == null) then null
+           else ([$g[] | .growth_bytes_per_hour * .replicas] | add) / $n | round end), max_file_store: $mfs})' --args "${HUB_PODS[@]}" <"$readings"
 }
 
 # hub_claim_inputs: the run's inputs to its hub claims, from its flags: HUB_R its --rate-multiple,
@@ -3528,7 +3934,7 @@ hub_claims_wait() {
     have=$(kube_read get pvc -l "$RUN_LABEL=$RUN" -o name) || have=""
     missing=""
     for pod in "${HUB_PODS[@]}"; do
-      grep -qxF "persistentvolumeclaim/nats-js-$pod" <<<"$have" || missing+="${missing:+, }nats-js-$pod"
+      grep -qxF "persistentvolumeclaim/nats-js-$P$pod" <<<"$have" || missing+="${missing:+, }nats-js-$P$pod"
     done
     [ -n "$missing" ] || return 0
     (($(now) < deadline)) || break
@@ -3550,8 +3956,8 @@ nats_box() {
   # The server named explicitly, so no nats-box context decides which NATS this purges. A listing
   # or an info only reads, so kube_read retries it; a removal is never retried.
   case "${1:-} ${2:-}" in
-    "stream info" | "stream ls" | "kv ls") kube_read exec "$pod" -c nats-box -- nats --server "nats://nats.$NS.svc:4222" "$@" ;;
-    *) kube exec "$pod" -c nats-box -- nats --server "nats://nats.$NS.svc:4222" "$@" ;;
+    "stream info" | "stream ls" | "kv ls") kube_read exec "$pod" -c nats-box -- nats --server "nats://${P}nats.$NS.svc:4222" "$@" ;;
+    *) kube exec "$pod" -c nats-box -- nats --server "nats://${P}nats.$NS.svc:4222" "$@" ;;
   esac
 }
 
@@ -3596,7 +4002,7 @@ wait_dispatch_healthy() {
       HEALTHZ=$body
       return 0
     fi
-    ((EPOCHSECONDS < deadline)) || die "Dispatch /healthz did not report ok and nats within $seconds s (last answer: ${body:-none}); kubectl -n $NS logs deployment/dispatch -c envoy-dispatch says why"
+    ((EPOCHSECONDS < deadline)) || die "Dispatch /healthz did not report ok and nats within $seconds s (last answer: ${body:-none}); kubectl -n $NS logs deployment/${P}dispatch -c envoy-dispatch says why"
     sleep 3
   done
 }
@@ -3685,7 +4091,7 @@ nats_provision() {
   # The log is made here, before the port-forward starts: the background shell opens it only when
   # it runs, and the read of the port below, under errexit, stops this script on a missing file.
   : >"$log"
-  timeout 300 kubectl -n "$NS" port-forward svc/nats :4222 >"$log" 2>&1 &
+  timeout 300 kubectl -n "$NS" port-forward "svc/${P}nats" :4222 >"$log" 2>&1 &
   pf=$!
   deadline=$((EPOCHSECONDS + 60))
   while :; do
@@ -3695,7 +4101,7 @@ nats_provision() {
     if ! kill -0 "$pf" 2>/dev/null || ((EPOCHSECONDS >= deadline)); then
       kill "$pf" 2>/dev/null || true
       wait "$pf" 2>/dev/null || true
-      die "kubectl port-forward of svc/nats in $NS forwarded no local port within 60 s: $(tr '\n' ' ' <"$log")"
+      die "kubectl port-forward of svc/${P}nats in $NS forwarded no local port within 60 s: $(tr '\n' ' ' <"$log")"
     fi
     sleep 0.5
   done
@@ -3710,7 +4116,7 @@ nats_provision() {
 # ENVOY_NOTIFICATIONS on three replicas, then Dispatch (dispatch_start); then the replica check.
 start_copy() {
   nats_provision
-  scale_to listener 1
+  scale_to "${P}listener" 1
   wait_notification_stream
   dispatch_start
   check_stream_replicas
@@ -3719,7 +4125,7 @@ start_copy() {
 # stop_copy: Dispatch and the listener scaled to 0, each until none of its pods is left.
 stop_copy() {
   dispatch_stop
-  scale_to listener 0
+  scale_to "${P}listener" 0
 }
 
 # ---- Dispatch's Deployments, the migrate step and the roll ---------------------------------------
@@ -3761,20 +4167,19 @@ apply_dispatch_one() {
   dispatch_env_set "$name"
 }
 
-# dispatch_env_set DEPLOYMENT: state.json's dispatch_env (--dispatch-env), with the setting a shape
-# run's prewarm step has set over it (PREWARM_SET_PAIR), set on DEPLOYMENT, which its caller has just
+# dispatch_env_set DEPLOYMENT: state.json's dispatch_env (--dispatch-env), with the settings a shape
+# run's prewarm step has set over it (PREWARM_SET), set on DEPLOYMENT, which its caller has just
 # applied, at 0 replicas before it first serves or rolling. dispatch.yaml holds no such setting, so
 # it is a set env, and a later server-side apply of the Deployment keeps it, owning none of it; on a
 # Deployment that already holds the pairs it changes nothing, so it rolls nothing.
 dispatch_env_set() {
   local pairs=() text
   # shellcheck disable=SC2016 # $o is jq's variable
-  text=$(jq -r --arg o "$PREWARM_SET_PAIR" '(.dispatch_env // {})
-    + (if $o == "" then {} else {($o | split("=")[0]): ($o | sub("^[^=]*="; ""))} end) | to_entries[] | "\(.key)=\(.value)"' "$STATE") ||
+  text=$(jq -r --argjson o "$(prewarm_settings_json "$PREWARM_SET")" '(.dispatch_env // {}) + $o | to_entries[] | "\(.key)=\(.value)"' "$STATE") ||
     die "reading dispatch_env from state.json failed"
   [ -n "$text" ] || return 0
   mapfile -t pairs <<<"$text"
-  note "deployment $1: setting the run's --dispatch-env${PREWARM_SET_PAIR:+ and the setting of the running prewarm step} before it serves (${pairs[*]})"
+  note "deployment $1: setting the run's --dispatch-env${PREWARM_SET:+ and the settings of the running prewarm step} before it serves (${pairs[*]})"
   kube set env "deployment/$1" "${pairs[@]}" >/dev/null || die "kubectl could not set the run's --dispatch-env on deployment $1"
 }
 
@@ -3829,7 +4234,7 @@ dispatch_start() {
   mapfile -t lines <<<"$text"
   if state_is '.migrate_step // false'; then
     if state_is '.migrate_job != false'; then
-      migrate_job_run dispatch || die "$MIGRATE_ERROR"
+      migrate_job_run "${P}dispatch" || die "$MIGRATE_ERROR"
     else
       note "migrate step: up --no-migrate-job, so no migrate Job runs and the build's servers start on the database as it is"
     fi
@@ -3895,15 +4300,15 @@ migrate_pod_message() {
 # kubectl failure.
 migrate_probe_start() {
   local values=() text job
-  copy_is_ours "the Job migrate-probe" ||
-    die "refusing to create the Job migrate-probe in $NS: the lock does not give this run the copy (above)"
-  kube delete job migrate-probe --ignore-not-found --cascade=foreground --wait=true >/dev/null ||
-    die "kubectl could not delete the earlier Job migrate-probe"
+  copy_is_ours "the Job ${P}migrate-probe" ||
+    die "refusing to create the Job ${P}migrate-probe in $NS: the lock does not give this run the copy (above)"
+  kube delete job "${P}migrate-probe" --ignore-not-found --cascade=foreground --wait=true >/dev/null ||
+    die "kubectl could not delete the earlier Job ${P}migrate-probe"
   text=$(manifest_values) || die "reading state.json's values for the probe of $1 failed"
   mapfile -t values <<<"$text"
   job=$(render_manifest "$MANIFESTS/migrate-probe.yaml" "ENVOY_IMAGE=$1" "${values[@]}") ||
     die "rendering manifests/migrate-probe.yaml for the probe of $1 failed (above), so no Job was created"
-  kube create -f - <<<"$job" >/dev/null || die "kubectl could not create the Job migrate-probe of $1"
+  kube create -f - <<<"$job" >/dev/null || die "kubectl could not create the Job ${P}migrate-probe of $1"
 }
 
 # migrate_probe_result IMAGE: whether IMAGE carries envoy-dispatch migrate, into MIGRATE_CARRIES, once
@@ -3914,13 +4319,13 @@ migrate_probe_result() {
   local image=$1 deadline cond="" log
   deadline=$(($(now) + MIGRATE_PROBE_SECONDS))
   while :; do
-    cond=$(kube_read get job migrate-probe -o json 2>/dev/null | jq -r "$JOB_END_JQ" 2>/dev/null) || cond=""
+    cond=$(kube_read get job "${P}migrate-probe" -o json 2>/dev/null | jq -r "$JOB_END_JQ" 2>/dev/null) || cond=""
     [ -z "$cond" ] || break
     (($(now) < deadline)) ||
-      die "the probe of $image (Job migrate-probe) did not end within $MIGRATE_PROBE_SECONDS s; kubectl -n $NS describe job migrate-probe says why"
+      die "the probe of $image (Job ${P}migrate-probe) did not end within $MIGRATE_PROBE_SECONDS s; kubectl -n $NS describe job ${P}migrate-probe says why"
     sleep 3
   done
-  log=$(kube_read logs job/migrate-probe 2>&1 | tail -n 20) || true
+  log=$(kube_read logs "job/${P}migrate-probe" 2>&1 | tail -n 20) || true
   if [ "$cond" = Complete ] && [[ $log == *"Usage: envoy-dispatch migrate"* ]]; then
     MIGRATE_CARRIES=true
     note "the image $image carries envoy-dispatch migrate: its servers start only after its migrate step, and are waited for on /readyz"
@@ -3928,10 +4333,10 @@ migrate_probe_result() {
     MIGRATE_CARRIES=false
     note "the image $image carries no envoy-dispatch migrate: no migrate step runs for it, and its servers migrate at boot and are waited for on /healthz"
   else
-    die "the probe of $image (Job migrate-probe) ended $cond with neither migrate's usage nor a refusal of migrate; its log: $(tr '\n' ' ' <<<"$log")"
+    die "the probe of $image (Job ${P}migrate-probe) ended $cond with neither migrate's usage nor a refusal of migrate; its log: $(tr '\n' ' ' <<<"$log")"
   fi
-  kube delete job migrate-probe --ignore-not-found --cascade=foreground --wait=false >/dev/null ||
-    note "deleting the Job migrate-probe failed; down deletes it with the run"
+  kube delete job "${P}migrate-probe" --ignore-not-found --cascade=foreground --wait=false >/dev/null ||
+    note "deleting the Job ${P}migrate-probe failed; down deletes it with the run"
 }
 
 # migrate_job_run NAME [KEY=VALUE...]: the migrate step for the Dispatch Deployment NAME: the Job
@@ -4098,7 +4503,7 @@ dispatch_rollout() {
   rollout_watch_start "$record.pods"
   MIGRATE_JOB=null
   if "$MIGRATE_CARRIES" && state_is '.migrate_job != false'; then
-    if ! migrate_job_run dispatch "ENVOY_IMAGE=$image" DISPATCH_MIGRATE_STEP=on; then
+    if ! migrate_job_run "${P}dispatch" "ENVOY_IMAGE=$image" DISPATCH_MIGRATE_STEP=on; then
       rollout_watch_stop "$record.pods"
       rm -f -- "$record.pods" || note "the roll to $image: removing the pod listings $record.pods failed"
       return 1
@@ -4317,7 +4722,7 @@ scratch_sql_run() {
     (umask 077 && mkdir -p -- "$dir") || die "$CMD: cannot create $dir"
   fi
   log=$dir/scratch-sql-$verb-$label.log
-  job=scratch-sql-$(random_hex 4)
+  job=${P}scratch-sql-$(random_hex 4)
   manifest=$(render_manifest "$MANIFESTS/scratch-sql.yaml" "NAMESPACE=$NS" "SCRATCH_SQL_JOB=$job" "SCRATCH_SQL_RUN=${RUN:-}" \
     "OMP_SESSION=$session" "RESTORE_SERVICE_ACCOUNT=$RESTORE_SERVICE_ACCOUNT_DEFAULT" "SCRATCH_SQL_IMAGE=$SCRATCH_SQL_IMAGE" \
     "SCRATCH_SQL_ARGS=$args" "SCRATCH_SQL_DEADLINE=$((SCRATCH_SQL_WAIT_SECONDS + SCRATCH_SQL_MARGIN_SECONDS))" "SCRATCH_SQL_WAIT=$SCRATCH_SQL_WAIT_SECONDS" \
@@ -4354,7 +4759,7 @@ scratch_sql_run() {
   [ -z "$part" ] ||
     lost=" It is not retried: an instance it made before it failed is deleted by the deployment's sweeper at its DELETE_AFTER."
   [ "$cond" = Complete ] ||
-    die "$CMD: the scratch-instance tool's $verb of $label ${cond:+ended $cond}${cond:-did not end within $((SCRATCH_SQL_WAIT_SECONDS + SCRATCH_SQL_MARGIN_SECONDS)) s} (exit ${code:-unknown}); the last lines of $log: $(tail -n 5 -- "$log" | tr '\n' ' ')$lost"
+    die "$CMD: the scratch-instance tool's $verb of $label $([ -n "$cond" ] && echo "ended $cond" || echo "did not end within $((SCRATCH_SQL_WAIT_SECONDS + SCRATCH_SQL_MARGIN_SECONDS)) s") (exit ${code:-unknown}); the last lines of $log: $(tail -n 5 -- "$log" | tr '\n' ' ')$lost"
   case $verb in
     create | clone | set | start)
       line=$(sed -n 's/^instance //p' -- "$log" | tail -n1)
@@ -4482,7 +4887,7 @@ restore_run() {
 
   mapfile -t values < <(manifest_values)
   job=$(render_manifest "$MANIFESTS/restore.yaml" "${values[@]}" \
-    "RESTORE_SERVICE_ACCOUNT=$sa" "RESTORE_DEADLINE=$RESTORE_SECONDS" "DUMP_BUCKET=$bucket" "DUMP_PREFIX=${prefix%/}") ||
+    "RESTORE_SERVICE_ACCOUNT=$sa" "RESTORE_DEADLINE=$(job_pod_deadline "$RESTORE_SECONDS")" "DUMP_BUCKET=$bucket" "DUMP_PREFIX=${prefix%/}") ||
     die "restore: rendering manifests/restore.yaml failed"
   copy_is_ours "the restore Job" ||
     die "restore: refusing to create the restore Job: the lock does not give this run the copy (above)"
@@ -4562,7 +4967,7 @@ cat >"$f" || exit 1
 sql_pod_up() {
   local what=$1 values=() job
   mapfile -t values < <(manifest_values)
-  job=$(render_manifest "$MANIFESTS/restore.yaml" "${values[@]}" "RESTORE_SERVICE_ACCOUNT=$SQL_POD_SERVICE_ACCOUNT" "RESTORE_DEADLINE=$RESTORE_SECONDS") ||
+  job=$(render_manifest "$MANIFESTS/restore.yaml" "${values[@]}" "RESTORE_SERVICE_ACCOUNT=$SQL_POD_SERVICE_ACCOUNT" "RESTORE_DEADLINE=$(job_pod_deadline "$RESTORE_SECONDS")") ||
     die "$what: rendering the SQL pod (manifests/restore.yaml with no dump) failed"
   copy_is_ours "the SQL pod's Job" || die "$what: refusing to create the SQL pod's Job: the lock does not give this run the copy (above)"
   kube create -f - <<<"$job" >/dev/null ||
@@ -4580,27 +4985,6 @@ sql_pod_psql() {
   shift
   # shellcheck disable=SC2016 # $1 and $@ are the pod's sh's
   copy_exec "$RESTORE_POD" restore "the SQL pod $RESTORE_POD" -t "$seconds" sh -c "$RESTORE_PSQL"$'\n''db=$1; shift; pq -d "$db" "$@"' sh "$@" </dev/null
-}
-
-# sql_file_run WHAT FILE NAME: FILE, staged as /work/NAME, run once on database dispatch in a SQL pod
-# of its own (psql -v ON_ERROR_STOP=1 -f), its output into the run's logs/sql-NAME.log and onto
-# standard error, its start and end into SQL_FILE_STARTED and SQL_FILE_ENDED and its wall time in
-# seconds into SQL_FILE_SECONDS. A failure stops the command, naming WHAT and psql's last lines; the
-# pod is deleted either way.
-sql_file_run() {
-  local what=$1 file=$2 name=$3 log=$RUN_DIR/logs/sql-$3.log t0 rc=0
-  sql_pod_up "$what"
-  if ! copy_is_ours "the SQL pod $RESTORE_POD" || ! kube cp "$file" "$RESTORE_POD:/work/$name" -c restore >/dev/null; then
-    restore_delete
-    die "$what: copying $file into the SQL pod $RESTORE_POD failed"
-  fi
-  note "$what: psql -f $name on database dispatch in the SQL pod $RESTORE_POD; log $log"
-  SQL_FILE_STARTED=$(utc_ms) t0=$EPOCHREALTIME
-  sql_pod_psql "$SQL_POD_PSQL_SECONDS" dispatch -f "/work/$name" >"$log" 2>&1 || rc=$?
-  SQL_FILE_SECONDS=$(elapsed_since "$t0") SQL_FILE_ENDED=$(utc_ms)
-  restore_delete
-  [ ! -s "$log" ] || note "$what: psql said: $(tr '\n' ' ' <"$log")"
-  ((rc == 0)) || die "$what: psql -f $name on database dispatch ended with $rc after $SQL_FILE_SECONDS s; $log says why: $(tail -n 3 -- "$log" | tr '\n' ' ')"
 }
 
 # ---- the copy (cluster.sh copy) -------------------------------------------------------------------
@@ -4621,8 +5005,15 @@ COPY_RANK_DB=dispatch_rank
 
 # COPY_SEED_FINISH_STARTED and COPY_SEED_FINISH_ENDED: when copy_run's step 4 seed-finish, which
 # waits for the fills the multiply leaves (search_items' rebuild and what it fills), started and
-# ended; prepare records them as a step of its own.
-COPY_SEED_FINISH_STARTED="" COPY_SEED_FINISH_ENDED=""
+# ended; prepare records them as a step of its own. COPY_STEPS: copy_run's other steps' times
+# (copy_step: the source's ranking, the multiply, the probe projects), and COPY_DISPATCH_STARTED,
+# when the copy's Dispatch started on the multiplied copy, which begins its fills and graph builds.
+COPY_SEED_FINISH_STARTED="" COPY_SEED_FINISH_ENDED="" COPY_STEPS='[]' COPY_DISPATCH_STARTED=""
+
+# COPY_MAX_MULTIPLE: the largest multiple the run's disk holds with 30% free where a command knows
+# it outside the Postgres pod's claim (prepare's scratch instance, prepare_disk_check), which the
+# multiply takes as -max-multiple.
+COPY_MAX_MULTIPLE=""
 
 # COPY_DSN_ENV_PREFIX: the runner sh's lines that compose the DSN of database DSN_DBNAME (dispatch
 # when unset) from the runner's own env (DSN_HOST, DSN_PORT, DSN_USER, DSN_PASSWORD, DSN_SSLMODE,
@@ -4699,7 +5090,7 @@ copy_rank_clone_done() {
 # and DISPATCH_SERVER_URL take too, its role label, and the ranking copy (RANK_DATABASE_URL of the
 # run's Secret for the Postgres pod, dbname dispatch_rank for a database outside it) in place of
 # dispatch. render_manifest's first-match-wins substitution takes them over manifest_values'.
-RANK_VALUES=(DISPATCH_NAME=dispatch-rank DISPATCH_SERVICE=dispatch-rank DISPATCH_ROLE=dispatch-rank
+RANK_VALUES=(DISPATCH_NAME="${P}dispatch-rank" DISPATCH_SERVICE="${P}dispatch-rank" DISPATCH_ROLE=dispatch-rank
   "DSN_DBNAME=$COPY_RANK_DB" DATABASE_URL_KEY=RANK_DATABASE_URL)
 
 # apply_dispatch_rank: the ranking Dispatch (dispatch-rank), rendered from the same dispatch.yaml as
@@ -4713,7 +5104,7 @@ apply_dispatch_rank() {
   manifest=$(render_manifest "$MANIFESTS/dispatch.yaml" "${RANK_VALUES[@]}" "${values[@]}") ||
     die "copy: rendering dispatch-rank (the ranking Dispatch) from manifests/dispatch.yaml failed (above), so it was not applied"
   kube "${SSA[@]}" <<<"$manifest" >/dev/null || die "copy: applying dispatch-rank (the ranking Dispatch) failed"
-  dispatch_env_set dispatch-rank
+  dispatch_env_set "${P}dispatch-rank"
 }
 
 # delete_dispatch_rank: every object the ranking render made -- the Deployment dispatch-rank and the
@@ -4721,16 +5112,17 @@ apply_dispatch_rank() {
 # Guarded by the lock, as every write of the copy is: a run the lock no longer names keeps its
 # objects.
 delete_dispatch_rank() {
-  copy_is_ours "the ranking Dispatch dispatch-rank" ||
-    die "copy: refusing to delete dispatch-rank in $NS: the lock does not give this run that Deployment (above)"
-  kube delete deployment dispatch-rank service dispatch-rank dispatch-rank-pprof --ignore-not-found >/dev/null ||
-    die "copy: deleting dispatch-rank (its Deployment and Services) failed"
+  copy_is_ours "the ranking Dispatch ${P}dispatch-rank" ||
+    die "copy: refusing to delete ${P}dispatch-rank in $NS: the lock does not give this run that Deployment (above)"
+  kube delete "deployment/${P}dispatch-rank" "service/${P}dispatch-rank" "service/${P}dispatch-rank-pprof" --ignore-not-found >/dev/null ||
+    die "copy: deleting ${P}dispatch-rank (its Deployment and Services) failed"
 }
 
 # copy_multiple_flags: the multiply's multiple flags from COPY_MULTIPLE and COPY_BASELINES: -multiple
 # M where the run gives one, else -multiple 0 with the three counts of 2026-12-01 the copy chooses
-# the smallest multiple from; and -max-multiple, the multiple the Postgres pod's claim was sized
-# for, so a chosen multiple the disk cannot hold is refused before the multiply.
+# the smallest multiple from; and -max-multiple, the multiple the run's disk was sized for (the
+# Postgres pod's claim, or COPY_MAX_MULTIPLE), so a chosen multiple the disk cannot hold is refused
+# before the multiply.
 copy_multiple_flags() {
   local flags claim b
   if [ "$COPY_MULTIPLE" != 0 ]; then
@@ -4739,9 +5131,16 @@ copy_multiple_flags() {
     read -r -a b <<<"$COPY_BASELINES"
     flags="-multiple 0 -baseline-documents ${b[0]} -baseline-comments ${b[1]} -baseline-asks ${b[2]}"
   fi
-  claim=$(state '.postgres.claim_multiple // empty')
+  claim=${COPY_MAX_MULTIPLE:-$(state '.postgres.claim_multiple // empty')}
   [ -z "$claim" ] || flags+=" -max-multiple $claim"
   printf '%s\n' "$flags"
+}
+
+# copy_step NAME STARTED: the step NAME's start and end (now) appended to COPY_STEPS.
+copy_step() {
+  # shellcheck disable=SC2016 # $n, $a and $b are jq's variables
+  COPY_STEPS=$(jq -c --arg n "$1" --arg a "$2" --arg b "$(utc_ms)" '. + [{step: $n, started_at: $a, ended_at: $b}]' <<<"$COPY_STEPS") ||
+    die "copy: recording the times of the step $1 failed"
 }
 
 # copy_run MULTIPLE BASELINES PRIVATE RESUME SNAPSHOT RUN_START [WRITE_FROM WRITE_TO]: the steps of
@@ -4752,7 +5151,7 @@ copy_multiple_flags() {
 # ends it before any Dispatch is scaled above 0. tenfold supplies the mix's write-target bounds;
 # standalone copy keeps loadgen's default window.
 copy_run() {
-  local private=$3 resume=$4 snapshot=$5 run_start=$6 rc=0 script tail write_targets="" source_flags
+  local private=$3 resume=$4 snapshot=$5 run_start=$6 rc=0 script tail write_targets="" source_flags started
   COPY_MULTIPLE=$1 COPY_BASELINES=$2
   [ -z "${7:-}" ] || write_targets=" -write-targets-from $7 -write-targets-to $8"
   source_flags="-run-start $run_start"
@@ -4779,21 +5178,23 @@ copy_run() {
   if "$resume" && copy_rank_clone_done; then
     note "copy --resume: the source's ranking is already in the step directory ($COPY_DIR), so step 2 is skipped"
   else
+    started=$(utc_ms)
     note "copy: making the ranking copy $COPY_RANK_DB of the source (loadgen copy -make-rank-copy)"
     copy_detached copy-rank-make 14400 "loadgen copy -make-rank-copy" "$(copy_script copy-rank-make dispatch -make-rank-copy "")"
     copy_guard copy ", so dispatch-rank was not applied; its message is above" "$COPY_RANK_DB"
     note "copy: ranking the source through dispatch-rank (loadgen copy -rank -rank-side clone)"
     if [ "$(state '.migrate_step // false')" = true ] && [ "$(state '.migrate_job != false')" = true ]; then
-      migrate_job_run dispatch-rank "${RANK_VALUES[@]:1}" || die "copy: $MIGRATE_ERROR"
+      migrate_job_run "${P}dispatch-rank" "${RANK_VALUES[@]:1}" || die "copy: $MIGRATE_ERROR"
     fi
     apply_dispatch_rank
-    scale_to dispatch-rank 1
-    script=$(copy_script rank-clone "$COPY_RANK_DB" "-rank -rank-side clone" "-server http://dispatch-rank.$NS.svc:8766 -out $COPY_DIR && touch $COPY_DIR/rank-clone.done")
+    scale_to "${P}dispatch-rank" 1
+    script=$(copy_script rank-clone "$COPY_RANK_DB" "-rank -rank-side clone" "-server http://${P}dispatch-rank.$NS.svc:8766 -out $COPY_DIR && touch $COPY_DIR/rank-clone.done")
     runner_exec -t 7200 sh -c "$script" sh || rc=$?
     ((rc == 0)) || die "copy: ranking the source failed (exit $rc); dispatch-rank's logs say why"
-    scale_to dispatch-rank 0
+    scale_to "${P}dispatch-rank" 0
     delete_dispatch_rank
     copy_detached copy-rank-drop 3600 "loadgen copy -drop-rank-copy" "$(copy_script copy-rank-drop dispatch -drop-rank-copy "")"
+    copy_step ranking "$started"
   fi
 
   # Step 3: the multiply, on the copy, at the run's multiple or the one the copy chooses, with
@@ -4801,16 +5202,21 @@ copy_run() {
   # finds its rows of public.loadtest_copy_progress.
   note "copy: multiplying the copy ($(copy_multiple_flags), -private-projects $private)"
   tail="$(copy_multiple_flags) -private-projects $private -out $COPY_DIR -copy-id $RUN $source_flags$write_targets"
+  started=$(utc_ms)
   copy_detached copy-multiply 86400 "the multiply (loadgen copy)" "$(copy_script copy-multiply dispatch "" "$tail")"
+  copy_step multiply "$started"
 
   # Step 4: start the copy's Dispatch (its migrate step first, for a build whose image carries it),
   # wait until it serves, then write the probe projects and run seed-finish.
   github_fake_start
+  COPY_DISPATCH_STARTED=$(utc_ms)
   dispatch_start
   ci_revisions_seed_run
   note "copy: writing the probe projects through the copy's Dispatch (loadgen copy -probe-projects)"
-  script=$(copy_script copy-probe dispatch -probe-projects "-server http://dispatch.$NS.svc:8766 -out $COPY_DIR")
+  script=$(copy_script copy-probe dispatch -probe-projects "-server http://${P}dispatch.$NS.svc:8766 -out $COPY_DIR")
+  started=$(utc_ms)
   copy_detached copy-probe 5400 "loadgen copy -probe-projects" "$script"
+  copy_step probe "$started"
   note "copy: finishing the seed on the copy (loadgen seed-finish)"
   COPY_SEED_FINISH_STARTED=$(utc_ms)
   copy_detached copy-seed-finish "$SEED_FINISH_JOB_SECONDS" "loadgen seed-finish" "$(seed_finish_script copy-seed-finish)"
@@ -4818,7 +5224,7 @@ copy_run() {
 
   # Step 5: the copy's ranking, through the copy's Dispatch. copy.json is then complete.
   note "copy: ranking the copy through the copy's Dispatch (loadgen copy -rank -rank-side copy)"
-  script=$(copy_script copy-rank-copy dispatch "-rank -rank-side copy" "-server http://dispatch.$NS.svc:8766 -out $COPY_DIR")
+  script=$(copy_script copy-rank-copy dispatch "-rank -rank-side copy" "-server http://${P}dispatch.$NS.svc:8766 -out $COPY_DIR")
   copy_detached copy-rank-copy 5400 "loadgen copy -rank -rank-side copy" "$script"
   note "copy done: copy.json, census-<snapshot>.md and the two rankings are in the runner pod at $COPY_DIR; replay-mix's replay_collect and replay_judge (loadgen job-files) write them to the Job's log (the Job has no Dispatch credential to upload them)"
 }
@@ -4886,10 +5292,10 @@ IDENTITY_PROBE_SCRIPT='printf "Authorization: Bearer %s\n" "$(cat "$ENVOY_ACCOUN
 IDENTITY_CHECK_SECONDS=120
 check_dispatch_identity() {
   local principal pod answer status body ran deadline=$(($(now) + IDENTITY_CHECK_SECONDS))
-  principal=$(kube get deployment listener -o 'jsonpath={.spec.template.spec.containers[0].env[?(@.name=="ENVOY_DISPATCH_PRINCIPAL")].value}') ||
-    die "reading the listener's ENVOY_DISPATCH_PRINCIPAL (kubectl get deployment listener) failed"
+  principal=$(kube get deployment "${P}listener" -o 'jsonpath={.spec.template.spec.containers[0].env[?(@.name=="ENVOY_DISPATCH_PRINCIPAL")].value}') ||
+    die "reading the listener's ENVOY_DISPATCH_PRINCIPAL (kubectl get deployment ${P}listener) failed"
   [ -n "$principal" ] ||
-    die "the listener names no ENVOY_DISPATCH_PRINCIPAL (kubectl -n $NS get deployment listener), so it takes a send's source dispatch from no one: it refuses every send Dispatch makes, and Dispatch sends no direct message through its send route (a message to a session no store of the listener knows still goes, as Dispatch publishes it itself). manifests/listener.yaml sets it to Dispatch's principal"
+    die "the listener names no ENVOY_DISPATCH_PRINCIPAL (kubectl -n $NS get deployment ${P}listener), so it takes a send's source dispatch from no one: it refuses every send Dispatch makes, and Dispatch sends no direct message through its send route (a message to a session no store of the listener knows still goes, as Dispatch publishes it itself). manifests/listener.yaml sets it to Dispatch's principal"
   pod=$(find_pod dispatch) && [ -n "$pod" ] || die "found no running Dispatch pod to check Dispatch's identity at the listener from"
   # A send that did not run (an API server error, kubectl's own time-out, curl's exit 7 or 28)
   # wrote nothing, so it is made again every 3 s until the deadline, as a 503 is.
@@ -5824,7 +6230,7 @@ typing_start() {
   printf '%s\n' "${TYPING_LIST[@]}" >"$docs"
   runner_put "$docs" "$TYPING_DIR/$name.docs"
   rm -f -- "$docs"
-  runner_start "typing-$name" /work/browsertype -url "http://dispatch.$NS.svc:8766" \
+  runner_start "typing-$name" /work/browsertype -url "http://${P}dispatch.$NS.svc:8766" \
     -identity-header "$TYPING_IDENTITY_HEADER" -person "$TYPING_PERSON" \
     -artifacts-file "$TYPING_DIR/$name.docs" -peers "$TYPING_PEERS" -rate "$TYPING_RATE" \
     -duration "$((seconds + STORED_ORDER_SECONDS + 600))s" -seed 1 -protect "$TYPING_PROTECT"
@@ -6042,7 +6448,7 @@ drive_start() {
     note "$STATE holds no Dispatch agent token of the copy's shape"
     return 1
   }
-  drive_exec -i sh -c "$DRIVE_START" sh "$secrets" /work/loadgen open-docs -url "http://dispatch.$NS.svc:8766" \
+  drive_exec -i sh -c "$DRIVE_START" sh "$secrets" /work/loadgen open-docs -url "http://${P}dispatch.$NS.svc:8766" \
     -multiple "$multiple" -mix "$DRIVE_MIX_POD" -project "$project" -token-file "$secrets/dispatch-token" \
     -warmup "$warmup" -duration "$duration" -updates-per-minute "$rate" -out /work/out <<<"$token" || {
     note "open-docs $name: the drive was not started in its pod $DRIVE_POD"
@@ -6517,7 +6923,7 @@ save_pod_logs() {
   kube logs postgres-0 -c postgres --since-time="$since" >"$dir/postgres.log" 2>&1 &
   pids+=($!)
   for i in 0 1 2; do
-    kube logs "nats-$i" -c nats --since-time="$since" >"$dir/nats-$i.log" 2>&1 &
+    kube logs "${P}nats-$i" -c nats --since-time="$since" >"$dir/nats-$i.log" 2>&1 &
     pids+=($!)
   done
   # These fetches alone: this shell may also be the parent of the heartbeat and sampler daemons.
@@ -7001,37 +7407,37 @@ replay_prepare_fill_default_assignee() {
 # again at once, then wait for the rollout within the remaining bound.
 replay_prepare_start_dispatch() {
   local seconds=$1 deadline rem
-  copy_is_ours "deployment dispatch" ||
-    die "refusing to scale deployment dispatch to 1 in $NS: the lock does not give this run that deployment (above), and scaling it would start or stop another run's copy under it"
+  copy_is_ours "deployment ${P}dispatch" ||
+    die "refusing to scale deployment ${P}dispatch to 1 in $NS: the lock does not give this run that deployment (above), and scaling it would start or stop another run's copy under it"
   if state_is '.migrate_step // false' && state_is '.migrate_job != false'; then
-    if ! migrate_job_run dispatch; then
+    if ! migrate_job_run "${P}dispatch"; then
       [[ $MIGRATE_ERROR == *"20261111210103 refuses: "* ]] || die "replay-prepare: $MIGRATE_ERROR"
       note "replay-prepare: $MIGRATE_ERROR"
       replay_prepare_fill_default_assignee ||
         die "replay-prepare: $MIGRATE_ERROR; the seed holds no projects.default_assignee column with a null row, so the migration's repair does not apply"
       note "replay-prepare: running the migrate step again on the seed the repair filled"
-      migrate_job_run dispatch || die "replay-prepare: $MIGRATE_ERROR"
+      migrate_job_run "${P}dispatch" || die "replay-prepare: $MIGRATE_ERROR"
     fi
   fi
-  kube scale deployment dispatch --replicas 1 >/dev/null || die "kubectl could not scale deployment dispatch to 1"
+  kube scale deployment "${P}dispatch" --replicas 1 >/dev/null || die "kubectl could not scale deployment ${P}dispatch to 1"
   deadline=$(($(now) + seconds))
   while :; do
-    if kube rollout status deployment/dispatch --timeout=5s >/dev/null 2>&1; then
+    if kube rollout status "deployment/${P}dispatch" --timeout=5s >/dev/null 2>&1; then
       return 0
     fi
     if replay_prepare_fill_default_assignee; then
-      copy_is_ours "deployment dispatch's pod" ||
-        die "refusing to delete deployment dispatch's pod in $NS: the lock does not give this run the copy (above)"
+      copy_is_ours "deployment ${P}dispatch's pod" ||
+        die "refusing to delete deployment ${P}dispatch's pod in $NS: the lock does not give this run the copy (above)"
       kube delete pod -l "$RUN_LABEL=$RUN,$ROLE_LABEL=dispatch" --ignore-not-found --wait=false >/dev/null ||
         note "replay-prepare: deleting the Dispatch pod to restart it at once failed; waiting for the deployment's rollout anyway"
       rem=$((deadline - $(now)))
-      ((rem > 0)) || die "deployment dispatch was not ready within $seconds s (kubectl -n $NS describe deployment dispatch says why)"
-      kube_for $((rem + 60)) rollout status deployment/dispatch --timeout="${rem}s" >/dev/null ||
-        die "deployment dispatch was not ready within $seconds s (kubectl -n $NS describe deployment dispatch says why)"
+      ((rem > 0)) || die "deployment ${P}dispatch was not ready within $seconds s (kubectl -n $NS describe deployment ${P}dispatch says why)"
+      kube_for $((rem + 60)) rollout status "deployment/${P}dispatch" --timeout="${rem}s" >/dev/null ||
+        die "deployment ${P}dispatch was not ready within $seconds s (kubectl -n $NS describe deployment ${P}dispatch says why)"
       return 0
     fi
     (($(now) < deadline)) ||
-      die "deployment dispatch was not ready within $seconds s (kubectl -n $NS describe deployment dispatch says why)"
+      die "deployment ${P}dispatch was not ready within $seconds s (kubectl -n $NS describe deployment ${P}dispatch says why)"
     sleep 3
   done
 }
@@ -7127,7 +7533,7 @@ replay_prepare_run() {
   t0=$EPOCHREALTIME
   nats_purge
   nats_provision
-  scale_to listener 1
+  scale_to "${P}listener" 1
   wait_notification_stream
   note "starting Dispatch at $(state .dispatch_commit) on the seed (migration $before); it migrates it forward"
   replay_prepare_start_dispatch 1800
@@ -7525,7 +7931,7 @@ up_session() {
 # a new shell reads it from state.json (set_run). Only up calls it, before it execs the runner.
 resolve_runner_pod() {
   local out
-  out=$(kube get pod -l job-name=runner -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}') ||
+  out=$(kube get pod -l "job-name=${P}runner" -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}') ||
     die "up: kubectl could not read the runner Job's pod in $NS"
   local -a pods=()
   local p
@@ -7559,11 +7965,11 @@ layout_opts() {
           [ -z "${OPT[$role-$f]:-}" ] || die "up: --$role-$f is only for --layout split, where the $role role has a Deployment of its own"
         done
       done
-      # shellcheck disable=SC2016 # $cpu and $m are jq's variables
-      LAYOUT_DEPLOYMENTS=$(jq -cn --arg cpu "$DISPATCH_CPU_DEFAULT" --arg m "$memory" '[{name: "dispatch", roles: ["all"], replicas: 1, cpu: $cpu, memory: $m, pools: {}}]')
+      # shellcheck disable=SC2016 # $cpu, $m and $n are jq's variables
+      LAYOUT_DEPLOYMENTS=$(jq -cn --arg cpu "$DISPATCH_CPU_DEFAULT" --arg m "$memory" --arg n "${P}dispatch" '[{name: $n, roles: ["all"], replicas: 1, cpu: $cpu, memory: $m, pools: {}}]')
       ;;
     split)
-      api=$(layout_role api dispatch api,rooms "$memory")
+      api=$(layout_role api "${P}dispatch" api,rooms "$memory")
       worker=$(layout_role worker "$DISPATCH_WORKER" worker "$memory")
       LAYOUT_DEPLOYMENTS="[$api,$worker]"
       ;;
@@ -7618,6 +8024,9 @@ cloudsql_opts() {
       for f in db-host db-port db-instance db-login-secret prod-address instance-prefix db-empty; do
         [ -z "${OPT[$f]:-}" ] || die "up: --$f is only for --database cloudsql"
       done
+      # The in-cluster guard (loadgen copy -check-target -target incluster) reads the namespace's
+      # one lock and Postgres Service, so a run with a name of its own takes a database outside it.
+      [ -z "$RUN_NAME" ] || die "up: a run with a name of its own (LOADTEST_RUN_NAME $RUN_NAME) takes --database cloudsql"
       return 0
       ;;
     cloudsql) ;;
@@ -7766,16 +8175,16 @@ stand_in_cert() {
 # it before any of them starts.
 stub_chat_start() {
   local job=stub-chat dir=/work/stub-chat secrets answer=()
-  copy_is_ours "the Service stub-chat and ConfigMap stub-chat-cert" ||
+  copy_is_ours "the Service ${P}stub-chat and ConfigMap ${P}stub-chat-cert" ||
     die "up: refusing to start the copy's answerer stand-in: the lock does not give this run the copy (above)"
   apply_manifest stub-chat.yaml
   runner_exec mkdir -p "$dir" || die "up: mkdir $dir in the runner failed"
   stand_in_answer_args answer stub_chat "" "$RUN_DIR/tmp/chat-sample.json" "$dir/sample.json"
   stand_in_answer_args answer stub_model_gateway gateway- "$RUN_DIR/tmp/gateway-sample.json" "$dir/gateway-sample.json"
   secrets=$RUNNER_SECRETS/$job.$(random_hex 8)
-  runner_start -t "$secrets" "$job" /work/loadgen stub-chat -listen "0.0.0.0:$STUB_CHAT_PORT" -host "stub-chat.$NS.svc" \
+  runner_start -t "$secrets" "$job" /work/loadgen stub-chat -listen "0.0.0.0:$STUB_CHAT_PORT" -host "${P}stub-chat.$NS.svc" \
     -cert-out "$dir/cert.pem" "${answer[@]}" -token-file "$secrets/stub-chat-token"
-  stand_in_cert stub-chat-cert "$dir" "$STUB_CHAT_CERT_TRIES" "$job" "up: the answerer's stand-in"
+  stand_in_cert "${P}stub-chat-cert" "$dir" "$STUB_CHAT_CERT_TRIES" "$job" "up: the answerer's stand-in"
   note "the copy's Dispatch answers questions through loadgen stub-chat, its answer time $(stand_in_says "$(state '.stub_chat | tojson')")"
   note "the copy's Dispatch rewrites and defines through loadgen stub-chat's Messages route in place of the model gateway, its answer time $(stand_in_says "$(state '.stub_model_gateway | tojson')")"
 }
@@ -7785,14 +8194,32 @@ stub_chat_start() {
 # which each Dispatch pod's hostAliases resolve the host of production's issuer to.
 sign_in_issuer_place() {
   local ip
-  copy_is_ours "the Service stub-identity" ||
+  copy_is_ours "the Service ${P}stub-identity" ||
     die "up: refusing to place the copy's sign-in stand-in: the lock does not give this run the copy (above)"
   apply_manifest stub-identity.yaml
-  ip=$(kube_read get service stub-identity -o 'jsonpath={.spec.clusterIP}') ||
-    die "up: kubectl could not read the cluster IP of Service stub-identity"
-  valid ip "$ip" || die "up: Service stub-identity has no cluster IP the Dispatch pods can resolve accounts.google.com to: '$ip'"
+  ip=$(kube_read get service "${P}stub-identity" -o 'jsonpath={.spec.clusterIP}') ||
+    die "up: kubectl could not read the cluster IP of Service ${P}stub-identity"
+  valid ip "$ip" || die "up: Service ${P}stub-identity has no cluster IP the Dispatch pods can resolve accounts.google.com to: '$ip'"
   # shellcheck disable=SC2016 # $i is jq's variable
   state_set '.sign_in_issuer_ip = $i' --arg i "$ip"
+}
+
+# file_store_place: the Service the copy's Dispatch reaches its file store at
+# (manifests/stub-file-store.yaml), applied before any Dispatch renders, and its cluster IP into
+# state.json (file_store_ip). Dispatch's Cloud Storage client dials storage.<its universe>, and
+# the universe is the namespace's, so the host is storage.<namespace>.svc.cluster.local whatever
+# the run's names: each Dispatch pod and migrate Job resolves it to this run's Service by its
+# hostAliases, and a run with a name of its own reaches its own stand-in.
+file_store_place() {
+  local ip
+  copy_is_ours "the Service ${P}storage" ||
+    die "up: refusing to place the copy's file store stand-in: the lock does not give this run the copy (above)"
+  apply_manifest stub-file-store.yaml
+  ip=$(kube_read get service "${P}storage" -o 'jsonpath={.spec.clusterIP}') ||
+    die "up: kubectl could not read the cluster IP of Service ${P}storage"
+  valid ip "$ip" || die "up: Service ${P}storage has no cluster IP the Dispatch pods can resolve storage.$NS.svc.cluster.local to: '$ip'"
+  # shellcheck disable=SC2016 # $i is jq's variable
+  state_set '.file_store_ip = $i' --arg i "$ip"
 }
 
 # stub_identity_start: the copy's Google sign-in, loadgen stub-identity in the runner pod behind the
@@ -7805,15 +8232,15 @@ sign_in_issuer_place() {
 # runner's own people dial (manifests/runner.yaml).
 stub_identity_start() {
   local job=stub-identity secrets answer=()
-  copy_is_ours "ConfigMap stub-identity-cert" ||
+  copy_is_ours "ConfigMap ${P}stub-identity-cert" ||
     die "up: refusing to start the copy's sign-in stand-in: the lock does not give this run the copy (above)"
   runner_exec mkdir -p "$STUB_IDENTITY_DIR" || die "up: mkdir $STUB_IDENTITY_DIR in the runner failed"
   stand_in_answer_args answer stub_identity "" "$RUN_DIR/tmp/identity-sample.json" "$STUB_IDENTITY_DIR/sample.json"
   secrets=$RUNNER_SECRETS/$job.$(random_hex 8)
-  runner_start -i "$secrets" "$job" /work/loadgen stub-identity -listen "0.0.0.0:$STUB_IDENTITY_PORT" -host "stub-identity.$NS.svc" -host 127.0.0.1 \
+  runner_start -i "$secrets" "$job" /work/loadgen stub-identity -listen "0.0.0.0:$STUB_IDENTITY_PORT" -host "${P}stub-identity.$NS.svc" -host 127.0.0.1 \
     -client-id "$SIGN_IN_CLIENT_ID" -domain "$SIGN_IN_DOMAIN" -cert-out "$STUB_IDENTITY_DIR/cert.pem" "${answer[@]}" \
     -client-secret-file "$secrets/sign-in-client-secret"
-  stand_in_cert stub-identity-cert "$STUB_IDENTITY_DIR" "$STUB_CHAT_CERT_TRIES" "$job" "up: the sign-in stand-in"
+  stand_in_cert "${P}stub-identity-cert" "$STUB_IDENTITY_DIR" "$STUB_CHAT_CERT_TRIES" "$job" "up: the sign-in stand-in"
   note "the copy's Dispatch signs people in with Google at loadgen stub-identity ($(state .sign_in_issuer_ip), accounts.google.com in its pods alone), its token endpoint's answer time $(stand_in_says "$(state '.stub_identity | tojson')")"
 }
 
@@ -7824,7 +8251,7 @@ stub_identity_start() {
 # writes once it holds its port.
 stub_broker_start() {
   local job=stub-broker dir=/work/stub-broker secrets answer=() try
-  copy_is_ours "the Service stub-broker" ||
+  copy_is_ours "the Service ${P}stub-broker" ||
     die "up: refusing to start the copy's secrets broker stand-in: the lock does not give this run the copy (above)"
   apply_manifest stub-broker.yaml
   runner_exec mkdir -p "$dir" || die "up: mkdir $dir in the runner failed"
@@ -7865,25 +8292,25 @@ legion_file_store_opts() {
 }
 
 # stub_file_store_start: the copy's file store, loadgen stub-file-store in the runner pod behind the
-# Service storage, at the answer time up recorded (state.json stub_file_store), holding the bucket
-# dispatch.yaml names and admitting the run's throwaway service account, which goes into Secret
-# stub-file-store-account; its certificate goes into ConfigMap stub-file-store-cert. Every Dispatch
-# pod and migrate Job mounts both, so up runs it before any of them starts.
+# Service storage (file_store_place), at the answer time up recorded (state.json stub_file_store),
+# holding the bucket dispatch.yaml names and admitting the run's throwaway service account, which
+# goes into Secret stub-file-store-account; its certificate goes into ConfigMap stub-file-store-cert.
+# Every Dispatch pod and migrate Job mounts both, so up runs it before any of them starts. The
+# certificate covers the host Dispatch dials, storage.<namespace>.svc.cluster.local.
 stub_file_store_start() {
   local job=stub-file-store
-  copy_is_ours "the Service storage, Secret stub-file-store-account and ConfigMap stub-file-store-cert" ||
+  copy_is_ours "the Secret ${P}stub-file-store-account and ConfigMap ${P}stub-file-store-cert" ||
     die "up: refusing to start the copy's file store stand-in: the lock does not give this run the copy (above)"
-  apply_manifest stub-file-store.yaml
-  # shellcheck disable=SC2016 # $ns, $l and $r are jq's variables
-  jq --arg ns "$NS" --arg l "$RUN_LABEL" --arg r "$RUN" '{apiVersion: "v1", kind: "Secret", type: "Opaque",
-      metadata: {name: "stub-file-store-account", namespace: $ns, labels: {"app.kubernetes.io/part-of": "dispatch-loadtest", ($l): $r}},
+  # shellcheck disable=SC2016 # $ns, $l, $r and $p are jq's variables
+  jq --arg ns "$NS" --arg l "$RUN_LABEL" --arg r "$RUN" --arg p "$P" '{apiVersion: "v1", kind: "Secret", type: "Opaque",
+      metadata: {name: ($p + "stub-file-store-account"), namespace: $ns, labels: {"app.kubernetes.io/part-of": "dispatch-loadtest", ($l): $r}},
       data: {"account.json": (.secrets.file_store_account | tojson | @base64)}}' "$STATE" | kube "${SSA[@]}" >/dev/null ||
-    die "up: kubectl could not apply Secret stub-file-store-account"
+    die "up: kubectl could not apply Secret ${P}stub-file-store-account"
   runner_exec mkdir -p "$STUB_FILE_STORE_DIR" || die "up: mkdir $STUB_FILE_STORE_DIR in the runner failed"
   runner_start "$job" /work/loadgen stub-file-store -listen "0.0.0.0:$STUB_FILE_STORE_PORT" -host "storage.$NS.svc.cluster.local" \
     -cert-out "$STUB_FILE_STORE_DIR/cert.pem" -bucket "$STUB_FILE_STORE_BUCKET" -account "$STUB_FILE_STORE_ACCOUNT" \
     -sizes "$STUB_FILE_STORE_DIR/sizes.json" -no-record "$(state .stub_file_store.why)" -latency "$(state .stub_file_store.latency)"
-  stand_in_cert stub-file-store-cert "$STUB_FILE_STORE_DIR" "$STUB_FILE_STORE_CERT_TRIES" "$job" "up: the file store's stand-in"
+  stand_in_cert "${P}stub-file-store-cert" "$STUB_FILE_STORE_DIR" "$STUB_FILE_STORE_CERT_TRIES" "$job" "up: the file store's stand-in"
   note "the copy's Dispatch keeps its files in loadgen stub-file-store's bucket gs://$STUB_FILE_STORE_BUCKET, its answer time $(stand_in_says "$(state '.stub_file_store | tojson')")"
 }
 
@@ -7892,11 +8319,11 @@ stub_file_store_start() {
 # project's key, which every Dispatch pod mounts as DISPATCH_LEGION_STATE_TOKEN_DIR.
 stub_legion_tokens_apply() {
   [ -n "$(state '.stub_legion // empty | .answer_time')" ] || return 0
-  # shellcheck disable=SC2016 # $ns, $l and $r are jq's variables
-  jq --arg ns "$NS" --arg l "$RUN_LABEL" --arg r "$RUN" '{apiVersion: "v1", kind: "Secret", type: "Opaque",
-      metadata: {name: "stub-legion-tokens", namespace: $ns, labels: {"app.kubernetes.io/part-of": "dispatch-loadtest", ($l): $r}},
+  # shellcheck disable=SC2016 # $ns, $l, $r and $p are jq's variables
+  jq --arg ns "$NS" --arg l "$RUN_LABEL" --arg r "$RUN" --arg p "$P" '{apiVersion: "v1", kind: "Secret", type: "Opaque",
+      metadata: {name: ($p + "stub-legion-tokens"), namespace: $ns, labels: {"app.kubernetes.io/part-of": "dispatch-loadtest", ($l): $r}},
       data: (.secrets.stub_legion_tokens | map_values(@base64))}' "$STATE" | kube "${SSA[@]}" >/dev/null ||
-    die "up: kubectl could not apply Secret stub-legion-tokens"
+    die "up: kubectl could not apply Secret ${P}stub-legion-tokens"
 }
 
 # github_fake_start: for a run that names the GitHub fake, before the copy's Dispatch starts, so its
@@ -7926,7 +8353,7 @@ github_fake_start() {
   # shellcheck disable=SC2016 # $r is jq's variable
   state_set '.github_fake.repos = $r' --arg r "$repos"
   apply_manifest github-fake.yaml
-  kube_for 600 rollout status deployment/github-fake --timeout=540s >/dev/null || die "the GitHub fake (deployment github-fake) was not ready within 9 min"
+  kube_for 600 rollout status "deployment/${P}github-fake" --timeout=540s >/dev/null || die "the GitHub fake (deployment ${P}github-fake) was not ready within 9 min"
   note "github fake: serving the copy's $(tr ',' '\n' <<<"$repos" | wc -l | tr -d ' ') repositories at -latency $(state .github_fake.latency)"
   # The fake's repositories are the copy's heads' as the copy holds them, after its scrub renamed
   # each private project's, so the window names only a repository the copy's server holds by name.
@@ -7959,16 +8386,16 @@ github_fake_start() {
   # shellcheck disable=SC2016 # $w, $m and $s are jq's variables
   state_set '.github_fake.merge_window = {repos: $w, bot_modes: $m, bot_group_sizes: $s}' --arg w "$window" --arg m "$modes" --arg s "$sizes"
   if [ "$(state .stub_merge_window.answer_time)" = sample ]; then
-    # shellcheck disable=SC2016 # $ns, $l, $r and $s are jq's variables
-    jq -n --arg ns "$NS" --arg l "$RUN_LABEL" --arg r "$RUN" --rawfile s "$RUN_DIR/tmp/merge-window-sample.json" '{
+    # shellcheck disable=SC2016 # $ns, $l, $r, $p and $s are jq's variables
+    jq -n --arg ns "$NS" --arg l "$RUN_LABEL" --arg r "$RUN" --arg p "$P" --rawfile s "$RUN_DIR/tmp/merge-window-sample.json" '{
         apiVersion: "v1", kind: "ConfigMap",
-        metadata: {name: "stub-merge-window-sample", namespace: $ns, labels: {"app.kubernetes.io/part-of": "dispatch-loadtest", ($l): $r}},
+        metadata: {name: ($p + "stub-merge-window-sample"), namespace: $ns, labels: {"app.kubernetes.io/part-of": "dispatch-loadtest", ($l): $r}},
         data: {"sample.json": $s}}' | kube "${SSA[@]}" >/dev/null ||
-      die "merge window: kubectl could not apply ConfigMap stub-merge-window-sample"
+      die "merge window: kubectl could not apply ConfigMap ${P}stub-merge-window-sample"
   fi
   apply_manifest stub-merge-window.yaml
-  kube_for 600 rollout status deployment/stub-merge-window --timeout=540s >/dev/null ||
-    die "the merge window's stand-in worker (deployment stub-merge-window) was not ready within 9 min"
+  kube_for 600 rollout status "deployment/${P}stub-merge-window" --timeout=540s >/dev/null ||
+    die "the merge window's stand-in worker (deployment ${P}stub-merge-window) was not ready within 9 min"
   apply_dispatch
   note "merge window: the copy's Dispatch runs production's merge window for $window (bot ${modes:-off}, sizes ${sizes:-none}, no queue cap), asking loadgen stub-merge-window, which answers each question clean, its answer time $(stand_in_says "$(state '.stub_merge_window | tojson')")"
 }
@@ -8176,7 +8603,7 @@ up_run() {
   checker_tmp_remove
   # The copy's own token issuer, inside the namespace, since the namespace's pods reach nothing
   # outside it, the cluster's own issuer among the rest (mint_identity, manifests/oidc-issuer.yaml).
-  local oidc_issuer=http://oidc-issuer.$NS.svc:8080
+  local oidc_issuer=http://${P}oidc-issuer.$NS.svc:8080
   local tier
   tier=$(pg_tier "$pg_cpu" "${pg_memory%Gi}")
   tier=$(jq -c --arg v "$pg_volume" --arg c "$pg_class" --arg m "${UP_CLAIM_MULTIPLE:-}" \
@@ -8214,8 +8641,9 @@ up_run() {
       secrets: {pg_password: $pgpw, dispatch_token: $dt, listener_token: $lt, signing_key: $sk, stub_chat_token: $ct, stub_broker_token: $bt,
         sign_in_client_secret: $sic}}' >"$STATE")
   chmod 600 "$STATE"
-  # shellcheck disable=SC2016 # $c is jq's variable
-  state_set '.hub_claim_gi = $c' --argjson c "$HUB_CLAIM_GI"
+  # shellcheck disable=SC2016 # $c, $b and $d are jq's variables
+  state_set '.hub_claim_gi = $c | .hub_claim_bytes = (if $b == "" then null else ($b | tonumber) end) | .runner_deadline_seconds = $d' \
+    --argjson c "$HUB_CLAIM_GI" --arg b "$HUB_CLAIM_BYTES" --argjson d "$(job_pod_deadline "$RUNNER_DEADLINE_SECONDS")"
   # The stand-ins' samples, which the runner (stub-chat, stub-broker, stub-identity) and ConfigMap
   # stub-merge-window-sample take from here.
   local sample
@@ -8289,16 +8717,17 @@ up_run() {
   # shellcheck disable=SC2016 # $s is jq's variable
   state_set '.migrate_step = $s' --argjson s "$MIGRATE_CARRIES"
   sign_in_issuer_place
+  file_store_place
   apply_dispatch
   apply_manifest runner.yaml create -f -
   if [ "$DATABASE" = cloudsql ]; then hub_claims_wait 0; else hub_claims_wait "${pg_volume%Gi}"; fi
   [ "$DATABASE" = cloudsql ] || kube_for 960 rollout status statefulset/postgres --timeout=900s >/dev/null || die "Postgres was not ready within 15 min"
-  kube_for 960 rollout status statefulset/nats --timeout=900s >/dev/null || die "NATS was not ready within 15 min"
-  kube_for 960 rollout status deployment/nats-box --timeout=900s >/dev/null || die "nats-box was not ready within 15 min"
-  kube_for 960 wait --for=condition=Ready pod -l job-name=runner --timeout=900s >/dev/null || die "the runner Job's pod was not ready within 15 min"
+  kube_for 960 rollout status "statefulset/${P}nats" --timeout=900s >/dev/null || die "NATS was not ready within 15 min"
+  kube_for 960 rollout status "deployment/${P}nats-box" --timeout=900s >/dev/null || die "nats-box was not ready within 15 min"
+  kube_for 960 wait --for=condition=Ready pod -l "job-name=${P}runner" --timeout=900s >/dev/null || die "the runner Job's pod was not ready within 15 min"
   resolve_runner_pod
-  kube_for 960 rollout status deployment/oidc-issuer --timeout=900s >/dev/null ||
-    die "the copy's token issuer (deployment oidc-issuer) was not ready within 15 min, and without it the listener takes no send's role mark from Dispatch (an older listener exits, a newer one answers Dispatch's token 503)"
+  kube_for 960 rollout status "deployment/${P}oidc-issuer" --timeout=900s >/dev/null ||
+    die "the copy's token issuer (deployment ${P}oidc-issuer) was not ready within 15 min, and without it the listener takes no send's role mark from Dispatch (an older listener exits, a newer one answers Dispatch's token 503)"
   # The answerer's, the sign-in's, the secrets broker's and the file store's stand-ins serve, and
   # the Legion bearers' Secret stands, before any Dispatch pod or migrate Job starts, since each
   # mounts the stand-ins' certificates and those Secrets, and calls the broker.
@@ -8530,6 +8959,26 @@ cmd_rollout() {
 # REPLAY_MIX_FLAGS: replay-mix's value flags, which tenfold and shape take beside their own.
 REPLAY_MIX_FLAGS="mix rate-multiple session-multiple mix-hour duration warmup probe hot-set-relations fault-delay fault-plant kill-at kill rollout-at to-commit to-image drain-at drain rollback-after-ddl fleet fleet-image mix-change merges-per-day merge-views background-multiple embed-sample embed-no-record stub-embed-latency embed-query-delays phase-duration embed-pending background-base webhook-rates"
 
+# graph_bound_split ARGS...: each --graph-bound VALUE of ARGS (replay-mix, tenfold and shape take it
+# again and again) into GRAPH_BOUNDS, as given, and the rest into REST_ARGS. VALUE is held to
+# graph-walkable's form alone, KIND>N or KIND>=N; graph-walkable refuses a kind it does not know,
+# and a catalog holding copies of a kind no value bounds.
+graph_bound_split() {
+  REST_ARGS=() GRAPH_BOUNDS=()
+  while [ $# -gt 0 ]; do
+    if [ "$1" != --graph-bound ]; then
+      REST_ARGS+=("$1")
+      shift
+      continue
+    fi
+    [ $# -ge 2 ] || die "$CMD: --graph-bound needs a value: KIND>N or KIND>=N"
+    [[ $2 =~ $GRAPH_BOUND_RE ]] ||
+      die "$CMD: --graph-bound '$2' is not KIND>N or KIND>=N: a kind of meaning_vectors' copies and its exact-read bound in the server's build, as loadgen meaning-bounds prints them"
+    GRAPH_BOUNDS+=("$2")
+    shift 2
+  done
+}
+
 # replay_mix_check_opts CMD: validate replay-mix's own flags (--mix, --rate-multiple,
 # --session-multiple, --mix-hour, --duration, --warmup, --probe, --hot-set-relations and the rest)
 # from OPT, CMD naming the command in each message. cmd_replay_mix, cmd_tenfold and cmd_shape share
@@ -8729,7 +9178,8 @@ cmd_copy() {
 # so the judge's input and the final metrics lines reach the Job's log; the judge itself is no
 # cluster.sh command (loadgen judge, in the issue pod, reads that log).
 cmd_replay_mix() {
-  parse "namespace run $REPLAY_MIX_FLAGS" "" "$@"
+  graph_bound_split "$@"
+  parse "namespace run $REPLAY_MIX_FLAGS" "" ${REST_ARGS[@]+"${REST_ARGS[@]}"}
   positional 1 "NAME"
   local name=${POS[0]} mix=${OPT[mix]:-} rate=${OPT[rate-multiple]:-} sess=${OPT[session-multiple]:-}
   local hour=${OPT[mix-hour]:-} duration=${OPT[duration]:-} probe=${OPT[probe]:-}
@@ -8830,7 +9280,7 @@ replay_fleet_builds() {
 
 # replay_fleet_deployment SHA: the Deployment and role-label name of a fleet build, dispatch-<short
 # sha> (the first 12 hex of SHA); a DNS-1123 name under 63 bytes.
-replay_fleet_deployment() { printf 'dispatch-%s\n' "${1:0:12}"; }
+replay_fleet_deployment() { printf '%sdispatch-%s\n' "$P" "${1:0:12}"; }
 
 # replay_dispatch_pods: the names of the run's Dispatch pods not being deleted, one a line.
 replay_dispatch_pods() {
@@ -8896,19 +9346,42 @@ replay_mix_hooks() {
 
 # replay_mix_arms_fire NAME: the timed arms (--kill-at, --rollout-at, --drain-at, and a shape run's
 # prewarm step), in offset order, each fired after sleeping from the last arm's offset, while the
-# run drives the copy. A follower is started for any Dispatch pod a roll, a kill or a drain brings
-# up (replay_logs_follow).
+# run drives the copy. With a warm-up that ends at a file (REPLAY_WARMUP_END_FILE) the window opens
+# at its own time, at least REPLAY_WARMUP_MIN in: an arm at or past that offset is that far into the
+# window, so it waits until the window has opened (replay_window_wait) and fires that far after the
+# window's start, and a window that does not open fires no such arm. A follower is started for any
+# Dispatch pod a roll, a kill or a drain brings up (replay_logs_follow). A prewarm step that is not
+# the step past 60 minutes looks for its yield file (prewarm_watch) through its wait for its arm, at
+# which it ends with no restart, and after the arm until its replay's loadgen run has ended or its
+# window's end has come.
 replay_mix_arms_fire() {
-  local name=$1 lines=() sec kind elapsed=0
+  local name=$1 lines=() sec kind elapsed=0 least=-1 wait unjudged=""
+  [ -z "$PREWARM_STEP" ] || [ "$PREWARM_STEP" = "$SHAPE_PAST_60" ] || unjudged=1
   [ -z "${OPT[kill-at]:-}" ] || lines+=("$(duration_seconds "${OPT[kill-at]}") kill")
   [ -z "${OPT[rollout-at]:-}" ] || lines+=("$(duration_seconds "${OPT[rollout-at]}") rollout")
   [ -z "${OPT[drain-at]:-}" ] || lines+=("$(duration_seconds "${OPT[drain-at]}") drain")
   [ -z "$PREWARM_STEP" ] || lines+=("$PREWARM_AT prewarm")
   [ ${#lines[@]} -gt 0 ] || return 0
+  [ -z "$REPLAY_WARMUP_END_FILE" ] || least=$(duration_seconds "$REPLAY_WARMUP_MIN")
   while IFS=' ' read -r sec kind; do
     [ -n "$kind" ] || continue
-    if ((sec > elapsed)); then
-      sleep $((sec - elapsed))
+    if ((least >= 0 && sec >= least)); then
+      if ((least > elapsed)); then
+        sleep $((least - elapsed))
+        elapsed=$least
+      fi
+      replay_window_wait "$name" || {
+        note "replay-mix $name: the replay's window did not open, so no timed arm from $sec s on fires"
+        return 0
+      }
+      wait=$((REPLAY_WINDOW_START_S + sec - least - $(now)))
+      ((wait <= 0)) || sleep "$wait"
+    elif ((sec > elapsed)); then
+      if [ -n "$unjudged" ]; then
+        prewarm_watch "$name" "" $((sec - elapsed)) || return 0
+      else
+        sleep $((sec - elapsed))
+      fi
       elapsed=$sec
     fi
     case $kind in
@@ -8919,6 +9392,34 @@ replay_mix_arms_fire() {
     esac
     replay_logs_follow "$name" "$RUN_DIR/steps/$name"
   done < <(printf '%s\n' "${lines[@]}" | sort -n -k1,1)
+  [ -z "$unjudged" ] || prewarm_watch "$name" "replay-mix-$name" $((REPLAY_WINDOW_END_S - $(now))) || :
+}
+
+# replay_window_read NAME: the window the replay NAME's loadgen run wrote into its meta.json in the
+# runner as the window opened, into REPLAY_WINDOW_START_S and REPLAY_WINDOW_END_S; it fails,
+# changing neither, while meta.json holds none, as it does before the window opens (window_start
+# then the zero time).
+replay_window_read() {
+  local start="" end="" s e
+  { IFS= read -r start && IFS= read -r end; } < <(kube_read exec "$RUNNER_POD" -c runner -- cat "/work/steps/$1/meta.json" 2>/dev/null |
+    jq -r '(.window_start // ""), (.window_end // "")' 2>/dev/null)
+  [ -n "$start" ] && [ -n "$end" ] && s=$(date -u -d "$start" +%s 2>/dev/null) && e=$(date -u -d "$end" +%s 2>/dev/null) && ((s > 0 && e > s)) ||
+    return 1
+  REPLAY_WINDOW_START_S=$s REPLAY_WINDOW_END_S=$e
+}
+
+# replay_window_wait NAME: replay_window_read every REPLAY_WINDOW_POLL_SECONDS until the replay NAME's
+# window has opened, at most until a poll after the latest it opens at, its -warmup (--warmup) after
+# its start; it fails, saying so, where the window has not opened by then.
+replay_window_wait() {
+  local latest=$((REPLAY_START_S + $(duration_seconds "${OPT[warmup]:-${HUB_WARMUP_SECONDS}s}") + REPLAY_WINDOW_POLL_SECONDS))
+  until replay_window_read "$1"; do
+    (($(now) < latest)) || {
+      note "replay-mix $1: the replay's meta.json holds no window $((latest - REPLAY_START_S)) s after its start"
+      return 1
+    }
+    sleep "$REPLAY_WINDOW_POLL_SECONDS"
+  done
 }
 
 # replay_arm_kill NAME: --kill deletes a Dispatch pod with --grace-period=0, so the killed process
@@ -9072,7 +9573,8 @@ replay_collect() {
   [ ! -f "$dir/rollout.json" ] || runner_put "$dir/rollout.json" "/work/steps/$name/rollout.json"
   replay_stand_ins "$dir" >"$dir/stand-ins.json" || die "replay-mix $name: could not write stand-ins.json from $STATE"
   runner_put "$dir/stand-ins.json" "/work/steps/$name/stand-ins.json"
-  hub_store_json >"$dir/$HUB_STORE_FILE" || die "replay-mix $name: could not write $HUB_STORE_FILE from $RUN_DIR/$HUB_STORE_READINGS"
+  replay_window_read "$name" || true
+  hub_store_json "$REPLAY_WINDOW_START_S" "$REPLAY_WINDOW_END_S" >"$dir/$HUB_STORE_FILE" || die "replay-mix $name: could not write $HUB_STORE_FILE from $RUN_DIR/$HUB_STORE_READINGS"
   runner_put "$dir/$HUB_STORE_FILE" "/work/steps/$name/$HUB_STORE_FILE"
   [ ! -f "$RUN_DIR/cgroup.jsonl" ] || runner_put "$RUN_DIR/cgroup.jsonl" "/work/steps/$name/cgroup.jsonl"
   # shellcheck disable=SC2016 # $1 is the runner's sh variable
@@ -9111,12 +9613,12 @@ replay_stand_ins() {
 # stand_in_served_rows: each stand-in the run started, by its stand-ins.json key, and its address,
 # where it answers what it served (STAND_IN_SERVED_ROUTE), as a Dispatch pod reaches it.
 stand_in_served_rows() {
-  printf '%s %s\n' chat "https://stub-chat.$NS.svc:$STUB_CHAT_PORT" model_gateway "https://stub-chat.$NS.svc:$STUB_CHAT_PORT" \
-    identity "https://stub-identity.$NS.svc:$STUB_IDENTITY_PORT" secrets_broker "http://stub-broker.$NS.svc:$STUB_BROKER_PORT" \
+  printf '%s %s\n' chat "https://${P}stub-chat.$NS.svc:$STUB_CHAT_PORT" model_gateway "https://${P}stub-chat.$NS.svc:$STUB_CHAT_PORT" \
+    identity "https://${P}stub-identity.$NS.svc:$STUB_IDENTITY_PORT" secrets_broker "http://${P}stub-broker.$NS.svc:$STUB_BROKER_PORT" \
     file_store "https://storage.$NS.svc.cluster.local"
-  [ "$(state '.github_fake.merge_window != null')" != true ] || printf 'merge_window http://stub-merge-window.%s.svc:%s\n' "$NS" "$STUB_MERGE_WINDOW_PORT"
-  [ -z "$(state '.stub_embed // empty | .answer_time')" ] || printf 'embed https://stub-embed.%s.svc:%s\n' "$NS" "$STUB_EMBED_PORT"
-  [ -z "$(state '.stub_legion // empty | .answer_time')" ] || printf 'legion http://stub-legion.%s.svc:%s\n' "$NS" "$STUB_LEGION_PORT"
+  [ "$(state '.github_fake.merge_window != null')" != true ] || printf 'merge_window http://%sstub-merge-window.%s.svc:%s\n' "$P" "$NS" "$STUB_MERGE_WINDOW_PORT"
+  [ -z "$(state '.stub_embed // empty | .answer_time')" ] || printf 'embed https://%sstub-embed.%s.svc:%s\n' "$P" "$NS" "$STUB_EMBED_PORT"
+  [ -z "$(state '.stub_legion // empty | .answer_time')" ] || printf 'legion http://%sstub-legion.%s.svc:%s\n' "$P" "$NS" "$STUB_LEGION_PORT"
 }
 
 # stand_in_served NAME PHASE: what each stand-in of the run served so far (stand_in_served_rows),
@@ -9164,15 +9666,15 @@ file_store_rewrite() {
 # as a seed does, is made first.
 stub_legion_start() {
   local name=$1 rate=$2 job=stub-legion-$1 url secrets pod try answered=""
-  url=http://stub-legion.$NS.svc:$STUB_LEGION_PORT
-  copy_is_ours "the Service stub-legion and each project's Legion setting" ||
+  url=http://${P}stub-legion.$NS.svc:$STUB_LEGION_PORT
+  copy_is_ours "the Service ${P}stub-legion and each project's Legion setting" ||
     die "replay-mix: refusing to start the Legion daemons' stand-in: the lock does not give this run the copy (above)"
   apply_manifest stub-legion.yaml
   runner_exec mkdir -p "$STUB_LEGION_DIR" || die "replay-mix: mkdir $STUB_LEGION_DIR in the runner failed"
   runner_put "$RUN_DIR/tmp/legion-sample.json" "$STUB_LEGION_DIR/sample.json"
   secrets=$RUNNER_SECRETS/$job.$(random_hex 8)
   runner_start -l "$secrets" "$job" /work/loadgen stub-legion -listen "0.0.0.0:$STUB_LEGION_PORT" -sample "$STUB_LEGION_DIR/sample.json" \
-    -token-file "$secrets/stub-legion-tokens" -nats "nats://nats.$NS.svc:4222" -multiple "$rate" -dispatch-url "http://dispatch.$NS.svc:8766"
+    -token-file "$secrets/stub-legion-tokens" -nats "nats://${P}nats.$NS.svc:4222" -multiple "$rate" -dispatch-url "http://${P}dispatch.$NS.svc:8766"
   pod=$(find_pod dispatch || true)
   [ -n "$pod" ] || die "replay-mix $name: no running Dispatch pod to name the Legion daemons' stand-in in each project's setting"
   for ((try = 0; try < STUB_LEGION_TRIES; try++)); do
@@ -9184,51 +9686,80 @@ stub_legion_start() {
   done
   [ -n "$answered" ] ||
     die "replay-mix $name: the Legion daemons' stand-in did not answer at $url within $((STUB_LEGION_TRIES * 3)) s; its log is /work/logs/$job.log in the runner pod"
-  runner_exec /work/loadgen legion-settings -dispatch-url "http://dispatch.$NS.svc:8766" -state-url "$url" -person "$STUB_LEGION_ACTOR" \
+  runner_exec /work/loadgen legion-settings -dispatch-url "http://${P}dispatch.$NS.svc:8766" -state-url "$url" -person "$STUB_LEGION_ACTOR" \
     -projects "$(state '[.stub_legion_projects[].project] | join(",")')" ||
     die "replay-mix $name: loadgen legion-settings did not name the Legion daemons' stand-in in each project's Legion setting (above)"
   note "replay-mix $name: each project's Legion daemon is loadgen stub-legion, publishing $rate times each one's day ($(state '[.stub_legion_projects[] | "\(.project): \(.events_per_day) events and \(.whole_reads_per_day) whole reads"] | join("; ")')), its answer time $(stand_in_says "$(state '.stub_legion | tojson')")"
 }
+
+# REPLAY_STEP_OWN_FILES: the files of its own each replay step writes under one name, which
+# judge-input reads by that name in the step's directory and job-files ships where the step holds
+# them.
+REPLAY_STEP_OWN_FILES=(fleet.json images.json layout.json stand-ins.json hub-store.json background-start.json background-end.json meaning-graphs.json)
 
 # replay_judge NAME MIX: loadgen judge-input reads the exact staged MIX the replay used and
 # assembles the step's files into judge-input.json in the runner (with --embed-query-delays, the
 # stub embedder's delays by query beside its log, stub-embed.log; for a shape run's base's build,
 # -base-build), then loadgen job-files writes
 # judge-input.json, meta.json and summary.json (and copy.json, the census, the rankings, the
-# database's CPU, db-cpu.json, layout.json, rollout.json, stand-ins.json, hub-store.json, the two
-# background counts, the pre-window phase's files and the window's webhook sender's record, and a
-# shape run's instance.json, neighbour.json and graphs-warm.json, where the run has them) to this
+# database's CPU, db-cpu.json, rollout.json, the pre-window phase's files and the window's webhook
+# sender's record, a shape run's instance.json, neighbour.json, graphs-warm.json and prewarm files,
+# and each of REPLAY_STEP_OWN_FILES, where the run has them) to this
 # exec's standard output, which is the run's Job log, so loadgen judge in the issue pod reads them
 # from Cloud Logging. The pods' logs (final-metrics-*.log), the stub embedder's log and cgroup.jsonl
 # are not shipped: judge-input already read them and wrote what the judge reads into
 # judge-input.json, and the issue pod reads nothing else from them.
 replay_judge() {
-  local name=$1 mix=$2 step=/work/steps/$1 args=()
+  local name=$1 mix=$2 step=/work/steps/$1 args=() own=() f
   [ -z "${OPT[embed-query-delays]:-}" ] || args=(-embed-query-delays "/work/stub-embed/$name/query-delays")
   [ -z "$REPLAY_BASE_BUILD" ] || args+=(-base-build)
   note "replay-mix $name: assembling the judge's input in the runner (loadgen judge-input)"
   runner_exec /work/loadgen judge-input -step "$step" -mix "$mix" ${args[@]+"${args[@]}"} ||
     die "replay-mix $name: loadgen judge-input failed; the judge has no input"
   note "replay-mix $name: writing the step's files to the Job's log (loadgen job-files); loadgen judge reads them from Cloud Logging in the issue pod"
-  # shellcheck disable=SC2016 # $1 and $2 are the runner's sh variables
-  runner_exec sh -c 'cd "/work/steps/$1" || exit 1; exec /work/loadgen job-files -step . -run "$2" judge-input.json meta.json summary.json $(ls copy.json census-*.md rank-*.json fleet.json images.json db-cpu.json layout.json rollout.json stand-ins.json hub-store.json background-start.json background-end.json phase.json background-before.json background-drain.json background-held.json background-base.json webhooks.json instance.json neighbour.json graphs-warm.json prewarm-log.txt prewarm-rate.json 2>/dev/null)' sh "$name" "$RUN" ||
+  for f in "${REPLAY_STEP_OWN_FILES[@]}"; do own+=("$(step_file "$name" "$f")"); done
+  # A later step of a shape run ships judge-input.json, meta.json, summary.json and each of
+  # REPLAY_STEP_OWN_FILES it holds, which loadgen and this script wrote under those names, as copies
+  # under its own (step_file; the last arguments, in REPLAY_STEP_OWN_FILES' order), beside the step-1
+  # files.
+  # shellcheck disable=SC2016 # $1 to $8, $@, $f and $c are the runner's sh's
+  runner_exec sh -c 'cd "/work/steps/$1" || exit 1; [ "$3" = judge-input.json ] || cp -f judge-input.json "$3" || exit 1; [ "$4" = meta.json ] || cp -f meta.json "$4" || exit 1; [ "$5" = summary.json ] || cp -f summary.json "$5" || exit 1; run=$2 j=$3 m=$4 s=$5 log=$6 rate=$7 warm=$8; shift 8; for f in '"${REPLAY_STEP_OWN_FILES[*]}"'; do c=$1; shift; [ -e "$f" ] || continue; [ "$f" = "$c" ] || cp -f "$f" "$c" || exit 1; set -- "$@" "$c"; done; exec /work/loadgen job-files -step . -run "$run" "$j" "$m" "$s" $(ls copy.json census-*.md rank-*.json db-cpu.json rollout.json phase.json background-before.json background-drain.json background-held.json background-base.json webhooks.json instance.json neighbour.json "$warm" "$log" "$rate" 2>/dev/null) "$@"' sh \
+    "$name" "$RUN" "$(step_file "$name" judge-input.json)" "$(step_file "$name" meta.json)" "$(step_file "$name" summary.json)" "$(prewarm_log_file "$name")" "$(prewarm_rate_file "$name")" \
+    "$(step_file "$name" graphs-warm.json)" "${own[@]}" ||
     die "replay-mix $name: loadgen job-files failed; the judge's input did not reach the Job's log"
+}
+
+# replay_meaning_graphs_unread NAME: a replay given no --graph-bound reads no meaning graph, as
+# pg-statements -meaning-graphs needs each kind's bound: it says so, and <step>/meaning-graphs.json,
+# which job-files ships, records meaning_graphs null with that reason, so the judge reads them as
+# unmeasured rather than absent.
+replay_meaning_graphs_unread() {
+  local why="replay-mix was given no --graph-bound, the server build's exact-read bound of each kind that pg-statements -meaning-graphs reads the meaning graphs at"
+  note "replay-mix $1: the meaning graphs are not read at the window's edges: $why"
+  # shellcheck disable=SC2016 # $why is jq's variable
+  jq -n --arg why "$why" '{meaning_graphs: null, meaning_graphs_unmeasured: $why}' >"$RUN_DIR/meaning-graphs-$1.json" ||
+    die "replay-mix $1: writing meaning-graphs.json failed"
+  runner_put "$RUN_DIR/meaning-graphs-$1.json" "/work/steps/$1/meaning-graphs.json"
 }
 
 # replay_neighbour_start NAME WARMUP_S DURATION: a shared shape run's neighbour load beside the
 # replay NAME: loadgen neighbour-drive in the runner on the copy's DSN (runner_start -C) with
-# REPLAY_NEIGHBOUR_PROFILE, for its calibration, the replay's warm-up and window and 2 min more,
-# into <step>/neighbour.json. The replay starts only once the driver's log holds
-# NEIGHBOUR_DRIVING_LINE, so its calibration ends before the warm-up starts; a driver that ends, or
-# prints no such line within NEIGHBOUR_START_SECONDS, stops the run.
+# REPLAY_NEIGHBOUR_PROFILE, -warmup the replay's warm-up (and its -warmup-min and -warmup-end-file
+# where the replay has them) and -duration that warm-up, the window and NEIGHBOUR_AFTER_SECONDS more,
+# on REPLAY_NEIGHBOUR_CONNS connections to each database, into <step>/neighbour.json, beside which
+# job-files ships it. The replay starts only once the driver's log holds NEIGHBOUR_DRIVING_LINE, so
+# the schedule and the replay's warm-up start together; a driver that ends, or prints no such line
+# within NEIGHBOUR_START_SECONDS, stops the run.
 replay_neighbour_start() {
-  local name=$1 job=neighbour-$1 seconds deadline
-  seconds=$((NEIGHBOUR_CALIBRATION_SECONDS + $2 + $(duration_seconds "$3") + 120))
+  local name=$1 job=neighbour-$1 seconds deadline warmup_end=()
+  seconds=$(($2 + $(duration_seconds "$3") + NEIGHBOUR_AFTER_SECONDS))
+  [ -z "$REPLAY_WARMUP_END_FILE" ] || warmup_end=(-warmup-min "$REPLAY_WARMUP_MIN" -warmup-end-file "$REPLAY_WARMUP_END_FILE")
   runner_put "$REPLAY_NEIGHBOUR_PROFILE" "/work/steps/$name/neighbour-profile.json"
   endpoints "$job"
-  note "replay-mix $name: starting the neighbour load (loadgen neighbour-drive, ${seconds}s) and waiting for its calibration to end before the replay"
+  note "replay-mix $name: starting the neighbour load (loadgen neighbour-drive, -warmup ${2}s, -duration ${seconds}s, -conns $REPLAY_NEIGHBOUR_CONNS) and waiting for its schedule to start before the replay"
   runner_start -C "$JOB_SECRETS" "$job" /work/loadgen neighbour-drive -dsn-file "$JOB_SECRETS/pg-url" \
-    -profile "/work/steps/$name/neighbour-profile.json" -duration "${seconds}s" -out "/work/steps/$name/neighbour.json"
+    -profile "/work/steps/$name/neighbour-profile.json" -warmup "${2}s" ${warmup_end[@]+"${warmup_end[@]}"} -duration "${seconds}s" \
+    -conns "$REPLAY_NEIGHBOUR_CONNS" -out "/work/steps/$name/neighbour.json"
   deadline=$(($(now) + NEIGHBOUR_START_SECONDS))
   until kube_read exec "$RUNNER_POD" -c runner -- grep -qF "$NEIGHBOUR_DRIVING_LINE" "/work/logs/$job.log" 2>/dev/null; do
     if kube_read exec "$RUNNER_POD" -c runner -- test -e "/work/logs/$job.rc" 2>/dev/null || (($(now) >= deadline)); then
@@ -9321,7 +9852,7 @@ replay_fleet_build_up() {
 replay_mix_fleet_up() {
   local name=$1 sha n d image deployments=() healthz=false
   note "replay-mix $name: --fleet: scaling the single Dispatch deployment to 0 and bringing up the two builds (${OPT[fleet]})"
-  scale_to dispatch 0
+  scale_to "${P}dispatch" 0
   while read -r sha n; do
     d=$(replay_fleet_deployment "$sha")
     image=$(image_for_commit "$sha")
@@ -9372,7 +9903,7 @@ replay_images_json() {
 # --embed-query-delays FILE the file goes into the runner and to loadgen stub-embed -query-delays.
 stub_embed_start() {
   local name=$1 job=stub-embed-$1 dir=/work/stub-embed/$1 secrets answer=() described i delays=()
-  copy_is_ours "the run's Secret and the Service stub-embed" ||
+  copy_is_ours "the run's Secret and the Service ${P}stub-embed" ||
     die "replay-mix: refusing to start the stub embedder: the lock does not give this run the copy (above)"
   described=$(stand_in_describe replay-mix "$LOADGEN" embed . embed-sample=-sample embed-no-record=-no-record stub-embed-latency=-latency) || exit 1
   note "replay-mix $name: starting the copy's stub embedder (loadgen stub-embed) in the runner pod, behind the Service stub-embed"
@@ -9391,9 +9922,9 @@ stub_embed_start() {
     delays=(-query-delays "$dir/query-delays")
   fi
   secrets=$RUNNER_SECRETS/$job.$(random_hex 8)
-  runner_start -k "$secrets" "$job" /work/loadgen stub-embed -listen "0.0.0.0:$STUB_EMBED_PORT" -host "stub-embed.$NS.svc" \
+  runner_start -k "$secrets" "$job" /work/loadgen stub-embed -listen "0.0.0.0:$STUB_EMBED_PORT" -host "${P}stub-embed.$NS.svc" \
     -cert-out "$dir/cert.pem" "${answer[@]}" ${delays[@]+"${delays[@]}"} -key-file "$secrets/stub-embed-key"
-  stand_in_cert stub-embed-cert "$dir" "$STUB_EMBED_CERT_TRIES" "$job" "replay-mix $name: the stub embedder"
+  stand_in_cert "${P}stub-embed-cert" "$dir" "$STUB_EMBED_CERT_TRIES" "$job" "replay-mix $name: the stub embedder"
   for i in $(dispatch_roll_order); do dispatch_roll "$i"; done
   note "replay-mix $name: the copy's Dispatch embeds through the stub embedder, its answer time $(stand_in_says "$described")"
 }
@@ -9409,7 +9940,7 @@ replay_background() {
   endpoints "$job"
   note "replay-mix $name: counting each background loop's owed work at the window's $phase (loadgen background -phase $phase -multiple $m)"
   runner_start -C "$JOB_SECRETS" "$job" /work/loadgen background -phase "$phase" -multiple "$m" \
-    -out "/work/steps/$name/background-$phase.json" -pg-file "$JOB_SECRETS/pg-url" -nats "nats://nats.$NS.svc:4222"
+    -out "/work/steps/$name/background-$phase.json" -pg-file "$JOB_SECRETS/pg-url" -nats "nats://${P}nats.$NS.svc:4222"
   rc=$(runner_wait "$job" "$BACKGROUND_SECONDS" "$RUN_DIR/steps/$name")
   [ "$rc" != 0 ] || return 0
   note "replay-mix $name: loadgen background -phase $phase ended with $rc, so the report has no $phase count; see $RUN_DIR/steps/$name/$job.log"
@@ -9427,12 +9958,12 @@ replay_phase_count() {
   endpoints "$job"
   case $phase in
     before) args=(-embed-pending "${OPT[embed-pending]}") ;;
-    drain) args=(-url "http://dispatch.$NS.svc:8766" -token-file "$JOB_SECRETS/dispatch-token") ;;
+    drain) args=(-url "http://${P}dispatch.$NS.svc:8766" -token-file "$JOB_SECRETS/dispatch-token") ;;
     start) args=(-before "$step/$BACKGROUND_BEFORE_FILE" -held "$step/$BACKGROUND_HELD_FILE") ;;
   esac
   note "replay-mix $name: the pre-window phase's count at $phase (loadgen background -phase $phase -multiple ${OPT[background-multiple]})"
   runner_start -C "$JOB_SECRETS" "$job" /work/loadgen background -phase "$phase" -multiple "${OPT[background-multiple]}" ${args[@]+"${args[@]}"} \
-    -out "$step/background-$phase.json" -pg-file "$JOB_SECRETS/pg-url" -nats "nats://nats.$NS.svc:4222"
+    -out "$step/background-$phase.json" -pg-file "$JOB_SECRETS/pg-url" -nats "nats://${P}nats.$NS.svc:4222"
   rc=$(runner_wait "$job" "$BACKGROUND_SECONDS" "$RUN_DIR/steps/$name")
   [ "$rc" = 0 ] ||
     die "replay-mix $name: the pre-window phase stopped at its count at $phase: loadgen background -phase $phase ended with $rc: $(tail -n 5 "$RUN_DIR/steps/$name/$job.log" 2>/dev/null | tr '\n' ' ')(see $RUN_DIR/steps/$name/$job.log)"
@@ -9451,7 +9982,7 @@ replay_webhooks_start() {
   shift 5
   secrets=$RUNNER_SECRETS/$job.$(random_hex 8)
   note "replay-mix $name: starting the webhook sender (loadgen webhooks $*) for $duration at the hour $hour of the named day's deliveries"
-  runner_start -w "$secrets" "$job" /work/loadgen webhooks -listener "http://listener.$NS.svc:9020/webhook/github" \
+  runner_start -w "$secrets" "$job" /work/loadgen webhooks -listener "http://${P}listener.$NS.svc:9020/webhook/github" \
     -secret-file "$secrets/github-webhook-secret" -rates "/work/steps/$name/webhook-rates.json" -heads "$COPY_DIR/seeded-heads.json" \
     -copy "$COPY_DIR/copy.json" -subscribed "/work/steps/$name/$PR_SUBSCRIBERS_FILE" -hour "$hour" -duration "$duration" "$@" -out "$out"
 }
@@ -9468,8 +9999,8 @@ replay_pr_subscribers_start() {
   [ -z "${OPT[background-multiple]:-}" ] || multiple=(-multiple "${OPT[background-multiple]}")
   endpoints "$job"
   note "replay-mix $name: subscribing the copy's sessions to production's peak of subscribed pull requests on the seeded heads (loadgen pr-subscribers${multiple[*]:+ ${multiple[*]}})"
-  runner_start -C "$JOB_SECRETS" "$job" /work/loadgen pr-subscribers -listener "http://listener.$NS.svc:9020" \
-    -listener-token-file "$JOB_SECRETS/listener-token" -nats "nats://nats.$NS.svc:4222" -heads "$COPY_DIR/seeded-heads.json" \
+  runner_start -C "$JOB_SECRETS" "$job" /work/loadgen pr-subscribers -listener "http://${P}listener.$NS.svc:9020" \
+    -listener-token-file "$JOB_SECRETS/listener-token" -nats "nats://${P}nats.$NS.svc:4222" -heads "$COPY_DIR/seeded-heads.json" \
     -copy "$COPY_DIR/copy.json" ${multiple[@]+"${multiple[@]}"} -out "/work/steps/$name/$PR_SUBSCRIBERS_FILE"
   for ((try = 0; try < PR_SUBSCRIBERS_TRIES; try++)); do
     if kube_read exec "$RUNNER_POD" -c runner -- test -s "/work/steps/$name/$PR_SUBSCRIBERS_FILE" >/dev/null 2>&1; then
@@ -9590,12 +10121,14 @@ replay_mix_run() {
   local name=$1 mix=$2 rate=$3 sess=$4 hour=$5 duration=$6 probe=$7
   local dir=$RUN_DIR/steps/$name base=${mix##*/}
   [ ! -e "$dir" ] || die "$dir exists: name another replay-mix, or remove it"
-  # The copy's hub claims, made at up, hold this run's writes, or nothing of the run starts.
+  # The copy's hub claims, made at up, hold this run's writes, or nothing of the run starts; claims
+  # given in bytes (shape --hub-claim-bytes) hold the measured growth, not every byte sent, and the
+  # store watch guards them.
   local claim
   claim=$(state ".hub_claim_gi // $HUB_CLAIM_DEFAULT_GI") || die "replay-mix $name: reading the hub's claim from $STATE failed"
   hub_claim_inputs
   hub_claim_size
-  ((HUB_NEED_GI <= claim)) ||
+  [ -n "$(state '.hub_claim_bytes // empty')" ] || ((HUB_NEED_GI <= claim)) ||
     die "replay-mix $name: run $RUN's hub claims are ${claim}Gi each, and $HUB_NEED_WORDS; nothing was started. Shorten --phase-duration or --duration, or bring the copy up with tenfold, which sizes the claims from them"
   ensure_daemons
   [ -n "$(find_pod dispatch || true)" ] ||
@@ -9629,6 +10162,9 @@ replay_mix_run() {
 
   put_loadgen
   runner_exec mkdir -p "/work/steps/$name" || die "replay-mix: mkdir /work/steps/$name in the runner failed"
+  # The campaign reads which step runs before it touches that step's yield file.
+  # shellcheck disable=SC2016 # $1 is the runner's sh's
+  runner_exec sh -c 'printf "%s\n" "$1" >/work/steps/current' sh "$name" || die "replay-mix $name: writing /work/steps/current in the runner failed"
   runner_put "$mix" "/work/steps/$name/$base"
   local staged
   for staged in ${REPLAY_STEP_FILES[@]+"${REPLAY_STEP_FILES[@]}"}; do runner_put "$staged" "/work/steps/$name/${staged##*/}"; done
@@ -9675,13 +10211,19 @@ replay_mix_run() {
   # run writes before its window opens.
   note "replay-mix $name: starting the per-process sampler (loadgen scrape-processes)"
   runner_start "scrape-$name" /work/loadgen scrape-processes \
-    -targets "dispatch-pods.$NS.svc:$REPLAY_METRICS_PORT" -interval "${REPLAY_SCRAPE_INTERVAL}s" \
+    -targets "${P}dispatch-pods.$NS.svc:$REPLAY_METRICS_PORT" -interval "${REPLAY_SCRAPE_INTERVAL}s" \
     -pods "/work/steps/$name/pods.json" -meta "/work/steps/$name/meta.json" -out "/work/steps/$name/envoy-processes.jsonl"
   [ -z "$REPLAY_NEIGHBOUR_PROFILE" ] || replay_neighbour_start "$name" "$(duration_seconds "${OPT[warmup]:-${HUB_WARMUP_SECONDS}s}")" "$duration"
   endpoints "pg-$name"
-  local pg_secrets=$JOB_SECRETS pg_args=()
-  # The meaning graphs' state at the window's start and end, but on the base's build, which has none.
-  [ -n "$REPLAY_BASE_BUILD" ] || pg_args=(-meaning-graphs)
+  local pg_secrets=$JOB_SECRETS pg_args=() bound
+  # The meaning graphs' state at the window's start and end at each --graph-bound, but on the base's
+  # build, which has none; a run given no bound reads none (replay_meaning_graphs_unread).
+  if [ -z "$REPLAY_BASE_BUILD" ] && ((${#GRAPH_BOUNDS[@]} > 0)); then
+    pg_args=(-meaning-graphs)
+    for bound in "${GRAPH_BOUNDS[@]}"; do pg_args+=(-bound "$bound"); done
+  elif [ -z "$REPLAY_BASE_BUILD" ]; then
+    replay_meaning_graphs_unread "$name"
+  fi
   # --hot-set-relations: pg-statements records each listed relation's size at the window's start.
   if [ -n "${OPT[hot-set-relations]:-}" ]; then
     runner_put "${OPT[hot-set-relations]}" "/work/steps/$name/hot-set-relations.txt"
@@ -9693,15 +10235,17 @@ replay_mix_run() {
 
   # The replay: loadgen run -source mix with the mix, copy.json and the copy's DSN for its pools.
   endpoints "replay-mix-$name"
-  local probe_args=() run_seconds step_parts=pod_restarts,pg_statements,hub_store warmup=${OPT[warmup]:-${HUB_WARMUP_SECONDS}s} warmup_s
+  local probe_args=() run_seconds step_parts=pod_restarts,pg_statements,hub_store warmup=${OPT[warmup]:-${HUB_WARMUP_SECONDS}s} warmup_s warmup_end=() window_end=()
   warmup_s=$(duration_seconds "$warmup")
+  [ -z "$REPLAY_WARMUP_END_FILE" ] || warmup_end=(-warmup-min "$REPLAY_WARMUP_MIN" -warmup-end-file "$REPLAY_WARMUP_END_FILE")
+  [ -z "$REPLAY_WINDOW_END_FILE" ] || window_end=(-window-end-file "$REPLAY_WINDOW_END_FILE")
   [ -z "$probe" ] || probe_args=(-probe "$probe")
   # A run that names the GitHub fake reads its counts at the window's start and end, and a mix
   # change (--mix-change) is the run's own change of the saved mix.
   # The pull request subscribers' record is a part of a run with the fake, whose sessions the
   # judge's live-sessions lines leave out.
   if [ -n "$(state '.github_fake // empty | .latency')" ]; then
-    probe_args+=(-github-fake "http://github-fake.$NS.svc:9022")
+    probe_args+=(-github-fake "http://${P}github-fake.$NS.svc:9022")
     step_parts+=,pr_subscribers
   fi
   [ -z "${OPT[mix-change]:-}" ] || probe_args+=(-mix-change "${OPT[mix-change]}")
@@ -9715,13 +10259,14 @@ replay_mix_run() {
   replay_pods_listing "$name" "$dir" start
   stand_in_served "$name" start
   note "replay-mix $name: starting the replay (loadgen run -source mix)"
-  REPLAY_WINDOW_END_S=$(($(now) + warmup_s + $(duration_seconds "$duration"))) REPLAY_STARTED_AT=$(utc_ms)
+  REPLAY_START_S=$(now) REPLAY_STARTED_AT=$(utc_ms)
+  REPLAY_WINDOW_START_S=$((REPLAY_START_S + warmup_s)) REPLAY_WINDOW_END_S=$((REPLAY_START_S + warmup_s + $(duration_seconds "$duration")))
   # -step-parts names the parts this step runs whose files the judge reads, so a missing one reads
   # as unmeasured, never as 0.
   runner_start -C "$JOB_SECRETS" "replay-mix-$name" \
     /work/loadgen run -source mix -allow-foreign -name "$name" -out "/work/steps/$name" -events 0 -requests 0 \
     -mix "/work/steps/$name/$base" -copy /work/copy/copy.json -mix-hour "$hour" \
-    -rate-multiple "$rate" -session-multiple "$sess" -duration "$duration" -warmup "$warmup" -grace 20s \
+    -rate-multiple "$rate" -session-multiple "$sess" -duration "$duration" ${window_end[@]+"${window_end[@]}"} -warmup "$warmup" ${warmup_end[@]+"${warmup_end[@]}"} -grace 20s \
     -rng-seed 1 -build-commit "$(state .dispatch_commit)" -step-parts "$step_parts" \
     ${probe_args[@]+"${probe_args[@]}"} "${ENDPOINTS[@]}"
   # The webhook sender, through the warm-up and the window, at the run's rate multiple.
@@ -9813,29 +10358,29 @@ replay_rollback_after_ddl() {
   if "$MIGRATE_CARRIES"; then
     ready=/readyz
     if [ "$(state '.migrate_job != false')" = true ]; then
-      migrate_job_run dispatch "ENVOY_IMAGE=$image" DISPATCH_MIGRATE_STEP=on ||
+      migrate_job_run "${P}dispatch" "ENVOY_IMAGE=$image" DISPATCH_MIGRATE_STEP=on ||
         die "replay-mix $name: --rollback-after-ddl stopped the run, since no server of $commit may start: $MIGRATE_ERROR"
     else
       note "migrate step: up --no-migrate-job, so no migrate Job runs and the servers of $commit start on the database as it is"
     fi
   fi
-  copy_is_ours "deployment dispatch" ||
-    die "refusing to render deployment dispatch in $NS with $image: the lock does not give this run that deployment (above), and rendering it would replace another run's copy under it"
+  copy_is_ours "deployment ${P}dispatch" ||
+    die "refusing to render deployment ${P}dispatch in $NS with $image: the lock does not give this run that deployment (above), and rendering it would replace another run's copy under it"
   # shellcheck disable=SC2016 # $c, $i and $s are jq's variables
   state_set '.dispatch_commit = $c | .images.dispatch = $i | .migrate_step = $s' --arg c "$commit" --arg i "$image" --argjson s "$MIGRATE_CARRIES"
   note "replay-mix $name: --rollback-after-ddl: starting the server of $commit ($image) on the head-migrated copy"
   apply_dispatch_one 0
   if "$MIGRATE_CARRIES"; then
-    isolated dispatch_scale_ready dispatch 1
+    isolated dispatch_scale_ready "${P}dispatch" 1
   else
-    isolated scale_to dispatch 1
+    isolated scale_to "${P}dispatch" 1
   fi
   if ((ISOLATED_RC == 0)); then
     pod=$(find_pod dispatch || true)
     [ -z "$pod" ] || body=$(kube_read exec "$pod" -c envoy-dispatch -- curl -fsS --max-time 5 "http://127.0.0.1:8766$ready" 2>/dev/null || true)
     note "replay-mix $name: --rollback-after-ddl: the server of $commit serves the head-migrated copy ($ready ${body:-unavailable})"
   else
-    logs=$(kube logs deployment/dispatch -c envoy-dispatch --tail=20 2>/dev/null | tr '\n' ' ' || true)
+    logs=$(kube logs "deployment/${P}dispatch" -c envoy-dispatch --tail=20 2>/dev/null | tr '\n' ' ' || true)
     note "replay-mix $name: --rollback-after-ddl: the server of $commit does NOT serve the head-migrated copy (it was not ready on $ready, exit $ISOLATED_RC); the refusal it logged: ${logs:-none}"
   fi
 }
@@ -10080,7 +10625,8 @@ all_exit() {
 # operator's --active-deadline-seconds as activeDeadlineSeconds, a pod the cluster autoscaler may not
 # evict to scale a node down (safe-to-evict false, as every pod of the copy), the --image carrying
 # cluster.sh, kubectl, jq and a static loadgen, and resources for cluster.sh alone (it drives the
-# other pods). The ConfigMap is mounted read-only and the command line is rewritten to the mounted
+# other pods), with LOADTEST_IMAGE, the --image, which recall's Job runs where it names no other.
+# The ConfigMap is mounted read-only and the command line is rewritten to the mounted
 # paths; files over the ConfigMap's 1 MiB limit, alone or together, are refused. The output holds no
 # Secret value: the images and the DSN Secret's name reach it, no Secret value does.
 cmd_run_job() {
@@ -10092,13 +10638,15 @@ cmd_run_job() {
   done
   [ "$seen" = 1 ] ||
     die "run-job: the cluster.sh args come after -- (run-job --name <job> --namespace <ns> --image <ref@sha256> --active-deadline-seconds <n> -- <cluster.sh args...>)"
-  parse "namespace name image active-deadline-seconds" "" "${outer[@]}"
+  parse "namespace name image active-deadline-seconds" "create own-names" "${outer[@]}"
   positional 0 "no positional arguments before --"
-  local name=${OPT[name]:-} image=${OPT[image]:-} deadline=${OPT[active-deadline-seconds]:-}
+  local name=${OPT[name]:-} image=${OPT[image]:-} deadline=${OPT[active-deadline-seconds]:-} own=${OPT[own-names]:-}
   ((${#inner[@]} > 0)) || die "run-job: no cluster.sh args after --; the Job runs cluster.sh <args...>"
   [ -n "$name" ] || die "run-job: --name <job> is required: the Job's name (up makes the run id)"
   [[ $name =~ ^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$ ]] ||
     die "run-job: --name '$name' is not a Kubernetes object name (a DNS label: at most 63 characters, lowercase letters, digits and '-', beginning and ending with a letter or digit)"
+  [ -z "$own" ] || ((${#name} <= RUN_NAME_MAX)) ||
+    die "run-job: --own-names takes a --name of at most $RUN_NAME_MAX characters, which each object of the run's copy takes ahead of its own name, so the longest stays a DNS label: '$name' is ${#name}"
   [ -n "$image" ] || die "run-job: --image <ref@sha256> is required: the loadtest image (ghcr.io/$LEGION_REPO/loadtest@sha256:<digest> for loadtest:<sha>, published beside envoy:<sha>) carrying cluster.sh, kubectl, jq and a static loadgen"
   valid image "$image" || die "run-job: --image '$image' is not registry/repository@sha256:<digest>"
   [ -n "$deadline" ] || die "run-job: --active-deadline-seconds <n> is required: the Job's activeDeadlineSeconds, the operator's bound on the run"
@@ -10109,17 +10657,24 @@ cmd_run_job() {
     die "run-job: LEGION_ISSUE ('${LEGION_ISSUE:-}') is not an issue key; the Job carries it so up's lock names it (a Legion pod sets LEGION_ISSUE)"
   # Each local file the cluster.sh args name (--mix, --reuse-copy, --chat-sample, --gateway-sample,
   # --merge-window-sample, --identity-sample, --broker-sample, --embed-sample, --webhook-rates,
-  # --background-base, --hot-set-relations, --embed-query-delays, --neighbour-profile and prepare's
-  # --before-multiply-sql, each of them under a key of its own) is carried in a ConfigMap mounted
+  # --background-base, --hot-set-relations, --embed-query-delays, --neighbour-profile, prepare's
+  # --neighbour-schema, --mark-sql, --guard-sql and --before-multiply-sql and recall's
+  # --instance-file, --command-file and --check-input, each of them under a key of its own) is
+  # carried in a ConfigMap mounted
   # read-only; the arg is rewritten to the mounted path. Kubernetes holds the sum of a ConfigMap's
-  # values to 1 MiB, so a file over it, and files over it together, are refused.
+  # values to 1 MiB, so a file over it, and files over it together, are refused. recall's script
+  # finds its --check-input files beside it by their names, so those and the script keep theirs.
   local mountdir=/etc/loadtest-run-job cmname=$name-files
-  local -a rewritten=("${inner[@]}") found_flags=() found_files=()
-  local i flag f size total=0 sizes="" key n
+  local -a rewritten=("${inner[@]}") found_flags=() found_files=() found_paths=()
+  local i flag f size total=0 sizes="" key n path items='[]'
   for ((i = 0; i < ${#inner[@]}; i++)); do
     case ${inner[i]} in
+      --check-binary)
+        die "run-job: recall's --check-binary is a test binary, over the 1 MiB one ConfigMap holds, so no Job of run-job carries it; run cluster.sh recall --check-binary where the binary is"
+        ;;
       --mix | --reuse-copy | --chat-sample | --gateway-sample | --merge-window-sample | --identity-sample | --broker-sample | --embed-sample | --legion-sample | --webhook-rates | --background-base | \
-        --hot-set-relations | --embed-query-delays | --before-multiply-sql | --neighbour-profile)
+        --hot-set-relations | --embed-query-delays | --before-multiply-sql | --neighbour-profile | --neighbour-schema | --instance-file | --command-file | --check-input | \
+        --mark-sql | --guard-sql)
         flag=${inner[i]#--}
         ((i + 1 < ${#inner[@]})) || die "run-job: ${inner[i]} at the end of the cluster.sh args names no file"
         f=${inner[i + 1]}
@@ -10131,11 +10686,14 @@ cmd_run_job() {
         while [[ " ${found_flags[*]} " == *" $key "* ]]; do
           n=$((n + 1)) key=$flag-$n
         done
+        path=$key
+        [[ $flag != command-file && $flag != check-input ]] || path=$key/${f##*/}
         found_flags+=("$key")
         found_files+=("$f")
+        found_paths+=("$path")
         sizes+="${sizes:+, }${inner[i]} '$f' $size bytes"
         total=$((total + size))
-        rewritten[i + 1]=$mountdir/$key
+        rewritten[i + 1]=$mountdir/$path
         ((i++))
         ;;
     esac
@@ -10146,6 +10704,10 @@ cmd_run_job() {
   args_json=$(printf '%s\n' "${rewritten[@]}" | jq -R . | jq -sc .) || die "run-job: could not render the cluster.sh args"
   local has_files=0
   ((${#found_flags[@]} > 0)) && has_files=1
+  for i in "${!found_flags[@]}"; do
+    # shellcheck disable=SC2016 # $k and $p are jq's variables
+    items=$(jq -c --arg k "${found_flags[i]}" --arg p "${found_paths[i]}" '. + [{key: $k, path: $p}]' <<<"$items") || die "run-job: could not render the ConfigMap's paths"
+  done
   local job
   job=$(jq -n \
     --arg name "$name" --arg ns "$NS" --arg image "$image" --argjson deadline "$deadline" \
@@ -10153,7 +10715,7 @@ cmd_run_job() {
     --arg cpureq "$RUNJOB_CPU_REQUEST" --arg memreq "$RUNJOB_MEM_REQUEST" \
     --arg cpulim "$RUNJOB_CPU_LIMIT" --arg memlim "$RUNJOB_MEM_LIMIT" \
     --arg runlabel "$RUN_LABEL" --arg mountdir "$mountdir" --arg cmname "$cmname" \
-    --argjson args "$args_json" --argjson hasfiles "$has_files" '
+    --argjson args "$args_json" --argjson hasfiles "$has_files" --arg own "$own" --argjson items "$items" '
     {
       apiVersion: "batch/v1", kind: "Job",
       metadata: {name: $name, namespace: $ns, labels: {($runlabel): $name}},
@@ -10165,11 +10727,13 @@ cmd_run_job() {
             serviceAccountName: $sa, automountServiceAccountToken: true, restartPolicy: "Never",
             containers: [{
               name: "cluster", image: $image, command: [$clustersh], args: $args,
-              env: [
+              env: ([
                 {name: "LOADTEST_CLUSTER_IN_CLUSTER", value: "1"},
                 {name: "LEGION_ISSUE", value: $issue},
+                {name: "LOADTEST_IMAGE", value: $image},
+                {name: "LOADTEST_JOB_DEADLINE_SECONDS", value: ($deadline | tostring)},
                 {name: "POD_UID", valueFrom: {fieldRef: {fieldPath: "metadata.uid"}}}
-              ],
+              ] + (if $own == "" then [] else [{name: "LOADTEST_RUN_NAME", value: $name}] end)),
               resources: {requests: {cpu: $cpureq, memory: $memreq}, limits: {cpu: $cpulim, memory: $memlim}}
             }]
           }
@@ -10178,7 +10742,7 @@ cmd_run_job() {
     }
     | if $hasfiles == 1 then
         .spec.template.spec.containers[0].volumeMounts = [{name: "run-job-files", mountPath: $mountdir, readOnly: true}]
-        | .spec.template.spec.volumes = [{name: "run-job-files", configMap: {name: $cmname}}]
+        | .spec.template.spec.volumes = [{name: "run-job-files", configMap: {name: $cmname, items: $items}}]
       else . end') || die "run-job: could not render the Job"
   local items_json
   if ((has_files)); then
@@ -10196,7 +10760,15 @@ cmd_run_job() {
   else
     items_json=$(jq -nc --argjson job "$job" '[$job]')
   fi
-  jq '{apiVersion: "v1", kind: "List", items: .}' <<<"$items_json"
+  if [ -z "${OPT[create]:-}" ]; then
+    jq '{apiVersion: "v1", kind: "List", items: .}' <<<"$items_json"
+    return 0
+  fi
+  local what="the Job $name"
+  ((has_files == 0)) || what+=" and its ConfigMap $cmname"
+  jq '{apiVersion: "v1", kind: "List", items: .}' <<<"$items_json" | kube create -f - >/dev/null ||
+    die "run-job: kubectl create of $what in $NS failed (above); an object of that name already there is not replaced"
+  printf '%s\n' "$name"
 }
 
 # start --reuse-copy <copy.json>: bring a finished copy's Dispatch up again without copying. It
@@ -10269,6 +10841,7 @@ reuse_check_complete() {
 # TENFOLD_CLAIM_MULTIPLE with 30% free, and the baselines to the read of production's counts.
 cmd_tenfold() {
   dispatch_env_split "$@"
+  graph_bound_split ${REST_ARGS[@]+"${REST_ARGS[@]}"}
   parse "$UP_VALUE_FLAGS dump-bucket dump-prefix restore-service-account jobs multiple baseline-documents baseline-comments baseline-asks private-projects recovery-point run-start reuse-copy seed-multiple seed-image name $REPLAY_MIX_FLAGS" "$UP_BOOLEAN_FLAGS seed" ${REST_ARGS[@]+"${REST_ARGS[@]}"}
   positional 0 "no positional arguments"
   local reuse=${OPT[reuse-copy]:-} name=${OPT[name]:-tenfold} database=${OPT[database]:-incluster}
@@ -10433,6 +11006,317 @@ cmd_instance() {
   scratch_sql_run "$@"
 }
 
+# catalog: Cloud SQL's SKU list from the Cloud Billing Catalog API into --out, read by a Job of its
+# own (manifests/catalog.yaml) as the restore identity (--restore-service-account, as restore's),
+# since the Catalog answers no federated workload identity token such as the issue pod's: loadgen
+# catalog-fetch of --image writes the list, loadgen job-files frames it into the pod's log under the
+# Job's name, and this shell, once the Job has ended, reads that log, reassembles the file, checks
+# its bytes and sha256 against the frame's header and writes --out, then deletes the Job either way.
+# It runs in no run; the Job's log is kept in CLUSTER_ROOT/catalog.
+cmd_catalog() {
+  parse "namespace image out restore-service-account" "" "$@"
+  positional 0 "no positional arguments"
+  local image=${OPT[image]:-} out=${OPT[out]:-} sa=${OPT[restore-service-account]:-$RESTORE_SERVICE_ACCOUNT_DEFAULT} dir=$CLUSTER_ROOT/catalog
+  local job manifest log cond="" deadline frame tmp bytes sum chunks
+  [ -n "$image" ] || die "catalog: --image <ref@sha256> is required: the loadtest image, whose loadgen reads the Catalog in the Job"
+  valid image "$image" || die "catalog: --image '$image' is not registry/repository@sha256:<digest>"
+  [ -n "$out" ] || die "catalog: --out FILE is required: where Cloud SQL's SKU list is written"
+  [ -d "$(dirname -- "$out")" ] || die "catalog: --out '$out' is in no directory that exists"
+  valid pod "$sa" || die "catalog: --restore-service-account '$sa' is not a ServiceAccount name"
+  (umask 077 && mkdir -p -- "$dir") || die "catalog: cannot create $dir"
+  job=${P}catalog-$(random_hex 4)
+  log=$dir/$job.log
+  manifest=$(render_manifest "$MANIFESTS/catalog.yaml" "NAMESPACE=$NS" "CATALOG_JOB=$job" "CATALOG_IMAGE=$image" "CATALOG_DEADLINE=$CATALOG_SECONDS" \
+    "RESTORE_SERVICE_ACCOUNT=$sa" "OMP_SESSION=") ||
+    die "catalog: rendering manifests/catalog.yaml failed (above), so the Catalog was not read"
+  note "catalog: reading Cloud SQL's SKU list from the Cloud Billing Catalog API in the Job $job (loadgen catalog-fetch, as $sa); log $log"
+  kube create -f - <<<"$manifest" >/dev/null || die "catalog: kubectl create of the Job $job failed, so the Catalog was not read"
+  deadline=$(($(now) + CATALOG_SECONDS + 60))
+  while :; do
+    cond=$(kube_read get job "$job" -o json 2>/dev/null |
+      jq -r '[.status.conditions[]? | select(.status == "True" and (.type == "Complete" or .type == "Failed")) | .type][0] // empty' 2>/dev/null) || cond=""
+    [ -z "$cond" ] || break
+    (($(now) < deadline)) || break
+    sleep "$CATALOG_POLL_SECONDS"
+  done
+  kube_read logs "job/$job" -c catalog >"$log" 2>&1 || note "catalog: reading the log of the Job $job failed; $log holds what kubectl said"
+  kube delete job "$job" --ignore-not-found --wait=false >/dev/null 2>&1 || note "catalog: deleting the Job $job failed; kubectl -n $NS delete job $job removes it"
+  [ "$cond" = Complete ] ||
+    die "catalog: the Job $job $([ -n "$cond" ] && echo "ended $cond" || echo "did not end within $CATALOG_SECONDS s"), so no SKU list was written; the last lines of $log: $(grep -v '^loadtest-file ' "$log" | tail -n 5 | tr '\n' ' ')"
+  frame=$(awk -v r="$job" '$1 == "loadtest-file" && $2 == r && $3 == "catalog.json" && $4 == "begin" { print $5, $6, $7; exit }' "$log")
+  read -r bytes sum chunks <<<"$frame"
+  [[ ${bytes:-} =~ ^[0-9]+$ && ${sum:-} =~ ^[0-9a-f]{64}$ && ${chunks:-} =~ ^[0-9]+$ ]] &&
+    [ "$(awk -v r="$job" '$1 == "loadtest-file" && $2 == r && $3 == "catalog.json" && $4 == "end"' "$log" | wc -l)" = 1 ] ||
+    die "catalog: the Job $job's log frames no whole catalog.json (loadtest-file $job catalog.json begin ... end); $log holds it"
+  tmp=$(mktemp "$out.XXXXXX") || die "catalog: cannot write beside $out"
+  if ! awk -v r="$job" -v n="$chunks" '$1 == "loadtest-file" && $2 == r && $3 == "catalog.json" && $4 ~ /^[0-9]+\/[0-9]+$/ {
+      if ($4 != (++i "/" n)) exit 1; print $5 } END { if (i != n) exit 1 }' "$log" | base64 -d >"$tmp" ||
+    [ "$(wc -c <"$tmp")" != "$bytes" ] || [ "$(sha256sum "$tmp" | cut -d' ' -f1)" != "$sum" ]; then
+    rm -f -- "$tmp"
+    die "catalog: the catalog.json the Job $job framed does not reassemble to its header's $bytes bytes and sha256 $sum (a chunk missing, out of order or changed), so --out was not written; $log holds it"
+  fi
+  mv -- "$tmp" "$out" || die "catalog: writing $out failed"
+  note "catalog: wrote Cloud SQL's SKU list into $out ($bytes bytes, sha256 $sum)"
+}
+
+# recall: the recall check on the scratch instance --instance, in a Job of its own
+# (manifests/recall.yaml) whose one pod has that instance's DSN in the env under --check-dsn-env and
+# nothing else of the copy. The check is a test binary (--check-binary), which the pod waits for
+# until recall has copied it in and marked it ready, or a script run with bash (--command-file)
+# beside the files it reads (--check-input); the script and its files, the check's args
+# (--check-arg) and its other env (--check-env) go in a ConfigMap of the Job's name. The pod
+# composes the DSN from the address and the login Secret of --instance-file, the tool's instance
+# line of --instance, as scratch_up reads them for the shape's replay. Once the Job has ended, its
+# pod's log is recall.log, and its container's end and the check's lines (recall_outcome) give
+# recall.json; loadgen job-files frames both into this Job's log under --name, and the Job and the
+# ConfigMap are deleted either way. A Job that did not end, that ran past its deadline, or whose
+# container holds no exit status records no check. It runs in no run and deletes no instance; both
+# files stay in CLUSTER_ROOT/recall/<Job>.
+cmd_recall() {
+  local -a argv=("$@") rest=() check_args=() check_envs=() inputs=()
+  local i
+  # --check-arg, --check-env and --check-input may come again; parse takes each other flag once.
+  for ((i = 0; i < ${#argv[@]}; i++)); do
+    case ${argv[i]} in
+      --check-arg | --check-env | --check-input)
+        ((i + 1 < ${#argv[@]})) || die "recall: ${argv[i]} needs a value"
+        case ${argv[i]} in
+          --check-arg) check_args+=("${argv[i + 1]}") ;;
+          --check-env) check_envs+=("${argv[i + 1]}") ;;
+          *) inputs+=("${argv[i + 1]}") ;;
+        esac
+        i=$((i + 1))
+        ;;
+      *) rest+=("${argv[i]}") ;;
+    esac
+  done
+  parse "namespace instance instance-file check-binary command-file check-commit check-dsn-env name image deadline" "" ${rest[@]+"${rest[@]}"}
+  positional 0 "no positional arguments"
+  local inst=${OPT[instance]:-} file=${OPT[instance-file]:-} binary=${OPT[check-binary]:-} command=${OPT[command-file]:-}
+  local commit=${OPT[check-commit]:-} dsn_env=${OPT[check-dsn-env]:-DATABASE_URL} run=${OPT[name]:-$RUN_NAME}
+  local image=${OPT[image]:-${LOADTEST_IMAGE:-}} deadline=${OPT[deadline]:-} loadgen=${LOADTEST_CLUSTER_LOADGEN:-}
+  local address secret seconds job cm dir manifest cond="" end code started ended wait_end logs=ok
+  local kind exec copy_wait=0 sha pod="" f name kv data inputs_json='[]' args_text="" env_text="" total=0
+  local names=" recall.args recall.env " env_names=" "
+  [ -n "$inst" ] || die "recall: --instance NAME is required: the scratch instance the check runs on"
+  valid gcpname "$inst" || die "recall: --instance '$inst' is not a Cloud SQL instance name"
+  [ -n "$file" ] ||
+    die "recall: --instance-file FILE is required: the tool's instance line of --instance (the instance.json of the run that kept it), whose address and login Secret the check's DSN is composed from"
+  [ -f "$file" ] || die "recall: --instance-file '$file' is not a file"
+  jq -e --arg n "$inst" '.name == $n' "$file" >/dev/null 2>&1 ||
+    die "recall: --instance-file '$file' is not the tool's instance line of $inst (it names '$(jq -r '.name // ""' "$file" 2>/dev/null)'), so the check would run on another instance's DSN"
+  address=$(jq -er '.address | strings' "$file") && secret=$(jq -er '.secret | strings' "$file") ||
+    die "recall: --instance-file '$file' names no address or login Secret of $inst"
+  valid ip "$address" || die "recall: --instance-file names $inst's address '$address', which is no IP address"
+  valid pod "$secret" || die "recall: --instance-file names $inst's login Secret '$secret', which is no Secret name"
+  if [ -n "$binary" ]; then
+    [ -z "$command" ] || die "recall: --check-binary and --command-file are two checks; give one, the test binary or the script run with bash"
+    [ -f "$binary" ] || die "recall: --check-binary '$binary' is not a file"
+    ((${#inputs[@]} == 0)) || die "recall: --check-input goes with --command-file, beside the script that reads it; a --check-binary reads no file beside it"
+    kind=binary exec=/work/check/recall.test copy_wait=$RECALL_COPY_WAIT_SECONDS
+    sha=$(sha256sum <"$binary" | cut -d' ' -f1)
+  else
+    [ -n "$command" ] || die "recall: --check-binary FILE or --command-file FILE is required: the recall check, a test binary or a script the Job runs with bash"
+    [ -f "$command" ] || die "recall: --command-file '$command' is not a file"
+    kind=psql exec="bash /etc/recall/${command##*/}"
+    sha=$(sha256sum <"$command" | cut -d' ' -f1)
+  fi
+  # The script finds each file beside it by its name, so each keeps its name as its ConfigMap key.
+  for f in ${command:+"$command"} ${inputs[@]+"${inputs[@]}"}; do
+    [ -f "$f" ] || die "recall: --check-input '$f' is not a file"
+    name=${f##*/}
+    valid secret_key "$name" || die "recall: the file '$f' is named '$name', which no ConfigMap key can be (letters, digits, '-', '_' and '.' alone)"
+    [[ $names != *" $name "* ]] || die "recall: two files of --command-file and --check-input, or one and the ConfigMap's recall.args or recall.env, are named $name; the script finds each beside it by its name"
+    names+="$name "
+    total=$((total + $(wc -c <"$f")))
+  done
+  [ -n "$commit" ] ||
+    die "recall: --check-commit SHA is required: the commit the check's binary was built at, or its script came from, which recall.json names"
+  valid commit "$commit" || die "recall: --check-commit '$commit' is not a commit (40 hex characters)"
+  valid env_name "$dsn_env" || die "recall: --check-dsn-env '$dsn_env' is not an environment variable's name"
+  for kv in ${check_envs[@]+"${check_envs[@]}"}; do
+    name=${kv%%=*}
+    [[ $kv == *=* ]] && valid env_name "$name" || die "recall: --check-env '$kv' is not NAME=VALUE, NAME an environment variable's name"
+    [ "$name" != "$dsn_env" ] || die "recall: --check-env $name is the DSN's name (--check-dsn-env), which holds the instance's DSN alone"
+    [[ $env_names != *" $name "* ]] || die "recall: --check-env gives $name twice"
+    [[ $kv != *$'\n'* ]] || die "recall: --check-env $name's value holds a line break; the pod reads the check's env a line each"
+    env_names+="$name " env_text+=$kv$'\n'
+  done
+  for kv in ${check_args[@]+"${check_args[@]}"}; do
+    [[ $kv != *$'\n'* ]] || die "recall: --check-arg '$kv' holds a line break; the pod reads the check's args a line each"
+    args_text+=$kv$'\n'
+  done
+  total=$((total + ${#args_text} + ${#env_text}))
+  ((total <= 1048576)) ||
+    die "recall: the check's files, args and env are $total bytes, over the 1 MiB (1048576 bytes) Kubernetes holds a ConfigMap's data to, so no ConfigMap carries them"
+  [ -n "$run" ] ||
+    die "recall: --name RUN is required outside a Job of run-job --own-names (LOADTEST_RUN_NAME): the run id the framed lines of recall.json and recall.log carry, the name of the Job recall runs in"
+  valid pod "$run" || die "recall: --name '$run' is not a Job's name"
+  [ -n "$image" ] || die "recall: --image REF@sha256:DIGEST is required outside a Job of run-job (LOADTEST_IMAGE): the image that runs the check"
+  valid image "$image" || die "recall: --image '$image' is not registry/repository@sha256:<digest>"
+  [ -n "$deadline" ] || die "recall: --deadline D is required: the bound on the check's Job, the check's given time and a margin (a whole number of s, m or h)"
+  valid duration "$deadline" || die "recall: --deadline '$deadline' is not a whole number of s, m or h: the bound on the check's Job"
+  seconds=$(duration_seconds "$deadline")
+  [ -z "$IN_CLUSTER" ] || loadgen=${loadgen:-$INCLUSTER_LOADGEN}
+  [ -n "$loadgen" ] || die "recall: loadgen job-files frames recall.json and recall.log: outside in-cluster mode, give a prebuilt loadgen as LOADTEST_CLUSTER_LOADGEN"
+  [ -x "$loadgen" ] || die "recall: the loadgen '$loadgen' (LOADTEST_CLUSTER_LOADGEN, or in-cluster the image's) is no executable file"
+  # shellcheck disable=SC2016 # $a, $e, $k and $v are jq's variables
+  data=$(jq -n --arg a "$args_text" --arg e "$env_text" '{"recall.args": $a, "recall.env": $e}') || die "recall: rendering the check's args and env failed"
+  for f in ${command:+"$command"} ${inputs[@]+"${inputs[@]}"}; do
+    # shellcheck disable=SC2016 # $k and $v are jq's variables
+    data=$(jq --arg k "${f##*/}" --rawfile v "$f" '. + {($k): $v}' <<<"$data") || die "recall: reading $f for the check's ConfigMap failed"
+    # shellcheck disable=SC2016 # $k and $s are jq's variables
+    [ "$f" = "$command" ] || inputs_json=$(jq -c --arg k "${f##*/}" --arg s "$(sha256sum <"$f" | cut -d' ' -f1)" '. + [{name: $k, sha256: $s}]' <<<"$inputs_json")
+  done
+  job=${P}recall-$(random_hex 4)
+  cm=$job-command dir=$CLUSTER_ROOT/recall/$job
+  (umask 077 && mkdir -p -- "$dir") || die "recall: cannot create $dir"
+  manifest=$(render_manifest "$MANIFESTS/recall.yaml" "NAMESPACE=$NS" "RECALL_JOB=$job" "RECALL_IMAGE=$image" "RECALL_DEADLINE=$seconds" \
+    "RECALL_CONFIGMAP=$cm" "RECALL_DSN_ENV=$dsn_env" "RECALL_COPY_WAIT=$copy_wait" "RECALL_EXEC=$exec" \
+    "DSN_HOST=$address" "DSN_PORT=5432" "DSN_LOGIN_SECRET=$secret" "OMP_SESSION=") ||
+    die "recall: rendering manifests/recall.yaml failed (above), so the check did not run"
+  # The data goes to jq on standard input: an argument holds at most 128 KiB on Linux.
+  jq --arg name "$cm" --arg ns "$NS" '{apiVersion: "v1", kind: "ConfigMap", metadata: {name: $name, namespace: $ns,
+    labels: {"app.kubernetes.io/part-of": "dispatch-loadtest", "dispatch-loadtest/role": "recall"}}, data: .}' <<<"$data" |
+    kube create -f - >/dev/null || die "recall: kubectl create of the ConfigMap $cm of the check failed, so the check did not run"
+  note "recall: running the recall check ($kind, sha256 $sha, commit $commit) on $inst in the Job $job (deadline $seconds s); its files are kept in $dir"
+  if ! kube create -f - <<<"$manifest" >/dev/null; then
+    kube delete configmap "$cm" --ignore-not-found --wait=false >/dev/null 2>&1 || note "recall: deleting the ConfigMap $cm failed; kubectl -n $NS delete configmap $cm removes it"
+    die "recall: kubectl create of the Job $job failed, so the check did not run"
+  fi
+  wait_end=$(($(now) + seconds + 60))
+  while :; do
+    cond=$(kube_read get job "$job" -o json 2>/dev/null |
+      jq -r '[.status.conditions[]? | select(.status == "True" and (.type == "Complete" or .type == "Failed")) | "\(.type) \(.reason // "")"][0] // empty' 2>/dev/null) || cond=""
+    [ -z "$cond" ] || break
+    if [ "$kind" = binary ] && [ -z "$pod" ]; then
+      pod=$(kube_read get pods -l "job-name=$job" -o json 2>/dev/null |
+        jq -r '[.items[] | select(.status.phase == "Running") | .metadata.name][0] // empty' 2>/dev/null) || pod=""
+      # The pod checks the copy's sha256 before it marks the binary ready, so a cut copy never runs.
+      if [ -n "$pod" ] && { ! kube cp "$binary" "$pod:/work/check/recall.test" -c recall >/dev/null ||
+        ! kube exec "$pod" -c recall -- /bin/sh -c "echo '$sha  /work/check/recall.test' | sha256sum -c --status && chmod 0755 /work/check/recall.test && touch /work/check/ready" >/dev/null; }; then
+        recall_delete "$job" "$cm"
+        die "recall: copying the check's binary $binary into the Job $job's pod $pod failed (above), so the check did not run"
+      fi
+      [ -z "$pod" ] || note "recall: copied the check's binary $binary into the Job $job's pod $pod and marked it ready"
+    fi
+    (($(now) < wait_end)) || break
+    sleep "$RECALL_POLL_SECONDS"
+  done
+  end=$(kube_read get pods -l "job-name=$job" -o json 2>/dev/null |
+    jq -c '[.items[].status.containerStatuses[]? | select(.name == "recall") | .state.terminated | select(. != null)] | last // empty' 2>/dev/null) || end=""
+  kube_read logs "job/$job" -c recall >"$dir/recall.log" 2>"$dir/logs.err" || logs=failed
+  recall_delete "$job" "$cm"
+  [ -n "$cond" ] || die "recall: the Job $job did not end within $((seconds + 60)) s, so no check is recorded; the log so far is $dir/recall.log"
+  code=$(jq -r '.exitCode // empty' <<<"${end:-null}") started=$(jq -r '.startedAt // empty' <<<"${end:-null}") ended=$(jq -r '.finishedAt // empty' <<<"${end:-null}")
+  if [ "$cond" = "Failed DeadlineExceeded" ]; then
+    # A check cut at its deadline judged nothing; its record says so, with whatever log it left.
+    code=null
+    [ "$logs" = ok ] || { note "recall: reading the log of the Job $job, cut at its deadline, failed ($(tr '\n' ' ' <"$dir/logs.err"))"; : >"$dir/recall.log"; }
+  else
+    [[ $code =~ ^[0-9]+$ && $started =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ && $ended =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] ||
+      die "recall: the Job $job ended ${cond% }, and its container holds no exit status, start and end (${end:-no container ended}), so no check is recorded; its log is $dir/recall.log"
+    [ "$logs" = ok ] || die "recall: reading the log of the Job $job failed ($(tr '\n' ' ' <"$dir/logs.err")), so no check is recorded"
+  fi
+  # shellcheck disable=SC2016 # $i, $kind, $sha, $c, $in, $s, $e, $x, $n and $log are jq's variables
+  recall_outcome "$dir/recall.log" "$code" "$args_text" "$env_text" |
+    jq --arg i "$inst" --arg kind "$kind" --arg sha "$sha" --arg c "$commit" --argjson in "$inputs_json" --arg s "$started" --arg e "$ended" \
+      --argjson x "$code" --argjson n "$RECALL_TAIL_LINES" --rawfile log "$dir/recall.log" \
+      '{instance: $i, check: {kind: $kind, sha256: $sha, server_commit: $c, inputs: $in}, command_sha256: (if $kind == "psql" then $sha else null end),
+        started_at: (if $s == "" then null else $s end), ended_at: (if $e == "" then null else $e end),
+        took_s: (if $s == "" or $e == "" then null else ($e | fromdateiso8601) - ($s | fromdateiso8601) end), exit_status: $x}
+      + . + {output_tail: ($log | rtrimstr("\n") | if . == "" then [] else split("\n") | .[-$n:] end)}' >"$dir/recall.json" ||
+    die "recall: writing $dir/recall.json failed"
+  note "recall: the check on $inst ended ${cond% } with exit $code, outcome $(jq -r '.outcome + (if .reason == null then "" else " (" + .reason + ")" end)' "$dir/recall.json"); writing recall.json and recall.log to the Job's log under $run (loadgen job-files)"
+  "$loadgen" job-files -step "$dir" -run "$run" recall.json recall.log ||
+    die "recall: loadgen job-files of recall.json and recall.log failed; they did not reach the Job's log"
+}
+
+# recall_delete JOB CM: the recall Job JOB and its ConfigMap CM deleted, a failed delete named with
+# the command that removes it.
+recall_delete() {
+  kube delete job "$1" --ignore-not-found --wait=false >/dev/null 2>&1 || note "recall: deleting the Job $1 failed; kubectl -n $NS delete job $1 removes it"
+  kube delete configmap "$2" --ignore-not-found --wait=false >/dev/null 2>&1 || note "recall: deleting the ConfigMap $2 failed; kubectl -n $NS delete configmap $2 removes it"
+}
+
+# recall_outcome LOG EXIT ARGS ENV: recall.json's reading of the check whose output is LOG and whose
+# exit status is EXIT (null for a Job cut at its deadline), given its args ARGS and its env ENV
+# (--check-arg's and --check-env's, one a line), as {depths_passed, outcome, reason, verdict, m,
+# readings, controls, wrapper, errors, unparsed, refused_input, post}.
+# depths_passed holds each depth the args set
+# as psql -v <kind>_l, _d, _one or _x. The check posts its lines in the psql reference's form, the
+# test binary in the same: M| (the head, main and multiple it ran with), K| (a kind, case and form's
+# reading), D| (a control step), V| (the verdict) and E| (its wrapper's time and exit), each field
+# by its place, beside psql's error lines; no other line, a Go test's own among them, decides
+# anything. The outcome is the one verdict line's: pass, miss, invalid, or no_proof
+# (control_never_falls: no control fell below the floor). It is no_result, reason saying why, for a
+# Job cut at its deadline, a non-zero exit, an M line whose head, main or multiple is not ENV's
+# HEAD_SHA, MAIN_SHA or COPY_MULTIPLE, a reading whose depths are not those passed (form every: L
+# and D the kind's _l and _d; form one: both its _one), or no verdict line or more than one: the
+# check then judged nothing that counts. post is what the result posts: the whole output after
+# exit 0, else the E and error lines alone. The check refuses a missing input with a
+# REFUSED|input|<name> line, wherever it prints it, and exits 3: refused_input is that name as
+# printed, and the end is no_result, whose fault the campaign decides. A line of these forms that
+# does not parse is kept in unparsed.
+recall_outcome() {
+  # shellcheck disable=SC2016 # $x, $args, $env and jq's other variables are jq's
+  jq -Rn --argjson x "$2" --arg args "$3" --arg env "$4" '
+    def num: if test("^-?[0-9]+(\\.[0-9]+)?([eE][-+]?[0-9]+)?$") then tonumber elif . == "" then null else . end;
+    def lines: rtrimstr("\n") | if . == "" then [] else split("\n") end;
+    def named($names): . as $f | [range($names | length) | {($names[.]): (if $names[.] | IN("kind", "case", "form", "control", "verdict") then $f[.] else $f[.] | num end)}] | add;
+    def error_line: test("ERROR:|FATAL:|^psql: error:");
+    def line:
+      . as $l | (split("|") | .[1:]) as $f
+      | if startswith("M|") then
+          if ($f | length) == 6 and $f[0] == "head" and $f[2] == "main" and $f[4] == "multiple" then {m: {head: $f[1], main: $f[3], multiple: ($f[5] | num)}} else {unparsed: $l} end
+        elif startswith("K|") then
+          if ($f | length) == 24 then {readings: ($f | named(["kind", "case", "form", "l", "d", "ef_search", "crossover", "slices_walked", "slices_exact",
+            "walked_without_graph", "graphs_not_as_specified", "slices_reading_graph", "default_rows", "queries", "queries_walked", "mean", "lowest",
+            "control", "ctl_l", "ctl_d", "ctl_ef_search", "ctl_mean", "ctl_lowest", "verdict"]))} else {unparsed: $l} end
+        elif startswith("D|") then
+          if ($f | length) == 11 then {controls: ($f | named(["kind", "case", "form", "control", "l", "d", "ef_search", "queries", "mean", "lowest", "floor"]))} else {unparsed: $l} end
+        elif startswith("V|") then
+          if ($f | length) == 1 then {verdict: $f[0]} else {unparsed: $l} end
+        elif startswith("E|") then
+          if ($f | length) == 4 and $f[0] == "wall_seconds" and $f[2] == "exit" then {wrapper: {wall_seconds: ($f[1] | num), exit: ($f[3] | num)}} else {unparsed: $l} end
+        elif startswith("REFUSED|") then
+          if ($f | length) == 2 and $f[0] == "input" and $f[1] != "" then empty else {unparsed: $l} end
+        elif error_line then {errors: $l}
+        else empty end;
+    # A reading whose depths are not those the args passed for its kind (ask_part reads ask_).
+    def differs($d): . as $r | ((.kind // "") | split("_")[0]) as $k
+      | if .form == "every" then ($d[$k + "_l"]) as $l | ($d[$k + "_d"]) as $dd | ($l != null and $l != $r.l) or ($dd != null and $dd != $r.d)
+        elif .form == "one" then ($d[$k + "_one"]) as $o | $o != null and ($r.l != $o or $r.d != $o)
+        else false end;
+    ($args | lines) as $a
+    | ([range($a | length) as $i | if $a[$i] == "-v" then $a[$i + 1] // empty elif ($a[$i] | startswith("-v")) then $a[$i][2:] else empty end
+        | capture("^(?<k>(issue|ask|message|document|comment)_(l|d|one|x))=(?<v>.*)$") | {(.k): (.v | num)}] | add // {}) as $depths
+    | ([$env | lines[] | capture("^(?<k>[^=]*)=(?<v>.*)$") | {(.k): .v}] | add // {}) as $e
+    | [inputs] as $all | [$all[] | line] as $lines | [$lines[] | .verdict // empty] as $v
+    | ([$all[] | select(test("^REFUSED\\|input\\|[^|]+$")) | split("|")[2]] | first) as $refused
+    | ([$lines[] | .m // empty] | last) as $m | [$lines[] | .readings // empty] as $readings
+    | ({head: $e.HEAD_SHA, main: $e.MAIN_SHA, multiple: ($e.COPY_MULTIPLE | if . == null then null else num end)} | with_entries(select(.value != null))) as $want
+    | (if ($want | length) == 0 then null
+       elif $m == null then "no M line names the head, main and multiple the check ran with"
+       else [$want | to_entries[] | select(.value != $m[.key]) | "\(.key) \($m[.key]) where \(.value) was given"]
+         | if length == 0 then null else "its M line is not the run the check was given: " + join(", ") end end) as $m_off
+    | [$readings[] | select(differs($depths)) | "\(.kind) \(.case) \(.form) at L \(.l), D \(.d)"] as $d_off
+    | (if $x == null then "the Job was cut at its deadline"
+       elif $x != 0 then "the check exited \($x)"
+       elif $m_off != null then $m_off
+       elif ($d_off | length) > 0 then "readings at depths other than those passed: " + ($d_off | join(", "))
+       elif ($v | length) != 1 then "\($v | length) verdict lines, where the check prints one"
+       elif ($v[0] | IN("pass", "miss", "no_proof", "invalid") | not) then "the verdict \($v[0] | tojson) is none of pass, miss, no_proof and invalid"
+       else null end) as $reason
+    | {depths_passed: $depths,
+      outcome: (if $reason != null then "no_result" else {pass: "pass", miss: "miss", no_proof: "control_never_falls", invalid: "invalid"}[$v[0]] end),
+      reason: $reason, verdict: (if ($v | length) == 1 then $v[0] else null end), m: $m, readings: $readings,
+      controls: [$lines[] | .controls // empty], wrapper: ([$lines[] | .wrapper // empty] | last),
+      errors: [$lines[] | .errors // empty], unparsed: [$lines[] | .unparsed // empty],
+      refused_input: $refused,
+      post: (if $x == 0 then $all else [$all[] | select(startswith("E|") or error_line)] end)}' <"$1"
+}
+
 # ---- prepare, derive and shape: shape runs on scratch Cloud SQL instances -------------------------
 #
 # prepare makes the prepared copy at ten times on a new scratch instance; derive makes a changed
@@ -10501,15 +11385,31 @@ cmd_prepare() {
       rest+=("${REST_ARGS[i]}")
     fi
   done
-  parse "$UP_VALUE_FLAGS instance-part delete-after tool-configmap tool-key scratch-sql-image dump-bucket dump-prefix restore-service-account jobs multiple baseline-documents baseline-comments baseline-asks private-projects run-start neighbour-profile maintenance-work-mem graph-build-timeout" "$UP_BOOLEAN_FLAGS" ${rest[@]+"${rest[@]}"}
+  parse "$UP_VALUE_FLAGS instance-part delete-after tool-configmap tool-key scratch-sql-image dump-bucket dump-prefix restore-service-account jobs multiple baseline-documents baseline-comments baseline-asks private-projects run-start neighbour-profile neighbour-schema graph-build-timeout mark-sql guard-sql neighbour-prefix" "$UP_BOOLEAN_FLAGS" ${rest[@]+"${rest[@]}"}
   positional 0 "no positional arguments"
   local part=${OPT[instance-part]:-} delete_after=${OPT[delete-after]:-}
-  [ -z "${OPT[neighbour-profile]:-}" ] || [ -f "${OPT[neighbour-profile]}" ] ||
-    die "prepare: --neighbour-profile '${OPT[neighbour-profile]}' is not a file: the profile loadgen neighbour-profile wrote, which loadgen neighbour-seed makes the neighbour databases from"
-  [ -z "${OPT[maintenance-work-mem]:-}" ] || [[ ${OPT[maintenance-work-mem]} =~ ^[1-9][0-9]{0,6}(kB|MB|GB)$ ]] ||
-    die "prepare: --maintenance-work-mem '${OPT[maintenance-work-mem]}' is not a Postgres memory size (a whole number of kB, MB or GB)"
+  if [ -n "${OPT[neighbour-profile]:-}" ]; then
+    [ -f "${OPT[neighbour-profile]}" ] ||
+      die "prepare: --neighbour-profile '${OPT[neighbour-profile]}' is not a file: the profile loadgen neighbour-profile wrote, which loadgen neighbour-seed makes the neighbour databases from"
+    [ -n "${OPT[neighbour-schema]:-}" ] ||
+      die "prepare: --neighbour-profile needs --neighbour-schema FILE: the schemas loadgen neighbour-schema wrote, which loadgen neighbour-seed makes the neighbour databases' tables from"
+    [ -f "${OPT[neighbour-schema]}" ] || die "prepare: --neighbour-schema '${OPT[neighbour-schema]}' is not a file: the schemas loadgen neighbour-schema wrote"
+  elif [ -n "${OPT[neighbour-schema]:-}" ]; then
+    die "prepare: --neighbour-schema belongs to --neighbour-profile: loadgen neighbour-seed reads both"
+  fi
   scratch_target_opts prepare
   scratch_tool_opts prepare
+  [ -n "${OPT[mark-sql]:-}" ] ||
+    die "prepare: --mark-sql FILE is required: the SQL that marks the restored copy (copy_scratch.marker) before anything else connects, the recall check's own, so an input and no copy in the harness"
+  [ -f "${OPT[mark-sql]}" ] || die "prepare: --mark-sql '${OPT[mark-sql]}' is not a file"
+  [ -n "${OPT[guard-sql]:-}" ] ||
+    die "prepare: --guard-sql FILE is required: the copy's guard, which refuses the restored copy before the mark and passes it after"
+  [ -f "${OPT[guard-sql]}" ] || die "prepare: --guard-sql '${OPT[guard-sql]}' is not a file"
+  PREPARE_NEIGHBOUR_PREFIX=${OPT[neighbour-prefix]:-}
+  [ -n "$PREPARE_NEIGHBOUR_PREFIX" ] ||
+    die "prepare: --neighbour-prefix P is required: the name prefix of the neighbour databases, which the guard admits beside dispatch on a copy of an instance under --instance-prefix"
+  [[ $PREPARE_NEIGHBOUR_PREFIX =~ ^[a-z_][a-z0-9_]*$ ]] ||
+    die "prepare: --neighbour-prefix '$PREPARE_NEIGHBOUR_PREFIX' is not a database-name prefix (lower-case letters, digits and '_')"
   [ -n "$part" ] ||
     die "prepare: --instance-part PART is required: the part of the new scratch instance's name, which the tool completes as $SCRATCH_PREFIX<PART>-<6 random characters>"
   [ -n "$delete_after" ] ||
@@ -10537,23 +11437,29 @@ cmd_prepare() {
 # create of an instance named from PART with SHAPE_ARGS (its full name and login Secret from the
 # tool's instance line); up on them, which opens nothing on the instance (--db-empty); the restore of
 # the dump, held to 24 hours before --run-start (COPY_RUN_START), whose own guard is the first to
-# open it; the head's migrate step (prepare_migrate); each file of PREPARE_BEFORE in its order on
-# dispatch behind a guard; the meaning_vectors fill (prepare_fill); every meaning graph its server's
-# pass built dropped (prepare_drop_meaning_graphs); the login's maintenance_work_mem
-# (prepare_maintenance_work_mem); the 1x clone (prepare_m1_clone). Then two sides at once: the 1x
-# reading on the clone (prepare_m1_build, in a subshell whose failure stops prepare at once through
-# SIGUSR1) and copy on the instance, whose seed-finish fills what the multiply left to fill
-# (search_items' rebuild, the word counts) and builds the graphs at the multiple, timed whole and as
-# fills-after-multiply; they join (prepare_m1_join) before the count at copy.json's multiple with
-# -compare; then the neighbour seed; the freeze (scratch_freeze); prepare.json and job-files
-# (prepare_ship); and down. The instance stays (scratch_kept_exit), and the 1x clone is deleted
-# either way.
+# open it; the restored size against the instance's disk (prepare_disk_check); the mark, before
+# anything else connects (prepare_mark); the head's migrate
+# step (prepare_migrate); each file of PREPARE_BEFORE in its order on dispatch behind a guard, with
+# whether it blocks writes (prepare_before_multiply); the database's settings and extensions, which
+# refuse a track_io_timing off (scratch_settings), after the create's flag set on where it was not
+# (scratch_track_io); the meaning_vectors fill (prepare_fill); every
+# meaning graph its server's pass built dropped (prepare_drop_meaning_graphs); the 1x clone
+# (prepare_m1_clone). Then two sides at once: the 1x reading on the clone (prepare_m1_build, in a
+# subshell whose failure stops prepare at once through SIGUSR1) and copy on the instance, timed whole
+# and by its steps (the source's ranking, the multiply, the probe projects), whose seed-finish fills
+# what the multiply left to fill and builds the graphs at the multiple, timed as
+# fills-after-multiply and by its parts (prepare_seed_finish_steps); they join (prepare_m1_join)
+# before the count at copy.json's multiple with -compare; then the largest meaning graph's build
+# time (prepare_largest_graph); the instance's databases (prepare_databases); the neighbour seed;
+# the freeze (scratch_freeze); prepare.json and job-files (prepare_ship); and down. The instance
+# stays (scratch_kept_exit), and the 1x clone is deleted either way.
 prepare_run() {
   local part=$1 delete_after=$2 private=$3 name started snapshot multiple i
-  SCRATCH_STEPS='[]' PREPARE_GRAPH_DROP=null
+  SCRATCH_STEPS='[]' PREPARE_GRAPH_DROP=null PREPARE_BEFORE_WRITES='[]'
   started=$(utc_ms)
   scratch_sql_run create "$part" "$delete_after" ${SHAPE_ARGS[@]+"${SHAPE_ARGS[@]}"}
   name=$SCRATCH_SQL_NAME SCRATCH_KEPT=$SCRATCH_SQL_NAME
+  scratch_track_io "$name"
   scratch_step create "$started"
   started=$(utc_ms)
   scratch_up "$name"
@@ -10561,13 +11467,17 @@ prepare_run() {
   started=$(utc_ms)
   restore_run "$DUMP_BUCKET" "$DUMP_PREFIX" "$DUMP_SA" "$COPY_RUN_START" "$DUMP_JOBS"
   scratch_step restore "$started"
+  prepare_disk_check
+  prepare_mark "$name"
   prepare_migrate
   for i in ${PREPARE_BEFORE[@]+"${!PREPARE_BEFORE[@]}"}; do
-    scratch_sql_file "prepare --before-multiply-sql" "${PREPARE_BEFORE[i]}" "before-multiply-$((i + 1)).sql" "before-multiply-$((i + 1))"
+    prepare_before_multiply "${PREPARE_BEFORE[i]}" "$((i + 1))"
   done
+  started=$(utc_ms)
+  scratch_settings
+  scratch_step settings "$started"
   prepare_fill
   prepare_drop_meaning_graphs
-  prepare_maintenance_work_mem
   prepare_m1_clone "$name" "$part"
   trap prepare_m1_failed USR1
   (
@@ -10580,18 +11490,97 @@ prepare_run() {
   started=$(utc_ms)
   copy_run "$COPY_MULTIPLE" "$COPY_BASELINES" "$private" false "$snapshot" "$COPY_RUN_START"
   scratch_step copy "$started"
+  # shellcheck disable=SC2016 # $c is jq's variable
+  SCRATCH_STEPS=$(jq -c --argjson c "$COPY_STEPS" '. + $c' <<<"$SCRATCH_STEPS") || die "prepare: recording the copy's step times failed"
   scratch_step fills-after-multiply "$COPY_SEED_FINISH_STARTED" "$COPY_SEED_FINISH_ENDED"
+  prepare_seed_finish_steps
   prepare_m1_join
   multiple=$(kube_read exec "$RUNNER_POD" -c runner -- cat "$COPY_DIR/copy.json" | jq -er .multiple) && [[ $multiple =~ ^[1-9][0-9]*$ ]] ||
     die "prepare: reading the copy's multiple from $COPY_DIR/copy.json in the runner failed"
   started=$(utc_ms)
   prepare_hnsw_count "database dispatch" "$multiple" "$COPY_DIR/hnsw-m10.json" "$COPY_DIR/hnsw-m1.json"
   scratch_step hnsw-m10 "$started"
+  prepare_largest_graph
+  prepare_databases
   [ -z "${OPT[neighbour-profile]:-}" ] || prepare_neighbour_seed "$name"
   scratch_freeze
   prepare_ship
   down_run
   RUN_TAKEN=""
+}
+
+# prepare_disk_check: the restored database (state.json's restore.size_bytes) at the copy's multiple
+# with 30% free (PG_CLAIM_FILL) against the instance's disk (instance.json's dataDiskSizeGb, in GiB
+# as Cloud SQL sizes its disks), before anything after the restore writes: a --multiple the disk
+# cannot hold stops prepare, naming both sizes; the largest multiple it holds goes to the multiply as
+# -max-multiple (COPY_MAX_MULTIPLE), which refuses a larger multiple the floors choose before it
+# writes. PREPARE_DISK records the three numbers for prepare.json.
+prepare_disk_check() {
+  local bytes disk fits need m=$COPY_MULTIPLE or=" or a smaller --multiple"
+  [ "$m" != 0 ] || m=1 or=""
+  bytes=$(state '.restore.size_bytes // empty') && [[ $bytes =~ ^[1-9][0-9]*$ ]] ||
+    die "prepare: state.json holds no restored size of database dispatch ('$bytes'), so it cannot be held to the instance's disk"
+  disk=$(jq -er '.dataDiskSizeGb | tostring | select(test("^[1-9][0-9]*$"))' "$RUN_DIR/instance.json") ||
+    die "prepare: the tool's instance line ($RUN_DIR/instance.json) names no dataDiskSizeGb, so the restored size cannot be held to the instance's disk"
+  fits=$(awk -v b="$bytes" -v d="$disk" -v f="$PG_CLAIM_FILL" 'BEGIN { printf "%d", d * 1073741824 * f / b }')
+  need=$(awk -v b="$bytes" -v m="$m" -v f="$PG_CLAIM_FILL" 'BEGIN { printf "%.1f", b * m / f / 1073741824 }')
+  ((fits >= m)) ||
+    die "prepare: the restored database dispatch, $(pg_disk_gib "$bytes"), times multiple $m with 30% free needs $need GiB, above the instance's disk of $disk GiB (dataDiskSizeGb), which holds at most multiple $fits; give a larger --storage-gb$or"
+  COPY_MAX_MULTIPLE=$fits
+  # shellcheck disable=SC2016 # $b, $d and $f are jq's variables
+  PREPARE_DISK=$(jq -cn --argjson b "$bytes" --argjson d "$disk" --argjson f "$fits" '{restored_bytes: $b, data_disk_size_gb: $d, holds_multiple: $f}')
+  note "prepare: the instance's disk of $disk GiB holds the restored $(pg_disk_gib "$bytes") with 30% free up to multiple $fits, which the multiply takes as -max-multiple"
+}
+
+# prepare_mark NAME: the mark on the restored copy of instance NAME, before anything but the restore
+# and the target guard has connected, in a SQL pod as the restoring login: the copy's guard
+# (--guard-sql) once, a run of its own that shows the guard refusing a copy not yet marked, whose
+# end, refused (any non-zero exit) or passed, is recorded and stops nothing; the mark (--mark-sql,
+# psql -X with copy_host the instance's address, prod_address --prod-address and copy_instance
+# NAME), which makes copy_scratch.marker and refuses another client session or database, a login
+# without pg_read_all_stats or a copy already marked; then the guard again, which must pass: a
+# mark that fails, or a guard that refuses the marked copy, stops prepare, naming psql's error.
+# Timed as mark. PREPARE_MARK records {sha256, at, instance}, PREPARE_GUARD_BEFORE and
+# PREPARE_GUARD_AFTER each guard run's end.
+prepare_mark() {
+  local name=$1 what="prepare: the mark" log=$RUN_DIR/logs/sql-mark.log started at rc=0
+  copy_guard "$what" ", so the copy was not marked; its message is above"
+  sql_pod_up "$what"
+  if ! copy_is_ours "the SQL pod $RESTORE_POD" || ! kube cp "${OPT[mark-sql]}" "$RESTORE_POD:/work/mark.sql" -c restore >/dev/null ||
+    ! kube cp "${OPT[guard-sql]}" "$RESTORE_POD:/work/guard.sql" -c restore >/dev/null; then
+    restore_delete
+    die "$what: copying --mark-sql and --guard-sql into the SQL pod $RESTORE_POD failed"
+  fi
+  started=$(utc_ms)
+  if prepare_guard_run "$log"; then PREPARE_GUARD_BEFORE=passed; else PREPARE_GUARD_BEFORE=refused; fi
+  note "$what: psql -f --mark-sql on database dispatch in the SQL pod $RESTORE_POD, the guard before it $PREPARE_GUARD_BEFORE; log $log"
+  sql_pod_psql "$SQL_POD_PSQL_SECONDS" dispatch -v "copy_host=$(state .cloudsql.host)" -v "prod_address=$(state .cloudsql.prod_address)" \
+    -v "copy_instance=$name" -f /work/mark.sql >>"$log" 2>&1 || rc=$?
+  ((rc == 0)) || {
+    restore_delete
+    die "$what: psql -f --mark-sql on database dispatch ended with $rc, so the copy is not marked and nothing ran on it: $(grep -E 'ERROR|FATAL|error:' "$log" | tail -n 1)"
+  }
+  at=$(utc_ms)
+  prepare_guard_run "$log" || {
+    rc=$?
+    restore_delete
+    die "$what: the guard (--guard-sql) ended with $rc on the marked copy, so every check of it would refuse it: $(grep -E 'ERROR|FATAL|error:' "$log" | tail -n 1)"
+  }
+  PREPARE_GUARD_AFTER=passed
+  restore_delete
+  note "$what: marked instance $name; the guard $PREPARE_GUARD_BEFORE before the mark and $PREPARE_GUARD_AFTER after it"
+  scratch_step mark "$started"
+  # shellcheck disable=SC2016 # $s, $a and $i are jq's variables
+  PREPARE_MARK=$(jq -cn --arg s "$(sha256sum <"${OPT[mark-sql]}" | cut -d' ' -f1)" --arg a "$at" --arg i "$name" '{sha256: $s, at: $a, instance: $i}') ||
+    die "$what: recording the mark failed"
+}
+
+# prepare_guard_run LOG: the staged guard (/work/guard.sql) on database dispatch in the SQL pod, with
+# copy_host, prod_address, neighbour_prefix (--neighbour-prefix) and instance_prefix
+# (--instance-prefix), psql's output appended to LOG; its status is psql's.
+prepare_guard_run() {
+  sql_pod_psql "$SQL_POD_PSQL_SECONDS" dispatch -v "copy_host=$(state .cloudsql.host)" -v "prod_address=$(state .cloudsql.prod_address)" \
+    -v "neighbour_prefix=$PREPARE_NEIGHBOUR_PREFIX" -v "instance_prefix=$SCRATCH_PREFIX" -f /work/guard.sql >>"$1" 2>&1
 }
 
 # prepare_migrate: the head's build's migrate Job on database dispatch right after the restore
@@ -10606,7 +11595,7 @@ prepare_migrate() {
   fi
   copy_guard "prepare: the migrate step" ", so no migrate Job ran; its message is above"
   started=$(utc_ms)
-  migrate_job_run dispatch || die "prepare: $MIGRATE_ERROR"
+  migrate_job_run "${P}dispatch" || die "prepare: $MIGRATE_ERROR"
   scratch_step migrate "$started"
 }
 
@@ -10659,8 +11648,8 @@ prepare_fill() {
     die "prepare: dispatch's meaning_vectors fill is paused (public.meaning_vectors_fill), as a migration leaves it until a backup, and only an operator resumes it; a paused fill fills nothing and its graphs build nothing, so no server was started"
   }
   note "prepare: filling meaning_vectors on dispatch through dispatch-fill, a Dispatch with no NATS, until public.meaning_vectors_fill is done"
-  prepare_natsfree_apply dispatch-fill "$(state .cloudsql.host)" "$(state .cloudsql.login_secret)" "$(state .cloudsql.instance)"
-  scale_to dispatch-fill 1
+  prepare_natsfree_apply "${P}dispatch-fill" "$(state .cloudsql.host)" "$(state .cloudsql.login_secret)" "$(state .cloudsql.instance)"
+  scale_to "${P}dispatch-fill" 1
   deadline=$(($(now) + PREPARE_FILL_SECONDS))
   until [ "$PREPARE_FILL_STATE" = done ]; do
     (($(now) < deadline)) || {
@@ -10675,7 +11664,7 @@ prepare_fill() {
     }
   done
   restore_delete
-  prepare_natsfree_delete dispatch-fill
+  prepare_natsfree_delete "${P}dispatch-fill"
   scratch_step fill "$started"
 }
 
@@ -10691,21 +11680,6 @@ prepare_fill_read() {
       die "prepare: reading public.meaning_vectors_fill on dispatch ended with $rc ('$PREPARE_FILL_STATE'); $1 says why"
       ;;
   esac
-}
-
-# prepare_maintenance_work_mem: with --maintenance-work-mem SIZE, the login's maintenance_work_mem
-# set to it (alter role current_user, in the SQL pod), timed as maintenance-work-mem: after the drop
-# and before the clone, so the clone's graph build at multiple 1 and the copy's at the multiple both
-# take it.
-prepare_maintenance_work_mem() {
-  local started log=$RUN_DIR/logs/prepare-maintenance-work-mem.log rc=0
-  [ -n "${OPT[maintenance-work-mem]:-}" ] || return 0
-  sql_pod_up "prepare --maintenance-work-mem"
-  started=$(utc_ms)
-  sql_pod_psql 600 dispatch -c "alter role current_user set maintenance_work_mem = '${OPT[maintenance-work-mem]}'" >>"$log" 2>&1 || rc=$?
-  restore_delete
-  ((rc == 0)) || die "prepare: setting the login's maintenance_work_mem ended with $rc; $log says why: $(tail -n 3 -- "$log" | tr '\n' ' ')"
-  scratch_step maintenance-work-mem "$started"
 }
 
 # prepare_m1_clone NAME PART: the tool's clone of the instance NAME, PART-m1, after the fill and the
@@ -10741,13 +11715,13 @@ prepare_m1_build() {
     "prepare: the copy target guard refused the 1x clone $PREPARE_M1" ", so no Dispatch was started on it; its message is above" \
     "$at"$'\n'"$(copy_script "" dispatch -check-target "")"
   started=$(utc_ms)
-  prepare_natsfree_apply dispatch-m1 "$PREPARE_M1_ADDRESS" "$PREPARE_M1_SECRET" "$PREPARE_M1"
-  scale_to dispatch-m1 1
+  prepare_natsfree_apply "${P}dispatch-m1" "$PREPARE_M1_ADDRESS" "$PREPARE_M1_SECRET" "$PREPARE_M1"
+  scale_to "${P}dispatch-m1" 1
   note "prepare: building the meaning graphs at multiple 1 on the clone $PREPARE_M1 (dispatch-m1, then loadgen seed-finish -only meaning_vectors)"
   # shellcheck disable=SC2016 # $f is the runner's sh variable
   copy_detached prepare-m1-seed-finish "$SEED_FINISH_JOB_SECONDS" "loadgen seed-finish -only meaning_vectors on the clone $PREPARE_M1" \
     "$(printf '# prepare-m1-seed-finish\n%s\n%s\n/work/loadgen seed-finish -pg-file "$f" -only meaning_vectors -timeout %s\n' "$at" "$COPY_DSN_ENV_PREFIX" "$SEED_FINISH_TIMEOUT")"
-  prepare_natsfree_delete dispatch-m1
+  prepare_natsfree_delete "${P}dispatch-m1"
   scratch_step graph-build-1x "$started"
   runner_exec mkdir -p "$COPY_DIR" || die "prepare: mkdir $COPY_DIR in the runner failed"
   started=$(utc_ms)
@@ -10836,13 +11810,230 @@ scratch_step() {
     die "$CMD: recording the times of the step $1 failed"
 }
 
-# scratch_sql_file WHAT FILE NAME STEP: FILE once on database dispatch in the SQL pod as NAME
-# (sql_file_run) behind the run's target guard, timed into SCRATCH_STEPS as STEP; a refused guard
-# or a failure stops the command.
-scratch_sql_file() {
-  copy_guard "$1" ", so the SQL did not run; its message is above"
-  sql_file_run "$1" "$2" "$3"
-  scratch_step "$4" "$SQL_FILE_STARTED" "$SQL_FILE_ENDED"
+# PREPARE_BEFORE_SCRIPT: the SQL pod's sh of prepare_before_multiply after RESTORE_PSQL, its $1 the
+# staged file and $2 the application_name of the session that runs it. A second session reads the
+# first table (ordinary or partitioned, outside the system schemas) on which that session holds a
+# granted lock, then takes on it the lock every write takes (ROW EXCLUSIVE) with lock_timeout 1 s,
+# in a transaction it rolls back. Its last line is "before-multiply-probe|TABLE|ANSWER|ERROR": the
+# table ("" where the session held no lock on a table while it looked), and true where the lock
+# timed out, false where it was taken, unknown with the error where it failed otherwise.
+# shellcheck disable=SC2016 # expanded by the pod's sh
+read -r -d '' PREPARE_BEFORE_SCRIPT <<'SCRIPT' || true
+f=$1 app=$2 table="" blocks="" err=""
+PGAPPNAME=$app pq -d dispatch -f "$f" >"$f.out" 2>&1 &
+pid=$!
+while kill -0 "$pid" 2>/dev/null; do
+  table=$(pq -d dispatch -c "select l.relation::regclass from pg_locks l join pg_stat_activity a on a.pid = l.pid join pg_class c on c.oid = l.relation where a.application_name = '$app' and l.granted and c.relkind in ('r', 'p') and c.relnamespace not in ('pg_catalog'::regnamespace, 'information_schema'::regnamespace) order by l.relation limit 1" 2>/dev/null) || table=""
+  if [ -n "$table" ]; then
+    if err=$(pq -d dispatch -c "begin; set local lock_timeout = '1s'; lock table $table in row exclusive mode; rollback" 2>&1 >/dev/null); then
+      blocks=false
+    else
+      case $err in *"lock timeout"*) blocks=true ;; *) blocks=unknown ;; esac
+    fi
+    break
+  fi
+  sleep 1
+done
+rc=0
+wait "$pid" || rc=$?
+cat "$f.out"
+printf 'before-multiply-probe|%s|%s|%s\n' "$table" "$blocks" "$(printf %s "$err" | tr '\n' ' ')"
+exit "$rc"
+SCRIPT
+
+# prepare_before_multiply FILE N: the Nth --before-multiply-sql FILE, staged as before-multiply-N.sql
+# in a SQL pod, once on database dispatch (psql -v ON_ERROR_STOP=1 -f, in a session of its own) behind
+# the run's target guard, timed as before-multiply-N, with whether it blocks writes
+# (PREPARE_BEFORE_SCRIPT's second session) into PREPARE_BEFORE_WRITES: the step, the file, the table
+# its session locked and blocks_writes, true where a write's lock on it timed out after 1 s, false
+# where it was taken or the session held no lock on a table while the second session looked, null
+# where the lock failed otherwise. Its output goes into the run's logs/sql-before-multiply-N.log and
+# onto standard error; a failure stops prepare, naming psql's last lines.
+prepare_before_multiply() {
+  local file=$1 step=before-multiply-$2 what="prepare --before-multiply-sql" log out started ended probe="" table="" blocks="" err="" rc=0
+  log=$RUN_DIR/logs/sql-$step.log
+  copy_guard "$what" ", so the SQL did not run; its message is above"
+  sql_pod_up "$what"
+  if ! copy_is_ours "the SQL pod $RESTORE_POD" || ! kube cp "$file" "$RESTORE_POD:/work/$step.sql" -c restore >/dev/null; then
+    restore_delete
+    die "$what: copying $file into the SQL pod $RESTORE_POD failed"
+  fi
+  note "$what: psql -f $step.sql on database dispatch in the SQL pod $RESTORE_POD, beside a second session's write on a table it locks; log $log"
+  started=$(utc_ms)
+  copy_exec "$RESTORE_POD" restore "the SQL pod $RESTORE_POD" -t "$SQL_POD_PSQL_SECONDS" sh -c "$RESTORE_PSQL"$'\n'"$PREPARE_BEFORE_SCRIPT" sh \
+    "/work/$step.sql" "loadtest-$step" </dev/null >"$log" 2>&1 || rc=$?
+  ended=$(utc_ms)
+  restore_delete
+  probe=$(grep '^before-multiply-probe|' "$log" | tail -n1) || probe=""
+  IFS='|' read -r _ table blocks err <<<"$probe"
+  out=$(grep -v '^before-multiply-probe|' "$log") || out=""
+  [ -z "$out" ] || note "$what: psql said: $(tr '\n' ' ' <<<"$out")"
+  ((rc == 0)) || die "$what: psql -f $step.sql on database dispatch ended with $rc; $log says why: $(tail -n 3 <<<"$out" | tr '\n' ' ')"
+  scratch_step "$step" "$started" "$ended"
+  # shellcheck disable=SC2016 # $s, $f, $t, $b and $e are jq's variables
+  PREPARE_BEFORE_WRITES=$(jq -c --arg s "$step" --arg f "${file##*/}" --arg t "$table" --arg b "$blocks" --arg e "$err" '. + [{step: $s, file: $f,
+    table: (if $t == "" then null else $t end), blocks_writes: (if $b == "true" then true elif $b == "unknown" then null else false end),
+    lock_error: (if $b == "unknown" then $e else null end)}]' <<<"$PREPARE_BEFORE_WRITES") ||
+    die "$what: recording whether $step blocks writes failed"
+  case $blocks in
+    true) note "$what: $step blocks writes: a write's lock on $table waited past lock_timeout 1 s" ;;
+    false) note "$what: $step does not block writes: a write's lock on $table was taken at once" ;;
+    unknown) note "$what: a write's lock on $table during $step failed otherwise, so whether it blocks writes is not known: $err" ;;
+    *) note "$what: $step held no lock on a table while the second session looked, so it blocked no write" ;;
+  esac
+}
+
+# SCRATCH_SETTINGS_SQL and SCRATCH_EXTENSIONS_SQL: SHOW ALL's lines as name=setting (each name of
+# pg_settings with current_setting, which SHOW prints), and each extension of the database as
+# name=version.
+SCRATCH_SETTINGS_SQL="select name || '=' || current_setting(name) from pg_settings"
+SCRATCH_EXTENSIONS_SQL="select extname || '=' || extversion from pg_extension order by 1"
+
+# scratch_track_io NAME: the scratch instance NAME's track_io_timing flag as the tool's last answer
+# for it gives it (its instance line's databaseFlags, CLUSTER_ROOT/instances/instance-NAME.json, read
+# before up); where that is not on, the tool's set of NAME --flag track_io_timing=on (the tool's set
+# keeps the instance's other flags) and its answer read again. A flag still not on stops the command,
+# naming it: the statements' read times and pg_stat_io's, which the judge reads, are zero without
+# it. SCRATCH_TRACK_IO records {read, set, after} for prepare.json and shape.json (track_io_flag).
+scratch_track_io() {
+  local name=$1 file=$CLUSTER_ROOT/instances/instance-$1.json first after set=false
+  first=$(jq -r '.databaseFlags.track_io_timing // "unset"' "$file") || die "$CMD: reading $name's flags from the tool's answer $file failed"
+  after=$first
+  if [ "$first" != on ]; then
+    note "$CMD: the tool answers $name's track_io_timing flag $first, so the tool sets it on"
+    scratch_sql_run set "$name" --flag track_io_timing=on
+    set=true
+    after=$(jq -r '.databaseFlags.track_io_timing // "unset"' "$file") || die "$CMD: reading $name's flags from the tool's answer $file failed"
+  fi
+  [ "$after" = on ] ||
+    die "$CMD: the tool answers $name's track_io_timing flag $after$([ "$set" = false ] || echo " after its set of --flag track_io_timing=on"), not on: the statements' and pg_stat_io's read times the judge reads are zero without it"
+  # shellcheck disable=SC2016 # $r, $s and $a are jq's variables
+  SCRATCH_TRACK_IO=$(jq -cn --arg r "$first" --argjson s "$set" --arg a "$after" '{read: $r, set: $s, after: $a}') ||
+    die "$CMD: recording $name's track_io_timing flag failed"
+}
+
+# scratch_settings: database dispatch's settings and extensions, read in a SQL pod into
+# SCRATCH_SETTINGS for prepare.json and shape.json: the sha256 of SHOW ALL's name=setting lines in
+# byte order (each line ending in a newline), their count, track_io_timing and each extension's
+# name and version. A database that runs with track_io_timing off, though the instance's flag is on
+# (scratch_track_io), stops the command, naming it.
+scratch_settings() {
+  local log=$RUN_DIR/logs/$CMD-settings.log lines exts track rc=0
+  sql_pod_up "$CMD: the database's settings"
+  lines=$(sql_pod_psql 600 dispatch -c "$SCRATCH_SETTINGS_SQL" 2>>"$log") && exts=$(sql_pod_psql 600 dispatch -c "$SCRATCH_EXTENSIONS_SQL" 2>>"$log") || rc=$?
+  restore_delete
+  ((rc == 0)) && [ -n "$lines" ] || die "$CMD: reading database dispatch's settings (SHOW ALL) and extensions ended with $rc; $log says why"
+  lines=$(LC_ALL=C sort <<<"$lines")
+  track=$(sed -n 's/^track_io_timing=//p' <<<"$lines")
+  [ "$track" = on ] ||
+    die "$CMD: database dispatch runs with track_io_timing ${track:-unset}, not on, though the tool answers the instance's flag on: the statements' and pg_stat_io's read times the judge reads are zero without it"
+  # shellcheck disable=SC2016 # $s, $n, $t and $e are jq's variables
+  SCRATCH_SETTINGS=$(jq -cn --arg s "$(printf '%s\n' "$lines" | sha256sum | cut -d' ' -f1)" --argjson n "$(wc -l <<<"$lines")" --arg t "$track" --arg e "$exts" \
+    '{show_all_sha256: $s, show_all_settings: $n, track_io_timing: $t,
+      extensions: [$e | split("\n")[] | select(. != "") | {name: sub("=.*$"; ""), version: sub("^[^=]*="; "")}]}') ||
+    die "$CMD: recording database dispatch's settings failed"
+  note "$CMD: database dispatch's SHOW ALL has sha256 $(jq -r .show_all_sha256 <<<"$SCRATCH_SETTINGS"), track_io_timing on, and the extensions $(jq -r '[.extensions[] | "\(.name) \(.version)"] | join(", ")' <<<"$SCRATCH_SETTINGS")"
+}
+
+# prepare_seed_finish_steps: the parts of the copy's seed-finish as steps of their own, each from the
+# copy's Dispatch's start on the multiplied copy (COPY_DISPATCH_STARTED), which begins the work, to
+# the time of the line after seed-finish's wait for it in its log (copy-seed-finish.log), when it
+# read the work settled: graph-build-sized (meaning_vectors: each partition's graph at the
+# multiple), search-items-rebuild (search_items_fill) and word-counts (the term statistics totals,
+# search_term_totals). A work whose wait the log does not hold (a build without it) has no step.
+prepare_seed_finish_steps() {
+  local log=$RUN_DIR/logs/copy-seed-finish.log kv step at
+  for kv in "graph-build-sized|waiting for Dispatch's meaning_vectors:" "search-items-rebuild|waiting for Dispatch's search_items_fill:" \
+    "word-counts|waiting for Dispatch's term statistics refresh"; do
+    step=${kv%%|*}
+    at=$(awk -v l="${kv#*|}" 'found && $1 ~ /^[0-9][0-9][0-9][0-9]\/[0-9][0-9]\/[0-9][0-9]$/ {
+      print substr($1, 1, 4) "-" substr($1, 6, 2) "-" substr($1, 9, 2) "T" substr($2, 1, 12) "Z"; exit }
+      index($0, l) { found = 1 }' "$log" 2>/dev/null) || at=""
+    if [ -n "$at" ]; then
+      scratch_step "$step" "$COPY_DISPATCH_STARTED" "$at"
+    else
+      note "prepare: $log holds no settled read of the copy's $step, so prepare.json has no step of it"
+    fi
+  done
+}
+
+# go_duration_seconds D: a Go duration as time.Duration's String writes it (1h2m3.5s, 850ms,
+# 12.3µs), in seconds; one of another form fails.
+go_duration_seconds() {
+  LC_ALL=C awk -v d="$1" 'BEGIN {
+    if (d == "") exit 1
+    while (d != "") {
+      if (!match(d, /^[0-9]+(\.[0-9]+)?/)) exit 1
+      n = substr(d, 1, RLENGTH) + 0
+      d = substr(d, RLENGTH + 1)
+      if (sub(/^h/, "", d)) s += n * 3600
+      else if (sub(/^ms/, "", d)) s += n / 1000
+      else if (sub(/^(us|µs|μs)/, "", d)) s += n / 1000000
+      else if (sub(/^ns/, "", d)) s += n / 1000000000
+      else if (sub(/^m/, "", d)) s += n * 60
+      else if (sub(/^s/, "", d)) s += n
+      else exit 1
+    }
+    printf "%.3f\n", s
+  }'
+}
+
+# PREPARE_GRAPH_BUILT_LINE: the message of the line Dispatch's createMeaningVectorIndex logs once it
+# has built a meaning graph, with its index= and took= (a Go duration).
+PREPARE_GRAPH_BUILT_LINE='msg="dispatch: built a meaning vector index"'
+
+# prepare_largest_graph: the build time of the largest meaning graph at the multiple into
+# PREPARE_LARGEST_GRAPH: the meaning graph of the most bytes in hnsw-m10.json (its indexes with
+# meaning true), its bytes, and the took= in seconds of the copy's Dispatch pods' line
+# PREPARE_GRAPH_BUILT_LINE whose index= names it, read from each pod's log since its start on the
+# multiplied copy, before whose start the graphs were dropped. Where no such line names it,
+# PREPARE_LARGEST_GRAPH is null and PREPARE_LARGEST_GRAPH_NOTE says why.
+prepare_largest_graph() {
+  local counts index="" bytes="" pods pod log took="" s
+  PREPARE_LARGEST_GRAPH=null PREPARE_LARGEST_GRAPH_NOTE=""
+  counts=$(kube_read exec "$RUNNER_POD" -c runner -- cat "$COPY_DIR/hnsw-m10.json") ||
+    die "prepare: reading $COPY_DIR/hnsw-m10.json in the runner failed"
+  read -r index bytes < <(jq -r '[.indexes[]? | select(.meaning)] | max_by(.bytes) // empty | "\(.name | sub("^.*[.]"; "")) \(.bytes)"' <<<"$counts") || :
+  if [ -z "$index" ]; then
+    PREPARE_LARGEST_GRAPH_NOTE="hnsw-m10.json counts no meaning graph at the multiple"
+  else
+    pods=$(replay_dispatch_pods) || die "prepare: listing the copy's Dispatch pods to read their meaning graphs' build lines failed"
+    for pod in $pods; do
+      log=$RUN_DIR/logs/graph-builds-$pod.log
+      kube_read logs "$pod" -c envoy-dispatch >"$log.all" 2>&1 || die "prepare: reading the log of the copy's Dispatch pod $pod failed; $log.all holds what kubectl said"
+      grep -F "$PREPARE_GRAPH_BUILT_LINE" "$log.all" >"$log" || :
+      rm -f -- "$log.all"
+      took=$(awk -v i="index=$index" '{ hit = 0; t = ""; for (f = 1; f <= NF; f++) { if ($f == i) hit = 1; if ($f ~ /^took=/) t = substr($f, 6) } }
+        hit && t != "" { print t; exit }' "$log")
+      [ -z "$took" ] || break
+    done
+    if [ -z "$took" ]; then
+      PREPARE_LARGEST_GRAPH_NOTE="no line '$PREPARE_GRAPH_BUILT_LINE' of the copy's Dispatch pods ($(tr '\n' ' ' <<<"$pods" | sed 's/ $//')) names index=$index, the largest meaning graph at the multiple: a build that logs no such line, or a pod that restarted after the build"
+    elif ! s=$(go_duration_seconds "$took"); then
+      PREPARE_LARGEST_GRAPH_NOTE="the line that names index=$index gives took=$took, which is no Go duration"
+    else
+      # shellcheck disable=SC2016 # $i, $b and $s are jq's variables
+      PREPARE_LARGEST_GRAPH=$(jq -cn --arg i "$index" --argjson b "$bytes" --argjson s "$s" '{index: $i, bytes: $b, build_took_s: $s}') ||
+        die "prepare: recording the largest meaning graph's build time failed"
+      note "prepare: the largest meaning graph at the multiple, $index of $bytes bytes, took $took to build"
+    fi
+  fi
+  [ -z "$PREPARE_LARGEST_GRAPH_NOTE" ] || note "prepare: the largest meaning graph's build time is not recorded: $PREPARE_LARGEST_GRAPH_NOTE"
+}
+
+# prepare_databases: the instance's databases (pg_database's datname, in order), read in a SQL pod
+# before the neighbour seed makes any, into PREPARE_DATABASES, timed as databases: what the copy
+# holds beside the system databases.
+prepare_databases() {
+  local log=$RUN_DIR/logs/prepare-databases.log names started rc=0
+  started=$(utc_ms)
+  sql_pod_up "prepare: the instance's databases"
+  names=$(sql_pod_psql 600 dispatch -c "select datname from pg_database order by 1" 2>>"$log") || rc=$?
+  restore_delete
+  ((rc == 0)) && [ -n "$names" ] || die "prepare: listing the instance's databases (pg_database) ended with $rc; $log says why"
+  # shellcheck disable=SC2086 # names is one database name a word
+  PREPARE_DATABASES=$(jq -cn '$ARGS.positional' --args $names) || die "prepare: recording the instance's databases failed"
+  scratch_step databases "$started"
 }
 
 # prepare_hnsw_count WHERE MULTIPLE OUT [COMPARE [AT]]: loadgen hnsw-count in the runner, on
@@ -10868,16 +12059,17 @@ prepare_hnsw_count() {
 }
 
 # prepare_neighbour_seed NAME: loadgen neighbour-seed in the runner on instance NAME (its DSN
-# composed there, COPY_DSN_ENV_PREFIX) from --neighbour-profile, into the copy's step directory's
-# neighbour-seed.json: the test-owned databases loadtest_neighbour_* on which a shared shape run's
-# neighbour load runs, which each clone of the prepared copy then holds. Timed into SCRATCH_STEPS;
-# a failure stops prepare before the freeze.
+# composed there, COPY_DSN_ENV_PREFIX) from --neighbour-profile and --neighbour-schema, into the copy's
+# step directory's neighbour-seed.json: the test-owned databases loadtest_neighbour_* on which a
+# shared shape run's neighbour load runs, which each clone of the prepared copy then holds. Timed
+# into SCRATCH_STEPS; a failure stops prepare before the freeze.
 prepare_neighbour_seed() {
   local started script output rc=0
   runner_put "${OPT[neighbour-profile]}" "$COPY_DIR/neighbour-profile.json"
+  runner_put "${OPT[neighbour-schema]}" "$COPY_DIR/neighbour-schema.json"
   # shellcheck disable=SC2016 # $f is the runner's sh variable
-  script=$(printf '# neighbour-seed\nDSN_DBNAME=dispatch\n%s\n/work/loadgen neighbour-seed -dsn-file "$f" -profile %s -instance %s -prod-address %s -instance-prefix %s -out %s\n' \
-    "$COPY_DSN_ENV_PREFIX" "$COPY_DIR/neighbour-profile.json" "$1" "$(state .cloudsql.prod_address)" "$SCRATCH_PREFIX" "$COPY_DIR/neighbour-seed.json")
+  script=$(printf '# neighbour-seed\nDSN_DBNAME=dispatch\n%s\n/work/loadgen neighbour-seed -dsn-file "$f" -profile %s -schema %s -instance %s -prod-address %s -instance-prefix %s -out %s\n' \
+    "$COPY_DSN_ENV_PREFIX" "$COPY_DIR/neighbour-profile.json" "$COPY_DIR/neighbour-schema.json" "$1" "$(state .cloudsql.prod_address)" "$SCRATCH_PREFIX" "$COPY_DIR/neighbour-seed.json")
   note "prepare: making the neighbour load's test-owned databases on instance $1 (loadgen neighbour-seed)"
   started=$(utc_ms)
   output=$(runner_exec -t 7200 sh -c "$script" sh 2>&1) || rc=$?
@@ -10888,7 +12080,8 @@ prepare_neighbour_seed() {
 
 # scratch_freeze: VACUUM (FREEZE, ANALYZE) and then CHECKPOINT on database dispatch in a SQL pod,
 # each timed into SCRATCH_STEPS, so each clone starts from frozen tuples, fresh statistics and a
-# clean checkpoint; then database dispatch's size into SCRATCH_SIZE. Each failure stops the command.
+# clean checkpoint; then the copy server's now() into SCRATCH_FROZEN_AT (RFC 3339, UTC, ms) and
+# database dispatch's size into SCRATCH_SIZE. Each failure stops the command.
 scratch_freeze() {
   local started log=$RUN_DIR/logs/$CMD-freeze.log rc=0 sql
   sql_pod_up "$CMD: the freeze"
@@ -10902,25 +12095,41 @@ scratch_freeze() {
     }
     if [ "$sql" = CHECKPOINT ]; then scratch_step checkpoint "$started"; else scratch_step vacuum "$started"; fi
   done
+  # The server's own clock, not this pod's: the recall check counts only rows embedded before it.
+  SCRATCH_FROZEN_AT=$(sql_pod_psql 600 dispatch -c "select to_char(now() at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')" 2>>"$log") || rc=$?
+  ((rc == 0)) && [[ $SCRATCH_FROZEN_AT =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z$ ]] || {
+    restore_delete
+    die "$CMD: reading the copy server's now() after the freeze failed ('$SCRATCH_FROZEN_AT'); $log says why"
+  }
   SCRATCH_SIZE=$(sql_pod_psql 600 dispatch -c "select pg_database_size('dispatch')" 2>>"$log") || rc=$?
   restore_delete
   ((rc == 0)) && [[ $SCRATCH_SIZE =~ ^[0-9]+$ ]] || die "$CMD: reading database dispatch's size failed ('$SCRATCH_SIZE'); $log says why"
 }
 
 # prepare_ship: prepare.json (the instance as the tool described it, whose name is the prepared
-# copy's; the dump's snapshot; each step's start and end; frozen_at, the end of the freeze's
-# checkpoint, after the count at the multiple; the database's size, the meaning graphs dropped, the
-# run's --dispatch-env and --run-start), then loadgen job-files of instance.json, copy.json, the
+# copy's; the dump's snapshot; each step's start and end; frozen_at, the copy server's now() once
+# the freeze's checkpoint ended (SCRATCH_FROZEN_AT); the mark (PREPARE_MARK), the guard's sha256 and
+# its end before and after the mark; the database's size, the meaning graphs dropped, the
+# run's --dispatch-env and --run-start; the restored size against the disk (PREPARE_DISK); whether
+# each --before-multiply-sql blocks writes (PREPARE_BEFORE_WRITES); the settings and extensions
+# (SCRATCH_SETTINGS) and the instance's track_io_timing flag as the tool answered it, set where it
+# was not on (SCRATCH_TRACK_IO); the largest meaning graph's build time, or null and why; and the instance's
+# databases before the neighbour seed), then loadgen job-files of instance.json, copy.json, the
 # census and the rankings, the two HNSW counts, prepare.json and, with --neighbour-profile,
 # neighbour-seed.json, from the runner's copy step directory to the Job's log.
 prepare_ship() {
   local files=(instance.json copy.json hnsw-m1.json hnsw-m10.json prepare.json)
   [ -z "${OPT[neighbour-profile]:-}" ] || files+=(neighbour-seed.json)
-  # shellcheck disable=SC2016 # $i, $s, $steps, $z, $g, $e, $r and $t are jq's variables
+  # shellcheck disable=SC2016 # $i, $s, $steps, $fz, $mark, $gs, $gb, $ga, $z, $g, $e, $r, $t, $disk, $before, $set, $tio, $lg, $lgn and $dbs are jq's variables
   jq -n --slurpfile i "$RUN_DIR/instance.json" --arg s "$(state .restore.snapshot)" --argjson steps "$SCRATCH_STEPS" --argjson z "$SCRATCH_SIZE" \
     --argjson g "$PREPARE_GRAPH_DROP" --argjson e "$(jq -c '.dispatch_env // {}' "$STATE")" --arg r "$COPY_RUN_START" --arg t "$PREPARE_GRAPH_BUILD_TIMEOUT" \
-    '{instance: $i[0], snapshot: $s, steps: $steps, frozen_at: ([$steps[] | select(.step == "checkpoint")] | last | .ended_at),
-      database_size_bytes: $z, meaning_graphs_dropped: $g, dispatch_env: $e, run_start: $r, graph_build_timeout: $t}' >"$RUN_DIR/prepare.json" ||
+    --argjson disk "$PREPARE_DISK" --argjson before "$PREPARE_BEFORE_WRITES" --argjson set "$SCRATCH_SETTINGS" --argjson tio "$SCRATCH_TRACK_IO" \
+    --argjson lg "$PREPARE_LARGEST_GRAPH" --arg lgn "$PREPARE_LARGEST_GRAPH_NOTE" --argjson dbs "$PREPARE_DATABASES" --arg fz "$SCRATCH_FROZEN_AT" \
+    --argjson mark "$PREPARE_MARK" --arg gs "$(sha256sum <"${OPT[guard-sql]}" | cut -d' ' -f1)" --arg gb "$PREPARE_GUARD_BEFORE" --arg ga "$PREPARE_GUARD_AFTER" \
+    '{instance: $i[0], snapshot: $s, steps: $steps, frozen_at: $fz, mark: $mark, guard_sha256: $gs, guard_before: $gb, guard_after: $ga,
+      database_size_bytes: $z, meaning_graphs_dropped: $g, dispatch_env: $e, run_start: $r, graph_build_timeout: $t,
+      disk: $disk, before_multiply: $before, settings: $set, track_io_flag: $tio, largest_graph: $lg, largest_graph_note: (if $lgn == "" then null else $lgn end),
+      databases_before_neighbours: $dbs}' >"$RUN_DIR/prepare.json" ||
     die "prepare: writing $RUN_DIR/prepare.json failed"
   runner_put "$RUN_DIR/instance.json" "$COPY_DIR/instance.json"
   runner_put "$RUN_DIR/prepare.json" "$COPY_DIR/prepare.json"
@@ -11044,15 +12253,16 @@ derive_snapshot() {
 
 # derive_ship PREPARED: derive.json (the instance cloned, the clone as the tool last described it,
 # each step's start and end, the database's size, and for the campaign's move route the dump's
-# snapshot, finished_at (the end of the freeze's checkpoint), the clone's disk type and --shapes,
-# the shapes it serves), then loadgen job-files of instance.json and derive.json from the runner's
-# step directory derive to the Job's log.
+# snapshot, finished_at (the end of the freeze's checkpoint), frozen_at (the copy server's now()
+# once that checkpoint ended, SCRATCH_FROZEN_AT), the clone's disk type and --shapes, the shapes it
+# serves), then loadgen job-files of instance.json and derive.json from the runner's step directory
+# derive to the Job's log.
 derive_ship() {
-  # shellcheck disable=SC2016 # $p, $i, $steps, $z, $d and $sh are jq's variables
+  # shellcheck disable=SC2016 # $p, $i, $steps, $z, $d, $fz and $sh are jq's variables
   jq -n --arg p "$1" --slurpfile i "$RUN_DIR/instance.json" --argjson steps "$SCRATCH_STEPS" --argjson z "$SCRATCH_SIZE" \
-    --arg d "$DERIVE_SNAPSHOT" --arg sh "${OPT[shapes]}" \
+    --arg d "$DERIVE_SNAPSHOT" --arg fz "$SCRATCH_FROZEN_AT" --arg sh "${OPT[shapes]}" \
     '{prepared: $p, instance: $i[0], steps: $steps, database_size_bytes: $z, dump_snapshot: $d,
-      finished_at: ([$steps[] | select(.step == "checkpoint")] | last | .ended_at), disk_type: $i[0].dataDiskType,
+      finished_at: ([$steps[] | select(.step == "checkpoint")] | last | .ended_at), frozen_at: $fz, disk_type: $i[0].dataDiskType,
       shapes: ($sh | split(","))}' \
     >"$RUN_DIR/derive.json" || die "derive: writing $RUN_DIR/derive.json failed"
   runner_exec mkdir -p /work/steps/derive || die "derive: mkdir /work/steps/derive in the runner failed"
@@ -11066,7 +12276,8 @@ derive_ship() {
 cmd_shape() {
   scratch_shape_split "$@"
   dispatch_env_split ${REST_ARGS[@]+"${REST_ARGS[@]}"}
-  parse "$UP_VALUE_FLAGS prepared instance-part delete-after tool-configmap tool-key scratch-sql-image reuse-copy headroom headroom-duration prewarm prewarm-duration prewarm-at graph-bound prewarm-log-pattern neighbour-profile wave run-kind $REPLAY_MIX_FLAGS" "$UP_BOOLEAN_FLAGS keep-instance drop-neighbours base-build" ${REST_ARGS[@]+"${REST_ARGS[@]}"}
+  graph_bound_split ${REST_ARGS[@]+"${REST_ARGS[@]}"}
+  parse "$UP_VALUE_FLAGS prepared instance-part delete-after tool-configmap tool-key scratch-sql-image reuse-copy headroom headroom-duration prewarm prewarm-duration prewarm-at prewarm-past-60 prewarm-past-60-size prewarm-scope-bytes prewarm-log-pattern neighbour-profile neighbour-conns wave run-kind hub-claim-bytes pause-max $REPLAY_MIX_FLAGS" "$UP_BOOLEAN_FLAGS keep-instance drop-neighbours base-build pause-after-measured" ${REST_ARGS[@]+"${REST_ARGS[@]}"}
   positional 0 "no positional arguments"
   local prepared=${OPT[prepared]:-} part=${OPT[instance-part]:-} delete_after=${OPT[delete-after]:-} reuse=${OPT[reuse-copy]:-} f
   scratch_target_opts shape
@@ -11080,31 +12291,63 @@ cmd_shape() {
   [ -z "${OPT[merges-per-day]:-}" ] || [ -n "${OPT[github-fake]:-}" ] ||
     die "shape: --merges-per-day merges the open heads the GitHub fake's run seeds, so it needs --github-fake"
   shape_headroom_opts
+  HUB_CLAIM_BYTES=${OPT[hub-claim-bytes]:-}
+  [ -z "$HUB_CLAIM_BYTES" ] || [[ $HUB_CLAIM_BYTES =~ ^[1-9][0-9]{0,15}$ ]] ||
+    die "shape: --hub-claim-bytes '$HUB_CLAIM_BYTES' is not a whole number of bytes above 0: each hub replica's claim, which the campaign sizes from the dry run's measured store growth"
   shape_prewarm_opts
+  SHAPE_PAUSE_MAX_SECONDS=0
+  if [ -n "${OPT[pause-after-measured]:-}" ]; then
+    valid duration "${OPT[pause-max]:-}" ||
+      die "shape: --pause-after-measured needs --pause-max D, a whole number of s, m or h, not '${OPT[pause-max]:-}': the longest the run waits after its measured step for /work/steps/resume"
+    SHAPE_PAUSE_MAX_SECONDS=$(duration_seconds "${OPT[pause-max]}")
+  else
+    [ -z "${OPT[pause-max]:-}" ] || die "shape: --pause-max belongs to --pause-after-measured: the wait after the measured step"
+  fi
   [[ ${OPT[wave]:-} =~ ^[1-9][0-9]{0,5}$ ]] ||
     die "shape: --wave N is required, a whole number of 1 or more: the campaign's wave this run belongs to, which run.json records"
-  [[ ${OPT[run-kind]:-} =~ ^(first|second|control|rerun|ladder)$ ]] ||
-    die "shape: --run-kind '${OPT[run-kind]:-}' is not first, second, control, rerun or ladder: the kind of run run.json records for the campaign's late-run rule"
+  [[ ${OPT[run-kind]:-} =~ ^(first|second|control|control-delay|rerun|ladder)$ ]] ||
+    die "shape: --run-kind '${OPT[run-kind]:-}' is not first, second, control, control-delay, rerun or ladder: the kind of run run.json records for the campaign's late-run rule"
+  case ${OPT[run-kind]} in
+    second | control | control-delay)
+      for f in headroom prewarm; do
+        [ -z "${OPT[$f]:-}" ] ||
+          die "shape: --run-kind ${OPT[run-kind]} takes no --$f: a second run and each control run hold the warm-up, the graph wait and the measured hour alone, since their headroom and prewarm steps would repeat the first run's"
+      done
+      ;;
+  esac
+  [ "${OPT[run-kind]}" != control-delay ] || [ -n "${OPT[fault-delay]:-}" ] ||
+    die "shape: --run-kind control-delay is the head's run with a delay on the search route, so it needs --fault-delay (the campaign's is 'GET /api/v1/search=2s')"
   REPLAY_BASE_BUILD=${OPT[base-build]:-}
   if [ -n "$REPLAY_BASE_BUILD" ]; then
     [ "${OPT[run-kind]}" = control ] || die "shape: --base-build runs the control, so its --run-kind is control, not '${OPT[run-kind]}'"
-    for f in graph-bound prewarm-log-pattern; do
-      [ -z "${OPT[$f]+set}" ] || die "shape: --$f belongs to the graph waits, and --base-build runs none: $SHAPE_BASE_BUILD_NOTE"
-    done
+    ((${#GRAPH_BOUNDS[@]} == 0)) || die "shape: --graph-bound belongs to the graph waits, and --base-build runs none: $SHAPE_BASE_BUILD_NOTE"
+    [ -z "${OPT[prewarm-log-pattern]+set}" ] || die "shape: --prewarm-log-pattern belongs to the graph waits, and --base-build runs none: $SHAPE_BASE_BUILD_NOTE"
   else
     [ "${OPT[run-kind]}" != control ] || die "shape: --run-kind control is the base's control run, which --base-build runs"
+    ((${#GRAPH_BOUNDS[@]} > 0)) ||
+      die "shape: --graph-bound is required, once for each kind the server's build bounds (KIND>N or KIND>=N, as loadgen meaning-bounds prints them): every graph wait and every reading of the meaning graphs takes them"
   fi
-  SHAPE_GRAPH_BOUND=${OPT[graph-bound]:-} SHAPE_PREWARM_LOG_PATTERN=${OPT[prewarm-log-pattern]-$PREWARM_LOG_PATTERN_DEFAULT}
-  [ -z "$SHAPE_GRAPH_BOUND" ] || [[ $SHAPE_GRAPH_BOUND =~ ^[1-9][0-9]{0,8}$ ]] ||
-    die "shape: --graph-bound '$SHAPE_GRAPH_BOUND' is not a whole number above 0: the bound every loadgen graph-walkable call takes as -bound"
+  SHAPE_WARMUP_S=$(duration_seconds "${OPT[warmup]:-${HUB_WARMUP_SECONDS}s}")
+  ((SHAPE_WARMUP_S >= SHAPE_WARMUP_MIN_SECONDS)) ||
+    die "shape: the measured replay's warm-up (--warmup ${OPT[warmup]:-${HUB_WARMUP_SECONDS}s}) is under $((SHAPE_WARMUP_MIN_SECONDS / 60)) minutes at the ten-times rate; give --warmup ${SHAPE_WARMUP_MIN_SECONDS}s or more"
+  SHAPE_CACHE_PLANNED=""
+  [[ " ${SHAPE_ARGS[*]-} " != *" --data-cache "* ]] || SHAPE_CACHE_PLANNED=1
+  [ -z "$SHAPE_CACHE_PLANNED" ] || [ -z "${OPT[webhook-rates]:-}" ] ||
+    die "shape: --webhook-rates sends for the warm-up and the window as planned, and with --data-cache the window opens when the cache's warm-up ends, up to 2 hours in, so the sender would outlast the window and hold the step past its end; give a shape with the data cache no --webhook-rates"
+  SHAPE_PREWARM_LOG_PATTERN=${OPT[prewarm-log-pattern]-$PREWARM_LOG_PATTERN_DEFAULT}
   [[ -n $SHAPE_PREWARM_LOG_PATTERN && $SHAPE_PREWARM_LOG_PATTERN != *$'\n'* ]] ||
     die "shape: --prewarm-log-pattern is empty or holds a newline: it is the text the Dispatch pods' lines of the meaning-vector prewarm hold, one line"
   if [ -n "${OPT[neighbour-profile]:-}" ]; then
     [ -z "${OPT[drop-neighbours]:-}" ] ||
       die "shape: --neighbour-profile (a shared run) and --drop-neighbours (an alone run) are refused together: a shape is shared or alone"
     [ -f "${OPT[neighbour-profile]}" ] || die "shape: --neighbour-profile '${OPT[neighbour-profile]}' is not a file: the profile loadgen neighbour-profile wrote"
+    REPLAY_NEIGHBOUR_CONNS=${OPT[neighbour-conns]:-$NEIGHBOUR_CONNS_DEFAULT}
+    [[ $REPLAY_NEIGHBOUR_CONNS =~ ^[1-9][0-9]{0,3}$ ]] ||
+      die "shape: --neighbour-conns '$REPLAY_NEIGHBOUR_CONNS' is not a whole number above 0: the neighbour load's connections to each test-owned database"
   elif [ -z "${OPT[drop-neighbours]:-}" ]; then
     die "shape: --neighbour-profile FILE (a shared run: loadgen neighbour-drive beside the measured replay) or --drop-neighbours (an alone run: the clone's neighbour databases dropped) is required"
+  else
+    [ -z "${OPT[neighbour-conns]:-}" ] || die "shape: --neighbour-conns belongs to --neighbour-profile: the neighbour load's connections, which an alone run has none of"
   fi
   if [ -z "$REPLAY_BASE_BUILD" ]; then
     # The dump's snapshot, 24 hours after which no replay may start: each graph wait's -deadline.
@@ -11113,16 +12356,33 @@ cmd_shape() {
     SHAPE_DUMP_DEADLINE_S=$((f + 86400))
   fi
   replay_mix_validate_arms
-  # The hub's claims hold the measured replay's writes, each headroom step's at its factor of the
-  # rate and each prewarm step's.
-  hub_claim_inputs
-  for f in ${HEADROOM_LIST[@]+"${HEADROOM_LIST[@]}"}; do
-    HUB_W=$((HUB_W + $(awk -v f="$f" -v s=$((HUB_WU + SHAPE_HEADROOM_SECONDS)) 'BEGIN { x = f * s; printf "%d", (x == int(x) ? x : int(x) + 1) }')))
-  done
-  HUB_W=$((HUB_W + ${#PREWARM_LIST[@]} * (HUB_WU + SHAPE_PREWARM_SECONDS)))
-  hub_claim_size
-  HUB_CLAIM_GI=$HUB_NEED_GI HUB_CLAIM_WHY="; $HUB_NEED_WORDS"
-  note "shape: each hub claim is ${HUB_CLAIM_GI}Gi, for the measured replay, each headroom step and each prewarm step: $HUB_NEED_WORDS"
+  # Without --hub-claim-bytes the hub's claims hold every byte the run sends: the measured replay's
+  # writes, over the data cache's warm-up where the set turns the cache on, each headroom step's at
+  # its factor of the rate and each prewarm step's, the step past 60 minutes' over
+  # --prewarm-past-60-size. With it each claim is that many bytes, in whole GiB.
+  if [ -n "$HUB_CLAIM_BYTES" ]; then
+    HUB_CLAIM_GI=$(((HUB_CLAIM_BYTES + 1073741823) / 1073741824))
+    HUB_CLAIM_WHY="; each hub claim is --hub-claim-bytes $HUB_CLAIM_BYTES in whole GiB"
+    # shellcheck disable=SC2016 # $b and $g are jq's variables
+    SHAPE_HUB_CLAIM=$(jq -cn --argjson b "$HUB_CLAIM_BYTES" --argjson g "$HUB_CLAIM_GI" '{basis: "hub_claim_bytes", bytes: $b, claim_gi: $g}')
+    note "shape: each hub claim is ${HUB_CLAIM_GI}Gi, --hub-claim-bytes $HUB_CLAIM_BYTES in whole GiB; the store watch's stop line is $HUB_STORE_STOP_PCT% of it"
+  else
+    hub_claim_inputs
+    [ -z "$SHAPE_CACHE_PLANNED" ] || HUB_W=$((HUB_W + SHAPE_CACHE_WARMUP_SECONDS - HUB_WU))
+    for f in ${HEADROOM_LIST[@]+"${HEADROOM_LIST[@]}"}; do
+      HUB_W=$((HUB_W + $(awk -v f="$f" -v s=$((HUB_WU + SHAPE_HEADROOM_SECONDS)) 'BEGIN { x = f * s; printf "%d", (x == int(x) ? x : int(x) + 1) }')))
+    done
+    HUB_W=$((HUB_W + ${#PREWARM_LIST[@]} * (HUB_WU + SHAPE_PREWARM_SECONDS)))
+    [ -z "$SHAPE_PAST_60" ] || HUB_W=$((HUB_W + SHAPE_PAST_60_SIZE_SECONDS - SHAPE_PREWARM_SECONDS))
+    hub_claim_size
+    HUB_CLAIM_GI=$HUB_NEED_GI HUB_CLAIM_WHY="; $HUB_NEED_WORDS"
+    # shellcheck disable=SC2016 # $b, $g, $w, $r, $wu, $win and $p60 are jq's variables
+    SHAPE_HUB_CLAIM=$(jq -cn --argjson b "$HUB_NEED_BYTES" --argjson g "$HUB_CLAIM_GI" --argjson w "$HUB_WRITE_BYTES_PER_SECOND" --argjson r "$HUB_R" \
+      --argjson wu "$HUB_WU" --argjson win "$HUB_W" --argjson p60 "$SHAPE_PAST_60_SIZE_SECONDS" \
+      '{basis: "every_byte_sent", bytes: $b, claim_gi: $g, write_bytes_per_second: $w, rate_multiple: $r, warmup_seconds: $wu, window_seconds: $win,
+        past_60_size_seconds: (if $p60 == 0 then null else $p60 end)}')
+    note "shape: each hub claim is ${HUB_CLAIM_GI}Gi, for the measured replay, each headroom step and each prewarm step: $HUB_NEED_WORDS"
+  fi
   scratch_free shape
   RUN="" RUN_TAKEN="" SHAPE_CLONE="" SHAPE_DELETE_AFTER=$delete_after
   trap shape_exit EXIT
@@ -11154,46 +12414,79 @@ shape_headroom_opts() {
   SHAPE_HEADROOM_SECONDS=$(duration_seconds "$SHAPE_HEADROOM_DURATION")
 }
 
-# shape_prewarm_opts: --prewarm ITEM[,ITEM...] into PREWARM_LIST, each item restart, stop or
-# restart:NAME=VALUE (a restart whose step carries a server setting, NAME by --dispatch-env's rule),
-# each at most once, and each step's id: its kind, or KIND-N for the Nth of a kind (restart-2), so
-# each step's directory prewarm-ID is its own. PREWARM_KIND and PREWARM_SETTING map an id to its
-# kind and NAME=VALUE (or nothing); PREWARM_STEPS_JSON lists them for shape.json. With
-# --prewarm-duration (each prewarm step's window, SHAPE_PREWARM_DURATION and SHAPE_PREWARM_SECONDS)
-# and --prewarm-at (the restart's offset into the step's replay, PREWARM_AT, inside its warm-up and
-# window), each refused by name; with no --prewarm, each of its flags is refused.
+# prewarm_settings_json PAIRS: the object of the NAME=VALUE pairs PAIRS joins with commas ({} for
+# none), as a prewarm step's record names its server settings.
+prewarm_settings_json() {
+  jq -cn --arg s "$1" '$s | if . == "" then {} else split(",") | map(capture("^(?<k>[^=]*)=(?<v>.*)$") | {(.k): .v}) | add end'
+}
+
+# shape_prewarm_opts: --prewarm STEP[,STEP...] into PREWARM_LIST, each step restart, stop,
+# restart:NAME=VALUE[,NAME=VALUE...] or stop:NAME=VALUE[,NAME=VALUE...] (a step whose Dispatch
+# serves with server settings through the tool's restart, or its stop and start: each NAME a
+# DISPATCH_ setting once in it, each VALUE on one line), each step at most once, whatever the order
+# of its settings, and each step's id: its kind, or KIND-N for the Nth of a kind (restart-2), so each
+# step's directory prewarm-ID is its own. A NAME=VALUE item belongs to the KIND:NAME=VALUE step
+# before it, since commas part both. PREWARM_KIND, PREWARM_SETTING and PREWARM_ITEM map an id to its
+# kind, its NAME=VALUE pairs joined by commas (or nothing) and the step as given; PREWARM_STEPS_JSON
+# lists them for shape.json. Each refusal names the item or the step. With --prewarm-duration (each
+# prewarm step's window, SHAPE_PREWARM_DURATION and SHAPE_PREWARM_SECONDS) and --prewarm-at (the
+# restart's offset into the step's replay, PREWARM_AT, inside its warm-up and window), each refused by
+# name; with no --prewarm, each of its flags is refused. --prewarm-past-60 ID names one step of them
+# that runs past --prewarm-duration (SHAPE_PAST_60), with --prewarm-past-60-size D, at least
+# --prewarm-duration (SHAPE_PAST_60_SIZE_SECONDS; optional with --hub-claim-bytes, which sizes the
+# claims), and --prewarm-scope-bytes N (SHAPE_SCOPE_BYTES), both refused without it.
 shape_prewarm_opts() {
-  local spec=${OPT[prewarm]:-} items=() item kind setting id ok seen=" " f warmup_s
-  local -A count=()
-  PREWARM_LIST=() PREWARM_KIND=() PREWARM_SETTING=() PREWARM_STEPS_JSON='[]' SHAPE_PREWARM_DURATION="" SHAPE_PREWARM_SECONDS=0
+  local spec=${OPT[prewarm]:-} items=() item kind setting pair key id n why f warmup_s
+  local -a kinds=() settings=()
+  local -A count=() seen=()
+  PREWARM_LIST=() PREWARM_KIND=() PREWARM_SETTING=() PREWARM_ITEM=() PREWARM_STEPS_JSON='[]' SHAPE_PREWARM_DURATION="" SHAPE_PREWARM_SECONDS=0
+  SHAPE_PAST_60=${OPT[prewarm-past-60]:-} SHAPE_PAST_60_SIZE_SECONDS=0 SHAPE_SCOPE_BYTES=0
   if [ -z "$spec" ]; then
-    for f in prewarm-duration prewarm-at; do
+    for f in prewarm-duration prewarm-at prewarm-past-60 prewarm-past-60-size prewarm-scope-bytes; do
       [ -z "${OPT[$f]:-}" ] || die "shape: --$f belongs to --prewarm: the prewarm steps after the measured replay"
     done
     return 0
   fi
+  why="shape: --prewarm '$spec' is not a list of restart, stop, restart:NAME=VALUE[,NAME=VALUE...] and stop:NAME=VALUE[,NAME=VALUE...] steps, each at most once"
   IFS=, read -r -a items <<<"$spec"
   [[ $spec != *, && $spec != *,,* ]] || items=()
-  ((${#items[@]} > 0)) || die "shape: --prewarm '$spec' is not a list of restart, stop and restart:NAME=VALUE, each at most once"
+  ((${#items[@]} > 0)) || die "$why"
   for item in "${items[@]}"; do
-    kind=${item%%:*} setting="" ok=true
-    if [[ $item == restart:* ]]; then
-      setting=${item#restart:}
-      [[ $setting == *=* && ${setting%%=*} =~ $DISPATCH_ENV_NAME_RE && $setting != *$'\n'* ]] || ok=false
-    else
-      [[ $PREWARM_KINDS == *" $item "* ]] || ok=false
-    fi
-    [[ $ok == true && $seen != *" $item "* ]] ||
-      die "shape: --prewarm '$spec' is not a list of restart, stop and restart:NAME=VALUE (NAME of upper-case letters, digits and '_', not first a digit; VALUE on one line), each at most once"
-    seen+="$item "
+    case $item in
+      restart | stop)
+        kinds+=("$item") settings+=("")
+        continue
+        ;;
+      restart:* | stop:*) kinds+=("${item%%:*}") settings+=("") pair=${item#*:} ;;
+      *)
+        n=${#settings[@]}
+        [[ $item == *=* ]] && ((n > 0)) && [ -n "${settings[n - 1]}" ] ||
+          die "$why: '$item' is neither restart, stop, KIND:NAME=VALUE nor a further NAME=VALUE of the KIND:NAME=VALUE step before it"
+        pair=$item
+        ;;
+    esac
+    n=$((${#settings[@]} - 1))
+    [[ $pair == *=* && ${pair%%=*} =~ ^DISPATCH_[A-Z0-9_]+$ && $pair != *$'\n'* ]] ||
+      die "$why: '$pair' is no DISPATCH_NAME=VALUE (NAME of upper-case letters, digits and '_' after DISPATCH_; VALUE on one line)"
+    [[ ,${settings[n]}, != *",${pair%%=*}="* ]] || die "$why: the step ${kinds[n]}:${settings[n]},$pair names ${pair%%=*} twice"
+    settings[n]+=${settings[n]:+,}$pair
+  done
+  for n in "${!kinds[@]}"; do
+    kind=${kinds[n]} setting=${settings[n]}
+    item=$kind${setting:+:$setting}
+    key=$kind:$(tr , '\n' <<<"$setting" | sort | paste -sd,)
     count[$kind]=$((${count[$kind]:-0} + 1))
     id=$kind
     ((${count[$kind]} == 1)) || id=$kind-${count[$kind]}
+    # The step past 60 minutes may repeat a step that ends at --prewarm-duration: its own end is the
+    # prewarm's, which the earlier one cuts at 60 minutes.
+    [ -z "${seen[$key]:-}" ] || [ "$id" = "$SHAPE_PAST_60" ] || die "$why: the step $item comes twice"
+    seen[$key]=1
     PREWARM_LIST+=("$id")
-    PREWARM_KIND[$id]=$kind PREWARM_SETTING[$id]=$setting
+    PREWARM_KIND[$id]=$kind PREWARM_SETTING[$id]=$setting PREWARM_ITEM[$id]=$item
     # shellcheck disable=SC2016 # $i, $k and $s are jq's variables
-    PREWARM_STEPS_JSON=$(jq -c --arg i "$id" --arg k "$kind" --arg s "$setting" '. + [{step: ("prewarm-" + $i), kind: $k,
-      setting: (if $s == "" then null else {name: ($s | split("=")[0]), value: ($s | sub("^[^=]*="; ""))} end)}]' <<<"$PREWARM_STEPS_JSON") ||
+    PREWARM_STEPS_JSON=$(jq -c --arg i "$id" --arg k "$kind" --argjson s "$(prewarm_settings_json "$setting")" \
+      '. + [{step: ("prewarm-" + $i), kind: $k, settings: $s}]' <<<"$PREWARM_STEPS_JSON") ||
       die "shape: recording the prewarm steps failed"
   done
   SHAPE_PREWARM_DURATION=${OPT[prewarm-duration]:-}
@@ -11206,22 +12499,48 @@ shape_prewarm_opts() {
   warmup_s=$(duration_seconds "${OPT[warmup]:-${HUB_WARMUP_SECONDS}s}")
   ((PREWARM_AT < warmup_s + SHAPE_PREWARM_SECONDS)) ||
     die "shape: --prewarm-at ${OPT[prewarm-at]} is past each prewarm step's warm-up and window, $((warmup_s + SHAPE_PREWARM_SECONDS)) s, so its restart would land in no replay"
+  if [ -z "$SHAPE_PAST_60" ]; then
+    for f in prewarm-past-60-size prewarm-scope-bytes; do
+      [ -z "${OPT[$f]:-}" ] || die "shape: --$f belongs to --prewarm-past-60: the restart step that runs until the prewarm's end"
+    done
+    return 0
+  fi
+  [ -n "${PREWARM_KIND[$SHAPE_PAST_60]:-}" ] ||
+    die "shape: --prewarm-past-60 '$SHAPE_PAST_60' names no step of --prewarm, whose steps' ids are ${PREWARM_LIST[*]}"
+  f=${OPT[prewarm-past-60-size]:-}
+  if [ -n "$f" ] || [ -z "$HUB_CLAIM_BYTES" ]; then
+    valid duration "$f" ||
+      die "shape: --prewarm-past-60 needs --prewarm-past-60-size D, a whole number of s, m or h, not '$f': the step's window the hub's claims are sized for, where no --hub-claim-bytes sizes them"
+    SHAPE_PAST_60_SIZE_SECONDS=$(duration_seconds "$f")
+    ((SHAPE_PAST_60_SIZE_SECONDS >= SHAPE_PREWARM_SECONDS)) ||
+      die "shape: --prewarm-past-60-size $f is under --prewarm-duration $SHAPE_PREWARM_DURATION, which the step past 60 minutes runs at least, as every prewarm step does"
+  else
+    SHAPE_PAST_60_SIZE_SECONDS=$SHAPE_PREWARM_SECONDS
+  fi
+  [[ ${OPT[prewarm-scope-bytes]:-} =~ ^[1-9][0-9]{0,17}$ ]] ||
+    die "shape: --prewarm-past-60 needs --prewarm-scope-bytes N, a whole number above 0, not '${OPT[prewarm-scope-bytes]:-}': the copy's bytes in the restart's prewarm scope, of which the step records those read and left"
+  SHAPE_SCOPE_BYTES=${OPT[prewarm-scope-bytes]}
+  [ -z "${OPT[webhook-rates]:-}" ] ||
+    die "shape: --webhook-rates sends for the warm-up and the window as planned, and the step past 60 minutes (--prewarm-past-60) ends its window at its own time, up to the instance's life, so the sender would outlast the window and hold the step past its end; give --prewarm-past-60 no --webhook-rates"
 }
 
 # shape_run PREPARED PART DELETE_AFTER REUSE: shape's steps: the tool's clone of PREPARED into an
 # instance named from PART (its full name and login Secret from the tool's instance line) and, given
 # SHAPE flags, its set (instance.json is the tool's last answer), each verb timed into verbs.json; up
 # on the clone's address and login Secret, with the run's --dispatch-env; start --reuse-copy REUSE;
-# with --drop-neighbours, the clone's neighbour databases dropped (shape_drop_neighbours); replay-mix
-# shape once the meaning graphs are walkable (replay_graphs_warm), beside the neighbour load with
-# --neighbour-profile, which ships instance.json (and neighbour.json); with --prewarm, its search p95
-# read (shape_prewarm_gate); each headroom step (shape_headroom), each after a graph wait of its own;
-# each prewarm step left (shape_prewarm). A graph wait that gives up voids its step and every later
-# one, and the run goes on to its end: verbs.json and shape.json (shape_record) to the Job's log;
-# down; and the tool's delete of the clone unless --keep-instance. Any exit after the clone runs down
-# and that delete too (shape_exit).
+# with --drop-neighbours, the clone's neighbour databases dropped (shape_drop_neighbours); the
+# database's settings and extensions, which refuse a track_io_timing off (scratch_settings), after the
+# clone's flag set on where it was not (scratch_track_io, before up); the
+# measured warm-up (shape_warmup_plan); replay-mix shape once the meaning graphs are walkable
+# (replay_graphs_warm), beside the neighbour load with --neighbour-profile, which ships
+# instance.json (and neighbour.json); with --prewarm, its search p95 read (shape_prewarm_gate); each
+# headroom step (shape_headroom), each after a graph wait of its own; each prewarm step left
+# (shape_prewarm). A graph wait that gives up voids its step and every later one, and the run goes
+# on to its end: the related checks of the measured window (shape_related_checks), verbs.json and
+# shape.json (shape_record) to the Job's log; down; and the tool's delete of the clone unless
+# --keep-instance. Any exit after the clone runs down and that delete too (shape_exit).
 shape_run() {
-  local prepared=$1 part=$2 delete_after=$3 reuse=$4 name
+  local prepared=$1 part=$2 delete_after=$3 reuse=$4 name warmup ship=(verbs.json shape.json run.json)
   SCRATCH_STEPS='[]' REPLAY_VOID="" REPLAY_LATE="" SHAPE_GATE='{}'
   (umask 077 && mkdir -p -- "$CLUSTER_ROOT/instances") || die "shape: cannot create $CLUSTER_ROOT/instances"
   SCRATCH_SQL_RECORD=$CLUSTER_ROOT/instances/verbs-$part.json
@@ -11229,16 +12548,24 @@ shape_run() {
   scratch_sql_run clone "$prepared" "$part" "$delete_after"
   name=$SCRATCH_SQL_NAME SHAPE_CLONE=$SCRATCH_SQL_NAME
   ((${#SHAPE_ARGS[@]} == 0)) || scratch_sql_run set "$name" "${SHAPE_ARGS[@]}"
+  scratch_track_io "$name"
   scratch_up "$name"
   mv -- "$SCRATCH_SQL_RECORD" "$RUN_DIR/verbs.json" || die "shape: moving $SCRATCH_SQL_RECORD into $RUN_DIR failed"
   SCRATCH_SQL_RECORD=$RUN_DIR/verbs.json
   reuse_copy_run "$reuse"
   [ -z "${OPT[drop-neighbours]:-}" ] || shape_drop_neighbours
+  scratch_settings
+  shape_warmup_plan
   REPLAY_STEP_FILES=("$RUN_DIR/instance.json") REPLAY_NEIGHBOUR_PROFILE=${OPT[neighbour-profile]:-}
   [ -n "$REPLAY_BASE_BUILD" ] || REPLAY_GRAPHS_WARM=deadline
-  REPLAY_STARTED_AT=""
+  REPLAY_STARTED_AT="" warmup=${OPT[warmup]-}
+  if [ -n "$SHAPE_CACHE_ON" ]; then
+    OPT[warmup]=${SHAPE_CACHE_WARMUP_SECONDS}s REPLAY_WARMUP_MIN=${SHAPE_WARMUP_S}s REPLAY_WARMUP_END_FILE=$SHAPE_WARMUP_END_FILE
+  fi
   replay_mix_run shape "${OPT[mix]}" "${OPT[rate-multiple]}" "${OPT[session-multiple]}" "${OPT[mix-hour]}" "${OPT[duration]}" "${OPT[probe]:-}"
+  OPT[warmup]=$warmup REPLAY_WARMUP_MIN="" REPLAY_WARMUP_END_FILE=""
   shape_run_json "$prepared" "$reuse" "$REPLAY_STARTED_AT"
+  [ -z "${OPT[pause-after-measured]:-}" ] || shape_pause
   REPLAY_STEP_FILES=() REPLAY_NEIGHBOUR_PROFILE=""
   [ -z "$REPLAY_GRAPHS_WARM" ] || REPLAY_GRAPHS_WARM=stall
   if [ -z "$REPLAY_VOID$REPLAY_LATE" ]; then
@@ -11251,7 +12578,8 @@ shape_run() {
   shape_record
   runner_put "$RUN_DIR/verbs.json" /work/steps/shape/verbs.json
   runner_put "$RUN_DIR/shape.json" /work/steps/shape/shape.json
-  step_job_files shape verbs.json shape.json run.json
+  if shape_related_checks; then ship+=(related-checks.json); fi
+  step_job_files shape "${ship[@]}"
   down_run
   RUN_TAKEN=""
   [ -z "${OPT[keep-instance]:-}" ] || return 0
@@ -11262,29 +12590,125 @@ shape_run() {
 # shape_run_json PREPARED REUSE START: run.json in the shape step, the campaign command's read of
 # the run for its late-run rule: the dump's snapshot (REUSE's source.snapshot_time, null where it
 # names none), the prepared copy PREPARED, --wave, --run-kind and START, the measured replay's start,
-# null where it replayed nothing (a void or late step).
+# null where it replayed nothing (a void or late step). It goes to the Job's log at once as
+# run-measured.json, after the measured step's files, so the campaign, which judges the measured
+# step while the Job runs on, reads its frame as the end of that step's files; the run's end ships
+# run.json.
 shape_run_json() {
   # shellcheck disable=SC2016 # $c, $w, $k, $r and $u are jq's variables
   jq -n --arg c "$1" --argjson w "${OPT[wave]}" --arg k "${OPT[run-kind]}" --arg r "$3" --slurpfile u "$2" \
     '{dump_snapshot: ($u[0].source.snapshot_time // null), copy: $c, wave: $w, kind: $k, replay_start: (if $r == "" then null else $r end)}' >"$RUN_DIR/run.json" ||
     die "shape: writing $RUN_DIR/run.json failed"
   runner_put "$RUN_DIR/run.json" /work/steps/shape/run.json
+  runner_put "$RUN_DIR/run.json" /work/steps/shape/run-measured.json
+  step_job_files shape run-measured.json
 }
 
-# shape_record: shape.json: the run's --dispatch-env and --graph-bound, each graph wait's start and
-# end (SCRATCH_STEPS, graphs-warm-<step>), the void step or null, the late record (SHAPE_LATE), each
-# step's loadgen prewarm-rate exit, whether the run is on the base's build (--base-build) with
-# SHAPE_BASE_BUILD_NOTE, each prewarm step asked for with its kind and server setting
-# (PREWARM_STEPS_JSON) and, with --prewarm, the prewarm gate's read (SHAPE_GATE).
+# shape_pause: with --pause-after-measured, once run-measured.json has reached the Job's log: the
+# runner's /work/steps/paused, one line "shape <time>", which the campaign reads to make this run its
+# copy's recall host or to let it go on; then a look every SHAPE_PAUSE_POLL_SECONDS for
+# /work/steps/resume, which the campaign touches, for at most --pause-max; then paused is removed.
+# SHAPE_PAUSE, shape.json's pause, records its start, its end, what ended it (resume or max) and
+# --pause-max's seconds.
+shape_pause() {
+  local start ended_by=max left=$SHAPE_PAUSE_MAX_SECONDS nap
+  start=$(hold_at "$(now)")
+  printf 'shape %s\n' "$start" >"$RUN_DIR/paused" || die "shape: writing $RUN_DIR/paused failed"
+  runner_put "$RUN_DIR/paused" /work/steps/paused
+  note "shape: paused after the measured step at $start, for at most ${OPT[pause-max]}, until the campaign touches /work/steps/resume: kubectl -n $NS exec $RUNNER_POD -c runner -- touch /work/steps/resume"
+  while :; do
+    if kube_read exec "$RUNNER_POD" -c runner -- test -e /work/steps/resume 2>/dev/null; then
+      ended_by=resume
+      break
+    fi
+    ((left > 0)) || break
+    nap=$((left < SHAPE_PAUSE_POLL_SECONDS ? left : SHAPE_PAUSE_POLL_SECONDS))
+    sleep "$nap"
+    left=$((left - nap))
+  done
+  runner_exec rm -f -- /work/steps/paused || die "shape: removing /work/steps/paused from the runner failed, so the campaign would read the run as paused"
+  # shellcheck disable=SC2016 # $s, $e, $by and $max are jq's variables
+  SHAPE_PAUSE=$(jq -cn --arg s "$start" --arg e "$(hold_at "$(now)")" --arg by "$ended_by" --argjson max "$SHAPE_PAUSE_MAX_SECONDS" \
+    '{start: $s, end: $e, ended_by: $by, max_s: $max}') || die "shape: recording the pause failed"
+  note "shape: the pause after the measured step ended ($ended_by): $SHAPE_PAUSE"
+}
+
+# shape_record: shape.json: the run's --dispatch-env and each --graph-bound as given (null on the
+# base's build, which runs no graph wait), the neighbour load's connections (null for an alone run),
+# each graph wait's start and end (SCRATCH_STEPS, graphs-warm-<step>), the void step or null, the
+# late record (SHAPE_LATE), each step's loadgen prewarm-rate exit, whether the run is on the base's
+# build (--base-build) with SHAPE_BASE_BUILD_NOTE, each prewarm step asked for with its kind and
+# server settings (PREWARM_STEPS_JSON), with --prewarm the prewarm gate's read (SHAPE_GATE), the
+# database's settings and extensions (SCRATCH_SETTINGS), the clone's track_io_timing flag as the tool
+# answered it, set where it was not on (SCRATCH_TRACK_IO), the hub claims' sizing (SHAPE_HUB_CLAIM:
+# its basis, hub_claim_bytes or every_byte_sent, its bytes and each claim's GiB), the pause after the
+# measured step (SHAPE_PAUSE, null without --pause-after-measured), and the measured warm-up: whether the
+# clone's data cache is on, the file that ends it then, its least and most seconds, and the measured
+# replay's own record of it (summary.json's warmup: its start, its end and what ended it), null
+# where the replay wrote none.
 shape_record() {
-  # shellcheck disable=SC2016 # $e, $b, $steps, $v, $base, $note, $p and $g are jq's variables
-  jq -n --argjson e "$(jq -c '.dispatch_env // {}' "$STATE")" --arg b "$SHAPE_GRAPH_BOUND" \
+  local bounds record max=$SHAPE_WARMUP_S
+  [ -z "$SHAPE_CACHE_ON" ] || max=$SHAPE_CACHE_WARMUP_SECONDS
+  bounds=$(jq -cn '$ARGS.positional' --args ${GRAPH_BOUNDS[@]+"${GRAPH_BOUNDS[@]}"}) || die "shape: recording --graph-bound failed"
+  record=$(jq -c '.warmup // null' "$RUN_DIR/steps/shape/summary.json" 2>/dev/null) || record=null
+  # shellcheck disable=SC2016 # $e, $b, $c, $steps, $v, $base, $note, $p, $g, $set, $tio, $hub, $pause, $cache, $end, $min, $max and $r are jq's variables
+  jq -n --argjson e "$(jq -c '.dispatch_env // {}' "$STATE")" --argjson b "$bounds" --arg c "$REPLAY_NEIGHBOUR_CONNS" \
     --argjson steps "$SCRATCH_STEPS" --arg v "$REPLAY_VOID" --arg base "$REPLAY_BASE_BUILD" --arg note "$SHAPE_BASE_BUILD_NOTE" \
     --argjson p "$PREWARM_STEPS_JSON" --argjson g "$SHAPE_GATE" --argjson late "$SHAPE_LATE" --argjson rates "$SHAPE_PREWARM_RATES" \
-    '{dispatch_env: $e, graph_bound: (if $b == "" then null else ($b | tonumber) end),
+    --argjson set "$SCRATCH_SETTINGS" --argjson tio "$SCRATCH_TRACK_IO" --arg cache "$SHAPE_CACHE_ON" --arg end "$SHAPE_WARMUP_END_FILE" --argjson min "$SHAPE_WARMUP_S" \
+    --argjson max "$max" --argjson r "$record" --argjson hub "$SHAPE_HUB_CLAIM" --argjson pause "$SHAPE_PAUSE" \
+    '{dispatch_env: $e, graph_bound: (if $base != "" then null else $b end), neighbour_conns: (if $c == "" then null else ($c | tonumber) end),
       steps: $steps, void_step: (if $v == "" then null else $v end), base_build: ($base != ""),
-      base_build_note: (if $base == "" then null else $note end), prewarm_steps: $p, prewarm_rate_exit: $rates} + $late + $g' >"$RUN_DIR/shape.json" ||
+      base_build_note: (if $base == "" then null else $note end), prewarm_steps: $p, prewarm_rate_exit: $rates, settings: $set, track_io_flag: $tio,
+      hub_claim: $hub, pause: $pause,
+      warmup: {data_cache: ($cache != ""), end_file: (if $cache == "" then null else $end end), min_s: $min, max_s: $max, replay: $r}}
+      + $late + $g' >"$RUN_DIR/shape.json" ||
     die "shape: writing $RUN_DIR/shape.json failed"
+}
+
+# SHAPE_RELATED_CHECKS_SQL: printf's format of the related_checks rows created from its first %s up
+# to its second, as one JSON document {columns, rows}. The columns come from the catalog, so a window
+# with no row still names those the build writes (the judge reads its columns by name), and each row
+# is its values in that order.
+SHAPE_RELATED_CHECKS_SQL="select json_build_object('columns', (select coalesce(json_agg(attname order by attnum), '[]') from pg_attribute where attrelid = 'related_checks'::regclass and attnum > 0 and not attisdropped), 'rows', coalesce((select json_agg((select json_agg(f.value order by f.n) from json_each(row_to_json(r)) with ordinality f(key, value, n)) order by r.created_at, r.id) from related_checks r where r.created_at >= '%s' and r.created_at < '%s'), '[]'))"
+
+# shape_related_checks: the related_checks rows created in the measured window (the shape step's
+# meta.json window_start to window_end), every column, read in a SQL pod into the shape step's
+# related-checks.json in the runner, while the clone is still there: shape deletes it next, and with
+# --keep-instance the campaign does. A run whose measured step replayed nothing (void or late) has no
+# window to read, and a read that fails is said: either way it returns 1 and the judge finds no file.
+shape_related_checks() {
+  local meta=$RUN_DIR/steps/shape/meta.json out=$RUN_DIR/steps/shape/related-checks.json log=$RUN_DIR/logs/shape-related-checks.log start end doc rc=0
+  start=$(jq -r '.window_start // ""' "$meta" 2>/dev/null) && end=$(jq -r '.window_end // ""' "$meta" 2>/dev/null) || start=""
+  valid rfc3339 "$start" && valid rfc3339 "$end" || {
+    note "shape: the measured step has no window in $meta, so no related checks are read"
+    return 1
+  }
+  sql_pod_up "shape: the related checks"
+  # shellcheck disable=SC2059 # SHAPE_RELATED_CHECKS_SQL is the format
+  doc=$(sql_pod_psql 600 dispatch -c "$(printf "$SHAPE_RELATED_CHECKS_SQL" "$start" "$end")" 2>>"$log") || rc=$?
+  restore_delete
+  ((rc == 0)) && jq -e '(.columns | arrays) and (.rows | arrays)' <<<"$doc" >/dev/null 2>&1 || {
+    note "shape: reading the related checks of the measured window ($start to $end) ended with $rc, or its answer is no {columns, rows}; $log says why, and the judge finds no related-checks.json"
+    return 1
+  }
+  printf '%s\n' "$doc" >"$out" || die "shape: writing $out failed"
+  note "shape: $(jq '.rows | length' "$out") related checks created in the measured window, $start to $end, into related-checks.json"
+  runner_put "$out" /work/steps/shape/related-checks.json
+}
+
+# shape_warmup_plan: whether the clone's data cache is on (instance.json's dataCacheEnabled, the
+# tool's last answer) into SHAPE_CACHE_ON. With it on, the measured replay and its neighbour load
+# warm up until SHAPE_WARMUP_END_FILE is in the runner, once --warmup has passed, or for
+# SHAPE_CACHE_WARMUP_SECONDS. A clone with the cache on that no --data-cache of the shape turned on
+# stops the run before the replay: its hub claims hold no such warm-up.
+shape_warmup_plan() {
+  SHAPE_CACHE_ON=""
+  [ "$(jq -r '.dataCacheEnabled == true' "$RUN_DIR/instance.json")" = true ] || return 0
+  [ -n "$SHAPE_CACHE_PLANNED" ] ||
+    die "shape: the clone $(state .cloudsql.instance) has its data cache on (instance.json's dataCacheEnabled), which no --data-cache of the shape turned on, so the hub's claims hold no warm-up of $SHAPE_CACHE_WARMUP_SECONDS s; give the shape --data-cache"
+  SHAPE_CACHE_ON=1
+  note "shape: the clone's data cache is on, so the measured replay and its neighbour load warm up for at least $SHAPE_WARMUP_S s and at most $SHAPE_CACHE_WARMUP_SECONDS s, until $SHAPE_WARMUP_END_FILE is in the runner pod $RUNNER_POD; touch it once the cache grows by under 1% in 10 minutes: kubectl -n $NS exec $RUNNER_POD -c runner -- touch $SHAPE_WARMUP_END_FILE"
 }
 
 # shape_drop_neighbours: an alone run's clone holds no neighbour database: each database named
@@ -11317,11 +12741,12 @@ shape_drop_neighbours() {
 # shape_prewarm_gate: the measured replay's search p95 of its request lines (judge-input.json's
 # request_line_p95.search, in seconds), read in the runner. Above SHAPE_SEARCH_P95_MAX_S the shape
 # already misses the search limit, so the prewarm steps are skipped (PREWARM_LIST emptied); with no
-# such p95 they run. SHAPE_GATE, which shape.json takes, records the steps asked for, the p95 and
-# whether they were skipped.
+# such p95 they run. SHAPE_GATE, which shape.json takes, records the steps asked for, each as
+# --prewarm gave it, the p95 and whether they were skipped.
 shape_prewarm_gate() {
-  local p95 skipped=false asked
+  local p95 skipped=false asked id steps=()
   asked=${OPT[prewarm]}
+  for id in "${PREWARM_LIST[@]}"; do steps+=("${PREWARM_ITEM[$id]}"); done
   p95=$(kube_read exec "$RUNNER_POD" -c runner -- cat /work/steps/shape/judge-input.json | jq -er '.request_line_p95.search | numbers') || p95=""
   if [ -z "$p95" ]; then
     note "shape: the measured replay's judge-input.json holds no search p95 of its request lines, so the prewarm steps ($asked) run"
@@ -11329,9 +12754,9 @@ shape_prewarm_gate() {
     skipped=true
     note "shape: the measured replay's search p95 of its request lines is $p95 s, above $SHAPE_SEARCH_P95_MAX_S s: this shape already misses the search limit, so its prewarm steps ($asked) are skipped"
   fi
-  # shellcheck disable=SC2016 # $k, $v and $s are jq's variables
-  SHAPE_GATE=$(jq -cn --arg k "$asked" --argjson v "${p95:-null}" --argjson s "$skipped" \
-    '{prewarm: ($k | split(",")), search_request_line_p95_s: $v, prewarm_skipped: $s}') ||
+  # shellcheck disable=SC2016 # $v and $s are jq's variables
+  SHAPE_GATE=$(jq -cn --argjson v "${p95:-null}" --argjson s "$skipped" \
+    '{prewarm: $ARGS.positional, search_request_line_p95_s: $v, prewarm_skipped: $s}' --args "${steps[@]}") ||
     die "shape: recording the prewarm steps' gate failed"
   if [ "$skipped" = true ]; then PREWARM_LIST=(); fi
 }
@@ -11364,80 +12789,337 @@ shape_headroom() {
 }
 
 # shape_prewarm: each step of --prewarm in its order, after the measured replay and the headroom
-# steps: its server setting set or an earlier step's restored (shape_prewarm_setting), then Dispatch
+# steps: its server settings set and an earlier step's restored (shape_prewarm_setting), then Dispatch
 # started again (the replay before stopped it), so it serves with them; one more replay-mix step
-# prewarm-ID at the same mix and multiples for --prewarm-duration, its restart fired at
-# --prewarm-at (replay_arm_prewarm); then its report (shape_prewarm_report).
+# prewarm-ID at the same mix and multiples for --prewarm-duration, or for the step past 60 minutes
+# as shape_past_60_plan plans it, its loadgen run ending its window at the step's window-end file
+# (prewarm_window_end), its restart fired at --prewarm-at (replay_arm_prewarm); then its report
+# (shape_prewarm_report), which a step that ended at its yield before its restart has none of. A step
+# whose yield file the campaign touched while it ran or in its after-work (prewarm_yielded; its
+# yield_at in prewarm_steps), and a step past 60 minutes that ended at the instance's life or at the
+# store watch's cut, also one in its after-work, leave every later step unrun, each recorded skipped
+# with why in prewarm_steps: the campaign wants the place, the instance has no time left, or the
+# store watch, which stops nothing more of the run after a cut, would watch no replay. So does a step
+# that is not the step past 60 minutes, which the hub's store left cannot hold (shape_store_short),
+# itself included.
 shape_prewarm() {
-  local id
-  OPT[duration]=$SHAPE_PREWARM_DURATION
+  local id duration skip=""
   for id in "${PREWARM_LIST[@]}"; do
+    [ -n "$skip" ] || [ "$id" = "$SHAPE_PAST_60" ] || skip=$(shape_store_short "$id") || skip=""
+    if [ -n "$skip" ]; then
+      note "shape: the prewarm step $id does not run: $skip"
+      # shellcheck disable=SC2016 # $st and $why are jq's variables
+      PREWARM_STEPS_JSON=$(jq -c --arg st "prewarm-$id" --arg why "$skip" 'map(if .step == $st then . + {skipped: true, skip_reason: $why} else . end)' <<<"$PREWARM_STEPS_JSON") ||
+        die "shape: recording the skipped prewarm step $id failed"
+      continue
+    fi
     shape_prewarm_setting "$id"
     dispatch_start
-    PREWARM_STEP=$id
-    replay_mix_run "prewarm-$id" "${OPT[mix]}" "${OPT[rate-multiple]}" "${OPT[session-multiple]}" "${OPT[mix-hour]}" "$SHAPE_PREWARM_DURATION" "${OPT[probe]:-}"
-    PREWARM_STEP=""
-    shape_prewarm_report "$id"
+    PREWARM_STEP=$id PREWARM_REQUESTED_AT="" PREWARM_YIELD_AT="" PREWARM_FIX_ROOM_AT="" duration=$SHAPE_PREWARM_DURATION OPT[duration]=$SHAPE_PREWARM_DURATION
+    if [ "$id" = "$SHAPE_PAST_60" ]; then
+      shape_past_60_plan "prewarm-$id"
+      # The hub's claims and replay-mix's check of them hold the step at --prewarm-past-60-size.
+      duration=$SHAPE_PAST_60_DURATION OPT[duration]=${SHAPE_PAST_60_SIZE_SECONDS}s
+    else
+      prewarm_window_end "prewarm-$id"
+    fi
+    replay_mix_run "prewarm-$id" "${OPT[mix]}" "${OPT[rate-multiple]}" "${OPT[session-multiple]}" "${OPT[mix-hour]}" "$duration" "${OPT[probe]:-}"
+    PREWARM_STEP="" REPLAY_WINDOW_END_FILE=""
+    if [ -n "$PREWARM_REQUESTED_AT" ]; then
+      shape_prewarm_report "$id"
+    else
+      note "shape: the prewarm step $id ended at its yield or fix-room file before its restart, so it has no prewarm report"
+    fi
+    prewarm_cut_record "$id"
+    [ -z "$PREWARM_CUT_WHY" ] || skip=$PREWARM_CUT_WHY
+    [ "$id" = "$SHAPE_PAST_60" ] || continue
+    [ "$SHAPE_PAST_60_ENDED" != instance_life ] ||
+      skip="the step prewarm-$id past 60 minutes ended at the instance's life, --delete-after $SHAPE_DELETE_AFTER less $SHAPE_PAST_60_LIFE_MARGIN_SECONDS s"
+    if [ -e "$RUN_DIR/$HUB_STORE_CUT" ]; then
+      skip=$(<"$RUN_DIR/$HUB_STORE_CUT")
+    else
+      rm -f -- "$RUN_DIR/$HUB_STORE_CUT_STEP"
+    fi
   done
+  OPT[duration]=$SHAPE_PREWARM_DURATION
 }
 
-# shape_prewarm_setting ID: on every Dispatch Deployment, which the step before stopped: the server
-# setting the prewarm step ID carries (restart:NAME=VALUE), and the one an earlier step set that
-# this step does not carry restored to the run's --dispatch-env value of its name, or unset (NAME-),
-# each a set env, so the start that follows rolls Dispatch to it. PREWARM_SET_PAIR keeps the step's
-# setting, which every roll of the step (dispatch_env_set) keeps over the run's --dispatch-env.
-# Guarded as the test hooks are.
+# shape_store_short ID: why the hub's store left cannot hold the prewarm step ID, printed, or a
+# failure where it can or the readings cannot say: for some hub pod, its growth so far (the store
+# watch's first and last readings of its used bytes that gave a number, per second) over the step's
+# warm-up and --prewarm-duration passes the room its last reading leaves below the stop line
+# (HUB_STORE_STOP_PCT of its volume).
+shape_store_short() {
+  local readings=$RUN_DIR/$HUB_STORE_READINGS seconds
+  [ -s "$readings" ] || return 1
+  seconds=$(($(duration_seconds "${OPT[warmup]:-${HUB_WARMUP_SECONDS}s}") + SHAPE_PREWARM_SECONDS))
+  # shellcheck disable=SC2016 # $pct, $s, $f, $l, $dt and $id are jq's variables
+  jq -rs -e --argjson pct "$HUB_STORE_STOP_PCT" --argjson s "$seconds" --arg id "$1" '
+    [group_by(.pod)[] | map(select(has("error") | not)) | sort_by(.at) | select(length >= 2) | first as $f | last as $l
+      | (($l.at | fromdateiso8601) - ($f.at | fromdateiso8601)) as $dt | select($dt > 0)
+      | {pod: $l.pod, room: ($l.size_bytes * $pct / 100 - $l.used_bytes), need: (($l.used_bytes - $f.used_bytes) * $s / $dt | ceil)}
+      | select(.need > .room)] | first // empty
+    | "the hub'"'"'s store left cannot hold the step prewarm-\($id): \(.pod)'"'"'s growth so far writes \(.need) bytes over its \($s) s, and \(.room | floor) bytes are left below the store watch'"'"'s \($pct)% stop line"' \
+    "$readings" 2>/dev/null
+}
+
+# shape_prewarm_setting ID: on every Dispatch Deployment, which the step before stopped, in one set
+# env: each server setting the prewarm step ID carries (restart:NAME=VALUE[,NAME=VALUE...]), and each
+# one an earlier step set that this step does not carry restored to the run's --dispatch-env value
+# of its name, or unset (NAME-), so the start that follows rolls Dispatch to all of them at once.
+# PREWARM_SET keeps the step's settings, which every roll of the step (dispatch_env_set) keeps over
+# the run's --dispatch-env. Guarded as the test hooks are.
 shape_prewarm_setting() {
-  local setting=${PREWARM_SETTING[$1]} set_name=${PREWARM_SET_PAIR%%=*} pairs=() restore d
-  if [ -n "$PREWARM_SET_PAIR" ] && [ "$set_name" != "${setting%%=*}" ]; then
+  local setting=${PREWARM_SETTING[$1]} pairs=() earlier=() own=() pair restore d
+  [ -z "$PREWARM_SET" ] || IFS=, read -r -a earlier <<<"$PREWARM_SET"
+  for pair in ${earlier[@]+"${earlier[@]}"}; do
+    [[ ,$setting != *",${pair%%=*}="* ]] || continue
     # shellcheck disable=SC2016 # $k is jq's variable
-    restore=$(jq -r --arg k "$set_name" '.dispatch_env // {} | if has($k) then "\($k)=\(.[$k])" else "\($k)-" end' "$STATE") ||
+    restore=$(jq -r --arg k "${pair%%=*}" '.dispatch_env // {} | if has($k) then "\($k)=\(.[$k])" else "\($k)-" end' "$STATE") ||
       die "shape: reading the run's --dispatch-env from $STATE failed"
     pairs+=("$restore")
-  fi
-  [ -z "$setting" ] || pairs+=("$setting")
-  PREWARM_SET_PAIR=$setting
+  done
+  [ -z "$setting" ] || IFS=, read -r -a own <<<"$setting"
+  pairs+=(${own[@]+"${own[@]}"})
+  PREWARM_SET=$setting
   ((${#pairs[@]} > 0)) || return 0
   for d in $(dispatch_replicas | cut -d' ' -f1); do
-    copy_is_ours "deployment $d" || die "shape: the lock does not give this run the Dispatch deployment $d, so the prewarm step $1's setting is not set"
-    note "shape: the prewarm step $1's server setting on deployment/$d before Dispatch starts again (${pairs[*]})"
-    kube set env "deployment/$d" "${pairs[@]}" >/dev/null || die "shape: setting the prewarm step $1's server setting on $d failed"
+    copy_is_ours "deployment $d" || die "shape: the lock does not give this run the Dispatch deployment $d, so the prewarm step $1's settings are not set"
+    note "shape: the prewarm step $1's server settings on deployment/$d before Dispatch starts again (${pairs[*]})"
+    kube set env "deployment/$d" "${pairs[@]}" >/dev/null || die "shape: setting the prewarm step $1's server settings on $d failed"
   done
 }
 
 # shape_prewarm_report ID: loadgen prewarm-report in the runner, where the prewarm step's request
 # lines are, of the time from the restart's request until the search family's p95 is back within
-# its limit, with the graph wait after the ready time (-walkable), or, on the base's build, which
-# has no meaning graphs, -base-build, into prewarm-ID.json, which job-files ships with the arm's
-# record and the graph wait's file.
+# its limit, with the graph wait after the ready time (-walkable), into prewarm-ID.json, which
+# job-files ships with the arm's record, the graph wait's file and the step's prewarm files, each
+# under the step's own name (prewarm_log_file). The step past 60 minutes also gives its end's record
+# (shape_past_60_end), which job-files ships too, and its prewarm-rate output (-prewarm-rate), whose
+# last pass line is the prewarm's end, where prewarm-rate wrote one. No prewarm step runs on the
+# base's build: its run is a control, which takes no --prewarm.
 shape_prewarm_report() {
-  local id=$1 step=/work/steps/prewarm-$1 args=() files=("prewarm-$1.json" "prewarm-arm-$1.json")
-  if [ -n "$REPLAY_BASE_BUILD" ]; then
-    args=(-base-build)
-  else
-    args=(-walkable "$step/graphs-warm-$id.json")
-    files+=("graphs-warm-$id.json" prewarm-log.txt prewarm-rate.json)
+  local id=$1 step=/work/steps/prewarm-$1 rate=()
+  local files=("prewarm-$1.json" "prewarm-arm-$1.json" "graphs-warm-$1.json" "$(prewarm_log_file "prewarm-$1")" "$(prewarm_rate_file "prewarm-$1")")
+  if [ "$id" = "$SHAPE_PAST_60" ]; then
+    files+=("prewarm-end-$id.json")
+    # shellcheck disable=SC2016 # $s is jq's variable
+    ! jq -e --arg s "prewarm-$id" '.[$s] == 0' <<<"$SHAPE_PREWARM_RATES" >/dev/null || rate=(-prewarm-rate "$step/$(prewarm_rate_file "prewarm-$id")")
   fi
   note "shape: the prewarm step $id's report (loadgen prewarm-report)"
-  runner_exec /work/loadgen prewarm-report -step "$step" -name "$id" -restart-at "$PREWARM_REQUESTED_AT" -ready-at "$PREWARM_READY_AT" \
-    "${args[@]}" -out "$step/prewarm-$id.json" ||
+  runner_exec /work/loadgen prewarm-report -step "$step" -name "$id" -restart-at "$PREWARM_REQUESTED_AT" -accepting-at "$PREWARM_ACCEPTING_AT" -ready-at "$PREWARM_READY_AT" \
+    -walkable "$step/graphs-warm-$id.json" ${rate[@]+"${rate[@]}"} -out "$step/prewarm-$id.json" ||
     die "shape: loadgen prewarm-report of the prewarm step $id failed (above)"
   step_job_files "prewarm-$id" "${files[@]}"
 }
 
+# shape_past_60_plan NAME: the step past 60 minutes, NAME, runs its window until its end
+# (shape_past_60_watch) or the instance's life: --delete-after less SHAPE_PAST_60_LIFE_MARGIN_SECONDS
+# (SHAPE_PAST_60_LIFE_END), but never under --prewarm-duration, into SHAPE_PAST_60_DURATION; its
+# loadgen run ends the window at the runner's window-end file (prewarm_window_end); and the store
+# watch cuts the step in place of stopping the run while HUB_STORE_CUT_STEP names it.
+shape_past_60_plan() {
+  local warmup_s seconds
+  warmup_s=$(duration_seconds "${OPT[warmup]:-${HUB_WARMUP_SECONDS}s}")
+  SHAPE_PAST_60_LIFE_END=$(($(date -u -d "$SHAPE_DELETE_AFTER" +%s) - SHAPE_PAST_60_LIFE_MARGIN_SECONDS))
+  seconds=$((SHAPE_PAST_60_LIFE_END - $(now) - warmup_s))
+  ((seconds >= SHAPE_PREWARM_SECONDS)) || seconds=$SHAPE_PREWARM_SECONDS
+  SHAPE_PAST_60_DURATION=${seconds}s SHAPE_PAST_60_ENDED=""
+  prewarm_window_end "$1"
+  printf '%s\n' "$1" >"$RUN_DIR/$HUB_STORE_CUT_STEP" || die "shape: writing $RUN_DIR/$HUB_STORE_CUT_STEP failed"
+  note "shape: the step $1 runs past --prewarm-duration until the prewarm's end, its yield file, the hub's store watch's cut or the instance's life at $(hold_at "$SHAPE_PAST_60_LIFE_END") (--delete-after $SHAPE_DELETE_AFTER less $SHAPE_PAST_60_LIFE_MARGIN_SECONDS s), its window at most $seconds s; the campaign ends it sooner with: kubectl -n $NS exec $RUNNER_POD -c runner -- touch /work/steps/$1/yield"
+}
+
+# shape_past_60_watch NAME: the step past 60 minutes, NAME, after its restart's ready time, with the
+# Dispatch pods' prewarm lines streaming into its prewarm log: loadgen graph-walkable as a runner job
+# (graphs-warm-NAME) on that log, bound by its stall alone, and every SHAPE_PREWARM_POLL_SECONDS a
+# look for the step's end: its yield file in the runner (prewarm_yielded), which the campaign touches
+# when a run waits for this run's place (yield); the store watch's cut (HUB_STORE_CUT, hub_store); the instance's life
+# (SHAPE_PAST_60_LIFE_END, instance_life); and the prewarm's end, the graph wait's end (the meaning
+# graphs walkable, exit 0, or the prewarm's log stalled, exit 1), once the window has run
+# --prewarm-duration, as every prewarm step's does (prewarm_end). Once the prewarm has ended, any end
+# is prewarm_end, since that end is known then. A graph wait that refuses its stall log (exit 4) or
+# ends otherwise stops the run. The end goes into SHAPE_PAST_60_ENDED and its time into
+# SHAPE_PAST_60_AT; the window's end file is touched, at which the replay's loadgen run ends its
+# window; and a graph wait still running gets a SIGTERM (gave_up signal). Its exit goes into
+# SHAPE_PAST_60_WRC, null where none was read.
+shape_past_60_watch() {
+  local name=$1 id=$PREWARM_STEP job=graphs-warm-$1 step=/work/steps/$1 dir=$RUN_DIR/steps/$1 floor got walked="" ended=""
+  floor=$((REPLAY_WINDOW_START_S + SHAPE_PREWARM_SECONDS))
+  SHAPE_PAST_60_WRC=null
+  runner_start "$job" sh -c "$(graph_walkable_script "$step/graphs-warm-$id.json" -stall-log "$step/$(prewarm_log_file "$name")" -stall-after "$SHAPE_GRAPH_STALL_AFTER")" sh
+  while :; do
+    if [ -z "$walked" ] && got=$(kube_read exec "$RUNNER_POD" -c runner -- cat "/work/logs/$job.rc" 2>/dev/null) && [[ $got =~ ^[0-9]+$ ]]; then
+      walked=$(runner_wait "$job" "$RUNNER_STOP_GRACE_SECONDS" "$dir") || walked="no exit status"
+      case $walked in
+        0) note "replay-mix $name: the meaning graphs are walkable again, so the prewarm has ended; the step's window runs $SHAPE_PREWARM_SECONDS s at least" ;;
+        1) note "replay-mix $name: the prewarm log did not grow for $SHAPE_GRAPH_STALL_AFTER, so the prewarm has ended at its last pass line with the meaning graphs not walkable; the step's window runs $SHAPE_PREWARM_SECONDS s at least" ;;
+        4) die "replay-mix $name: loadgen graph-walkable refused its wait (exit 4): it cannot read its stall log $step/$(prewarm_log_file "$name"), or the catalog holds copies of a kind no --graph-bound gives a bound of; see $dir/$job.log" ;;
+        *) die "replay-mix $name: loadgen graph-walkable after the $id step's restart ended with '$walked'; see $dir/$job.log" ;;
+      esac
+      SHAPE_PAST_60_WRC=$walked
+    fi
+    if prewarm_yielded "$name"; then
+      ended=yield
+      [ -z "$PREWARM_FIX_ROOM_AT" ] || ended=fix_room
+    elif [ -e "$RUN_DIR/$HUB_STORE_CUT" ]; then
+      ended=hub_store
+    elif (($(now) >= SHAPE_PAST_60_LIFE_END)); then
+      ended=instance_life
+    elif [ -n "$walked" ] && (($(now) >= floor)); then
+      ended=prewarm_end
+    fi
+    if [ -n "$ended" ]; then
+      [ -z "$walked" ] || ended=prewarm_end
+      break
+    fi
+    sleep "$SHAPE_PREWARM_POLL_SECONDS"
+  done
+  SHAPE_PAST_60_ENDED=$ended SHAPE_PAST_60_AT=$(hold_at "$(now)")
+  runner_exec touch "$step/window-end" || die "replay-mix $name: touching $step/window-end in the runner failed, so the step's window would run on to the instance's life"
+  note "replay-mix $name: the step past 60 minutes ends ($ended) at $SHAPE_PAST_60_AT: its loadgen run ends its window at $step/window-end"
+  [ -z "$walked" ] || return 0
+  runner_stop "$job" TERM || note "replay-mix $name: the graph wait $job could not be sent its SIGTERM; the wait below stops it"
+  got=$(runner_wait "$job" "$RUNNER_STOP_GRACE_SECONDS" "$dir") || got=""
+  if [[ $got =~ ^[0-9]+$ ]]; then SHAPE_PAST_60_WRC=$got; else note "replay-mix $name: the graph wait $job gave no exit status after its SIGTERM"; fi
+}
+
+# prewarm_window_end NAME: the prewarm step NAME's loadgen run ends its window at the runner's
+# /work/steps/NAME/window-end (REPLAY_WINDOW_END_FILE), whose stale copy goes first, since loadgen run
+# looks for it from the window's opening on.
+prewarm_window_end() {
+  REPLAY_WINDOW_END_FILE=/work/steps/$1/window-end
+  runner_exec rm -f -- "$REPLAY_WINDOW_END_FILE" || die "shape: removing a stale $REPLAY_WINDOW_END_FILE from the runner failed"
+}
+
+# prewarm_yielded NAME: whether the campaign has cut the running prewarm step NAME through a file in
+# the runner: /work/steps/NAME/yield, which it touches when a run waits for this run's place, or
+# /work/steps/NAME/fix-room, which it touches where a named fix to the recall check would no longer
+# fit after step 5. The first look that finds one sets PREWARM_YIELD_AT or PREWARM_FIX_ROOM_AT and
+# touches the step's window-end file, at which its loadgen run ends its window: at its next look, or
+# at its opening where its warm-up still runs.
+prewarm_yielded() {
+  local why
+  [ -z "$PREWARM_YIELD_AT$PREWARM_FIX_ROOM_AT" ] || return 0
+  if kube_read exec "$RUNNER_POD" -c runner -- test -e "/work/steps/$1/yield" 2>/dev/null; then
+    PREWARM_YIELD_AT=$(hold_at "$(now)") why="its yield file is there at $PREWARM_YIELD_AT (a run waits for this run's place)"
+  elif kube_read exec "$RUNNER_POD" -c runner -- test -e "/work/steps/$1/fix-room" 2>/dev/null; then
+    PREWARM_FIX_ROOM_AT=$(hold_at "$(now)") why="its fix-room file is there at $PREWARM_FIX_ROOM_AT (a named fix would no longer fit after step 5)"
+  else
+    return 1
+  fi
+  runner_exec touch "/work/steps/$1/window-end" ||
+    die "replay-mix $1: touching /work/steps/$1/window-end in the runner failed, so the step's window would run on after its cut"
+  note "replay-mix $1: the step's $why, so the step ends: its loadgen run ends its window at /work/steps/$1/window-end"
+}
+
+# prewarm_cut_record ID: after the prewarm step ID, the campaign's cut of it, if any: the yield or
+# fix-room file the step saw while it ran (prewarm_yielded), or that the campaign touched in its
+# after-work, recorded in its prewarm_steps entry as yield_at or fix_room_at; PREWARM_CUT_WHY is then
+# the reason every later prewarm step is skipped, and empty where there was no cut.
+prewarm_cut_record() {
+  local st=prewarm-$1 key at
+  PREWARM_CUT_WHY=""
+  if [ -z "$PREWARM_YIELD_AT$PREWARM_FIX_ROOM_AT" ]; then
+    if kube_read exec "$RUNNER_POD" -c runner -- test -e "/work/steps/$st/yield" 2>/dev/null; then
+      PREWARM_YIELD_AT=$(hold_at "$(now)")
+    elif kube_read exec "$RUNNER_POD" -c runner -- test -e "/work/steps/$st/fix-room" 2>/dev/null; then
+      PREWARM_FIX_ROOM_AT=$(hold_at "$(now)")
+    fi
+  fi
+  if [ -n "$PREWARM_YIELD_AT" ]; then
+    key=yield_at at=$PREWARM_YIELD_AT PREWARM_CUT_WHY="the step $st ended at its yield file: a run waits for this run's place"
+  elif [ -n "$PREWARM_FIX_ROOM_AT" ]; then
+    key=fix_room_at at=$PREWARM_FIX_ROOM_AT
+    PREWARM_CUT_WHY="the step $st ended at its fix-room file: a named fix to the recall check would no longer fit after step 5"
+  else
+    return 0
+  fi
+  # shellcheck disable=SC2016 # $st, $k and $at are jq's variables
+  PREWARM_STEPS_JSON=$(jq -c --arg st "$st" --arg k "$key" --arg at "$at" 'map(if .step == $st then . + {($k): $at} else . end)' <<<"$PREWARM_STEPS_JSON") ||
+    die "shape: recording the prewarm step $1's cut failed"
+}
+
+# prewarm_watch NAME JOB SECONDS: every SHAPE_PREWARM_POLL_SECONDS the prewarm step NAME looks for its
+# yield file (prewarm_yielded), until the runner job JOB has recorded its exit status (with no JOB,
+# none) or its naps between the looks have made SECONDS; it fails at the yield.
+prewarm_watch() {
+  local name=$1 job=$2 left=$3 got nap
+  until prewarm_yielded "$name"; do
+    if [ -n "$job" ] && got=$(kube_read exec "$RUNNER_POD" -c runner -- cat "/work/logs/$job.rc" 2>/dev/null) && [[ $got =~ ^[0-9]+$ ]]; then
+      return 0
+    fi
+    ((left > 0)) || return 0
+    nap=$((left < SHAPE_PREWARM_POLL_SECONDS ? left : SHAPE_PREWARM_POLL_SECONDS))
+    sleep "$nap"
+    left=$((left - nap))
+  done
+  return 1
+}
+
+# prewarm_graph_wait NAME REST: the graph wait of the prewarm step NAME, not the step past 60
+# minutes, after its ready time, with the Dispatch pods' prewarm lines streaming into its prewarm log:
+# loadgen graph-walkable as a runner job (graphs-warm-NAME) on that log for at most REST s, the rest
+# of the step's window, while the step looks for its yield file (prewarm_watch), at which the wait
+# gets a SIGTERM (gave_up signal, exit 1). Its exit goes into PREWARM_WRC: 1 (the graphs not back
+# by then, the log stalled, or the yield) is recorded; 4 (a stall log it cannot read, or a catalog
+# kind no --graph-bound bounds) and any other end stop the run.
+prewarm_graph_wait() {
+  local name=$1 rest=$2 id=$PREWARM_STEP job=graphs-warm-$1 dir=$RUN_DIR/steps/$1
+  note "replay-mix $name: waiting up to $rest s, the rest of the step's window, until the meaning graphs are walkable again (loadgen graph-walkable), or until the step's yield file"
+  runner_start "$job" sh -c "$(graph_walkable_script "/work/steps/$name/graphs-warm-$id.json" -stall-log "/work/steps/$name/$(prewarm_log_file "$name")" \
+    -stall-after "$SHAPE_GRAPH_STALL_AFTER" -timeout "${rest}s")" sh
+  if ! prewarm_watch "$name" "$job" $((rest + 120)); then
+    runner_stop "$job" TERM || note "replay-mix $name: the graph wait $job could not be sent its SIGTERM; the wait below stops it"
+  fi
+  PREWARM_WRC=$(runner_wait "$job" "$RUNNER_STOP_GRACE_SECONDS" "$dir") || PREWARM_WRC="no exit status"
+  case $PREWARM_WRC in
+    0) ;;
+    1) note "replay-mix $name: the meaning graphs were not walkable again within the $rest s left of the step's window, or before its yield; the step's report says they did not return" ;;
+    4) die "replay-mix $name: loadgen graph-walkable refused its wait (exit 4): it cannot read its stall log /work/steps/$name/$(prewarm_log_file "$name"), or the catalog holds copies of a kind no --graph-bound gives a bound of; see $dir/$job.log" ;;
+    *) die "replay-mix $name: loadgen graph-walkable after the $id step's ${PREWARM_KIND[$id]} ended with '$PREWARM_WRC'; see $dir/$job.log" ;;
+  esac
+}
+
+# shape_past_60_end NAME: the step NAME's end record, prewarm-end-ID.json, in its directory and the
+# runner's, which loadgen prewarm-report reads: how it ended (SHAPE_PAST_60_ENDED) and when, the bytes
+# the prewarm had read by its log (prewarm-rate's read_bytes, 0 where it wrote none), those of
+# --prewarm-scope-bytes left, and, for a step cut before the prewarm's end, when the rest would end at
+# the prewarm's rate (null for a prewarm that ended, and where it has no rate). The step's entry of
+# prewarm_steps (shape.json) names how it ended.
+shape_past_60_end() {
+  local name=$1 id=$PREWARM_STEP rate file=$RUN_DIR/steps/$1/prewarm-end-$PREWARM_STEP.json
+  rate=$(kube_read exec "$RUNNER_POD" -c runner -- cat "/work/steps/$name/$(prewarm_rate_file "$name")" 2>/dev/null) &&
+    jq -e 'objects' <<<"$rate" >/dev/null 2>&1 || rate='{}'
+  # shellcheck disable=SC2016 # $r, $e, $at, $scope, $read and $left are jq's variables
+  jq -n --argjson r "$rate" --arg e "$SHAPE_PAST_60_ENDED" --arg at "$SHAPE_PAST_60_AT" --argjson scope "$SHAPE_SCOPE_BYTES" '
+    ($r.totals.read_bytes // $r.session_totals.read_bytes // 0) as $read | ([$scope - $read, 0] | max) as $left
+    | {ended: $e, at: $at, bytes_read: $read, bytes_left: $left,
+       projected_end: (if $e == "prewarm_end" or ($r.rate_bytes_per_s // 0) <= 0 then null
+         else ($at | fromdateiso8601) + ($left / $r.rate_bytes_per_s | ceil) | todateiso8601 end)}' >"$file" ||
+    die "replay-mix $name: writing $file failed"
+  runner_put "$file" "/work/steps/$name/prewarm-end-$id.json"
+  # shellcheck disable=SC2016 # $st, $e and $at are jq's variables
+  PREWARM_STEPS_JSON=$(jq -c --arg st "$name" --arg e "$SHAPE_PAST_60_ENDED" --arg at "$SHAPE_PAST_60_AT" \
+    'map(if .step == $st then . + {past_60: {ended: $e, at: $at}} else . end)' <<<"$PREWARM_STEPS_JSON") ||
+    die "replay-mix $name: recording how the step past 60 minutes ended failed"
+  note "replay-mix $name: prewarm-end-$id.json: $(jq -c . "$file")"
+}
+
 # graph_walkable_script OUT ARGS...: the runner's sh script of loadgen graph-walkable -wait with ARGS
-# and, given --graph-bound, its -bound, on database dispatch (its DSN composed there,
-# COPY_DSN_ENV_PREFIX), into OUT.
+# and -bound of each --graph-bound (GRAPH_BOUNDS), each single-quoted, since its > would be a
+# redirection to sh, on database dispatch (its DSN composed there, COPY_DSN_ENV_PREFIX), into OUT.
 graph_walkable_script() {
-  local out=$1
+  local out=$1 bounds="" bound
   shift
+  for bound in ${GRAPH_BOUNDS[@]+"${GRAPH_BOUNDS[@]}"}; do bounds+=" -bound '$bound'"; done
   # shellcheck disable=SC2016 # $f is the runner's sh variable
   printf '# graph-walkable\nDSN_DBNAME=dispatch\n%s\n/work/loadgen graph-walkable -pg-file "$f" -wait %s%s -out %s\n' \
-    "$COPY_DSN_ENV_PREFIX" "$*" "${SHAPE_GRAPH_BOUND:+ -bound $SHAPE_GRAPH_BOUND}" "$out"
+    "$COPY_DSN_ENV_PREFIX" "$*" "$bounds" "$out"
 }
 
 # replay_graphs_warm NAME: before the replay NAME's window, with the Dispatch pods' prewarm lines
-# streaming into the step's prewarm-log.txt (replay_prewarm_stream_start), loadgen graph-walkable in
+# streaming into the step's prewarm log (replay_prewarm_stream_start), loadgen graph-walkable in
 # the runner on the clone's database dispatch polls every SHAPE_GRAPH_INTERVAL until each meaning
 # graph is walkable, with that log as its -stall-log and, for the measured replay alone
 # (REPLAY_GRAPHS_WARM deadline), -deadline the dump's snapshot plus 24 hours, into the step's
@@ -11448,11 +13130,14 @@ graph_walkable_script() {
 # REPLAY_VOID names it. Exit 3, the deadline reached, makes it late, not void: REPLAY_LATE names it,
 # SHAPE_LATE records it with SHAPE_LATE_NOTE, and a line says to tell the architect. Either way
 # job-files ships graphs-warm.json, the two prewarm files and the step's
-# staged files, and no replay of it or any later step runs. Exit 4, a stall log it cannot read, an
-# exit 3 with no deadline given, and any other exit stop the run.
+# staged files, and no replay of it or any later step runs. Exit 4, a stall log it cannot read or a
+# catalog holding a kind no --graph-bound bounds, an exit 3 with no deadline given, and any other
+# exit stop the run.
 replay_graphs_warm() {
-  local name=$1 out=/work/steps/$1/graphs-warm.json log=/work/steps/$1/prewarm-log.txt deadline="" until="" started output rc=0 staged
-  local files=(graphs-warm.json prewarm-log.txt prewarm-rate.json) bound=$SHAPE_GRAPH_NO_DEADLINE_SECONDS
+  local name=$1 out log deadline="" until="" started output rc=0 staged
+  local files=("$(step_file "$1" graphs-warm.json)" "$(prewarm_log_file "$1")" "$(prewarm_rate_file "$1")") bound=$SHAPE_GRAPH_NO_DEADLINE_SECONDS
+  out=/work/steps/$1/${files[0]}
+  log=/work/steps/$1/${files[1]}
   local args=(-interval "$SHAPE_GRAPH_INTERVAL" -stall-log "$log" -stall-after "$SHAPE_GRAPH_STALL_AFTER")
   if [ "$REPLAY_GRAPHS_WARM" = deadline ]; then
     deadline=$(hold_at "$SHAPE_DUMP_DEADLINE_S")
@@ -11471,7 +13156,7 @@ replay_graphs_warm() {
   case $rc in
     0 | 1) ;;
     3) [ -n "$deadline" ] || die "replay-mix $name: loadgen graph-walkable ended late (exit 3), though its wait had no -deadline: $output" ;;
-    4) die "replay-mix $name: loadgen graph-walkable could not read its stall log $log (exit 4): $output" ;;
+    4) die "replay-mix $name: loadgen graph-walkable refused its wait (exit 4): it cannot read its stall log $log, or the catalog holds copies of a kind no --graph-bound gives a bound of: $output" ;;
     *) die "replay-mix $name: loadgen graph-walkable ended with exit $rc (above), so whether the meaning graphs are walkable is unknown and no replay ran" ;;
   esac
   replay_prewarm_rate "$name"
@@ -11494,17 +13179,38 @@ replay_graphs_warm() {
   fi
 }
 
-# replay_prewarm_rate NAME: loadgen prewarm-rate in the runner of the step NAME's prewarm-log.txt into
-# its prewarm-rate.json. Its exit 1, no prewarm pass ended in the log, is kept in SHAPE_PREWARM_RATES
-# and stops nothing; any other exit stops the run.
+# step_file STEP FILE: the name the step STEP's FILE ships under (job-files) into the run's one log,
+# where a name is one file. A shape run's measured step, shape, ships its files under their plain
+# names, which the campaign and the judge read as the run's own (step 1's); each later step of a
+# shape run ships FILE with its id before the extension (judge-input-headroom-1.2.json,
+# prewarm-rate-restart.json: a prewarm step's id without its prewarm- prefix), so no step ships a
+# file of another's name. A run of any other command replays one step, under the plain names.
+step_file() {
+  if [ "$CMD" != shape ] || [ "$1" = shape ]; then
+    echo "$2"
+  else
+    echo "${2%.*}-${1#prewarm-}.${2##*.}"
+  fi
+}
+
+# prewarm_log_file STEP and prewarm_rate_file STEP: the names of the step STEP's log of the Dispatch
+# pods' prewarm lines and of loadgen prewarm-rate's output of it, in its directory and as job-files
+# ships them (step_file).
+prewarm_log_file() { step_file "$1" prewarm-log.txt; }
+prewarm_rate_file() { step_file "$1" prewarm-rate.json; }
+
+# replay_prewarm_rate NAME: loadgen prewarm-rate in the runner of the step NAME's prewarm log into its
+# prewarm-rate output (prewarm_log_file, prewarm_rate_file). Its exit 1, no prewarm pass ended in the
+# log, is kept in SHAPE_PREWARM_RATES and stops nothing; any other exit stops the run.
 replay_prewarm_rate() {
-  local name=$1 output rc=0
-  output=$(runner_exec /work/loadgen prewarm-rate -log "/work/steps/$name/prewarm-log.txt" -out "/work/steps/$name/prewarm-rate.json" 2>&1) || rc=$?
+  local name=$1 output rc=0 log rate
+  log=$(prewarm_log_file "$1") rate=$(prewarm_rate_file "$1")
+  output=$(runner_exec /work/loadgen prewarm-rate -log "/work/steps/$name/$log" -out "/work/steps/$name/$rate" 2>&1) || rc=$?
   [ -z "$output" ] || note "$output"
   case $rc in
     0) ;;
-    1) note "replay-mix $name: loadgen prewarm-rate found no ended prewarm pass in prewarm-log.txt (exit 1) and wrote no prewarm-rate.json; shape.json keeps the exit" ;;
-    *) die "replay-mix $name: loadgen prewarm-rate of prewarm-log.txt ended with exit $rc (above)" ;;
+    1) note "replay-mix $name: loadgen prewarm-rate found no ended prewarm pass in $log (exit 1) and wrote no $rate; shape.json keeps the exit" ;;
+    *) die "replay-mix $name: loadgen prewarm-rate of $log ended with exit $rc (above)" ;;
   esac
   # shellcheck disable=SC2016 # $s and $x are jq's variables
   SHAPE_PREWARM_RATES=$(jq -c --arg s "$name" --argjson x "$rc" '. + {($s): $x}' <<<"$SHAPE_PREWARM_RATES") ||
@@ -11513,12 +13219,13 @@ replay_prewarm_rate() {
 
 # replay_prewarm_stream_start NAME: each running Dispatch pod's log followed from the pod's start, its
 # lines holding SHAPE_PREWARM_LOG_PATTERN, each after "<pod>: ", appended as they come to the
-# runner's /work/steps/NAME/prewarm-log.txt, which graph-walkable reads as its -stall-log and which
+# runner's /work/steps/NAME/<its prewarm log> (prewarm_log_file), which graph-walkable reads as its -stall-log and which
 # exists, empty, before any wait reads it. Each follower is raw kubectl, as replay_logs_follow's are,
 # in a session of its own (PREWARM_STREAM_PIDS), so replay_prewarm_stream_stop ends its whole pipeline;
 # job control is off for the start, as start_daemon has it, so $! is that session's leader.
 replay_prewarm_stream_start() {
-  local name=$1 file=/work/steps/$1/prewarm-log.txt pods pod
+  local name=$1 file pods pod
+  file=/work/steps/$1/$(prewarm_log_file "$1")
   local -
   set +m
   PREWARM_STREAM_PIDS=()
@@ -11548,22 +13255,35 @@ replay_prewarm_stream_stop() {
 
 # replay_arm_prewarm NAME: shape's prewarm step PREWARM_STEP (its id) at its offset into the replay
 # NAME: the tool's restart of the run's instance (kind restart), or its stop and then its start (kind
-# stop, which empties Enterprise Plus's data cache), from the request to the tool's return; then the
-# runner tries a fresh connection to the copy's database once a second until one is accepted, the
-# ready time; then, but on the base's build (--base-build), with the Dispatch pods' prewarm lines
-# streaming into the step's prewarm-log.txt as its -stall-log, loadgen graph-walkable waits, for the
-# rest of the step's window, until the meaning graphs are walkable again (graphs-warm-ID.json; its
-# exit 1, the graphs not back by then or the log stalled, is recorded, and the step's report says
-# they did not return), and loadgen prewarm-rate reads the log. Its record,
-# <step>/prewarm-arm-ID.json, names the step's kind and server setting. No
-# connection accepted within PREWARM_READY_SECONDS stops the run.
+# stop, which empties Enterprise Plus's data cache), from the request to the tool's return. From the
+# request on, the runner tries a fresh connection to the copy's database once a second, and the
+# first one accepted after one refused is when the instance accepts connections again
+# (PREWARM_ACCEPTING_AT), from which loadgen prewarm-report times the step: the instance is still up
+# at the request, so an accepted connection before the first refusal is not it. After the tool's
+# return the runner tries again until one is accepted, the ready time; then, with the Dispatch pods'
+# prewarm lines streaming into the step's prewarm log as its -stall-log, loadgen graph-walkable waits
+# until the meaning graphs are walkable again (graphs-warm-ID.json): for the rest of the step's
+# window or until its yield (prewarm_graph_wait; its exit 1 is recorded, and the step's report says
+# they did not return), or for the step past 60 minutes until its end (shape_past_60_watch); and
+# loadgen prewarm-rate reads the log. Its record,
+# <step>/prewarm-arm-ID.json, names the step's kind and server settings, and it and shape.json's
+# prewarm_steps give restart_at, accepting_at and the seconds between. No connection accepted again
+# within PREWARM_READY_SECONDS of the request, or of the tool's return, stops the run.
 # The replay meanwhile meets the restart's failed requests: a prewarm step is never the judged
 # window.
 replay_arm_prewarm() {
-  local name=$1 id=$PREWARM_STEP kind=${PREWARM_KIND[$PREWARM_STEP]} setting=${PREWARM_SETTING[$PREWARM_STEP]} inst returned script out rc=0 rest wrc=0 w=null x=null
+  local name=$1 id=$PREWARM_STEP kind=${PREWARM_KIND[$PREWARM_STEP]} setting=${PREWARM_SETTING[$PREWARM_STEP]} inst returned script out rc=0 rest wrc=0
+  local accepting accepting_out accepting_pid arc=0 took
   inst=$(state .cloudsql.instance)
-  note "replay-mix $name: the prewarm step $id at its offset: the tool's $([ "$kind" = stop ] && echo 'stop and start' || echo restart) of instance $inst${setting:+, Dispatch serving with $setting}"
+  note "replay-mix $name: the prewarm step $id at its offset: the tool's $([ "$kind" = stop ] && echo 'stop and start' || echo restart) of instance $inst${setting:+, Dispatch serving with ${setting//,/ }}"
+  copy_load_state
+  # shellcheck disable=SC2016 # $end, $down and the date are the runner's sh's
+  accepting=$(printf '# prewarm-accepting\nDSN_DBNAME=dispatch\n%s\nend=$(($(date +%%s) + %s)) down=0\nwhile :; do\n  if timeout 10 /work/loadgen copy -check-target %s >/dev/null 2>&1; then\n    [ "$down" = 0 ] || break\n  else\n    down=1\n  fi\n  [ "$(date +%%s)" -lt "$end" ] || exit 1\n  sleep 1\ndone\ndate -u +%%Y-%%m-%%dT%%H:%%M:%%S.%%3NZ\n' \
+    "$COPY_DSN_ENV_PREFIX" "$PREWARM_READY_SECONDS" "$COPY_TARGET")
+  accepting_out=$(mktemp "${TMPDIR:-/tmp}/cluster-accepting.XXXXXX") || die "replay-mix $name: cannot make a file for the prewarm step $id's poll"
   PREWARM_REQUESTED_AT=$(utc_ms)
+  runner_exec -t $((PREWARM_READY_SECONDS + 120)) sh -c "$accepting" sh >"$accepting_out" 2>&1 &
+  accepting_pid=$!
   if [ "$kind" = stop ]; then
     scratch_sql_run stop "$inst"
     scratch_sql_run start "$inst"
@@ -11571,7 +13291,19 @@ replay_arm_prewarm() {
     scratch_sql_run restart "$inst"
   fi
   returned=$(utc_ms)
-  copy_load_state
+  wait "$accepting_pid" || arc=$?
+  PREWARM_ACCEPTING_AT=$(tail -n1 -- "$accepting_out")
+  ((arc == 0)) && valid rfc3339 "$PREWARM_ACCEPTING_AT" || {
+    out=$(cat -- "$accepting_out")
+    rm -f -- "$accepting_out"
+    die "replay-mix $name: instance $inst accepted no fresh connection again after refusing one within $PREWARM_READY_SECONDS s of the restart's request (exit $arc): $out"
+  }
+  rm -f -- "$accepting_out"
+  took=$(awk -v a="$(date -u -d "$PREWARM_ACCEPTING_AT" +%s%3N)" -v q="$(date -u -d "$PREWARM_REQUESTED_AT" +%s%3N)" 'BEGIN { printf "%.3f", (a - q) / 1000 }')
+  # shellcheck disable=SC2016 # $st, $q, $a and $t are jq's variables
+  PREWARM_STEPS_JSON=$(jq -c --arg st "prewarm-$id" --arg q "$PREWARM_REQUESTED_AT" --arg a "$PREWARM_ACCEPTING_AT" --argjson t "$took" \
+    'map(if .step == $st then . + {restart_at: $q, accepting_at: $a, restart_to_accepting_s: $t} else . end)' <<<"$PREWARM_STEPS_JSON") ||
+    die "replay-mix $name: recording the prewarm step $id's restart and acceptance failed"
   # shellcheck disable=SC2016 # $end and the date are the runner's sh's
   script=$(printf '# prewarm-ready\nDSN_DBNAME=dispatch\n%s\nend=$(($(date +%%s) + %s))\nuntil timeout 10 /work/loadgen copy -check-target %s >/dev/null 2>&1; do\n  [ "$(date +%%s)" -lt "$end" ] || exit 1\n  sleep 1\ndone\ndate -u +%%Y-%%m-%%dT%%H:%%M:%%S.%%3NZ\n' \
     "$COPY_DSN_ENV_PREFIX" "$PREWARM_READY_SECONDS" "$COPY_TARGET")
@@ -11579,30 +13311,28 @@ replay_arm_prewarm() {
   PREWARM_READY_AT=$(tail -n1 <<<"$out")
   ((rc == 0)) && valid rfc3339 "$PREWARM_READY_AT" ||
     die "replay-mix $name: no fresh connection to instance $inst was accepted within $PREWARM_READY_SECONDS s of the tool's return (exit $rc): $out"
-  if [ -z "$REPLAY_BASE_BUILD" ]; then
-    # The rest of the step's window, or one check when the ready time came after it.
-    rest=$((REPLAY_WINDOW_END_S - $(now)))
-    ((rest > 0)) || rest=1
-    note "replay-mix $name: waiting up to $rest s, the rest of the step's window, until the meaning graphs are walkable again (loadgen graph-walkable)"
-    replay_prewarm_stream_start "$name"
-    out=$(runner_exec -t $((rest + 120)) sh -c "$(graph_walkable_script "/work/steps/$name/graphs-warm-$id.json" -stall-log "/work/steps/$name/prewarm-log.txt" \
-      -stall-after "$SHAPE_GRAPH_STALL_AFTER" -timeout "${rest}s")" sh 2>&1) || wrc=$?
-    replay_prewarm_stream_stop
-    [ -z "$out" ] || note "$out"
-    case $wrc in
-      0) ;;
-      1) note "replay-mix $name: the meaning graphs were not walkable again within the $rest s left of the step's window; the step's report says they did not return" ;;
-      4) die "replay-mix $name: loadgen graph-walkable could not read its stall log /work/steps/$name/prewarm-log.txt (exit 4): $out" ;;
-      *) die "replay-mix $name: loadgen graph-walkable after the $id step's $kind ended with exit $wrc (above)" ;;
-    esac
-    w=$rest x=$wrc
-    replay_prewarm_rate "$name"
+  # The rest of the step's window, its end as its meta.json gives it once the window has opened, or
+  # one check when the ready time came after it.
+  replay_window_read "$name" || true
+  rest=$((REPLAY_WINDOW_END_S - $(now)))
+  ((rest > 0)) || rest=1
+  replay_prewarm_stream_start "$name"
+  if [ "$id" = "$SHAPE_PAST_60" ]; then
+    shape_past_60_watch "$name"
+    wrc=$SHAPE_PAST_60_WRC
+  else
+    prewarm_graph_wait "$name" "$rest"
+    wrc=$PREWARM_WRC
   fi
-  # shellcheck disable=SC2016 # $id, $k, $s, $i, $q, $r, $d, $w and $x are jq's variables
-  jq -n --arg id "$id" --arg k "$kind" --arg s "$setting" --arg i "$inst" --arg q "$PREWARM_REQUESTED_AT" --arg r "$returned" --arg d "$PREWARM_READY_AT" \
-    --argjson w "$w" --argjson x "$x" \
-    '{step: $id, kind: $k, setting: (if $s == "" then null else {name: ($s | split("=")[0]), value: ($s | sub("^[^=]*="; ""))} end),
+  replay_prewarm_stream_stop
+  replay_prewarm_rate "$name"
+  [ "$id" != "$SHAPE_PAST_60" ] || shape_past_60_end "$name"
+  # shellcheck disable=SC2016 # $id, $k, $s, $i, $q, $r, $a, $t, $d, $w and $x are jq's variables
+  jq -n --arg id "$id" --arg k "$kind" --argjson s "$(prewarm_settings_json "$setting")" --arg i "$inst" --arg q "$PREWARM_REQUESTED_AT" --arg r "$returned" --arg d "$PREWARM_READY_AT" \
+    --arg a "$PREWARM_ACCEPTING_AT" --argjson t "$took" --argjson w "$rest" --argjson x "$wrc" \
+    '{step: $id, kind: $k, settings: $s,
       instance: $i, action: (if $k == "stop" then "stop and start" else "restart" end), requested_at: $q, returned_at: $r,
+      restart_at: $q, accepting_at: $a, restart_to_accepting_s: $t,
       ready_at: $d, ready_source: "first accepted connection", graphs_walkable_wait_s: $w, graphs_walkable_exit: $x}' >"$RUN_DIR/steps/$name/prewarm-arm-$id.json" ||
     die "replay-mix $name: writing prewarm-arm-$id.json failed"
   runner_put "$RUN_DIR/steps/$name/prewarm-arm-$id.json" "/work/steps/$name/prewarm-arm-$id.json"
@@ -11636,6 +13366,8 @@ shape_exit() {
 
 main() {
   CMD=${1:-}
+  [ -z "$RUN_NAME" ] || [[ ${#RUN_NAME} -le $RUN_NAME_MAX && $RUN_NAME =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$ ]] ||
+    die "LOADTEST_RUN_NAME '$RUN_NAME' is not lower-case letters, digits and '-' of at most $RUN_NAME_MAX characters, beginning and ending with a letter or digit, which every object name of the run takes ahead of its own"
   [ $# -eq 0 ] || shift
   case $CMD in
     up) cmd_up "$@" ;;
@@ -11661,6 +13393,8 @@ main() {
     start) cmd_start "$@" ;;
     tenfold) cmd_tenfold "$@" ;;
     instance) cmd_instance "$@" ;;
+    catalog) cmd_catalog "$@" ;;
+    recall) cmd_recall "$@" ;;
     prepare) cmd_prepare "$@" ;;
     shape) cmd_shape "$@" ;;
     derive) cmd_derive "$@" ;;

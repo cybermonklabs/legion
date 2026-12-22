@@ -141,12 +141,14 @@ func readInt(path string) (int64, error) {
 	return v, nil
 }
 
-func (a *acceptSampler) loop(ctx context.Context, from, winStart, winEnd time.Time, lg *log.Logger) {
+func (a *acceptSampler) loop(ctx context.Context, from, to time.Time, window knownWindow, lg *log.Logger) {
 	if a.backlogErr != "" {
 		lg.Printf("accept backlog: not read: %s", a.backlogErr)
 	}
-	a.failed = poll(ctx, from, winEnd, acceptEvery, "accept backlog", lg, func(context.Context) error {
-		return a.read(time.Now(), winStart, winEnd)
+	a.failed = poll(ctx, from, to, acceptEvery, "accept backlog", lg, func(context.Context) error {
+		now := time.Now()
+		winStart, winEnd, _ := window(now)
+		return a.read(now, winStart, winEnd)
 	})
 }
 

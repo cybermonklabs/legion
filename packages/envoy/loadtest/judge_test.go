@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"math"
 	"os"
 	"path/filepath"
@@ -749,12 +750,20 @@ func TestJudgeWritesTheVoidLines(t *testing.T) {
 	}
 }
 
-// The marks a search's request line carries when its answer was degraded, by reason and cause.
+// The marks a search's request line carries when its answer was degraded, by reason and cause,
+// with the statement shape that tells a busy search from an embedder's failure; the today* marks
+// are a build's whose lines carry no search_degraded, only the shape and the fallback.
 const (
-	markMeaningTimeout = " search_degraded=meaning_timeout"
-	markGraphCold      = " search_degraded=meaning_partial search_meaning_partial=graph_cold"
-	markGraphMissing   = " search_degraded=meaning_partial search_meaning_partial=graph_missing"
-	markReachFailed    = " search_degraded=meaning_partial search_meaning_partial=reach_failed"
+	markMeaningTimeout   = " search_degraded=meaning_timeout"
+	markGraphCold        = " search_degraded=meaning_partial search_meaning_partial=graph_cold"
+	markGraphMissing     = " search_degraded=meaning_partial search_meaning_partial=graph_missing"
+	markReachFailed      = " search_degraded=meaning_partial search_meaning_partial=reach_failed"
+	markIndexesBuilding  = " search_degraded=indexes_building"
+	markBusy             = " search_shape=keyword-busy search_degraded=embedder_unavailable"
+	markEmbedderDegraded = " search_shape=keyword-degraded search_degraded=embedder_unavailable"
+	todayBusy            = " search_shape=keyword-busy"
+	todayEmbedder        = " search_shape=keyword-degraded"
+	todayTimeout         = " search_shape=meaning-every search_fallback=keyword"
 )
 
 // searchAnswers are n request lines of the search family a second apart from at, each carrying
@@ -790,45 +799,88 @@ func searchLinesRun(t *testing.T, groups ...[]string) judgeInput {
 	return in
 }
 
-// The judge gives the share of the measured window's search answers marked degraded, by reason
-// and, for meaning_partial, by cause, each an ungated line with its count over the answers: a line
-// before the window or at its end, or of another family, counts for none. A window with no search
-// answer has its share unmeasured, never 0, and no reason's line.
-func TestJudgeGivesTheShareOfSearchAnswersMarkedDegradedByReason(t *testing.T) {
-	in := searchLinesRun(t,
-		searchAnswers(winStart.Add(time.Minute), 15, ""),
-		searchAnswers(winStart.Add(2*time.Minute), 3, markMeaningTimeout),
-		searchAnswers(winStart.Add(3*time.Minute), 1, markGraphCold),
-		searchAnswers(winStart.Add(4*time.Minute), 1, markReachFailed),
-		searchAnswers(winStart.Add(-time.Minute), 4, markGraphMissing),
-		searchAnswers(winStart.Add(30*time.Minute), 2, markMeaningTimeout),
-		[]string{requestLineAt(winStart.Add(5*time.Minute), "GET", "/api/v1/issues/{key}", 200, 10) + markMeaningTimeout},
-	)
-	ms := runJudgeMeasures(in)
-	for _, w := range []struct {
-		id    string
-		count int64
-	}{
-		{"search.degraded", 5},
-		{"search.degraded.meaning_timeout", 3},
-		{"search.degraded.meaning_partial", 2},
-		{"search.degraded.meaning_partial.graph_cold", 1},
-		{"search.degraded.meaning_partial.reach_failed", 1},
-	} {
+// searchShareWant is a share line the judge should give over 20 search answers.
+type searchShareWant struct {
+	id    string
+	count int64
+}
+
+// checkSearchShares fails t for each of wants that ms does not hold as an ungated share of its count
+// over 20 answers, and for each search.degraded.* line of ms that wants does not name.
+func checkSearchShares(t *testing.T, what string, ms []measure, wants []searchShareWant) {
+	t.Helper()
+	var ids []string
+	for _, w := range wants {
+		ids = append(ids, w.id)
 		m := measureByID(t, ms, w.id)
 		want := float64(w.count) / 20
 		if m.Gated || m.Limit != nil || m.State != measurePass || m.Value == nil || math.Abs(*m.Value-want) > 1e-9 || m.Unit != unitRatio {
-			t.Errorf("%s is %+v (value %v), want an ungated share of %g with no limit", w.id, m, shown(m.Value), want)
+			t.Errorf("%s: %s is %+v (value %v), want an ungated share of %g with no limit", what, w.id, m, shown(m.Value), want)
 		}
 		if m.Basis == nil || *m.Basis != (measureBasis{AtOrBelow: w.count, Total: 20}) {
-			t.Errorf("%s has basis %+v, want %d of the window's 20 search answers", w.id, m.Basis, w.count)
+			t.Errorf("%s: %s has basis %+v, want %d of the window's 20 search answers", what, w.id, m.Basis, w.count)
 		}
 	}
 	for _, m := range ms {
-		if strings.HasPrefix(m.ID, "search.degraded.") && !slices.Contains([]string{"search.degraded.meaning_timeout", "search.degraded.meaning_partial",
-			"search.degraded.meaning_partial.graph_cold", "search.degraded.meaning_partial.reach_failed"}, m.ID) {
-			t.Errorf("the report holds %s (%s), a reason or cause no answer of the window carried", m.ID, m.State)
+		if strings.HasPrefix(m.ID, "search.degraded.") && !slices.Contains(ids, m.ID) {
+			t.Errorf("%s: the report holds %s (%s), a class or cause no answer of the window carried", what, m.ID, m.State)
 		}
+	}
+}
+
+// The judge gives the share of the measured window's search answers that are 2xx answers degraded,
+// by each of the four classes, and, for meaning_partial, by cause, each an ungated line with its
+// count over the answers of every status, on both line forms. Where a line carries search_degraded
+// it decides: a busy search is embedder_unavailable with the keyword-busy shape, an embedder's
+// failure the rest of it, and indexes_building and meaning_partial are other; where it carries
+// none, the keyword-busy and keyword-degraded shapes and a meaning shape's keyword fallback give
+// busy, embedder_unavailable and meaning_timeout, and nothing is other. A 503 with a busy shape is
+// no degraded answer, and a line before the window or at its end, or of another family, counts for
+// none. A window with no search answer has its share unmeasured, never 0, and no class's line.
+func TestJudgeGivesTheShareOfSearchAnswersMarkedDegradedByClass(t *testing.T) {
+	outside := slices.Concat(searchAnswers(winStart.Add(-time.Minute), 4, markGraphMissing), searchAnswers(winStart.Add(30*time.Minute), 2, todayBusy),
+		[]string{requestLineAt(winStart.Add(5*time.Minute), "GET", "/api/v1/issues/{key}", 200, 10) + markMeaningTimeout})
+	busy503 := func(marks string) []string {
+		return []string{requestLineAt(winStart.Add(8*time.Minute), "GET", "/api/v1/search", 503, 40) + marks}
+	}
+	marked := runJudgeMeasures(searchLinesRun(t, outside,
+		searchAnswers(winStart.Add(time.Minute), 10, ""),
+		searchAnswers(winStart.Add(2*time.Minute), 3, markMeaningTimeout),
+		searchAnswers(winStart.Add(3*time.Minute), 1, markGraphCold),
+		searchAnswers(winStart.Add(4*time.Minute), 1, markReachFailed),
+		searchAnswers(winStart.Add(5*time.Minute), 1, markIndexesBuilding),
+		searchAnswers(winStart.Add(6*time.Minute), 1, markBusy),
+		searchAnswers(winStart.Add(7*time.Minute), 1, markEmbedderDegraded),
+		searchAnswers(winStart.Add(7*time.Minute+30*time.Second), 1, " search_shape=keyword-degraded search_degraded=meaning_timeout"),
+		busy503(markBusy),
+	))
+	checkSearchShares(t, "search_degraded on the lines", marked, []searchShareWant{
+		{"search.degraded", 9},
+		{"search.degraded.busy", 1},
+		{"search.degraded.embedder_unavailable", 1},
+		{"search.degraded.meaning_timeout", 4},
+		{"search.degraded.other", 3},
+		{"search.degraded.meaning_partial.graph_cold", 1},
+		{"search.degraded.meaning_partial.reach_failed", 1},
+	})
+
+	today := runJudgeMeasures(searchLinesRun(t, outside,
+		searchAnswers(winStart.Add(time.Minute), 13, ""),
+		searchAnswers(winStart.Add(2*time.Minute), 1, " search_shape=meaning-every"),
+		searchAnswers(winStart.Add(3*time.Minute), 2, todayBusy),
+		searchAnswers(winStart.Add(4*time.Minute), 1, todayEmbedder),
+		searchAnswers(winStart.Add(5*time.Minute), 2, todayTimeout),
+		busy503(todayBusy),
+	))
+	checkSearchShares(t, "no search_degraded on the lines", today, []searchShareWant{
+		{"search.degraded", 5},
+		{"search.degraded.busy", 2},
+		{"search.degraded.embedder_unavailable", 1},
+		{"search.degraded.meaning_timeout", 2},
+		{"search.degraded.other", 0},
+	})
+	if m := measureByID(t, today, "search.degraded"); !strings.Contains(m.Reason, "no line carries search_degraded") {
+		t.Errorf("a window of lines without search_degraded gives the reason %q, want it to say the classes were read without it", m.Reason)
 	}
 
 	none := runJudgeMeasures(searchLinesRun(t, searchAnswers(winStart.Add(-time.Minute), 4, markMeaningTimeout)))
@@ -842,10 +894,171 @@ func TestJudgeGivesTheShareOfSearchAnswersMarkedDegradedByReason(t *testing.T) {
 	}
 }
 
+// searchHistogramRun is a judge input whose window holds 100 search answers of 40 ms on each of
+// GET /api/v1/search and GET /api/v2/search-results, the first a route judged alone, with degraded
+// as its reading of the window's search answers (none for nil).
+func searchHistogramRun(degraded *searchDegradedReading) judgeInput {
+	delta := map[string]float64{}
+	httpObs(delta, "GET", "/api/v1/search", "2xx", slices.Repeat([]float64{0.04}, 100)...)
+	httpObs(delta, "GET", "/api/v2/search-results", "2xx", slices.Repeat([]float64{0.04}, 100)...)
+	in := judgeInput{Window: windowSeries{Delta: delta}, Families: []routeClass{classifyRoute("GET", "/api/v1/search")},
+		RouteDaily: map[string]int64{"GET /api/v1/search": 5000}}
+	if degraded != nil {
+		in.Void = &voidReadings{SearchDegraded: degraded}
+	}
+	return in
+}
+
+// Each search line's p95 and p99 count each 2xx answer marked degraded above every limit, whatever
+// its own time: 5 fast degraded answers of a route's 100 fail its p99 and hold its p95 at the limit
+// (95 of 100), and with the other route's 1 the family's 6 of 200 fail its p99 too. Beside each line
+// the judge posts the degraded counts by class and cause, ungated. A search line with no reading of
+// the search answers is unmeasured, saying why, since its degraded answers cannot be counted.
+func TestJudgeCountsDegradedSearchAnswersAboveEveryLimit(t *testing.T) {
+	reading := &searchDegradedReading{Answers: 200, Marked: 200, Routes: []searchRouteDegraded{
+		{Method: "GET", Route: "/api/v1/search", ElapsedMS: []int64{40, 40, 40, 40, 40},
+			ByClass: map[string]int{searchClassBusy: 2, searchClassMeaningTimeout: 2, searchClassOther: 1}, ByCause: map[string]int{"reach_failed": 1}},
+		{Method: "GET", Route: "/api/v2/search-results", ElapsedMS: []int64{40}, ByClass: map[string]int{searchClassEmbedderUnavailable: 1}},
+	}}
+	ms := runJudgeMeasures(searchHistogramRun(reading))
+	for _, w := range []struct {
+		id        string
+		state     measureState
+		atOrBelow int64
+		total     int64
+		degraded  string
+	}{
+		{"family.search.read.p95", measurePass, 194, 200, "6 2xx answers marked degraded"},
+		{"family.search.read.p99", measureFail, 194, 200, "6 2xx answers marked degraded"},
+		{"route.GET /api/v1/search.p95", measurePass, 95, 100, "5 2xx answers marked degraded"},
+		{"route.GET /api/v1/search.p99", measureFail, 95, 100, "5 2xx answers marked degraded"},
+	} {
+		m := measureByID(t, ms, w.id)
+		if !m.Gated || m.State != w.state || m.Basis == nil || *m.Basis != (measureBasis{AtOrBelow: w.atOrBelow, Total: w.total}) || !strings.Contains(m.Reason, w.degraded) {
+			t.Errorf("%s is %+v (basis %+v), want gated %s at %d of %d, its reason naming %q", w.id, m, m.Basis, w.state, w.atOrBelow, w.total, w.degraded)
+		}
+	}
+	for id, want := range map[string]float64{
+		"family.search.read.degraded.busy": 2, "family.search.read.degraded.embedder_unavailable": 1, "family.search.read.degraded.meaning_timeout": 2,
+		"family.search.read.degraded.other": 1, "family.search.read.degraded.meaning_partial.reach_failed": 1,
+		"route.GET /api/v1/search.degraded.busy": 2, "route.GET /api/v1/search.degraded.embedder_unavailable": 0,
+		"route.GET /api/v1/search.degraded.meaning_partial.reach_failed": 1,
+	} {
+		if m := measureByID(t, ms, id); m.Gated || m.State != measurePass || m.Value == nil || *m.Value != want || m.Unit != unitCount {
+			t.Errorf("%s is %+v (value %v), want an ungated count of %g", id, m, shown(m.Value), want)
+		}
+	}
+
+	clean := runJudgeMeasures(searchHistogramRun(&searchDegradedReading{Answers: 200, Marked: 200}))
+	for _, id := range []string{"family.search.read.p99", "route.GET /api/v1/search.p99"} {
+		if m := measureByID(t, clean, id); m.State != measurePass || !strings.Contains(m.Reason, "0 2xx answers marked degraded") {
+			t.Errorf("with no degraded answer %s is %+v, want a pass saying none was degraded", id, m)
+		}
+	}
+
+	unread := runJudgeMeasures(searchHistogramRun(nil))
+	for _, id := range []string{"family.search.read.p95", "family.search.read.p99", "route.GET /api/v1/search.p99"} {
+		if m := measureByID(t, unread, id); m.State != measureUnmeasured || m.Value != nil || !strings.Contains(m.Reason, "cannot be counted above every limit") {
+			t.Errorf("with no reading of the search answers %s is %+v, want it unmeasured saying why", id, m)
+		}
+	}
+	if m := measureByID(t, unread, "family.search.read.5xx_rate"); m.State != measurePass {
+		t.Errorf("with no reading of the search answers the 5xx share is %+v, want it judged as before", m)
+	}
+
+	base := searchHistogramRun(reading)
+	base.BaseBuild = true
+	if m := measureByID(t, runJudgeMeasures(base), "family.search.read.p99"); m.State != measureFail || !strings.Contains(m.Reason, "6 2xx answers marked degraded") {
+		t.Errorf("a base build's search p99 is %+v, want its degraded answers above every limit, as any run's", m)
+	}
+}
+
+// judgedSearchLines are the search lines the judge command writes into report.json for
+// judgeInputFixture's step with 100 search answers of 40 ms in its window, degraded of them fast
+// answers marked degraded on their request lines: the family's p95 and p99 and the search route's.
+func judgedSearchLines(t *testing.T, degraded int) []measure {
+	t.Helper()
+	dir := judgeInputFixture(t)
+	// scrape is a process's series after n issue reads of 100 ms and n searches of 40 ms.
+	scrape := func(n int) map[string]float64 {
+		s := map[string]float64{}
+		httpObs(s, "GET", "/api/v1/issues/{key}", "2xx", slices.Repeat([]float64{0.1}, n)...)
+		httpObs(s, "GET", "/api/v1/search", "2xx", slices.Repeat([]float64{0.04}, n)...)
+		return s
+	}
+	rec, err := json.Marshal(judgeProcessRecord{Address: "10.0.0.1:8080", Scrapes: []processScrape{
+		{At: winStart, Series: scrape(100)}, {At: winStart.Add(judgeScrapeInterval), Series: scrape(200)}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	searchPlanned := mixEntryRecord{Name: "GET /api/v1/search", Method: "GET", Route: "/api/v1/search", Family: familySearch, Kind: kindRead,
+		PerSecond: 5000.0 / 86400, RequestsPerDay: 5000, Offered: 100, Sent: 100, Answered: 100}
+	sum, err := json.Marshal(summary{Mix: &mixRecord{MixSHA256: "mixsha", CopySHA256: "copysha", CorpusMultiple: 10, RateMultiple: 1, SessionMultiple: 1,
+		Entries: []mixEntryRecord{issueReadPlanned, searchPlanned}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lines []string
+	for i := range 100 {
+		marks := ` search_degraded=""`
+		if i < degraded {
+			marks = markBusy
+		}
+		lines = append(lines, requestLineAt(winStart.Add(time.Minute+time.Duration(i)*time.Second), "GET", "/api/v1/search", 200, 40)+marks)
+	}
+	for name, b := range map[string][]byte{
+		judgeProcessesFile:         append(rec, '\n'),
+		"summary.json":             sum,
+		"final-metrics-search.log": []byte(strings.Join(lines, "\n") + "\n"),
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	readAssembledInput(t, dir)
+	_ = judgeCommand(t.Context(), []string{"-step", dir}, cloudsqlTestTokens, loggingPacing{})
+	rep := readJudgeReport(t, dir)
+	var out []measure
+	for _, id := range []string{"family.search.read.p95", "family.search.read.p99", "route.GET /api/v1/search.p95", "route.GET /api/v1/search.p99"} {
+		out = append(out, measureByID(t, rep.Measures, id))
+	}
+	return out
+}
+
+// Two shapes' request lines go through judge-input, the judge and shapes-report: the cheaper
+// shape's 5 fast degraded answers of 100 would keep its search p99 under 2.5 s at their own
+// times, but counted above every limit they fail it, so the cheaper shape is out and the dearer one,
+// whose answers carry no degraded mark, is named.
+func TestShapesReportNamesTheDearerShapeWhenTheCheapersDegradedAnswersFailItsP99(t *testing.T) {
+	lines := func(judged []measure) []measure {
+		out := passingLines()
+		for _, m := range judged {
+			out = withLine(out, m)
+		}
+		return out
+	}
+	cheap, dear := judgedSearchLines(t, 5), judgedSearchLines(t, 0)
+	if m := measureByID(t, cheap, "family.search.read.p99"); m.State != measureFail {
+		t.Errorf("the cheaper shape's search p99 is %+v, want a fail with its 5 degraded answers above every limit", m)
+	}
+	if m := measureByID(t, dear, "family.search.read.p99"); m.State != measurePass {
+		t.Errorf("the dearer shape's search p99 is %+v, want a pass", m)
+	}
+	sum, err := runShapesReportOn(t,
+		shared("cheap-24", 3000, lines(cheap)), shared("cheap-24", 3000, lines(cheap)),
+		shared("dear-32", 4060, lines(dear)), shared("dear-32", 4060, lines(dear)))
+	if err != nil || sum.Named == nil || *sum.Named != "dear-32" {
+		t.Fatalf("named = %v, err %v, want dear-32: cheap-24's degraded answers fail its search p99", sum.Named, err)
+	}
+	if s := shapeNamed(t, sum, "cheap-24"); !s.Out || s.Eligible {
+		t.Errorf("cheap-24: out=%v eligible=%v, want its failing runs to rule it out", s.Out, s.Eligible)
+	}
+}
+
 // void.search.cold_graph counts the measured window's search answers marked meaning_partial for a
 // missing or cold meaning graph: ungated, it passes at 0 and fails at 1, whatever other degraded
-// answers or answers outside the window the step holds; it is unmeasured only where the step holds
-// no request line of the search family, or the judge input holds no such reading.
+// answers or answers outside the window the step holds; it is unmeasured where the window holds no
+// search answer, the step no request line of the search family, or the judge input no such reading.
 func TestJudgeVoidsARunWithASearchAnsweredWithoutAWarmMeaningGraph(t *testing.T) {
 	others := slices.Concat(searchAnswers(winStart.Add(time.Minute), 5, ""), searchAnswers(winStart.Add(2*time.Minute), 2, markReachFailed),
 		searchAnswers(winStart.Add(3*time.Minute), 2, markMeaningTimeout), searchAnswers(winStart.Add(-time.Minute), 3, markGraphCold),
@@ -859,12 +1072,16 @@ func TestJudgeVoidsARunWithASearchAnsweredWithoutAWarmMeaningGraph(t *testing.T)
 		{"no cold-graph answer in the window", [][]string{others}, measurePass, 0},
 		{"one answer of a cold meaning graph", [][]string{others, searchAnswers(winStart.Add(10*time.Minute), 1, markGraphCold)}, measureFail, 1},
 		{"one answer of a missing meaning graph", [][]string{others, searchAnswers(winStart.Add(10*time.Minute), 1, markGraphMissing)}, measureFail, 1},
-		{"search answers outside the window alone", [][]string{searchAnswers(winStart.Add(-time.Minute), 3, markGraphCold)}, measurePass, 0},
 	} {
 		m := measureByID(t, runJudgeMeasures(searchLinesRun(t, c.lines...)), "void.search.cold_graph")
 		if m.Gated || m.Limit == nil || *m.Limit != 0 || m.Comparison != compareAtMost || m.State != c.state || m.Value == nil || *m.Value != c.value {
 			t.Errorf("%s: void.search.cold_graph is %+v (value %v), want ungated %s at %g, at most 0", c.what, m, shown(m.Value), c.state, c.value)
 		}
+	}
+
+	outside := runJudgeMeasures(searchLinesRun(t, searchAnswers(winStart.Add(-time.Minute), 3, markGraphCold)))
+	if m := measureByID(t, outside, "void.search.cold_graph"); m.State != measureUnmeasured || m.Value != nil || !strings.Contains(m.Reason, "no search answer in the measured window") {
+		t.Errorf("search answers outside the window alone give %+v, want the line unmeasured, no answer in the window", m)
 	}
 
 	ms := runJudgeMeasures(searchLinesRun(t))
@@ -876,39 +1093,70 @@ func TestJudgeVoidsARunWithASearchAnsweredWithoutAWarmMeaningGraph(t *testing.T)
 	}
 }
 
-// graphsAt is one edge's meaning graphs reading: whether every large graph was walkable, and graphs.
-func graphsAt(allLargeWalkable bool, graphs ...judgeMeaningGraph) *judgeMeaningGraphsReading {
-	return &judgeMeaningGraphsReading{AllLargeWalkable: allLargeWalkable, Bound: 10000, Graphs: graphs}
+// A window whose search lines carry no search_degraded at all is of a build that writes no degraded
+// mark: its void.search.cold_graph is unmeasured, naming the field, never a pass of 0, while
+// search.degraded is read from the lines' shapes and says so. The same answers whose lines carry it
+// empty, the mark of an answer not degraded, pass at 0.
+func TestJudgeHoldsAWindowWithNoDegradedMarkUnmeasured(t *testing.T) {
+	unmarked := runJudgeMeasures(searchLinesRun(t, searchAnswers(winStart.Add(time.Minute), 10, "")))
+	if m := measureByID(t, unmarked, "void.search.cold_graph"); m.State != measureUnmeasured || m.Value != nil || m.Gated || !strings.Contains(m.Reason, "search_degraded") {
+		t.Errorf("a window of unmarked search lines gives void.search.cold_graph %+v, want it unmeasured naming search_degraded", m)
+	}
+	if m := measureByID(t, unmarked, "search.degraded"); m.State != measurePass || m.Value == nil || *m.Value != 0 || !strings.Contains(m.Reason, "no line carries search_degraded") {
+		t.Errorf("a window of unmarked search lines gives search.degraded %+v, want 0 read from the shapes, saying so", m)
+	}
+	marked := runJudgeMeasures(searchLinesRun(t, searchAnswers(winStart.Add(time.Minute), 10, ` search_degraded=""`)))
+	if m := measureByID(t, marked, "void.search.cold_graph"); m.State != measurePass || m.Value == nil || *m.Value != 0 {
+		t.Errorf("a window of empty marks gives void.search.cold_graph %+v, want a pass at 0", m)
+	}
+	if m := measureByID(t, marked, "search.degraded"); m.State != measurePass || m.Value == nil || *m.Value != 0 || m.Basis == nil || m.Basis.Total != 10 {
+		t.Errorf("a window of empty marks gives search.degraded %+v, want 0 of 10", m)
+	}
 }
 
-// void.search.graph_not_walkable holds the meaning graphs read at the window's two edges: ungated,
-// it passes where both edges read every large graph walkable, fails where either read one not
-// walkable, naming each such large graph and its edge, and is unmeasured, naming why, where either
-// edge is missing or unmeasured and none read a graph not walkable.
+// judgeTestBounds are a build's exact-read bounds: issue large above 10000 copies, comment_block at
+// 5100 or more.
+var judgeTestBounds = map[string]meaningBound{"issue": {Bound: 10000, LargeWhen: ">"}, "comment_block": {Bound: 5100, LargeWhen: ">="}}
+
+// graphsAt is one edge's meaning graphs reading at judgeTestBounds.
+func graphsAt(graphs ...judgeMeaningGraph) *judgeMeaningGraphsReading {
+	return &judgeMeaningGraphsReading{Bounds: judgeTestBounds, Graphs: graphs}
+}
+
+// void.search.graph_not_walkable holds the meaning graphs read at the window's two edges, each
+// graph large by its kinds' bounds and comparisons: ungated, it passes where both edges read every
+// large graph walkable, fails where either read one not walkable, naming each such large graph and
+// its edge, and is unmeasured, naming why, where either edge is missing or unmeasured or holds a
+// kind with no bound, and none read a large graph not walkable. 10000 issue copies are not large
+// at >10000, and 5100 comment_block copies are at >=5100.
 func TestJudgeVoidsARunWhoseLargeMeaningGraphsWereNotWalkable(t *testing.T) {
-	cold := []judgeMeaningGraph{
-		{Graph: "public.meaning_vectors_p_infra_hnsw", Large: true, Walkable: false},
-		{Graph: "public.meaning_vectors_p_small_hnsw", Large: false, Walkable: false},
-		{Graph: "public.meaning_vectors_p_legion_hnsw", Large: true, Walkable: true},
-	}
-	warm := []judgeMeaningGraph{{Graph: "public.meaning_vectors_p_infra_hnsw", Large: true, Walkable: true}, {Graph: "public.meaning_vectors_p_legion_hnsw", Large: true, Walkable: true}}
-	noTables := &judgeMeaningGraphsReading{Unmeasured: "the database holds no residency tables", Bound: 10000}
+	infra := judgeMeaningGraph{Graph: "public.meaning_vectors_p_infra_hnsw", Copies: map[string]int64{"issue": 10001}}
+	blocks := judgeMeaningGraph{Graph: "public.meaning_vectors_p_blocks_hnsw", Copies: map[string]int64{"comment_block": 5100}}
+	small := judgeMeaningGraph{Graph: "public.meaning_vectors_p_small_hnsw", Copies: map[string]int64{"issue": 10000, "comment_block": 5099}}
+	legion := judgeMeaningGraph{Graph: "public.meaning_vectors_p_legion_hnsw", Copies: map[string]int64{"issue": 50000}, Walkable: true}
+	walkable := func(g judgeMeaningGraph) judgeMeaningGraph { g.Walkable = true; return g }
+	cold := []judgeMeaningGraph{infra, blocks, small, legion}
+	warm := []judgeMeaningGraph{walkable(infra), walkable(blocks), small, legion}
+	noTables := &judgeMeaningGraphsReading{Unmeasured: "the database holds no residency tables", Bounds: judgeTestBounds}
+	unbounded := graphsAt(walkable(infra), judgeMeaningGraph{Graph: "public.meaning_vectors_p_asks_hnsw", Copies: map[string]int64{"ask_part": 5}})
 	for _, c := range []struct {
 		what   string
 		graphs *judgeMeaningGraphs
 		state  measureState
 		names  []string
 	}{
-		{"every large graph walkable at both edges", &judgeMeaningGraphs{Start: graphsAt(true, warm...), End: graphsAt(true, warm...)}, measurePass, nil},
-		{"a large graph not walkable at the end", &judgeMeaningGraphs{Start: graphsAt(true, warm...), End: graphsAt(false, cold...)}, measureFail,
-			[]string{"public.meaning_vectors_p_infra_hnsw", "end"}},
-		{"a large graph not walkable at the start", &judgeMeaningGraphs{Start: graphsAt(false, cold...), End: graphsAt(true, warm...)}, measureFail,
+		{"every large graph walkable at both edges", &judgeMeaningGraphs{Start: graphsAt(warm...), End: graphsAt(warm...)}, measurePass, nil},
+		{"large graphs not walkable at the end", &judgeMeaningGraphs{Start: graphsAt(warm...), End: graphsAt(cold...)}, measureFail,
+			[]string{"public.meaning_vectors_p_infra_hnsw", "public.meaning_vectors_p_blocks_hnsw", "end"}},
+		{"large graphs not walkable at the start", &judgeMeaningGraphs{Start: graphsAt(cold...), End: graphsAt(warm...)}, measureFail,
+			[]string{"public.meaning_vectors_p_infra_hnsw", "public.meaning_vectors_p_blocks_hnsw", "start"}},
+		{"not walkable at the start, the end unmeasured", &judgeMeaningGraphs{Start: graphsAt(cold...), End: noTables}, measureFail,
 			[]string{"public.meaning_vectors_p_infra_hnsw", "start"}},
-		{"not walkable at the start, the end unmeasured", &judgeMeaningGraphs{Start: graphsAt(false, cold...), End: noTables}, measureFail,
-			[]string{"public.meaning_vectors_p_infra_hnsw", "start"}},
-		{"no start edge", &judgeMeaningGraphs{End: graphsAt(true, warm...)}, measureUnmeasured, []string{"start"}},
-		{"the end edge unmeasured", &judgeMeaningGraphs{Start: graphsAt(true, warm...), End: noTables}, measureUnmeasured,
+		{"no start edge", &judgeMeaningGraphs{End: graphsAt(warm...)}, measureUnmeasured, []string{"start"}},
+		{"the end edge unmeasured", &judgeMeaningGraphs{Start: graphsAt(warm...), End: noTables}, measureUnmeasured,
 			[]string{"end", "the database holds no residency tables"}},
+		{"a kind with no bound at the end", &judgeMeaningGraphs{Start: graphsAt(warm...), End: unbounded}, measureUnmeasured,
+			[]string{"end", "ask_part", "public.meaning_vectors_p_asks_hnsw"}},
 		{"no meaning graphs reading", nil, measureUnmeasured, []string{"meaning_graphs"}},
 	} {
 		m := measureByID(t, runJudgeMeasures(judgeInput{Window: windowSeries{Delta: map[string]float64{}}, MeaningGraphs: c.graphs}), "void.search.graph_not_walkable")
@@ -920,17 +1168,18 @@ func TestJudgeVoidsARunWhoseLargeMeaningGraphsWereNotWalkable(t *testing.T) {
 				t.Errorf("%s: the line's reason %q does not name %q", c.what, m.Reason, name)
 			}
 		}
-		for _, walkable := range []string{"public.meaning_vectors_p_small_hnsw", "public.meaning_vectors_p_legion_hnsw"} {
-			if strings.Contains(m.Reason, walkable) {
-				t.Errorf("%s: the line's reason %q names %s, which is small or walkable", c.what, m.Reason, walkable)
+		for _, notCold := range []string{small.Graph, legion.Graph} {
+			if strings.Contains(m.Reason, notCold) {
+				t.Errorf("%s: the line's reason %q names %s, which is small or walkable", c.what, m.Reason, notCold)
 			}
 		}
 	}
 }
 
-// A base build's run, judge-input -base-build, holds no search void line and no degraded share,
-// since its build has no meaning-vector reach, prewarm or degraded mark, and holds run.base_build
-// in their place; every other void line stays. The same step judged without the flag has them.
+// A base build's run, judge-input -base-build, holds no search void line, since its build has no
+// meaning-vector reach or prewarm, and holds run.base_build in their place; every other void line
+// stays, and its degraded answers count as any run's. The same step judged without the flag has
+// the search void lines.
 func TestJudgeHoldsABaseBuildToNoSearchVoidRule(t *testing.T) {
 	judge := func(flags ...string) []measure {
 		t.Helper()
@@ -948,13 +1197,13 @@ func TestJudgeHoldsABaseBuildToNoSearchVoidRule(t *testing.T) {
 		}
 		return runJudgeMeasures(in)
 	}
-	searchRule := func(id string) bool {
-		return strings.HasPrefix(id, "void.search.") || id == "search.degraded" || strings.HasPrefix(id, "search.degraded.")
+	searchVoid := func(id string) bool {
+		return strings.HasPrefix(id, "void.search.")
 	}
 
 	base := judge("-base-build")
 	for _, m := range base {
-		if searchRule(m.ID) {
+		if searchVoid(m.ID) {
 			t.Errorf("a base build's report holds %s (%s)", m.ID, m.State)
 		}
 	}
@@ -964,9 +1213,12 @@ func TestJudgeHoldsABaseBuildToNoSearchVoidRule(t *testing.T) {
 	if !hasMeasure(base, "void.embed.query.p95") {
 		t.Error("a base build's report lost the stub embedder's void lines")
 	}
+	if m := measureByID(t, base, "search.degraded.other"); m.State != measurePass || m.Value == nil || *m.Value == 0 {
+		t.Errorf("a base build's search.degraded.other is %+v (value %v), want its degraded answer counted like any run's", m, shown(m.Value))
+	}
 
 	full := judge()
-	for _, id := range []string{"void.search.cold_graph", "void.search.graph_not_walkable", "search.degraded", "search.degraded.meaning_partial", "void.embed.query.p95"} {
+	for _, id := range []string{"void.search.cold_graph", "void.search.graph_not_walkable", "search.degraded", "search.degraded.other", "void.embed.query.p95"} {
 		if !hasMeasure(full, id) {
 			t.Errorf("the report of a build with meaning-vector reach holds no %s", id)
 		}
@@ -1766,5 +2018,386 @@ func TestTheArtifactsRouteIsReportedAndNotJudgedAlone(t *testing.T) {
 	md := renderReportMarkdown(report{Measures: ms})
 	if !strings.Contains(md, artifactsRouteMethod+" "+artifactsRoutePattern+", judged only with its family: p95 ") || !strings.Contains(md, "largest answer bytes 478261 bytes") {
 		t.Errorf("REPORT.md holds no line of the artifacts listing's p95, p99 and largest answer:\n%s", md)
+	}
+}
+
+// ungatedValue is the ungated measure id of ms, failing the test where it is gated, not a pass, or
+// holds no value within 1e-9 of want.
+func ungatedValue(t *testing.T, ms []measure, id string, want float64) {
+	t.Helper()
+	m := measureByID(t, ms, id)
+	if m.Gated || m.State != measurePass || m.Value == nil || math.Abs(*m.Value-want) > 1e-9 {
+		t.Errorf("%s is %+v (value %v), want an ungated %g", id, m, shown(m.Value), want)
+	}
+}
+
+// ungatedUnmeasured is the ungated measure id of ms, failing the test where it is not unmeasured
+// with a reason naming why.
+func ungatedUnmeasured(t *testing.T, ms []measure, id, why string) {
+	t.Helper()
+	m := measureByID(t, ms, id)
+	if m.Gated || m.State != measureUnmeasured || m.Value != nil || !strings.Contains(m.Reason, why) {
+		t.Errorf("%s is %+v, want it ungated and unmeasured, naming %q", id, m, why)
+	}
+}
+
+// The mean read latency is pg_stat_io's read_time over reads of its relation rows alone, beside
+// every row's mean: 1,200 ms over 3,000 relation reads is 0.4 ms where every row's is 0.5 ms. With
+// track_io_timing off, or no relation read, it is unmeasured.
+func TestJudgeGivesTheRelationsMeanReadLatency(t *testing.T) {
+	in := readingsInput()
+	in.IO.Relation = pgIOTotals{Reads: 3000, ReadTimeMs: 1200}
+	ms := runJudgeMeasures(in)
+	ungatedValue(t, ms, "db.io.relation.reads", 3000)
+	ungatedValue(t, ms, "db.io.relation.read_time_ms", 1200)
+	ungatedValue(t, ms, "db.io.relation.read_ms_mean", 0.4)
+	ungatedValue(t, ms, "db.io.read_ms_mean", 0.5)
+
+	in.IO.TrackIOTiming = false
+	ungatedUnmeasured(t, runJudgeMeasures(in), "db.io.relation.read_ms_mean", "track_io_timing")
+	in.IO.TrackIOTiming, in.IO.Relation = true, pgIOTotals{}
+	ungatedUnmeasured(t, runJudgeMeasures(in), "db.io.relation.read_ms_mean", "no read of a relation")
+}
+
+// The search route's statements give their time a block read summed over them, 60 ms over 400
+// blocks, and each its own; a watcher given no list of them, or a list no statement matched, leaves
+// the line unmeasured, naming why.
+func TestJudgeGivesTheSearchRoutesReadTimeABlock(t *testing.T) {
+	in := readingsInput()
+	in.SearchStatements = &pgSearchStatements{Patterns: []string{"from search_items"}, Statements: []rankedStatement{
+		{QueryID: 41, SharedBlksReadIncrease: 100, SharedBlkReadTimeIncrease: 40},
+		{QueryID: 42, SharedBlksReadIncrease: 300, SharedBlkReadTimeIncrease: 20},
+	}}
+	ms := runJudgeMeasures(in)
+	ungatedValue(t, ms, "db.search.read_ms_per_block", 0.15)
+	ungatedValue(t, ms, "db.search.statement.41.read_ms_per_block", 0.4)
+	ungatedValue(t, ms, "db.search.statement.42.read_ms_per_block", 20.0/300)
+
+	in.SearchStatements = nil
+	ungatedUnmeasured(t, runJudgeMeasures(in), "db.search.read_ms_per_block", "-search-statements")
+	in.SearchStatements = &pgSearchStatements{Patterns: []string{"from search_items"}, Statements: []rankedStatement{}}
+	ungatedUnmeasured(t, runJudgeMeasures(in), "db.search.read_ms_per_block", "no statement")
+}
+
+// The hot set stands beside the instance's memory and its shared_buffers as a share of each; with
+// no shared_buffers read, that share is unmeasured, naming why.
+func TestJudgeHoldsTheHotSetToMemoryAndSharedBuffers(t *testing.T) {
+	in := readingsInput()
+	in.SharedBuffersBytes = new(int64(14 << 30))
+	ms := runJudgeMeasures(in)
+	ungatedValue(t, ms, "db.shared_buffers.bytes", 14<<30)
+	ungatedValue(t, ms, "db.hot_set.share_of_memory", 1400.0/(60*1024))
+	ungatedValue(t, ms, "db.hot_set.share_of_shared_buffers", 1400.0/(14*1024))
+
+	in.SharedBuffersBytes = nil
+	ungatedUnmeasured(t, runJudgeMeasures(in), "db.hot_set.share_of_shared_buffers", "shared_buffers_bytes")
+}
+
+// The memory's components each give their mean and their highest minute in percent of the
+// instance's memory; an instance whose components Cloud Monitoring holds no point of has one line,
+// unmeasured.
+func TestJudgeGivesTheMemorysComponents(t *testing.T) {
+	in := readingsInput()
+	in.CloudSQLIO.MemoryComponents = cloudsqlMemoryComponents{Metric: cloudsqlMemoryComponentsMetric, Components: []cloudsqlMemoryComponent{
+		{Component: "Usage", MeanPct: 50, MaxPct: 60}, {Component: "Cache", MeanPct: 30, MaxPct: 35},
+	}}
+	ms := runJudgeMeasures(in)
+	ungatedValue(t, ms, "db.memory.components.usage.mean", 50)
+	ungatedValue(t, ms, "db.memory.components.usage.max_1m", 60)
+	ungatedValue(t, ms, "db.memory.components.cache.max_1m", 35)
+
+	in.CloudSQLIO.MemoryComponents = cloudsqlMemoryComponents{Metric: cloudsqlMemoryComponentsMetric}
+	ungatedUnmeasured(t, runJudgeMeasures(in), "db.memory.components", "no point")
+}
+
+// Each disk rate gives its mean, the p95 of its minutes, its highest minute and that minute's share
+// of the limit its flag gives: twenty minutes of 1 to 20 reads a second are a mean of 10.5, a p95
+// of 19 and a highest of 20, half a 40 IOPS limit. With no limit the share is unmeasured, naming the
+// flag.
+func TestJudgeHoldsTheDiskRatesByMinuteToTheirLimits(t *testing.T) {
+	var reads, written []float64
+	for i := 1; i <= 20; i++ {
+		reads = append(reads, float64(60*i))
+		written = append(written, float64(i*60*mibBytes))
+	}
+	in := readingsInput()
+	in.CloudSQLIO.ReadOps = cloudsqlRateOf(cloudsqlDiskReadOpsMetric, minutePoints(reads...))
+	in.CloudSQLIO.WriteBytes = cloudsqlRateOf(cloudsqlDiskWriteBytesMetric, minutePoints(written...))
+	in.DiskLimits = diskLimits{ReadIOPS: 40, ReadMiBps: 400, WriteIOPS: 1000, WriteMiBps: 80}
+	ms := runJudgeMeasures(in)
+	ungatedValue(t, ms, "db.disk.read_iops.mean", 10.5)
+	ungatedValue(t, ms, "db.disk.read_iops.p95_1m", 19)
+	ungatedValue(t, ms, "db.disk.read_iops.max_1m", 20)
+	ungatedValue(t, ms, "db.disk.read_iops.max_1m_of_limit", 0.5)
+	ungatedValue(t, ms, "db.disk.write_bytes_per_s.max_1m", 20*mibBytes)
+	ungatedValue(t, ms, "db.disk.write_bytes_per_s.max_1m_of_limit", 0.25)
+
+	in.DiskLimits = diskLimits{}
+	ungatedUnmeasured(t, runJudgeMeasures(in), "db.disk.read_iops.max_1m_of_limit", "-read-limit-iops")
+	ungatedUnmeasured(t, runJudgeMeasures(in), "db.disk.write_bytes_per_s.max_1m_of_limit", "-write-limit-mibps")
+}
+
+// void.disk.write_limit counts the minutes whose write IOPS or write throughput is above the
+// regional write limit, a minute at the limit passing: ungated, it fails at one such minute. It is
+// unmeasured, naming why, with no write limit, no Cloud SQL reads or no write point.
+func TestJudgeVoidsARunWhoseWritesPassTheRegionalLimit(t *testing.T) {
+	limits := diskLimits{WriteIOPS: 600, WriteMiBps: 600}
+	at := writeLimitVoidMeasure(&cloudsqlIOFile{
+		WriteOps:   cloudsqlRateOf(cloudsqlDiskWriteOpsMetric, minutePoints(600*60, 600*60)),
+		WriteBytes: cloudsqlRateOf(cloudsqlDiskWriteBytesMetric, minutePoints(600*60*mibBytes, 100*60*mibBytes)),
+	}, limits)
+	if at.Gated || at.State != measurePass || at.Value == nil || *at.Value != 0 || at.Limit == nil || *at.Limit != 0 {
+		t.Errorf("writes at the regional limit give %+v, want an ungated pass at 0, at most 0", at)
+	}
+	over := writeLimitVoidMeasure(&cloudsqlIOFile{
+		WriteOps:   cloudsqlRateOf(cloudsqlDiskWriteOpsMetric, minutePoints(600*60, 601*60, 100*60)),
+		WriteBytes: cloudsqlRateOf(cloudsqlDiskWriteBytesMetric, minutePoints(601*60*mibBytes, 100*60*mibBytes, 100*60*mibBytes)),
+	}, limits)
+	if over.Gated || over.State != measureFail || over.Value == nil || *over.Value != 2 || !strings.Contains(over.Reason, "601 writes/s") || !strings.Contains(over.Reason, "601.0 MiB/s") {
+		t.Errorf("a minute above each limit gives %+v, want an ungated fail at 2, naming both", over)
+	}
+	for _, c := range []struct {
+		what   string
+		f      *cloudsqlIOFile
+		limits diskLimits
+		why    string
+	}{
+		{"no write limit", &cloudsqlIOFile{WriteOps: cloudsqlRateOf(cloudsqlDiskWriteOpsMetric, minutePoints(60))}, diskLimits{}, "-write-limit-iops"},
+		{"no Cloud SQL reads", nil, limits, cloudsqlIOFileName},
+		{"no write point", &cloudsqlIOFile{}, limits, "no point"},
+	} {
+		if m := writeLimitVoidMeasure(c.f, c.limits); m.State != measureUnmeasured || m.Value != nil || !strings.Contains(m.Reason, c.why) {
+			t.Errorf("%s gives %+v, want it unmeasured naming %q", c.what, m, c.why)
+		}
+	}
+	if !hasMeasure(runJudgeMeasures(judgeInput{Window: windowSeries{Delta: map[string]float64{}}}), measureVoidDiskWriteLimit) {
+		t.Error("the report holds no void.disk.write_limit")
+	}
+}
+
+// The disk at ten times holds the larger of the copy's size at the window's start and the
+// projection with 30% free, in whole GiB, on the disk type the step's instance.json names; the
+// judge takes the projection from -projection-bytes and refuses a write limit given by half.
+func TestJudgeGivesTheDiskAtTenTimes(t *testing.T) {
+	ms := diskAtTenfoldMeasures(new(int64(700<<30)), 0, "PD_SSD")
+	ungatedValue(t, ms, "db.disk.copy_bytes", 700<<30)
+	ungatedValue(t, ms, "db.disk.tenfold_gib", 1000)
+	if m := measureByID(t, ms, "db.disk.tenfold_gib"); !strings.Contains(m.Reason, "copy") || !strings.Contains(m.Reason, "PD_SSD") || !strings.Contains(m.Reason, "no projection") {
+		t.Errorf("the disk's reason %q names neither the copy, its type nor the missing projection", m.Reason)
+	}
+	ungatedUnmeasured(t, ms, "db.disk.projection_bytes", "-projection-bytes")
+	ms = diskAtTenfoldMeasures(new(int64(700<<30)), 1400<<30, "PD_SSD")
+	ungatedValue(t, ms, "db.disk.tenfold_gib", 2000)
+	ms = diskAtTenfoldMeasures(nil, 0, "")
+	ungatedUnmeasured(t, ms, "db.disk.copy_bytes", "database_bytes")
+	ungatedUnmeasured(t, ms, "db.disk.tenfold_gib", "neither")
+
+	dir := judgeInputFixture(t)
+	readAssembledInput(t, dir)
+	if err := os.WriteFile(filepath.Join(dir, shapeInstanceFile), []byte(`{"name":"example-scratch-a","dataDiskType":"HYPERDISK_BALANCED"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_ = judgeCommand(t.Context(), []string{"-step", dir, "-projection-bytes", strconv.FormatInt(1400<<30, 10)}, cloudsqlTestTokens, loggingPacing{})
+	rep := readJudgeReport(t, dir)
+	if d := rep.Readings; d == nil || d.DiskAtTenfold == nil || d.DiskAtTenfold.GiB != 2000 || d.DiskAtTenfold.DiskType != "HYPERDISK_BALANCED" || d.DiskAtTenfold.Larger != "projection" {
+		t.Errorf("report.json's readings are %+v, want the projection's 2000 GiB on HYPERDISK_BALANCED", d)
+	}
+	err := judgeCommand(t.Context(), []string{"-step", dir, "-write-limit-iops", "600"}, cloudsqlTestTokens, loggingPacing{})
+	var status exitStatusError
+	if !errors.As(err, &status) || status.status != exitJudgeUsage || !strings.Contains(err.Error(), "-write-limit-mibps") {
+		t.Errorf("-write-limit-iops alone answered %v, want a refusal of its flags naming -write-limit-mibps", err)
+	}
+}
+
+// The resource that limits the shape is read by minute of the window: the CPU's share, the disk's
+// highest share of a given limit, and the active backends by wait-event type, the larger share
+// limiting; a point outside the window is left out. With no disk limit no minute holds both shares,
+// and with no activity the backends' line is unmeasured.
+func TestJudgeGivesTheResourceThatLimitsTheShapeByMinute(t *testing.T) {
+	ws := winStart
+	in := judgeInput{Window: windowSeries{Delta: map[string]float64{}}, Measured: reportWindow{From: ws, To: ws.Add(3 * time.Minute)},
+		CPU: &cloudsqlCPUFile{Points: []cloudsqlCPUPoint{
+			{At: ws.Add(time.Minute), Utilization: 0.5}, {At: ws.Add(2 * time.Minute), Utilization: 0.9},
+			{At: ws.Add(3 * time.Minute), Utilization: 0.3}, {At: ws.Add(4 * time.Minute), Utilization: 1},
+		}},
+		CloudSQLIO: &cloudsqlIOFile{WriteOps: cloudsqlRate{Points: []cloudsqlDeltaPoint{
+			{At: ws.Add(time.Minute), Delta: 0.8 * 600 * 60}, {At: ws.Add(2 * time.Minute), Delta: 0.5 * 600 * 60}, {At: ws.Add(3 * time.Minute), Delta: 0.6 * 600 * 60},
+		}}},
+		DiskLimits: diskLimits{WriteIOPS: 600, WriteMiBps: 600},
+		Activity: &pgActivityWindow{IntervalS: 60, Samples: []pgActivitySample{
+			{At: ws.Add(10 * time.Second), Active: 9, Waiting: map[string]int{"IO": 6}},
+			{At: ws.Add(70 * time.Second), Active: 4, Waiting: map[string]int{"Lock": 2}},
+			{At: ws.Add(130 * time.Second), Active: 3, Waiting: map[string]int{}},
+		}},
+	}
+	rows := limitingMinutesOf(in)
+	type row struct {
+		cpu, disk float64
+		of        string
+		active    int
+		limiting  string
+	}
+	orMinus := func(p *float64) float64 {
+		if p == nil {
+			return -1
+		}
+		return math.Round(*p*100) / 100
+	}
+	var got []row
+	for _, r := range rows {
+		active := -1
+		if r.Active != nil {
+			active = *r.Active
+		}
+		got = append(got, row{orMinus(r.CPU), orMinus(r.DiskShare), r.DiskShareOf, active, r.Limiting})
+	}
+	if want := []row{{0.5, 0.8, "write_iops", 9, "disk"}, {0.9, 0.5, "write_iops", 4, "cpu"}, {0.3, 0.6, "write_iops", 3, "disk"}}; !slices.Equal(got, want) {
+		t.Errorf("the limiting minutes are %+v, want %+v", got, want)
+	}
+	ms := runJudgeMeasures(in)
+	ungatedValue(t, ms, "db.limiting.cpu_minutes", 1)
+	ungatedValue(t, ms, "db.limiting.disk_minutes", 2)
+	ungatedValue(t, ms, "db.backends.active.max_1m", 9)
+	ungatedValue(t, ms, "db.backends.waiting.IO.max_1m", 6)
+	ungatedValue(t, ms, "db.backends.waiting.Lock.max_1m", 2)
+	if r := reportOf(in, reportRun{}, ms).Readings; r == nil || len(r.Limiting) != 3 || r.Limiting[0].Waiting["IO"] != 6 {
+		t.Errorf("report.json's readings are %+v, want the three limiting minutes", r)
+	}
+
+	in.DiskLimits, in.Activity = diskLimits{}, nil
+	ms = runJudgeMeasures(in)
+	ungatedUnmeasured(t, ms, "db.limiting.cpu_minutes", "no minute")
+	ungatedUnmeasured(t, ms, "db.backends.active.max_1m", "activity")
+}
+
+// The record holds each extension of the database with its version, and how many of the named
+// changes the server build carries, naming each carried and lacked; a judge given no
+// -named-changes has that line unmeasured.
+func TestJudgeRecordsTheExtensionsAndTheNamedChanges(t *testing.T) {
+	in := judgeInput{Window: windowSeries{Delta: map[string]float64{}}, Extensions: []pgExtension{{Name: "vector", Version: "0.8.1"}}}
+	ms := runJudgeMeasures(in)
+	if m := measureByID(t, ms, "run.extension.vector"); m.Gated || m.Value == nil || !strings.Contains(m.Reason, "0.8.1") {
+		t.Errorf("run.extension.vector is %+v, want an ungated line naming version 0.8.1", m)
+	}
+	ungatedUnmeasured(t, ms, "run.named_changes", "-named-changes")
+	in.NamedChanges = []heldChange{{namedChange: namedChange{Name: "example/repo#1"}, Held: true}, {namedChange: namedChange{Name: "example/repo#2"}}}
+	ms = runJudgeMeasures(in)
+	ungatedValue(t, ms, "run.named_changes", 1)
+	if m := measureByID(t, ms, "run.named_changes"); !strings.Contains(m.Reason, "carries example/repo#1") || !strings.Contains(m.Reason, "lacks example/repo#2") {
+		t.Errorf("run.named_changes gives %q, want each change carried and lacked named", m.Reason)
+	}
+}
+
+// search.found_share is the replay's 2xx search answers that list at least one item over those that
+// list their items, its basis that count; a run whose replay read no such answer has it unmeasured,
+// and a run that drove no saved mix has no line.
+func TestJudgeGivesTheShareOfSearchesThatFoundAnItem(t *testing.T) {
+	run := func(r *searchFoundReading) []measure {
+		return runJudgeMeasures(judgeInput{Window: windowSeries{Delta: map[string]float64{}}, SearchFound: r})
+	}
+	ms := run(&searchFoundReading{Answers: 10, Found: 7, Unlisted: 2})
+	ungatedValue(t, ms, "search.found_share", 0.7)
+	if m := measureByID(t, ms, "search.found_share"); m.Basis == nil || *m.Basis != (measureBasis{AtOrBelow: 7, Total: 10}) {
+		t.Errorf("search.found_share has basis %+v, want 7 of 10", m.Basis)
+	}
+	ungatedUnmeasured(t, run(&searchFoundReading{Unlisted: 3}), "search.found_share", "no 2xx search answer")
+	ungatedUnmeasured(t, run(&searchFoundReading{Unmeasured: "the run's mix holds no entry of the search family"}), "search.found_share", "no entry")
+	if hasMeasure(run(nil), "search.found_share") {
+		t.Error("a run that drove no saved mix has search.found_share")
+	}
+}
+
+// report.json carries each reading's 1-minute series: the CPU and memory, each disk rate a second,
+// the memory's components, the data cache, the backends by wait-event type and the search answers
+// by minute, each with its points.
+func TestReportCarriesEachReadingsMinuteSeries(t *testing.T) {
+	ws := winStart
+	in := readingsInput()
+	in.Measured = reportWindow{From: ws, To: ws.Add(2 * time.Minute)}
+	in.CPU = &cloudsqlCPUFile{Metric: cloudsqlCPUMetric, MemoryMetric: cloudsqlMemoryMetric,
+		Points:       []cloudsqlCPUPoint{{At: ws.Add(time.Minute), Utilization: 0.4}, {At: ws.Add(2 * time.Minute), Utilization: 0.6}},
+		MemoryPoints: []cloudsqlMemoryPoint{{At: ws.Add(time.Minute), Bytes: 20 << 30}}}
+	in.CloudSQLIO.WriteBytes = cloudsqlRateOf(cloudsqlDiskWriteBytesMetric, []cloudsqlPoint{{At: ws.Add(time.Minute), Value: 120}, {At: ws.Add(2 * time.Minute), Value: 240}})
+	in.CloudSQLIO.MemoryComponents = cloudsqlMemoryComponents{Metric: cloudsqlMemoryComponentsMetric, Components: []cloudsqlMemoryComponent{
+		{Component: "Usage", MeanPct: 50, MaxPct: 50, Points: []cloudsqlGaugePoint{{At: ws.Add(time.Minute), Value: 50}}}}}
+	in.CloudSQLIO.DataCache.HitRatioPoints = []cloudsqlGaugePoint{{At: ws.Add(time.Minute), Value: 0.9}}
+	in.Activity = &pgActivityWindow{IntervalS: 60, Samples: []pgActivitySample{{At: ws.Add(5 * time.Second), Active: 3, Waiting: map[string]int{"IO": 2}}}}
+	in.SearchMinutes = []searchMinute{{Minute: ws, Answers: 4, P95S: new(0.8), Degraded: 1}}
+	b, err := json.Marshal(reportOf(in, reportRun{}, runJudgeMeasures(in)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rep report
+	if err := json.Unmarshal(b, &rep); err != nil {
+		t.Fatal(err)
+	}
+	if rep.Readings == nil {
+		t.Fatalf("report.json holds no readings: %s", b)
+	}
+	series := map[string][]cloudsqlGaugePoint{}
+	for _, s := range rep.Readings.Series {
+		series[s.ID] = s.Points
+	}
+	for id, want := range map[string]float64{
+		"db.cpu.utilization": 0.4, "db.memory.total_usage": 20 << 30, "db.disk.write_bytes_per_s": 2, "db.memory.components.usage": 50,
+		"db.data_cache.hit_ratio": 0.9, "db.backends.active": 3, "db.backends.waiting.IO": 2, "search.p95": 0.8, "search.degraded": 0.25,
+	} {
+		if points := series[id]; len(points) == 0 || math.Abs(points[0].Value-want) > 1e-9 {
+			t.Errorf("readings.series %s is %+v, want its first point at %g", id, points, want)
+		}
+	}
+}
+
+// The judge reads the step's related-checks.json and reports, ungated, the cross-project leg's
+// p50, p95 and p99 by nearest rank over the rows with a leg time, its dropped share over the rows
+// with a dropped flag (a row with none ran no leg), and each drop reason's count. A file without a
+// column holds the lines it feeds unmeasured, naming the column, and a step without the file holds
+// them unmeasured too.
+func TestJudgeReportsTheRelatedChecksCrossProjectLeg(t *testing.T) {
+	judge := func(related any) []measure {
+		t.Helper()
+		dir := judgeInputFixture(t)
+		readAssembledInput(t, dir)
+		if related != nil {
+			writeJudgeStepJSON(t, dir, relatedChecksFile, related)
+		}
+		in, _, err := readJudgeInput(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return runJudgeMeasures(in)
+	}
+	rows := [][]any{}
+	for ms := 100; ms <= 800; ms += 100 {
+		rows = append(rows, []any{"PROJ-1", ms, false, nil})
+	}
+	rows = append(rows, []any{"PROJ-2", 900, true, "read_failed"}, []any{"PROJ-3", nil, true, "no_connection"},
+		[]any{"PROJ-4", nil, nil, nil}, []any{"PROJ-5", nil, nil, nil})
+	ms := judge(map[string]any{"columns": []string{"project_key", "cross_project_ms", "cross_project_dropped", "cross_project_drop_reason"}, "rows": rows})
+	for id, want := range map[string]float64{
+		"search.related.cross_project_leg.p50": 0.5, "search.related.cross_project_leg.p95": 0.9, "search.related.cross_project_leg.p99": 0.9,
+		"search.related.cross_project_leg.dropped_share":           0.2,
+		"search.related.cross_project_leg.drop_reason.read_failed": 1, "search.related.cross_project_leg.drop_reason.no_connection": 1,
+		"search.related.cross_project_leg.drop_reason.grace_ended": 0, "search.related.cross_project_leg.drop_reason.slot_wait": 0,
+	} {
+		if m := measureByID(t, ms, id); m.Gated || m.State != measurePass || m.Value == nil || math.Abs(*m.Value-want) > 1e-9 {
+			t.Errorf("%s is %+v (value %v), want an ungated %g", id, m, shown(m.Value), want)
+		}
+	}
+	if m := measureByID(t, ms, "search.related.cross_project_leg.dropped_share"); m.Basis == nil || *m.Basis != (measureBasis{AtOrBelow: 2, Total: 10}) {
+		t.Errorf("the dropped share's basis is %+v, want 2 of the 10 legs", m.Basis)
+	}
+
+	base := judge(map[string]any{"columns": []string{"project_key"}, "rows": [][]any{{"PROJ-1"}}})
+	for id, column := range map[string]string{
+		"search.related.cross_project_leg.p95": "cross_project_ms", "search.related.cross_project_leg.dropped_share": "cross_project_dropped",
+		"search.related.cross_project_leg.drop_reason": "cross_project_drop_reason",
+	} {
+		if m := measureByID(t, base, id); m.State != measureUnmeasured || m.Value != nil || !strings.Contains(m.Reason, column) {
+			t.Errorf("a build without %s gives %s %+v, want it unmeasured naming the column", column, id, m)
+		}
+	}
+	if m := measureByID(t, judge(nil), "search.related.cross_project_leg.p50"); m.State != measureUnmeasured || !strings.Contains(m.Reason, relatedChecksFile) {
+		t.Errorf("a step without %s gives %+v, want it unmeasured naming the file", relatedChecksFile, m)
 	}
 }

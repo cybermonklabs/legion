@@ -1,14 +1,16 @@
 # stub-file-store.yaml: the Service storage, which the copy's Dispatch reaches its file store at:
 # its Cloud Storage client's endpoint is https://storage.<universe>/, and the copy's universe
 # (dispatch.yaml's GOOGLE_CLOUD_UNIVERSE_DOMAIN) is <namespace>.svc.cluster.local, so the name is
-# this Service's on port 443. Behind it is loadgen stub-file-store, which cluster.sh up starts in
+# storage.<namespace>.svc.cluster.local on port 443, which each Dispatch pod resolves to this
+# Service's cluster IP (dispatch.yaml's hostAliases), so a run with a name of its own reaches its
+# own. Behind it is loadgen stub-file-store, which cluster.sh up starts in
 # the runner pod on every run, before any Dispatch pod, since production keeps every uploaded
 # file's bytes in its bucket and that bucket is not the copy's to call. cluster.sh fills every
 # placeholder from validated values.
 apiVersion: v1
 kind: Service
 metadata:
-  name: storage
+  name: __P__storage
   namespace: __NAMESPACE__
   labels:
     app.kubernetes.io/part-of: dispatch-loadtest

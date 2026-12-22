@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -41,9 +42,14 @@ type fakePGStats struct {
 	relations map[string]pgRelationSizeReading
 	// graphReadings are the meaning graphs' readings, handed out in order; the last one repeats.
 	graphReadings []meaningGraphsReading
+	// extensionList, buffers and activitySamples answer the extensions, shared_buffers and each
+	// pg_stat_activity read, the last sample repeating; activityErr fails the first activity read.
+	extensionList   []pgExtension
+	buffers         int64
+	activitySamples []pgActivitySample
 
 	// The failures a test asks for; graphsErr fails the first meaning graphs reading.
-	startReadErr, endReadErr, deallocErr, lockErr, sizeErr, graphsErr error
+	startReadErr, endReadErr, deallocErr, lockErr, sizeErr, graphsErr, activityErr error
 
 	// What the collector did.
 	windowReads   int
@@ -58,9 +64,10 @@ type fakePGStats struct {
 	closed        bool
 	waitstartOn   bool
 	// graphsAt is how many statement reads came before each meaning graphs reading, and
-	// graphsBound the bound the last one was asked at.
-	graphsAt    []int
-	graphsBound int64
+	// graphsBounds the bounds the last one was asked at.
+	graphsAt      []int
+	graphsBounds  map[string]meaningBound
+	activityReads int
 }
 
 func (f *fakePGStats) database(context.Context) (string, error)      { return f.name, nil }
@@ -126,12 +133,12 @@ func (f *fakePGStats) relationSizes(_ context.Context, names []string) ([]pgRela
 
 // meaningGraphs hands out the seeded readings in order and records when each was asked, beside the
 // statement reads, so a test can tell the window's start from its end.
-func (f *fakePGStats) meaningGraphs(_ context.Context, bound int64) (meaningGraphsReading, error) {
+func (f *fakePGStats) meaningGraphs(_ context.Context, bounds map[string]meaningBound) (meaningGraphsReading, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	i := len(f.graphsAt)
 	f.graphsAt = append(f.graphsAt, f.windowReads)
-	f.graphsBound = bound
+	f.graphsBounds = bounds
 	if i == 0 && f.graphsErr != nil {
 		return meaningGraphsReading{}, f.graphsErr
 	}
@@ -207,6 +214,23 @@ func (f *fakePGStats) databaseSize(context.Context) (int64, error) {
 
 func (f *fakePGStats) close() { f.closed = true }
 
+func (f *fakePGStats) extensions(context.Context) ([]pgExtension, error) { return f.extensionList, nil }
+func (f *fakePGStats) sharedBuffers(context.Context) (int64, error)      { return f.buffers, nil }
+
+// activity hands out the seeded samples in order, each stamped now, the last one repeating.
+func (f *fakePGStats) activity(context.Context) (pgActivitySample, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	i := f.activityReads
+	f.activityReads++
+	if i == 0 && f.activityErr != nil {
+		return pgActivitySample{}, f.activityErr
+	}
+	s := f.activitySamples[min(i, len(f.activitySamples)-1)]
+	s.At = time.Now().UTC()
+	return s, nil
+}
+
 // The lock waits' ages below are pointers: pg_locks.waitstart gives one, and a server with no
 // such column gives none.
 
@@ -261,6 +285,10 @@ func newFakePGStats() *fakePGStats {
 			"embeddings_cosine_issue": {Bytes: new(int64(400 << 20)), TotalBytes: new(int64(400 << 20))},
 		},
 		graphReadings: []meaningGraphsReading{fakeMeaningGraphs(true), fakeMeaningGraphs(false)},
+		extensionList: []pgExtension{{Name: "pg_stat_statements", Version: "1.12"}, {Name: "vector", Version: "0.8.1"}},
+		buffers:       64 << 30,
+		// Twelve active backends: five wait on IO, two on a lock, one on an LWLock, four on nothing.
+		activitySamples: []pgActivitySample{{Active: 12, Waiting: map[string]int{"IO": 5, "Lock": 2, "LWLock": 1}}},
 	}
 }
 
@@ -280,10 +308,15 @@ func fakeMeaningGraphs(walkable bool) meaningGraphsReading {
 		g.Resident, g.ReadAt, g.Walkable, g.Why = false, nil, false, "no residency row names the partition"
 	}
 	return meaningGraphsReading{
-		ReadAt: readAt, ServerStarted: &started, Bound: meaningVectorExactWindows, Graphs: []meaningGraph{g},
+		ReadAt: readAt, ServerStarted: &started, Bounds: fakeMeaningBounds, Graphs: []meaningGraph{g},
 		AllLargeWalkable: walkable, AllValidResident: walkable,
 	}
 }
+
+// fakeMeaningBounds are the bounds the watcher is given, as -bound fakeMeaningBoundsFlag gives them.
+var fakeMeaningBounds = map[string]meaningBound{"comment_block": {Bound: 10000, LargeWhen: ">"}, "issue": {Bound: 5100, LargeWhen: ">="}}
+
+const fakeMeaningBoundsFlag = "comment_block>10000,issue>=5100"
 
 // runPGStatementsAgainst runs the whole command against the fake, with a window short enough to
 // take a few samples, and reads back what it wrote.
@@ -492,6 +525,12 @@ func TestPGStatementsRefusesBadFlags(t *testing.T) {
 		{[]string{"-step", dir, "-pg", "not-a-url"}, "is not a Postgres URL"},
 		{[]string{"-step", dir, "-pg", "postgres://x/dispatch", "-pg-file", file}, "both give the same credential"},
 		{[]string{"-step", dir, "-pg-file", file, "-hot-set-relations", credentialFileAt(t, "hot", "# none yet\n")}, "names no relation"},
+		{[]string{"-step", dir, "-pg-file", file, "-meaning-graphs"}, "-bound"},
+		{[]string{"-step", dir, "-pg-file", file, "-bound", fakeMeaningBoundsFlag}, "-meaning-graphs"},
+		{[]string{"-step", dir, "-pg-file", file, "-meaning-graphs", "-bound", "issue=5100"}, "-bound"},
+		{[]string{"-step", dir, "-pg-file", file, "-activity-interval", "0"}, "-activity-interval must be above 0"},
+		{[]string{"-step", dir, "-pg-file", file, "-search-statements", credentialFileAt(t, "search", "# none yet\n")}, "holds no expression"},
+		{[]string{"-step", dir, "-pg-file", file, "-search-statements", credentialFileAt(t, "bad-search", "from search_items\n(unclosed\n")}, "line 2"},
 	} {
 		if err := runPGStatements(tc.args); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("runPGStatements(%v): want an error naming %q, got %v", tc.args, tc.want, err)
@@ -687,18 +726,122 @@ func TestPGStatementsReadsTheHotSetAtTheWindowsStart(t *testing.T) {
 	}
 }
 
-// TestPGStatementsReadsTheMeaningGraphsAtBothEdges: with -meaning-graphs the watcher reads the
-// meaning graphs at the search's bound at the window's start, before the end edge's statement read,
-// and again after it, and the file holds both readings as they were read; without it, it reads none
-// and holds no meaning_graphs.
-func TestPGStatementsReadsTheMeaningGraphsAtBothEdges(t *testing.T) {
+// TestPGStatementsReadsTheRelationsReadsApart: io's relation totals sum only pg_stat_io's rows of
+// object relation, every backend's, while its totals keep every row: a temporary relation's reads
+// and the WAL's count in the totals and not among the relations' reads.
+func TestPGStatementsReadsTheRelationsReadsApart(t *testing.T) {
 	db := newFakePGStats()
-	_, f, _, err := runPGStatementsAgainst(t, db, "-meaning-graphs")
+	db.endIO = append(db.endIO,
+		pgIOReading{BackendType: "client backend", Object: "temp relation", Context: "normal", Reads: 40, ReadTimeMs: 4, ReadBytes: new(int64(40 * 8192))},
+		pgIOReading{BackendType: "walsender", Object: "wal", Context: "normal", Reads: 7, ReadTimeMs: 70, ReadBytes: new(int64(7 * 8192))})
+	_, f, _, err := runPGStatementsAgainst(t, db)
 	if err != nil {
 		t.Fatalf("pg-statements: %v", err)
 	}
-	if len(db.graphsAt) != 2 || db.graphsAt[0] >= 2 || db.graphsAt[1] != 2 || db.graphsBound != 10000 {
-		t.Errorf("the meaning graphs were read after %v statement reads at bound %d, want once before the end edge and once after it, at 10000", db.graphsAt, db.graphsBound)
+	if r := f.IO.Relation; r.Reads != 3210 || r.ReadTimeMs != 1605 || r.ReadBytes == nil || *r.ReadBytes != 3210*8192 {
+		t.Errorf("io relation is %d reads in %g ms, %v bytes; want the relation rows' 3210 in 1605 ms", r.Reads, r.ReadTimeMs, shown(r.ReadBytes))
+	}
+	if f.IO.Totals.Reads != 3257 {
+		t.Errorf("io totals are %d reads, want every row's 3257", f.IO.Totals.Reads)
+	}
+}
+
+// TestPGStatementsReadsTheDatabaseAtTheWindowsStart: the file holds the database's size, the
+// server's shared_buffers and each extension with its version, as the start edge read them.
+func TestPGStatementsReadsTheDatabaseAtTheWindowsStart(t *testing.T) {
+	_, f, _, err := runPGStatementsAgainst(t, newFakePGStats())
+	if err != nil {
+		t.Fatalf("pg-statements: %v", err)
+	}
+	if f.DatabaseBytes == nil || *f.DatabaseBytes != 4<<30 || f.SharedBuffersBytes == nil || *f.SharedBuffersBytes != 64<<30 {
+		t.Errorf("database_bytes %v and shared_buffers_bytes %v, want 4 GiB and 64 GiB", shown(f.DatabaseBytes), shown(f.SharedBuffersBytes))
+	}
+	if want := []pgExtension{{Name: "pg_stat_statements", Version: "1.12"}, {Name: "vector", Version: "0.8.1"}}; !slices.Equal(f.Extensions, want) {
+		t.Errorf("extensions %+v, want %+v", f.Extensions, want)
+	}
+}
+
+// TestPGStatementsCountsTheActiveBackendsEachInterval: pg_stat_activity is read at the window's
+// start and then once every -activity-interval, each sample holding the active backends and those
+// waiting by wait-event type; a read that fails is counted apart and costs the watcher neither its
+// lock samples nor its file.
+func TestPGStatementsCountsTheActiveBackendsEachInterval(t *testing.T) {
+	db := newFakePGStats()
+	_, f, _, err := runPGStatementsAgainst(t, db, "-activity-interval", "20ms")
+	if err != nil {
+		t.Fatalf("pg-statements: %v", err)
+	}
+	a := f.Activity
+	if a == nil || a.IntervalS != 0.02 || len(a.Samples) < 2 || a.Failures != 0 {
+		t.Fatalf("activity is %+v, want a sample every 20 ms over the 60 ms window", a)
+	}
+	for _, s := range a.Samples {
+		if s.Active != 12 || !maps.Equal(s.Waiting, map[string]int{"IO": 5, "Lock": 2, "LWLock": 1}) || s.At.Before(f.StartedAt) {
+			t.Errorf("an activity sample is %+v, want the fake's 12 active backends, 8 of them waiting, in the window", s)
+		}
+	}
+
+	_, f, _, err = runPGStatementsAgainst(t, newFakePGStats())
+	if err != nil {
+		t.Fatalf("pg-statements: %v", err)
+	}
+	if len(f.Activity.Samples) != 1 || f.Activity.IntervalS != 60 {
+		t.Errorf("at the default interval a 60 ms window holds %d activity samples every %g s, want the one at its start, every 60 s", len(f.Activity.Samples), f.Activity.IntervalS)
+	}
+
+	db = newFakePGStats()
+	db.activityErr = errors.New("canceling statement due to statement timeout")
+	_, f, _, err = runPGStatementsAgainst(t, db, "-activity-interval", "20ms")
+	if err != nil {
+		t.Fatalf("pg-statements with a failed activity read: %v", err)
+	}
+	if f.Activity.Failures != 1 || f.LockSampleFailures != 0 || f.LockSamples == 0 || len(f.Statements) != 2 {
+		t.Errorf("a failed activity read gave %d activity failures, %d lock samples, %d lock failures and %d statements; want 1 failure and the rest whole",
+			f.Activity.Failures, f.LockSamples, f.LockSampleFailures, len(f.Statements))
+	}
+}
+
+// TestPGStatementsKeepsEveryStatementOfTheSearchRoute: with -search-statements, every statement of
+// the window whose text one of the list's expressions matches is kept in search_statements, though
+// -top keeps it out of statements; without it, the file holds no search_statements.
+func TestPGStatementsKeepsEveryStatementOfTheSearchRoute(t *testing.T) {
+	list := credentialFileAt(t, "search", "# the search route's statements\nfrom documents where\n^select \\* from search_items\n")
+	_, f, _, err := runPGStatementsAgainst(t, newFakePGStats(), "-top", "1", "-search-statements", list)
+	if err != nil {
+		t.Fatalf("pg-statements: %v", err)
+	}
+	if len(f.Statements) != 1 || f.Statements[0].QueryID != 1 {
+		t.Errorf("statements are %+v, want -top's one, events", f.Statements)
+	}
+	s := f.SearchStatements
+	if s == nil || len(s.Statements) != 1 || s.Statements[0].QueryID != 2 || s.Statements[0].CallsIncrease != 40000 {
+		t.Fatalf("search_statements are %+v, want documents' read, of 40000 calls in the window", s)
+	}
+	if want := []string{"from documents where", `^select \* from search_items`}; !slices.Equal(s.Patterns, want) {
+		t.Errorf("search_statements' patterns are %q, want %q", s.Patterns, want)
+	}
+
+	_, f, raw, err := runPGStatementsAgainst(t, newFakePGStats())
+	if err != nil {
+		t.Fatalf("pg-statements: %v", err)
+	}
+	if f.SearchStatements != nil || strings.Contains(string(raw), "search_statements") {
+		t.Errorf("a watcher given no list wrote search_statements %+v", f.SearchStatements)
+	}
+}
+
+// TestPGStatementsReadsTheMeaningGraphsAtBothEdges: with -meaning-graphs the watcher reads the
+// meaning graphs at its -bound at the window's start, before the end edge's statement read, and
+// again after it, and the file holds both readings as they were read; without it, it reads none
+// and holds no meaning_graphs.
+func TestPGStatementsReadsTheMeaningGraphsAtBothEdges(t *testing.T) {
+	db := newFakePGStats()
+	_, f, _, err := runPGStatementsAgainst(t, db, "-meaning-graphs", "-bound", fakeMeaningBoundsFlag)
+	if err != nil {
+		t.Fatalf("pg-statements: %v", err)
+	}
+	if len(db.graphsAt) != 2 || db.graphsAt[0] >= 2 || db.graphsAt[1] != 2 || !maps.Equal(db.graphsBounds, fakeMeaningBounds) {
+		t.Errorf("the meaning graphs were read after %v statement reads at bounds %v, want once before the end edge and once after it, at %v", db.graphsAt, db.graphsBounds, fakeMeaningBounds)
 	}
 	if f.MeaningGraphs == nil {
 		t.Fatal("the file holds no meaning_graphs")
@@ -726,7 +869,7 @@ func TestPGStatementsReadsTheMeaningGraphsAtBothEdges(t *testing.T) {
 func TestPGStatementsRecordsAFailedMeaningGraphsReadingAsUnmeasured(t *testing.T) {
 	db := newFakePGStats()
 	db.graphsErr = errors.New(`relation "public.projects" does not exist`)
-	_, f, _, err := runPGStatementsAgainst(t, db, "-meaning-graphs")
+	_, f, _, err := runPGStatementsAgainst(t, db, "-meaning-graphs", "-bound", fakeMeaningBoundsFlag)
 	if err != nil {
 		t.Fatalf("pg-statements: %v", err)
 	}
@@ -734,8 +877,8 @@ func TestPGStatementsRecordsAFailedMeaningGraphsReadingAsUnmeasured(t *testing.T
 		t.Fatal("the file holds no meaning_graphs")
 	}
 	start := f.MeaningGraphs.Start
-	if !strings.Contains(start.Unmeasured, `relation "public.projects" does not exist`) || start.AllLargeWalkable || start.AllValidResident || start.Graphs == nil || len(start.Graphs) != 0 || start.Bound != 10000 {
-		t.Errorf("the failed start reading is %+v, want it unmeasured with the error, at bound 10000, with no graph and nothing walkable", start)
+	if !strings.Contains(start.Unmeasured, `relation "public.projects" does not exist`) || start.AllLargeWalkable || start.AllValidResident || start.Graphs == nil || len(start.Graphs) != 0 || !maps.Equal(start.Bounds, fakeMeaningBounds) {
+		t.Errorf("the failed start reading is %+v, want it unmeasured with the error, at the -bound given, with no graph and nothing walkable", start)
 	}
 	if want := fakeMeaningGraphs(false); !reflect.DeepEqual(f.MeaningGraphs.End, want) {
 		t.Errorf("meaning_graphs.end is %+v, want %+v", f.MeaningGraphs.End, want)
@@ -1058,5 +1201,19 @@ func TestPGStatsReadsIOAndRelationSizesFromARealServer(t *testing.T) {
 	}
 	if _, err := db.ioTiming(ctx); err != nil {
 		t.Errorf("ioTiming: %v", err)
+	}
+	exts, err := db.extensions(ctx)
+	if err != nil || !slices.ContainsFunc(exts, func(e pgExtension) bool { return e.Name == "plpgsql" && e.Version != "" }) {
+		t.Errorf("extensions answered %+v (%v), want plpgsql with its version", exts, err)
+	}
+	var setting int64
+	if err := conn.QueryRow(ctx, `select setting::bigint * current_setting('block_size')::bigint from pg_settings where name = 'shared_buffers'`).Scan(&setting); err != nil {
+		t.Fatal(err)
+	}
+	if buffers, err := db.sharedBuffers(ctx); err != nil || buffers != setting {
+		t.Errorf("sharedBuffers answered %d (%v), want shared_buffers' %d bytes", buffers, err, setting)
+	}
+	if s, err := db.activity(ctx); err != nil || s.Waiting == nil || s.At.IsZero() {
+		t.Errorf("activity answered %+v (%v), want a sample with its waits", s, err)
 	}
 }

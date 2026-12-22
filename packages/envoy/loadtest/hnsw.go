@@ -26,8 +26,9 @@ import (
 // share a vector still passes, at whatever multiple the copy was made (9 times at 10, 6.3 at 7).
 const hnswCompareTenths = 9
 
-// hnswGateDistinct is the fewest distinct values at the compared count an index needs for its
-// growth to refuse the copy: an index smaller than that is compared and recorded, ungated.
+// hnswGateDistinct is the fewest distinct values at the compared count a meaning graph needs for its
+// growth to refuse the copy: a smaller meaning graph, like every index of embeddings, is compared and
+// recorded, ungated, since a graph of a near-empty project keeps its few pages at any multiple.
 const hnswGateDistinct = 1000
 
 // The bases a comparison holds an index to: its bytes and its distinct values, each.
@@ -47,8 +48,9 @@ type hnswCountOut struct {
 
 // hnswIndexCount is one HNSW index: its schema-qualified name and table's, its operator class, its
 // key expression and predicate as the catalogue gives them ("" for no predicate), whether pgvector
-// normalizes its values (a cosine operator class), its bytes, and the distinct values the statement
-// SQL counted over its key and predicate.
+// normalizes its values (a cosine operator class), whether it is a meaning graph (an index on a
+// partition of meaning_vectors), its bytes, and the distinct values the statement SQL counted over
+// its key and predicate.
 type hnswIndexCount struct {
 	Name       string `json:"name"`
 	Table      string `json:"table"`
@@ -56,6 +58,7 @@ type hnswIndexCount struct {
 	Key        string `json:"key"`
 	Predicate  string `json:"predicate"`
 	Normalized bool   `json:"normalized"`
+	Meaning    bool   `json:"meaning"`
 	Bytes      int64  `json:"bytes"`
 	Distinct   int64  `json:"distinct"`
 	SQL        string `json:"sql"`
@@ -86,10 +89,12 @@ type hnswComparedIndex struct {
 // a partition of a table named meaning_vectors (pg_inherits), any schema: its name, its table's,
 // its operator class, its key expression and predicate, whether its operator class's family holds
 // pgvector's norm support function (HNSW_NORM_PROC, 2, which a cosine class names and with which
-// pgvector normalizes each value before it stores it), and its bytes.
+// pgvector normalizes each value before it stores it), whether its table is such a partition, and
+// its bytes.
 const hnswIndexesQuery = `select format('%I.%I', ins.nspname, ic.relname), format('%I.%I', tns.nspname, tc.relname),
   opc.opcname, pg_catalog.pg_get_indexdef(i.indexrelid, 1, true), coalesce(pg_catalog.pg_get_expr(i.indpred, i.indrelid, true), ''),
   exists (select from pg_catalog.pg_amproc ap where ap.amprocfamily = opc.opcfamily and ap.amprocnum = 2),
+  m.meaning,
   pg_catalog.pg_relation_size(i.indexrelid)
 from pg_catalog.pg_index i
 join pg_catalog.pg_class ic on ic.oid = i.indexrelid
@@ -98,10 +103,9 @@ join pg_catalog.pg_class tc on tc.oid = i.indrelid
 join pg_catalog.pg_namespace tns on tns.oid = tc.relnamespace
 join pg_catalog.pg_am am on am.oid = ic.relam
 join pg_catalog.pg_opclass opc on opc.oid = i.indclass[0]
-where am.amname = 'hnsw'
-  and (tc.relname = 'embeddings'
-    or exists (select from pg_catalog.pg_inherits inh join pg_catalog.pg_class p on p.oid = inh.inhparent
-               where inh.inhrelid = tc.oid and p.relname = 'meaning_vectors'))
+cross join lateral (select exists (select from pg_catalog.pg_inherits inh join pg_catalog.pg_class p on p.oid = inh.inhparent
+                                   where inh.inhrelid = tc.oid and p.relname = 'meaning_vectors') as meaning) m
+where am.amname = 'hnsw' and (tc.relname = 'embeddings' or m.meaning)
 order by 1`
 
 // hnswDistinctSQL is the count of the distinct values index ix holds: its key expression over its
@@ -133,7 +137,7 @@ func countHNSWIndexes(ctx context.Context, conn *pgx.Conn) (string, []hnswIndexC
 	indexes := []hnswIndexCount{}
 	for rows.Next() {
 		var ix hnswIndexCount
-		if err := rows.Scan(&ix.Name, &ix.Table, &ix.Opclass, &ix.Key, &ix.Predicate, &ix.Normalized, &ix.Bytes); err != nil {
+		if err := rows.Scan(&ix.Name, &ix.Table, &ix.Opclass, &ix.Key, &ix.Predicate, &ix.Normalized, &ix.Meaning, &ix.Bytes); err != nil {
 			rows.Close()
 			return "", nil, err
 		}
@@ -154,11 +158,12 @@ func countHNSWIndexes(ctx context.Context, conn *pgx.Conn) (string, []hnswIndexC
 }
 
 // compareHNSWCounts holds each index of earlier, read from path, to nine tenths of now's multiple
-// over earlier's times its bytes and its distinct values there. An index of at least
+// over earlier's times its bytes and its distinct values there. A meaning graph of at least
 // hnswGateDistinct distinct values there is gated: each value below the factor refuses the copy, as
-// does the index's absence now. A smaller index is compared and recorded, ungated, and refuses
-// nothing. The rule is held in whole numbers (now × 10 × earlier's multiple against 9 × now's
-// multiple × earlier), so a value at the factor exactly passes.
+// does the index's absence now. A smaller meaning graph and every index of embeddings are compared
+// and recorded, ungated, and refuse nothing. The rule is held in whole numbers (now × 10 ×
+// earlier's multiple against 9 × now's multiple × earlier), so a value at the factor exactly
+// passes.
 func compareHNSWCounts(earlier, now hnswCountOut, path string) (hnswCompare, error) {
 	current := make(map[string]hnswIndexCount, len(now.Indexes))
 	for _, ix := range now.Indexes {
@@ -169,8 +174,11 @@ func compareHNSWCounts(earlier, now hnswCountOut, path string) (hnswCompare, err
 	var refused []string
 	for _, was := range earlier.Indexes {
 		ix, found := current[was.Name]
-		gated, ungated := was.Distinct >= hnswGateDistinct, ""
-		if !gated {
+		gated, ungated := was.Meaning && was.Distinct >= hnswGateDistinct, ""
+		switch {
+		case !was.Meaning:
+			ungated = "not a meaning graph (no partition of meaning_vectors): its readings are posted ungated"
+		case !gated:
 			ungated = fmt.Sprintf("fewer than %d distinct values at multiple %d", hnswGateDistinct, earlier.Multiple)
 		}
 		if !found && gated {
@@ -205,7 +213,7 @@ func runHNSWCount(args []string) error {
 	pgFile := fs.String("pg-file", "", "file holding the database's Postgres URL, so no password reaches the command line; its login reads the catalogue and the indexed tables (required)")
 	multiple := fs.Int("multiple", 0, "the copy's multiple, recorded in the file (required, at least 1)")
 	out := fs.String("out", "", "where the JSON is written (required)")
-	compare := fs.String("compare", "", "an earlier hnsw-count file, normally at multiple 1: an index of at least 1000 distinct values there whose bytes or distinct values are below nine tenths of this -multiple over that file's multiple times its own there, or that is no longer found, is refused, after the file is written with the comparison; a smaller index is compared and recorded, ungated (default: none)")
+	compare := fs.String("compare", "", "an earlier hnsw-count file, normally at multiple 1: a meaning graph (an index on a partition of meaning_vectors) of at least 1000 distinct values there whose bytes or distinct values are below nine tenths of this -multiple over that file's multiple times its own there, or that is no longer found, is refused, after the file is written with the comparison; a smaller meaning graph and every index of embeddings are compared and recorded, ungated (default: none)")
 	fs.Usage = func() {
 		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen hnsw-count -pg-file <path> -multiple <n> -out <file> [-compare <earlier file>]")
 		_, _ = fmt.Fprintln(fs.Output(), "Reads each HNSW index of the table embeddings and of each partition of meaning_vectors (any schema):")
@@ -219,16 +227,17 @@ func runHNSWCount(args []string) error {
 		_, _ = fmt.Fprintln(fs.Output(), "index skips it. Each index's file entry holds the exact statement it was counted with.")
 		_, _ = fmt.Fprintln(fs.Output(), "With -compare it holds each index to the factor times its bytes and its distinct values in the earlier")
 		_, _ = fmt.Fprintln(fs.Output(), "file: the factor is nine tenths of this -multiple over the earlier file's multiple (9 at 10 against 1,")
-		_, _ = fmt.Fprintln(fs.Output(), "6.3 at 7). An index of at least 1000 distinct values in the earlier file is gated: it exits 1 where")
-		_, _ = fmt.Fprintln(fs.Output(), "such an index's value is below the factor times its own, or the index is gone, naming each index,")
-		_, _ = fmt.Fprintln(fs.Output(), "each value and its basis. An index of fewer is compared and recorded with gated false and why, and")
-		_, _ = fmt.Fprintln(fs.Output(), "never refuses the copy.")
+		_, _ = fmt.Fprintln(fs.Output(), "6.3 at 7). A meaning graph, an index on a partition of meaning_vectors, of at least 1000 distinct values")
+		_, _ = fmt.Fprintln(fs.Output(), "in the earlier file is gated: it exits 1 where such a graph's value is below the factor times its own,")
+		_, _ = fmt.Fprintln(fs.Output(), "or the graph is gone, naming each graph, each value and its basis. A meaning graph of fewer, and every")
+		_, _ = fmt.Fprintln(fs.Output(), "index of embeddings, is compared and recorded with gated false and why, and never refuses the copy.")
 		_, _ = fmt.Fprintln(fs.Output(), `
 The file's fields:
   at, multiple, database, indexes and, with -compare, compare.
   Each indexes entry has name and table (schema-qualified), opclass, key, predicate ("" for
-  none), normalized (whether the key is counted as l2_normalize(key)), bytes, distinct and sql,
-  the statement distinct was counted with.
+  none), normalized (whether the key is counted as l2_normalize(key)), meaning (whether it is
+  an index on a partition of meaning_vectors), bytes, distinct and sql, the statement distinct
+  was counted with.
   compare has file, factor and indexes, an entry for each index and basis ("bytes" or
   "distinct"), each with name, basis, earlier, now (null for an index no longer found), passed,
   gated and, where not gated, ungated (why).`)
@@ -302,7 +311,6 @@ The file's fields:
 	return refused
 }
 
-// shownCount is *n, or "none" for nil.
 func shownCount(n *int64) string {
 	if n == nil {
 		return "none"

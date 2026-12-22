@@ -6,8 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"math"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -32,31 +35,48 @@ const (
 )
 
 // shapeRunKind is what a run is to the campaign: a shape's first run on its copy, its second, a run
-// of the base's build beside the shapes (control), a run again of a shape (rerun) or a run of the
-// next tier (ladder).
+// of the base's build beside the shapes (control), a run of the head with a 2 s delay on the search
+// route beside them (control-delay), a run again of a shape (rerun) or a run of the next tier
+// (ladder).
 type shapeRunKind string
 
 const (
-	shapeKindFirst   shapeRunKind = "first"
-	shapeKindSecond  shapeRunKind = "second"
-	shapeKindControl shapeRunKind = "control"
-	shapeKindRerun   shapeRunKind = "rerun"
-	shapeKindLadder  shapeRunKind = "ladder"
+	shapeKindFirst        shapeRunKind = "first"
+	shapeKindSecond       shapeRunKind = "second"
+	shapeKindControl      shapeRunKind = "control"
+	shapeKindControlDelay shapeRunKind = "control-delay"
+	shapeKindRerun        shapeRunKind = "rerun"
+	shapeKindLadder       shapeRunKind = "ladder"
 )
 
-var shapeRunKinds = []shapeRunKind{shapeKindFirst, shapeKindSecond, shapeKindControl, shapeKindRerun, shapeKindLadder}
+var shapeRunKinds = []shapeRunKind{shapeKindFirst, shapeKindSecond, shapeKindControl, shapeKindControlDelay, shapeKindRerun, shapeKindLadder}
 
-// shapeRunRecord is run.json, cluster.sh shape's record of a run for the campaign's late-run rule:
-// the snapshot of the dump its copy was made from, the prepared copy, the copy's wave the run was
-// in (1 for the first), its kind, and when its measured replay started, null where it replayed
-// nothing.
+// control is whether a run of the kind is one of the controls, which count in no shape.
+func (k shapeRunKind) control() bool { return k == shapeKindControl || k == shapeKindControlDelay }
+
+// shapeRunRecord is run.json, cluster.sh shape's record of a run: the snapshot of the dump its copy
+// was made from, the prepared copy, the copy's wave the run was in (1 for the first), its kind, the
+// meaning layout of its copy (A or A'), when its measured replay started (null where it replayed
+// nothing), the server build's and the harness's commits, and the Dispatch fleet it ran, which the
+// report carries as written.
 type shapeRunRecord struct {
-	DumpSnapshot time.Time    `json:"dump_snapshot"`
-	Copy         string       `json:"copy"`
-	Wave         int          `json:"wave"`
-	Kind         shapeRunKind `json:"kind"`
-	ReplayStart  *time.Time   `json:"replay_start"`
+	DumpSnapshot  time.Time       `json:"dump_snapshot"`
+	Copy          string          `json:"copy"`
+	Wave          int             `json:"wave"`
+	Kind          shapeRunKind    `json:"kind"`
+	Layout        string          `json:"layout"`
+	ReplayStart   *time.Time      `json:"replay_start"`
+	ServerCommit  string          `json:"server_commit"`
+	HarnessCommit string          `json:"harness_commit"`
+	Fleet         json.RawMessage `json:"fleet,omitempty"`
 }
+
+// The meaning layouts a run's copy holds: A, as the search build delivers it, and A', the full
+// vector in the row.
+const (
+	layoutA      = "A"
+	layoutAPrime = "A'"
+)
 
 func (r shapeRunRecord) check() error {
 	switch {
@@ -67,14 +87,19 @@ func (r shapeRunRecord) check() error {
 	case r.Wave < 1:
 		return fmt.Errorf("%s's wave %d is not one of the copy's waves, numbered from 1", shapeRunRecordFile, r.Wave)
 	case !slices.Contains(shapeRunKinds, r.Kind):
-		return fmt.Errorf("%s's kind %q is not first, second, control, rerun or ladder", shapeRunRecordFile, r.Kind)
+		return fmt.Errorf("%s's kind %q is not first, second, control, control-delay, rerun or ladder", shapeRunRecordFile, r.Kind)
+	case r.Layout != layoutA && r.Layout != layoutAPrime:
+		return fmt.Errorf("%s's layout %q is not %s or %s", shapeRunRecordFile, r.Layout, layoutA, layoutAPrime)
 	}
 	return nil
 }
 
 // shapeNextDumpRun is a run the next dump owes, by shape (or control) and kind: a late run's, with
 // its directory, or a planned run's that had no place (no directory, kind where the plan gave one).
-// DumpSnapshot is the dump it was owed on, WaitingSince the dump it has waited since.
+// DumpSnapshot is the dump it was owed on, WaitingSince the dump it has waited since; HeldRuling is
+// "first" for a held shape the ruling made pending again, whose runs go first on the next dump.
+// Steps, on a run owed for readings a run lost, are the only steps it runs: 1, 2 and each lost
+// prewarm step by the id cluster.sh gives it.
 type shapeNextDumpRun struct {
 	Shape        string       `json:"shape"`
 	Kind         shapeRunKind `json:"kind"`
@@ -82,11 +107,14 @@ type shapeNextDumpRun struct {
 	DumpSnapshot time.Time    `json:"dump_snapshot"`
 	WaitingSince time.Time    `json:"waiting_since"`
 	Reason       string       `json:"reason"`
+	HeldRuling   string       `json:"held_ruling,omitempty"`
+	Steps        []string     `json:"steps,omitempty"`
 }
 
 // shapePrepared is the part of cluster.sh prepare's prepare.json (-prepared) the late-run rule
-// reads: the dump's snapshot, the prepared copy's instance, whose name is the copy a run.json names,
-// and when the copy was frozen and counted, after which the first wave's clones are made.
+// reads, of a dump's prepared copy, the one the neighbour databases are made on and the only copy
+// the window concerns: the dump's snapshot, the copy's instance, whose name is the copy a run.json
+// names, and when the copy was frozen and counted, after which the first wave's clones are made.
 type shapePrepared struct {
 	Snapshot time.Time `json:"snapshot"`
 	Instance struct {
@@ -94,10 +122,6 @@ type shapePrepared struct {
 	} `json:"instance"`
 	FrozenAt time.Time `json:"frozen_at"`
 }
-
-// late is whether the copy was frozen and counted after the dump turned 24 hours old, too late for
-// the first wave's clones to start a replay.
-func (p shapePrepared) late() bool { return p.FrozenAt.After(p.Snapshot.Add(dumpReplayWithin)) }
 
 // shapeCopyLate is a prepared copy frozen and counted too late on its dump.
 type shapeCopyLate struct {
@@ -145,24 +169,352 @@ type shapeNextDumpRoute struct {
 
 const shapeRouteRestore = "restore"
 
-// shapeControl is a control run, the base's build beside the shapes, which counts in no shape.
-type shapeControl struct {
-	Name      string          `json:"name"`
-	Dir       string          `json:"dir"`
-	Record    shapeRunRecord  `json:"run"`
-	Late      bool            `json:"late"`
-	LateRule  string          `json:"late_rule,omitempty"`
-	StillCold *shapeStillCold `json:"still_cold,omitempty"`
+// shapeRecall is one copy's recall check (-recall COPY=FILE): cluster.sh recall's recall.json, run
+// on the instance of the copy's first run to reach its restart window, with the server commit it
+// ran on and that commit's depths, as the campaign records them. Host and DumpSnapshot are the
+// hosting run's directory and dump: the run whose instance the check read. Outcome is the record's
+// own: pass, miss, no result (any other end without a pass, a non-zero exit with no readings
+// included), control_never_falls (its control never fell below the floor) or invalid (the check
+// itself was invalid); Readings, Controls and OutputTail are its posted readings, controls and
+// output, as written, and EndedAt orders a copy's records on one dump. Fault, which the campaign
+// writes, is campaign_input on an exit that names one of the campaign's inputs; Verdict is the
+// check's own verdict, and DecidedBy the reference of the check owner's ruling that makes a
+// no_proof a pass.
+type shapeRecall struct {
+	Copy          string          `json:"copy"`
+	Host          string          `json:"host"`
+	DumpSnapshot  time.Time       `json:"dump_snapshot"`
+	Instance      string          `json:"instance"`
+	ServerCommit  string          `json:"server_commit"`
+	Depths        json.RawMessage `json:"depths,omitempty"`
+	CommandSHA256 string          `json:"command_sha256"`
+	StartedAt     time.Time       `json:"started_at"`
+	EndedAt       time.Time       `json:"ended_at"`
+	TookS         float64         `json:"took_s"`
+	ExitStatus    *int            `json:"exit_status"`
+	Outcome       string          `json:"outcome"`
+	Verdict       string          `json:"verdict,omitempty"`
+	DecidedBy     string          `json:"decided_by,omitempty"`
+	Fault         string          `json:"fault,omitempty"`
+	Readings      json.RawMessage `json:"readings,omitempty"`
+	Controls      json.RawMessage `json:"controls,omitempty"`
+	OutputTail    []string        `json:"output_tail,omitempty"`
 }
+
+// The outcomes of a recall check.
+const (
+	shapeRecallPass              = "pass"
+	shapeRecallMiss              = "miss"
+	shapeRecallNoResult          = "no_result"
+	shapeRecallControlNeverFalls = "control_never_falls"
+	shapeRecallInvalid           = "invalid"
+)
+
+var shapeRecallOutcomes = []string{shapeRecallPass, shapeRecallMiss, shapeRecallNoResult, shapeRecallControlNeverFalls, shapeRecallInvalid}
+
+// shapeRecallFaultInput is a record's fault where the check ended on one of the campaign's own
+// inputs, and shapeRecallVerdictNoProof the check's verdict the outcome control_never_falls comes from.
+const (
+	shapeRecallFaultInput     = "campaign_input"
+	shapeRecallVerdictNoProof = "no_proof"
+)
+
+// held is whether the record holds its copy's runs on its dump: no verdict, nothing moved, no
+// rerun and no raise.
+func (r shapeRecall) held() bool {
+	return r.Outcome == shapeRecallControlNeverFalls || r.Outcome == shapeRecallInvalid || r.Fault == shapeRecallFaultInput
+}
+
+// shapeRecallArg is one -recall: the copy, as run.json names it, and its recall record.
+type shapeRecallArg struct{ copy, file string }
+
+type shapeRecallArgs []shapeRecallArg
+
+func (s *shapeRecallArgs) String() string {
+	parts := make([]string, len(*s))
+	for i, a := range *s {
+		parts[i] = a.copy + "=" + a.file
+	}
+	return strings.Join(parts, ",")
+}
+
+func (s *shapeRecallArgs) Set(v string) error {
+	copyName, file, ok := strings.Cut(v, "=")
+	if !ok || copyName == "" || file == "" {
+		return fmt.Errorf("-recall %q is not COPY=FILE", v)
+	}
+	*s = append(*s, shapeRecallArg{copy: copyName, file: file})
+	return nil
+}
+
+// shapeHostLost is a copy, as run.json names it, whose recall check on a dump has no result and no
+// run left to host it: -host-lost for a check that left no record, or a -recall whose record holds
+// no exit status.
+type shapeHostLost struct {
+	copy string
+	dump time.Time
+}
+
+type shapeHostLosts []shapeHostLost
+
+func (s *shapeHostLosts) String() string {
+	parts := make([]string, len(*s))
+	for i, h := range *s {
+		parts[i] = recallKey(h.copy, h.dump)
+	}
+	return strings.Join(parts, ",")
+}
+
+func (s *shapeHostLosts) Set(v string) error {
+	copyName, dump, ok := strings.Cut(v, "@")
+	at, err := time.Parse(time.RFC3339, dump)
+	switch {
+	case !ok || copyName == "" || err != nil:
+		return fmt.Errorf("-host-lost %q is not COPY@SNAPSHOT, the copy as run.json names it and its dump's RFC 3339 snapshot", v)
+	case slices.ContainsFunc(*s, func(h shapeHostLost) bool { return h.copy == copyName && h.dump.Equal(at) }):
+		return fmt.Errorf("-host-lost gives %s twice", v)
+	}
+	*s = append(*s, shapeHostLost{copy: copyName, dump: at})
+	return nil
+}
+
+// readRecalls reads each -recall and finds the run that hosted it among the judged runs: the run of
+// that copy whose instance the check read. A copy's latest record on a dump, by its ended_at, is
+// its check there: a check run again after an invalid one replaces it.
+func readRecalls(args shapeRecallArgs, judged []judgedRun) ([]shapeRecall, error) {
+	recalls := []shapeRecall{}
+	for _, a := range args {
+		r, _, err := readStepFile[shapeRecall](a.file, "recall check", "a recall record", false)
+		if err != nil {
+			return nil, fmt.Errorf("-recall %s=%s: %w", a.copy, a.file, err)
+		}
+		if r.Instance == "" || r.ServerCommit == "" {
+			return nil, fmt.Errorf("-recall %s=%s needs instance and server_commit: recall.json's fields with the server commit the check ran on", a.copy, a.file)
+		}
+		var hosts []judgedRun
+		for _, j := range judged {
+			if j.run.Instance.Name == r.Instance && j.run.Record.Copy == a.copy && j.run.Record.Kind != shapeKindControl {
+				hosts = append(hosts, j)
+			}
+		}
+		switch {
+		case len(hosts) == 0:
+			return nil, fmt.Errorf("-recall %s=%s: no -run of copy %s at the head's build (any kind but the base's control) ran on instance %s: give the run that hosted the check", a.copy, a.file, a.copy, r.Instance)
+		case slices.ContainsFunc(hosts, func(j judgedRun) bool { return !j.run.Record.DumpSnapshot.Equal(hosts[0].run.Record.DumpSnapshot) }):
+			return nil, fmt.Errorf("-recall %s=%s: runs of copy %s on more than one dump ran on instance %s, so the check's dump is unknown", a.copy, a.file, a.copy, r.Instance)
+		}
+		r.Copy, r.Host, r.DumpSnapshot = a.copy, hosts[0].arg.Dir, hosts[0].run.Record.DumpSnapshot
+		switch {
+		case !slices.Contains(shapeRecallOutcomes, r.Outcome):
+			return nil, fmt.Errorf("-recall %s=%s: its outcome %q is not pass, miss, no_result, control_never_falls or invalid, recall.json's outcome", a.copy, a.file, r.Outcome)
+		case r.Fault != "" && r.Fault != shapeRecallFaultInput:
+			return nil, fmt.Errorf("-recall %s=%s: its fault %q is not %s, the campaign's", a.copy, a.file, r.Fault, shapeRecallFaultInput)
+		case r.Outcome == shapeRecallPass && r.Verdict == shapeRecallVerdictNoProof && strings.TrimSpace(r.DecidedBy) == "":
+			return nil, fmt.Errorf("-recall %s=%s: a pass whose verdict is no_proof needs decided_by, the reference of the check owner's ruling", a.copy, a.file)
+		}
+		i := slices.IndexFunc(recalls, func(o shapeRecall) bool { return o.Copy == r.Copy && o.DumpSnapshot.Equal(r.DumpSnapshot) })
+		switch {
+		case i < 0:
+			recalls = append(recalls, r)
+		case r.EndedAt.Equal(recalls[i].EndedAt):
+			return nil, fmt.Errorf("-recall gives two records of copy %s's check on dump %s ended at %s: which one is its check is unknown",
+				r.Copy, r.DumpSnapshot.UTC().Format(time.RFC3339), r.EndedAt.UTC().Format(time.RFC3339))
+		case r.EndedAt.After(recalls[i].EndedAt):
+			recalls[i] = r
+		}
+	}
+	return recalls, nil
+}
+
+// ruleRecalls applies the recall check to the runs that replayed on the dump they ran on (neither
+// late nor moved to the next dump) on the head's build: a copy restored on each dump builds its own
+// graphs, so a run waits on its own copy's check on its dump, and is void where that check missed,
+// going to the next dump, stands where it passed, is held for the architect where the check's
+// control never fell or the check was invalid, and is pending until it is in. It returns the void
+// runs, as indexes into the runs. A check with no result moved its copy's runs to the next dump
+// before this rule.
+func ruleRecalls(runs []judgedRun, recalls []shapeRecall) (voided []int) {
+	stamp := func(t time.Time) string { return t.UTC().Format(time.RFC3339) }
+	for i := range runs {
+		r := &runs[i].run
+		rec := r.Record
+		if r.Late || r.NextDump || rec.Kind == shapeKindControl {
+			continue
+		}
+		m := slices.IndexFunc(recalls, func(c shapeRecall) bool { return c.Copy == rec.Copy && c.DumpSnapshot.Equal(rec.DumpSnapshot) })
+		switch {
+		case m < 0:
+			r.Pending = fmt.Sprintf("pending: its copy %s's recall check on dump %s is not in", rec.Copy, stamp(rec.DumpSnapshot))
+		case recalls[m].held():
+			why := "ended " + recalls[m].Outcome
+			if recalls[m].Fault == shapeRecallFaultInput {
+				why = "ended on one of the campaign's inputs"
+			}
+			r.Pending = fmt.Sprintf("held: its copy %s's recall check on dump %s %s, so the copy's runs are held", rec.Copy, stamp(rec.DumpSnapshot), why)
+		case recalls[m].Outcome == shapeRecallMiss:
+			c := recalls[m]
+			r.Void, r.Passes, r.VoidClass = true, false, voidRecall
+			r.VoidReasons = append([]string{fmt.Sprintf("its copy %s's recall check on dump %s missed its floor (server commit %s)",
+				c.Copy, stamp(c.DumpSnapshot), c.ServerCommit)}, r.VoidReasons...)
+			voided = append(voided, i)
+		}
+	}
+	return voided
+}
+
+// heldChecks are the copies whose recall check's control never fell below the floor, held for the
+// architect, or whose check was invalid, held with its output for the check's owner until a later
+// record of that copy and dump replaces it; each on its dump with the shapes whose runs at the
+// head's build it served.
+func heldChecks(runs []judgedRun, recalls []shapeRecall) []shapeCopyStop {
+	held := []shapeCopyStop{}
+	for _, c := range recalls {
+		if !c.held() {
+			continue
+		}
+		dump := c.DumpSnapshot.UTC().Format(time.RFC3339)
+		h := shapeCopyStop{Copy: c.Copy, DumpSnapshots: []time.Time{c.DumpSnapshot},
+			Reason: fmt.Sprintf("its recall check on dump %s had a control that never fell below the floor (server commit %s): its runs are held, with no rerun and no raise, for the architect",
+				dump, c.ServerCommit)}
+		switch {
+		case c.Fault == shapeRecallFaultInput:
+			h.Reason = fmt.Sprintf("its recall check on dump %s ended on one of the campaign's inputs (server commit %s; its output is in recalls): its runs are held for the architect, counting toward no stop, until the input is corrected and a later check of the copy on that dump replaces it",
+				dump, c.ServerCommit)
+		case c.Outcome == shapeRecallInvalid:
+			h.Reason = fmt.Sprintf("its recall check on dump %s was invalid (server commit %s; its output is in recalls): its runs are held, with no rerun and no raise, for the check's owner, until a later check of the copy on that dump",
+				dump, c.ServerCommit)
+		}
+		for _, j := range runs {
+			if rec := j.run.Record; !rec.Kind.control() && rec.Copy == c.Copy && rec.DumpSnapshot.Equal(c.DumpSnapshot) && !slices.Contains(h.Shapes, j.arg.Name) {
+				h.Shapes = append(h.Shapes, j.arg.Name)
+			}
+		}
+		held = append(held, h)
+	}
+	return held
+}
+
+// ruleCopyStops stops the runs of each copy whose recall check had no pass, whatever its end (a
+// miss, no result, an invalid check or a control that never fell) in any mix, on two dumps in a row. A copy is known across dumps by the shapes it
+// serves, each of whose runs at the head's build waited on its check. Each stop is posted for the
+// architect; a stop of a dump's prepared copy (prepared) stops the campaign, which campaign says.
+func ruleCopyStops(runs []judgedRun, recalls []shapeRecall, dumps []time.Time, prepared []shapePrepared) (stops []shapeCopyStop, campaign []string) {
+	stamp := func(t time.Time) string { return t.UTC().Format(time.RFC3339) }
+	type noPass struct{ copy, outcome string }
+	// at[d] holds, by shape, the copy of its runs on dumps[d] whose check did not pass, and how.
+	at := make([]map[string]noPass, len(dumps))
+	for d := range at {
+		at[d] = map[string]noPass{}
+	}
+	for _, j := range runs {
+		rec := j.run.Record
+		outcome := ""
+		held := slices.IndexFunc(recalls, func(c shapeRecall) bool {
+			return c.held() && c.Fault != shapeRecallFaultInput && c.Copy == rec.Copy && c.DumpSnapshot.Equal(rec.DumpSnapshot)
+		})
+		switch {
+		case rec.Kind.control():
+			continue
+		case j.hostLost:
+			outcome = "no result"
+		case j.run.VoidClass == voidRecall:
+			outcome = "a miss"
+		case !j.run.Late && !j.run.NextDump && held >= 0:
+			outcome = recalls[held].Outcome
+		default:
+			continue
+		}
+		at[slices.IndexFunc(dumps, rec.DumpSnapshot.Equal)][j.arg.Name] = noPass{copy: rec.Copy, outcome: outcome}
+	}
+	stops = []shapeCopyStop{}
+	for d := 1; d < len(dumps); d++ {
+		for _, shape := range slices.Sorted(maps.Keys(at[d])) {
+			before, ok := at[d-1][shape]
+			if !ok {
+				continue
+			}
+			now := at[d][shape]
+			i := slices.IndexFunc(stops, func(c shapeCopyStop) bool { return c.Copy == now.copy && c.DumpSnapshots[1].Equal(dumps[d]) })
+			if i < 0 {
+				why := fmt.Sprintf("its recall check had no pass on two dumps in a row: %s on dump %s (copy %s) and %s on dump %s (copy %s)",
+					before.outcome, stamp(dumps[d-1]), before.copy, now.outcome, stamp(dumps[d]), now.copy)
+				stops = append(stops, shapeCopyStop{Copy: now.copy, DumpSnapshots: []time.Time{dumps[d-1], dumps[d]}, Reason: why + "; its runs stop, posted for the architect"})
+				i = len(stops) - 1
+				if slices.ContainsFunc(prepared, func(p shapePrepared) bool { return p.Snapshot.Equal(dumps[d]) && p.Instance.Name == now.copy }) {
+					campaign = append(campaign, fmt.Sprintf("the prepared copy %s stops: %s", now.copy, why))
+				}
+			}
+			stops[i].Shapes = append(stops[i].Shapes, shape)
+		}
+	}
+	return stops, campaign
+}
+
+// shapeControl is a control run beside the shapes, judged as any run is but counting in no shape.
+type shapeControl struct {
+	Name string `json:"name"`
+	shapeRun
+}
+
+// shapeNearMiss is a counted run's line that missed its limit by less than 10% of it.
+type shapeNearMiss struct {
+	Shape string  `json:"shape"`
+	Dir   string  `json:"dir"`
+	Line  string  `json:"line"`
+	Value float64 `json:"value"`
+	Limit float64 `json:"limit"`
+}
+
+// shapeNeighbourReached is one neighbour group of a shared run, from its neighbour-cpu.json: the CPU
+// it reached beside its target, and its block accesses against theirs.
+type shapeNeighbourReached struct {
+	Group          string  `json:"group"`
+	AchievedCPU    float64 `json:"achieved_cpu_s_per_s"`
+	TargetCPU      float64 `json:"target_cpu_s_per_s"`
+	OfTarget       float64 `json:"of_target"`
+	BlocksOfTarget float64 `json:"blocks_of_target"`
+	BlocksWithin   bool    `json:"blocks_within"`
+}
+
+// shapePrewarmRow is one prewarm step of a run, from its prewarm-<step>.json: the seconds from the
+// restart to the first connection accepted, from then until the search family's p95 was back
+// within its limit (null where it was not), and the graphs still cold at the step's end.
+type shapePrewarmRow struct {
+	Step                    string   `json:"step"`
+	RestartToReadyS         float64  `json:"restart_to_ready_s"`
+	ReadyToBackWithinLimitS *float64 `json:"ready_to_back_within_limit_s"`
+	GraphsStillCold         int      `json:"graphs_still_cold"`
+}
+
+// shapePrewarmStepFile matches prewarm-<step>.json, the step cluster.sh shape's id for it: its kind
+// (restart or stop), or KIND-N for the Nth of a kind. Each step's arm record (prewarm-arm-<step>.json)
+// and rate files (prewarm-rate.json, prewarm-rate-<step>.json) sit beside it.
+var shapePrewarmStepFile = regexp.MustCompile(`^prewarm-((?:restart|stop)(?:-[0-9]+)?)\.json$`)
 
 // shapePrewarmLogFile is the run's log of the Dispatch pods' prewarm lines, which prewarm-rate reads.
 const shapePrewarmLogFile = "prewarm-log.txt"
 
-// shapeStillCold is what a void or late run posts for the architect: graphs-warm.json's large graphs
-// not walkable, with why, and the prewarm's start and pass-end lines of its prewarm-log.txt as
-// written, the lines prewarm-rate reads; LogAbsent where the run holds no such file.
+// shapeMeasuredStep is the name of a run's measured step, whose files keep their plain names.
+const shapeMeasuredStep = "shape"
+
+// shapeStepFile is the file name as step ships it, of plain name name: the measured step's (or no
+// step's) is name itself, a later step's carries -<step> before the extension, a prewarm step's
+// its id.
+func shapeStepFile(name, step string) string {
+	if step == "" || step == shapeMeasuredStep {
+		return name
+	}
+	ext := filepath.Ext(name)
+	return strings.TrimSuffix(name, ext) + "-" + strings.TrimPrefix(step, "prewarm-") + ext
+}
+
+// shapeStillCold is what a void or late run posts for the architect, from the files of the step
+// that was void or late: its graphs-warm's large graphs not walkable, with why, and the prewarm's
+// start and pass-end lines of its prewarm log (Log) as written, the lines prewarm-rate reads;
+// LogAbsent where the run holds no such file.
 type shapeStillCold struct {
 	Graphs    []shapeColdGraph `json:"graphs"`
+	Log       string           `json:"log"`
 	PassLines []string         `json:"pass_lines"`
 	LogAbsent bool             `json:"log_absent"`
 }
@@ -178,12 +530,14 @@ type shapeColdGraph struct {
 const shapeGraphsWaitLate = "late"
 
 // shapeGraphsWarm is the part of graph-walkable -wait's output the report reads: walkable_at is
-// null where the wait gave up, and each graph above the exact-read bound says whether a search
-// may walk it, and why not.
+// null where the wait gave up, the last reading's time and the server's start, and each graph
+// above the exact-read bound says whether a search may walk it, and why not.
 type shapeGraphsWarm struct {
-	WalkableAt *string `json:"walkable_at"`
-	GaveUp     string  `json:"gave_up"`
-	Graphs     []struct {
+	WalkableAt    *string    `json:"walkable_at"`
+	GaveUp        string     `json:"gave_up"`
+	ReadAt        *time.Time `json:"read_at"`
+	ServerStarted *time.Time `json:"server_started"`
+	Graphs        []struct {
 		Graph    string `json:"graph"`
 		Large    bool   `json:"large"`
 		Walkable bool   `json:"walkable"`
@@ -247,22 +601,25 @@ func (s *shapeRunArgs) Set(v string) error {
 	return nil
 }
 
-// shapeInstance is the part of the scratch tool's instance line the report names. The tool may copy
-// the disk size as Cloud SQL's API writes an int64, a string, or as a number, and json.Number takes
+// shapeInstance is the part of the scratch tool's instance line the report reads. The tool may copy
+// a whole number as Cloud SQL's API writes an int64, a string, or as a number, and json.Number takes
 // either.
 type shapeInstance struct {
-	Name             string      `json:"name"`
-	Zone             string      `json:"zone"`
-	Tier             string      `json:"tier"`
-	Edition          string      `json:"edition"`
-	AvailabilityType string      `json:"availabilityType"`
-	DataDiskType     string      `json:"dataDiskType"`
-	DataDiskSizeGb   json.Number `json:"dataDiskSizeGb"`
-	DataCacheEnabled bool        `json:"dataCacheEnabled"`
+	Name                          string      `json:"name"`
+	Zone                          string      `json:"zone"`
+	Tier                          string      `json:"tier"`
+	Edition                       string      `json:"edition"`
+	AvailabilityType              string      `json:"availabilityType"`
+	DataDiskType                  string      `json:"dataDiskType"`
+	DataDiskSizeGb                json.Number `json:"dataDiskSizeGb"`
+	DataDiskProvisionedIops       json.Number `json:"dataDiskProvisionedIops,omitempty"`
+	DataDiskProvisionedThroughput json.Number `json:"dataDiskProvisionedThroughput,omitempty"`
+	DataCacheEnabled              bool        `json:"dataCacheEnabled"`
 }
 
-// shapePrice is the part of shape-price's output the choice reads.
+// shapePrice is the part of shape-price's output the choice reads, and the output as written.
 type shapePrice struct {
+	record     json.RawMessage
 	MonthlyUSD struct {
 		Zonal    struct{ Total float64 } `json:"zonal"`
 		Regional struct{ Total float64 } `json:"regional"`
@@ -278,120 +635,232 @@ type shapeLine struct {
 }
 
 // shapeRun is one judged run of a shape, with its run.json. A void run counts for nothing, and
-// VoidClass says why: a Dispatch server's CPU, the stub embedder's draws, a search answered without
-// a warm meaning graph, no void line, or a run short of ten times. A late run, whose graph wait
-// passed the dump's 24 hours, replayed nothing and counts for nothing either, nor does a run that
-// goes to the next dump (NextDump); LateRule is what the campaign's late-run rule made of it. A
-// counted run passes when its database CPU lines and its search lines pass and its case holds.
+// VoidClass says why. A late run, whose graph wait passed the dump's 24 hours, replayed nothing and
+// counts for nothing either, nor does a run that goes to the next dump (NextDump), one of another
+// server commit than the campaign's (NotCounted says so) or one whose copy's recall check has not
+// passed on its server commit yet (Pending says so); LateRule is what the campaign's late-run
+// rule made of it. A counted run passes when its database CPU lines and its search lines pass and
+// its case holds. Neighbour and Prewarm carry its neighbour-cpu.json and prewarm-<step>.json. A
+// run whose Job ended after its step 2 (JobEnded says why) keeps its verdict, and Lost names the
+// readings it did not ship; the result reads them from ReadFrom, the later run of its shape and
+// kind that shipped them, whose ForLost names the run it was owed for.
 type shapeRun struct {
-	Dir         string             `json:"dir"`
-	Record      shapeRunRecord     `json:"run"`
-	Instance    shapeInstance      `json:"instance"`
-	Late        bool               `json:"late"`
-	NextDump    bool               `json:"next_dump"`
-	LateRule    string             `json:"late_rule,omitempty"`
-	Void        bool               `json:"void"`
-	VoidClass   string             `json:"void_class,omitempty"`
-	VoidReasons []string           `json:"void_reasons,omitempty"`
-	CPU         bool               `json:"cpu"`
-	Search      bool               `json:"search"`
-	Passes      bool               `json:"passes"`
-	Reasons     []string           `json:"reasons,omitempty"`
-	Lines       []shapeLine        `json:"lines"`
-	Readings    map[string]float64 `json:"readings"`
-	StillCold   *shapeStillCold    `json:"still_cold,omitempty"`
+	Dir         string                  `json:"dir"`
+	Record      shapeRunRecord          `json:"run"`
+	Instance    shapeInstance           `json:"instance"`
+	Late        bool                    `json:"late"`
+	NextDump    bool                    `json:"next_dump"`
+	LateRule    string                  `json:"late_rule,omitempty"`
+	PrewarmRanS *float64                `json:"prewarm_ran_s,omitempty"`
+	NotCounted  string                  `json:"not_counted,omitempty"`
+	Pending     string                  `json:"pending,omitempty"`
+	Void        bool                    `json:"void"`
+	VoidClass   string                  `json:"void_class,omitempty"`
+	VoidReasons []string                `json:"void_reasons,omitempty"`
+	CPU         bool                    `json:"cpu"`
+	Search      bool                    `json:"search"`
+	Passes      bool                    `json:"passes"`
+	Reasons     []string                `json:"reasons,omitempty"`
+	Lines       []shapeLine             `json:"lines"`
+	Readings    map[string]float64      `json:"readings"`
+	Neighbour   []shapeNeighbourReached `json:"neighbour,omitempty"`
+	Prewarm     []shapePrewarmRow       `json:"prewarm,omitempty"`
+	StillCold   *shapeStillCold         `json:"still_cold,omitempty"`
+	JobEnded    string                  `json:"job_ended,omitempty"`
+	Lost        []string                `json:"lost,omitempty"`
+	ReadFrom    string                  `json:"read_from,omitempty"`
+	ForLost     string                  `json:"for_lost,omitempty"`
+	env         map[string]string
+	// owesLost is a run whose lost readings no later run of its shape and kind shipped yet.
+	owesLost bool
 }
 
 // The classes of a void run.
 const (
-	voidServerCPU   = "server_cpu"
-	voidEmbedder    = "embedder"
-	voidColdGraph   = "cold_meaning_graph"
-	voidNoVoidLines = "no_void_lines"
-	voidShort       = "short_of_ten_times"
+	voidServerCPU       = "server_cpu"
+	voidEmbedder        = "embedder"
+	voidColdGraph       = "cold_meaning_graph"
+	voidNoVoidLines     = "no_void_lines"
+	voidShort           = "short_of_ten_times"
+	voidNeighbourShort  = "neighbour_short"
+	voidDumpAge         = "dump_age"
+	voidInstanceDiffers = "instance_differs"
+	voidRecall          = "recall"
 )
 
 // shapeResult is one shape in shapes.json, with its runs in the order given. A shape alone's prices
-// include ExtrasRegionalUSD and ExtrasZonalUSD, the instances its neighbours would take. Stopped
-// says why the shape runs no more: an operator's -stopped, the late-run rule, a second run void for
-// a server's CPU (the first such void reruns on a larger fleet), or two runs in a row void for the
-// same other reason.
-// Out is a shape with a failing counted run or a stop; Eligible one that is not out and has at
-// least shapePassingRuns passing counted runs.
+// include ExtrasRegionalUSD and ExtrasZonalUSD, the instances its neighbours would take, and
+// PriceRecord is its first run's price.json as written, and Layout the meaning layout its runs ran.
+// Stopped says why the shape runs no more: an operator's -stopped, the late-run rule's hold (Held:
+// late on two dumps in a row, with the database owner's ruling on it, HeldRuling, where given), a
+// second run void for a server's CPU (the first such void reruns on a larger fleet), or two runs in
+// a row void for the same other reason; StopResolution is the stop's posted resolution, without
+// which the shape's case waits for the architect: a rerun counted after a void stop (which then no
+// longer stops it), the database owner's ruling on a hold, or its spec text (-stop-resolution).
+// CPUP95 is the highest database CPU p95 of its counted runs, which orders shapes at one price. Out
+// is a shape with a failing counted run or a stop; Eligible one that is not out and has at least
+// shapePassingRuns passing counted runs. Taken is the shape the database owner takes, whose runs
+// are the layout and search-load runs. Notes are the table's words for the shape's row.
 type shapeResult struct {
-	Name              string     `json:"name"`
-	Case              shapeCase  `json:"case"`
-	Tier              string     `json:"tier"`
-	PriceRegionalUSD  float64    `json:"price_regional_usd_month"`
-	PriceZonalUSD     float64    `json:"price_zonal_usd_month"`
-	ExtrasRegionalUSD float64    `json:"extras_regional_usd_month,omitempty"`
-	ExtrasZonalUSD    float64    `json:"extras_zonal_usd_month,omitempty"`
-	Runs              []shapeRun `json:"runs"`
-	CountedPasses     int        `json:"counted_passes"`
-	CountedFails      int        `json:"counted_fails"`
-	Stopped           string     `json:"stopped,omitempty"`
-	Out               bool       `json:"out"`
-	Eligible          bool       `json:"eligible"`
+	Name              string           `json:"name"`
+	Case              shapeCase        `json:"case"`
+	Tier              string           `json:"tier"`
+	Layout            string           `json:"layout"`
+	PriceRegionalUSD  float64          `json:"price_regional_usd_month"`
+	PriceZonalUSD     float64          `json:"price_zonal_usd_month"`
+	ExtrasRegionalUSD float64          `json:"extras_regional_usd_month,omitempty"`
+	ExtrasZonalUSD    float64          `json:"extras_zonal_usd_month,omitempty"`
+	PriceRecord       json.RawMessage  `json:"price_record,omitempty"`
+	Runs              []shapeRun       `json:"runs"`
+	CountedPasses     int              `json:"counted_passes"`
+	CountedFails      int              `json:"counted_fails"`
+	CPUP95            *float64         `json:"cpu_p95"`
+	Stopped           string           `json:"stopped,omitempty"`
+	Held              bool             `json:"held,omitempty"`
+	HeldRuling        *shapeHeldRuling `json:"held_ruling,omitempty"`
+	StopResolution    string           `json:"stop_resolution,omitempty"`
+	Out               bool             `json:"out"`
+	Eligible          bool             `json:"eligible"`
+	Taken             bool             `json:"taken,omitempty"`
+	Notes             []string         `json:"notes,omitempty"`
 }
 
-// shapesSummary is shapes.json. Named is the cheapest eligible shape once no shape that costs no
-// more can still be named. Waiting are the shapes, cheapest first, that are neither out nor eligible
-// and cost no more than the cheapest eligible shape (every such shape, where none is eligible).
-// NextDump are the runs the next dump owes; the next wave of this dump runs none of their shapes.
-// NextDumpRoutes are the shapes a derive's moved copy (-derived) serves whose move finished too late
-// or whose run on it was late, which the next dump restores straight onto the move's disk type.
-// Rerun are the other shapes not out with no counted run, which always run again; SecondRuns are
-// the other waiting shapes with a passing counted run, each owed its next run; SecondRunAsked are
-// the shapes whose second run was asked for outside that price rule (-second-run). Where nothing is
-// named or waiting: LadderNext when every shape has a failing counted run, so the next wave adds
-// the next tier; else StoppedOut names the shapes that only a stop took out, and the campaign stops
-// there. CopiesLate are the prepared copies frozen and counted too late (-prepared), and
-// WindowsLate the dumps whose window was late; CampaignStopped says why one of those stopped the
-// campaign, and then nothing is named and nothing runs next.
+// shapeCaseResult is one case's decision, made within the case: Named is its cheapest eligible
+// shape once none of its shapes that costs no more can still be named, and Waiting those shapes.
+// Where nothing is named or waiting: LadderNext when every shape of the case has failed (a first or
+// second run failed) or has a resolved stop, so the next wave adds LadderTier, the first of the
+// case's ladder no run of the case has used, as the run LadderName; where the ladder is spent, no
+// candidate of the case meets the limits (NoCandidate) and WhyNone says the case names none.
+// StoppedOut names the case's stopped or held shapes whose stop has no posted resolution, and
+// Blocked says why they make the case name nothing and add no tier: it waits for the architect
+// while the other case goes on.
+type shapeCaseResult struct {
+	Case        shapeCase `json:"case"`
+	Named       *string   `json:"named"`
+	WhyNone     *string   `json:"why_none"`
+	Waiting     []string  `json:"waiting,omitempty"`
+	LadderNext  bool      `json:"ladder_next,omitempty"`
+	LadderTier  *string   `json:"ladder_tier"`
+	LadderName  *string   `json:"ladder_name"`
+	NoCandidate bool      `json:"no_candidate,omitempty"`
+	StoppedOut  []string  `json:"stopped_out,omitempty"`
+	Blocked     *string   `json:"blocked"`
+}
+
+// shapesSummary is shapes.json. Cases are the shared case's and the alone case's decisions, each
+// made within its case, and Named the cheaper of their named shapes once every case has named one
+// or none; NamedLayout is the meaning layout the named shape's runs ran, and Taken the shape the
+// database owner takes, whose runs are the layout and search-load runs: -taken, or else the named
+// shape; TakeAgain says why the owner takes a shape again: the shape it took had a counted second
+// run fail, or is stopped. Waiting are the shapes, cheapest first, that are neither out nor
+// eligible and cost no more than their case's cheapest eligible shape (every such shape, where none
+// is eligible); Pending are the shapes not out with a run that waits on its copy's recall check,
+// which run nothing more until it is in. NextDump are the runs the next dump owes; the next wave of
+// this dump runs none of their shapes.
+// NextDumpRoutes are the shapes a derive's moved copy (-derived) serves whose move finished too
+// late or whose run on it was late, which the next dump restores straight onto the move's disk
+// type. Rerun are the other shapes not out with no counted run, which always run again; SecondRuns
+// are the shapes owed their next run: each case's cheapest first-run pass and each later pass's
+// own; SecondRunAsked are the shapes whose second
+// run was asked for outside that price rule (-second-run). CopiesLate are the prepared copies
+// frozen and counted too late (-prepared), and WindowsLate the dumps whose window was late;
+// Recalls are the copies' recall checks (-recall), CopiesStopped the copies whose check had no
+// pass on two dumps in a row, and CopiesHeldCheck those whose check's control never fell below the
+// floor, whose shapes run no more until the architect's answer;
+// CampaignStopped says why the window rule, the
+// recall checks or every case naming none stopped the campaign, and then nothing is named and
+// nothing runs next (a case whose tier a stop blocks waits instead). NearMisses are the counted
+// runs' lines that missed their limit by less than 10%, and Limits the limits this judgement took
+// in place of the stored ones.
 type shapesSummary struct {
 	Rule            string               `json:"rule"`
+	Limits          map[string]float64   `json:"limits,omitempty"`
 	Shapes          []shapeResult        `json:"shapes"`
 	Controls        []shapeControl       `json:"controls,omitempty"`
+	Cases           []shapeCaseResult    `json:"cases"`
 	Named           *string              `json:"named"`
+	NamedLayout     *string              `json:"named_layout"`
+	Taken           *string              `json:"taken"`
+	TakeAgain       *string              `json:"take_again"`
 	Waiting         []string             `json:"waiting,omitempty"`
+	Pending         []string             `json:"pending,omitempty"`
 	Rerun           []string             `json:"rerun,omitempty"`
 	SecondRuns      []string             `json:"second_runs,omitempty"`
 	SecondRunAsked  []string             `json:"second_run_asked,omitempty"`
-	LadderNext      bool                 `json:"ladder_next,omitempty"`
-	StoppedOut      []string             `json:"stopped_out,omitempty"`
+	NearMisses      []shapeNearMiss      `json:"near_misses"`
 	NextDump        []shapeNextDumpRun   `json:"next_dump"`
 	NextDumpRoutes  []shapeNextDumpRoute `json:"next_dump_routes"`
 	CopiesLate      []shapeCopyLate      `json:"copies_late"`
 	WindowsLate     []shapeWindowLate    `json:"windows_late"`
+	Recalls         []shapeRecall        `json:"recalls"`
+	CopiesStopped   []shapeCopyStop      `json:"copies_stopped"`
+	CopiesHeldCheck []shapeCopyStop      `json:"copies_held_check"`
+	RecallNotGating bool                 `json:"recall_not_gating,omitempty"`
 	CampaignStopped *string              `json:"campaign_stopped"`
 }
 
-const shapesRule = "a run is void when a void.* line does not pass or the report holds none, or when a gated run.* or load.* line " +
-	"does not pass (it is no run at ten times) and no CPU or search line fails, a short run that already misses a limit failing; " +
-	"a counted run passes when both database CPU lines pass (db.cpu.p95_1m at most 0.65, db.cpu.max_1m at most 0.85), every gated " +
-	"search line passes (the search family's lines and the route lines of search routes) and its case holds (a shared shape's run " +
-	"recorded its neighbour load, a shape alone's recorded none); a late run (its graph wait passed the dump's 24 hours) counts " +
-	"for nothing; a late copy or move whose runs are all one shape's counts against that shape; a dump's window is late when a " +
-	"copy prepared from it that serves more than one shape was frozen and counted past its 24 hours, or when every run of its " +
-	"first wave that waits for a prewarm (any but a control), of a shape not counted late on the dump before, is late, and then " +
-	"the campaign stops on the campaign's first dump or where the dump before was window-late too, and otherwise every run of " +
-	"the dump goes to the next dump, counting for nothing and against no shape; a planned run with no place in time and no run " +
-	"goes to the next dump against no shape; every other late run goes to the next dump and counts against its shape, and one " +
-	"of a shape a derive's moved copy serves gets a restore straight onto the move's disk type there, as does every shape of a " +
-	"move that finished past the 24 hours; a shape counted late on two dumps in a row stops; a control run counts in no shape; " +
-	"a shape is out with a failing counted run or a stop (an operator's, the late-run rule's, " +
-	"a second run void for a Dispatch server's CPU, or two runs in a row void for reasons other than a server's CPU), and eligible " +
-	"when not out with two passing counted runs; a shape with no counted run always runs again (on the next dump where that dump " +
-	"owes it a run), a second run goes only to a shape " +
-	"that costs no more than the cheapest eligible one (or one asked for), and the cheapest eligible shape by regional monthly price " +
-	"is named once none of those remains; with nothing named or left, the next tier comes only when every shape failed a counted run"
-
-// shapeReadingIDs are the ungated lines the summary carries beside the verdict, for the storage
-// choice the shapes inform.
-var shapeReadingIDs = []string{
-	"db.io.read_ms_mean", "db.disk.read_iops.mean", "db.disk.read_iops.max_1m", "db.hot_set.bytes",
-	"db.memory.quota", "db.memory.total_usage_max", "db.data_cache.hit_ratio", "db.data_cache.bytes_used_max",
+// shapeCopyStop is a copy whose recall check had no pass on two dumps in a row: the later dump's
+// copy, the shapes whose runs it served, which run no more (no shape stop and no hold), the two
+// dumps, and why, posted for the architect.
+type shapeCopyStop struct {
+	Copy          string      `json:"copy"`
+	Shapes        []string    `json:"shapes"`
+	DumpSnapshots []time.Time `json:"dump_snapshots"`
+	Reason        string      `json:"reason"`
 }
+
+const shapesRule = "a run is void when its replay started more than 24 hours after its dump's snapshot, when a void.* line does not " +
+	"pass or the report holds none, when its instance differs from its shape in the shape table, or when it is short (a gated run.* " +
+	"or load.* line does not pass, or a shared run's neighbour load sent under 0.95 of its calibrated schedule) and no CPU or search " +
+	"line fails, a short run that already misses a limit failing; a counted run passes when both database CPU lines pass " +
+	"(db.cpu.p95_1m at most 0.65, db.cpu.max_1m at most 0.85), every gated search line passes (the search family's lines and the " +
+	"route lines of search routes) and its case holds (a shared shape's run recorded its neighbour load, a shape alone's recorded " +
+	"none); a shape's runs count together only on the campaign's server commit; a run of the head's build stands only once its " +
+	"copy's recall check on its dump passed, and is pending until then, and a check that missed voids every run of its copy on " +
+	"that dump, each going to the next dump and counting toward no shape's stop; a check with no result and no run left to host " +
+	"it moves its copy's runs on that dump to the next dump, late for want of a place, counting toward no stop and no hold; no " +
+	"pass on two dumps in a row, whatever its end (a miss, no result, an invalid check or a control that never fell) in any mix, stops that copy's runs for the architect, no shape stop and no " +
+	"hold, and of the prepared copy stops the campaign; a check whose control never fell below the floor, or that was invalid, holds " +
+	"its copy's runs on that dump at once, with no rerun and no raise, until a later check of that copy " +
+	"and dump replaces it; a control counts in no shape; a late run (its graph wait passed the dump's 24 hours), of any kind and for any " +
+	"cause, counts for nothing and runs on the next dump, longest waiting first, and no rule blames a shape for it; a second run " +
+	"and its two controls, which start in one wave of their case on clones of one copy, go to the next dump together where any " +
+	"of the three is late; a dump whose prepared copy (the one the neighbour databases are made on; no other copy holds the " +
+	"window) was not ready in time (frozen and counted early enough to make and set a clone before the snapshot plus 24 hours) " +
+	"stops the campaign where it is the campaign's first dump or the dump before was such a dump too, and otherwise every run " +
+	"of the dump goes to the next dump; a planned run no place freed in time to make and set its clone, with no run, goes to the next " +
+	"dump; a shape with a late run on two dumps in a row whose windows held is held: it runs no more, counts as stopped and its " +
+	"measured prewarm times are posted, while every other shape goes on, until the database owner's ruling stops it, runs it " +
+	"first on the next dump, which makes it pending again (no dearer shape of its case named before its own counted runs " +
+	"judge it) and holds it again where it is late on two more dumps in a row, or sends its window to a person, which keeps " +
+	"it on no dump until the person's answer, a stop answer counting as a stop ruling; a shape a " +
+	"derive's moved copy serves gets a restore straight onto the move's disk type on the next dump where its run there was late, " +
+	"as does every shape of a move that finished past the 24 hours; a run whose Job ended after its step 2 keeps its verdict, " +
+	"taken once its copy's check is done, and counts toward no stop; the readings it lost are posted, and the taken shape's " +
+	"run that lost some is owed once more, of its kind and on steps 1, 2 and the lost steps alone, counting as any run of the " +
+	"shape, its readings read from that run, a second loss of them holding the shape as a late hold does; a shape is out with " +
+	"a failing counted run or a stop (an " +
+	"operator's, the late-run rule's hold, a second run void for a Dispatch server's CPU, or two runs in a row void for reasons " +
+	"other than a server's CPU), and a stop needs its posted resolution (a counted rerun after a void stop, the database owner's " +
+	"ruling on a hold, or its spec text); a shape is eligible when not out with two passing counted runs; a shape with no counted run always " +
+	"runs again (on the next dump where that dump owes it a run); each case, shared and alone, decides within itself: its second " +
+	"run goes to its cheapest shape not out (so past a stopped or held one) whose first run passed, a shape still pending, late " +
+	"or held holding none back, and a shape whose own first pass came later than the case's earliest gets its own where it " +
+	"costs no more than the shape holding the case's second run, each only " +
+	"where it costs no more than the case's cheapest eligible one (or was asked for), and it names its cheapest eligible shape by " +
+	"regional monthly price (a shape alone's with the other databases' own instance), of two at one price the one with the " +
+	"lower highest CPU p95 over its counted runs, once none of its shapes that costs no more remains; with nothing named or left, the case's next ladder tier " +
+	"comes only when every shape of the case has failed (its first or second run failed) or has a resolved stop, after its " +
+	"ladder's last tier the case names none, and any stopped or held shape with no posted resolution makes its case name " +
+	"nothing, add no tier and wait for the architect while the other case goes on; the named " +
+	"shape is the cheaper of the cases' named shapes once each case has named one or none, with the layout its runs ran, and " +
+	"every case naming none stops the campaign; the layout and search-load runs are those of the shape the database owner " +
+	"takes, the named shape or the one -taken names, and where that shape has a counted second run, or a run owed for its " +
+	"lost readings, that fails, or is stopped, the result says so and that the owner takes a shape again"
+
+// shapeReadingPrefixes start the ungated lines the summary carries beside the verdict: the
+// database's readings and the search's, for the storage choice the shapes inform.
+var shapeReadingPrefixes = []string{"db.", "search."}
 
 // isSearchLine is whether a gated measure judges the search family: its family lines, or a route
 // line of a route the family table holds under search.
@@ -411,9 +880,152 @@ func isSearchLine(id string) bool {
 	return ok && classifyRoute(method, pattern).Family == familySearch
 }
 
-// judgeShapeRun decides one run from its files. A control is read for the late-run rule alone, and
-// a late run for its shape's tier and price.
-func judgeShapeRun(arg shapeRunArg) (shapeRun, shapePrice, error) {
+// shapeLimits are the limits a judgement takes in place of the stored ones; a zero is none.
+type shapeLimits struct {
+	cpuP95, cpuMax, searchP95, searchP99, search5xx float64
+}
+
+// of is the limit that replaces line id's, or 0.
+func (l shapeLimits) of(id string) float64 {
+	switch {
+	case id == measureDBCPUP95:
+		return l.cpuP95
+	case id == measureDBCPUMax:
+		return l.cpuMax
+	case !isSearchLine(id):
+		return 0
+	case strings.HasSuffix(id, ".p95"):
+		return l.searchP95
+	case strings.HasSuffix(id, ".p99"):
+		return l.searchP99
+	case strings.HasSuffix(id, ".5xx_rate"):
+		return l.search5xx
+	}
+	return 0
+}
+
+// rejudged is m under limit: its state again from its stored value, as the judge compares it.
+func rejudged(m measure, limit float64) measure {
+	if m.Value == nil {
+		m.Limit = &limit
+		return m
+	}
+	pass := *m.Value <= limit
+	if m.Comparison == compareBelow {
+		pass = *m.Value < limit
+	}
+	m.Limit, m.State = &limit, measureFail
+	if pass {
+		m.State = measurePass
+	}
+	return m
+}
+
+// judgeOptions are what every run is judged against: the shape table, where given, and the limits
+// that replace the stored ones.
+type judgeOptions struct {
+	table  *shapeTable
+	limits shapeLimits
+}
+
+// shapeRecordFile is cluster.sh shape's shape.json, of which the report reads the run's server
+// settings.
+const shapeRecordFile = "shape.json"
+
+// shapeScopeSetting is the server setting that names the prewarm's scope, and shapeScopeDefault
+// the scope the server reads without it.
+const (
+	shapeScopeSetting = "DISPATCH_MEANING_PREWARM_SCOPE"
+	shapeScopeDefault = "graphs"
+)
+
+// shapeSettings is the part of shape.json the report reads: the run's server settings, and the
+// step that was void (VoidStep) or late (LateStep), empty where none was.
+type shapeSettings struct {
+	DispatchEnv map[string]string `json:"dispatch_env"`
+	VoidStep    string            `json:"void_step"`
+	LateStep    string            `json:"late_step"`
+}
+
+// instanceDifferences are the ways inst and the run's server settings (env, nil where the run holds
+// no shape.json) differ from shape: tier, edition, disk type and size, on Hyperdisk its provisioned
+// IOPS and throughput, the data cache, and each setting and the prewarm scope the table names.
+func instanceDifferences(shape tableShape, inst shapeInstance, env map[string]string) []string {
+	var diff []string
+	differs := func(what string, got, want any) {
+		diff = append(diff, fmt.Sprintf("%s %v, not the shape's %v", what, got, want))
+	}
+	if inst.Tier != shape.Tier {
+		differs("tier", inst.Tier, shape.Tier)
+	}
+	if !strings.EqualFold(inst.Edition, shape.Edition) {
+		differs("edition", inst.Edition, shape.Edition)
+	}
+	if !strings.EqualFold(inst.DataDiskType, shape.DiskType) {
+		differs("disk type", inst.DataDiskType, shape.DiskType)
+	}
+	if size, _ := inst.DataDiskSizeGb.Int64(); size != shape.StorageGB {
+		differs("disk of GB", size, shape.StorageGB)
+	}
+	// Only Hyperdisk is provisioned; a PD-SSD disk's limits follow its size.
+	if strings.HasPrefix(strings.ToUpper(shape.DiskType), "HYPERDISK") {
+		if iops, _ := inst.DataDiskProvisionedIops.Int64(); iops != shape.IOPS {
+			differs("provisioned IOPS", iops, shape.IOPS)
+		}
+		if mibps, _ := inst.DataDiskProvisionedThroughput.Int64(); mibps != shape.ThroughputMiBps {
+			differs("provisioned MiB/s", mibps, shape.ThroughputMiBps)
+		}
+	}
+	if inst.DataCacheEnabled != (shape.DataCacheGB > 0) {
+		differs("data cache enabled", inst.DataCacheEnabled, shape.DataCacheGB > 0)
+	}
+	if env == nil {
+		return diff
+	}
+	for _, name := range slices.Sorted(maps.Keys(shape.DispatchEnv)) {
+		if got, ok := env[name]; !ok || got != shape.DispatchEnv[name] {
+			differs("setting "+name, cmp.Or(got, "unset"), shape.DispatchEnv[name])
+		}
+	}
+	if scope := cmp.Or(env[shapeScopeSetting], shapeScopeDefault); shape.Scope != "" && scope != shape.Scope {
+		differs("prewarm scope", scope, shape.Scope)
+	}
+	return diff
+}
+
+// expectedShape is the table's shape that run arg's instance must match: its own, or for a ladder
+// run, named after its case and tier's vCPUs, its case's ladder shape at that tier. found is false
+// for a control whose name the table does not hold; any other run the table does not hold is
+// refused.
+func expectedShape(t shapeTable, arg shapeRunArg, kind shapeRunKind) (shape tableShape, found bool, err error) {
+	if tier, ok := ladderTierOf(t, arg, kind); ok {
+		shape, err = t.ladderShape(arg.Case, tier)
+		return shape, err == nil, err
+	}
+	if shape, found = t.shape(arg.Name); found || kind.control() {
+		return shape, found, nil
+	}
+	return shape, false, fmt.Errorf("-table holds no shape %s and its %s ladder no tier of that run's name", arg.Name, arg.Case)
+}
+
+// ladderTierOf is the tier of a ladder run arg of kind, from its case's ladder in t.
+func ladderTierOf(t shapeTable, arg shapeRunArg, kind shapeRunKind) (string, bool) {
+	if kind != shapeKindLadder {
+		return "", false
+	}
+	i := slices.IndexFunc(t.Ladders[arg.Case], func(tier string) bool {
+		s, err := t.ladderShape(arg.Case, tier)
+		return err == nil && s.Name == arg.Name
+	})
+	if i < 0 {
+		return "", false
+	}
+	return t.Ladders[arg.Case][i], true
+}
+
+// judgeShapeRun decides one run from its files. A late run is read for its shape's tier and price
+// alone, and a control, which carries no price, is judged as any run is.
+func judgeShapeRun(arg shapeRunArg, opts judgeOptions) (shapeRun, shapePrice, error) {
 	run := shapeRun{Dir: arg.Dir, Readings: map[string]float64{}}
 	var price shapePrice
 	where := func(err error) error { return fmt.Errorf("shape %s, run %s: %w", arg.Name, arg.Dir, err) }
@@ -424,25 +1036,60 @@ func judgeShapeRun(arg shapeRunArg) (shapeRun, shapePrice, error) {
 	if err := run.Record.check(); err != nil {
 		return run, price, where(err)
 	}
+	kind := run.Record.Kind
 	warm, found, err := readStepFile[shapeGraphsWarm](filepath.Join(arg.Dir, shapeGraphsWarmFile), "graphs", "a graph-walkable output", true)
 	if err != nil {
 		return run, price, where(err)
 	}
 	run.Late = found && warm.WalkableAt == nil && warm.GaveUp == shapeGraphsWaitLate
-	if run.Record.Kind == shapeKindControl {
-		return run, price, nil
+	if run.Late && warm.ReadAt != nil && warm.ServerStarted != nil {
+		ran := warm.ReadAt.Sub(*warm.ServerStarted).Seconds()
+		run.PrewarmRanS = &ran
 	}
 	if run.Instance, _, err = readStepFile[shapeInstance](filepath.Join(arg.Dir, shapeInstanceFile), "instance", "an instance line", false); err != nil {
 		return run, price, where(err)
 	}
-	if price, _, err = readStepFile[shapePrice](filepath.Join(arg.Dir, shapePriceFile), "price", "a shape-price output", false); err != nil {
-		return run, price, where(err)
-	}
-	if price.MonthlyUSD.Regional.Total <= 0 || price.MonthlyUSD.Zonal.Total <= 0 {
-		return run, price, where(fmt.Errorf("%s holds no regional and zonal monthly total", filepath.Join(arg.Dir, shapePriceFile)))
+	if !kind.control() {
+		if price, err = readShapePrice(filepath.Join(arg.Dir, shapePriceFile)); err != nil {
+			return run, price, where(err)
+		}
 	}
 	if run.Late {
 		return run, price, nil
+	}
+	if err := readRunRows(arg.Dir, &run); err != nil {
+		return run, price, where(err)
+	}
+	void := func(class, reason string) {
+		run.VoidReasons = append(run.VoidReasons, reason)
+		// A server's CPU is the class that decides a rerun on a larger fleet, so it wins.
+		if run.VoidClass == "" || class == voidServerCPU {
+			run.VoidClass = class
+		}
+	}
+	if start := run.Record.ReplayStart; start != nil && start.Sub(run.Record.DumpSnapshot) > dumpReplayWithin {
+		void(voidDumpAge, fmt.Sprintf("its replay started at %s, %s after its dump's snapshot %s, past 24 hours",
+			start.UTC().Format(time.RFC3339), start.Sub(run.Record.DumpSnapshot), run.Record.DumpSnapshot.UTC().Format(time.RFC3339)))
+	}
+	settings, haveSettings, err := readStepFile[shapeSettings](filepath.Join(arg.Dir, shapeRecordFile), "shape record", "a shape record", true)
+	if err != nil {
+		return run, price, where(err)
+	}
+	// The base's build runs no prewarm and none of the head's settings.
+	if haveSettings && kind != shapeKindControl {
+		run.env = settings.DispatchEnv
+		if run.env == nil {
+			run.env = map[string]string{}
+		}
+	}
+	if opts.table != nil {
+		shape, known, err := expectedShape(*opts.table, arg, kind)
+		if err != nil {
+			return run, price, where(err)
+		}
+		if diff := instanceDifferences(shape, run.Instance, run.env); known && len(diff) > 0 {
+			void(voidInstanceDiffers, "the instance differs from its shape: "+strings.Join(diff, "; "))
+		}
 	}
 	if found && warm.WalkableAt == nil {
 		var cold []string
@@ -451,45 +1098,55 @@ func judgeShapeRun(arg shapeRunArg) (shapeRun, shapePrice, error) {
 				cold = append(cold, g.Graph)
 			}
 		}
-		run.Void, run.VoidClass = true, voidColdGraph
-		run.VoidReasons = append(run.VoidReasons, fmt.Sprintf("the meaning graphs were not walkable before the warm-up (%s gave up: %s; still cold: %s), so nothing was replayed",
+		void(voidColdGraph, fmt.Sprintf("the meaning graphs were not walkable before the warm-up (%s gave up: %s; still cold: %s), so nothing was replayed",
 			shapeGraphsWarmFile, cmp.Or(warm.GaveUp, "no reason given"), cmp.Or(strings.Join(cold, ", "), "none named")))
+		run.Void = true
 		return run, price, nil
 	}
 	rep, _, err := readStepFile[report](filepath.Join(arg.Dir, reportFile), "report", "a judge report", false)
 	if err != nil {
 		return run, price, where(err)
 	}
-	_, err = os.Stat(filepath.Join(arg.Dir, shapeNeighbourFile))
-	neighbours := err == nil
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	load, neighbours, err := readStepFile[struct {
+		SentShare *float64 `json:"sent_share"`
+	}](filepath.Join(arg.Dir, shapeNeighbourFile), "neighbour load", "a neighbour-drive output", true)
+	if err != nil {
 		return run, price, where(err)
 	}
 
 	run.CPU, run.Search = true, true
 	var cpuLines, searchLines, voidLines int
 	var short []string
+	shortClass := voidNeighbourShort
 	missed := false
 	for _, m := range rep.Measures {
-		if slices.Contains(shapeReadingIDs, m.ID) && m.Value != nil {
+		if limit := opts.limits.of(m.ID); limit > 0 && m.State != measureUnmeasured {
+			m = rejudged(m, limit)
+		}
+		if !m.Gated && m.Value != nil && slices.ContainsFunc(shapeReadingPrefixes, func(p string) bool { return strings.HasPrefix(m.ID, p) }) {
 			run.Readings[m.ID] = *m.Value
 			continue
 		}
 		switch {
 		case strings.HasPrefix(m.ID, shapeVoidPrefix):
+			// The base's build serves no meaning graph and marks no answer degraded.
+			if kind == shapeKindControl && voidLineClass(m.ID) == voidColdGraph {
+				continue
+			}
 			voidLines++
 			if m.State != measurePass {
-				run.VoidReasons = append(run.VoidReasons, fmt.Sprintf("%s is %s", m.ID, m.State))
-				// A server's CPU is the class that decides a rerun on a larger fleet, so it wins.
-				if class := voidLineClass(m.ID); run.VoidClass == "" || class == voidServerCPU {
-					run.VoidClass = class
-				}
+				void(voidLineClass(m.ID), fmt.Sprintf("%s is %s", m.ID, m.State))
+			}
+		case m.ID == measureRunDumpAge:
+			if m.State == measureFail {
+				void(voidDumpAge, fmt.Sprintf("%s is %s", m.ID, m.State))
 			}
 		case !m.Gated:
 			continue
 		case strings.HasPrefix(m.ID, "run.") || strings.HasPrefix(m.ID, "load."):
 			if m.State != measurePass {
 				short = append(short, fmt.Sprintf("%s is %s: no run at ten times", m.ID, m.State))
+				shortClass = voidShort
 			}
 		case m.ID == measureDBCPUP95 || m.ID == measureDBCPUMax:
 			cpuLines++
@@ -510,19 +1167,26 @@ func judgeShapeRun(arg shapeRunArg) (shapeRun, shapePrice, error) {
 		}
 		run.Lines = append(run.Lines, shapeLine{ID: m.ID, Value: m.Value, Limit: m.Limit, State: m.State})
 	}
-	if voidLines == 0 {
-		run.VoidReasons = append(run.VoidReasons, "the report holds no "+shapeVoidPrefix+"* line, so nothing shows its stand-ins and servers were sound")
-		run.VoidClass = voidNoVoidLines
+	if arg.Case == shapeShared && neighbours {
+		switch {
+		case load.SentShare == nil:
+			short = append(short, shapeNeighbourFile+" holds no sent_share, so nothing shows the neighbour load sent its calibrated schedule")
+		case *load.SentShare < shapeNeighbourSentFloor:
+			short = append(short, fmt.Sprintf("the neighbour load sent %.3f of its calibrated schedule, under %.2f", *load.SentShare, shapeNeighbourSentFloor))
+		}
 	}
-	// A run short of ten times that already misses a CPU or search limit fails: more load would
-	// only take that line further past its limit. One that misses none says nothing, and is void.
+	if voidLines == 0 {
+		void(voidNoVoidLines, "the report holds no "+shapeVoidPrefix+"* line, so nothing shows its stand-ins and servers were sound")
+	}
+	// A run short of ten times, or whose neighbour load fell short, that already misses a CPU or
+	// search limit fails: more load would only take that line further past its limit. One that
+	// misses none says nothing, and is void.
 	if len(short) > 0 {
 		if missed {
 			run.Reasons = append(run.Reasons, short...)
 		} else {
-			run.VoidReasons = append(run.VoidReasons, short...)
-			if run.VoidClass == "" {
-				run.VoidClass = voidShort
+			for _, s := range short {
+				void(shortClass, s)
 			}
 		}
 	}
@@ -548,6 +1212,81 @@ func judgeShapeRun(arg shapeRunArg) (shapeRun, shapePrice, error) {
 	return run, price, nil
 }
 
+// shapeNeighbourSentFloor is the least share of its calibrated schedule a shared run's neighbour
+// load must send for the run to measure the shape with its neighbours.
+const shapeNeighbourSentFloor = 0.95
+
+// readShapePrice reads a run's price.json, keeping it as written beside the totals the choice reads.
+func readShapePrice(path string) (shapePrice, error) {
+	var price shapePrice
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return price, fmt.Errorf("the run's price: %w", err)
+	}
+	if err := json.Unmarshal(b, &price); err != nil {
+		return price, fmt.Errorf("%s is not a shape-price output: %w", path, err)
+	}
+	if price.MonthlyUSD.Regional.Total <= 0 || price.MonthlyUSD.Zonal.Total <= 0 {
+		return price, fmt.Errorf("%s holds no regional and zonal monthly total", path)
+	}
+	price.record = b
+	return price, nil
+}
+
+// neighbourCPUFileShape is the part of neighbour-cpu.json the result rows read.
+type neighbourCPUFileShape struct {
+	Groups []struct {
+		Name             string  `json:"name"`
+		AchievedCPUSPerS float64 `json:"achieved_cpu_s_per_s"`
+		Target           struct {
+			TargetCPUSPerS float64 `json:"target_cpu_s_per_s"`
+		} `json:"target"`
+		OfTarget float64 `json:"of_target"`
+		Blocks   struct {
+			OfTarget float64 `json:"of_target"`
+			Within   bool    `json:"within"`
+		} `json:"blocks"`
+	} `json:"groups"`
+}
+
+// readRunRows reads the rows the result shows of a run beside its verdict, where its directory holds
+// them: the neighbour load reached against its targets (neighbour-cpu.json) and each prewarm step
+// (prewarm-<step>.json).
+func readRunRows(dir string, run *shapeRun) error {
+	cpu, found, err := readStepFile[neighbourCPUFileShape](filepath.Join(dir, neighbourCPUFileName), "neighbour CPU", "a neighbour-cpu output", true)
+	if err != nil {
+		return err
+	}
+	if found {
+		for _, g := range cpu.Groups {
+			run.Neighbour = append(run.Neighbour, shapeNeighbourReached{Group: g.Name, AchievedCPU: g.AchievedCPUSPerS, TargetCPU: g.Target.TargetCPUSPerS,
+				OfTarget: g.OfTarget, BlocksOfTarget: g.Blocks.OfTarget, BlocksWithin: g.Blocks.Within})
+		}
+	}
+	steps, err := filepath.Glob(filepath.Join(dir, "prewarm-*.json"))
+	if err != nil {
+		return err
+	}
+	for _, path := range steps {
+		m := shapePrewarmStepFile.FindStringSubmatch(filepath.Base(path))
+		if m == nil {
+			continue
+		}
+		step := m[1]
+		p, _, err := readStepFile[struct {
+			RestartToReadyS         float64           `json:"restart_to_ready_s"`
+			ReadyToBackWithinLimitS *float64          `json:"ready_to_back_within_limit_s"`
+			GraphsStillCold         []json.RawMessage `json:"graphs_still_cold"`
+		}](path, "prewarm step", "a prewarm-report output", false)
+		if err != nil {
+			return err
+		}
+		run.Prewarm = append(run.Prewarm, shapePrewarmRow{Step: step, RestartToReadyS: p.RestartToReadyS,
+			ReadyToBackWithinLimitS: p.ReadyToBackWithinLimitS, GraphsStillCold: len(p.GraphsStillCold)})
+	}
+	return nil
+}
+
 // voidLineClass is the class of a void run that the void line id fails: void.dispatch.* a server's
 // CPU, void.embed.* the stub embedder, void.search.* a cold meaning graph, and any other the word
 // after "void.".
@@ -564,20 +1303,40 @@ func voidLineClass(id string) string {
 	return kind
 }
 
+// shapesInputs are summarizeShapes' inputs beside the runs: the shape-price outputs of the instances
+// a shape alone's neighbours would take, added to each such shape's price; the operator's stops by
+// shape name; the shapes whose second run was asked for outside the price rule; prepare's records of
+// the prepared copies; derive's records of its moves of a prepared copy onto another disk type;
+// campaign-plan's outputs for the dumps; the copies' recall checks, and the copies whose check left
+// no record and no run to host it; the shape table, where given;
+// the limits that replace the stored ones; the shape the database owner took, where not the named
+// one; the owner's rulings on held shapes and the references of its spec text that resolves a
+// stop, by shape; and the time to make and set a clone.
+type shapesInputs struct {
+	aloneExtras, asked, prepared, derived, plans []string
+	recalls                                      shapeRecallArgs
+	hostLost                                     shapeHostLosts
+	recallNotGating                              bool
+	stopped, stopResolutions, jobEnded           map[string]string
+	caseNone                                     map[shapeCase]string
+	table                                        *shapeTable
+	limits                                       shapeLimits
+	taken                                        string
+	heldRulings                                  shapeHeldRulings
+	clone                                        time.Duration
+}
+
 // summarizeShapes groups the runs by shape, cheapest first, decides each shape and names the
 // cheapest eligible one once no shape that costs no more can still be named, or says which shapes
-// the next wave runs. aloneExtras are the shape-price outputs of the instances a shape alone's
-// neighbours would take, added to each such shape's price; stopped are the operator's stops by
-// shape name, asked the shapes whose second run was asked for outside the price rule, prepared
-// prepare's records of the prepared copies, derived derive's records of its moves of a prepared
-// copy onto another disk type, and plans campaign-plan's outputs for the dumps.
-func summarizeShapes(args shapeRunArgs, aloneExtras []string, stopped map[string]string, asked, prepared, derived, plans []string) (shapesSummary, error) {
+// the next wave runs.
+func summarizeShapes(args shapeRunArgs, in shapesInputs) (shapesSummary, error) {
 	// The late lists are arrays even when empty, so campaign-plan -previous tells a report with no
 	// route from a file that is no report.
 	sum := shapesSummary{Rule: shapesRule, NextDump: []shapeNextDumpRun{}, NextDumpRoutes: []shapeNextDumpRoute{},
-		CopiesLate: []shapeCopyLate{}, WindowsLate: []shapeWindowLate{}}
+		CopiesLate: []shapeCopyLate{}, WindowsLate: []shapeWindowLate{}, CopiesStopped: []shapeCopyStop{}, CopiesHeldCheck: []shapeCopyStop{},
+		NearMisses: []shapeNearMiss{}, Limits: in.limits.given()}
 	var extras shapePrice
-	for _, file := range aloneExtras {
+	for _, file := range in.aloneExtras {
 		p, _, err := readStepFile[shapePrice](file, "neighbour instance's price", "a shape-price output", false)
 		if err != nil {
 			return sum, err
@@ -589,7 +1348,7 @@ func summarizeShapes(args shapeRunArgs, aloneExtras []string, stopped map[string
 		extras.MonthlyUSD.Zonal.Total += p.MonthlyUSD.Zonal.Total
 	}
 	var preps []shapePrepared
-	for _, file := range prepared {
+	for _, file := range in.prepared {
 		p, _, err := readStepFile[shapePrepared](file, "prepare record", "a prepare record", false)
 		if err != nil {
 			return sum, fmt.Errorf("-prepared %s: %w", file, err)
@@ -597,10 +1356,14 @@ func summarizeShapes(args shapeRunArgs, aloneExtras []string, stopped map[string
 		if p.Snapshot.IsZero() || p.Instance.Name == "" || p.FrozenAt.IsZero() {
 			return sum, fmt.Errorf("-prepared %s needs snapshot, instance.name and frozen_at, prepare's record of its copy", file)
 		}
+		if i := slices.IndexFunc(preps, func(o shapePrepared) bool { return o.Snapshot.Equal(p.Snapshot) }); i >= 0 {
+			return sum, fmt.Errorf("-prepared gives copies %s and %s of dump %s: give the prepared copy's record alone, the one copy the window concerns",
+				preps[i].Instance.Name, p.Instance.Name, p.Snapshot.UTC().Format(time.RFC3339))
+		}
 		preps = append(preps, p)
 	}
 	var derives []shapeDerive
-	for _, file := range derived {
+	for _, file := range in.derived {
 		d, _, err := readStepFile[shapeDerive](file, "derive record", "a derive record", false)
 		if err != nil {
 			return sum, fmt.Errorf("-derived %s: %w", file, err)
@@ -611,7 +1374,7 @@ func summarizeShapes(args shapeRunArgs, aloneExtras []string, stopped map[string
 		derives = append(derives, d)
 	}
 	var planned []campaignPlan
-	for _, file := range plans {
+	for _, file := range in.plans {
 		p, _, err := readStepFile[campaignPlan](file, "plan", "a campaign-plan output", false)
 		if err != nil {
 			return sum, fmt.Errorf("-plan %s: %w", file, err)
@@ -623,7 +1386,7 @@ func summarizeShapes(args shapeRunArgs, aloneExtras []string, stopped map[string
 	}
 	judged := make([]judgedRun, 0, len(args))
 	for _, arg := range args {
-		run, price, err := judgeShapeRun(arg)
+		run, price, err := judgeShapeRun(arg, judgeOptions{table: in.table, limits: in.limits})
 		if err != nil {
 			return sum, err
 		}
@@ -632,77 +1395,209 @@ func summarizeShapes(args shapeRunArgs, aloneExtras []string, stopped map[string
 				return sum, fmt.Errorf("shape %s, run %s: %w", arg.Name, arg.Dir, err)
 			}
 		}
+		if why, ok := in.jobEnded[arg.Dir]; ok {
+			if in.table == nil {
+				return sum, fmt.Errorf("-job-ended %s needs -table, whose restarts name the steps the run would have read", arg.Dir)
+			}
+			run.JobEnded = why
+		}
 		judged = append(judged, judgedRun{arg: arg, run: run, price: price})
 	}
+	for dir := range in.jobEnded {
+		if !slices.ContainsFunc(judged, func(j judgedRun) bool { return j.arg.Dir == dir }) {
+			return sum, fmt.Errorf("-job-ended names %s, which no -run gives", dir)
+		}
+	}
+	recalls, err := readRecalls(in.recalls, judged)
+	if err != nil {
+		return sum, err
+	}
+	sum.Recalls = recalls
+	// The dry run's checks are posted and gate no verdict.
+	gating := recalls
+	if in.recallNotGating {
+		if len(in.hostLost) > 0 {
+			return sum, errors.New("-host-lost moves the runs of a check that gates their verdicts, and with -recall-not-gating no check does")
+		}
+		sum.RecallNotGating, gating = true, nil
+	}
+	noResult := slices.Clone(in.hostLost)
+	for _, h := range in.hostLost {
+		switch {
+		case slices.ContainsFunc(recalls, func(c shapeRecall) bool { return c.Copy == h.copy && c.DumpSnapshot.Equal(h.dump) }):
+			return sum, fmt.Errorf("-host-lost %s: -recall gives that check's record, whose outcome says how it ended", recallKey(h.copy, h.dump))
+		case !slices.ContainsFunc(judged, func(j judgedRun) bool { return j.run.Record.Copy == h.copy && j.run.Record.DumpSnapshot.Equal(h.dump) }):
+			return sum, fmt.Errorf("-host-lost %s: no -run is of copy %s on that dump", recallKey(h.copy, h.dump), h.copy)
+		}
+	}
+	for _, c := range gating {
+		if c.Outcome == shapeRecallNoResult && c.Fault != shapeRecallFaultInput {
+			noResult = append(noResult, shapeHostLost{copy: c.Copy, dump: c.DumpSnapshot})
+		}
+	}
+	// The campaign's server commit is its latest run's on the head's build; a shape's runs of
+	// another commit no longer count.
+	commit := ""
+	for _, j := range judged {
+		if j.run.Record.Kind != shapeKindControl {
+			commit = j.run.Record.ServerCommit
+		}
+	}
+	for i := range judged {
+		if r := &judged[i].run; !r.Record.Kind.control() && r.Record.ServerCommit != commit {
+			r.NotCounted = fmt.Sprintf("its server commit %s is not the campaign's, %s, so it no longer counts",
+				cmp.Or(r.Record.ServerCommit, "none"), cmp.Or(commit, "none"))
+		}
+	}
 	stamp := func(t time.Time) string { return t.UTC().Format(time.RFC3339) }
-	// A planned run whose replay did not fit and that has no run directory was late for want of a
-	// place: it goes to the next dump and counts against no shape.
+	// A planned run that has no run directory and whose clone was not made and set in time was late
+	// from its copy, where its own copy was not ready in time, which counts toward its shape's hold,
+	// or else for want of a place, which counts against no shape; either goes to the next dump.
 	var unplaced []owedRun
 	var plannedDumps []time.Time
 	for _, p := range planned {
 		plannedDumps = append(plannedDumps, p.DumpSnapshot)
 		for _, w := range p.Waves {
 			for _, r := range w.Runs {
-				if r.ReplayFits || slices.ContainsFunc(judged, func(j judgedRun) bool {
+				if r.CloneFits || slices.ContainsFunc(judged, func(j judgedRun) bool {
 					return j.arg.Name == r.Name && j.run.Record.Wave == w.Wave && j.run.Record.DumpSnapshot.Equal(p.DumpSnapshot)
 				}) {
 					continue
 				}
-				unplaced = append(unplaced, owedRun{shape: r.Name, kind: r.Kind, dump: p.DumpSnapshot,
-					reason: fmt.Sprintf("goes to the next dump: late for want of a place: its replay, planned in wave %d for %s, would start past the snapshot plus 24 hours", w.Wave, stamp(r.ReplayStart))})
+				o := owedRun{shape: r.Name, kind: r.Kind, dump: p.DumpSnapshot, fromCopy: !r.CopyFits,
+					reason: fmt.Sprintf("goes to the next dump: late for want of a place: its clone, planned in wave %d for %s, would be made and set past the snapshot plus 24 hours", w.Wave, stamp(r.CloneStart))}
+				if o.fromCopy {
+					o.reason = fmt.Sprintf("goes to the next dump: late from its copy: its copy was not ready in time to make and set its clone, planned in wave %d for %s, before the snapshot plus 24 hours", w.Wave, stamp(r.CloneStart))
+				}
+				unplaced = append(unplaced, o)
 			}
 		}
 	}
-	rule := ruleLateRuns(judged, preps, derives, plannedDumps)
+	rule := ruleLateRuns(judged, unplaced, preps, derives, plannedDumps, in.clone, noResult)
+	var recallVoided []int
+	if !sum.RecallNotGating {
+		recallVoided = ruleRecalls(judged, recalls)
+	}
+	copyStops, copyCampaign := ruleCopyStops(judged, gating, rule.dumps, preps)
+	rule.campaign = append(rule.campaign, copyCampaign...)
+	for shape, holds := range ruleLostReadings(judged, in.table) {
+		rule.holds[shape] = append(rule.holds[shape], holds...)
+		slices.SortStableFunc(rule.holds[shape], func(a, b shapeHold) int { return a.dump.Compare(b.dump) })
+	}
+	sum.CopiesStopped, sum.CopiesHeldCheck = copyStops, heldChecks(judged, gating)
+	copyStopped := map[string]bool{}
+	for _, c := range append(slices.Clone(copyStops), sum.CopiesHeldCheck...) {
+		for _, name := range c.Shapes {
+			copyStopped[name] = true
+		}
+	}
 	index := map[string]int{}
+	first := map[string]shapeRun{}
 	for _, j := range judged {
 		arg, run, price := j.arg, j.run, j.price
-		if run.Record.Kind == shapeKindControl {
-			sum.Controls = append(sum.Controls, shapeControl{Name: arg.Name, Dir: arg.Dir, Record: run.Record, Late: run.Late, LateRule: run.LateRule, StillCold: run.StillCold})
+		if run.Record.Kind.control() {
+			sum.Controls = append(sum.Controls, shapeControl{Name: arg.Name, shapeRun: run})
 			continue
 		}
 		i, seen := index[arg.Name]
 		if !seen {
 			i = len(sum.Shapes)
 			index[arg.Name] = i
-			s := shapeResult{Name: arg.Name, Case: arg.Case, Tier: run.Instance.Tier,
+			s := shapeResult{Name: arg.Name, Case: arg.Case, Tier: run.Instance.Tier, Layout: run.Record.Layout, PriceRecord: price.record,
 				PriceRegionalUSD: price.MonthlyUSD.Regional.Total, PriceZonalUSD: price.MonthlyUSD.Zonal.Total}
 			if arg.Case == shapeAlone {
-				if len(aloneExtras) == 0 {
+				if len(in.aloneExtras) == 0 {
 					return sum, fmt.Errorf("shape %s runs alone, so its price holds the instances its neighbours would take: give each as -alone-extra", arg.Name)
 				}
 				s.ExtrasRegionalUSD, s.ExtrasZonalUSD = extras.MonthlyUSD.Regional.Total, extras.MonthlyUSD.Zonal.Total
 				s.PriceRegionalUSD += s.ExtrasRegionalUSD
 				s.PriceZonalUSD += s.ExtrasZonalUSD
 			}
+			if in.table != nil {
+				if shape, ok := tableShapeOf(*in.table, arg, run.Record.Kind); ok {
+					s.Notes = shapeNotes(shape)
+				}
+			}
 			sum.Shapes = append(sum.Shapes, s)
 		}
 		s := &sum.Shapes[i]
-		if run.Instance.Tier != s.Tier {
-			return sum, fmt.Errorf("shape %s: run %s ran on tier %q, its first run on %q: one shape's runs share a tier", arg.Name, arg.Dir, run.Instance.Tier, s.Tier)
+		// A run void for differing from its table shape is no measure of a changed setting.
+		if run.VoidClass != voidInstanceDiffers {
+			if ref, ok := first[arg.Name]; !ok {
+				first[arg.Name] = run
+			} else if diff := settingsDifferences(ref, run); len(diff) > 0 {
+				return sum, fmt.Errorf("shape %s: run %s differs from its first run %s (%s): one shape's runs share a tier and every other setting, so a setting changed during a campaign makes a new shape, which runs in full under a NAME of its own",
+					arg.Name, arg.Dir, ref.Dir, strings.Join(diff, "; "))
+			}
 		}
 		s.Runs = append(s.Runs, run)
 		switch {
-		case run.Late, run.NextDump, run.Void:
+		case !run.counted():
 		case run.Passes:
 			s.CountedPasses++
 		default:
 			s.CountedFails++
 		}
-	}
-	for name := range stopped {
-		if _, ok := index[name]; !ok {
-			return sum, fmt.Errorf("-stopped names %s, which no -run gives", name)
+		if v := run.line(measureDBCPUP95); run.counted() && v != nil && (s.CPUP95 == nil || *v > *s.CPUP95) {
+			s.CPUP95 = v
+		}
+		for _, l := range run.Lines {
+			if run.counted() && l.State == measureFail && l.Value != nil && l.Limit != nil && *l.Value > *l.Limit && *l.Value <= *l.Limit*shapeNearMissShare {
+				sum.NearMisses = append(sum.NearMisses, shapeNearMiss{Shape: arg.Name, Dir: run.Dir, Line: l.ID, Value: *l.Value, Limit: *l.Limit})
+			}
 		}
 	}
-	for _, name := range asked {
+	for name, rs := range in.heldRulings {
+		i, ok := index[name]
+		holds := len(rule.holds[name])
+		if !ok || in.stopped[name] != "" || holds == 0 {
+			return sum, fmt.Errorf("-held-ruling names %s, which neither the late-run rule nor a second loss of its readings holds", name)
+		}
+		r, err := lastHoldRuling(rs, holds)
+		if err != nil {
+			return sum, fmt.Errorf("-held-ruling gives %s %w", name, err)
+		}
+		sum.Shapes[i].HeldRuling = r
+	}
+	for _, flag := range []struct {
+		name   string
+		shapes map[string]string
+	}{{"-stopped", in.stopped}, {"-stop-resolution", in.stopResolutions}} {
+		for name := range flag.shapes {
+			if _, ok := index[name]; !ok {
+				return sum, fmt.Errorf("%s names %s, which no -run gives", flag.name, name)
+			}
+		}
+	}
+	for _, name := range in.asked {
 		if _, ok := index[name]; !ok {
 			return sum, fmt.Errorf("-second-run names %s, which no -run gives", name)
 		}
 	}
 	for i := range sum.Shapes {
 		s := &sum.Shapes[i]
-		s.Stopped = cmp.Or(stopped[s.Name], rule.stops[s.Name], voidStop(s.Runs))
+		voided, rerun := voidStop(s.Runs)
+		hold := ""
+		if holds := rule.holds[s.Name]; len(holds) > 0 {
+			hold = holds[len(holds)-1].why
+		}
+		s.Stopped = cmp.Or(in.stopped[s.Name], hold, voided)
+		s.Held = in.stopped[s.Name] == "" && hold != ""
+		// A ruling of first puts the shape back, pending again; a person ruling keeps it out, on no
+		// dump, until the person's answer.
+		if r := s.HeldRuling; r != nil && r.Ruling == shapeHeldFirst && in.stopResolutions[s.Name] == "" {
+			s.Stopped = ""
+		} else if r != nil {
+			s.Stopped += fmt.Sprintf("; ruled %s (%s)", r.Ruling, r.Reference)
+		}
+		switch {
+		case s.Stopped == "":
+			s.StopResolution = rerun
+		case in.stopResolutions[s.Name] != "":
+			s.StopResolution = "the database owner's spec text or answer: " + in.stopResolutions[s.Name]
+		case s.HeldRuling != nil && s.HeldRuling.Ruling == shapeHeldStop:
+			s.StopResolution = fmt.Sprintf("the database owner's ruling on the hold, stop: %s", s.HeldRuling.Reference)
+		}
 		s.Out = s.CountedFails > 0 || s.Stopped != ""
 		s.Eligible = !s.Out && s.CountedPasses >= shapePassingRuns
 	}
@@ -712,17 +1607,23 @@ func summarizeShapes(args shapeRunArgs, aloneExtras []string, stopped map[string
 		sum.CampaignStopped = &why
 	}
 	// A run that goes to the next dump is owed until a run of its shape and kind on a later dump, or
-	// a planned one with no place there, took its place; a stopped shape is owed none.
+	// a planned one with no place there, took its place; a stopped shape is owed none, nor is any
+	// run of a shape whose copy's runs are stopped.
 	var candidates []owedRun
 	for _, i := range rule.moved {
 		j := judged[i]
 		candidates = append(candidates, owedRun{shape: j.arg.Name, kind: j.run.Record.Kind, dir: j.arg.Dir, dump: j.run.Record.DumpSnapshot, reason: j.run.LateRule})
 	}
+	for _, i := range recallVoided {
+		j := judged[i]
+		candidates = append(candidates, owedRun{shape: j.arg.Name, kind: j.run.Record.Kind, dir: j.arg.Dir, dump: j.run.Record.DumpSnapshot,
+			reason: "goes to the next dump: " + j.run.VoidReasons[0]})
+	}
 	candidates = append(candidates, unplaced...)
 	owed := map[string]bool{}
 	for _, c := range candidates {
-		control := c.kind == shapeKindControl
-		if i, ok := index[c.shape]; ok && !control && sum.Shapes[i].Stopped != "" {
+		control := c.kind.control()
+		if i, ok := index[c.shape]; copyStopped[c.shape] || ok && !control && sum.Shapes[i].Stopped != "" {
 			continue
 		}
 		takes := func(shape string, kind shapeRunKind, dump time.Time) bool {
@@ -735,6 +1636,17 @@ func summarizeShapes(args shapeRunArgs, aloneExtras []string, stopped map[string
 		sum.NextDump = append(sum.NextDump, shapeNextDumpRun{Shape: c.shape, Kind: c.kind, Dir: c.dir, DumpSnapshot: c.dump,
 			WaitingSince: waitingSince(c, candidates, judged), Reason: c.reason})
 		owed[c.shape] = owed[c.shape] || !control
+	}
+	// A held shape ruled first is pending again: its owed runs go first on the next dump.
+	for _, s := range sum.Shapes {
+		if s.HeldRuling == nil || s.Stopped != "" {
+			continue
+		}
+		for i := range sum.NextDump {
+			if sum.NextDump[i].Shape == s.Name {
+				sum.NextDump[i].HeldRuling = s.HeldRuling.Ruling
+			}
+		}
 	}
 	// A derive's shape is routed onto its disk type where the move finished too late or the shape's
 	// run on that dump was late, until a run of the shape on a later dump took its place; a stopped
@@ -770,91 +1682,507 @@ func summarizeShapes(args shapeRunArgs, aloneExtras []string, stopped map[string
 	if sum.CampaignStopped != nil {
 		return sum, nil
 	}
-	var cheapestEligible *shapeResult
-	if i := slices.IndexFunc(sum.Shapes, func(s shapeResult) bool { return s.Eligible }); i >= 0 {
-		cheapestEligible = &sum.Shapes[i]
-	}
-	// A shape with no counted run always runs again, on the next dump where that dump owes it a run.
-	// A second run goes only to a shape that costs no more than the cheapest eligible one, and that
-	// one is named once none of those remains.
-	for i := range sum.Shapes {
-		s := &sum.Shapes[i]
-		if s.Out || s.Eligible {
-			continue
-		}
-		costsNoMore := cheapestEligible == nil || s.PriceRegionalUSD <= cheapestEligible.PriceRegionalUSD
-		if costsNoMore {
-			sum.Waiting = append(sum.Waiting, s.Name)
-		}
-		switch {
-		case owed[s.Name]:
-		case s.CountedPasses == 0:
-			sum.Rerun = append(sum.Rerun, s.Name)
-		case costsNoMore:
-			sum.SecondRuns = append(sum.SecondRuns, s.Name)
+	for _, c := range []shapeCase{shapeShared, shapeAlone} {
+		if slices.ContainsFunc(sum.Shapes, func(s shapeResult) bool { return s.Case == c }) {
+			sum.Cases = append(sum.Cases, decideCase(&sum, c, owed, in.table, in.caseNone[c]))
 		}
 	}
 	for _, s := range sum.Shapes {
-		if slices.Contains(asked, s.Name) && !s.Out {
+		if slices.Contains(in.asked, s.Name) && !s.Out {
 			sum.SecondRunAsked = append(sum.SecondRunAsked, s.Name)
 		}
 	}
+	// The overall pick waits for every case's own: a case still deciding, or waiting for the
+	// architect, may name a cheaper shape.
+	decided, none := len(sum.Cases) > 0, []string{}
+	for _, c := range sum.Cases {
+		decided = decided && (c.Named != nil || c.WhyNone != nil)
+		if c.WhyNone != nil {
+			none = append(none, fmt.Sprintf("the %s case names none: %s", c.Case, *c.WhyNone))
+		}
+	}
 	switch {
-	case cheapestEligible != nil && len(sum.Waiting) == 0:
-		sum.Named = &cheapestEligible.Name
-	case cheapestEligible != nil || len(sum.Waiting) > 0:
-	case !slices.ContainsFunc(sum.Shapes, func(s shapeResult) bool { return s.CountedFails == 0 }):
-		sum.LadderNext = true
-	default:
-		for _, s := range sum.Shapes {
-			if s.CountedFails == 0 {
-				sum.StoppedOut = append(sum.StoppedOut, s.Name)
+	case len(sum.Cases) > 0 && len(none) == len(sum.Cases):
+		why := strings.Join(none, "; ")
+		sum.CampaignStopped = &why
+	case decided:
+		// The shapes are in price order, so the first a case names is the cheaper.
+		for i, s := range sum.Shapes {
+			if slices.ContainsFunc(sum.Cases, func(c shapeCaseResult) bool { return c.Named != nil && *c.Named == s.Name }) {
+				sum.Named, sum.NamedLayout = &sum.Shapes[i].Name, &sum.Shapes[i].Layout
+				break
 			}
+		}
+	}
+	taken := in.taken
+	if taken == "" && sum.Named != nil {
+		taken = *sum.Named
+	}
+	if taken != "" {
+		i := slices.IndexFunc(sum.Shapes, func(s shapeResult) bool { return s.Name == taken })
+		if i < 0 {
+			return sum, fmt.Errorf("-taken names %s, which no -run gives", taken)
+		}
+		s := &sum.Shapes[i]
+		s.Taken, sum.Taken = true, &s.Name
+		runs := slices.Clone(s.Runs)
+		for _, c := range sum.Controls {
+			if c.Name == s.Name {
+				runs = append(runs, c.shapeRun)
+			}
+		}
+		var why []string
+		for _, r := range runs {
+			switch {
+			case !r.counted() || r.Passes:
+			case r.ForLost != "":
+				why = append(why, fmt.Sprintf("its %s run %s, owed for the readings its run %s lost, failed (%s)", r.Record.Kind, r.Dir, r.ForLost, strings.Join(r.Reasons, "; ")))
+			case r.Record.Kind == shapeKindSecond:
+				why = append(why, fmt.Sprintf("its second run %s failed (%s)", r.Dir, strings.Join(r.Reasons, "; ")))
+			}
+		}
+		if s.Stopped != "" {
+			why = append(why, "it is stopped: "+s.Stopped)
+		}
+		if len(why) > 0 {
+			again := fmt.Sprintf("%s, the shape the database owner took, %s, so the owner takes a shape again", s.Name, strings.Join(why, "; and "))
+			sum.TakeAgain = &again
+		}
+		// The taken shape's readings are the result's, so each of its runs whose lost readings no
+		// later run of its kind shipped is owed once more, of that kind, on the lost steps alone.
+		for _, r := range runs {
+			if !r.owesLost || s.Stopped != "" || copyStopped[s.Name] {
+				continue
+			}
+			steps := []string{"1", "2"}
+			for _, f := range r.Lost {
+				if m := shapePrewarmStepFile.FindStringSubmatch(f); m != nil {
+					steps = append(steps, m[1])
+				}
+			}
+			reason := fmt.Sprintf("the shape the database owner takes runs its %s run again for the readings its run %s lost when its Job ended (%s): %s, on steps %s alone",
+				r.Record.Kind, r.Dir, r.JobEnded, strings.Join(r.Lost, ", "), strings.Join(steps, ", "))
+			// The owed run, late, is owed again as any late run is, still on those steps.
+			if k := slices.IndexFunc(sum.NextDump, func(n shapeNextDumpRun) bool { return n.Shape == s.Name && n.Kind == r.Record.Kind }); k >= 0 {
+				sum.NextDump[k].Steps, sum.NextDump[k].Reason = steps, sum.NextDump[k].Reason+"; "+reason
+				continue
+			}
+			n := shapeNextDumpRun{Shape: s.Name, Kind: r.Record.Kind, Dir: r.Dir, DumpSnapshot: r.Record.DumpSnapshot, WaitingSince: r.Record.DumpSnapshot,
+				Reason: reason, Steps: steps}
+			if s.HeldRuling != nil {
+				n.HeldRuling = s.HeldRuling.Ruling
+			}
+			sum.NextDump = append(sum.NextDump, n)
 		}
 	}
 	return sum, nil
 }
 
+// decideCase decides case c within it, its shapes in sum in price order: the case names its
+// cheapest eligible shape once none of its shapes that costs no more can still be named. A shape
+// with no counted run always runs again, on the next dump where that dump owes it a run, and one
+// with a run that waits on its copy's recall check runs nothing more until the check is in. The
+// case's second run goes to its cheapest shape not out whose first run passed and that is not yet
+// eligible, a ladder tier's included, a shape still pending, late or held holding none back; a shape whose own first pass
+// came in later than the case's earliest pass, so after the case's second run was given, gets its
+// own where it costs no more than the shape holding the case's second run; either only where it
+// costs no more than the case's cheapest eligible one. A failed second
+// run takes its shape out, so the next cheapest takes its place. With nothing named or left, the
+// case's next ladder tier comes only when every shape of the case has failed (a first or second run
+// failed) or has a resolved stop, and after its last tier the case names none; a stop or a hold
+// with no posted resolution makes the case name nothing and add no tier. Each shape the case waits
+// on, reruns, holds pending or owes a second run joins sum's lists.
+func decideCase(sum *shapesSummary, c shapeCase, owed map[string]bool, table *shapeTable, specNone string) shapeCaseResult {
+	res := shapeCaseResult{Case: c}
+	var shapes []*shapeResult
+	for i := range sum.Shapes {
+		if sum.Shapes[i].Case == c {
+			shapes = append(shapes, &sum.Shapes[i])
+		}
+	}
+	var cheapestEligible *shapeResult
+	if i := slices.IndexFunc(shapes, func(s *shapeResult) bool { return s.Eligible }); i >= 0 {
+		cheapestEligible = shapes[i]
+	}
+	var holder *shapeResult
+	if i := slices.IndexFunc(shapes, func(s *shapeResult) bool { return !s.Out && !s.Eligible && s.CountedPasses > 0 }); i >= 0 {
+		holder = shapes[i]
+	}
+	hosts := map[string]shapeVerdictWave{}
+	if !sum.RecallNotGating {
+		hosts = recallHostWaves(*sum)
+	}
+	var earliest *shapeVerdictWave
+	for _, s := range shapes {
+		if w, ok := firstPassWave(*s, hosts); ok && (earliest == nil || w.compare(*earliest) < 0) {
+			earliest = &w
+		}
+	}
+	// Called only on a shape not out whose first run passed, so holder and earliest are set.
+	secondRun := func(s *shapeResult) bool {
+		if s == holder {
+			return true
+		}
+		w, _ := firstPassWave(*s, hosts)
+		return w.compare(*earliest) > 0 && s.PriceRegionalUSD <= holder.PriceRegionalUSD
+	}
+	stoppedCopy := map[string]string{}
+	for _, cs := range append(slices.Clone(sum.CopiesStopped), sum.CopiesHeldCheck...) {
+		for _, name := range cs.Shapes {
+			stoppedCopy[name] = cs.Copy
+		}
+	}
+	for _, s := range shapes {
+		if s.Out || s.Eligible {
+			continue
+		}
+		costsNoMore := cheapestEligible == nil || s.PriceRegionalUSD <= cheapestEligible.PriceRegionalUSD
+		if costsNoMore {
+			res.Waiting = append(res.Waiting, s.Name)
+			sum.Waiting = append(sum.Waiting, s.Name)
+		}
+		switch {
+		case stoppedCopy[s.Name] != "":
+		case owed[s.Name]:
+		case slices.ContainsFunc(s.Runs, func(r shapeRun) bool { return r.Pending != "" }):
+			sum.Pending = append(sum.Pending, s.Name)
+		case s.CountedPasses == 0:
+			sum.Rerun = append(sum.Rerun, s.Name)
+		case costsNoMore && secondRun(s):
+			sum.SecondRuns = append(sum.SecondRuns, s.Name)
+		}
+	}
+	var copyWaits []string
+	for _, s := range shapes {
+		if s.Stopped != "" && s.StopResolution == "" {
+			res.StoppedOut = append(res.StoppedOut, s.Name)
+		}
+		if cp := stoppedCopy[s.Name]; cp != "" && slices.Contains(res.Waiting, s.Name) {
+			copyWaits = append(copyWaits, fmt.Sprintf("%s (copy %s)", s.Name, cp))
+		}
+	}
+	switch {
+	case len(res.StoppedOut) > 0:
+		why := fmt.Sprintf("%s, stopped or held with no posted resolution, makes the case wait for the architect", strings.Join(res.StoppedOut, ", "))
+		res.Blocked = &why
+	case len(copyWaits) > 0:
+		why := fmt.Sprintf("%s, whose copy's runs are stopped or held for its recall check, makes the case wait for the architect", strings.Join(copyWaits, ", "))
+		res.Blocked = &why
+	case cheapestEligible != nil && len(res.Waiting) == 0:
+		res.Named = &cheapestEligible.Name
+	case cheapestEligible != nil || len(res.Waiting) > 0:
+	default:
+		// Every shape is out, each failed or stopped with a resolution posted.
+		if specNone != "" {
+			why := "the database owner's spec says the case names none: " + specNone
+			res.WhyNone = &why
+			break
+		}
+		res.LadderNext = true
+		if table == nil {
+			break
+		}
+		ladder := table.Ladders[c]
+		if i := slices.IndexFunc(ladder, func(tier string) bool {
+			return !slices.ContainsFunc(shapes, func(s *shapeResult) bool { return s.Tier == tier })
+		}); i >= 0 {
+			// readShapeTable read each tier's disk limits and the case's shape the tiers take.
+			shape, _ := table.ladderShape(c, ladder[i])
+			res.LadderTier, res.LadderName = &ladder[i], &shape.Name
+			break
+		}
+		why := "every shape of the case failed a counted run, its ladder's last tier included, so no candidate of the case meets the database CPU and search limits"
+		res.LadderNext, res.NoCandidate, res.WhyNone = false, true, &why
+	}
+	return res
+}
+
+// shapeNearMissShare is how far past its limit, as a share of it, a failing line is a near miss.
+const shapeNearMissShare = 1.10
+
+// counted is whether the run counts in its shape's decision: replayed in time on the campaign's
+// server commit, not void, not run again on the next dump, and not waiting on its copy's recall
+// check.
+func (r shapeRun) counted() bool {
+	return !r.Late && !r.NextDump && !r.Void && r.NotCounted == "" && r.Pending == ""
+}
+
+// line is the value of the run's line id, nil where it holds none.
+func (r shapeRun) line(id string) *float64 {
+	if i := slices.IndexFunc(r.Lines, func(l shapeLine) bool { return l.ID == id }); i >= 0 {
+		return r.Lines[i].Value
+	}
+	return nil
+}
+
+// settingsDifferences are the settings of run that differ from ref's: its instance's and its server
+// settings, where both runs recorded them.
+func settingsDifferences(ref, run shapeRun) []string {
+	var diff []string
+	differs := func(what string, got, want any) {
+		diff = append(diff, fmt.Sprintf("%s %v, not %v", what, got, want))
+	}
+	a, b := ref.Instance, run.Instance
+	for _, f := range []struct {
+		what      string
+		got, want any
+	}{
+		{"tier", b.Tier, a.Tier}, {"edition", b.Edition, a.Edition}, {"availability", b.AvailabilityType, a.AvailabilityType},
+		{"disk type", b.DataDiskType, a.DataDiskType}, {"disk of GB", b.DataDiskSizeGb, a.DataDiskSizeGb},
+		{"provisioned IOPS", b.DataDiskProvisionedIops, a.DataDiskProvisionedIops},
+		{"provisioned MiB/s", b.DataDiskProvisionedThroughput, a.DataDiskProvisionedThroughput},
+		{"data cache enabled", b.DataCacheEnabled, a.DataCacheEnabled}, {"layout", run.Record.Layout, ref.Record.Layout},
+	} {
+		if f.got != f.want {
+			differs(f.what, f.got, f.want)
+		}
+	}
+	if ref.env != nil && run.env != nil && !maps.Equal(ref.env, run.env) {
+		differs("server settings", run.env, ref.env)
+	}
+	return diff
+}
+
+// tableShapeOf is the table's shape a run arg of kind belongs to.
+func tableShapeOf(t shapeTable, arg shapeRunArg, kind shapeRunKind) (tableShape, bool) {
+	if tier, ok := ladderTierOf(t, arg, kind); ok {
+		shape, err := t.ladderShape(arg.Case, tier)
+		return shape, err == nil
+	}
+	return t.shape(arg.Name)
+}
+
+// shapeNotes are the words a shape's row carries for its reader: a change of edition and data cache
+// is read as one bundle, the A′ layout's bytes are its own, and only a shape whose prewarm runs the
+// rerank scope compares its scopes.
+func shapeNotes(s tableShape) []string {
+	var notes []string
+	if s.DataCacheGB > 0 || strings.Contains(strings.ToUpper(s.Edition), "PLUS") {
+		notes = append(notes, "edition, machine family, memory and data cache change together, so the row reads them as one bundle")
+	}
+	if s.Layout == "A'" || s.Layout == "A′" {
+		notes = append(notes, "the full vector in the row (A′): its relations' bytes differ from A's, so its disk, hot set and prewarm bytes are its own")
+	}
+	if s.Scope == "rerank" {
+		notes = append(notes, "its prewarm runs in the rerank scope, compared with the graphs scope")
+	} else {
+		notes = append(notes, "its prewarm runs in one scope, so the row holds no comparison of scopes")
+	}
+	return notes
+}
+
+// given are the limits that replace the stored ones, by the line they replace, nil where none does.
+func (l shapeLimits) given() map[string]float64 {
+	out := map[string]float64{}
+	for id, v := range map[string]float64{measureDBCPUP95: l.cpuP95, measureDBCPUMax: l.cpuMax,
+		"search p95": l.searchP95, "search p99": l.searchP99, "search 5xx_rate": l.search5xx} {
+		if v > 0 {
+			out[id] = v
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// shapeVerdictWave orders verdicts as the campaign takes them, wave by wave: a run's verdict comes
+// in its dump's wave, or, where a later wave's run of its copy hosted the copy's recall check on
+// that dump, in that run's wave, since the verdict waited on the check.
+type shapeVerdictWave struct {
+	dump time.Time
+	wave int
+}
+
+func (a shapeVerdictWave) compare(b shapeVerdictWave) int {
+	return cmp.Or(a.dump.Compare(b.dump), cmp.Compare(a.wave, b.wave))
+}
+
+// recallKey keys a copy's recall check on a dump.
+func recallKey(copyName string, dump time.Time) string {
+	return copyName + "@" + dump.UTC().Format(time.RFC3339)
+}
+
+// recallHostWaves are the waves of the runs that hosted the copies' recall checks, by recallKey.
+func recallHostWaves(sum shapesSummary) map[string]shapeVerdictWave {
+	records := map[string]shapeRunRecord{}
+	for _, s := range sum.Shapes {
+		for _, r := range s.Runs {
+			records[r.Dir] = r.Record
+		}
+	}
+	for _, c := range sum.Controls {
+		records[c.Dir] = c.Record
+	}
+	waves := map[string]shapeVerdictWave{}
+	for _, rc := range sum.Recalls {
+		if h, ok := records[rc.Host]; ok {
+			waves[recallKey(rc.Copy, rc.DumpSnapshot)] = shapeVerdictWave{dump: h.DumpSnapshot, wave: h.Wave}
+		}
+	}
+	return waves
+}
+
+// firstPassWave is the wave shape s's first counted pass came in, and false where it has none.
+func firstPassWave(s shapeResult, hosts map[string]shapeVerdictWave) (shapeVerdictWave, bool) {
+	var first shapeVerdictWave
+	found := false
+	for _, r := range s.Runs {
+		if !r.counted() || !r.Passes {
+			continue
+		}
+		w := shapeVerdictWave{dump: r.Record.DumpSnapshot, wave: r.Record.Wave}
+		if h, ok := hosts[recallKey(r.Record.Copy, r.Record.DumpSnapshot)]; ok && h.compare(w) > 0 {
+			w = h
+		}
+		if !found || w.compare(first) < 0 {
+			first, found = w, true
+		}
+	}
+	return first, found
+}
+
+// tableReadings are the readings run arg, of kind, ships beyond its step 2: each restart step's of
+// its table shape on a kind that takes the restarts (prewarm-<id>.json, the id its kind, or KIND-N
+// for the Nth of a kind, as cluster.sh shape names them), and its related checks'.
+func tableReadings(t shapeTable, arg shapeRunArg, kind shapeRunKind) []string {
+	var want []string
+	if shape, ok := tableShapeOf(t, arg, kind); ok && kind.firstSteps() {
+		nth := map[string]int{}
+		for _, r := range shape.Restarts {
+			k, _, _ := strings.Cut(r, ":")
+			id := k
+			if nth[k]++; nth[k] > 1 {
+				id = fmt.Sprintf("%s-%d", k, nth[k])
+			}
+			want = append(want, "prewarm-"+id+".json")
+		}
+	}
+	return append(want, relatedChecksFile)
+}
+
+// shapeHold is one hold of a shape: the dump it came on and why.
+type shapeHold struct {
+	dump time.Time
+	why  string
+}
+
+// ruleLostReadings sets the readings each run whose Job ended after its step 2 lost (Lost): those
+// its kind ships, absent from its directory, or, on the run owed for an earlier run's lost
+// readings, those alone. The owed run is the next run of that shape and kind that replayed on its
+// dump and counts on the campaign's commit (ForLost); where it shipped them the earlier run reads
+// them from it (ReadFrom), and where it lost some again its shape is held for the database owner's
+// ruling, as a late hold is. It returns those holds by shape, and marks each run whose lost
+// readings are still owed (owesLost). A table is given wherever a Job ended.
+func ruleLostReadings(runs []judgedRun, t *shapeTable) map[string][]shapeHold {
+	order := make([]int, len(runs))
+	for i := range order {
+		order[i] = i
+	}
+	slices.SortStableFunc(order, func(a, b int) int {
+		ra, rb := runs[a].run.Record, runs[b].run.Record
+		return shapeVerdictWave{dump: ra.DumpSnapshot, wave: ra.Wave}.compare(shapeVerdictWave{dump: rb.DumpSnapshot, wave: rb.Wave})
+	})
+	type key struct {
+		shape string
+		kind  shapeRunKind
+	}
+	owing := map[key]int{}
+	holds := map[string][]shapeHold{}
+	for _, i := range order {
+		j := &runs[i]
+		k := key{j.arg.Name, j.run.Record.Kind}
+		o, owed := owing[k]
+		if j.run.JobEnded != "" {
+			want := tableReadings(*t, j.arg, k.kind)
+			if owed {
+				want = runs[o].run.Lost
+			}
+			for _, name := range want {
+				if _, err := os.Stat(filepath.Join(j.arg.Dir, name)); errors.Is(err, os.ErrNotExist) {
+					j.run.Lost = append(j.run.Lost, name)
+				}
+			}
+		}
+		if j.run.Late || j.run.NextDump || j.run.Void || j.run.NotCounted != "" {
+			continue
+		}
+		if owed {
+			j.run.ForLost = runs[o].arg.Dir
+			delete(owing, k)
+			if len(j.run.Lost) == 0 {
+				runs[o].run.ReadFrom = j.arg.Dir
+			} else {
+				holds[k.shape] = append(holds[k.shape], shapeHold{dump: j.run.Record.DumpSnapshot,
+					why: fmt.Sprintf("held: its readings %s were lost twice, by its %s run %s and then by %s, the run owed for them; the database owner rules on it",
+						strings.Join(j.run.Lost, ", "), k.kind, runs[o].arg.Dir, j.arg.Dir)})
+			}
+		}
+		if len(j.run.Lost) > 0 {
+			owing[k] = i
+		}
+	}
+	for _, i := range owing {
+		runs[i].run.owesLost = true
+	}
+	return holds
+}
+
 // voidStop is why a shape's void runs stop it, or "": a second run void for a server's CPU (the
 // first reruns on a larger fleet), or two runs in a row void for reasons other than a server's CPU.
 // A late run replayed nothing and a run that goes to the next dump is run again there, so each is
-// passed over.
-func voidStop(runs []shapeRun) string {
+// passed over, as is a run void for its copy's recall miss, which says nothing of its shape, and
+// one whose verdict waits on its copy's recall check. A counted run after a stop is the rerun that
+// resolves it, which resolved says, and the count starts again after it.
+func voidStop(runs []shapeRun) (stop, resolved string) {
 	serverCPU := 0
 	var prev shapeRun
-	for _, r := range runs {
-		if r.Late || r.NextDump {
+	for i, r := range runs {
+		if r.Late || r.NextDump || r.NotCounted != "" || r.Pending != "" || r.VoidClass == voidRecall {
 			continue
 		}
+		why := ""
 		switch {
 		case !r.Void:
 		case r.VoidClass == voidServerCPU:
 			if serverCPU++; serverCPU == 2 {
-				return "a second run was void for a Dispatch server's CPU, after its rerun on a larger fleet"
+				why = "a second run was void for a Dispatch server's CPU, after its rerun on a larger fleet"
 			}
 		case prev.Void && prev.VoidClass != voidServerCPU:
-			return fmt.Sprintf("two runs in a row were void, for %s and then %s", prev.VoidClass, r.VoidClass)
+			why = fmt.Sprintf("two runs in a row were void, for %s and then %s", prev.VoidClass, r.VoidClass)
 		}
 		prev = r
+		if why == "" {
+			continue
+		}
+		k := slices.IndexFunc(runs[i+1:], shapeRun.counted)
+		if k < 0 {
+			return why, ""
+		}
+		resolved = fmt.Sprintf("its rerun %s after its stop (%s)", runs[i+1+k].Dir, why)
+		serverCPU, prev = 0, shapeRun{}
 	}
-	return ""
+	return "", resolved
 }
 
-// judgedRun is one -run and what judgeShapeRun read of it.
+// judgedRun is one -run and what judgeShapeRun read of it; hostLost is a run moved to the next dump
+// because its copy's recall check had no result and no run left to host it.
 type judgedRun struct {
-	arg   shapeRunArg
-	run   shapeRun
-	price shapePrice
+	arg      shapeRunArg
+	run      shapeRun
+	price    shapePrice
+	hostLost bool
 }
 
 // owedRun is a run the next dump may owe: one that goes there, with its directory, or a planned run
-// that had no place, with none.
+// that had no place, with none, fromCopy where its own copy was not ready in time.
 type owedRun struct {
-	shape  string
-	kind   shapeRunKind
-	dir    string
-	dump   time.Time
-	reason string
+	shape    string
+	kind     shapeRunKind
+	dir      string
+	dump     time.Time
+	reason   string
+	fromCopy bool
 }
 
 // waitingSince is the dump c has waited since: the earliest of the owed runs of its shape and kind
@@ -889,11 +2217,17 @@ func waitingSince(c owedRun, owed []owedRun, judged []judgedRun) time.Time {
 // shapePrewarmMessages are the msg of the prewarm's lines prewarm-rate reads.
 var shapePrewarmMessages = []string{prewarmStartMessage, prewarmDoneMessage, prewarmSessionMessage}
 
-// readStillCold is what a void or late run in dir posts: graphs-warm.json's large graphs not
-// walkable, and the lines of prewarm-log.txt that hold a msg prewarm-rate reads, as written.
+// readStillCold is what a void or late run in dir posts, from the files of shape.json's void or
+// late step: its graphs-warm's large graphs not walkable, and the lines of its prewarm log that
+// hold a msg prewarm-rate reads, as written.
 func readStillCold(dir string) (*shapeStillCold, error) {
-	cold := &shapeStillCold{Graphs: []shapeColdGraph{}, PassLines: []string{}}
-	warm, _, err := readStepFile[shapeGraphsWarm](filepath.Join(dir, shapeGraphsWarmFile), "graphs", "a graph-walkable output", true)
+	rec, _, err := readStepFile[shapeSettings](filepath.Join(dir, shapeRecordFile), "shape record", "a shape record", true)
+	if err != nil {
+		return nil, err
+	}
+	step := cmp.Or(rec.VoidStep, rec.LateStep)
+	cold := &shapeStillCold{Graphs: []shapeColdGraph{}, Log: shapeStepFile(shapePrewarmLogFile, step), PassLines: []string{}}
+	warm, _, err := readStepFile[shapeGraphsWarm](filepath.Join(dir, shapeStepFile(shapeGraphsWarmFile, step)), "graphs", "a graph-walkable output", true)
 	if err != nil {
 		return nil, err
 	}
@@ -902,7 +2236,7 @@ func readStillCold(dir string) (*shapeStillCold, error) {
 			cold.Graphs = append(cold.Graphs, shapeColdGraph{Graph: g.Graph, Why: g.Why})
 		}
 	}
-	f, err := os.Open(filepath.Join(dir, shapePrewarmLogFile))
+	f, err := os.Open(filepath.Join(dir, cold.Log))
 	if errors.Is(err, os.ErrNotExist) {
 		cold.LogAbsent = true
 		return cold, nil
@@ -922,30 +2256,34 @@ func readStillCold(dir string) (*shapeStillCold, error) {
 	return cold, sc.Err()
 }
 
-// lateRuling is what the campaign's late-run rule makes of the runs: each shape it stops, with why;
-// the runs that go to the next dump, as indexes into the runs; the late copies and windows; and why
-// the campaign stops, empty where it does not.
+// lateRuling is what the campaign's late-run rule makes of the runs: each shape's holds in order,
+// with the dump each came on and why; the runs that go to the next dump, as indexes into the runs;
+// the late copies and windows; why the campaign stops, empty where it does not; and the campaign's
+// dumps, oldest first.
 type lateRuling struct {
-	stops    map[string]string
+	holds    map[string][]shapeHold
 	moved    []int
 	copies   []shapeCopyLate
 	windows  []shapeWindowLate
 	campaign []string
+	dumps    []time.Time
 }
 
 // ruleLateRuns applies the campaign's late-run rule and sets each run's NextDump and LateRule. The
 // dumps are ordered by snapshot, the campaign's first the earliest that a run, a prepared copy, a
-// derive or a plan (planned) names. A late copy (prepared) or move (derives) whose runs are all one
-// shape's counts against that shape on its dump. A dump's window is late when a copy prepared from
-// it that serves more than one shape, or none a run names, was frozen and counted past its 24
-// hours, or when every run of its first wave that waits for a prewarm (every kind but a control,
-// which runs the base's build) is late, counting only the shapes that were not counted late on
-// the dump before, with at least one such run: the campaign stops where that dump is the
-// campaign's first or the dump before was window-late too, and otherwise every run of the dump
-// goes to the next dump. Every other late run goes to the next dump and counts against its shape.
-// A shape counted late on two dumps in a row stops.
-func ruleLateRuns(runs []judgedRun, prepared []shapePrepared, derives []shapeDerive, planned []time.Time) lateRuling {
-	rule := lateRuling{stops: map[string]string{}}
+// derive or a plan (planned) names. A dump's window is late when its prepared copy (prepared holds
+// one for each dump at most) was not ready in time: frozen and counted early enough for a clone to
+// be made and set to its shape (clone) before the snapshot plus 24 hours; no other copy holds the
+// window. The campaign stops where that dump is the campaign's first or the dump before was
+// window-late too, and otherwise every run of the dump goes to the next dump. Every other late run
+// goes to the next dump, with the second run and controls of its wave, case and copy where it is
+// one of them, and a shape with a late run on two dumps in a row, neither window-late, is held: a
+// planned run of unplaced late from its copy counts as late, one late for want of a place does not.
+// A shape ruled to run first that is late again on two dumps in a row is held again. The runs at
+// the head's build of a copy whose recall check had no result on a dump, with no run left to host
+// it (noResult), go to the next dump late for want of a place.
+func ruleLateRuns(runs []judgedRun, unplaced []owedRun, prepared []shapePrepared, derives []shapeDerive, planned []time.Time, clone time.Duration, noResult []shapeHostLost) lateRuling {
+	rule := lateRuling{holds: map[string][]shapeHold{}}
 	stamp := func(t time.Time) string { return t.UTC().Format(time.RFC3339) }
 	var dumps []time.Time
 	addDump := func(t time.Time) {
@@ -966,53 +2304,18 @@ func ruleLateRuns(runs []judgedRun, prepared []shapePrepared, derives []shapeDer
 		addDump(t)
 	}
 	slices.SortFunc(dumps, time.Time.Compare)
-	shapesOf := func(copyName string, dump time.Time) []string {
-		var shapes []string
-		for _, j := range runs {
-			if rec := j.run.Record; rec.Copy == copyName && rec.Kind != shapeKindControl && rec.DumpSnapshot.Equal(dump) && !slices.Contains(shapes, j.arg.Name) {
-				shapes = append(shapes, j.arg.Name)
-			}
-		}
-		return shapes
-	}
-	// counted[d] holds, by shape, why its lateness on dumps[d] counts against it.
-	counted := make([]map[string]string, len(dumps))
+	rule.dumps = dumps
+	// late[d] holds, by shape, its late runs' measured prewarms on dumps[d].
+	late := make([]map[string][]string, len(dumps))
 	windowWhy := make([]string, len(dumps))
 	outcome := make([]string, len(dumps))
 	for d, dump := range dumps {
-		counted[d] = map[string]string{}
-		for _, p := range prepared {
-			if !p.late() || !p.Snapshot.Equal(dump) {
-				continue
-			}
+		late[d] = map[string][]string{}
+		if i := slices.IndexFunc(prepared, func(p shapePrepared) bool { return p.Snapshot.Equal(dump) }); i >= 0 && prepared[i].FrozenAt.Add(clone).After(dump.Add(dumpReplayWithin)) {
+			p := prepared[i]
 			rule.copies = append(rule.copies, shapeCopyLate{Copy: p.Instance.Name, DumpSnapshot: p.Snapshot, FrozenAt: p.FrozenAt})
-			late := fmt.Sprintf("copy %s was frozen and counted at %s, past the snapshot plus 24 hours", p.Instance.Name, stamp(p.FrozenAt))
-			if shapes := shapesOf(p.Instance.Name, dump); len(shapes) == 1 {
-				counted[d][shapes[0]] = cmp.Or(counted[d][shapes[0]], late+", and it serves this shape alone")
-			} else {
-				windowWhy[d] = cmp.Or(windowWhy[d], late)
-			}
-		}
-		for _, m := range derives {
-			if m.late() && m.DumpSnapshot.Equal(dump) && len(m.Shapes) == 1 {
-				counted[d][m.Shapes[0]] = cmp.Or(counted[d][m.Shapes[0]], fmt.Sprintf("the move of its copy onto %s, which serves it alone, finished at %s, past the snapshot plus 24 hours",
-					m.DiskType, stamp(m.FinishedAt)))
-			}
-		}
-		var waiting []string
-		allLate := true
-		for _, j := range runs {
-			rec := j.run.Record
-			if rec.Wave != 1 || rec.Kind == shapeKindControl || !rec.DumpSnapshot.Equal(dump) || (d > 0 && counted[d-1][j.arg.Name] != "") {
-				continue
-			}
-			waiting = append(waiting, j.arg.Name)
-			allLate = allLate && j.run.Late
-		}
-		if len(waiting) > 0 && allLate {
-			windowWhy[d] = cmp.Or(windowWhy[d], fmt.Sprintf("every run of its first wave that waits for a prewarm, of a shape not late on the dump before (%s), was late", strings.Join(waiting, ", ")))
-		}
-		if windowWhy[d] != "" {
+			windowWhy[d] = fmt.Sprintf("the prepared copy %s was frozen and counted at %s, too late to make and set a clone in %s before the snapshot plus 24 hours",
+				p.Instance.Name, stamp(p.FrozenAt), clone)
 			w := shapeWindowLate{DumpSnapshot: dump, Reason: windowWhy[d], Outcome: shapeWindowMoves}
 			switch {
 			case d == 0:
@@ -1027,8 +2330,17 @@ func ruleLateRuns(runs []judgedRun, prepared []shapePrepared, derives []shapeDer
 			continue
 		}
 		for _, j := range runs {
-			if rec := j.run.Record; j.run.Late && rec.Kind != shapeKindControl && rec.DumpSnapshot.Equal(dump) {
-				counted[d][j.arg.Name] = cmp.Or(counted[d][j.arg.Name], "a run of it was late from its own prewarm")
+			if rec := j.run.Record; j.run.Late && !rec.Kind.control() && rec.DumpSnapshot.Equal(dump) {
+				ran := "with no measured prewarm"
+				if j.run.PrewarmRanS != nil {
+					ran = "its prewarm running " + (time.Duration(*j.run.PrewarmRanS) * time.Second).String()
+				}
+				late[d][j.arg.Name] = append(late[d][j.arg.Name], ran)
+			}
+		}
+		for _, u := range unplaced {
+			if u.fromCopy && !u.kind.control() && u.dump.Equal(dump) {
+				late[d][u.shape] = append(late[d][u.shape], "late from its copy, with no run")
 			}
 		}
 	}
@@ -1048,50 +2360,131 @@ func ruleLateRuns(runs []judgedRun, prepared []shapePrepared, derives []shapeDer
 			rule.moved = append(rule.moved, i)
 		}
 	}
-	for d := 1; d < len(dumps); d++ {
-		for shape, why := range counted[d] {
-			if before := counted[d-1][shape]; before != "" {
-				rule.stops[shape] = cmp.Or(rule.stops[shape], fmt.Sprintf("the late-run rule's late shape: on dump %s %s, and on the dump before, %s, %s",
-					stamp(dumps[d]), why, stamp(dumps[d-1]), before))
+	for i := range runs {
+		j := &runs[i]
+		rec := j.run.Record
+		if j.run.NextDump || rec.Kind == shapeKindControl || !slices.ContainsFunc(noResult, func(h shapeHostLost) bool { return h.copy == rec.Copy && h.dump.Equal(rec.DumpSnapshot) }) {
+			continue
+		}
+		j.hostLost, j.run.NextDump = true, true
+		j.run.LateRule = fmt.Sprintf("goes to the next dump: late for want of a place: its copy %s's recall check on dump %s has no result and no run of the copy at the head's build on that dump is left to host it; it counts toward no stop and no hold",
+			rec.Copy, stamp(rec.DumpSnapshot))
+		rule.moved = append(rule.moved, i)
+	}
+	// A second run and its two controls start in one wave of their case on clones of one copy, so
+	// where any of the three is late, all three go to the next dump together.
+	together := func(j judgedRun) bool { return j.run.Record.Kind == shapeKindSecond || j.run.Record.Kind.control() }
+	for i := range runs {
+		j := &runs[i]
+		if j.run.NextDump || !together(*j) {
+			continue
+		}
+		rec := j.run.Record
+		k := slices.IndexFunc(runs, func(o judgedRun) bool {
+			r := o.run.Record
+			return (o.run.Late || o.hostLost) && o.run.NextDump && together(o) && o.arg.Case == j.arg.Case && r.Copy == rec.Copy && r.Wave == rec.Wave && r.DumpSnapshot.Equal(rec.DumpSnapshot)
+		})
+		if k >= 0 {
+			j.run.NextDump = true
+			j.run.LateRule = fmt.Sprintf("goes to the next dump with %s, the late %s run of its wave: a second run and its two controls run together", runs[k].arg.Name, runs[k].run.Record.Kind)
+			rule.moved = append(rule.moved, i)
+		}
+	}
+	var shapes []string
+	for _, l := range late {
+		for shape := range l {
+			if !slices.Contains(shapes, shape) {
+				shapes = append(shapes, shape)
 			}
+		}
+	}
+	slices.Sort(shapes)
+	for _, shape := range shapes {
+		// A hold ends its row, so the next one counts two late dumps in a row after it.
+		row := 0
+		for d := range dumps {
+			if len(late[d][shape]) == 0 {
+				row = 0
+				continue
+			}
+			if row++; row < 2 {
+				continue
+			}
+			row = 0
+			again := ""
+			if len(rule.holds[shape]) > 0 {
+				again = " again"
+			}
+			rule.holds[shape] = append(rule.holds[shape], shapeHold{dump: dumps[d], why: fmt.Sprintf("held%s: the late-run rule's two late dumps in a row: on dump %s a run of it was late, %s, and on the dump before, %s, a run of it was late, %s; its measured prewarm times are posted for the database owner",
+				again, stamp(dumps[d]), strings.Join(late[d][shape], "; "), stamp(dumps[d-1]), strings.Join(late[d-1][shape], "; "))})
 		}
 	}
 	return rule
 }
 
-// compareShapePrice orders shapes by regional monthly price, then zonal, then name.
+// compareShapePrice orders shapes by regional monthly price, then by the lower CPU p95, which names
+// the shape of two at one price (a shape with no counted run last), then zonal price, then name.
 func compareShapePrice(a, b shapeResult) int {
-	return cmp.Or(cmp.Compare(a.PriceRegionalUSD, b.PriceRegionalUSD),
+	cpu := func(s shapeResult) float64 {
+		if s.CPUP95 == nil {
+			return math.Inf(1)
+		}
+		return *s.CPUP95
+	}
+	return cmp.Or(cmp.Compare(a.PriceRegionalUSD, b.PriceRegionalUSD), cmp.Compare(cpu(a), cpu(b)),
 		cmp.Compare(a.PriceZonalUSD, b.PriceZonalUSD), cmp.Compare(a.Name, b.Name))
 }
 
-// shapesDecision is the summary's outcome in one sentence: the campaign stopped by a late copy,
-// the named shape, the next tier, the campaign's stop for want of a shape, or no name yet.
+// shapesDecision is the summary's outcome in one sentence: the campaign's stop, the named shape
+// and its layout, or each case's outcome so far.
 func shapesDecision(sum shapesSummary) string {
 	switch {
 	case sum.CampaignStopped != nil:
 		return "the campaign stopped: " + *sum.CampaignStopped
 	case sum.Named != nil:
-		return "the named shape is " + *sum.Named
-	case sum.LadderNext:
-		return "every shape failed a counted run, so the next wave adds the next tier"
-	case len(sum.StoppedOut) > 0:
-		return "no shape can still be named and " + strings.Join(sum.StoppedOut, ", ") +
-			" left only by a stop, so the campaign adds no tier and stops"
+		return fmt.Sprintf("the named shape is %s, layout %s", *sum.Named, *sum.NamedLayout)
 	}
-	return "no shape is named yet"
+	var cases []string
+	for _, c := range sum.Cases {
+		cases = append(cases, fmt.Sprintf("the %s case %s", c.Case, caseOutcome(c)))
+	}
+	if len(cases) == 0 {
+		return "no shape is named yet"
+	}
+	return "no shape is named yet: " + strings.Join(cases, "; ")
 }
 
-// nextShapeRuns says which eligible shape waits on others, where none is named yet, and what the
-// next wave runs: each second run owed, each asked-for second run and a run again of each shape in
-// Rerun; then what the next dump owes; "" where nothing runs next or the campaign stopped.
+// caseOutcome is case c's outcome in words.
+func caseOutcome(c shapeCaseResult) string {
+	switch {
+	case c.Named != nil:
+		return "names " + *c.Named
+	case c.WhyNone != nil:
+		return "names none: " + *c.WhyNone
+	case c.Blocked != nil:
+		return "waits for the architect, its next tier blocked: " + *c.Blocked
+	case c.LadderNext && c.LadderTier != nil:
+		return fmt.Sprintf("has every shape failed, so its next wave adds its ladder's next tier, %s, as %s", *c.LadderTier, *c.LadderName)
+	case c.LadderNext:
+		return "has every shape failed, so its next wave adds its ladder's next tier"
+	}
+	return "names no shape yet"
+}
+
+// nextShapeRuns says which eligible shape of each case waits on others, where the case names none
+// yet and waits on no architect, and what the next wave runs: each second run owed, each asked-for
+// second run and a run again of each shape in Rerun; then what the next dump owes; "" where nothing
+// runs next or the campaign stopped.
 func nextShapeRuns(sum shapesSummary) string {
 	if sum.CampaignStopped != nil {
 		return ""
 	}
 	var next []string
-	if i := slices.IndexFunc(sum.Shapes, func(s shapeResult) bool { return s.Eligible }); i >= 0 && sum.Named == nil {
-		next = append(next, sum.Shapes[i].Name+" is eligible and is named once "+strings.Join(sum.Waiting, ", ")+", none costing more, is out")
+	for _, c := range sum.Cases {
+		i := slices.IndexFunc(sum.Shapes, func(s shapeResult) bool { return s.Case == c.Case && s.Eligible })
+		if i >= 0 && c.Named == nil && c.Blocked == nil {
+			next = append(next, sum.Shapes[i].Name+" is eligible and is named in the "+string(c.Case)+" case once "+strings.Join(c.Waiting, ", ")+", none costing more, is out")
+		}
 	}
 	if len(sum.SecondRuns) > 0 {
 		next = append(next, strings.Join(sum.SecondRuns, ", ")+" runs again for its next passing run")
@@ -1101,6 +2494,9 @@ func nextShapeRuns(sum shapesSummary) string {
 	}
 	if len(sum.Rerun) > 0 {
 		next = append(next, strings.Join(sum.Rerun, ", ")+" has no counted run yet, so each runs again")
+	}
+	if len(sum.Pending) > 0 {
+		next = append(next, strings.Join(sum.Pending, ", ")+" waits on its copy's recall check before it runs again")
 	}
 	var owed []string
 	for _, n := range sum.NextDump {
@@ -1124,16 +2520,40 @@ func renderShapesMarkdown(sum shapesSummary) string {
 	b.WriteString("# Candidate shapes at ten times\n\n")
 	fmt.Fprintf(&b, "Rule: %s.\n\n", sum.Rule)
 	fmt.Fprintf(&b, "**Decision: %s.**\n\n", shapesDecision(sum))
+	if sum.Taken != nil {
+		fmt.Fprintf(&b, "The layout and search-load runs are %s's, the shape the database owner takes.\n\n", *sum.Taken)
+	}
+	if sum.TakeAgain != nil {
+		fmt.Fprintf(&b, "**The database owner takes a shape again:** %s.\n\n", *sum.TakeAgain)
+	}
 	if next := nextShapeRuns(sum); next != "" {
 		fmt.Fprintf(&b, "Next: %s.\n\n", next)
 	}
-	b.WriteString("| Shape | Case | Tier | Regional $/month | Zonal $/month | Of which neighbour instances (regional) | Counted passes | Counted fails | Void runs | Late runs | Stopped | Eligible |\n")
-	b.WriteString("| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |\n")
+	b.WriteString("| Case | Named | Why none | Ladder's next tier | As run | Stopped out | Blocked |\n| --- | --- | --- | --- | --- | --- | --- |\n")
+	for _, c := range sum.Cases {
+		str := func(v *string) string {
+			if v == nil {
+				return "-"
+			}
+			return *v
+		}
+		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s | %s |\n", c.Case, str(c.Named), str(c.WhyNone), str(c.LadderTier), str(c.LadderName),
+			strings.Join(c.StoppedOut, ", "), str(c.Blocked))
+	}
+	b.WriteString("\nRuns are zonal and priced regional: the write lines run faster on a zonal disk than on production's regional one. A shape alone's price holds the other databases' own instance.\n\n")
+	b.WriteString("| Shape | Case | Tier | Layout | Regional $/month | Zonal $/month | Of which neighbour instances (regional) | CPU p95 | Counted passes | Counted fails | Void runs | Late runs | Stopped | Eligible | Notes |\n")
+	b.WriteString("| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- | --- |\n")
 	yes := func(v bool) string {
 		if v {
 			return "yes"
 		}
 		return "no"
+	}
+	num := func(v *float64) string {
+		if v == nil {
+			return "-"
+		}
+		return fmt.Sprintf("%.4g", *v)
 	}
 	stamp := func(t time.Time) string { return t.UTC().Format(time.RFC3339) }
 	for _, s := range sum.Shapes {
@@ -1146,8 +2566,26 @@ func renderShapesMarkdown(sum shapesSummary) string {
 				void++
 			}
 		}
-		fmt.Fprintf(&b, "| %s | %s | %s | %.0f | %.0f | %.0f | %d | %d | %d | %d | %s | %s |\n", s.Name, s.Case, s.Tier, s.PriceRegionalUSD,
-			s.PriceZonalUSD, s.ExtrasRegionalUSD, s.CountedPasses, s.CountedFails, void, late, s.Stopped, yes(s.Eligible))
+		stopped := s.Stopped
+		if r := s.HeldRuling; r != nil && s.Stopped == "" {
+			stopped = fmt.Sprintf("held, ruled %s (%s): pending again", r.Ruling, r.Reference)
+		}
+		if s.StopResolution != "" {
+			stopped = strings.TrimPrefix(stopped+"; ", "; ") + "resolved by " + s.StopResolution
+		}
+		fmt.Fprintf(&b, "| %s | %s | %s | %s | %.0f | %.0f | %.0f | %s | %d | %d | %d | %d | %s | %s | %s |\n", s.Name, s.Case, s.Tier, s.Layout, s.PriceRegionalUSD,
+			s.PriceZonalUSD, s.ExtrasRegionalUSD, num(s.CPUP95), s.CountedPasses, s.CountedFails, void, late, stopped, yes(s.Eligible), strings.Join(s.Notes, "; "))
+	}
+	if len(sum.Limits) > 0 {
+		var limits []string
+		for _, id := range slices.Sorted(maps.Keys(sum.Limits)) {
+			limits = append(limits, fmt.Sprintf("%s at most %g", id, sum.Limits[id]))
+		}
+		fmt.Fprintf(&b, "\nJudged with limits in place of the stored ones: %s.\n", strings.Join(limits, ", "))
+	}
+	b.WriteString("\n## Near misses\n\nEach counted run's line that missed its limit by less than 10%.\n\n| Shape | Run | Line | Value | Limit |\n| --- | --- | --- | ---: | ---: |\n")
+	for _, m := range sum.NearMisses {
+		fmt.Fprintf(&b, "| %s | %s | %s | %.4g | %.4g |\n", m.Shape, m.Dir, m.Line, m.Value, m.Limit)
 	}
 	b.WriteString("\n## Late runs\n\n")
 	if sum.CampaignStopped != nil {
@@ -1161,32 +2599,94 @@ func renderShapesMarkdown(sum shapesSummary) string {
 	for _, c := range sum.CopiesLate {
 		fmt.Fprintf(&b, "| %s | %s | %s |\n", c.Copy, stamp(c.DumpSnapshot), stamp(c.FrozenAt))
 	}
-	b.WriteString("\nThe next dump owes:\n\n| Shape | Kind | Owed on dump | Waiting since | Run | Why |\n| --- | --- | --- | --- | --- | --- |\n")
+	b.WriteString("\n## Recall checks\n\nA run of the head's build stands once its copy's recall check on its dump passed; a check with no result and no run left to host it moves its copy's runs on that dump to the next dump.\n\n")
+	b.WriteString("| Copy | Dump | Host run | Server commit | Depths | Took, s | Exit status | Outcome |\n| --- | --- | --- | --- | --- | ---: | ---: | --- |\n")
+	for _, c := range sum.Recalls {
+		exit := "-"
+		if c.ExitStatus != nil {
+			exit = fmt.Sprint(*c.ExitStatus)
+		}
+		outcome := c.Outcome
+		if c.DecidedBy != "" {
+			outcome += fmt.Sprintf(" (%s, ruled a pass by %s)", c.Verdict, c.DecidedBy)
+		}
+		if c.Fault != "" {
+			outcome += " (fault: " + c.Fault + ")"
+		}
+		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %.0f | %s | %s |\n", c.Copy, stamp(c.DumpSnapshot), c.Host, c.ServerCommit,
+			cmp.Or(string(c.Depths), "-"), c.TookS, exit, outcome)
+	}
+	for _, list := range []struct {
+		title  string
+		copies []shapeCopyStop
+	}{{"Copies whose runs stop, for the architect", sum.CopiesStopped}, {"Copies whose runs are held for their check's control, for the architect", sum.CopiesHeldCheck}} {
+		if len(list.copies) == 0 {
+			continue
+		}
+		fmt.Fprintf(&b, "\n**%s:**\n\n| Copy | Shapes | Dumps | Why |\n| --- | --- | --- | --- |\n", list.title)
+		for _, c := range list.copies {
+			dumps := make([]string, len(c.DumpSnapshots))
+			for i, d := range c.DumpSnapshots {
+				dumps[i] = stamp(d)
+			}
+			fmt.Fprintf(&b, "| %s | %s | %s | %s |\n", c.Copy, strings.Join(c.Shapes, ", "), strings.Join(dumps, ", "), c.Reason)
+		}
+	}
+	b.WriteString("\nThe next dump owes:\n\n| Shape | Kind | Owed on dump | Waiting since | Run | Steps | Why |\n| --- | --- | --- | --- | --- | --- | --- |\n")
 	for _, n := range sum.NextDump {
-		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s |\n", n.Shape, n.Kind, stamp(n.DumpSnapshot), stamp(n.WaitingSince), cmp.Or(n.Dir, "none: planned, no place"), n.Reason)
+		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s | %s |\n", n.Shape, n.Kind, stamp(n.DumpSnapshot), stamp(n.WaitingSince), cmp.Or(n.Dir, "none: planned, no place"),
+			cmp.Or(strings.Join(n.Steps, ", "), "all"), n.Reason)
 	}
 	b.WriteString("\nThe next dump's routes:\n\n| Shape | Route | Disk type | Why |\n| --- | --- | --- | --- |\n")
 	for _, r := range sum.NextDumpRoutes {
 		fmt.Fprintf(&b, "| %s | %s | %s | %s |\n", r.Shape, r.Route, r.DiskType, r.Reason)
 	}
-	b.WriteString("\n## Runs\n\n| Shape | Run | Copy | Dump | Wave | Kind | Edition | Disk | Data cache | Late | Void | CPU | Search | Passes | Why |\n")
-	b.WriteString("| --- | --- | --- | --- | ---: | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n")
+	b.WriteString("\n## Runs\n\n| Shape | Run | Copy | Dump | Wave | Kind | Server commit | Fleet | Edition | Disk | Data cache | Late | Void | CPU | Search | Passes | Why |\n")
+	b.WriteString("| --- | --- | --- | --- | ---: | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n")
+	runRow := func(name string, r shapeRun) {
+		why := strings.Join(append(slices.Clone(r.VoidReasons), r.Reasons...), "; ")
+		why = cmp.Or(r.LateRule, r.NotCounted, r.Pending, why)
+		if r.JobEnded != "" {
+			why = strings.TrimPrefix(why+"; ", "; ") + fmt.Sprintf("its Job ended after its step 2 (%s), lost: %s", r.JobEnded, cmp.Or(strings.Join(r.Lost, ", "), "none"))
+		}
+		if r.ReadFrom != "" {
+			why += "; its lost readings are read from " + r.ReadFrom
+		}
+		if r.ForLost != "" {
+			why = strings.TrimPrefix(why+"; ", "; ") + "owed for the readings " + r.ForLost + " lost"
+		}
+		fmt.Fprintf(&b, "| %s | %s | %s | %s | %d | %s | %s | %s | %s | %s %s GB | %s | %s | %s | %s | %s | %s | %s |\n", name, r.Dir, r.Record.Copy,
+			stamp(r.Record.DumpSnapshot), r.Record.Wave, r.Record.Kind, cmp.Or(r.Record.ServerCommit, "-"), cmp.Or(string(r.Record.Fleet), "-"),
+			r.Instance.Edition, r.Instance.DataDiskType, r.Instance.DataDiskSizeGb, yes(r.Instance.DataCacheEnabled), yes(r.Late), yes(r.Void),
+			yes(r.CPU), yes(r.Search), yes(r.Passes), why)
+	}
 	for _, s := range sum.Shapes {
 		for _, r := range s.Runs {
-			why := strings.Join(append(slices.Clone(r.VoidReasons), r.Reasons...), "; ")
-			if r.LateRule != "" {
-				why = r.LateRule
-			}
-			fmt.Fprintf(&b, "| %s | %s | %s | %s | %d | %s | %s | %s %s GB | %s | %s | %s | %s | %s | %s | %s |\n", s.Name, r.Dir, r.Record.Copy,
-				stamp(r.Record.DumpSnapshot), r.Record.Wave, r.Record.Kind, r.Instance.Edition, r.Instance.DataDiskType, r.Instance.DataDiskSizeGb,
-				yes(r.Instance.DataCacheEnabled), yes(r.Late), yes(r.Void), yes(r.CPU), yes(r.Search), yes(r.Passes), why)
+			runRow(s.Name, r)
 		}
 	}
 	if len(sum.Controls) > 0 {
-		b.WriteString("\n## Controls\n\nA control runs the base's build and counts in no shape.\n\n| Control | Run | Copy | Dump | Wave | Late | Why |\n")
-		b.WriteString("| --- | --- | --- | --- | ---: | --- | --- |\n")
+		b.WriteString("\n## Controls\n\nA control runs beside the shapes, judged as any run is, and counts in no shape; the base's build's (kind control) skips the void clauses of walkable graphs and degraded answers.\n\n")
+		b.WriteString("| Control | Run | Copy | Dump | Wave | Kind | Server commit | Fleet | Edition | Disk | Data cache | Late | Void | CPU | Search | Passes | Why |\n")
+		b.WriteString("| --- | --- | --- | --- | ---: | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n")
 		for _, c := range sum.Controls {
-			fmt.Fprintf(&b, "| %s | %s | %s | %s | %d | %s | %s |\n", c.Name, c.Dir, c.Record.Copy, stamp(c.Record.DumpSnapshot), c.Record.Wave, yes(c.Late), c.LateRule)
+			runRow(c.Name, c.shapeRun)
+		}
+	}
+	b.WriteString("\n## Neighbour load reached against its targets\n\n| Shape | Run | Group | CPU-s/s reached | CPU-s/s target | Of target | Blocks of target | Blocks within |\n| --- | --- | --- | ---: | ---: | ---: | ---: | --- |\n")
+	for _, s := range sum.Shapes {
+		for _, r := range s.Runs {
+			for _, n := range r.Neighbour {
+				fmt.Fprintf(&b, "| %s | %s | %s | %.3g | %.3g | %.3g | %.3g | %s |\n", s.Name, r.Dir, n.Group, n.AchievedCPU, n.TargetCPU, n.OfTarget, n.BlocksOfTarget, yes(n.BlocksWithin))
+			}
+		}
+	}
+	b.WriteString("\n## Prewarm steps\n\n| Shape | Run | Step | Restart to first connection, s | Then back within the search limit, s | Graphs still cold |\n| --- | --- | --- | ---: | ---: | ---: |\n")
+	for _, s := range sum.Shapes {
+		for _, r := range s.Runs {
+			for _, p := range r.Prewarm {
+				fmt.Fprintf(&b, "| %s | %s | %s | %.0f | %s | %d |\n", s.Name, r.Dir, p.Step, p.RestartToReadyS, num(p.ReadyToBackWithinLimitS), p.GraphsStillCold)
+			}
 		}
 	}
 	b.WriteString("\n## Graphs still cold and prewarm lines of each void or late run\n")
@@ -1202,10 +2702,10 @@ func renderShapesMarkdown(sum shapesSummary) string {
 			b.WriteString("- no large graph still cold\n")
 		}
 		if cold.LogAbsent {
-			fmt.Fprintf(&b, "\n%s is absent.\n", shapePrewarmLogFile)
+			fmt.Fprintf(&b, "\n%s is absent.\n", cold.Log)
 			return
 		}
-		fmt.Fprintf(&b, "\n%s's prewarm lines:\n\n```\n%s\n```\n", shapePrewarmLogFile, strings.Join(cold.PassLines, "\n"))
+		fmt.Fprintf(&b, "\n%s's prewarm lines:\n\n```\n%s\n```\n", cold.Log, strings.Join(cold.PassLines, "\n"))
 	}
 	for _, s := range sum.Shapes {
 		for _, r := range s.Runs {
@@ -1214,12 +2714,6 @@ func renderShapesMarkdown(sum shapesSummary) string {
 	}
 	for _, c := range sum.Controls {
 		post(c.Name, c.Dir, c.StillCold)
-	}
-	num := func(v *float64) string {
-		if v == nil {
-			return "-"
-		}
-		return fmt.Sprintf("%.4g", *v)
 	}
 	b.WriteString("\n## Lines\n\n| Shape | Run | Line | Value | Limit | State |\n| --- | --- | --- | ---: | ---: | --- |\n")
 	for _, s := range sum.Shapes {
@@ -1232,10 +2726,8 @@ func renderShapesMarkdown(sum shapesSummary) string {
 	b.WriteString("\n## Readings\n\n| Shape | Run | Reading | Value |\n| --- | --- | --- | ---: |\n")
 	for _, s := range sum.Shapes {
 		for _, r := range s.Runs {
-			for _, id := range shapeReadingIDs {
-				if v, ok := r.Readings[id]; ok {
-					fmt.Fprintf(&b, "| %s | %s | %s | %.4g |\n", s.Name, r.Dir, id, v)
-				}
+			for _, id := range slices.Sorted(maps.Keys(r.Readings)) {
+				fmt.Fprintf(&b, "| %s | %s | %s | %.4g |\n", s.Name, r.Dir, id, r.Readings[id])
 			}
 		}
 	}
@@ -1243,76 +2735,198 @@ func renderShapesMarkdown(sum shapesSummary) string {
 }
 
 func runShapesReport(args []string) error {
-	fs := newCommandFlagSet("shapes-report", "-out <dir> -run NAME:shared|alone:DIR [-run ...] [-alone-extra <price.json> ...] [-stopped NAME=REASON ...] [-second-run NAME ...] [-prepared <prepare.json> ...] [-derived <derive.json> ...] [-plan <plan.json> ...]",
+	fs := newCommandFlagSet("shapes-report", "-out <dir> -run NAME:shared|alone:DIR [-run ...] [-recall COPY=FILE ...] [-host-lost COPY@SNAPSHOT ...] [-recall-not-gating] [-table <shape table>] [-alone-extra <price.json> ...] [-stopped NAME=REASON ...] [-stop-resolution NAME=REFERENCE ...] [-case-none CASE=REFERENCE ...] [-job-ended DIR=REASON ...] [-second-run NAME ...] [-prepared <prepare.json> ...] [-clone D] [-derived <derive.json> ...] [-plan <plan.json> ...] [-held-ruling SHAPE=RULING:REFERENCE ...] [-taken NAME] [-cpu-p95-limit F] [-cpu-max-limit F] [-search-p95-limit S] [-search-p99-limit S] [-search-5xx-limit F]",
 		`Names the candidate Cloud SQL shape production should take, from each judged run of each shape.
 A run's directory holds cluster.sh shape's run.json (dump_snapshot, copy, wave, kind: first, second,
-control, rerun or ladder, and replay_start), the judge's report.json, the scratch instance's
-instance.json (the scratch tool's instance line), shape-price's price.json, graph-walkable's
-graphs-warm.json, the prewarm's prewarm-log.txt and, for a shared shape, the neighbour load's
-neighbour.json; a run without a run.json, or with another kind, is refused, naming it. A run is
-void, and counts for nothing, when its graphs-warm.json says the wait gave up (a graph above the
-bound not walkable, so nothing was replayed and it holds no report.json), when a void.* line does
-not pass or the report holds none, or when a gated run.* or load.* line does not pass (it is no run
-at ten times) and none of its CPU and search lines fails; a short run that already misses one of
-those limits fails. A counted run passes when both database CPU lines pass, every gated search
-line passes (the search family's lines and the route lines of search routes) and its case holds: a
-shared shape's run recorded its neighbour load and a shape alone's recorded none. An unmeasured
-line never passes. A shape alone is priced with the instances its neighbours would then take
-(-alone-extra). A control run (kind control, the base's build) counts in no shape; only the
-late-run rule reads it. Each void or late run posts (still_cold) graphs-warm.json's large graphs
-not walkable, with why, and the lines of its prewarm-log.txt that prewarm-rate reads, as written,
+control, control-delay, rerun or ladder, layout: A or A', replay_start, server_commit,
+harness_commit and fleet) and shape.json (its server settings), the judge's report.json, the
+scratch instance's instance.json (the scratch tool's instance line), shape-price's price.json (none
+for a control), graph-walkable's graphs-warm.json, the prewarm's prewarm-log.txt, each
+prewarm-<step>.json, and, for a shared shape, the neighbour load's neighbour.json and
+neighbour-cpu.json; a run without a run.json, or with another kind or layout, is refused, naming
+it. A shape's case is its -run's: shared, beside the other databases under their neighbour load,
+or alone. A ladder run's NAME is its case and its tier's vCPUs (shared-96, alone-64).
+A run is void, and counts for nothing, when:
+  - its replay started more than 24 hours after its dump's snapshot (run.json's replay_start
+    against dump_snapshot), or its report's run.dump_age_hours fails;
+  - its graphs-warm.json says the wait gave up (a graph above the bound not walkable, so nothing
+    was replayed and it holds no report.json);
+  - a void.* line does not pass or the report holds none; the base's build (kind control) is held
+    to none of void.search.*, as it serves no meaning graph;
+  - with -table, its instance differs from its shape's: tier, edition, disk type and size, on
+    Hyperdisk its provisioned IOPS and MiB/s, its data cache, and each server setting and the
+    prewarm scope the table names, against shape.json;
+  - it is short: a gated run.* or load.* line does not pass (no run at ten times), or a shared
+    run's neighbour load sent under 0.95 of its calibrated schedule (neighbour.json's sent_share,
+    a run whose file holds none included); a short run that already misses a CPU or search limit
+    fails instead.
+A counted run passes when both database CPU lines pass, every gated search line passes (the search
+family's lines and the route lines of search routes) and its case holds: a shared shape's run
+recorded its neighbour load and a shape alone's recorded none. An unmeasured line never passes.
+The -cpu-*-limit and -search-*-limit flags judge the stored readings again under other limits.
+A shape alone is priced with the instances its neighbours would then take (-alone-extra). One
+shape's runs share a tier and every other setting of their instance and shape.json: a run that
+differs is refused, since a setting changed during a campaign makes a new shape under a NAME of
+its own. A shape's runs count together only on the campaign's server commit, the last run's on the
+head's build (any but kind control): a run of another commit counts for nothing (not_counted). A
+control (kind control or control-delay) is judged as any run is and counts in no shape.
+The recall check: each -recall is cluster.sh recall's recall.json for one copy (as run.json's copy
+names it) on one dump, with the server_commit it ran on and that commit's depths; the run at the
+head's build (any kind but control: a first, second, rerun or ladder run, or the control-delay)
+whose instance.json name is its instance, of that copy, hosted it and gives its dump, so give that
+run's directory as a -run. A copy restored on a later dump builds its own graphs, so it has a check of
+its own. A run of the head's build (any kind but control) that replayed on its dump, neither late
+nor moved to the next dump, stands only once its copy's check on its dump passed; until then it
+is pending, counted neither way, and its shape (pending) runs nothing more. A check's outcome is
+recall.json's own (outcome): pass, miss, no_result (a non-zero exit with no readings among them),
+control_never_falls or invalid; its readings, controls and output_tail are posted as written. A
+copy's latest record on a dump, by its ended_at, is its check there, so a check run again replaces
+the one before. A check
+that missed voids every run of its copy on its dump (void class recall): each goes to the next dump
+and counts toward no shape's stop. A check with no result, given once no run is left to host it (or
+-host-lost where it left no record), moves its copy's runs on that dump at the head's build, with
+the second run and controls of their wave, to the next dump as late runs for want of a place,
+counting toward no stop and no hold. A shape whose copy's check had no pass, whatever its end (a
+miss, no result, an invalid check or a control that never fell) in
+any mix, on two dumps in a row has that copy's runs stopped (copies_stopped: the copy, its shapes,
+the dumps), posted for the architect: no shape stop and no hold, its shapes run no more and their
+case waits (blocked); where that copy is the dump's prepared copy (-prepared), the campaign stops
+(campaign_stopped). A check whose control never fell below the floor, or that was invalid, holds
+its copy's runs on its dump at once (copies_held_check: the copy, its shapes, the dump, and a
+reason naming which), with no rerun and no raise, either counting toward the two-dumps stop, posted for
+the architect or, where invalid, with its output for the check's owner, and their case waits
+(blocked). With -recall-not-gating (the dry run's checks on the seed) every check is posted and
+none gates a verdict (recall_not_gating). A record whose fault is campaign_input (the campaign's
+mark of an exit naming one of its own inputs) holds its copy's runs on its dump for the architect
+(copies_held_check) and counts toward no stop, until a later record replaces it; a pass whose
+verdict is no_proof, ruled a pass by the check owner (decided_by, posted), counts as a pass and
+toward no stop.
+Each void or late run posts (still_cold), from the files of the step that was void or late
+(shape.json's void_step or late_step; a step after the measured one ships graphs-warm-<step>.json
+and prewarm-log-<step>.txt, a prewarm step's <step> its id), its graphs-warm's large graphs not
+walkable, with why, and the lines of its prewarm log (log) that prewarm-rate reads, as written,
 or says the file is absent.
 A late run (graphs-warm.json's gave_up "late": the replay would have started after the dump turned
-24 hours old) replayed nothing and counts for nothing. The late-run rule orders the dumps by
-snapshot, the campaign's first the earliest that a run, a -prepared copy, a -derived move or a
--plan names:
-  - a late copy (-prepared, frozen and counted past the snapshot plus 24 hours) or move (-derived,
-    finished past it) whose runs are all one shape's counts against that shape on its dump;
-  - a dump's window is late when a copy prepared from it that serves more than one shape, or none
-    that a run names, was frozen and counted past the snapshot plus 24 hours, or when every run of
-    its first wave (wave 1) that waits for a prewarm (every kind but a control), of a shape not
-    counted late on the dump before, is late, with at least one such run; then the campaign stops
+24 hours old) replayed nothing and counts for nothing; no rule blames its shape for it. The late-run
+rule orders the dumps by snapshot, the campaign's first the earliest that a run, a -prepared copy, a
+-derived move or a -plan names:
+  - a dump's window is late when its prepared copy (-prepared, the copy the neighbour databases
+    are made on, one record for each dump) was not ready in time: frozen and counted at least
+    -clone (the time to make a clone and set it to its shape) before the snapshot plus 24 hours
+    (copies_late). No other copy holds the window, an A' copy or a later restore ready in time
+    included, and a late run beside a ready prepared copy is a late run. Then the campaign stops
     (campaign_stopped) on the campaign's first dump or where the dump before was window-late too,
-    and otherwise every run of the dump goes to the next dump, counts for nothing and counts
-    against no shape;
-  - a planned run (-plan, campaign-plan's output for a dump) whose replay_fits is false and that
-    has no run directory of its shape, dump and wave was late for want of a place: it goes to the
-    next dump and counts against no shape;
-  - every other late run goes to the next dump and counts against its shape;
-  - a shape counted late on two dumps in a row stops.
+    and otherwise every run of the dump goes to the next dump and counts for nothing;
+  - a planned run (-plan, campaign-plan's output for a dump) whose clone_fits is false and that has
+    no run directory of its shape, dump and wave goes to the next dump: late from its copy where
+    its copy_fits is false (its own copy, an A' copy or a later restore, not ready in time to make
+    and set its clone before the snapshot plus 24 hours), and else late for want of a place;
+  - every other late run, of any kind and for any cause, goes to the next dump; a second run and
+    its two controls, which start in one wave of their case on clones of one copy, go there
+    together where any of the three is late;
+  - a shape with a late run on two dumps in a row, neither window-late, is held (held), a run late
+    from its copy counting and one late for want of a place not: it runs no
+    more and counts as stopped, every other shape goes on, and its stop posts each late run's
+    measured prewarm (graphs-warm.json's read_at less server_started, each run's prewarm_ran_s).
+    -held-ruling gives the database owner's ruling on it (held_ruling, posted), each hold taking the
+    next ruling given for the shape: stop keeps it out; first makes it pending again, its owed runs
+    first on the next dump (next_dump's held_ruling) and no dearer shape of its case named before
+    its own counted runs judge it, and late on two more dumps in a row it is held again and takes a
+    new ruling; person (its window sent to a person) keeps it out, on no dump, until the person's
+    answer: the next -held-ruling, or -stop-resolution, whose stop counts as a stop ruling.
 A run that goes to the next dump is owed (next_dump, with the dump it has waited since) until a
 run of its shape and kind, or a planned one with no place, is given on a later dump. Each shape of
 a -derived move gets next_dump_routes' restore straight onto the move's disk type on the next dump
 where the move finished past the snapshot plus 24 hours, or where the shape's run on that dump was
-late.
+late. A run whose Job ended after its step 2 (-job-ended), before its verdict or after it, keeps
+its step-2 readings and its verdict, taken once its copy's check is done, counts toward no stop,
+and posts the readings it lost (lost: related-checks.json, and on a first, rerun or ladder run its
+table shape's restart steps' prewarm-<id>.json, that its directory lacks). A run of the taken shape
+that lost some is owed once more (next_dump), of its kind, whatever its price, on steps 1, 2 and
+the lost prewarm steps alone (steps: the ids cluster.sh gives them, KIND or KIND-N for the Nth of a
+kind); that owed run counts as any run of the shape (for_lost), and the lost run's readings are
+read from it (read_from). Where it loses some of the same readings again, the shape is held as a
+late hold is, and takes -held-ruling.
 A shape is out with a failing counted run, or when it is stopped: by -stopped, by the late-run
-rule, by a second run void for a Dispatch server's CPU (the first reruns on a larger fleet), or by
-two runs in a row void for reasons other than a server's CPU, a late run or one that goes to the
-next dump between them passed over. A shape is eligible when it is not out and has two passing
-counted runs. A shape not out with no counted run always runs again, on the next dump where the
-next dump owes it a run. A second run goes only to a shape with one passing run that costs no
-more than every eligible shape, or to a shape -second-run names. The named shape is the cheapest
-eligible one by regional monthly price, once no shape that costs no more can still be named. Where
-nothing is named and no shape can still be, the next wave adds the next tier only when every shape
-failed a counted run; where a stop took a shape out instead, the campaign adds no tier and stops.
-A campaign the late-run rule stopped names nothing. Writes shapes.json (beside the shapes:
-controls, next_dump, next_dump_routes, copies_late, windows_late and campaign_stopped) and
-SHAPES.md, and exits 0 when a shape is named and 1 when none is.`)
+rule's hold, by a second run void for a Dispatch server's CPU (the first reruns on a larger
+fleet), or by two runs in a row void for reasons other than a server's CPU, a late run, one that
+goes to the next dump, one of another commit, one void for a recall miss and one pending between
+them passed over. A stop needs its posted resolution (stop_resolution): a counted run after a void
+stop is the rerun that resolves it (and the shape is judged on its runs again), -held-ruling
+resolves a hold, and -stop-resolution names the database owner's spec text for any stop.
+A shape is eligible when it is not out and has two passing counted runs. A shape not out with no
+counted run always runs again, on the next dump where the next dump owes it a run. Each case,
+shared and alone, decides within itself (cases): its second run goes to its cheapest shape not out
+whose first run passed, a shape still pending, late or held holding none back, a failed second run
+giving its place to the next cheapest; a shape whose own first counted pass came in a later wave
+than the case's earliest pass (or, waiting on its copy's check, with a later wave's host run) gets
+its own second run where it costs no more than the shape holding the case's second run; either
+only where
+that shape costs no more than every eligible shape of the case; -second-run names a shape that
+gets one at any price. A case names its cheapest eligible shape by regional monthly price (a shape
+alone's price holding the other databases' own instance, -alone-extra), of two at one price the one
+with the lower highest CPU p95 over its counted runs, once none of its shapes that costs no
+more can still be named. Where a case names nothing and none of its shapes can still be named, its
+next wave adds its ladder's next tier only when every shape of the case has failed (its first or
+second run failed) or has a resolved stop: with -table, the first of the case's ladder no run of
+the case has used (ladder_tier, run as ladder_name), and once its ladder is spent no candidate of
+the case meets the limits and the case names none (no_candidate, why_none); -case-none names a
+case the database owner's spec says names none, which it does once every shape of the case is
+out, in place of its next tier (why_none). Any stopped or held
+shape of a case with no posted resolution (stopped_out) makes it name nothing and add no tier
+(blocked), so no dearer shape is named past it: the case waits for the architect while the other
+case goes on, and its second run still goes to its cheapest first-run pass not out. The named
+shape (named) is the cheaper of the cases' named shapes
+once every case has named one or none, with the layout its runs ran (named_layout); every case
+naming none stops the campaign (campaign_stopped). A shape's runs of two layouts are refused as a
+changed setting. The layout and search-load runs are those of the shape the database owner takes
+(taken, and that shape's taken): -taken, or else the named shape; where that shape has a counted
+second run, or a run owed for its lost readings, that failed, or is stopped, the result says so
+and that the owner takes a shape again
+(take_again). A campaign the late-run rule or the recall check stopped names nothing. Writes
+shapes.json (beside the shapes: cases, controls, near_misses, the counted runs' lines that missed
+their limit by less than 10%, pending, recalls, next_dump, next_dump_routes, copies_late,
+copies_stopped, copies_held_check, windows_late, limits, taken, take_again and campaign_stopped; each shape's layout, its
+price_record, its first run's price.json as written, and each run's neighbour load reached against
+its targets and its prewarm steps) and SHAPES.md, and exits 0 when a shape is named and 1 when
+none is.`)
 	out := fs.String("out", "", "the directory shapes.json and SHAPES.md are written to (required)")
 	var runs shapeRunArgs
 	fs.Var(&runs, "run", "one judged run of a shape as NAME:shared|alone:DIR, repeated for each run in the order they ran; a shape's runs share its NAME and case (at least one)")
+	tablePath := fs.String("table", "", "the campaign's shape table, which each run's instance must match and whose ladders, one for each case, name the next tiers (default: none, no instance check and no tier named)")
 	var extras repeatedValues
 	fs.Var(&extras, "alone-extra", "shape-price's output for one instance the neighbour databases would take were Dispatch alone, repeated for each; required with a shape alone, added to its price")
-	stopped := shapeStops{}
-	fs.Var(stopped, "stopped", "a shape that runs no more, as NAME=REASON (for example a copy that was ready too late for its first run), repeated for each")
+	stopped := shapeTexts{flag: "stopped", key: "NAME", text: "REASON", by: map[string]string{}}
+	fs.Var(&stopped, "stopped", "a shape that runs no more, as NAME=REASON (for example a copy that was ready too late for its first run), repeated for each")
+	resolutions := shapeTexts{flag: "stop-resolution", key: "NAME", text: "REFERENCE", by: map[string]string{}}
+	fs.Var(&resolutions, "stop-resolution", "a stopped shape's resolution, the database owner's spec text or the answer that stops a held shape ruled first or sent to a person, as NAME=REFERENCE, where it is posted; without it the shape's case waits for the architect; repeated for each")
+	caseNone := shapeTexts{flag: "case-none", key: "CASE", text: "REFERENCE", by: map[string]string{}}
+	fs.Var(&caseNone, "case-none", "a case, shared or alone, that the database owner's spec says names none, as CASE=REFERENCE, where the spec is posted; it takes effect once every shape of the case is out, in place of the case's next ladder tier (default: a case names none only once its ladder's last tier, 96 vCPUs, failed)")
+	jobEnded := shapeTexts{flag: "job-ended", key: "DIR", text: "REASON", by: map[string]string{}}
+	fs.Var(&jobEnded, "job-ended", "a -run's directory whose Job ended after its step 2, before its verdict or after it, as DIR=REASON: the run keeps its verdict, taken once its copy's recall check is done, counts toward no stop and posts the readings it lost (lost; needs -table), and a run of the taken shape that lost some is owed once more on the next dump, of its kind, on steps 1, 2 and the lost steps; repeated for each")
+	taken := fs.String("taken", "", "the shape the database owner took for the layout and search-load runs, where it took another than the named one (default: the named shape); where that shape failed a counted second run or a run owed for its lost readings, or is stopped, take_again says the owner takes a shape again")
+	heldRulings := shapeHeldRulings{}
+	fs.Var(heldRulings, "held-ruling", "the database owner's ruling on a held shape as SHAPE=RULING:REFERENCE, RULING stop (it stays out), first (it runs first on the next dump, pending again) or person (its window goes to a person and it runs on no dump until the answer, the shape's next -held-ruling), REFERENCE the ruling's; repeated, each of a shape's holds taking the next")
+	clone := fs.Duration("clone", 0, "the time to make a clone of a copy and set it to its shape: a copy is ready in time when frozen and counted at least this long before its dump's snapshot plus 24 hours")
 	var asked repeatedValues
 	fs.Var(&asked, "second-run", "a shape whose second run was asked for outside the price rule, which it gets at any price, repeated for each")
 	var prepared repeatedValues
-	fs.Var(&prepared, "prepared", "cluster.sh prepare's prepare.json for one prepared copy, of which it reads snapshot, instance.name and frozen_at, repeated for each")
+	fs.Var(&prepared, "prepared", "cluster.sh prepare's prepare.json for one dump's prepared copy, the one the neighbour databases are made on, of which it reads snapshot, instance.name and frozen_at; one for each dump, no other copy's")
 	var derived repeatedValues
 	fs.Var(&derived, "derived", "cluster.sh derive's record of one move of a prepared copy onto another disk type, {dump_snapshot, finished_at, disk_type, shapes}, repeated for each")
 	var plans repeatedValues
-	fs.Var(&plans, "plan", "campaign-plan's output for one dump, whose runs with replay_fits false and no run directory were late for want of a place, repeated for each")
+	fs.Var(&plans, "plan", "campaign-plan's output for one dump, whose runs with clone_fits false and no run directory were late, from their copy where copy_fits is false and else for want of a place, repeated for each")
+	var recalls shapeRecallArgs
+	fs.Var(&recalls, "recall", "one copy's recall check on one dump as COPY=FILE: recall.json with its outcome (pass, miss, no_result, control_never_falls or invalid), readings, controls, output_tail and ended_at, and the server_commit it ran on, its host a -run of that copy at the head's build (any kind but control) whose instance it names, given once no run is left to host the check again; a copy's latest record on a dump is its check there; repeated for each (default: none, so every run of the head's build is pending)")
+	var hostLost shapeHostLosts
+	fs.Var(&hostLost, "host-lost", "a copy's recall check on one dump that left no record and no run of the copy at the head's build to host it, as COPY@SNAPSHOT, the copy as run.json names it and the dump's RFC 3339 snapshot: a check with no result, whose copy's runs on that dump go to the next dump; repeated for each")
+	recallNotGating := fs.Bool("recall-not-gating", false, "post each -recall check and let none gate a verdict, as the dry run's checks on the seed (recall_not_gating): no run waits on its copy's check, none is void, held or moved for one, and no copy stops for one; refused with -host-lost")
+	var limits shapeLimits
+	fs.Float64Var(&limits.cpuP95, "cpu-p95-limit", 0, "judge db.cpu.p95_1m against this share of the instance's CPU in place of the stored limit (default: the stored one)")
+	fs.Float64Var(&limits.cpuMax, "cpu-max-limit", 0, "judge db.cpu.max_1m against this share in place of the stored limit (default: the stored one)")
+	fs.Float64Var(&limits.searchP95, "search-p95-limit", 0, "judge every search p95 line against these seconds in place of the stored limit (default: the stored one)")
+	fs.Float64Var(&limits.searchP99, "search-p99-limit", 0, "judge every search p99 line against these seconds in place of the stored limit (default: the stored one)")
+	fs.Float64Var(&limits.search5xx, "search-5xx-limit", 0, "judge every search 5xx_rate line against this share in place of the stored limit (default: the stored one)")
 	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}
@@ -1323,8 +2937,29 @@ SHAPES.md, and exits 0 when a shape is named and 1 when none is.`)
 		return errors.New("-out is required: the directory shapes.json and SHAPES.md are written to")
 	case len(runs) == 0:
 		return errors.New("-run is required: give each judged run as NAME:shared|alone:DIR")
+	case limits.cpuP95 < 0 || limits.cpuMax < 0 || limits.searchP95 < 0 || limits.searchP99 < 0 || limits.search5xx < 0:
+		return errors.New("a -*-limit flag must not be below 0")
+	case *clone < 0:
+		return fmt.Errorf("-clone %s must not be below 0", *clone)
 	}
-	sum, err := summarizeShapes(runs, extras, stopped, asked, prepared, derived, plans)
+	specNone := map[shapeCase]string{}
+	for c, ref := range caseNone.by {
+		if shapeCase(c) != shapeShared && shapeCase(c) != shapeAlone {
+			return fmt.Errorf("-case-none names %s, which is no case: give shared or alone", c)
+		}
+		specNone[shapeCase(c)] = ref
+	}
+	in := shapesInputs{aloneExtras: extras, asked: asked, prepared: prepared, derived: derived, plans: plans, recalls: recalls, hostLost: hostLost,
+		recallNotGating: *recallNotGating, stopped: stopped.by, stopResolutions: resolutions.by, jobEnded: jobEnded.by, caseNone: specNone, limits: limits,
+		taken: *taken, heldRulings: heldRulings, clone: *clone}
+	if *tablePath != "" {
+		table, err := readShapeTable(*tablePath)
+		if err != nil {
+			return fmt.Errorf("-table: %w", err)
+		}
+		in.table = &table
+	}
+	sum, err := summarizeShapes(runs, in)
 	if err != nil {
 		return err
 	}
@@ -1337,14 +2972,18 @@ SHAPES.md, and exits 0 when a shape is named and 1 when none is.`)
 	if err := os.WriteFile(filepath.Join(*out, shapesReportMarkdownFile), []byte(renderShapesMarkdown(sum)), 0o644); err != nil {
 		return err
 	}
+	again := ""
+	if sum.TakeAgain != nil {
+		again = "; " + *sum.TakeAgain
+	}
 	if sum.Named == nil {
 		why := shapesDecision(sum)
 		if next := nextShapeRuns(sum); next != "" {
 			why += "; " + next
 		}
-		return exitStatusError{status: 1, err: fmt.Errorf("%s (see %s)", why, filepath.Join(*out, shapesReportMarkdownFile))}
+		return exitStatusError{status: 1, err: fmt.Errorf("%s%s (see %s)", why, again, filepath.Join(*out, shapesReportMarkdownFile))}
 	}
-	newLogger("shapes-report").Printf("the named shape is %s; wrote %s", *sum.Named, filepath.Join(*out, shapesReportFile))
+	newLogger("shapes-report").Printf("the named shape is %s%s; wrote %s", *sum.Named, again, filepath.Join(*out, shapesReportFile))
 	return nil
 }
 
@@ -1361,26 +3000,86 @@ func (r *repeatedValues) Set(v string) error {
 	return nil
 }
 
-// shapeStops are -stopped's shapes and their reasons.
-type shapeStops map[string]string
+// shapeTexts is a flag of KEY=TEXT given once for each key: -stopped's reasons and
+// -stop-resolution's references by shape, -case-none's by case and -job-ended's reasons by run.
+type shapeTexts struct {
+	flag, key, text string
+	by              map[string]string
+}
 
-func (s shapeStops) String() string {
+func (s *shapeTexts) String() string {
 	var parts []string
-	for name, reason := range s {
-		parts = append(parts, name+"="+reason)
+	for name, text := range s.by {
+		parts = append(parts, name+"="+text)
 	}
 	slices.Sort(parts)
 	return strings.Join(parts, ",")
 }
 
-func (s shapeStops) Set(v string) error {
-	name, reason, ok := strings.Cut(v, "=")
+func (s *shapeTexts) Set(v string) error {
+	name, text, ok := strings.Cut(v, "=")
 	switch {
-	case !ok || name == "" || strings.TrimSpace(reason) == "":
-		return fmt.Errorf("-stopped %q is not NAME=REASON", v)
-	case s[name] != "":
-		return fmt.Errorf("-stopped names %s twice", name)
+	case !ok || name == "" || strings.TrimSpace(text) == "":
+		return fmt.Errorf("-%s %q is not %s=%s", s.flag, v, s.key, s.text)
+	case s.by[name] != "":
+		return fmt.Errorf("-%s names %s twice", s.flag, name)
 	}
-	s[name] = reason
+	s.by[name] = text
 	return nil
+}
+
+// The rulings -held-ruling takes on a held shape.
+const (
+	shapeHeldStop   = "stop"
+	shapeHeldFirst  = "first"
+	shapeHeldPerson = "person"
+)
+
+// shapeHeldRuling is the database owner's ruling on a held shape and the ruling's reference.
+type shapeHeldRuling struct {
+	Ruling    string `json:"ruling"`
+	Reference string `json:"reference"`
+}
+
+// shapeHeldRulings are -held-ruling's rulings by shape, in the order given: each of a shape's holds
+// takes the next, and a person ruling the one after it too, the person's answer.
+type shapeHeldRulings map[string][]shapeHeldRuling
+
+func (s shapeHeldRulings) String() string {
+	var parts []string
+	for name, rs := range s {
+		for _, r := range rs {
+			parts = append(parts, name+"="+r.Ruling+":"+r.Reference)
+		}
+	}
+	slices.Sort(parts)
+	return strings.Join(parts, ",")
+}
+
+func (s shapeHeldRulings) Set(v string) error {
+	name, rest, _ := strings.Cut(v, "=")
+	ruling, ref, _ := strings.Cut(rest, ":")
+	if name == "" || !slices.Contains([]string{shapeHeldStop, shapeHeldFirst, shapeHeldPerson}, ruling) || strings.TrimSpace(ref) == "" {
+		return fmt.Errorf("-held-ruling %q is not SHAPE=RULING:REFERENCE with RULING stop, first or person", v)
+	}
+	s[name] = append(s[name], shapeHeldRuling{Ruling: ruling, Reference: ref})
+	return nil
+}
+
+// lastHoldRuling is the ruling on the last of a shape's holds, nil where it has none yet, from the
+// rulings given in order: each hold takes the next, and a person ruling the one after it too, the
+// person's answer, since a shape whose window went to a person runs on no dump until then.
+func lastHoldRuling(rulings []shapeHeldRuling, holds int) (*shapeHeldRuling, error) {
+	ruled := make([]*shapeHeldRuling, holds)
+	hold := 0
+	for i := range rulings {
+		if hold == holds {
+			return nil, fmt.Errorf("a ruling, %s (%s), for a hold the late-run rule has not made: it held the shape %d times", rulings[i].Ruling, rulings[i].Reference, holds)
+		}
+		ruled[hold] = &rulings[i]
+		if rulings[i].Ruling != shapeHeldPerson {
+			hold++
+		}
+	}
+	return ruled[holds-1], nil
 }

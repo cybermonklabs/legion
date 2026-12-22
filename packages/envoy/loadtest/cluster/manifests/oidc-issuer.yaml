@@ -16,7 +16,7 @@
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: oidc-issuer
+  name: __P__oidc-issuer
   namespace: __NAMESPACE__
   labels:
     app.kubernetes.io/part-of: dispatch-loadtest
@@ -52,7 +52,7 @@ data:
 apiVersion: v1
 kind: Service
 metadata:
-  name: oidc-issuer
+  name: __P__oidc-issuer
   namespace: __NAMESPACE__
   labels:
     app.kubernetes.io/part-of: dispatch-loadtest
@@ -70,7 +70,7 @@ spec:
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: oidc-issuer
+  name: __P__oidc-issuer
   namespace: __NAMESPACE__
   labels:
     app.kubernetes.io/part-of: dispatch-loadtest
@@ -122,4 +122,4 @@ spec:
       volumes:
         - name: documents
           configMap:
-            name: oidc-issuer
+            name: __P__oidc-issuer

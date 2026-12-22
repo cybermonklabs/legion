@@ -251,7 +251,6 @@ func TestJudgeInputReadsTheVoidReadings(t *testing.T) {
 	}
 }
 
-// readAssembledInputFile reads the judge-input.json in dir.
 func readAssembledInputFile(t *testing.T, dir string) judgeInputJSON {
 	t.Helper()
 	b, err := os.ReadFile(filepath.Join(dir, judgeInputFile))
@@ -281,7 +280,7 @@ func TestJudgeInputCarriesTheDatabasesReadsToTheJudge(t *testing.T) {
 		t.Errorf("statements = %+v, want the statement's 58 blocks read in 29 ms", j.Statements)
 	}
 
-	cio := cloudsqlIOFile{DatabaseID: "example-project:dispatch-scratch-b", ReadOps: cloudsqlRate{Samples: 2, PerSMean: new(150.0)},
+	cio := cloudsqlIOFile{DatabaseID: "example-project:example-scratch-b", ReadOps: cloudsqlRate{Samples: 2, PerSMean: new(150.0)},
 		DataCache: cloudsqlDataCache{Absent: "the instance has no data cache"}}
 	b, err := json.Marshal(cio)
 	if err != nil {
@@ -640,9 +639,11 @@ func TestReadEnvoyProcessesReadsALineOverTheScannerCap(t *testing.T) {
 }
 
 // judge-input carries pg-statements.json's meaning_graphs, graph-walkable's reading at each edge of
-// the window, into judge-input.json, and the judge holds the run to it: a large graph not walkable
-// at the end edge fails void.search.graph_not_walkable, naming it. A step whose pg-statements.json
-// holds no meaning_graphs carries none, and the line is unmeasured.
+// the window with each kind's bound and comparison, into judge-input.json, and the judge holds the
+// run to it: a graph large by its kind's bound (52000 issue copies at a bound of >=52000) and not
+// walkable at the end edge fails void.search.graph_not_walkable, naming it, while one at a bound of
+// >10000 with 10000 copies is not large. A step whose pg-statements.json holds no meaning_graphs
+// carries none, and the line is unmeasured.
 func TestJudgeInputCarriesTheMeaningGraphsReadings(t *testing.T) {
 	dir := judgeInputFixture(t)
 	path := filepath.Join(dir, pgStatementsFileName)
@@ -656,10 +657,14 @@ func TestJudgeInputCarriesTheMeaningGraphsReadings(t *testing.T) {
 	}
 	reading := func(walkable bool) map[string]any {
 		return map[string]any{
-			"read_at": winStart, "server_started": winStart.Add(-time.Hour), "bound": 10000, "all_large_walkable": walkable, "all_valid_resident": walkable,
-			"graphs": []map[string]any{{"partition": "public.meaning_vectors_p_infra", "graph": "public.meaning_vectors_p_infra_hnsw",
-				"copies": map[string]any{"issue": 52000}, "copies_from": "statistics", "large": true, "valid": true, "ready": true, "live": true,
-				"resident": walkable, "walkable": walkable}},
+			"read_at": winStart, "server_started": winStart.Add(-time.Hour), "all_large_walkable": walkable, "all_valid_resident": false,
+			"bounds": map[string]any{"issue": map[string]any{"bound": 52000, "large_when": ">="}, "comment_block": map[string]any{"bound": 10000, "large_when": ">"}},
+			"graphs": []map[string]any{
+				{"partition": "public.meaning_vectors_p_infra", "graph": "public.meaning_vectors_p_infra_hnsw", "copies": map[string]any{"issue": 52000, "comment_block": 3},
+					"copies_from": "statistics", "large": true, "valid": true, "ready": true, "live": true, "resident": walkable, "walkable": walkable},
+				{"partition": "public.meaning_vectors_p_small", "graph": "public.meaning_vectors_p_small_hnsw", "copies": map[string]any{"comment_block": 10000},
+					"copies_from": "statistics", "large": false, "valid": true, "ready": true, "live": true, "resident": false, "walkable": false},
+			},
 		}
 	}
 	stmts["meaning_graphs"] = map[string]any{"start": reading(true), "end": reading(false)}
@@ -670,16 +675,17 @@ func TestJudgeInputCarriesTheMeaningGraphsReadings(t *testing.T) {
 		t.Fatal(err)
 	}
 	j := readAssembledInput(t, dir)
-	if g := j.MeaningGraphs; g == nil || g.Start == nil || g.End == nil || !g.Start.AllLargeWalkable || g.End.AllLargeWalkable ||
-		len(g.End.Graphs) != 1 || g.End.Graphs[0] != (judgeMeaningGraph{Graph: "public.meaning_vectors_p_infra_hnsw", Large: true}) || g.End.Bound != 10000 {
-		t.Fatalf("judge-input.json's meaning_graphs is %+v, want pg-statements.json's two edges", j.MeaningGraphs)
+	if g := j.MeaningGraphs; g == nil || g.Start == nil || g.End == nil || len(g.End.Graphs) != 2 || g.End.Graphs[0].Walkable || g.End.Graphs[0].Copies["issue"] != 52000 ||
+		g.End.Bounds["issue"] != (meaningBound{Bound: 52000, LargeWhen: ">="}) || g.End.Bounds["comment_block"] != (meaningBound{Bound: 10000, LargeWhen: ">"}) {
+		t.Fatalf("judge-input.json's meaning_graphs is %+v, want pg-statements.json's two edges with their bounds", j.MeaningGraphs)
 	}
 	in, _, err := readJudgeInput(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if m := measureByID(t, runJudgeMeasures(in), "void.search.graph_not_walkable"); m.State != measureFail || !strings.Contains(m.Reason, "public.meaning_vectors_p_infra_hnsw") {
-		t.Errorf("void.search.graph_not_walkable is %+v, want it failing, naming the graph", m)
+	if m := measureByID(t, runJudgeMeasures(in), "void.search.graph_not_walkable"); m.State != measureFail || m.Value == nil || *m.Value != 1 ||
+		!strings.Contains(m.Reason, "public.meaning_vectors_p_infra_hnsw") || strings.Contains(m.Reason, "public.meaning_vectors_p_small_hnsw") {
+		t.Errorf("void.search.graph_not_walkable is %+v, want it failing at the end edge alone, naming the large graph and not the small one", m)
 	}
 
 	bare := judgeInputFixture(t)
@@ -692,5 +698,69 @@ func TestJudgeInputCarriesTheMeaningGraphsReadings(t *testing.T) {
 	}
 	if m := measureByID(t, runJudgeMeasures(in), "void.search.graph_not_walkable"); m.State != measureUnmeasured || m.Reason == "" {
 		t.Errorf("void.search.graph_not_walkable with no reading is %+v, want it unmeasured with why", m)
+	}
+}
+
+// A replay that read no meaning graph writes meaning-graphs.json with why: judge-input carries the
+// reason into judge-input.json, and the judge holds void.search.graph_not_walkable unmeasured with
+// it, in place of the reason of a step that says nothing.
+func TestJudgeHoldsTheMeaningGraphsUnmeasuredWithTheReplaysReason(t *testing.T) {
+	const why = "replay-mix was given no --graph-bound, the server build's exact-read bound of each kind"
+	dir := judgeInputFixture(t)
+	writeJudgeStepJSON(t, dir, meaningGraphsNoteFile, map[string]any{"meaning_graphs": nil, "meaning_graphs_unmeasured": why})
+	if j := readAssembledInput(t, dir); j.MeaningGraphs != nil || j.MeaningGraphsUnmeasured != why {
+		t.Fatalf("judge-input.json holds meaning_graphs %+v and meaning_graphs_unmeasured %q, want none and the replay's reason", j.MeaningGraphs, j.MeaningGraphsUnmeasured)
+	}
+	in, _, err := readJudgeInput(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m := measureByID(t, runJudgeMeasures(in), "void.search.graph_not_walkable"); m.State != measureUnmeasured || m.Value != nil || !strings.Contains(m.Reason, why) {
+		t.Errorf("void.search.graph_not_walkable is %+v, want it unmeasured with the replay's reason", m)
+	}
+}
+
+// TestJudgeInputCarriesTheShapesReadings: judge-input carries pg-statements.json's database size,
+// shared_buffers, extensions, activity and search route's statements, the window's search answers by
+// minute from the pods' request lines, and the replay's search answers that found an item from
+// summary.json's search entries, and the judge reads each back.
+func TestJudgeInputCarriesTheShapesReadings(t *testing.T) {
+	dir := judgeInputFixture(t)
+	writeJudgeStepJSON(t, dir, pgStatementsFileName, pgStatementsOut{
+		Statements: []rankedStatement{}, LockWaits: []pgLockWaitGroup{},
+		DatabaseBytes: new(int64(700 << 30)), SharedBuffersBytes: new(int64(14 << 30)),
+		Extensions: []pgExtension{{Name: "vector", Version: "0.8.1"}},
+		Activity:   &pgActivityWindow{IntervalS: 60, Samples: []pgActivitySample{{At: winStart.Add(time.Minute), Active: 5, Waiting: map[string]int{"IO": 3}}}},
+		SearchStatements: &pgSearchStatements{Patterns: []string{"from search_items"},
+			Statements: []rankedStatement{{QueryID: 41, SharedBlksReadIncrease: 100, SharedBlkReadTimeIncrease: 40}}},
+	})
+	search := mixEntryRecord{Name: "GET /api/v1/search", Method: "GET", Route: "/api/v1/search", Family: familySearch, Kind: kindRead,
+		PerSecond: 1, RequestsPerDay: 86400, Offered: 10, Sent: 10, Answered: 10, SearchAnswers: 9, SearchFound: 6, SearchUnlisted: 1}
+	writeJudgeStepJSON(t, dir, summaryFileName, summary{Mix: &mixRecord{MixSHA256: "mixsha", CorpusMultiple: 10, RateMultiple: 1, SessionMultiple: 1,
+		Entries: []mixEntryRecord{issueReadPlanned, search}}})
+	lines := slices.Concat(searchAnswers(winStart.Add(time.Minute), 3, ""), searchAnswers(winStart.Add(2*time.Minute), 2, markMeaningTimeout))
+	if err := os.WriteFile(filepath.Join(dir, "final-metrics-search.log"), []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	j := readAssembledInput(t, dir)
+	if j.DatabaseBytes == nil || *j.DatabaseBytes != 700<<30 || j.SharedBuffersBytes == nil || *j.SharedBuffersBytes != 14<<30 || len(j.Extensions) != 1 {
+		t.Errorf("judge-input holds database_bytes %v, shared_buffers_bytes %v and extensions %+v, want pg-statements.json's",
+			shown(j.DatabaseBytes), shown(j.SharedBuffersBytes), j.Extensions)
+	}
+	if j.Activity == nil || len(j.Activity.Samples) != 1 || j.SearchStatements == nil || len(j.SearchStatements.Statements) != 1 {
+		t.Errorf("judge-input holds activity %+v and search_statements %+v, want pg-statements.json's", j.Activity, j.SearchStatements)
+	}
+	if f := j.SearchFound; f == nil || *f != (searchFoundReading{Answers: 9, Found: 6, Unlisted: 1}) {
+		t.Errorf("search_found is %+v, want the search entry's 9 answers, 6 found and 1 unlisted", f)
+	}
+	if len(j.SearchMinutes) != 2 || j.SearchMinutes[0].Answers != 3 || j.SearchMinutes[1].Degraded != 2 || !j.SearchMinutes[0].Minute.Equal(winStart.Add(time.Minute)) {
+		t.Errorf("search_minutes are %+v, want 3 answers in the window's second minute and 2 degraded in its third", j.SearchMinutes)
+	}
+	in, _, err := readJudgeInput(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if in.DatabaseBytes == nil || in.Activity == nil || in.SearchStatements == nil || in.SearchFound == nil || len(in.SearchMinutes) != 2 || len(in.Extensions) != 1 {
+		t.Errorf("the judge read %+v, want each of judge-input.json's readings", in)
 	}
 }

@@ -68,6 +68,9 @@ create index meaning_vectors_p_small_hnsw on public.meaning_vectors_p_small usin
 const (
 	graphWalkableBig   = "public.meaning_vectors_p_big"
 	graphWalkableSmall = "public.meaning_vectors_p_small"
+	// graphWalkableBounds are the two kinds the fixture holds, each large above 5 copies: BIG's 8
+	// issue copies are, SMALL's 3 of each kind are not.
+	graphWalkableBounds = "comment_block>5,issue>5"
 )
 
 // graphBytes is the size of the graph named, as the database answers it.
@@ -154,10 +157,10 @@ func runGraphWalkableAgainst(t *testing.T, pgFile string, extra ...string) (grap
 	return f, raw, err
 }
 
-// readGraphs takes one reading at a bound of 5 and fails the test where it wrote none.
+// readGraphs takes one reading at graphWalkableBounds and fails the test where it wrote none.
 func readGraphs(t *testing.T, pgFile string) graphWalkableOut {
 	t.Helper()
-	f, raw, err := runGraphWalkableAgainst(t, pgFile, "-bound", "5")
+	f, raw, err := runGraphWalkableAgainst(t, pgFile, "-bound", graphWalkableBounds)
 	if err != nil || raw == nil {
 		t.Fatalf("graph-walkable: %v, wrote %q", err, raw)
 	}
@@ -190,8 +193,9 @@ func TestGraphWalkableReadsEachGraphByItsResidencyInTheCurrentStart(t *testing.T
 	started := serverStarted(t, conn)
 
 	r := readGraphs(t, pgFile)
-	if r.Unmeasured != "" || r.Bound != 5 || r.ServerStarted == nil || !r.ServerStarted.Equal(started) {
-		t.Fatalf("the reading is unmeasured %q, bound %d, server_started %v; want a measured reading at 5 of a server started %s", r.Unmeasured, r.Bound, r.ServerStarted, started)
+	wantBounds := map[string]meaningBound{"comment_block": {Bound: 5, LargeWhen: ">"}, "issue": {Bound: 5, LargeWhen: ">"}}
+	if r.Unmeasured != "" || !maps.Equal(r.Bounds, wantBounds) || r.ServerStarted == nil || !r.ServerStarted.Equal(started) {
+		t.Fatalf("the reading is unmeasured %q, bounds %v, server_started %v; want a measured reading at %v of a server started %s", r.Unmeasured, r.Bounds, r.ServerStarted, wantBounds, started)
 	}
 	if len(r.Graphs) != 3 {
 		t.Fatalf("the reading holds %+v, want the default partition, BIG's and SMALL's", r.Graphs)
@@ -332,7 +336,7 @@ func TestGraphWalkableWaitsForEachLargeGraph(t *testing.T) {
 	}
 	t.Cleanup(func() { openPGStats = real })
 
-	f, _, err := runGraphWalkableAgainst(t, pgFile, "-bound", "5", "-wait", "-timeout", "20s", "-interval", "20ms")
+	f, _, err := runGraphWalkableAgainst(t, pgFile, "-bound", graphWalkableBounds, "-wait", "-timeout", "20s", "-interval", "20ms")
 	if err != nil {
 		t.Fatalf("graph-walkable -wait: %v", err)
 	}
@@ -378,7 +382,7 @@ func TestGraphWalkableWaitsForEachLargeGraph(t *testing.T) {
 func TestGraphWalkableWaitsForNothingWithNoLargeGraph(t *testing.T) {
 	pgFile, conn := graphWalkableDB(t, graphWalkableSchema, graphWalkableResidencySchema, graphWalkableRows)
 	started := serverStarted(t, conn)
-	f, _, err := runGraphWalkableAgainst(t, pgFile, "-bound", "8", "-wait", "-timeout", "20s", "-interval", "20ms")
+	f, _, err := runGraphWalkableAgainst(t, pgFile, "-bound", "comment_block>8,issue>8", "-wait", "-timeout", "20s", "-interval", "20ms")
 	if err != nil {
 		t.Fatalf("graph-walkable -wait: %v", err)
 	}
@@ -425,7 +429,7 @@ func TestColdReadRateIsTheLargeGraphsBytesOverTheTimeToTheirRecord(t *testing.T)
 // walkable_at null and gave_up "timeout".
 func TestGraphWalkableGivesUpNamingEachColdLargeGraph(t *testing.T) {
 	pgFile, _ := graphWalkableDB(t, graphWalkableSchema, graphWalkableResidencySchema, graphWalkableRows)
-	code, stderr, f, raw := runGraphWalkableCommand(t, pgFile, "-bound", "5", "-wait", "-timeout", "2s", "-interval", "100ms")
+	code, stderr, f, raw := runGraphWalkableCommand(t, pgFile, "-bound", graphWalkableBounds, "-wait", "-timeout", "2s", "-interval", "100ms")
 	if code != 1 || !strings.Contains(stderr, graphWalkableBig+"_hnsw") || strings.Contains(stderr, graphWalkableSmall+"_hnsw") {
 		t.Errorf("the wait exited %d with %q, want 1 and an error naming BIG's graph and not SMALL's", code, stderr)
 	}
@@ -500,7 +504,7 @@ func TestGraphWalkableGivesUpWhenThePrewarmStalls(t *testing.T) {
 			}
 		}
 		before := time.Now()
-		code, stderr, f, raw := runGraphWalkableCommand(t, pgFile, "-bound", "5", "-wait", "-timeout", "20s", "-interval", "50ms",
+		code, stderr, f, raw := runGraphWalkableCommand(t, pgFile, "-bound", graphWalkableBounds, "-wait", "-timeout", "20s", "-interval", "50ms",
 			"-stall-log", stallLog, "-stall-after", "300ms")
 		after := time.Now()
 		if raw == nil {
@@ -536,7 +540,7 @@ func TestGraphWalkableGivesUpWhenThePrewarmStalls(t *testing.T) {
 		}
 		graphWalkableExec(t, conn, `delete from public.meaning_vectors_residency`)
 		opens = 0
-		code, stderr, f, _ := runGraphWalkableCommand(t, pgFile, "-bound", "5", "-wait", "-timeout", "20s", "-interval", "50ms",
+		code, stderr, f, _ := runGraphWalkableCommand(t, pgFile, "-bound", graphWalkableBounds, "-wait", "-timeout", "20s", "-interval", "50ms",
 			"-stall-log", stallLog, "-stall-after", "100ms")
 		if code != 0 || f.Readings != 8 || f.WalkableAt == nil || f.LastProgressAt == nil || !f.LastProgressAt.Equal(progress) {
 			t.Errorf("with %s the wait exited %d (%q) after %d readings, walkable_at %v, last_progress_at %v; want 0 after 8 readings with the line's time %s", name, code, stderr, f.Readings, f.WalkableAt, f.LastProgressAt, progress)
@@ -556,7 +560,7 @@ func TestGraphWalkableStopsOnAStallLogItCannotRead(t *testing.T) {
 	if err := os.WriteFile(partial, []byte(stallLogLine(time.Now().Add(time.Hour), 1024)+"\n"+unfinished), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	code, stderr, f, _ := runGraphWalkableCommand(t, pgFile, "-bound", "5", "-wait", "-timeout", "300ms", "-interval", "50ms", "-stall-log", partial)
+	code, stderr, f, _ := runGraphWalkableCommand(t, pgFile, "-bound", graphWalkableBounds, "-wait", "-timeout", "300ms", "-interval", "50ms", "-stall-log", partial)
 	if code != 1 || f.GaveUp != "timeout" || f.StallLogError != "" {
 		t.Errorf("with an unfinished last line the wait exited %d (%q) with gave_up %q and stall_log_error %q, want it read past to the timeout", code, stderr, f.GaveUp, f.StallLogError)
 	}
@@ -566,7 +570,7 @@ func TestGraphWalkableStopsOnAStallLogItCannotRead(t *testing.T) {
 	if err := os.WriteFile(renamed, []byte(line+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	code, stderr, f, _ = runGraphWalkableCommand(t, pgFile, "-bound", "5", "-wait", "-timeout", "20s", "-interval", "50ms", "-stall-log", renamed)
+	code, stderr, f, _ = runGraphWalkableCommand(t, pgFile, "-bound", graphWalkableBounds, "-wait", "-timeout", "20s", "-interval", "50ms", "-stall-log", renamed)
 	if code != 4 || f.GaveUp != "stall-log" || f.Readings != 1 || !strings.Contains(f.StallLogError, "blocks") || !strings.Contains(stderr, renamed) {
 		t.Errorf("with a pass-end line of no blocks the wait exited %d (%q) after %d readings with gave_up %q and stall_log_error %q, want 4 at the first reading, stall-log, and an error naming blocks", code, stderr, f.Readings, f.GaveUp, f.StallLogError)
 	}
@@ -575,7 +579,7 @@ func TestGraphWalkableStopsOnAStallLogItCannotRead(t *testing.T) {
 	if err := os.WriteFile(mixed, []byte(stallLogLine(time.Now(), 1024)+"\n"+stallSessionLine(time.Now(), 1024, 0)+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	code, stderr, f, _ = runGraphWalkableCommand(t, pgFile, "-bound", "5", "-wait", "-timeout", "20s", "-interval", "50ms", "-stall-log", mixed)
+	code, stderr, f, _ = runGraphWalkableCommand(t, pgFile, "-bound", graphWalkableBounds, "-wait", "-timeout", "20s", "-interval", "50ms", "-stall-log", mixed)
 	if code != 4 || f.GaveUp != "stall-log" || !strings.Contains(f.StallLogError, "session read") {
 		t.Errorf("with pass-end and session lines both the wait exited %d (%q) with gave_up %q and stall_log_error %q, want 4, stall-log, and an error naming both", code, stderr, f.GaveUp, f.StallLogError)
 	}
@@ -586,12 +590,12 @@ func TestGraphWalkableStopsOnAStallLogItCannotRead(t *testing.T) {
 // walkable ends the wait walkable.
 func TestGraphWalkableGivesUpLateAtTheDeadline(t *testing.T) {
 	pgFile, conn := graphWalkableDB(t, graphWalkableSchema, graphWalkableResidencySchema, graphWalkableRows)
-	code, stderr, f, raw := runGraphWalkableCommand(t, pgFile, "-bound", "5", "-wait", "-deadline", "2000-01-01T00:00:00Z", "-interval", "50ms")
+	code, stderr, f, raw := runGraphWalkableCommand(t, pgFile, "-bound", graphWalkableBounds, "-wait", "-deadline", "2000-01-01T00:00:00Z", "-interval", "50ms")
 	if raw == nil || code != 3 || f.GaveUp != "late" || f.WalkableAt != nil || f.Readings != 1 || !strings.Contains(stderr, graphWalkableBig+"_hnsw") {
 		t.Errorf("past the deadline the wait exited %d (%q) after %d readings with gave_up %q and walkable_at %v, want 3 at the first reading, late, null, naming BIG's graph", code, stderr, f.Readings, f.GaveUp, f.WalkableAt)
 	}
 	recordResident(t, conn, graphWalkableBig)
-	code, stderr, f, _ = runGraphWalkableCommand(t, pgFile, "-bound", "5", "-wait", "-deadline", "2000-01-01T00:00:00Z", "-interval", "50ms")
+	code, stderr, f, _ = runGraphWalkableCommand(t, pgFile, "-bound", graphWalkableBounds, "-wait", "-deadline", "2000-01-01T00:00:00Z", "-interval", "50ms")
 	if code != 0 || f.GaveUp != "" || f.WalkableAt == nil {
 		t.Errorf("with BIG walkable past the deadline the wait exited %d (%q) with gave_up %q and walkable_at %v, want it walkable", code, stderr, f.GaveUp, f.WalkableAt)
 	}
@@ -609,7 +613,7 @@ func TestGraphWalkableIsUnmeasuredWithoutTheTables(t *testing.T) {
 		if f.Unmeasured == "" || f.AllLargeWalkable || f.AllValidResident || len(f.Graphs) != 0 {
 			t.Errorf("%s: the reading is unmeasured %q, all_large_walkable %t, all_valid_resident %t, graphs %+v; want unmeasured with why and nothing walkable", name, f.Unmeasured, f.AllLargeWalkable, f.AllValidResident, f.Graphs)
 		}
-		f, _, err := runGraphWalkableAgainst(t, pgFile, "-bound", "5", "-wait", "-timeout", "200ms", "-interval", "50ms")
+		f, _, err := runGraphWalkableAgainst(t, pgFile, "-bound", graphWalkableBounds, "-wait", "-timeout", "200ms", "-interval", "50ms")
 		if err == nil || f.WalkableAt != nil || f.NoLargeGraph || f.GaveUp != "timeout" {
 			t.Errorf("%s: the wait ended with %v, walkable_at %v, no_large_graph %t, gave_up %q; want it to give up at -timeout", name, err, f.WalkableAt, f.NoLargeGraph, f.GaveUp)
 		}
@@ -632,17 +636,21 @@ func TestGraphWalkableRefusesBadFlags(t *testing.T) {
 	}{
 		{[]string{"-out", out}, "-pg-file"},
 		{[]string{"-pg-file", pgFile}, "-out"},
-		{[]string{"-pg-file", pgFile, "-out", out, "-bound", "-1"}, "-bound"},
-		{[]string{"-pg-file", pgFile, "-out", out, "-wait"}, "-stall-log"},
-		{[]string{"-pg-file", pgFile, "-out", out, "-timeout", "1m"}, "-wait"},
-		{[]string{"-pg-file", pgFile, "-out", out, "-stall-log", out + ".log"}, "-wait"},
-		{[]string{"-pg-file", pgFile, "-out", out, "-deadline", "2026-12-23T00:00:00Z"}, "-wait"},
-		{[]string{"-pg-file", pgFile, "-out", out, "-wait", "-timeout", "1m", "-interval", "0s"}, "-interval"},
-		{[]string{"-pg-file", pgFile, "-out", out, "-wait", "-stall-log", out + ".log", "-stall-after", "0s"}, "-stall-after"},
-		{[]string{"-pg-file", pgFile, "-out", out, "-wait", "-deadline", "tomorrow"}, "-deadline"},
-		{[]string{"-pg-file", pgFile, "-out", out, "-wait", "-timeout", "1m", "-start-bound", "6h"}, "start-bound"},
+		{[]string{"-pg-file", pgFile, "-out", out}, "-bound is required"},
+		{[]string{"-pg-file", pgFile, "-out", out, "-bound", "issue>-1"}, "-bound"},
+		{[]string{"-pg-file", pgFile, "-out", out, "-bound", "issue=5"}, "-bound"},
+		{[]string{"-pg-file", pgFile, "-out", out, "-bound", "issues>=5100"}, "-bound"},
+		{[]string{"-pg-file", pgFile, "-out", out, "-bound", "issue>5", "-bound", "issue>=6"}, "-bound"},
+		{[]string{"-pg-file", pgFile, "-out", out, "-bound", "issue>5", "-wait"}, "-stall-log"},
+		{[]string{"-pg-file", pgFile, "-out", out, "-bound", "issue>5", "-timeout", "1m"}, "-wait"},
+		{[]string{"-pg-file", pgFile, "-out", out, "-bound", "issue>5", "-stall-log", out + ".log"}, "-wait"},
+		{[]string{"-pg-file", pgFile, "-out", out, "-bound", "issue>5", "-deadline", "2026-12-23T00:00:00Z"}, "-wait"},
+		{[]string{"-pg-file", pgFile, "-out", out, "-bound", "issue>5", "-wait", "-timeout", "1m", "-interval", "0s"}, "-interval"},
+		{[]string{"-pg-file", pgFile, "-out", out, "-bound", "issue>5", "-wait", "-stall-log", out + ".log", "-stall-after", "0s"}, "-stall-after"},
+		{[]string{"-pg-file", pgFile, "-out", out, "-bound", "issue>5", "-wait", "-deadline", "tomorrow"}, "-deadline"},
+		{[]string{"-pg-file", pgFile, "-out", out, "-bound", "issue>5", "-wait", "-timeout", "1m", "-start-bound", "6h"}, "start-bound"},
 		{[]string{"-pg-file", pgFile, "-out", out, "extra"}, "extra"},
-		{[]string{"-pg-file", credentialFileAt(t, "not-a-url", "dispatch\n"), "-out", out}, "not a Postgres URL"},
+		{[]string{"-pg-file", credentialFileAt(t, "not-a-url", "dispatch\n"), "-out", out, "-bound", "issue>5"}, "not a Postgres URL"},
 	} {
 		if err := runGraphWalkable(tc.args); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("runGraphWalkable(%v): want an error naming %q, got %v", tc.args, tc.want, err)
@@ -650,5 +658,56 @@ func TestGraphWalkableRefusesBadFlags(t *testing.T) {
 	}
 	if _, err := os.Stat(out); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("a refused command wrote %s", out)
+	}
+}
+
+// TestGraphWalkableJudgesEachKindByItsOwnBound: a partition is large by its kind's own bound and
+// comparison. At issue>=5100 and message_block>=11669, a partition of 6,000 issue copies is large
+// and one of 6,000 message_block copies is not; a partition of exactly 6,590 ask_part copies is
+// large at ask_part>=6590 and not at ask_part>6590. The reading records the bounds it judged by.
+func TestGraphWalkableJudgesEachKindByItsOwnBound(t *testing.T) {
+	pgFile, _ := graphWalkableDB(t, graphWalkableSchema, graphWalkableResidencySchema,
+		`insert into public.projects values ('ISSUES'), ('MESSAGES'), ('ASKS');
+		 create table public.meaning_vectors_p_issues partition of public.meaning_vectors for values in ('ISSUES');
+		 create table public.meaning_vectors_p_messages partition of public.meaning_vectors for values in ('MESSAGES');
+		 create table public.meaning_vectors_p_asks partition of public.meaning_vectors for values in ('ASKS');
+		 insert into public.meaning_vectors select 'ISSUES', 'issue', 'I-' || g, '[1,2,3]' from generate_series(1, 6000) g;
+		 insert into public.meaning_vectors select 'MESSAGES', 'message_block', 'M-' || g, '[1,2,3]' from generate_series(1, 6000) g;
+		 insert into public.meaning_vectors select 'ASKS', 'ask_part', 'A-' || g, '[1,2,3]' from generate_series(1, 6590) g`)
+	for _, tc := range []struct {
+		asks      string
+		asksLarge bool
+	}{{"ask_part>=6590", true}, {"ask_part>6590", false}} {
+		f, raw, err := runGraphWalkableAgainst(t, pgFile, "-bound", "issue>=5100,message_block>=11669", "-bound", tc.asks)
+		if err != nil || raw == nil {
+			t.Fatalf("%s: graph-walkable: %v, wrote %q", tc.asks, err, raw)
+		}
+		issues := graphOf(t, f.meaningGraphsReading, "public.meaning_vectors_p_issues")
+		messages := graphOf(t, f.meaningGraphsReading, "public.meaning_vectors_p_messages")
+		asks := graphOf(t, f.meaningGraphsReading, "public.meaning_vectors_p_asks")
+		if !issues.Large || issues.Copies["issue"] != 5101 {
+			t.Errorf("%s: the issues partition is %+v, want 5,101 issue copies (6,000 capped at the bound and one more), large at >=5100", tc.asks, issues)
+		}
+		if messages.Large || messages.Copies["message_block"] != 6000 {
+			t.Errorf("%s: the messages partition is %+v, want 6,000 message_block copies, not large at >=11669", tc.asks, messages)
+		}
+		if asks.Large != tc.asksLarge || asks.Copies["ask_part"] != 6590 {
+			t.Errorf("%s: the asks partition is %+v, want 6,590 ask_part copies, large %t", tc.asks, asks, tc.asksLarge)
+		}
+		if f.Bounds["issue"] != (meaningBound{Bound: 5100, LargeWhen: ">="}) || f.Bounds["message_block"] != (meaningBound{Bound: 11669, LargeWhen: ">="}) || len(f.Bounds) != 3 {
+			t.Errorf("%s: the reading records bounds %v, want the three given", tc.asks, f.Bounds)
+		}
+	}
+}
+
+// TestGraphWalkableRefusesAKindWithNoBound: a catalog holding copies of a kind -bound names no bound
+// for is refused, naming the kind, with exit 4 and no file, by a reading and by a wait.
+func TestGraphWalkableRefusesAKindWithNoBound(t *testing.T) {
+	pgFile, _ := graphWalkableDB(t, graphWalkableSchema, graphWalkableResidencySchema, graphWalkableRows)
+	for _, wait := range [][]string{nil, {"-wait", "-timeout", "20s", "-interval", "50ms"}} {
+		code, stderr, _, raw := runGraphWalkableCommand(t, pgFile, append([]string{"-bound", "issue>5"}, wait...)...)
+		if code != 4 || raw != nil || !strings.Contains(stderr, "comment_block") {
+			t.Errorf("%v: with no bound for comment_block the command exited %d (%q) and wrote %q, want 4, an error naming comment_block and no file", wait, code, stderr, raw)
+		}
 	}
 }

@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"math"
 	"regexp"
 	"strings"
 	"time"
@@ -37,8 +36,7 @@ type neighbourReadings struct {
 	Rows    []neighbourStatReading
 }
 
-// neighbourReadingsQuery reads every database's statements, so a window's share of the instance's
-// statement time is of every database, Dispatch's included. The I/O columns are Postgres 17's
+// neighbourReadingsQuery reads every database's statements. The I/O columns are Postgres 17's
 // names.
 const neighbourReadingsQuery = `select d.datname, s.queryid, sum(s.calls)::bigint, sum(s.total_exec_time)::float8,
 	sum(s.shared_blk_read_time + s.shared_blk_write_time + s.local_blk_read_time + s.local_blk_write_time
@@ -127,169 +125,11 @@ var neighbourShapeToken = regexp.MustCompile(`\$\d+|\b\d+(?:\.\d+)?\b`)
 
 // neighbourStatementShape is text with each run of white space one space and each parameter and
 // number literal "?": pg_stat_statements stores each constant of a statement as a parameter
-// numbered after the statement's own, so a script's text and its stored text share only this.
+// numbered after the statement's own, so a sent text and its stored text share only this.
 func neighbourStatementShape(text string) string {
 	return neighbourShapeToken.ReplaceAllString(strings.Join(strings.Fields(text), " "), "?")
 }
 
-// neighbourDriven is what the driver did for one script of one group: the text it sent, its rate,
-// the arrivals its schedule fired, the calls that returned and failed and those the in-flight bound
-// dropped.
-type neighbourDriven struct {
-	Group      string
-	Script     string
-	Text       string
-	RatePerS   float64
-	Fired      int64
-	Done       int64
-	Errors     int64
-	Dropped    int64
-	FirstError string
-}
-
-// neighbourGroupDrive is one group as the drive ran it: its database's size at the window's start,
-// the read script's hot range and lookups, each script's calibration and what the driver did with
-// each script.
-type neighbourGroupDrive struct {
-	Group       neighbourGroup
-	SeededBytes int64
-	HotRows     int64
-	HotBytes    int64
-	Lookups     int64
-	Calibration []neighbourCalibration
-	Scripts     []neighbourDriven
-}
-
-// neighbourFile is neighbour.json: for each group, its targets from the profile, the calibration
-// of the two scripts on the run's instance, the rates that meet both targets, and what the window
-// made of them on its test-owned database (pg_stat_statements): its CPU (execution − I/O time) and
-// its block accesses by source beside the targets. loadgen neighbour-cpu reads the run's instance
-// for the same from outside, in the issue pod.
-type neighbourFile struct {
-	Day         string    `json:"day"`
-	Hour        int       `json:"hour"`
-	Multiple    float64   `json:"multiple"`
-	WindowStart time.Time `json:"window_start"`
-	WindowEnd   time.Time `json:"window_end"`
-	WindowS     float64   `json:"window_s"`
-	// Partial says the server evicted statements between the two reads, so some lost their
-	// start figures.
-	Partial  bool                 `json:"partial"`
-	IOTiming bool                 `json:"io_timing"`
-	Instance neighbourInstanceRun `json:"instance"`
-	Groups   []neighbourGroupRun  `json:"groups"`
-	Excluded []neighbourExcluded  `json:"excluded"`
-}
-
-// neighbourInstanceRun is every database of the run's instance over the window: execution time,
-// and statement time (execution less block I/O), per second, and each database's share of both.
-type neighbourInstanceRun struct {
-	ExecMsPerSecond      float64                  `json:"exec_ms_per_s"`
-	StatementMsPerSecond float64                  `json:"statement_ms_per_s"`
-	Databases            []neighbourInstanceDBRun `json:"databases"`
-}
-
-// neighbourInstanceDBRun is one database's part of the instance's time.
-type neighbourInstanceDBRun struct {
-	Name                 string  `json:"name"`
-	ExecMsPerSecond      float64 `json:"exec_ms_per_s"`
-	StatementMsPerSecond float64 `json:"statement_ms_per_s"`
-	ExecShare            float64 `json:"exec_share"`
-	StatementShare       float64 `json:"statement_share"`
-}
-
-// neighbourGroupRun is one group over the window.
-type neighbourGroupRun struct {
-	Name         string `json:"name"`
-	TestDatabase string `json:"test_database"`
-	// TargetBytes is the group's size from the profile, and SeededBytes its database's size at the
-	// window's start. HotRows and HotBytes are the read script's hot range, the table's first rows,
-	// and Lookups the keys each of its calls looks up there.
-	TargetBytes int64                  `json:"target_bytes"`
-	SeededBytes int64                  `json:"seeded_bytes"`
-	HotRows     int64                  `json:"hot_rows"`
-	HotBytes    int64                  `json:"hot_bytes"`
-	Lookups     int64                  `json:"lookups"`
-	Calibration []neighbourCalibration `json:"calibration"`
-	Scripts     []neighbourScriptRun   `json:"scripts"`
-	// Achieved is every statement of the test-owned database over the window.
-	Achieved               neighbourAchieved  `json:"achieved"`
-	CPU                    neighbourCPURun    `json:"cpu"`
-	Blocks                 neighbourBlocksRun `json:"blocks"`
-	InstanceExecShare      float64            `json:"instance_exec_share"`
-	InstanceStatementShare float64            `json:"instance_statement_share"`
-}
-
-// neighbourAchieved is what pg_stat_statements counted over the window, per second.
-type neighbourAchieved struct {
-	CallsPerSecond       float64 `json:"calls_per_s"`
-	ExecMsPerSecond      float64 `json:"exec_ms_per_s"`
-	IOMsPerSecond        float64 `json:"io_ms_per_s"`
-	StatementMsPerSecond float64 `json:"statement_ms_per_s"`
-	BlocksHitPerS        float64 `json:"blocks_hit_per_s"`
-	BlocksReadPerS       float64 `json:"blocks_read_per_s"`
-}
-
-// add counts r into a, per second over a window of s seconds.
-func (a *neighbourAchieved) add(r neighbourStatReading, s float64) {
-	a.CallsPerSecond += float64(r.Calls) / s
-	a.ExecMsPerSecond += r.ExecMs / s
-	a.IOMsPerSecond += r.IOMs / s
-	a.StatementMsPerSecond += max(0, r.ExecMs-r.IOMs) / s
-	a.BlocksHitPerS += float64(r.BlocksHit) / s
-	a.BlocksReadPerS += float64(r.BlocksRead) / s
-}
-
-// neighbourCPURun is a group's CPU targets beside its achieved CPU: its database's execution less
-// I/O time a second.
-type neighbourCPURun struct {
-	Target           neighbourCPUTarget `json:"target"`
-	Busiest          neighbourCPUTarget `json:"busiest"`
-	AchievedCPUSPerS float64            `json:"achieved_cpu_s_per_s"`
-	OfTarget         float64            `json:"of_target"`
-	OfBusiest        float64            `json:"of_busiest"`
-}
-
-// neighbourScriptRun is one script of a group over the window: its rate beside what the driver and
-// pg_stat_statements counted.
-type neighbourScriptRun struct {
-	Script             string  `json:"script"`
-	Text               string  `json:"text"`
-	RatePerS           float64 `json:"rate_per_s"`
-	Fired              int64   `json:"fired"`
-	Done               int64   `json:"done"`
-	Errors             int64   `json:"errors"`
-	Dropped            int64   `json:"dropped"`
-	FirstError         string  `json:"first_error,omitempty"`
-	Matched            bool    `json:"matched"`
-	AchievedCallsPerS  float64 `json:"achieved_calls_per_s"`
-	AchievedCPUMsPerS  float64 `json:"achieved_cpu_ms_per_s"`
-	AchievedBlocksPerS float64 `json:"achieved_blocks_per_s"`
-}
-
-// neighbourBlocksRun is a group's block target beside block accesses by source: shared blocks
-// read, from disk, and hit, in the buffer cache. OfTarget is the accesses over the target, and
-// Within says they lie within its tolerance.
-type neighbourBlocksRun struct {
-	neighbourBlockTarget
-	AchievedDiskPerS        float64 `json:"achieved_disk_per_s"`
-	AchievedBufferCachePerS float64 `json:"achieved_buffer_cache_per_s"`
-	AchievedTotalPerS       float64 `json:"achieved_total_per_s"`
-	OfTarget                float64 `json:"of_target"`
-	Within                  bool    `json:"within"`
-}
-
-// blocksRun is target beside achieved accesses a second from disk and the buffer cache.
-func blocksRun(target neighbourBlockTarget, disk, bufferCache float64) neighbourBlocksRun {
-	r := neighbourBlocksRun{neighbourBlockTarget: target, AchievedDiskPerS: disk, AchievedBufferCachePerS: bufferCache, AchievedTotalPerS: disk + bufferCache}
-	if target.TargetTotalPerS > 0 {
-		r.OfTarget = r.AchievedTotalPerS / target.TargetTotalPerS
-		r.Within = math.Abs(r.OfTarget-1) <= target.Tolerance
-	}
-	return r
-}
-
-// ratio is part over whole, 0 where whole is not above 0.
 func ratio(part, whole float64) float64 {
 	if whole <= 0 {
 		return 0
@@ -297,60 +137,186 @@ func ratio(part, whole float64) float64 {
 	return part / whole
 }
 
-// neighbourCompare is neighbour.json from the profile, each group's drive, the two readings around
-// the window and track_io_timing.
-func neighbourCompare(p neighbourProfile, groups []neighbourGroupDrive, start, end neighbourReadings, ioTiming bool) neighbourFile {
-	s := end.At.Sub(start.At).Seconds()
-	f := neighbourFile{Day: p.Day, Hour: p.Hour, Multiple: p.Multiple, WindowStart: start.At, WindowEnd: end.At, WindowS: s,
-		Partial: end.Dealloc > start.Dealloc, IOTiming: ioTiming, Excluded: p.Excluded}
-	delta := neighbourWindowDelta(start, end)
+func truncText(text string, n int) string {
+	if len(text) <= n {
+		return text
+	}
+	return text[:n] + "…"
+}
 
-	perDB := map[string]*neighbourAchieved{}
-	var order []string
-	for _, r := range delta {
-		if perDB[r.Database] == nil {
-			perDB[r.Database] = &neighbourAchieved{}
-			order = append(order, r.Database)
-		}
-		perDB[r.Database].add(r, s)
-	}
-	for _, name := range order {
-		f.Instance.ExecMsPerSecond += perDB[name].ExecMsPerSecond
-		f.Instance.StatementMsPerSecond += perDB[name].StatementMsPerSecond
-	}
-	for _, name := range order {
-		a := perDB[name]
-		f.Instance.Databases = append(f.Instance.Databases, neighbourInstanceDBRun{Name: name,
-			ExecMsPerSecond: a.ExecMsPerSecond, StatementMsPerSecond: a.StatementMsPerSecond,
-			ExecShare: ratio(a.ExecMsPerSecond, f.Instance.ExecMsPerSecond), StatementShare: ratio(a.StatementMsPerSecond, f.Instance.StatementMsPerSecond)})
-	}
+// neighbourFile is neighbour.json: what the load sent in each minute of the measured hour beside
+// its schedule, which the decision reads (ScheduleLowestMinuteShare under neighbourMinuteSentFloor
+// voids the run), the groups' targets, which loadgen neighbour-cpu reads the run's instance
+// against, and each database beside production's figures: its relations' sizes, and each
+// statement's calls and mean time in each minute at the multiple beside what the run made of it.
+// WritesOnly says the drive ran each database's writes alone, the calibration's first run, whose
+// work the profile's factor leaves out.
+type neighbourFile struct {
+	ProfileSHA256 string    `json:"profile_sha256"`
+	Hour          time.Time `json:"hour"`
+	Multiple      float64   `json:"multiple"`
+	WritesOnly    bool      `json:"writes_only"`
+	DriveStart    time.Time `json:"drive_start"`
+	DriveEnd      time.Time `json:"drive_end"`
+	// WindowStart is the measured hour's start, minute 0 of the replayed hour.
+	WindowStart time.Time `json:"window_start"`
+	WindowEnd   time.Time `json:"window_end"`
+	// Warmup is the warm-up the measured hour started after: -warmup, or under -warmup-end-file
+	// the look that found the file.
+	Warmup warmupRecord `json:"warmup"`
+	// ScheduleLowestMinuteShare is the lowest share of a measured minute's schedule the load sent
+	// (each call that returned without an error), and ScheduleSentShare the hour's.
+	ScheduleLowestMinuteShare float64                   `json:"schedule_lowest_minute_share"`
+	ScheduleSentShare         float64                   `json:"schedule_sent_share"`
+	ScheduleMinutes           []neighbourScheduleMinute `json:"schedule_minutes"`
+	IOTiming                  bool                      `json:"io_timing"`
+	// ServerStatements says pg_stat_statements was read at each minute's edge, which gives the
+	// server's own calls and time beside the driver's; ServerNote says why not.
+	ServerStatements bool                   `json:"server_statements"`
+	ServerNote       string                 `json:"server_note,omitempty"`
+	Groups           []neighbourGroup       `json:"groups"`
+	Sources          []neighbourSourceShare `json:"sources"`
+	Databases        []neighbourDatabaseRun `json:"databases"`
+}
 
-	for _, gd := range groups {
-		g := gd.Group
-		test := neighbourTestDatabase(g.Name)
-		run := neighbourGroupRun{Name: g.Name, TestDatabase: test, TargetBytes: g.Bytes, SeededBytes: gd.SeededBytes,
-			HotRows: gd.HotRows, HotBytes: gd.HotBytes, Lookups: gd.Lookups, Calibration: gd.Calibration}
-		if a := perDB[test]; a != nil {
-			run.Achieved = *a
+// neighbourScheduleMinute is one measured minute: the calls the schedule held for it across every
+// database, and those that returned, failed and that the in-flight bound dropped.
+type neighbourScheduleMinute struct {
+	Minute    int     `json:"minute"`
+	Scheduled int64   `json:"scheduled"`
+	Sent      int64   `json:"sent"`
+	Errors    int64   `json:"errors"`
+	Dropped   int64   `json:"dropped"`
+	SentShare float64 `json:"sent_share"`
+}
+
+// neighbourDatabaseRun is one database as the run carried it, beside production's figures.
+type neighbourDatabaseRun struct {
+	Name            string   `json:"name"`
+	TestDatabase    string   `json:"test_database"`
+	Group           string   `json:"group"`
+	Source          string   `json:"source"`
+	OwnMixWorkShare float64  `json:"own_mix_work_share"`
+	Gaps            []string `json:"gaps,omitempty"`
+	// ProductionBytes is the sum of its relations' measured sizes, RunBytes its test database's
+	// size as the drive found it.
+	ProductionBytes int64                   `json:"production_bytes"`
+	RunBytes        int64                   `json:"run_bytes"`
+	Relations       []neighbourRelationRun  `json:"relations"`
+	Statements      []neighbourStatementRun `json:"statements"`
+	// NotRun is each statement that does not run on its schema, and NotRunShare their part of the
+	// database's work; WritesNotRun is each table's write the drive could not make, with its share
+	// of its operation.
+	NotRun       []neighbourNotRun `json:"not_run,omitempty"`
+	NotRunShare  float64           `json:"not_run_share"`
+	WritesNotRun []neighbourNotRun `json:"writes_not_run,omitempty"`
+}
+
+// neighbourRelationRun is one relation's measured size beside its test database's.
+type neighbourRelationRun struct {
+	Name            string `json:"name"`
+	Kind            string `json:"kind"`
+	ProductionBytes int64  `json:"production_bytes"`
+	RunBytes        *int64 `json:"run_bytes"`
+}
+
+// neighbourStatementRun is one statement in each minute of the measured hour: production's calls
+// at the multiple (the schedule) and mean time a call, beside the driver's calls sent, failed and
+// dropped and their mean time, and, where pg_stat_statements was read, the server's. A write
+// holds its tuples too: the schedule's at the multiple, those its returned calls asked for, and
+// those the server answered it wrote.
+type neighbourStatementRun struct {
+	Hash             string            `json:"hash"`
+	Text             string            `json:"text"`
+	Origin           string            `json:"origin"`
+	Share            float64           `json:"share"`
+	Params           []neighbourParam  `json:"params"`
+	ProductionCalls  neighbourMinutes  `json:"production_calls"`
+	ProductionMeanMs neighbourMinutes  `json:"production_mean_ms"`
+	Scheduled        [60]int64         `json:"scheduled"`
+	Sent             [60]int64         `json:"sent"`
+	Errors           [60]int64         `json:"errors"`
+	Dropped          [60]int64         `json:"dropped"`
+	RunMeanMs        neighbourMinutes  `json:"run_mean_ms"`
+	ServerCalls      *neighbourMinutes `json:"server_calls,omitempty"`
+	ServerMeanMs     *neighbourMinutes `json:"server_mean_ms,omitempty"`
+	ProductionTuples *neighbourMinutes `json:"production_tuples,omitempty"`
+	Tuples           *[60]int64        `json:"tuples,omitempty"`
+	TuplesWritten    *[60]int64        `json:"tuples_written,omitempty"`
+	FirstError       string            `json:"first_error,omitempty"`
+}
+
+// neighbourNotRun is a statement that does not run on its database's schema, with Postgres's
+// reason and its share of the database's execution time.
+type neighbourNotRun struct {
+	Hash  string  `json:"hash"`
+	Text  string  `json:"text"`
+	Error string  `json:"error"`
+	Share float64 `json:"share"`
+}
+
+// productionMeanMs is a statement's measured mean time a call in each minute: its own series'
+// where it has calls in that minute, else the hour's.
+func productionMeanMs(s neighbourStatement) neighbourMinutes {
+	var out neighbourMinutes
+	for m := range out {
+		out[m] = s.MeanExecMs
+		if s.MeasuredCalls != nil && s.MeasuredExecMs != nil && s.MeasuredCalls[m] > 0 {
+			out[m] = s.MeasuredExecMs[m] / s.MeasuredCalls[m]
 		}
-		achievedCPU := run.Achieved.StatementMsPerSecond / 1e3
-		run.CPU = neighbourCPURun{Target: g.Target, Busiest: g.Busiest, AchievedCPUSPerS: achievedCPU,
-			OfTarget: ratio(achievedCPU, g.Target.TargetCPUSPerS), OfBusiest: ratio(achievedCPU, g.Busiest.TargetCPUSPerS)}
-		run.Blocks = blocksRun(g.Blocks, run.Achieved.BlocksReadPerS, run.Achieved.BlocksHitPerS)
-		run.InstanceExecShare = ratio(run.Achieved.ExecMsPerSecond, f.Instance.ExecMsPerSecond)
-		run.InstanceStatementShare = ratio(run.Achieved.StatementMsPerSecond, f.Instance.StatementMsPerSecond)
-		for _, d := range gd.Scripts {
-			sr := neighbourScriptRun{Script: d.Script, Text: d.Text, RatePerS: d.RatePerS, Fired: d.Fired, Done: d.Done,
-				Errors: d.Errors, Dropped: d.Dropped, FirstError: d.FirstError}
-			if got, ok := neighbourStatementDelta(delta, test, d.Text); ok {
-				sr.Matched = true
-				sr.AchievedCallsPerS = float64(got.Calls) / s
-				sr.AchievedCPUMsPerS = max(0, got.ExecMs-got.IOMs) / s
-				sr.AchievedBlocksPerS = float64(got.BlocksHit+got.BlocksRead) / s
+	}
+	return out
+}
+
+// scheduleMinutes sums every statement's minutes into the schedule's, and answers the lowest
+// minute's share and the hour's.
+func scheduleMinutes(dbs []neighbourDatabaseRun) ([]neighbourScheduleMinute, float64, float64) {
+	out := make([]neighbourScheduleMinute, 60)
+	var scheduled, sent int64
+	for m := range out {
+		out[m].Minute = m
+		for _, d := range dbs {
+			for _, s := range d.Statements {
+				out[m].Scheduled += s.Scheduled[m]
+				out[m].Sent += s.Sent[m]
+				out[m].Errors += s.Errors[m]
+				out[m].Dropped += s.Dropped[m]
 			}
-			run.Scripts = append(run.Scripts, sr)
 		}
-		f.Groups = append(f.Groups, run)
+		out[m].SentShare = 1
+		if out[m].Scheduled > 0 {
+			out[m].SentShare = float64(out[m].Sent) / float64(out[m].Scheduled)
+		}
+		scheduled += out[m].Scheduled
+		sent += out[m].Sent
 	}
-	return f
+	lowest := 1.0
+	for _, m := range out {
+		lowest = min(lowest, m.SentShare)
+	}
+	hour := 1.0
+	if scheduled > 0 {
+		hour = float64(sent) / float64(scheduled)
+	}
+	return out, lowest, hour
+}
+
+// serverMinutes fills each statement's server calls and mean time in each minute from the
+// readings at each minute's edge, readings[m] at minute m's start.
+func serverMinutes(dbs []neighbourDatabaseRun, readings []neighbourReadings) {
+	for i := range dbs {
+		d := &dbs[i]
+		for j := range d.Statements {
+			s := &d.Statements[j]
+			var calls, mean neighbourMinutes
+			for m := 0; m+1 < len(readings) && m < 60; m++ {
+				got, ok := neighbourStatementDelta(neighbourWindowDelta(readings[m], readings[m+1]), d.TestDatabase, s.Text)
+				if ok && got.Calls > 0 {
+					calls[m] = float64(got.Calls)
+					mean[m] = got.ExecMs / float64(got.Calls)
+				}
+			}
+			s.ServerCalls, s.ServerMeanMs = &calls, &mean
+		}
+	}
 }

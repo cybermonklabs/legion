@@ -31,3 +31,25 @@ func TestParseRequestLineReadsTheSearchDegradedMarks(t *testing.T) {
 		}
 	}
 }
+
+// A line that carries search_degraded empty carries the mark of an answer not degraded, which a
+// line with no such field does not: only the first shows that its build writes the mark at all.
+func TestParseRequestLineTellsAnEmptyMarkFromNone(t *testing.T) {
+	const line = `time=2026-12-22T10:00:00Z level=INFO msg="dispatch: request" method=GET route=/api/v1/search path=/api/v1/search status=200 elapsed_ms=40`
+	for _, c := range []struct {
+		what, marks, reason string
+		marked              bool
+	}{
+		{"no field", "", "", false},
+		{"an empty field", ` search_degraded=""`, "", true},
+		{"a reason", " search_degraded=meaning_timeout", "meaning_timeout", true},
+	} {
+		got, ok := parseRequestLine(time.Time{}, line+c.marks)
+		if !ok {
+			t.Fatalf("%s: %q is no request line", c.what, line+c.marks)
+		}
+		if got.SearchDegradedMarked != c.marked || got.SearchDegraded != c.reason {
+			t.Errorf("%s: marked %t, reason %q; want %t, %q", c.what, got.SearchDegradedMarked, got.SearchDegraded, c.marked, c.reason)
+		}
+	}
+}

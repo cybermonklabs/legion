@@ -19,7 +19,7 @@
 apiVersion: v1
 kind: Service
 metadata:
-  name: listener
+  name: __P__listener
   namespace: __NAMESPACE__
   labels:
     app.kubernetes.io/part-of: dispatch-loadtest
@@ -37,7 +37,7 @@ spec:
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: listener
+  name: __P__listener
   namespace: __NAMESPACE__
   labels:
     app.kubernetes.io/part-of: dispatch-loadtest
@@ -74,7 +74,7 @@ spec:
             - name: ENVOY_MACHINE_ID
               value: loadtest
             - name: NATS_URLS
-              value: nats://nats.__NAMESPACE__.svc:4222
+              value: nats://__P__nats.__NAMESPACE__.svc:4222
             - name: ENVOY_ALLOW_REMOTE_NATS
               value: "1"
             - name: ENVOY_NATS_REPLICAS
@@ -82,7 +82,7 @@ spec:
             - name: ENVOY_API_TOKEN
               valueFrom:
                 secretKeyRef:
-                  name: listener-credentials
+                  name: __P__listener-credentials
                   key: ENVOY_API_TOKEN
             # Dispatch's identity: the token cluster.sh up minted for the namespace's default
             # ServiceAccount, which manifests/dispatch.yaml mounts, verified against the copy's own
@@ -111,7 +111,7 @@ spec:
             - name: ENVOY_GITHUB_WEBHOOK_SECRET
               valueFrom:
                 secretKeyRef:
-                  name: listener-credentials
+                  name: __P__listener-credentials
                   key: ENVOY_GITHUB_WEBHOOK_SECRET
             - name: ENVOY_REVIEWER_APP_ID
               value: "5341243"

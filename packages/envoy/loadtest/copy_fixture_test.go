@@ -142,7 +142,7 @@ func addFixtureCheckResults(ctx context.Context, database *store.Store) error {
 		_ = docSvc.Shutdown(context.Background())
 	}()
 
-	rows, err := database.Pool.Query(ctx, `select distinct on (project_key) key from issues order by project_key, number limit 3`)
+	rows, err := database.Pool.Query(ctx, `select distinct on (project_key) key from issues where closed_at is null order by project_key, number limit 3`)
 	if err != nil {
 		return fmt.Errorf("pick issues for check_results: %w", err)
 	}

@@ -230,6 +230,16 @@ func TestHeapLiveSumsTheBinaryProfilesInuse(t *testing.T) {
 	}
 }
 
+// fixedWindow is the knownWindow of a window known from the start.
+func fixedWindow(winStart, winEnd time.Time) knownWindow {
+	return func(t time.Time) (time.Time, time.Time, bool) {
+		if t.Before(winStart) {
+			return time.Time{}, time.Time{}, false
+		}
+		return winStart, winEnd, true
+	}
+}
+
 // samplerRun runs a sampler for run on a clocktest.Fake (sampler.clock), with the periodic heap
 // read on or off, against a Dispatch that serves its goroutine profile and its binary heap
 // profile, and returns the request URIs Dispatch was asked for and the samples the run took. The
@@ -275,7 +285,7 @@ func samplerRun(t *testing.T, heapSamples bool, run time.Duration, drive func(fa
 	looped := make(chan struct{})
 	go func() {
 		defer close(looped)
-		s.loop(ctx, start, start.Add(time.Minute), log.New(io.Discard, "", 0))
+		s.loop(ctx, fixedWindow(start, start.Add(time.Minute)), log.New(io.Discard, "", 0))
 	}()
 	drive(fake, start, heapAsked)
 	fake.Set(start.Add(run))
@@ -426,7 +436,7 @@ func TestSamplerMarksNoReadThatFailedOnceTheStepEnded(t *testing.T) {
 	looped := make(chan struct{})
 	go func() {
 		defer close(looped)
-		running.loop(ctx, start, start.Add(time.Minute), log.New(&logged, "", 0))
+		running.loop(ctx, fixedWindow(start, start.Add(time.Minute)), log.New(&logged, "", 0))
 	}()
 	for end := start.Add(run); ; {
 		next := fake.AwaitArmed(t, "the run's end, readHeaps' next slot and the loop's next tick", 3)[0]
@@ -461,7 +471,7 @@ func TestSamplerMarksNoReadThatFailedOnceTheStepEnded(t *testing.T) {
 	ended := newSampler(down)
 	endedCtx, end := context.WithCancel(context.Background())
 	end()
-	ended.loop(endedCtx, start, start.Add(time.Minute), log.New(&logged, "", 0))
+	ended.loop(endedCtx, fixedWindow(start, start.Add(time.Minute)), log.New(&logged, "", 0))
 	if ss := ended.all(); len(ss) != 0 || logged.Len() != 0 {
 		t.Fatalf("reads that failed once ctx had ended: samples %+v, log %q; want no sample and no log line", ss, logged.String())
 	}
@@ -529,7 +539,7 @@ func TestSamplerHeapReadDelaysNoSample(t *testing.T) {
 	looped := make(chan struct{})
 	go func() {
 		defer close(looped)
-		s.loop(ctx, start, start.Add(time.Minute), log.New(io.Discard, "", 0))
+		s.loop(ctx, fixedWindow(start, start.Add(time.Minute)), log.New(io.Discard, "", 0))
 	}()
 
 	// Sample 0 is taken at once, and readHeaps starts its first read at once beside it. The loop
@@ -590,7 +600,7 @@ func TestXIDRateReturnsAFailedRead(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	now := time.Now()
-	rate, err := xidRate(ctx, unreachablePG, now, now, log.New(&logged, "", 0))
+	rate, err := xidRate(ctx, unreachablePG, now, now, sleepUntil, log.New(&logged, "", 0))
 	if rate != nil || err == nil {
 		t.Fatalf("xidRate on an unreachable Postgres = %v, %v; want no rate and an error", rate, err)
 	}

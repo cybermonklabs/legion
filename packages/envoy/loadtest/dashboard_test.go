@@ -94,11 +94,10 @@ func TestDashboardChoice(t *testing.T) {
 			}
 
 			st := &step{
-				cfg:      runConfig{live: 2, dashboard: kind},
-				nonce:    nonce,
-				winStart: time.Now().Add(-time.Minute),
-				winEnd:   time.Now().Add(time.Minute),
+				cfg:   runConfig{live: 2, dashboard: kind, duration: 2 * time.Minute},
+				nonce: nonce,
 			}
+			st.openWindow(time.Now().Add(-time.Minute))
 			ds := st.startDashboard(ctx, url, nil)
 			var frames []liveFrame
 			for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); {

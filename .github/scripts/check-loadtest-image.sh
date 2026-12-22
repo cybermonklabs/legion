@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Check the loadtest image as the run's Job uses it: loadgen and cluster.sh answer their help on
-# stdout (so the static binary loads and cluster.sh sources /usr/local/common.sh), and kubectl and
-# jq run.
+# stdout (so the static binary loads and cluster.sh sources /usr/local/common.sh), and kubectl, jq
+# and psql (the recall check's psql reference) run.
 set -euo pipefail
 image=${1:?usage: check-loadtest-image.sh IMAGE}
 help_names() {
@@ -19,3 +19,4 @@ help_names loadgen 'usage: loadgen'
 help_names cluster.sh 'cluster.sh run-job'
 docker run --rm "$image" kubectl version --client
 docker run --rm "$image" jq --version
+docker run --rm "$image" psql --version

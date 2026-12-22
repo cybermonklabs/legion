@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"path/filepath"
@@ -38,17 +39,21 @@ const cloudsqlMemoryMetric = "cloudsql.googleapis.com/database/memory/total_usag
 // what the file can add when the instance reports one.
 const cloudsqlMemoryQuotaMetric = "cloudsql.googleapis.com/database/memory/quota"
 
-// The instance's disk reads, its data cache and its Postgres data cache's hits and misses
-// (https://cloud.google.com/monitoring/api/metrics_gcp_c, cloudsql), each written every 60 s: the
-// bytes read and the hits and misses are DELTA counts, and the cache's use and quota GAUGEs of
-// bytes. The data cache is Cloud SQL Enterprise Plus's, so an instance without one writes no
-// point of its series.
+// The instance's disk reads and writes, its memory's components, its data cache and its Postgres
+// data cache's hits and misses (https://cloud.google.com/monitoring/api/metrics_gcp_c, cloudsql),
+// each written every 60 s: the bytes read and written and the hits and misses are DELTA counts,
+// the cache's use and quota GAUGEs of bytes, and the memory's components a GAUGE of percents, one
+// series for each component label. The data cache is Cloud SQL Enterprise Plus's, so an instance
+// without one writes no point of its series.
 const (
-	cloudsqlDiskReadBytesMetric   = "cloudsql.googleapis.com/database/disk/read_bytes_count"
-	cloudsqlDataCacheUsedMetric   = "cloudsql.googleapis.com/database/data_cache/bytes_used"
-	cloudsqlDataCacheQuotaMetric  = "cloudsql.googleapis.com/database/data_cache/quota"
-	cloudsqlDataCacheHitsMetric   = "cloudsql.googleapis.com/database/postgresql/data_cache/hit_count"
-	cloudsqlDataCacheMissesMetric = "cloudsql.googleapis.com/database/postgresql/data_cache/miss_count"
+	cloudsqlDiskReadBytesMetric    = "cloudsql.googleapis.com/database/disk/read_bytes_count"
+	cloudsqlDiskWriteBytesMetric   = "cloudsql.googleapis.com/database/disk/write_bytes_count"
+	cloudsqlMemoryComponentsMetric = "cloudsql.googleapis.com/database/memory/components"
+	cloudsqlMemoryComponentLabel   = "component"
+	cloudsqlDataCacheUsedMetric    = "cloudsql.googleapis.com/database/data_cache/bytes_used"
+	cloudsqlDataCacheQuotaMetric   = "cloudsql.googleapis.com/database/data_cache/quota"
+	cloudsqlDataCacheHitsMetric    = "cloudsql.googleapis.com/database/postgresql/data_cache/hit_count"
+	cloudsqlDataCacheMissesMetric  = "cloudsql.googleapis.com/database/postgresql/data_cache/miss_count"
 )
 
 // cloudsqlAlignment is the alignment period the read asks for: 60 s, the period Cloud SQL writes
@@ -165,9 +170,13 @@ type cloudsqlPoint struct {
 
 // cloudsqlTimeSeriesAnswer is the part of projects.timeSeries.list's answer this read needs. A
 // DOUBLE series (the CPU's fraction) carries doubleValue and an INT64 series (the memory's bytes)
-// int64Value, which protobuf's JSON writes as a string, so both are read.
+// int64Value, which protobuf's JSON writes as a string, so both are read; a metric with labels,
+// such as the memory's components, answers one series for each value of them.
 type cloudsqlTimeSeriesAnswer struct {
 	TimeSeries []struct {
+		Metric struct {
+			Labels map[string]string `json:"labels"`
+		} `json:"metric"`
 		Points []struct {
 			Interval struct {
 				StartTime time.Time `json:"startTime"`
@@ -232,8 +241,16 @@ func cloudsqlBearer(tokens oauth2.TokenSource) (string, error) {
 // with no CPU and no memory is a failed reading (errNoCloudSQLSample), and one with no quota point
 // is a file without the share of the quota.
 func readCloudSQLSeries(ctx context.Context, client *http.Client, base string, tokens oauth2.TokenSource, project, metric, aligner, databaseID string, ws, we time.Time) ([]cloudsqlPoint, error) {
+	series, err := readCloudSQLSeriesBy(ctx, client, base, tokens, project, metric, aligner, databaseID, "", ws, we)
+	return series[""], err
+}
+
+// readCloudSQLSeriesBy is readCloudSQLSeries for a metric that answers one series of the instance
+// for each value of its label: each value's points, oldest first. With label "" it is
+// readCloudSQLSeries, every point under "" and a second series refused.
+func readCloudSQLSeriesBy(ctx context.Context, client *http.Client, base string, tokens oauth2.TokenSource, project, metric, aligner, databaseID, label string, ws, we time.Time) (map[string][]cloudsqlPoint, error) {
 	endpoint := strings.TrimSuffix(base, "/") + "/v3/projects/" + url.PathEscape(project) + "/timeSeries"
-	var points []cloudsqlPoint
+	points := map[string][]cloudsqlPoint{}
 	pageToken := ""
 	for page := 1; ; page++ {
 		q := url.Values{}
@@ -279,16 +296,17 @@ func readCloudSQLSeries(ctx context.Context, client *http.Client, base string, t
 		if err := json.Unmarshal(b, &answer); err != nil {
 			return nil, fmt.Errorf("Cloud Monitoring's answer for %s did not decode as a timeSeries list: %w: %s", databaseID, err, trunc(b))
 		}
-		if len(answer.TimeSeries) > 1 {
+		if label == "" && len(answer.TimeSeries) > 1 {
 			return nil, fmt.Errorf("the filter for %s matched %d series of %s, not one; name one instance", databaseID, len(answer.TimeSeries), metric)
 		}
 		for _, series := range answer.TimeSeries {
+			key := series.Metric.Labels[label]
 			for i, p := range series.Points {
 				v, ok := p.Value.number()
 				if !ok {
 					return nil, fmt.Errorf("point %d of Cloud Monitoring's %s series for %s carries no doubleValue and no int64Value", i, metric, databaseID)
 				}
-				points = append(points, cloudsqlPoint{At: p.Interval.EndTime, Value: v})
+				points[key] = append(points[key], cloudsqlPoint{At: p.Interval.EndTime, Value: v})
 			}
 		}
 		if answer.NextPageToken == "" {
@@ -299,7 +317,9 @@ func readCloudSQLSeries(ctx context.Context, client *http.Client, base string, t
 		}
 		pageToken = answer.NextPageToken
 	}
-	slices.SortFunc(points, func(a, b cloudsqlPoint) int { return a.At.Compare(b.At) })
+	for _, ps := range points {
+		slices.SortFunc(ps, func(a, b cloudsqlPoint) int { return a.At.Compare(b.At) })
+	}
 	return points, nil
 }
 
@@ -400,30 +420,56 @@ func readCloudSQLCPUForWindow(ctx context.Context, api string, tokens oauth2.Tok
 	return summarizeCloudSQLCPU(project, instance, ws, we, vcpus, points, memory, quota), nil
 }
 
-// cloudsqlIOFile is a step's cloudsql-io.json: the instance's disk reads over the window, its
-// memory as the CPU read gave it, and its data cache. A reading with no sample is null, never 0.
+// cloudsqlIOFile is a step's cloudsql-io.json: the instance's disk reads and writes over the window,
+// its memory as the CPU read gave it and its memory's components, and its data cache. A reading
+// with no sample is null, never 0.
 type cloudsqlIOFile struct {
-	Project          string            `json:"project"`
-	Instance         string            `json:"instance"`
-	DatabaseID       string            `json:"database_id"`
-	WindowStart      time.Time         `json:"window_start"`
-	WindowEnd        time.Time         `json:"window_end"`
-	AlignmentPeriodS float64           `json:"alignment_period_s"`
-	ReadOps          cloudsqlRate      `json:"read_ops"`
-	ReadBytes        cloudsqlRate      `json:"read_bytes"`
-	Memory           cloudsqlIOMemory  `json:"memory"`
-	DataCache        cloudsqlDataCache `json:"data_cache"`
+	Project          string                   `json:"project"`
+	Instance         string                   `json:"instance"`
+	DatabaseID       string                   `json:"database_id"`
+	WindowStart      time.Time                `json:"window_start"`
+	WindowEnd        time.Time                `json:"window_end"`
+	AlignmentPeriodS float64                  `json:"alignment_period_s"`
+	ReadOps          cloudsqlRate             `json:"read_ops"`
+	ReadBytes        cloudsqlRate             `json:"read_bytes"`
+	WriteOps         cloudsqlRate             `json:"write_ops"`
+	WriteBytes       cloudsqlRate             `json:"write_bytes"`
+	Memory           cloudsqlIOMemory         `json:"memory"`
+	MemoryComponents cloudsqlMemoryComponents `json:"memory_components"`
+	DataCache        cloudsqlDataCache        `json:"data_cache"`
 }
 
-// cloudsqlRate is a DELTA count's window: each minute's delta, their total, and their mean and
-// highest minute as a rate a second.
+// cloudsqlRate is a DELTA count's window: each minute's delta, their total, and their mean, the
+// nearest-rank p95 of its minutes and its highest minute as a rate a second.
 type cloudsqlRate struct {
 	Metric    string               `json:"metric"`
 	Samples   int                  `json:"samples"`
 	Total     float64              `json:"total"`
 	PerSMean  *float64             `json:"per_s_mean"`
+	PerSP95   *float64             `json:"per_s_p95_1m"`
 	PerSMax1m *float64             `json:"per_s_max_1m"`
 	Points    []cloudsqlDeltaPoint `json:"points"`
+}
+
+// cloudsqlMemoryComponents is the memory's components over the window, each a share of the
+// instance's memory in percent, by Cloud Monitoring's component label.
+type cloudsqlMemoryComponents struct {
+	Metric     string                    `json:"metric"`
+	Components []cloudsqlMemoryComponent `json:"components"`
+}
+
+// cloudsqlMemoryComponent is one component's minutes, their mean and their highest, in percent.
+type cloudsqlMemoryComponent struct {
+	Component string               `json:"component"`
+	MeanPct   float64              `json:"mean_pct"`
+	MaxPct    float64              `json:"max_pct"`
+	Points    []cloudsqlGaugePoint `json:"points"`
+}
+
+// cloudsqlGaugePoint is one minute's value of a gauge, or of a ratio of two counts.
+type cloudsqlGaugePoint struct {
+	At    time.Time `json:"at"`
+	Value float64   `json:"value"`
 }
 
 // cloudsqlDeltaPoint is one minute's delta of a count.
@@ -442,26 +488,29 @@ type cloudsqlIOMemory struct {
 }
 
 // cloudsqlDataCache is the data cache over the window: its highest use, its quota, and its hit
-// ratio, the Postgres data cache's hits over its hits and misses. Absent says why an instance has
-// no data cache reading, every value then null; HitRatio is null too where no read reached it.
+// ratio, the Postgres data cache's hits over its hits and misses, each beside its minutes. Absent
+// says why an instance has no data cache reading, every value then null; HitRatio is null too
+// where no read reached it, and a minute no read reached has no hit ratio.
 type cloudsqlDataCache struct {
-	Absent           string   `json:"absent,omitempty"`
-	BytesUsedMetric  string   `json:"bytes_used_metric"`
-	QuotaMetric      string   `json:"quota_metric"`
-	HitsMetric       string   `json:"hits_metric"`
-	MissesMetric     string   `json:"misses_metric"`
-	BytesUsedSamples int      `json:"bytes_used_samples"`
-	BytesUsedMax     *float64 `json:"bytes_used_max"`
-	QuotaBytes       *float64 `json:"quota_bytes"`
-	Hits             *float64 `json:"hits"`
-	Misses           *float64 `json:"misses"`
-	HitRatio         *float64 `json:"hit_ratio"`
+	Absent           string               `json:"absent,omitempty"`
+	BytesUsedMetric  string               `json:"bytes_used_metric"`
+	QuotaMetric      string               `json:"quota_metric"`
+	HitsMetric       string               `json:"hits_metric"`
+	MissesMetric     string               `json:"misses_metric"`
+	BytesUsedSamples int                  `json:"bytes_used_samples"`
+	BytesUsedMax     *float64             `json:"bytes_used_max"`
+	QuotaBytes       *float64             `json:"quota_bytes"`
+	Hits             *float64             `json:"hits"`
+	Misses           *float64             `json:"misses"`
+	HitRatio         *float64             `json:"hit_ratio"`
+	BytesUsedPoints  []cloudsqlGaugePoint `json:"bytes_used_points"`
+	HitRatioPoints   []cloudsqlGaugePoint `json:"hit_ratio_points"`
 }
 
-// readCloudSQLIOForWindow reads the instance's disk reads and bytes read and its data cache over
-// [ws, we) from Cloud Monitoring, beside cpu, the CPU read of the same window, whose memory it
-// carries. An instance whose data cache quota has no point above 0 has no data cache, and its
-// cache's other series are not read.
+// readCloudSQLIOForWindow reads the instance's disk reads and writes, its bytes read and written,
+// its memory's components and its data cache over [ws, we) from Cloud Monitoring, beside cpu, the
+// CPU read of the same window, whose memory it carries. An instance whose data cache quota has no
+// point above 0 has no data cache, and its cache's other series are not read.
 func readCloudSQLIOForWindow(ctx context.Context, api string, tokens oauth2.TokenSource, project, instance string, ws, we time.Time, cpu cloudsqlCPUFile) (cloudsqlIOFile, error) {
 	databaseID := cloudsqlDatabaseID(project, instance)
 	read := func(metric, aligner string) ([]cloudsqlPoint, error) {
@@ -472,18 +521,35 @@ func readCloudSQLIOForWindow(ctx context.Context, api string, tokens oauth2.Toke
 		AlignmentPeriodS: cloudsqlAlignment.Seconds(),
 		Memory: cloudsqlIOMemory{Metric: cloudsqlMemoryMetric, QuotaMetric: cloudsqlMemoryQuotaMetric,
 			TotalUsageMaxBytes: cpu.MemoryBytesMax, QuotaBytes: cpu.MemoryLimitBytes},
+		MemoryComponents: cloudsqlMemoryComponents{Metric: cloudsqlMemoryComponentsMetric, Components: []cloudsqlMemoryComponent{}},
 		DataCache: cloudsqlDataCache{BytesUsedMetric: cloudsqlDataCacheUsedMetric, QuotaMetric: cloudsqlDataCacheQuotaMetric,
 			HitsMetric: cloudsqlDataCacheHitsMetric, MissesMetric: cloudsqlDataCacheMissesMetric},
 	}
 	for _, r := range []struct {
 		metric string
 		into   *cloudsqlRate
-	}{{cloudsqlDiskReadOpsMetric, &f.ReadOps}, {cloudsqlDiskReadBytesMetric, &f.ReadBytes}} {
+	}{
+		{cloudsqlDiskReadOpsMetric, &f.ReadOps}, {cloudsqlDiskReadBytesMetric, &f.ReadBytes},
+		{cloudsqlDiskWriteOpsMetric, &f.WriteOps}, {cloudsqlDiskWriteBytesMetric, &f.WriteBytes},
+	} {
 		points, err := read(r.metric, cloudsqlAlignSum)
 		if err != nil {
 			return cloudsqlIOFile{}, err
 		}
 		*r.into = cloudsqlRateOf(r.metric, points)
+	}
+	components, err := readCloudSQLSeriesBy(ctx, shortClient, api, tokens, project, cloudsqlMemoryComponentsMetric, cloudsqlAlignMean, databaseID, cloudsqlMemoryComponentLabel, ws, we)
+	if err != nil {
+		return cloudsqlIOFile{}, err
+	}
+	for _, name := range sortedKeys(components) {
+		points := components[name]
+		c := cloudsqlMemoryComponent{Component: name, Points: gaugePoints(points)}
+		for _, p := range points {
+			c.MeanPct += p.Value / float64(len(points))
+			c.MaxPct = max(c.MaxPct, p.Value)
+		}
+		f.MemoryComponents.Components = append(f.MemoryComponents.Components, c)
 	}
 
 	quota, err := read(cloudsqlDataCacheQuotaMetric, cloudsqlAlignMean)
@@ -501,7 +567,7 @@ func readCloudSQLIOForWindow(ctx context.Context, api string, tokens oauth2.Toke
 	if err != nil {
 		return cloudsqlIOFile{}, err
 	}
-	f.DataCache.BytesUsedSamples = len(used)
+	f.DataCache.BytesUsedSamples, f.DataCache.BytesUsedPoints = len(used), gaugePoints(used)
 	if u, ok := maxOfPoints(used); ok {
 		f.DataCache.BytesUsedMax = new(u)
 	}
@@ -520,7 +586,47 @@ func readCloudSQLIOForWindow(ctx context.Context, api string, tokens oauth2.Toke
 			f.DataCache.HitRatio = new(h / (h + m))
 		}
 	}
+	f.DataCache.HitRatioPoints = hitRatioPoints(hits, misses)
 	return f, nil
+}
+
+// gaugePoints are points as the file writes them.
+func gaugePoints(points []cloudsqlPoint) []cloudsqlGaugePoint {
+	out := make([]cloudsqlGaugePoint, 0, len(points))
+	for _, p := range points {
+		out = append(out, cloudsqlGaugePoint{At: p.At, Value: p.Value})
+	}
+	return out
+}
+
+// hitRatioPoints are each minute's hits over its hits and misses, oldest first; a minute no read
+// reached has no ratio and is left out.
+func hitRatioPoints(hits, misses []cloudsqlPoint) []cloudsqlGaugePoint {
+	type counts struct{ hits, misses float64 }
+	by := map[time.Time]*counts{}
+	add := func(points []cloudsqlPoint, hit bool) {
+		for _, p := range points {
+			c := by[p.At]
+			if c == nil {
+				c = &counts{}
+				by[p.At] = c
+			}
+			if hit {
+				c.hits += p.Value
+			} else {
+				c.misses += p.Value
+			}
+		}
+	}
+	add(hits, true)
+	add(misses, false)
+	out := []cloudsqlGaugePoint{}
+	for _, at := range slices.SortedFunc(maps.Keys(by), time.Time.Compare) {
+		if c := by[at]; c.hits+c.misses > 0 {
+			out = append(out, cloudsqlGaugePoint{At: at, Value: c.hits / (c.hits + c.misses)})
+		}
+	}
+	return out
 }
 
 // cloudsqlRateOf is a DELTA count's window from its minute points, summed in each minute.
@@ -537,10 +643,10 @@ func cloudsqlRateOf(metric string, points []cloudsqlPoint) cloudsqlRate {
 	}
 	period := cloudsqlAlignment.Seconds()
 	r.PerSMean, r.PerSMax1m = new(r.Total/float64(len(points))/period), new(highest/period)
+	r.PerSP95 = new(cloudsqlP95(points) / period)
 	return r
 }
 
-// maxOfPoints is the highest of the points' values, false for none.
 func maxOfPoints(points []cloudsqlPoint) (float64, bool) {
 	if len(points) == 0 {
 		return 0, false

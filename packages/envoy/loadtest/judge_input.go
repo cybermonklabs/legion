@@ -31,10 +31,12 @@ import (
 //                            identity (metaFile); the window's whole minutes are
 //                            cpu_minutes_expected.
 //   - summary.json           the run's record (summary); its mix block (mixRecord) gives the
-//                            replay's per-entry offered/sent/answered/dropped, the entries it sent
-//                            short of their offer, and the run's mix and copy sha256 and its three
-//                            multiples, and its parts (summary.Parts) the parts the run ran, each
-//                            of whose files the step must hold or that part's lines are unmeasured.
+//                            replay's per-entry offered/sent/answered/dropped, the search entries'
+//                            2xx answers that list their items and those that found one
+//                            (search_found), the entries it sent short of their offer, and the
+//                            run's mix and copy sha256 and its three multiples, and its parts
+//                            (summary.Parts) the parts the run ran, each of whose files the step
+//                            must hold or that part's lines are unmeasured.
 //   - envoy-processes.jsonl  one JSON object per Dispatch process the sampler saw, each line a
 //                            judgeProcessRecord: the process's address, its container start time
 //                            (zero when it was already up at the window's start), whether it ended
@@ -53,9 +55,12 @@ import (
 //   - the mix document       the mix the run drove (mix-<day>.json, -mix): the families it drove
 //                            and the routes of more than 1,000 requests a day in its source day.
 //   - pg-statements.json     the window's ranked statements, statements_partial, the lock waits,
-//                            pg_stat_io's window (io), the hot set's sizes (hot_set) and the
-//                            meaning graphs' walkability at each edge (meaning_graphs)
-//                            (pgStatementsOut); the count of lock waits is lock_waits.
+//                            pg_stat_io's window (io), the hot set's sizes (hot_set), the meaning
+//                            graphs' walkability at each edge (meaning_graphs), the database's size
+//                            and shared_buffers at the window's start, its extensions, the active
+//                            backends by wait-event type by minute (activity) and the search
+//                            route's statements (search_statements) (pgStatementsOut); the count of
+//                            lock waits is lock_waits.
 //   - pods-window-start.json the run's pods as the Kubernetes API listed them at the window's start
 //     pods-window-end.json   and at its end, before a Dispatch process was stopped: the restarts
 //                            of each container in the window (podRestartsOf).
@@ -139,7 +144,7 @@ func runJudgeInput(args []string) error {
 	mix := fs.String("mix", "", "the mix document the run drove (default the step's mix-<day>.json)")
 	out := fs.String("out", "", "where judge-input.json is written (default <step>)")
 	embedDelays := fs.String("embed-query-delays", "", "the stub embedder's -query-delays file, production's query-embedding answer times in whole microseconds, one a line, which void.embed.query.* hold the step's "+stubEmbedLogFile+" draws to (default: none, those lines unmeasured)")
-	baseBuild := fs.Bool("base-build", false, "the run's build is the base's control build: judge-input.json says so (base_build), and the judge writes "+measureRunBaseBuild+" in place of the search's void and degraded lines, since "+baseBuildNote)
+	baseBuild := fs.Bool("base-build", false, "the run's build is the base's control build: judge-input.json says so (base_build), and the judge writes "+measureRunBaseBuild+" in place of the search's void lines, since "+baseBuildNote)
 	fs.Usage = func() {
 		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen judge-input -step <step dir> [-mix <mix doc>] [-out <dir>] [-embed-query-delays <file>] [-base-build]")
 		_, _ = fmt.Fprintln(fs.Output(), "Assembles the step's files (the per-process scrapes and final metrics logs, summary.json,")
@@ -150,8 +155,10 @@ func runJudgeInput(args []string) error {
 		_, _ = fmt.Fprintln(fs.Output(), "beside -embed-query-delays', each p50, p95 and p99 by nearest rank in microseconds; each Dispatch")
 		_, _ = fmt.Fprintln(fs.Output(), "pod's p95 minute of CPU cores and its CPU limit, from cgroup.jsonl and the pods envoy-processes.jsonl")
 		_, _ = fmt.Fprintln(fs.Output(), "names; and, from the pods' logs, the search family's request lines in the window (its search_degraded:")
-		_, _ = fmt.Fprintln(fs.Output(), "answers, every status, and those the line marks "+searchDegradedField+" by reason and, for "+searchDegradedMeaningPartial+",")
-		_, _ = fmt.Fprintln(fs.Output(), "by the "+searchMeaningPartialField+" cause). A reading it cannot take says why in its unmeasured field.")
+		_, _ = fmt.Fprintln(fs.Output(), "answers, every status; its 2xx answers degraded, by the first class whose line matches ("+searchClassBusy+": "+searchClassMarks(searchClassBusy)+";")
+		_, _ = fmt.Fprintln(fs.Output(), searchClassEmbedderUnavailable+": "+searchClassMarks(searchClassEmbedderUnavailable)+"; "+searchClassMeaningTimeout+": "+searchClassMarks(searchClassMeaningTimeout)+";")
+		_, _ = fmt.Fprintln(fs.Output(), searchClassOther+": any other nonempty "+searchDegradedField+"); those marked "+searchDegradedMeaningPartial+", by the "+searchMeaningPartialField+" cause; and, by")
+		_, _ = fmt.Fprintln(fs.Output(), "route, each degraded answer's time with the counts by class and cause). A reading it cannot take says why in its unmeasured field.")
 		fs.PrintDefaults()
 	}
 	if err := parseCommandFlags(fs, args); err != nil {
@@ -234,7 +241,7 @@ func assembleJudgeInput(step, mixFlag, embedDelays string) (judgeInputJSON, erro
 	if err != nil {
 		return judgeInputJSON{}, err
 	}
-	requestLineP95, artifactsLargest, searchDegraded, err := readStepRequestLines(step, reportWindow{From: ws, To: we})
+	lines, err := readStepRequestLines(step, reportWindow{From: ws, To: we})
 	if err != nil {
 		return judgeInputJSON{}, err
 	}
@@ -314,8 +321,8 @@ func assembleJudgeInput(step, mixFlag, embedDelays string) (judgeInputJSON, erro
 		OutboxBeforeWindow:    unsent.BeforeWindow,
 		OutboxBeforeWindowMax: unsent.BeforeWindowMax,
 		Entries:               replayEntries(sum),
-		RequestLineP95:        requestLineP95,
-		ArtifactsLargestBytes: artifactsLargest,
+		RequestLineP95:        requestLineP95OfFamilies(lines.byFamily),
+		ArtifactsLargestBytes: lines.artifactsLargest,
 		Fleet:                 fleet,
 		Copy:                  copyFacts,
 		Load:                  load,
@@ -325,10 +332,23 @@ func assembleJudgeInput(step, mixFlag, embedDelays string) (judgeInputJSON, erro
 		Minutes:               sum.Minutes,
 		StandIns:              standIns,
 		Sizing:                sizing,
+		SearchMinutes:         lines.searchMinutes(),
+		SearchFound:           searchFoundOf(sum.Mix),
 	}
 	if stmts != nil {
 		j.Statements, j.StatementsPartial, j.LockWaits = stmts.Statements, stmts.StatementsPartial, new(len(stmts.LockWaits))
 		j.IO, j.HotSet, j.MeaningGraphs = stmts.IO, stmts.HotSet, stmts.MeaningGraphs
+		j.DatabaseBytes, j.SharedBuffersBytes, j.Extensions = stmts.DatabaseBytes, stmts.SharedBuffersBytes, stmts.Extensions
+		j.Activity, j.SearchStatements = stmts.Activity, stmts.SearchStatements
+	}
+	if j.MeaningGraphs == nil {
+		note, found, err := readStepFile[stepMeaningGraphsNote](filepath.Join(step, meaningGraphsNoteFile), "meaning graphs", "a meaning-graphs record", true)
+		if err != nil {
+			return judgeInputJSON{}, err
+		}
+		if found {
+			j.MeaningGraphsUnmeasured = note.Unmeasured
+		}
 	}
 	j.ResultsMix = mixHolds(sum, keepResults)
 	j.DeployMix = mixHolds(sum, keepDeploys)
@@ -369,8 +389,51 @@ func assembleJudgeInput(step, mixFlag, embedDelays string) (judgeInputJSON, erro
 	if err != nil {
 		return judgeInputJSON{}, err
 	}
-	j.Void = &voidReadings{EmbedQuery: embed, DispatchCPU: podCPU, SearchDegraded: searchDegraded}
+	j.Void = &voidReadings{EmbedQuery: embed, DispatchCPU: podCPU, SearchDegraded: lines.searchDegraded()}
 	return j, nil
+}
+
+// searchMinute is one minute of the measured window that holds a search answer: its answers, their
+// nearest-rank p95, those marked degraded and those answered without a warm meaning graph.
+type searchMinute struct {
+	Minute    time.Time `json:"minute"`
+	Answers   int       `json:"answers"`
+	P95S      *float64  `json:"p95_s"`
+	Degraded  int       `json:"degraded"`
+	ColdGraph int       `json:"cold_graph"`
+}
+
+// searchFoundReading is the replay's 2xx answers of the search family in the window that list their
+// items, Found those of them that list at least one, and Unlisted the 2xx answers that list none at
+// all (mixEntryRecord's search counts); Unmeasured says why the run holds none to read.
+type searchFoundReading struct {
+	Unmeasured string `json:"unmeasured,omitempty"`
+	Answers    int64  `json:"answers"`
+	Found      int64  `json:"found"`
+	Unlisted   int64  `json:"unlisted"`
+}
+
+// searchFoundOf sums the search entries' answers of rec, the run's mix; nil for a run that drove no
+// saved mix, and unmeasured, naming why, for one that drove no search entry.
+func searchFoundOf(rec *mixRecord) *searchFoundReading {
+	if rec == nil {
+		return nil
+	}
+	r := &searchFoundReading{}
+	entries := 0
+	for _, e := range rec.Entries {
+		if e.Family != familySearch {
+			continue
+		}
+		entries++
+		r.Answers += e.SearchAnswers
+		r.Found += e.SearchFound
+		r.Unlisted += e.SearchUnlisted
+	}
+	if entries == 0 {
+		r.Unmeasured = "the run's mix holds no entry of the search family"
+	}
+	return r
 }
 
 // stubEmbedLogFile is the stub embedder's log in a step, which cluster.sh copies from the runner.
@@ -391,13 +454,28 @@ type voidReadings struct {
 }
 
 // searchDegradedReading is the search family's answers in the measured window, every request line
-// of any status, and those of them marked degraded, by reason and, for meaning_partial, by the
-// cause named; Unmeasured says why the step holds none to read.
+// of any status, those whose line carries the degraded mark at all (Marked, an empty mark
+// included), its 2xx answers degraded by class (degradedClass), those marked meaning_partial by the
+// cause named, and each search route's degraded answers; Unmeasured says why the step holds none
+// to read.
 type searchDegradedReading struct {
-	Unmeasured            string         `json:"unmeasured,omitempty"`
-	Answers               int            `json:"answers"`
-	ByReason              map[string]int `json:"by_reason,omitempty"`
-	MeaningPartialByCause map[string]int `json:"meaning_partial_by_cause,omitempty"`
+	Unmeasured            string                `json:"unmeasured,omitempty"`
+	Answers               int                   `json:"answers"`
+	Marked                int                   `json:"marked"`
+	ByClass               map[string]int        `json:"by_class,omitempty"`
+	MeaningPartialByCause map[string]int        `json:"meaning_partial_by_cause,omitempty"`
+	Routes                []searchRouteDegraded `json:"routes,omitempty"`
+}
+
+// searchRouteDegraded is one search route's 2xx answers degraded in the measured window: each one's
+// elapsed time in ms, ascending, which the judge counts above every limit in the route's and its
+// family's p95 and p99, and their counts by class and, for meaning_partial, by cause.
+type searchRouteDegraded struct {
+	Method    string         `json:"method"`
+	Route     string         `json:"route"`
+	ElapsedMS []int64        `json:"elapsed_ms"`
+	ByClass   map[string]int `json:"by_class"`
+	ByCause   map[string]int `json:"by_cause,omitempty"`
 }
 
 // embedQueryReading is the stub embedder's query answer times drawn in the window beside
@@ -909,6 +987,15 @@ type stepStatements struct {
 	MeaningGraphs *judgeMeaningGraphs `json:"meaning_graphs"`
 }
 
+// meaningGraphsNoteFile is the step's record of a replay that read no meaning graph (cluster.sh's
+// replay-mix given no --graph-bound), and stepMeaningGraphsNote its fields: meaning_graphs null
+// and why.
+const meaningGraphsNoteFile = "meaning-graphs.json"
+
+type stepMeaningGraphsNote struct {
+	Unmeasured string `json:"meaning_graphs_unmeasured"`
+}
+
 // judgeMeaningGraphs is pg-statements.json's meaning_graphs, loadgen graph-walkable's reading of
 // the meaning graphs at the window's start and end, of which the judge holds whether every large
 // graph was walkable (void.search.graph_not_walkable); an edge is nil where the file holds none.
@@ -917,19 +1004,41 @@ type judgeMeaningGraphs struct {
 	End   *judgeMeaningGraphsReading `json:"end"`
 }
 
-// judgeMeaningGraphsReading is one edge's reading: whether every graph above the bound was
-// walkable, why the reading could not be taken, and each graph.
+// judgeMeaningGraphsReading is one edge's reading: each kind's exact-read bound and comparison, why
+// the reading could not be taken, and each graph.
 type judgeMeaningGraphsReading struct {
-	AllLargeWalkable bool                `json:"all_large_walkable"`
-	Unmeasured       string              `json:"unmeasured,omitempty"`
-	Bound            int64               `json:"bound"`
-	Graphs           []judgeMeaningGraph `json:"graphs"`
+	Unmeasured string                  `json:"unmeasured,omitempty"`
+	Bounds     map[string]meaningBound `json:"bounds"`
+	Graphs     []judgeMeaningGraph     `json:"graphs"`
 }
 
+// judgeMeaningGraph is one graph: its partition's copies of each kind and whether it is walkable.
 type judgeMeaningGraph struct {
-	Graph    string `json:"graph"`
-	Large    bool   `json:"large"`
-	Walkable bool   `json:"walkable"`
+	Graph    string           `json:"graph"`
+	Copies   map[string]int64 `json:"copies"`
+	Walkable bool             `json:"walkable"`
+}
+
+// coldLarge are the reading's graphs that are large by their kinds' bounds and not walkable, and
+// unbounded each kind a graph holds copies of that Bounds gives no bound for, as "kind (graph)":
+// whether such a graph is large cannot be told.
+func (r *judgeMeaningGraphsReading) coldLarge() (cold, unbounded []string) {
+	for _, g := range r.Graphs {
+		large := false
+		for _, kind := range sortedKeys(g.Copies) {
+			b, ok := r.Bounds[kind]
+			switch {
+			case !ok && g.Copies[kind] > 0:
+				unbounded = append(unbounded, kind+" ("+g.Graph+")")
+			case ok && b.large(g.Copies[kind]):
+				large = true
+			}
+		}
+		if large && !g.Walkable {
+			cold = append(cold, g.Graph)
+		}
+	}
+	return cold, unbounded
 }
 
 // readStepProbe reads probe.json's gated measures. An absent file is a run without -probe, which
@@ -961,31 +1070,28 @@ func readStepFleet(step string) (*reportFleet, error) {
 
 // readStepRequestLines reads the copy's own request lines from the Dispatch pods' logs the run
 // followed (final-metrics-<pod>.log, which hold the pods' request lines as well as their final
-// metrics) into each family's p95, the artifacts listing's largest answer, and the search answers
-// of the measured window by their degraded marks; the first two nil, and the third unmeasured,
-// when the step holds no such log. judge-input writes them into judge-input.json so the Job need
-// not ship those logs to the issue pod.
-func readStepRequestLines(step string, window reportWindow) (map[routeFamily]float64, *int64, *searchDegradedReading, error) {
+// metrics): each family's elapsed times, the artifacts listing's largest answer, and the measured
+// window's search answers by their degraded marks, by minute and by their tail; a step with no
+// such log reads none. judge-input writes them into judge-input.json so the Job need not ship those
+// logs to the issue pod.
+func readStepRequestLines(step string, window reportWindow) (*requestLines, error) {
 	logs, err := filepath.Glob(filepath.Join(step, "final-metrics-*.log"))
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, err
 	}
-	rl := requestLines{byFamily: map[routeFamily][]int64{}, window: window}
-	if len(logs) == 0 {
-		return nil, nil, rl.searchDegraded(), nil
-	}
+	rl := &requestLines{byFamily: map[routeFamily][]int64{}, window: window}
 	for _, path := range logs {
 		f, err := os.Open(path)
 		if err != nil {
-			return nil, nil, nil, fmt.Errorf("the copy's request lines: %w", err)
+			return nil, fmt.Errorf("the copy's request lines: %w", err)
 		}
 		err = rl.read(f)
 		_ = f.Close()
 		if err != nil {
-			return nil, nil, nil, fmt.Errorf("%s: %w", path, err)
+			return nil, fmt.Errorf("%s: %w", path, err)
 		}
 	}
-	return requestLineP95OfFamilies(rl.byFamily), rl.artifactsLargest, rl.searchDegraded(), nil
+	return rl, nil
 }
 
 // replayEntries are the run's per-entry offered/sent/answered/dropped counts, from summary.json's

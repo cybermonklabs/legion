@@ -17,9 +17,9 @@ import (
 
 // fakeJudgeMonitoring answers the series judge -job reads over its window: the CPU (0.5), the
 // memory and its quota, the disk read and write operations, whose two points sum to 250 and 110
-// over the window, and the bytes read, 6 and 12 MB; with dataCache, the data cache's quota of
-// 1,500 GiB, its use and its 1,700 hits and 300 misses, and without it no point of them, as an
-// instance with no data cache writes none.
+// over the window, the bytes read, 6 and 12 MB, and written, 3 and 6 MB, and the memory's usage and
+// cache components; with dataCache, the data cache's quota of 1,500 GiB, its use and its 1,700 hits
+// and 300 misses, and without it no point of them, as an instance with no data cache writes none.
 func fakeJudgeMonitoring(dataCache bool) http.Handler {
 	pts := func(a, b float64) []cloudsqlPoint {
 		return []cloudsqlPoint{{At: winStart.Add(time.Minute), Value: a}, {At: winStart.Add(2 * time.Minute), Value: b}}
@@ -43,6 +43,11 @@ func fakeJudgeMonitoring(dataCache bool) http.Handler {
 			_, _ = io.WriteString(w, cloudsqlSeriesAnswer(cloudsqlDiskWriteOpsMetric, true, "", pts(50, 60)...))
 		case cloudsqlDiskReadBytesMetric:
 			_, _ = io.WriteString(w, cloudsqlSeriesAnswer(cloudsqlDiskReadBytesMetric, true, "", pts(6e6, 12e6)...))
+		case cloudsqlDiskWriteBytesMetric:
+			_, _ = io.WriteString(w, cloudsqlSeriesAnswer(cloudsqlDiskWriteBytesMetric, true, "", pts(3e6, 6e6)...))
+		case cloudsqlMemoryComponentsMetric:
+			_, _ = io.WriteString(w, cloudsqlLabeledAnswer(cloudsqlMemoryComponentsMetric, cloudsqlMemoryComponentLabel,
+				map[string][]cloudsqlPoint{"Usage": pts(40, 60), "Cache": pts(30, 30)}))
 		case cloudsqlDataCacheQuotaMetric, cloudsqlDataCacheUsedMetric, cloudsqlDataCacheHitsMetric, cloudsqlDataCacheMissesMetric:
 			if !dataCache {
 				_, _ = io.WriteString(w, `{"unit":"By"}`)
@@ -61,11 +66,11 @@ func fakeJudgeMonitoring(dataCache bool) http.Handler {
 	})
 }
 
-// runJudgeJob runs judge -job against the fake Cloud Logging, which holds the Job's framed
-// judge-input.json of an all-pass two-minute window (issue-read 2xx requests, socket and bus live
-// deliveries under their limits, no family or route judged alone, no restart), and monitoring, and
-// returns the step it judged and the judge's error.
-func runJudgeJob(t *testing.T, monitoring http.Handler) (string, error) {
+// runJudgeJob runs judge -job, with extra flags, against the fake Cloud Logging, which holds the
+// Job's framed judge-input.json of an all-pass two-minute window (issue-read 2xx requests, socket and
+// bus live deliveries under their limits, no family or route judged alone, no restart), and
+// monitoring, and returns the step it judged and the judge's error.
+func runJudgeJob(t *testing.T, monitoring http.Handler, extra ...string) (string, error) {
 	t.Helper()
 	windowEnd := winStart.Add(2 * time.Minute)
 	delta := map[string]float64{}
@@ -94,16 +99,38 @@ func runJudgeJob(t *testing.T, monitoring http.Handler) (string, error) {
 	defer monSrv.Close()
 
 	step := t.TempDir()
-	args := []string{
+	args := append([]string{
 		"-step", step, "-job", "tenfold", "-namespace", "dispatch-scratch",
 		"-project", cloudsqlTestProject, "-instance", cloudsqlTestInstance, "-run", "run-7",
 		"-from", winStart.Format(time.RFC3339), "-to", windowEnd.Add(time.Hour).Format(time.RFC3339),
 		"-logging-api", logSrv.URL, "-monitoring-api", monSrv.URL,
-	}
+	}, extra...)
 	return step, judgeCommand(context.Background(), args, cloudsqlTestTokens, loggingPacing{})
 }
 
-// readJudgeReport reads the report.json the judge wrote into step.
+// TestJudgeJobReadsTheWritesAndTheMemorysComponents: judge -job reads the instance's writes and its
+// memory's components by minute into cloudsql-io.json and the report: 50 and 60 writes in two minutes
+// are 1 a second in the busier minute, 9 MB written 75,000 bytes a second, and the usage component's
+// highest minute 60%; with -write-limit-iops 0.9 the busier minute passes the regional limit, so
+// void.disk.write_limit fails, and report.json's readings carry each minute of the writes.
+func TestJudgeJobReadsTheWritesAndTheMemorysComponents(t *testing.T) {
+	step, err := runJudgeJob(t, fakeJudgeMonitoring(false), "-write-limit-iops", "0.9", "-write-limit-mibps", "600")
+	if err != nil {
+		t.Fatalf("judge -job: %v", err)
+	}
+	rep := readJudgeReport(t, step)
+	ungatedValue(t, rep.Measures, "db.disk.write_iops.max_1m", 1)
+	ungatedValue(t, rep.Measures, "db.disk.write_bytes_per_s.mean", 75000)
+	ungatedValue(t, rep.Measures, "db.memory.components.usage.max_1m", 60)
+	ungatedValue(t, rep.Measures, "db.memory.components.cache.mean", 30)
+	if m := measureByID(t, rep.Measures, "void.disk.write_limit"); m.Gated || m.State != measureFail || m.Value == nil || *m.Value != 1 {
+		t.Errorf("void.disk.write_limit is %+v, want an ungated fail at 1 minute", m)
+	}
+	if rep.Readings == nil || !slices.ContainsFunc(rep.Readings.Series, func(s readingSeries) bool { return s.ID == "db.disk.write_iops" && len(s.Points) == 2 }) {
+		t.Errorf("report.json's readings are %+v, want the two minutes of the writes", rep.Readings)
+	}
+}
+
 func readJudgeReport(t *testing.T, step string) report {
 	t.Helper()
 	var rep report

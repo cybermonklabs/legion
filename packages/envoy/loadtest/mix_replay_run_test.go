@@ -1,6 +1,13 @@
 package main
 
-import "testing"
+import (
+	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"path"
+	"testing"
+)
 
 // TestMixRecordReadsTheDocSocketOpenCountCapturedBeforeCancel: the mix record's doc_sockets.open is
 // the count execute captured before cancel (mr.docs.Open), not the live atomic, which every socket
@@ -13,6 +20,62 @@ func TestMixRecordReadsTheDocSocketOpenCountCapturedBeforeCancel(t *testing.T) {
 	rec := mr.record(nil, nil, nil, mixSocketCounts{})
 	if rec.DocSockets.Open != 3 {
 		t.Errorf("doc_sockets.open = %d, want the count captured before cancel (3), not the live atomic", rec.DocSockets.Open)
+	}
+}
+
+// TestMixRecordCountsTheSearchAnswersThatFoundAnItem: each entry of the search family counts its 2xx
+// answers in the window that list their items, as an array or an object's results or items, those
+// that list at least one, and those that list none at all; an answer outside 2xx or outside the
+// window, and any answer of another family, counts for none.
+func TestMixRecordCountsTheSearchAnswersThatFoundAnItem(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch path.Base(r.URL.Path) {
+		case "hit":
+			_, _ = io.WriteString(w, `{"results":[{"key":"A-1"}],"total":1}`)
+		case "none":
+			_, _ = io.WriteString(w, `{"results":[],"total":0}`)
+		case "v2":
+			_, _ = io.WriteString(w, `{"items":[{"key":"A-2"}]}`)
+		case "related":
+			_, _ = io.WriteString(w, `[{"key":"A-3"},{"key":"A-4"}]`)
+		case "empty-related":
+			_, _ = io.WriteString(w, `[]`)
+		case "unlisted":
+			_, _ = io.WriteString(w, `{"busy":true}`)
+		case "fault":
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = io.WriteString(w, `{"results":[{"key":"A-5"}]}`)
+		default:
+			_, _ = io.WriteString(w, `{"results":[{"key":"A-6"}]}`)
+		}
+	}))
+	defer srv.Close()
+	search := &mixEntry{Name: "GET /api/v1/search", Method: "GET", Route: "/api/v1/search", Family: familySearch, source: &mixRoute{}}
+	issue := &mixEntry{Name: "GET /api/v1/issues/{key}", Method: "GET", Route: "/api/v1/issues/{key}", Family: familyIssueRead, source: &mixRoute{}}
+	mr := newMixRun(&mixSetup{entries: []*mixEntry{search, issue}}, newLogger("test", io.Discard))
+	a := newAPI(srv.URL, "", 4)
+	recs := newCollector[reqRec](64)
+	for _, c := range []struct {
+		entry  *mixEntry
+		answer string
+		in     bool
+	}{
+		{search, "hit", true}, {search, "hit", true}, {search, "none", true}, {search, "v2", true}, {search, "related", true},
+		{search, "empty-related", true}, {search, "unlisted", true}, {search, "fault", true}, {search, "hit", false},
+		{issue, "issue", true},
+	} {
+		mr.send(context.Background(), a, mixRequest{entry: c.entry, method: "GET", path: "/answers/" + c.answer}, c.in, recs)
+	}
+	rec := mr.record(recs.snapshot(), nil, nil, mixSocketCounts{})
+	got := map[string][3]int64{}
+	for _, e := range rec.Entries {
+		got[e.Name] = [3]int64{e.SearchAnswers, e.SearchFound, e.SearchUnlisted}
+	}
+	if want := [3]int64{6, 4, 1}; got[search.Name] != want {
+		t.Errorf("the search entry counts %v answers, found and unlisted, want %v", got[search.Name], want)
+	}
+	if want := [3]int64{}; got[issue.Name] != want {
+		t.Errorf("the issue read counts %v search answers, want none", got[issue.Name])
 	}
 }
 

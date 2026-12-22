@@ -14,8 +14,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// counted is an index of a count with its bytes and distinct values.
+// counted is a meaning graph of a count, an index on a partition of meaning_vectors, with its bytes
+// and distinct values; countedEmbeddings is an index of embeddings.
 func counted(name string, bytes, distinct int64) hnswIndexCount {
+	return hnswIndexCount{Name: name, Meaning: true, Bytes: bytes, Distinct: distinct}
+}
+
+func countedEmbeddings(name string, bytes, distinct int64) hnswIndexCount {
 	return hnswIndexCount{Name: name, Bytes: bytes, Distinct: distinct}
 }
 
@@ -31,23 +36,23 @@ func comparedOf(t *testing.T, c hnswCompare, name, basis string) hnswComparedInd
 	return hnswComparedIndex{}
 }
 
-// TestHNSWCompareHoldsBothValuesToNineTenthsOfTheMultiple: each index's bytes and distinct values
-// are each held to nine tenths of the multiples' ratio times their own at multiple 1, recorded and
-// named: at multiple 7 the factor is 6.3, a value exactly at it passes and one below is refused,
-// naming the index, the value and its basis; at multiple 10 it is 9; an index the earlier count
-// held and this one does not is refused on both, and one new in this count is not compared.
+// TestHNSWCompareHoldsBothValuesToNineTenthsOfTheMultiple: each meaning graph's bytes and distinct
+// values are each held to nine tenths of the multiples' ratio times their own at multiple 1,
+// recorded and named: at multiple 7 the factor is 6.3, a value exactly at it passes and one below is
+// refused, naming the graph, the value and its basis; at multiple 10 it is 9; a graph the earlier
+// count held and this one does not is refused on both, and one new in this count is not compared.
 func TestHNSWCompareHoldsBothValuesToNineTenthsOfTheMultiple(t *testing.T) {
 	m1 := hnswCountOut{Multiple: 1, Indexes: []hnswIndexCount{
-		counted("public.embeddings_cosine_issue", 10000, 1000),
-		counted("public.embeddings_cosine_ask_part", 10000, 1000),
+		counted("public.meaning_vectors_p_infra_hnsw", 10000, 1000),
+		counted("public.meaning_vectors_p_legion_hnsw", 10000, 1000),
 		counted("public.meaning_vectors_p_issue_hnsw", 10000, 1000),
-		counted("public.embeddings_cosine_message_block", 5000, 2000),
+		counted("public.meaning_vectors_p_msg_hnsw", 5000, 2000),
 	}}
 	m7 := hnswCountOut{Multiple: 7, Indexes: []hnswIndexCount{
-		counted("public.embeddings_cosine_issue", 63000, 6300),
-		counted("public.embeddings_cosine_ask_part", 63000, 6200),
+		counted("public.meaning_vectors_p_infra_hnsw", 63000, 6300),
+		counted("public.meaning_vectors_p_legion_hnsw", 63000, 6200),
 		counted("public.meaning_vectors_p_issue_hnsw", 62000, 6300),
-		counted("public.embeddings_cosine_new", 5, 5),
+		counted("public.meaning_vectors_p_new_hnsw", 5, 5),
 	}}
 	c, err := compareHNSWCounts(m1, m7, "hnsw-m1.json")
 	if math.Abs(c.Factor-6.3) > 1e-9 {
@@ -57,81 +62,111 @@ func TestHNSWCompareHoldsBothValuesToNineTenthsOfTheMultiple(t *testing.T) {
 		name, basis string
 		passed      bool
 	}{
-		{"public.embeddings_cosine_issue", hnswBasisBytes, true},
-		{"public.embeddings_cosine_issue", hnswBasisDistinct, true},
-		{"public.embeddings_cosine_ask_part", hnswBasisBytes, true},
-		{"public.embeddings_cosine_ask_part", hnswBasisDistinct, false},
+		{"public.meaning_vectors_p_infra_hnsw", hnswBasisBytes, true},
+		{"public.meaning_vectors_p_infra_hnsw", hnswBasisDistinct, true},
+		{"public.meaning_vectors_p_legion_hnsw", hnswBasisBytes, true},
+		{"public.meaning_vectors_p_legion_hnsw", hnswBasisDistinct, false},
 		{"public.meaning_vectors_p_issue_hnsw", hnswBasisBytes, false},
 		{"public.meaning_vectors_p_issue_hnsw", hnswBasisDistinct, true},
-		{"public.embeddings_cosine_message_block", hnswBasisBytes, false},
-		{"public.embeddings_cosine_message_block", hnswBasisDistinct, false},
+		{"public.meaning_vectors_p_msg_hnsw", hnswBasisBytes, false},
+		{"public.meaning_vectors_p_msg_hnsw", hnswBasisDistinct, false},
 	} {
 		if got := comparedOf(t, c, want.name, want.basis); got.Passed != want.passed || !got.Gated {
 			t.Errorf("%s on its %s is %+v (now %v), want passed %t, gated", want.name, want.basis, got, shown(got.Now), want.passed)
 		}
 	}
-	if got := comparedOf(t, c, "public.embeddings_cosine_message_block", hnswBasisDistinct); got.Now != nil || got.Earlier != 2000 {
-		t.Errorf("the lost index's comparison is %+v, want its 2000 then and nothing now", got)
+	if got := comparedOf(t, c, "public.meaning_vectors_p_msg_hnsw", hnswBasisDistinct); got.Now != nil || got.Earlier != 2000 {
+		t.Errorf("the lost graph's comparison is %+v, want its 2000 then and nothing now", got)
 	}
 	if err == nil {
-		t.Fatal("two values below 6.3 times their own and a lost index were not refused")
+		t.Fatal("two values below 6.3 times their own and a lost graph were not refused")
 	}
 	for _, want := range []string{
-		"public.embeddings_cosine_ask_part holds 6200 distinct", "below 6.3 times its 1000",
-		"public.meaning_vectors_p_issue_hnsw holds 62000 bytes", "public.embeddings_cosine_message_block",
+		"public.meaning_vectors_p_legion_hnsw holds 6200 distinct", "below 6.3 times its 1000",
+		"public.meaning_vectors_p_issue_hnsw holds 62000 bytes", "public.meaning_vectors_p_msg_hnsw",
 	} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("the refusal %q does not say %q", err, want)
 		}
 	}
-	for _, passed := range []string{"public.embeddings_cosine_issue holds", "public.embeddings_cosine_new"} {
+	for _, passed := range []string{"public.meaning_vectors_p_infra_hnsw holds", "public.meaning_vectors_p_new_hnsw"} {
 		if strings.Contains(err.Error(), passed) {
 			t.Errorf("the refusal %q names %s", err, passed)
 		}
 	}
 
 	m10 := hnswCountOut{Multiple: 10, Indexes: []hnswIndexCount{
-		counted("public.embeddings_cosine_issue", 90000, 9000),
-		counted("public.embeddings_cosine_ask_part", 90000, 8999),
+		counted("public.meaning_vectors_p_infra_hnsw", 90000, 9000),
+		counted("public.meaning_vectors_p_legion_hnsw", 90000, 8999),
 	}}
 	c, _ = compareHNSWCounts(hnswCountOut{Multiple: 1, Indexes: m1.Indexes[:2]}, m10, "hnsw-m1.json")
-	if c.Factor != 9 || !comparedOf(t, c, "public.embeddings_cosine_issue", hnswBasisDistinct).Passed ||
-		comparedOf(t, c, "public.embeddings_cosine_ask_part", hnswBasisDistinct).Passed {
+	if c.Factor != 9 || !comparedOf(t, c, "public.meaning_vectors_p_infra_hnsw", hnswBasisDistinct).Passed ||
+		comparedOf(t, c, "public.meaning_vectors_p_legion_hnsw", hnswBasisDistinct).Passed {
 		t.Errorf("at multiple 10 the comparison is %+v, want factor 9, 9000 passed and 8999 refused", c)
 	}
 }
 
-// TestHNSWCompareGatesOnlyAnIndexOfAThousandDistinctValues: an index of fewer than 1,000 distinct
-// values at multiple 1 is compared and recorded, with its factor and both values, ungated and with
-// why, and refuses nothing, grown or lost; one of 1,000 is gated, and the same copy, which left it
-// at its size, is refused.
+// TestHNSWCompareGatesOnlyAnIndexOfAThousandDistinctValues: a meaning graph of fewer than 1,000
+// distinct values at multiple 1 is compared and recorded, with its factor and both values, ungated
+// and with why, and refuses nothing, grown or lost; one of 1,000 is gated, and the same copy, which
+// left it at its size, is refused.
 func TestHNSWCompareGatesOnlyAnIndexOfAThousandDistinctValues(t *testing.T) {
 	small := hnswCountOut{Multiple: 1, Indexes: []hnswIndexCount{
-		counted("public.embeddings_cosine_document", 50000, 999),
-		counted("public.embeddings_cosine_comment", 30000, 999),
+		counted("public.meaning_vectors_p_doc_hnsw", 50000, 999),
+		counted("public.meaning_vectors_p_comment_hnsw", 30000, 999),
 	}}
-	same := hnswCountOut{Multiple: 10, Indexes: []hnswIndexCount{counted("public.embeddings_cosine_document", 50000, 999)}}
+	same := hnswCountOut{Multiple: 10, Indexes: []hnswIndexCount{counted("public.meaning_vectors_p_doc_hnsw", 50000, 999)}}
 	c, err := compareHNSWCounts(small, same, "hnsw-m1.json")
 	if err != nil {
-		t.Errorf("indexes of 999 distinct values at multiple 1, one unchanged and one gone, were refused: %v", err)
+		t.Errorf("graphs of 999 distinct values at multiple 1, one unchanged and one gone, were refused: %v", err)
 	}
 	for _, basis := range []string{hnswBasisBytes, hnswBasisDistinct} {
-		got := comparedOf(t, c, "public.embeddings_cosine_document", basis)
+		got := comparedOf(t, c, "public.meaning_vectors_p_doc_hnsw", basis)
 		if got.Gated || got.Passed || got.Now == nil || !strings.Contains(got.Ungated, "fewer than 1000 distinct values at multiple 1") {
-			t.Errorf("the unchanged index of 999 on its %s is %+v, want it compared, not passed, ungated with why", basis, got)
+			t.Errorf("the unchanged graph of 999 on its %s is %+v, want it compared, not passed, ungated with why", basis, got)
 		}
 	}
-	if c.Factor != 9 || comparedOf(t, c, "public.embeddings_cosine_comment", hnswBasisDistinct).Gated {
-		t.Errorf("the comparison is %+v, want factor 9 and the lost index of 999 ungated", c)
+	if c.Factor != 9 || comparedOf(t, c, "public.meaning_vectors_p_comment_hnsw", hnswBasisDistinct).Gated {
+		t.Errorf("the comparison is %+v, want factor 9 and the lost graph of 999 ungated", c)
 	}
 
-	big := hnswCountOut{Multiple: 1, Indexes: []hnswIndexCount{counted("public.embeddings_cosine_document", 50000, 1000)}}
-	c, err = compareHNSWCounts(big, hnswCountOut{Multiple: 10, Indexes: []hnswIndexCount{counted("public.embeddings_cosine_document", 50000, 1000)}}, "hnsw-m1.json")
-	if err == nil || !strings.Contains(err.Error(), "public.embeddings_cosine_document holds 1000 distinct") {
-		t.Errorf("an index of 1000 distinct values that did not grow was not refused: %v", err)
+	big := hnswCountOut{Multiple: 1, Indexes: []hnswIndexCount{counted("public.meaning_vectors_p_doc_hnsw", 50000, 1000)}}
+	c, err = compareHNSWCounts(big, hnswCountOut{Multiple: 10, Indexes: []hnswIndexCount{counted("public.meaning_vectors_p_doc_hnsw", 50000, 1000)}}, "hnsw-m1.json")
+	if err == nil || !strings.Contains(err.Error(), "public.meaning_vectors_p_doc_hnsw holds 1000 distinct") {
+		t.Errorf("a graph of 1000 distinct values that did not grow was not refused: %v", err)
 	}
-	if got := comparedOf(t, c, "public.embeddings_cosine_document", hnswBasisDistinct); !got.Gated || got.Ungated != "" {
-		t.Errorf("the index of 1000 is %+v, want gated", got)
+	if got := comparedOf(t, c, "public.meaning_vectors_p_doc_hnsw", hnswBasisDistinct); !got.Gated || got.Ungated != "" {
+		t.Errorf("the graph of 1000 is %+v, want gated", got)
+	}
+}
+
+// TestHNSWCompareGatesNoIndexOfEmbeddings: an index of embeddings is no meaning graph, so however
+// many distinct values it held at multiple 1, it is compared and recorded, ungated with why, and
+// refuses nothing, short of the factor or lost; a meaning graph of the same counts beside it is
+// refused.
+func TestHNSWCompareGatesNoIndexOfEmbeddings(t *testing.T) {
+	m1 := hnswCountOut{Multiple: 1, Indexes: []hnswIndexCount{
+		countedEmbeddings("public.embeddings_cosine_issue", 50000, 5000),
+		countedEmbeddings("public.embeddings_cosine_comment", 50000, 5000),
+		counted("public.meaning_vectors_p_issue_hnsw", 50000, 5000),
+	}}
+	m10 := hnswCountOut{Multiple: 10, Indexes: []hnswIndexCount{
+		countedEmbeddings("public.embeddings_cosine_issue", 50000, 5000),
+		counted("public.meaning_vectors_p_issue_hnsw", 50000, 5000),
+	}}
+	c, err := compareHNSWCounts(m1, m10, "hnsw-m1.json")
+	for _, name := range []string{"public.embeddings_cosine_issue", "public.embeddings_cosine_comment"} {
+		for _, basis := range []string{hnswBasisBytes, hnswBasisDistinct} {
+			if got := comparedOf(t, c, name, basis); got.Gated || got.Passed || !strings.Contains(got.Ungated, "not a meaning graph") {
+				t.Errorf("%s on its %s is %+v, want it compared, not passed, ungated as no meaning graph", name, basis, got)
+			}
+		}
+	}
+	if err == nil || !strings.Contains(err.Error(), "public.meaning_vectors_p_issue_hnsw holds 5000 distinct") {
+		t.Fatalf("the meaning graph that did not grow was not refused: %v", err)
+	}
+	if strings.Contains(err.Error(), "embeddings_cosine") {
+		t.Errorf("the refusal %q names an index of embeddings", err)
 	}
 }
 
@@ -283,8 +318,9 @@ func TestHNSWCountCountsEachIndexsDistinctValuesOnARealServer(t *testing.T) {
 	}
 	for i, w := range want {
 		ix := m1.Indexes[i]
-		if ix.Name != w.name || ix.Table != w.table || ix.Distinct != w.distinct || ix.Normalized != w.normalized || ix.Bytes < 2*8192 {
-			t.Errorf("index %d is %+v, want %s on %s with %d distinct values, normalized %t, and its bytes", i, ix, w.name, w.table, w.distinct, w.normalized)
+		meaning := strings.HasPrefix(w.table, "public.meaning_vectors_p_")
+		if ix.Name != w.name || ix.Table != w.table || ix.Distinct != w.distinct || ix.Normalized != w.normalized || ix.Meaning != meaning || ix.Bytes < 2*8192 {
+			t.Errorf("index %d is %+v, want %s on %s with %d distinct values, normalized %t, meaning %t, and its bytes", i, ix, w.name, w.table, w.distinct, w.normalized, meaning)
 		}
 		for _, s := range w.sqlHolds {
 			if !strings.Contains(ix.SQL, s) {

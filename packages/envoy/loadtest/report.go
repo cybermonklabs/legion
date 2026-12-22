@@ -40,6 +40,7 @@ type report struct {
 	Minutes    []minuteFailures `json:"minutes,omitempty"`
 	StandIns   *stepStandIns    `json:"stand_ins,omitempty"`
 	Sizing     *reportSizing    `json:"sizing,omitempty"`
+	Readings   *reportReadings  `json:"readings,omitempty"`
 }
 
 // reportCPU is the source of the report's database CPU lines: the source (pod or cloudsql), the
