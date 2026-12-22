@@ -31,23 +31,23 @@ import { type HeldNatsTimers, holdNatsTimers, NATS_ROOT, natsUtilTimer } from ".
 // Real nats.js against a local server that speaks only the handshake, so each row reads what
 // nats.js 2.29.3, as this repository patches it, does when a server closes or refuses a dial. No
 // verdict reads a clock. A row that holds nats.js to a time reads the timers nats.js's own code
-// armed and ran on the way (`@legion/test-fixtures/timer-record`), each with the delay nats.js
-// chose, which a loaded machine cannot change. Such a row gives each dial the time it has left as
-// its handshake timeout, so a dial that waits it out ends at the row's deadline. The rows of a
-// dial's bound run `connectNats`'s waits and bounds on a clock the row drives
-// (`./driven-dial-clock`), which holds each bound until the row ends it, and hold nats.js's own
-// timers (`./held-nats-timers`), which run only when the row runs them: so no real time orders a
-// bound against a handshake, or against nats.js's move to the next address, and a row reads the
-// bound and the handshake timers a dial armed and what ending each does. One row runs a silent
-// dial's bound on the process's own timers, nats.js's held, so the bound is the one timer that can
-// end it: on Bun's fake clock, which the row moves only once the server holds the dial's
-// connection, which it never answers, to a millisecond short of the bound and then to it. A fake
-// clock moved while a socket is read runs ahead of it: moved a millisecond each turn of the event
-// loop, it ran 1,356 ms ahead while a refused dial's socket was read (merge6's pod run). Each other
-// wait for a fact goes through the shared wait. A row that says no dial follows a close waits for
-// the end of nats.js's dial loop (`dialLoopEnd`), which comes after every dial the loop makes; the
-// row that says no second report of one reconnect follows holds a named span, since no state shows
-// it.
+// armed and ran on the way (`@legion/test-fixtures/timer-record`), each with the delay it was armed
+// with, not the time that passed, which a loaded machine stretches. The rows of a dial that the
+// server closes give each dial the time the row has left as its handshake timeout (`rowOptions`),
+// so a dial that waits that timer out ends at the row's deadline. The rows of a dial's bound run
+// `connectNats`'s waits and bounds on a clock the row drives (`./driven-dial-clock`), which holds
+// each bound until the row ends it, and hold nats.js's own timers (`./held-nats-timers`), which run
+// only when the row runs them: so no real time orders a bound against a handshake, or against
+// nats.js's move to the next address, and a row reads the bound and the handshake timers a dial
+// armed and what ending each does. One row runs a silent dial's bound on the process's own timers,
+// nats.js's held, so the bound is the one timer that can end it: on Bun's fake clock, which the row
+// moves only once the server holds the dial's connection, which it never answers, to a millisecond
+// short of the bound and then to it. A fake clock moved while a socket is read runs ahead of it:
+// moved a millisecond each turn of the event loop, it ran 1,356 ms ahead while a refused dial's
+// socket was read (merge6's pod run). Each other wait for a fact goes through the shared wait. A
+// row that says no dial follows a close waits for the end of nats.js's dial loop (`dialLoopEnd`),
+// which comes after every dial the loop makes; the row that says no second report of one reconnect
+// follows holds a named span, since no state shows it.
 
 /** nats.js's own code and this package's, whose timers a row reads. */
 const TIMED_ROOTS = [NATS_ROOT, join(import.meta.dir, "..")];
@@ -285,8 +285,10 @@ describe("a NATS dial that the server closes during the handshake", () => {
     expect(reconnects.count()).toBe(1);
   });
 
-  // The close settles with no timer of nats.js's running out on the way: one that waited for the
-  // held handshake would wait out that handshake's timeout, armed before the close.
+  // The close settles with no timer of nats.js's running out on the way. A close that waited for
+  // the held handshake would wait for that handshake's timer, armed with the time the row had left
+  // when it connected, so the row's wait for the close would end first, at the row's deadline,
+  // naming the close.
   test("keeps a close during a reconnect's handshake final", async () => {
     const server = fake((n) => (n === 0 ? "serve" : "hold"));
     const nc = await connect({
