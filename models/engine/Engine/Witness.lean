@@ -89,8 +89,7 @@ def stalledRun : Run where
     | 6 => exact .running s6 0 0 .architect rfl
     | 7 => exact .report s7 0 0 .architect .stillWorking rfl rfl
     | 8 => exact .requestInProgress s8 0 0 0 ⟨rfl, rfl⟩ rfl ⟨rfl, Or.inl rfl⟩
-    | 9 => exact .answerStatus s9 startId startRequest .committed rfl rfl
-        ⟨rfl, fun impossible => by cases impossible⟩
+    | 9 => exact .answerStatus s9 startId startRequest .committed rfl rfl ⟨rfl, fun h => by cases h⟩
     | 10 => exact .publish s10 toActive rfl
     | 11 => exact .daemonObserve s11 toActive ⟨by decide, by decide, rfl⟩
     | 12 => exact .controllerObserve s12 toActive ⟨by decide, by decide, rfl⟩
@@ -111,7 +110,7 @@ private theorem onlySession {n a i : Nat} {role : Role}
       | 0 | 1 | 2 | 3 | 4 | 5 => rfl
       | 6 => change (if a = 0 then some starting else none) = none; simp [same]
       | 7 | 8 | 9 | 10 | 11 | 12 | 13 | _ + 14 =>
-        change (if a = 0 then some running else none) = none
+        change (if a = 0 then some running else if a = 0 then some starting else none) = none
         simp [same]
     rw [empty] at h
     contradiction
@@ -219,9 +218,11 @@ theorem checkedCloseCanCommit : ∃ after,
     ⟨rfl, fun _ => ?_⟩, rfl⟩
   intro k v recorded
   change (if (0, k) = (0, 0) then some CheckState.holds else none) = some v at recorded
-  split at recorded
-  · exact (Option.some.inj recorded).symm
-  · cases recorded
+  by_cases same : (0, k) = (0, 0)
+  · rw [if_pos same] at recorded
+    exact (Option.some.inj recorded).symm
+  · rw [if_neg same] at recorded
+    cases recorded
 
 theorem staleCheckRequiresRefusal : ∀ after,
     ¬ Step (closeWaiting .stale) .dispatch (.statusAnswer closeId closeRequest .committed) after := by
@@ -231,12 +232,19 @@ theorem staleCheckRequiresRefusal : ∀ after,
   have impossible := valid.2 rfl 0 .stale rfl
   cases impossible
 
+private def refusedClose : State :=
+  let s := closeWaiting .stale
+  { s with dispatch := s.dispatch.answer closeId closeRequest (.refused .checksNotHolding) }
+
+private def retriedClose : State := { refusedClose with agent := { refusedClose.agent with
+  requests := put refusedClose.agent.requests ⟨.architect, 0, 1⟩ (some closeRequest) } }
+
 theorem refusedArchitectCanRetry : ∃ refused after,
     Step (closeWaiting .stale) .dispatch
       (.statusAnswer closeId closeRequest (.refused .checksNotHolding)) refused ∧
     refused.dispatch.status 0 = some .retro ∧
     Step refused .agent (.requestStatus ⟨.architect, 0, 1⟩ closeRequest) after := by
-  refine ⟨_, _, .answerStatus (closeWaiting .stale) closeId closeRequest
+  refine ⟨refusedClose, retriedClose, .answerStatus (closeWaiting .stale) closeId closeRequest
     (.refused .checksNotHolding) rfl rfl ⟨rfl, ?_⟩, rfl, ?_⟩
   · intro holds
     have impossible := holds 0 .stale rfl

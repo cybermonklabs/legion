@@ -1,6 +1,7 @@
 import Engine.Ownership
 import Engine.Witness
 import Engine.Stalls
+import Engine.TimerWitness
 
 #print axioms Engine.singleOwnership
 #print axioms Engine.progressFalse
@@ -17,3 +18,9 @@ import Engine.Stalls
 #print axioms Engine.wantedWorkerCanStayUnstarted
 #print axioms Engine.unchangedPlanCanHoldWorker
 #print axioms Engine.openChildCanHoldParent
+#print axioms Engine.watchdogSingleOwnership
+#print axioms Engine.keepRunningPrefix
+#print axioms Engine.keptWorkerStartsCycle
+#print axioms Engine.keptWorkerCycle
+#print axioms Engine.keptWorkerNeverResolves
+#print axioms Engine.stalledNoticeControls
