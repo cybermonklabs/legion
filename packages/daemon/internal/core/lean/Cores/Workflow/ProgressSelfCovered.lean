@@ -384,7 +384,7 @@ theorem write_noMergeWaits {s s' : State} (hw : ModelledWrite s s') (h : NoMerge
     obtain ⟨-, -, -, -, hw', -⟩ := hr
     exact hread hw'
   case readmitFresh hr =>
-    obtain ⟨-, -, -, -, -, -, -, -, -, -, -, hw', -⟩ := hr
+    obtain ⟨-, -, -, -, -, -, -, -, -, -, hw', -⟩ := hr
     exact hread hw'
   case firstPlan hr =>
     obtain ⟨-, -, he⟩ := hr
