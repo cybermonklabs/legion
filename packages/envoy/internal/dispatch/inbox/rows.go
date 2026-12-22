@@ -84,11 +84,12 @@ type AskRow struct {
 	// Row is listInbox's row of the ask (inboxsql.AskReadColumns, then its issue's key, title,
 	// assignee and priority, refs.IssuePriorityColumns, its document's project, slug and name, the
 	// reader's snooze, its identity event (events.AskOpenedEventIDSQL) and its priority rank's id,
-	// name and rank).
+	// name and rank, followed by the question's document scope for the reader).
 	Row Record
-	// Replies are its thread's replies (inboxsql.AskReplyChains), ReplySides their mentions and
-	// attempts (inboxsql.CommentSideTables), AskBlocks and CommentBlocks the blocks of an ask and
-	// of a comment they reply to (refs.ReplyBlocksStatement).
+	// Replies are its thread's replies (inboxsql.AskReplyChains) with their body and block
+	// scopes. ReplySides holds their mentions and attempts (inboxsql.CommentSideTables).
+	// AskBlocks and CommentBlocks are the blocks of an ask or comment they reply to
+	// (refs.ReplyBlocksStatement).
 	Replies, ReplySides, AskBlocks, CommentBlocks []Record
 	// Edits are its rewordings (inboxsql.AskEdits) and Followers its followers
 	// (inboxsql.AskFollowers).
@@ -100,7 +101,7 @@ type AskRow struct {
 	Reach, Parts, Rewrite, Backlinks Record
 }
 
-// ThreadRow is one thread entry: its row (inboxsql.MyRepliesPageRest), the answer of its ask
+// ThreadRow is one thread entry: its row (inboxsql.MyRepliesPageRestFor), the answer of its ask
 // where its newest write by somebody else is that answer (inboxsql.MyReplyAnswers), and its
 // issue's priority rank.
 type ThreadRow struct {
