@@ -416,7 +416,6 @@ describe("every status writer of the page asks", () => {
       cleanup();
     }
   });
-
 });
 
 describe("every close of the page sends the rule's dry run first", () => {
