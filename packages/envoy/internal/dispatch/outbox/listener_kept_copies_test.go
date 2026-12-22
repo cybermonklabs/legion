@@ -38,9 +38,6 @@ import (
 // dispatch_kept_second_mention_test.go): it puts on a lane the copies this half's outbox kept, as
 // keptCopiesFixture holds them, and has its own drain hand them over.
 
-var updateListenerFixtures = flag.Bool("update", false,
-	"rewrite the listener's fixture these tests write, packages/envoy/cmd/listener/testdata/dispatch-kept-copies.json, rather than compare with it")
-
 // keptCopiesFixture holds the copies the outbox kept in each test of this file, by the test's name,
 // for the listener's half of that test.
 const keptCopiesFixture = "packages/envoy/cmd/listener/testdata/dispatch-kept-copies.json"
@@ -79,7 +76,7 @@ func holdKeptCopies(t *testing.T, eventIDs []int64, entry keptCopiesEntry) {
 	}
 	keptCopiesRun.file, keptCopiesRun.entries[name] = file, normalized
 	keptCopiesRun.Unlock()
-	if *updateListenerFixtures {
+	if *update {
 		return
 	}
 	held, err := readKeptCopies(file)
@@ -202,7 +199,7 @@ func holdKeptCopiesFixture(code int) int {
 		return code
 	}
 	held, err := readKeptCopies(keptCopiesRun.file)
-	if err != nil && !(*updateListenerFixtures && errors.Is(err, fs.ErrNotExist)) {
+	if err != nil && !(*update && errors.Is(err, fs.ErrNotExist)) {
 		fmt.Fprintf(os.Stderr, "read %s (-update writes it): %v\n", keptCopiesFixture, err)
 		return 1
 	}
@@ -213,7 +210,7 @@ func holdKeptCopiesFixture(code int) int {
 		}
 	}
 	slices.Sort(gone)
-	if !*updateListenerFixtures {
+	if !*update {
 		if len(gone) == 0 {
 			return 0
 		}
