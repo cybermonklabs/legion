@@ -6,7 +6,7 @@
 # Make the list again whenever the count's migrations are numbered again: keep these comment lines
 # and replace the rest with what this prints, run in packages/envoy/internal/dispatch/store with
 # first set to the count's new first version:
-#   LC_ALL=C ls migrations | awk -F_ -v first=20261222060000 '/\.up\.sql$/ && $1 + 0 < first'
+#   LC_ALL=C ls migrations | awk -F_ -v first=20261222140000 '/\.up\.sql$/ && $1 + 0 < first'
 0001_init.up.sql
 0002_ask_custom.up.sql
 0003_events_unpublished_all.up.sql
@@ -730,3 +730,9 @@
 20261222010750_server_processes_version_forms.up.sql
 20261222023259_duty_holds_token_write.up.sql
 20261222051742_server_build_announcements_emits.up.sql
+20261222054128_merge_bot_runner_events.up.sql
+20261222072730_pull_request_head_in_repo.up.sql
+20261222114300_agent_token_expiry.up.sql
+20261222114350_check_run_publications.up.sql
+20261222135642_graph_supertags_plan_task_pull_request.up.sql
+20261222135742_graph_supertags_plan_task_needs.up.sql
