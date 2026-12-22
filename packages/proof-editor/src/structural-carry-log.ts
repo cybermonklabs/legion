@@ -207,7 +207,9 @@ export class DeliberateDeleteLog implements DeletionLog {
   /**
    * Reads `transaction` inside `afterTransaction`, before Yjs collects what it deleted, and after
    * the carry planned it. `queued` names the compensating deletes the page planned and has not
-   * written yet.
+   * written yet. `local` says whether the page wrote the transaction: a local transaction, but
+   * not one y-prosemirror writes as it redraws another, as where it deletes an element the schema
+   * refuses, which the page did not choose and which reads here as another writer's.
    *
    * Of a local transaction, it logs the list items and rows the transaction deleted whose block
    * id it wrote onto no other element (so the page's own Tab, Shift-Tab and promotion log
@@ -241,13 +243,14 @@ export class DeliberateDeleteLog implements DeletionLog {
   record(
     transaction: Y.Transaction,
     excluded: readonly ItemRange[],
-    queued: Iterable<ItemRange>
+    queued: Iterable<ItemRange>,
+    local = transaction.local
   ): void {
     this.prune();
-    const { local } = transaction;
     if (!local && this.characterEntries.size === 0) return;
     const { written, elements, units } = readTransaction(
       transaction,
+      local,
       new ItemRangeSet(excluded),
       new ItemRangeSet(queued),
       (blockId) => this.characterEntries.has(blockId)
@@ -547,20 +550,22 @@ export class DeliberateDeleteLog implements DeletionLog {
 }
 
 /**
- * What a transaction wrote and deleted. Of a local transaction: the block ids it wrote onto live
- * elements, and the block ids of the list items and rows it deleted, or kept but took the block
- * id off, that no live element holds after it. Of every transaction: each textblock it kept
- * under a list item or row, read where it deleted a character there and is local, or where
- * `holdsCharacters` says the log holds a character of its block id and it deleted a character or
- * an inline node there, or is local and inserted a character there, which may restore one.
+ * What a transaction wrote and deleted. Of a local transaction (`local`, as `record` says): the
+ * block ids it wrote onto live elements, and the block ids of the list items and rows it deleted,
+ * or kept but took the block id off, that no live element holds after it. Of every transaction:
+ * each textblock it kept under a list item or row, read where it deleted a character there and is
+ * local, or where `holdsCharacters` says the log holds a character of its block id and it deleted
+ * a character or an inline node there, or is local and inserted a character there, which may
+ * restore one.
  */
 function readTransaction(
   transaction: Y.Transaction,
+  local: boolean,
   excluded: ItemRangeSet,
   queued: ItemRangeSet,
   holdsCharacters: (blockId: string) => boolean
 ) {
-  const { deleteSet, doc, local } = transaction;
+  const { deleteSet, doc } = transaction;
   const written = new Set<string>();
   const textblocks = new Map<
     Y.XmlElement,

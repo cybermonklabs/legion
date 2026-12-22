@@ -182,6 +182,14 @@ export class StructuralCarry {
   /** Whether the last change y-prosemirror was to redraw missed its redraw (`noteRedraw`). */
   private redrawMissed = false;
   /**
+   * The transaction whose observers run while the binding's mutex is free, so y-prosemirror
+   * redraws it, until its `afterTransaction`; and the transactions that began inside the mutex
+   * meanwhile. Only the redraw takes the mutex then, so those are the deletes and moves it writes
+   * as it reads, as where it deletes an element the schema refuses: the page chose none of them.
+   */
+  private redrawing: Y.Transaction | undefined;
+  private readonly redrawWrites = new WeakSet<Y.Transaction>();
+  /**
    * The answer series of the connection that syncs the document, where the editor was given one.
    * Then the messages of it whose record the log holds back, as the series so far in one frame,
    * and whether the log has recorded the running series once already.
@@ -212,6 +220,7 @@ export class StructuralCarry {
     shared.owners += 1;
     this.marker = shared.marker;
     doc.on("beforeTransaction", this.beforeTransaction);
+    doc.on("beforeObserverCalls", this.beforeObserverCalls);
     doc.on("afterTransaction", this.afterTransaction);
     this.series = series;
     this.endsListening = this.series?.onEnd(this.seriesEnded);
@@ -269,6 +278,7 @@ export class StructuralCarry {
     if (this.destroyed) return;
     this.destroyed = true;
     this.doc.off("beforeTransaction", this.beforeTransaction);
+    this.doc.off("beforeObserverCalls", this.beforeObserverCalls);
     this.doc.off("afterTransaction", this.afterTransaction);
     const shared = markers.get(this.doc);
     if (shared !== undefined && --shared.owners === 0) {
@@ -286,16 +296,17 @@ export class StructuralCarry {
 
   /**
    * Notes the editor's state as each transaction that y-prosemirror is to redraw begins, which
-   * `noteRedraw` compares with the state after; and, as a remote transaction begins, where the
-   * caret stood, since a carry may move it after its run, and what the store parked then, which
-   * the relay-race guard compares with what it parks after (`planCarry`).
+   * `noteRedraw` compares with the state after, and each transaction a redraw writes
+   * (`redrawWrites`); and, as a remote transaction begins, where the caret stood, since a carry may
+   * move it after its run, and what the store parked then, which the relay-race guard compares
+   * with what it parks after (`planCarry`).
    */
   private readonly beforeTransaction = (transaction: Y.Transaction): void => {
-    const binding: ProsemirrorBinding | undefined = this.isAdopted
-      ? (ySyncPluginKey.getState(this.view.state)?.binding ?? undefined)
-      : undefined;
+    const binding = this.binding();
     if (binding !== undefined && outsideMutex(binding)) {
       this.statesBefore.set(transaction, { binding, state: this.view.state });
+    } else if (binding !== undefined && this.redrawing !== undefined) {
+      this.redrawWrites.add(transaction);
     }
     if (transaction.local || this.view.isDestroyed) return;
     this.parked.set(transaction, parkedOf(this.doc));
@@ -307,11 +318,29 @@ export class StructuralCarry {
   };
 
   /**
+   * Notes `transaction` as the one y-prosemirror redraws where its observers begin while the
+   * binding's mutex is free: the redraw decides by the mutex as the observers run, and a
+   * transaction a redraw wrote has its observers run after that redraw has let the mutex go.
+   */
+  private readonly beforeObserverCalls = (transaction: Y.Transaction): void => {
+    const binding = this.binding();
+    this.redrawing = binding !== undefined && outsideMutex(binding) ? transaction : undefined;
+  };
+
+  /** The binding that draws the editor, once it has adopted the progressive build's document. */
+  private binding(): ProsemirrorBinding | undefined {
+    return this.isAdopted
+      ? (ySyncPluginKey.getState(this.view.state)?.binding ?? undefined)
+      : undefined;
+  }
+
+  /**
    * Reads each transaction of the document. Nothing it throws reaches the Yjs apply or the
    * listeners after it: the page carries nothing for that transaction, with one `console.warn`
    * line naming the transaction's origin.
    */
   private readonly afterTransaction = (transaction: Y.Transaction): void => {
+    if (this.redrawing === transaction) this.redrawing = undefined;
     try {
       this.ownClients.add(this.doc.clientID);
       this.read(transaction);
@@ -384,9 +413,10 @@ export class StructuralCarry {
    * record as they come.
    */
   private record(transaction: Y.Transaction, reading: AnswerReading): void {
-    const excluded = transaction.local ? excludedItems(transaction) : [];
+    const local = transaction.local && !this.redrawWrites.has(transaction);
+    const excluded = local ? excludedItems(transaction) : [];
     if (!reading.inSeries || this.seriesRecorded) {
-      this.log.record(transaction, excluded, this.unwrittenDeletes());
+      this.log.record(transaction, excluded, this.unwrittenDeletes(), local);
       return;
     }
     if (!reading.whole && this.series?.holdsRecord(transaction) === true) {

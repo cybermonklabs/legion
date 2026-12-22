@@ -1,0 +1,11 @@
+--- a/packages/proof-editor/src/structural-carry-plugin.ts
++++ b/packages/proof-editor/src/structural-carry-plugin.ts
+@@ -413,7 +413,7 @@
+    * record as they come.
+    */
+   private record(transaction: Y.Transaction, reading: AnswerReading): void {
+-    const local = transaction.local && !this.redrawWrites.has(transaction);
++    const local = transaction.local;
+     const excluded = local ? excludedItems(transaction) : [];
+     if (!reading.inSeries || this.seriesRecorded) {
+       this.log.record(transaction, excluded, this.unwrittenDeletes(), local);

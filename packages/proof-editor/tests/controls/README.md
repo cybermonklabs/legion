@@ -140,3 +140,11 @@ Each patch here changes the package's `src`; run its rows with `bun test --timeo
 | Control | Rows it names (the `-t` pattern) |
 |---|---|
 | fallback-each-frame | `answers a window.s fallback once` |
+
+## Rows of `tests/item-repair-deletes.test.ts`
+
+Each patch here changes the package's `src`; run its rows with `bun test --timeout 47000 --preload @legion/test-fixtures/row-deadline tests/item-repair-deletes.test.ts -t '<pattern>'` from `packages/proof-editor`.
+
+| Control | Rows it names (the `-t` pattern) |
+|---|---|
+| repair-delete-deliberate | `is no deliberate delete` |
