@@ -1,12 +1,15 @@
 """Checks whose runfiles contain only the Go sources of one Envoy Bazel package."""
 
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/tools:defs.bzl", "with_tools_test")
 
 _GOFMT_TAG = "envoy-gofmt"
 
+_PLACEMENT_TAG = "envoy-placement"
+_PLACEMENT_BIN = "//packages/envoy/internal/testtmp:placement_test_bin"
 
 def envoy_source_checks():
-    """Register formatting for this package and a suite for its descendants."""
+    """Register local source checks and suites of the same checks in descendants."""
     package = native.package_name()
     go_files = native.glob(["**/*.go"], allow_empty = True)
     checks = []
@@ -22,10 +25,40 @@ def envoy_source_checks():
         )
         checks.append(":envoy_gofmt_test")
 
+    _check_subtree(package, "envoy_gofmt_subtree", _GOFMT_TAG, checks)
+
+    directory = package.removeprefix("packages/envoy").removeprefix("/") or "."
+    excluded = directory == "internal/testtmp" or directory.startswith("internal/testtmp/") or any([
+        part == "node_modules" or part == "vendor" or part.startswith(".") and part != "."
+        for part in directory.split("/")
+    ])
+    test_files = [] if excluded else native.glob(
+        ["**/*_test.go"],
+        exclude = ["**/.*/**", "**/node_modules/**", "**/vendor/**"],
+        allow_empty = True,
+    )
+    checks = []
+    if test_files:
+        sh_test(
+            name = "envoy_placement_test",
+            size = "small",
+            srcs = ["//bazel/tools:with-tools.sh"],
+            data = test_files + [_PLACEMENT_BIN],
+            env = {
+                "ENVOY_PLACEMENT_DIRECTORY": directory,
+                "LEGION_WRAPPED_TEST": "$(rlocationpath %s)" % _PLACEMENT_BIN,
+            },
+            tags = [_PLACEMENT_TAG],
+        )
+        checks.append(":envoy_placement_test")
+
+    _check_subtree(package, "envoy_placement_subtree", _PLACEMENT_TAG, checks)
+
+def _check_subtree(package, name, tag, checks):
     native.test_suite(
-        name = "envoy_gofmt_subtree",
+        name = name,
         # With no own test or subpackage, Bazel's implicit test list must also be empty.
-        tags = [_GOFMT_TAG],
-        tests = checks + ["//" + package + "/" + sub + ":envoy_gofmt_subtree" for sub in native.subpackages(include = ["**"], allow_empty = True)],
+        tags = [tag],
+        tests = checks + ["//" + package + "/" + sub + ":" + name for sub in native.subpackages(include = ["**"], allow_empty = True)],
         visibility = ["//packages/envoy:__subpackages__"],
     )

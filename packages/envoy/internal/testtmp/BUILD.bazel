@@ -7,9 +7,18 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
 )
 
-go_test(
+# keep
+test_suite(
     name = "testtmp_test",
+    tests = ["//packages/envoy:envoy_placement_subtree"],
+)
+
+# Shared scanner; each package's test supplies its own _test.go files.
+# keep
+go_test(
+    name = "placement_test_bin",
     srcs = ["placement_test.go"],
-    data = ["//packages/envoy:tree"],  # keep
     embed = [":testtmp"],
+    tags = ["manual"],  # keep
+    visibility = ["//packages/envoy:__subpackages__"],
 )

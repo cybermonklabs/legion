@@ -31,13 +31,21 @@ var exceptions = map[string]string{
 // wherever the test runs and whatever TMPDIR says, and an os.TempDir, which reads TMPDIR without
 // measuring anything. os.MkdirTemp("", …) is not one of them: the empty first argument is the
 // placement this package asks for, and the once-per-binary directories a TestMain owns and the
-// fixtures rooted at t.TempDir() use it. The walk takes in infra, a module of its own under this
-// root, whose tests reach this package through the replace directive in its go.mod.
+// fixtures rooted at t.TempDir() use it. Bazel runs this check once per package with just that
+// package's test sources. With go test, the walk starts at the Envoy root and includes infra.
 //
 // It reads the source as the parser does rather than as text, so a comment that spells
 // os.TempDir() in English is prose rather than an offence.
 func TestNoTestFilePlacesATemporaryDirectoryOfItsOwn(t *testing.T) {
-	offences := placements(t, "../..")
+	root, directory := "../..", "."
+	if runfiles := os.Getenv("TEST_SRCDIR"); runfiles != "" {
+		directory = os.Getenv("ENVOY_PLACEMENT_DIRECTORY")
+		if directory == "" {
+			t.Fatal("the Bazel placement check requires ENVOY_PLACEMENT_DIRECTORY")
+		}
+		root = filepath.Join(runfiles, os.Getenv("TEST_WORKSPACE"), "packages", "envoy")
+	}
+	offences := placements(t, root, directory)
 	if len(offences) == 0 {
 		return
 	}
@@ -48,14 +56,14 @@ func TestNoTestFilePlacesATemporaryDirectoryOfItsOwn(t *testing.T) {
 		len(offences), strings.Join(offences, "\n\t"), maxSocketPath(runtime.GOOS), fallbackBase)
 }
 
-// placements names, as file:line and the call, every place in the module's test files that puts a
-// temporary directory somewhere of its own. Paths are written from the module root, where this
-// package's own directory is two levels up.
-func placements(t *testing.T, root string) []string {
+// placements names each test source under directory that places its own temporary directory.
+// Diagnostics print file:line relative to the Envoy root.
+func placements(t *testing.T, root, directory string) []string {
 	t.Helper()
 	var offences []string
 	read := 0
-	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+	scope := filepath.Join(root, directory)
+	err := filepath.WalkDir(scope, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -90,7 +98,7 @@ func placements(t *testing.T, root string) []string {
 		t.Fatalf("read the module's test files: %v", err)
 	}
 	if read == 0 {
-		t.Fatalf("read no test file under %s: a check that reads nothing cannot fail", root)
+		t.Fatalf("read no test file under %s: a check that reads nothing cannot fail", scope)
 	}
 	slices.Sort(offences)
 	return offences
