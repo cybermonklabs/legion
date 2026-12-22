@@ -84,6 +84,8 @@ func azureClientFor(t *testing.T, endpoint, key string, client *http.Client) *em
 // answer time, and a document batch of the embedding queue no sooner than its own stated time,
 // which no meaning search's time stands for: a stub that gives one kind a time answers the other
 // well inside it. Each is counted under its own stand-ins.json key.
+//
+//nolint:paralleltest // its 400 ms bound on the call that waits no stated time is time the load of tests running beside it could use up.
 func TestStubEmbedAnswersEachKindOfCallAtItsOwnTime(t *testing.T) {
 	const latency = 400 * time.Millisecond
 	took := func(opts stubEmbedOptions) (query, document time.Duration, served map[string]standInServed) {

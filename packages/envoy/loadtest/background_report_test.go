@@ -131,6 +131,7 @@ func prewindowProcs(ws time.Time) ([]dispatchProcess, windowSeries) {
 // writes' arrivals ended), both senders' rates and sources, and the readings of events committed
 // before the window.
 func TestTheReportGivesThePrewindowPhasesCountsRateAndPodStops(t *testing.T) {
+	t.Parallel()
 	step, ws, start := prewindowStep(t)
 	procs, window := prewindowProcs(ws)
 	p, err := readStepPrewindow(step, procs, window, ws, ws.Add(10*time.Minute))
@@ -196,6 +197,7 @@ func TestTheReportGivesThePrewindowPhasesCountsRateAndPodStops(t *testing.T) {
 // passes the server's compaction sweep ran in the window, with each pass's counts or its error, that
 // it ran none, or why that is unmeasured.
 func TestTheReportSaysWhatTheSetupWaitSetApartAndWhetherTheSweepRan(t *testing.T) {
+	t.Parallel()
 	deleted, noRow := int64(1), int64(0)
 	var b strings.Builder
 	renderSetupMarkdown(&b, &backgroundSetup{APIPods: 2, Drained: []backgroundDebt{{Loop: "compaction sweep", Unit: "documents", OwedDeleted: &deleted, OwedNoRow: &noRow}}})
@@ -231,6 +233,7 @@ func TestTheReportSaysWhatTheSetupWaitSetApartAndWhetherTheSweepRan(t *testing.T
 // TestARunAtMultipleOneIsItsOwnBase: with no base file, a phase at multiple 1 takes its own start
 // counts as each loop's base, and one above 1 says it has none rather than dividing by its own.
 func TestARunAtMultipleOneIsItsOwnBase(t *testing.T) {
+	t.Parallel()
 	_, ws, start := prewindowStep(t)
 	for _, c := range []struct {
 		multiple int
@@ -253,6 +256,7 @@ func TestARunAtMultipleOneIsItsOwnBase(t *testing.T) {
 // record of the stub embedder, and the report gives a fallback's latency and reason from it, or
 // says the run's state.json held none.
 func TestThePhaseGivesTheStubEmbeddersAnswerTimeAsStateJSONRecordsIt(t *testing.T) {
+	t.Parallel()
 	fallback := &standIn{AnswerTime: standInFallback, Latency: "300ms", Why: "production's log holds no embeddings call of the day"}
 	for _, c := range []struct {
 		stub *standIn
@@ -279,6 +283,7 @@ func TestThePhaseGivesTheStubEmbeddersAnswerTimeAsStateJSONRecordsIt(t *testing.
 // is not whole gives no count of the deliveries of events committed before its process started,
 // and says why.
 func TestTheReportSaysWhenTheWindowHoldsNoWholeCountOfThoseDeliveries(t *testing.T) {
+	t.Parallel()
 	step, ws, start := prewindowStep(t)
 	procs, _ := prewindowProcs(ws)
 	window := windowSeries{Delta: map[string]float64{}, Unmeasured: true, Reason: "a process at 10.0.0.1 had no scrape"}
@@ -298,6 +303,7 @@ func TestTheReportSaysWhenTheWindowHoldsNoWholeCountOfThoseDeliveries(t *testing
 // a missing count of step 2, a base counted at a multiple other than 1, a pod with no time it was
 // found gone, and a stub embedder's record that states no answer time a run applied.
 func TestThePrewindowReaderRefusesAnIncompletePhase(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name  string
 		spoil func(t *testing.T, step string)

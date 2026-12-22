@@ -22,6 +22,7 @@ func copyTestSourceCounts() map[string]int64 {
 }
 
 func TestTheCopyChoosesTheSmallestWholeMultipleAtWhichEveryKindReachesItsFloor(t *testing.T) {
+	t.Parallel()
 	floors := copyFloors(copyBaselines{Documents: 25000, Comments: 300000, Asks: 6000})
 	if floors[copyKindIssues] != 163710 || floors[copyKindEvents] != 16714550 || floors[copyKindDocumentVersions] != 5992040 ||
 		floors[copyKindResults] != 3250960 || floors[copyKindSearchWindows] != 25143600 || floors[copyKindDocuments] != 250000 ||
@@ -52,6 +53,7 @@ func TestTheCopyChoosesTheSmallestWholeMultipleAtWhichEveryKindReachesItsFloor(t
 }
 
 func TestTheCopyRefusesAFloorItCannotReach(t *testing.T) {
+	t.Parallel()
 	floors := copyFloors(copyBaselines{Documents: 25000, Comments: 300000, Asks: 6000})
 	source := copyTestSourceCounts()
 	source[copyKindResults] = 0
@@ -68,6 +70,7 @@ func TestTheCopyRefusesAFloorItCannotReach(t *testing.T) {
 // -baseline-documents, -baseline-comments and -baseline-asks it lacks, and a given multiple needs
 // none of them.
 func TestTheCopyNeedsTheThreeBaselinesOnlyToChooseItsMultiple(t *testing.T) {
+	t.Parallel()
 	dsnFile := filepath.Join(t.TempDir(), "dsn")
 	if err := os.WriteFile(dsnFile, []byte("postgres://dispatch@postgres.ns.svc:5432/dispatch"), 0o600); err != nil {
 		t.Fatal(err)
@@ -94,6 +97,7 @@ func TestTheCopyNeedsTheThreeBaselinesOnlyToChooseItsMultiple(t *testing.T) {
 // is the given one with each kind's count in the source and the copy. A run that starts 25 hours
 // after the dump's snapshot is refused, naming both times, before the copy counts anything.
 func TestTheCopyOfARestoredDumpRecordsItsSourceAndRefusesItPast24Hours(t *testing.T) {
+	t.Parallel()
 	snapshot := time.Now().Add(-time.Hour).UTC()
 	dump := writeRestoreTestDump(t, snapshot)
 	admin, _ := restoreTestServer(t)

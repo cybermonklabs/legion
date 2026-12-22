@@ -19,6 +19,7 @@ import (
 // its time includes the stand-in's answer, with the answer's source and time; a route that calls
 // no store, a line of no time and a run with no file-store stand-in say nothing of it.
 func TestEachStandInTheRunStartedHasAGatedLine(t *testing.T) {
+	t.Parallel()
 	day := time.Date(2026, 11, 30, 4, 0, 0, 0, time.UTC)
 	mixDay := &reportWindow{From: day, To: day.Add(24 * time.Hour)}
 	sampleOf := func(answers int, served *standInServed) *standIn {
@@ -117,6 +118,7 @@ func TestEachStandInTheRunStartedHasAGatedLine(t *testing.T) {
 // sooner is named beside that change; a sample of a later day, and another stand-in's of an earlier
 // one, are not.
 func TestTheStandInsSectionSaysASampleOfStubChatPredatesMainsModelChange(t *testing.T) {
+	t.Parallel()
 	sampleOf := func(day string) *standIn {
 		return &standIn{AnswerTime: standInSample, Day: day, Source: "the access log", Answers: 10, P50Seconds: 1, P95Seconds: 2}
 	}

@@ -16,6 +16,7 @@ import (
 // Seed-finish polls the count of projects without term statistics totals every 2 s until it is 0,
 // after the boot work wait and before it deletes the seed's idempotency keys.
 func TestSeedFinishWaitsForEveryProjectsTermTotalsAfterTheBootWorkAndBeforeTheKeys(t *testing.T) {
+	t.Parallel()
 	var logged logtest.Buffer
 	f, clock := fakeFinisher(15*time.Minute, &logged)
 	start := *clock
@@ -47,6 +48,7 @@ func TestSeedFinishWaitsForEveryProjectsTermTotalsAfterTheBootWorkAndBeforeTheKe
 // A build older than migration 0139 has no search_term_totals, so seed-finish reads the table
 // check and no count of it.
 func TestSeedFinishSkipsTheTermTotalsWaitOnABuildWithoutTheirTable(t *testing.T) {
+	t.Parallel()
 	var logged logtest.Buffer
 	f, _ := fakeFinisher(15*time.Minute, &logged)
 	db := &fakeSeedDB{counts: map[string][]int64{sqlUnpublishedEvents: {0}}}
@@ -64,6 +66,7 @@ func TestSeedFinishSkipsTheTermTotalsWaitOnABuildWithoutTheirTable(t *testing.T)
 // Once it has waited -timeout and projects still lack their totals, seed-finish fails with how
 // many, and nothing after the wait runs.
 func TestSeedFinishRefusesProjectsWithoutTermTotalsAfterTheBound(t *testing.T) {
+	t.Parallel()
 	var logged logtest.Buffer
 	f, clock := fakeFinisher(10*time.Second, &logged)
 	start := *clock
@@ -88,6 +91,7 @@ func TestSeedFinishRefusesProjectsWithoutTermTotalsAfterTheBound(t *testing.T) {
 // (api.RefreshEverySearchTermStats, which api.RunSearchTermStatsRefresh runs at boot) has run;
 // then every project holds its row and the wait returns.
 func TestSeedFinishWaitsUntilTheServersTermRefreshCoversEveryProject(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee)
@@ -120,6 +124,7 @@ func TestSeedFinishWaitsUntilTheServersTermRefreshCoversEveryProject(t *testing.
 // On Postgres, a project the refresh pass has not reached owes its row, and the wait refuses at its
 // bound with the count of such projects.
 func TestSeedFinishRefusesAProjectTheTermRefreshHasNotReached(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee)

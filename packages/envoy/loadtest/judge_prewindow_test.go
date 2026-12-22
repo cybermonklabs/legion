@@ -14,6 +14,7 @@ import (
 // the phase (prewindowMeasures) among the judge's measures, the base of each covered loop among
 // them, so the run's verdict holds them.
 func TestTheJudgeJudgesThePrewindowPhase(t *testing.T) {
+	t.Parallel()
 	bg := prewindowRun(10, hundred, timesBase(10), []float64{40, 75}, 60)
 	ms := runJudgeMeasures(judgeInput{Background: bg})
 	bases := 0
@@ -37,6 +38,7 @@ func TestTheJudgeJudgesThePrewindowPhase(t *testing.T) {
 // created_at stays in its path's line, which two slow ones of 100 fail, and the report gives their
 // count beside it.
 func TestTheWindowsOwnMeasuresNameWhatCameFromBeforeIt(t *testing.T) {
+	t.Parallel()
 	ws, we := winStart, winStart.Add(time.Hour)
 	reading := func(at time.Time, v float64) processScrape {
 		return processScrape{At: at, Series: map[string]float64{outbox.OldestUnsentMetric: v}}

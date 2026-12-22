@@ -122,6 +122,7 @@ func envValues(body string) map[string]string {
 // card's lands on Rewrite and Define's route, which refuses it, and no call of theirs on the card's,
 // which answers it with the card's sentence.
 func TestTheCopysModelGroupsCallTheStandIn(t *testing.T) {
+	t.Parallel()
 	for _, manifest := range []string{"dispatch.yaml", "dispatch-migrate.yaml"} {
 		values := manifestValues(t, manifest)
 		for _, setting := range copyCommandBarSettings {
@@ -164,6 +165,7 @@ var manifestFlowValue = regexp.MustCompile(`(?m)^\s+- \{name: ([A-Z][A-Z0-9_]*),
 // serve the ports Dispatch dials: the file store's on 443, the port of an https endpoint that names
 // none, and the Legion daemons' on the port the bearers are bound to.
 func TestTheCopysLegionDaemonsAndFileStoreAreTheStandIns(t *testing.T) {
+	t.Parallel()
 	for _, manifest := range []string{"dispatch.yaml", "dispatch-migrate.yaml"} {
 		values := manifestValues(t, manifest)
 		body, err := os.ReadFile(filepath.Join("cluster", "manifests", manifest))
@@ -418,6 +420,7 @@ func checkCopyRenders(t *testing.T, manifests []string, want map[string]struct{ 
 // copyConditionalSettings, which names no other; and an exception names only a setting production
 // renders and no run of the copy sets.
 func TestTheCopysDispatchSetsEachSettingProductionRenders(t *testing.T) {
+	t.Parallel()
 	production := productionDispatchSettings(t)
 	if len(production) < 40 {
 		t.Fatalf("read %d settings of production's Dispatch, fewer than its app container renders: %v", len(production), slices.Sorted(maps.Keys(production)))
@@ -469,6 +472,7 @@ func TestTheCopysDispatchSetsEachSettingProductionRenders(t *testing.T) {
 // settings that some run shape of the copy's Dispatch, migrate Job or listener renders and another
 // does not, at exactly the shapes it names, each with why.
 func TestEachConditionalSettingIsOneARunSetsUnderItsCondition(t *testing.T) {
+	t.Parallel()
 	for _, name := range slices.Sorted(maps.Keys(copyConditionalSettings)) {
 		entry := copyConditionalSettings[name]
 		if entry.why == "" {
@@ -498,6 +502,7 @@ func TestEachConditionalSettingIsOneARunSetsUnderItsCondition(t *testing.T) {
 // (copyUnrenderedSettings). So a setting the server adds fails here by name until it is classified,
 // whoever renders it; and each table names only settings the server reads.
 func TestEveryServerSettingIsClassifiedForTheCopy(t *testing.T) {
+	t.Parallel()
 	server, production := serverSettings(t), productionDispatchSettings(t)
 	sizes := map[string]int{}
 	for _, name := range slices.Sorted(maps.Keys(server)) {
@@ -542,6 +547,7 @@ func TestEveryServerSettingIsClassifiedForTheCopy(t *testing.T) {
 // value, none sets one whose row gives "", and one set only under a condition is in
 // copyConditionalSettings at the shapes that set it.
 func TestTheCopySetsTheSettingsOutsideProductionsInfraGCPRenderAsClassified(t *testing.T) {
+	t.Parallel()
 	want := map[string]struct{ copy, why string }{}
 	for name, row := range copyOtherRenderedSettings {
 		if row.production == "" || row.source == "" || row.why == "" {

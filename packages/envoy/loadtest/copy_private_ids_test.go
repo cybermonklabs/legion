@@ -21,6 +21,7 @@ import (
 // interaction of PRIVX ends at a time of nanoseconds, which stays the time it was, in its value
 // tuple and in its row, as the census reads it (timestamptz).
 func TestTheIDRuleReplacesOnlyAPrivateRowsOwnWords(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	const (

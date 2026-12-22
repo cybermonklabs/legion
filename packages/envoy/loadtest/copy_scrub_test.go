@@ -96,6 +96,7 @@ func isolatedTestDatabaseURL(t *testing.T, ctx context.Context, database *store.
 // occurrences of the marker, while public non-author text survives and length/line/link counts
 // are preserved.
 func TestNoTextOfAPrivateProjectSurvivesTheCopy(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	handler := newCopyTestServer(t, database)

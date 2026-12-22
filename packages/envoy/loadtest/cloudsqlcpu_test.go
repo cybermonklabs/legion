@@ -138,6 +138,7 @@ func runCloudSQLCPUAgainst(t *testing.T, api string, extra ...string) (string, c
 // TestCloudSQLCPURefusesAnIdentityWithNoToken: a process whose Google identity gives no access
 // token says so, rather than reading Cloud Monitoring without one.
 func TestCloudSQLCPURefusesAnIdentityWithNoToken(t *testing.T) {
+	t.Parallel()
 	var read atomic.Bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { read.Store(true) }))
 	t.Cleanup(srv.Close)
@@ -167,6 +168,8 @@ func (s failingTokenSource) Token() (*oauth2.Token, error) { return nil, s.err }
 // the file's utilization_p95_1m is the p95 of the 60 minute means and utilization_max the highest
 // minute. The expected values are computed from the fixture's own doubleValues, sorted by hand,
 // never from the summary under test.
+//
+//nolint:paralleltest // it sends on http.DefaultTransport (shortClient in sample.go), whose idle connections another test's httptest.Server.Close closes.
 func TestCloudSQLCPUGivesTheP95OfMinuteMeansAndTheHighestMinute(t *testing.T) {
 	raw, err := os.ReadFile("testdata/cloudsql-cpu-60s.json")
 	if err != nil {

@@ -130,8 +130,9 @@ func poolConstructorNames(t *testing.T) []string {
 // pools is read from pool.go and store.go themselves, so a pool added there without a row here
 // fails by name. The store is a database of its own opened through Open, which storetest.Open's
 // clone is opened through too: storetest imports this package, so its tests cannot use it.
+//
+//nolint:paralleltest // the acquire that waits behind its 200 ms hold of the health pool's connection must begin in the hold's first 100 ms, time the load of tests running beside it could use up.
 func TestEveryPoolHasItsOwnPoolLabel(t *testing.T) {
-	t.Parallel()
 	ctx := context.Background()
 	database := openEmptyTestStore(t)
 	registry := metrics.New()

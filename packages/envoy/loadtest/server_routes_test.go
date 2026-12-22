@@ -528,6 +528,7 @@ func serverDeclarations(t *testing.T) map[string]apiDeclaration {
 // order and cut keys from its decoder's types, so a read the server adds, or a field it adds to
 // one, fails here by name until it is classed.
 func TestEveryReadOfTheServerSendsTheQueryItDeclares(t *testing.T) {
+	t.Parallel()
 	modifiers := serverQueryModifiers(t)
 	t.Logf("the server's page, order and cut keys: %v", modifiers)
 	var reads []dispatchapi.MountedRoute
@@ -613,6 +614,7 @@ func TestEveryReadOfTheServerSendsTheQueryItDeclares(t *testing.T) {
 // at the head serves it (checkIDHoleReads), and held takes an id as one of its replicas exactly
 // where the copy remaps it (checkHeldIsTheCopysRemap).
 func TestEveryIDHoleOfTheServerNamesATable(t *testing.T) {
+	t.Parallel()
 	kindTables := map[string]string{"artifact": "artifacts", "ask": "asks", "comment": "comments", "message": "messages"}
 	declarations := serverDeclarations(t)
 	var buf bytes.Buffer
@@ -696,6 +698,7 @@ func TestEveryIDHoleOfTheServerNamesATable(t *testing.T) {
 // describes the sockets of, and a replay of a mix holding it either holds sockets of it or leaves
 // it out by name; so does a socket route the replay knows nothing of.
 func TestEverySocketRouteOfTheServerIsHeldOrLeftOut(t *testing.T) {
+	t.Parallel()
 	var sockets []dispatchapi.MountedRoute
 	for _, route := range dispatchapi.DeclaredRoutes() {
 		if !isWorkload(route) {
@@ -768,6 +771,7 @@ func TestEverySocketRouteOfTheServerIsHeldOrLeftOut(t *testing.T) {
 // body target is of a write the server mounts. The bodies are held to the server's own route rows
 // (the OpenAPI documents it renders), not to a mix.
 func TestEveryWriteOfTheServerHasABodyItsSchemaHoldsOrIsLeftOut(t *testing.T) {
+	t.Parallel()
 	s := mixTestSetup(t, mixReplayOptions{})
 	writes := map[string]bool{}
 	for _, route := range serverWrites() {
@@ -852,6 +856,7 @@ func TestEveryWriteOfTheServerHasABodyItsSchemaHoldsOrIsLeftOut(t *testing.T) {
 // (recordDeploy), read from the server's route declarations and handlers; resultsRoutes and
 // deployRoutes are exactly those.
 func TestTheResultsAndDeployFamiliesAreTheServersRoutesByHandler(t *testing.T) {
+	t.Parallel()
 	declarations := serverDeclarations(t)
 	src, _ := theAPISource()
 	workload := map[string]bool{}

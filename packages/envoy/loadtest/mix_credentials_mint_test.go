@@ -19,6 +19,7 @@ func (refusingMixCredentialTarget) guard(context.Context, copyTargetProbe) (copy
 }
 
 func TestReplayCredentialMintGuardsBeforeWritingAndKeepsFilesPrivate(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := t.Context()
 	if _, err := database.Pool.Exec(ctx, `insert into people(email) values ('loadgen@example.test')`); err != nil {

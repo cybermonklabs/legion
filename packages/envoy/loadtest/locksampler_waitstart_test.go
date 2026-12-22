@@ -9,6 +9,7 @@ import (
 // once-a-second samples see, at 1.4 s and 2.4 s by its pg_locks.waitstart, is a 2.4 s wait that
 // fails the 2 s limit, though its run of two samples reads 2 s.
 func TestTheLongestDeployLockWaitIsReadFromItsWaitstart(t *testing.T) {
+	t.Parallel()
 	deploy := func(waited float64) lockWait {
 		return lockWait{pid: 7, locktype: "advisory", target: deployLockTarget, waitedS: waited}
 	}
@@ -29,6 +30,7 @@ func TestTheLongestDeployLockWaitIsReadFromItsWaitstart(t *testing.T) {
 // limit, so its line is unmeasured, not a pass. A reading whose interval stays at or under the limit
 // passes, and a reading with no interval is unmeasured.
 func TestADeployLockWaitWithinOneIntervalOfTheLimitIsUnmeasured(t *testing.T) {
+	t.Parallel()
 	deploy := func(waited float64) lockWait {
 		return lockWait{pid: 7, locktype: "advisory", target: deployLockTarget, waitedS: waited}
 	}

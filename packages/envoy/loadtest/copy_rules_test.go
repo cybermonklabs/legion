@@ -83,6 +83,7 @@ func isVectorType(udtName string) bool {
 // is classified by its rule, PKCols aside, which names the key the scrub updates by and no class;
 // and every pgvector column of a replicate table the copy writes is in VectorCols.
 func TestEveryTableOfTheSchemaHasACopyRule(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 
@@ -281,6 +282,7 @@ func newCopyTestServer(t *testing.T, database *store.Store) http.Handler {
 // has a rebuild-on-read test and that the server rebuilds its rows on read after the copy empties
 // the table.
 func TestCacheTablesRebuildOnRead(t *testing.T) {
+	t.Parallel()
 	// search_term_stats and search_term_totals are both rebuilt by one GET
 	// /api/v1/projects/{key}/related, so set the related check up once and let each table's
 	// subtest check its own rows.
@@ -420,6 +422,7 @@ func copyTestPost(t *testing.T, handler http.Handler, path, body string) []byte 
 // vectors (textversions.FillToHorizon over the copied event log) for the source issue and for its
 // replica, and the single search_text_versions_fill cursor row survives the copy.
 func TestDerivedTablesRebuildAfterTheCopy(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	t.Run("write", func(t *testing.T) {
@@ -472,6 +475,7 @@ func TestDerivedTablesRebuildAfterTheCopy(t *testing.T) {
 // Without the cursor reset the clone's done survives the copy, the fill does nothing and search_items
 // stays empty, which the per-kind counts below catch.
 func TestCopyResetsTheSearchItemsFillSoTheServerRebuildsIt(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	writeResumeCopySource(t, database)
@@ -529,6 +533,7 @@ func TestCopyResetsTheSearchItemsFillSoTheServerRebuildsIt(t *testing.T) {
 // grandchild its inherited row (inherited true), matching the source's counts times 3, while
 // keeping the priority_members_fill singleton row intact.
 func TestCopyKeepsPriorityMembersAcrossReplicas(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 

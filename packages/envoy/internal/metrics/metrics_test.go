@@ -194,6 +194,7 @@ func TestAGaugeGroupWritesEveryFamilyFromOneCallAtEachScrape(t *testing.T) {
 // A read by prefix writes each metric whose name starts with the prefix, of every kind, exactly as
 // a scrape writes it, and leaves out every other metric without calling its function.
 func TestAReadByPrefixWritesEveryMetricOfThePrefixAndCallsNoOther(t *testing.T) {
+	t.Parallel()
 	r := New()
 	r.NewCounter("envoy_test_total", "Calls the test counts").Inc([2]string{"kind", "a"})
 	r.NewHistogram("envoy_test_seconds", "Waits the test times", []float64{1}).Observe(0.5)

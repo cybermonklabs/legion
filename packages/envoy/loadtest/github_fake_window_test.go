@@ -16,6 +16,7 @@ const mintClass = "POST /app/installations/{installation}/access_tokens"
 // the budgets hold what the fake was asked in the window alone: a token mint before the window
 // is in both reads, and one inside it in the second alone.
 func TestTheRunReadsTheFakesCountsAtTheWindowsStartAndEnd(t *testing.T) {
+	t.Parallel()
 	fake, err := githubfake.New(githubfake.Options{Repositories: []string{"acme/widgets"}, Latency: githubfake.LatencyNone})
 	if err != nil {
 		t.Fatal(err)

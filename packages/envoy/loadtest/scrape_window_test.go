@@ -15,6 +15,7 @@ func noWindowStart() (time.Time, bool) { return time.Time{}, false }
 // count the window starts from, and the newest of all; it cuts the warm-up's earlier scrapes and the
 // window's interior ones to what every scrape needs, dropping their buckets.
 func TestTheScraperKeepsWholeTheNewestScrapeAtOrBeforeTheWindowsStart(t *testing.T) {
+	t.Parallel()
 	s := newProcessScraper(nil, nil, func() (time.Time, bool) { return winStart, true })
 	const addr = "10.0.0.1:8080"
 	for i := range 5 {
@@ -36,6 +37,7 @@ func TestTheScraperKeepsWholeTheNewestScrapeAtOrBeforeTheWindowsStart(t *testing
 // count for nothing; one whose newest such scrape is three intervals old, or that has none, leaves
 // the window unmeasured.
 func TestTheWindowCountsFromTheLastScrapeAtOrBeforeItsStart(t *testing.T) {
+	t.Parallel()
 	scrape := func(offset time.Duration, n int) processScrape {
 		series := map[string]float64{}
 		httpObs(series, "GET", "/api/v1/issues/{key}", "2xx", slices.Repeat([]float64{0.1}, n)...)
@@ -61,6 +63,7 @@ func TestTheWindowCountsFromTheLastScrapeAtOrBeforeItsStart(t *testing.T) {
 // the address recorded when its log was first followed) still gets a record, which judge-input reads
 // as one process of that pod.
 func TestTheScraperWritesEachPodByNameAndAPodItNeverScraped(t *testing.T) {
+	t.Parallel()
 	const addr, gone = "10.0.0.1:8080", "10.0.0.9:8080"
 	s := newProcessScraper(nil, nil, noWindowStart)
 	s.seen[addr], s.order = true, []string{addr}
@@ -89,6 +92,7 @@ func TestTheScraperWritesEachPodByNameAndAPodItNeverScraped(t *testing.T) {
 // given its address are two records, each with its own scrapes, split at the later pod's start,
 // and its own final log and edges, so neither pod's final log is lost.
 func TestAnAddressTwoPodsHeldInTurnGivesEachPodItsScrapes(t *testing.T) {
+	t.Parallel()
 	const addr = "10.0.0.1:8080"
 	s := newProcessScraper(nil, nil, func() (time.Time, bool) { return winStart, true })
 	s.seen[addr], s.order = true, []string{addr}

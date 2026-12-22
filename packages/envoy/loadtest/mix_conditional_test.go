@@ -10,6 +10,7 @@ import (
 // daemon's Dispatch client send none, so an agent's or an anonymous caller's repeated read is
 // unconditional and reads its rows as production's does.
 func TestOnlyAPersonsGetIsConditional(t *testing.T) {
+	t.Parallel()
 	s := mixTestSetup(t, mixReplayOptions{})
 	d := newMixDrawer(s, s.sessionIDs(), 0, nil)
 	r := rand.New(rand.NewPCG(1, 1))

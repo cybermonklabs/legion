@@ -70,6 +70,7 @@ func leftOutWhy(s *mixSetup, name string) string {
 // repository's deploys, an issue's resolve, the bodies of named handoffs, a document's changes,
 // the references of /api/v2) each go out naming that subject, and none is refused.
 func TestAReadWhoseSubjectIsInItsQuerySendsIt(t *testing.T) {
+	t.Parallel()
 	subjects := map[string]string{
 		"GET /api/v1/reference-targets":            "ref",
 		"GET /api/v1/deploys":                      "repo",
@@ -111,6 +112,7 @@ func TestAReadWhoseSubjectIsInItsQuerySendsIt(t *testing.T) {
 // it multiplies (an ask) as one of its replicas, and an id of a table the copy leaves out (a
 // definition) is left out by name, not sent.
 func TestAnIDTheCopyKeepsOnceIsSentAsItself(t *testing.T) {
+	t.Parallel()
 	const broadcast, run, ask, definition = "6b0c1a1e-1f2a-4c55-9b6d-1a2b3c4d5e6f", "123456789", "2f6d4a90-77aa-4c1b-8c3e-0a1b2c3d4e5f", "0d1e2f3a-4b5c-4d6e-8f70-1a2b3c4d5e6f"
 	spread := func(key string) []mixKeySpread {
 		return []mixKeySpread{{Hole: "id", Top: []mixKeyWeight{{Key: key, Weight: 1}}, Distinct: 1}}
@@ -163,6 +165,7 @@ func TestAnIDTheCopyKeepsOnceIsSentAsItself(t *testing.T) {
 // a route's requests to another is not judged on the route it emptied: judge-input reads the
 // families and the routes over 1,000 a day from the run's planned entries, not from the saved mix.
 func TestTheJudgeJudgesTheRoutesTheRunPlanned(t *testing.T) {
+	t.Parallel()
 	s := mixTestSetup(t, mixReplayOptions{changes: []string{
 		"add GET /api/v2/issues/{key}?exclude=artifacts like GET /api/v1/issues/{key} share=0.1",
 		"move 1.0 GET /api/v1/issues/{key}/references -> GET /api/v1/issues/{key}",
@@ -286,6 +289,7 @@ func readRoute(method, route string, perDay float64, keys ...mixKeySpread) mixRo
 // the handoffs a read names are those of the seed's own issues, and a copy of production refuses
 // the read.
 func TestTheRunSendsTheReadsWhoseQueryNamesTheCopysItems(t *testing.T) {
+	t.Parallel()
 	database, _, keys := copyWithIssues(t, 3)
 	ctx := context.Background()
 	handoffs := map[string][]string{}
@@ -390,6 +394,7 @@ func TestTheRunSendsTheReadsWhoseQueryNamesTheCopysItems(t *testing.T) {
 }
 
 func TestAPlanOrAStepIsWrittenUnderItsOwnIssue(t *testing.T) {
+	t.Parallel()
 	database, handler, keys := copyWithIssues(t, 3)
 	ctx := context.Background()
 	daemon := model.Actor{Kind: "session", ID: "legion-daemon:ACME"}
@@ -522,6 +527,7 @@ func TestAPlanOrAStepIsWrittenUnderItsOwnIssue(t *testing.T) {
 // its uploads are the seed's own, those of copy.json's write-target window, moved forward by the
 // copy's time shift as the copy moved every time, and the run's record says so.
 func TestAnUploadOfTheMixIsStoredAtASizeOfTheDaysUploads(t *testing.T) {
+	t.Parallel()
 	database, handler, keys := copyWithIssues(t, 1)
 	ctx := context.Background()
 	const route, daySize = "/api/v1/issues/{key}/artifacts", 4321
@@ -619,6 +625,7 @@ func seedTestDatabase(t *testing.T) (*store.Store, http.Handler, time.Time, time
 // seedWorkEvery, holds two phases' handoffs, a step run and a retro run of the daemon, each a
 // record of the issue as the replay's pools read one (mixUUIDTables), and an uploaded file.
 func TestTheSeedHoldsWhatTheMixsLegionHandoffAndUploadRoutesName(t *testing.T) {
+	t.Parallel()
 	database, _, _, _ := seedTestDatabase(t)
 	ctx := context.Background()
 	issuesOf := func(q string) []string {
@@ -670,6 +677,7 @@ func TestTheSeedHoldsWhatTheMixsLegionHandoffAndUploadRoutesName(t *testing.T) {
 // each answered 2xx. Taken for a copy of production, the same database holds the mix to its day
 // and its issues, and refuses the uploads and the handoffs read.
 func TestACopyOfTheSeedSendsTheMixsLegionHandoffAndUploadRoutes(t *testing.T) {
+	t.Parallel()
 	database, handler, start, end := seedTestDatabase(t)
 	ctx := context.Background()
 	rec, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{Multiple: 2, PrivateProjects: []string{}, SkipMigrate: true,
@@ -778,6 +786,7 @@ func TestACopyOfTheSeedSendsTheMixsLegionHandoffAndUploadRoutes(t *testing.T) {
 // whatever the mix kept of those holes: the placeholders the redactor wrote for its block ids,
 // which the route never sends, do not leave it out.
 func TestABlockRouteGoesOutWhateverTheMixRedactedOfItsHoles(t *testing.T) {
+	t.Parallel()
 	placeholder := newRedactor(false).hole("block_id", "intro paragraph")
 	const name = "GET /api/v1/artifacts/{id}/blocks/{block_id}"
 	doc := serverRoutesMix([]dispatchapi.MountedRoute{{Method: http.MethodGet, Pattern: "/api/v1/artifacts/{id}/blocks/{block_id}"}}, 2*mixRefuseAbove)
@@ -799,6 +808,7 @@ func TestABlockRouteGoesOutWhateverTheMixRedactedOfItsHoles(t *testing.T) {
 // spread's rest reads its table's ids, and a hole correlate fills with an item of the copy (a
 // block and its document) or whose spread has no rest reads none.
 func TestTheStepReadsOnlyTheIDPoolsADrawUses(t *testing.T) {
+	t.Parallel()
 	doc := serverRoutesMix([]dispatchapi.MountedRoute{
 		{Method: http.MethodGet, Pattern: "/api/v1/artifacts/{id}/blocks/{block_id}"},
 		{Method: http.MethodGet, Pattern: "/api/v1/asks/{id}"},
@@ -824,6 +834,7 @@ func TestTheStepReadsOnlyTheIDPoolsADrawUses(t *testing.T) {
 // The replay finds again each placeholder the redactor writes for a wildcard's value that is no
 // key, id or number, and takes for one no key the redactor keeps.
 func TestTheReplayKnowsEachPlaceholderTheRedactorWrites(t *testing.T) {
+	t.Parallel()
 	red := newRedactor(false)
 	const route = "/api/v1/issues/{key}/artifacts/{slug}"
 	for _, slug := range []string{"design notes", "spec", "a-b-7"} {
@@ -844,6 +855,7 @@ func TestTheReplayKnowsEachPlaceholderTheRedactorWrites(t *testing.T) {
 // Every placeholder of each read's query template is a draw the replay fills (mixQueryDraws), and
 // a replay of every read of a template sends none of them unfilled.
 func TestEveryPlaceholderOfAReadsQueryIsADrawTheReplayFills(t *testing.T) {
+	t.Parallel()
 	placeholder := regexp.MustCompile(`\{[^{}]*\}`)
 	var routes []dispatchapi.MountedRoute
 	for _, mount := range sortedKeys(mixReadQueries) {

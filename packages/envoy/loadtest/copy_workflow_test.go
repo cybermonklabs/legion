@@ -13,6 +13,7 @@ import (
 )
 
 func TestEachReplicaReadsItsOwnWorkflowPlanAndRatedRun(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	writeSmallCopySource(t, database, "WFC", 1)

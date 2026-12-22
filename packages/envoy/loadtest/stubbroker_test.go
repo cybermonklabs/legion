@@ -272,6 +272,7 @@ func (pkg goPackage) requestTarget(expr ast.Expr) (route string, toBroker, ok bo
 // check call, read from their code, is one the stand-in answers in JSON, as the broker does, never
 // the mux's plain 404; and the stand-in serves no route Dispatch does not call.
 func TestStubBrokerServesEveryRouteDispatchCalls(t *testing.T) {
+	t.Parallel()
 	called := map[string]string{}
 	for method, routes := range brokerClientRoutes(t) {
 		for route := range routes {
@@ -298,7 +299,7 @@ func TestStubBrokerServesEveryRouteDispatchCalls(t *testing.T) {
 		}
 		request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		request.Header.Set("Authorization", "Bearer dispatch-account")
-		response, err := http.DefaultClient.Do(request)
+		response, err := server.Client().Do(request)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -446,6 +447,7 @@ func apiClientReach(t *testing.T, field, typeName string, clientMethods map[stri
 // code, and nothing else, each with a broker route that handler calls; so a sample's line of that
 // route times an answer of a broker route it calls.
 func TestStubBrokerDrawsEachDispatchRouteFromTheBrokerRouteItCalls(t *testing.T) {
+	t.Parallel()
 	reach := apiClientReach(t, "AgentSecrets", "cipher.Client", brokerClientRoutes(t))
 	derived := map[string]map[string]bool{}
 	for route, decl := range serverDeclarations(t) {
@@ -477,6 +479,8 @@ func TestStubBrokerDrawsEachDispatchRouteFromTheBrokerRouteItCalls(t *testing.T)
 // record and a machine-login lookup as the broker's refusal it relays, and the metadata; the
 // introspection answers what -introspections names; and a client presenting another bearer is
 // refused, each refusal counted.
+//
+//nolint:paralleltest // it sends on http.DefaultTransport (Dispatch's broker client, cipher.New), whose idle connections another test's httptest.Server.Close closes.
 func TestDispatchsBrokerClientTakesTheStandInsAnswers(t *testing.T) {
 	dir := t.TempDir()
 	tokenFile, introspections := filepath.Join(dir, "token"), filepath.Join(dir, "introspections.json")
@@ -599,6 +603,7 @@ func brokerRequestLine(at, method, route string, status, elapsed, db, dbWait, ro
 // a line of a route that calls no broker, one answered with no 2xx, and one of another day are
 // refused by number.
 func TestStubBrokerDrawsItsAnswerTimesFromTheDaysRequestLines(t *testing.T) {
+	t.Parallel()
 	day := "2026-11-30"
 	sample := writeStubSample(t, day, "a test",
 		brokerRequestLine("2026-11-30T10:00:00Z", "GET", "/api/v1/credential-requests", 200, 156, 2, 76, 0),
@@ -622,7 +627,7 @@ func TestStubBrokerDrawsItsAnswerTimesFromTheDaysRequestLines(t *testing.T) {
 		request, _ := http.NewRequest(http.MethodGet, server.URL+route, nil)
 		request.Header.Set("Authorization", "Bearer dispatch-account")
 		started := time.Now()
-		response, err := http.DefaultClient.Do(request)
+		response, err := server.Client().Do(request)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -665,6 +670,7 @@ type brokerCalls struct {
 // brokerCallsFile counts, so the copy sets the broker's settings to the stand-in, and each route
 // of the day's calls is one stubBrokerDispatchRoutes times.
 func TestTheBrokerStandInStandsForTheDaysBrokerCalls(t *testing.T) {
+	t.Parallel()
 	raw, err := os.ReadFile(brokerCallsFile)
 	if err != nil {
 		t.Fatal(err)

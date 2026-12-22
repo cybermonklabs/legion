@@ -135,6 +135,7 @@ func putMergesE2ESettings(t *testing.T, base string) {
 	}
 }
 
+//nolint:paralleltest // it sends on http.DefaultTransport (http.Get, http.DefaultClient, shortClient in scrapeEnvoyMetrics), whose idle connections another test's httptest.Server.Close closes.
 func TestTheMergesDriverMovesTheHubsSeries(t *testing.T) {
 	database := storetest.Open(t)
 	_, natsURL := testnats.Start(t)

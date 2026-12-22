@@ -24,6 +24,7 @@ import (
 // order. The example routes of the baseline's family table are each in their family, the two
 // websockets among them, with GET and POST of one pattern told apart by their kind.
 func TestEveryMountedRouteHasOneFamily(t *testing.T) {
+	t.Parallel()
 	rows := map[string][]routeFamily{}
 	for _, group := range familyTable {
 		for _, route := range group.routes {
@@ -140,6 +141,7 @@ func isWorkload(route dispatchapi.MountedRoute) bool {
 // server declares a hook is no workload, and a mount whose path holds /_test that the server
 // declares no hook is one.
 func TestATestHookIsTheServersDeclarationNotItsPath(t *testing.T) {
+	t.Parallel()
 	hooks := 0
 	for _, route := range dispatchapi.DeclaredRoutes() {
 		if !route.TestHook() {

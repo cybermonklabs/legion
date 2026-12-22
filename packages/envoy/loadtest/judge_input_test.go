@@ -117,6 +117,7 @@ func readAssembledInput(t *testing.T, dir string) judgeInputJSON {
 // TestJudgeInputAssemblesEveryField: the assembled input of a fixture step holds each field the
 // judge reads, each from its own file.
 func TestJudgeInputAssemblesEveryField(t *testing.T) {
+	t.Parallel()
 	j := readAssembledInput(t, judgeInputFixture(t))
 
 	if j.Window.Unmeasured {
@@ -222,6 +223,7 @@ func writeClusterBuild(t *testing.T, dir, buildCommit string, start, end []map[s
 // missing, the run keeps the digest and names no commit; pods that ran two images, and listings
 // that name no image a Dispatch pod ran, give neither; each says why.
 func TestJudgeInputNamesTheCommitOfTheImageTheDispatchPodsRan(t *testing.T) {
+	t.Parallel()
 	ref := func(digest string) string { return "ghcr.io/example/envoy@" + digest }
 	start := []map[string]any{
 		podOfImage("dispatch-a", "dispatch", digestRan, ""),
@@ -287,6 +289,7 @@ func TestJudgeInputNamesTheCommitOfTheImageTheDispatchPodsRan(t *testing.T) {
 // request lines; nothing writes dispatch-requests.log. Seen failing first: head read only
 // dispatch-requests.log, so request_line_p95 was empty.
 func TestJudgeInputReadsRequestLinesFromPodLogs(t *testing.T) {
+	t.Parallel()
 	j := readAssembledInput(t, judgeInputFixture(t))
 	if _, has := j.RequestLineP95[familyIssueRead]; !has {
 		t.Errorf("request_line_p95 = %+v, want an issue-read p95 read from the pod logs", j.RequestLineP95)
@@ -301,6 +304,7 @@ func TestJudgeInputReadsRequestLinesFromPodLogs(t *testing.T) {
 // one a pod killed mid-write cut short among them, naming its log and its line's position and time,
 // while every other reading of the logs stands.
 func TestJudgeInputReadsTheCompactionSweepsPassesInTheWindow(t *testing.T) {
+	t.Parallel()
 	const sweep = `level=INFO msg="dispatch: document compaction sweep" candidates=%d compacted=%d rows_deleted=%d left_to_queue=%d forgotten=%d`
 	withSweeps := func(t *testing.T, logs map[string][]string) string {
 		t.Helper()
@@ -409,6 +413,7 @@ func TestJudgeInputReadsTheCompactionSweepsPassesInTheWindow(t *testing.T) {
 // TestTheSweepReadingReadsTheLineTheServersSweepLogs: the line judge-input reads each pass of the
 // compaction sweep from is the one the server's pass logs, with the message and counts it names.
 func TestTheSweepReadingReadsTheLineTheServersSweepLogs(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join("..", "internal", "dispatch", "docs", "compaction_sweep.go")
 	file, err := gosource.ParseFile(token.NewFileSet(), path, nil)
 	if err != nil {
@@ -453,6 +458,7 @@ func TestTheSweepReadingReadsTheLineTheServersSweepLogs(t *testing.T) {
 
 // TestJudgeInputNamesAMissingFile: a step missing one file it needs is refused by that file's name.
 func TestJudgeInputNamesAMissingFile(t *testing.T) {
+	t.Parallel()
 	for missing, want := range map[string]string{
 		judgeProcessesFile:    judgeProcessesFile,
 		"meta.json":           "meta.json",
@@ -477,6 +483,7 @@ func TestJudgeInputNamesAMissingFile(t *testing.T) {
 // request_line_p95 from judge-input.json, which judge-input wrote from the pods' logs, so the Job
 // need not ship those logs.
 func TestReadJudgeInputReadsTheWrittenRequestLineP95(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	j := judgeInputJSON{
 		Window:         windowSeries{Delta: map[string]float64{}},
@@ -500,6 +507,7 @@ func TestReadJudgeInputReadsTheWrittenRequestLineP95(t *testing.T) {
 // to, and the judge then judges the results family; a plan of neither route, or one whose change
 // moved all of the results route away, is not marked.
 func TestJudgeInputMarksAMixThatHoldsAResultsRoute(t *testing.T) {
+	t.Parallel()
 	if j := readAssembledInput(t, judgeInputFixture(t)); j.ResultsMix {
 		t.Error("a mix of the issue read alone is marked as holding a results route")
 	}
@@ -559,6 +567,7 @@ func writeJudgeStepJSON(t *testing.T, dir, name string, v any) {
 // through judge-input.json with the measured window, and its budgets are judged over that window;
 // a step without the file holds no fake, and so no budget line.
 func TestJudgeInputCarriesTheGitHubFakesCountsToTheJudge(t *testing.T) {
+	t.Parallel()
 	dir := judgeInputFixture(t)
 	fake := githubFakeWindow{URL: "http://github-fake:9022", From: budgetCounts(0, 0, 0, 0, 0, 0), To: budgetCounts(1800, 0, 0, 0, 0, 0)}
 	b, err := json.Marshal(fake)
@@ -604,6 +613,7 @@ func TestJudgeInputCarriesTheGitHubFakesCountsToTheJudge(t *testing.T) {
 // with the reason it has none, naming the file it lacks. A stand-in whose answer time is unreadable
 // has an unmeasured line, without losing the other sections.
 func TestJudgeInputCarriesTheCopysSectionsIntoTheReport(t *testing.T) {
+	t.Parallel()
 	dir := judgeInputFixture(t)
 	write := func(name string, v any) {
 		b, err := json.Marshal(v)
@@ -733,6 +743,7 @@ func TestJudgeInputCarriesTheCopysSectionsIntoTheReport(t *testing.T) {
 // counter drops partway, a container that restarted at the same address; readEnvoyProcesses reads it
 // as two processes, not one summed process. Seen failing first: head returned one process.
 func TestReadEnvoyProcessesSplitsARestartAtOneAddress(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	scrape := func(count int) processScrape {
 		d := map[string]float64{}
@@ -760,6 +771,7 @@ func TestReadEnvoyProcessesSplitsARestartAtOneAddress(t *testing.T) {
 // the old 16 MiB bufio.Scanner cap is read whole by the json.Decoder. Seen failing first: head
 // returned "bufio.Scanner: token too long".
 func TestReadEnvoyProcessesReadsALineOverTheScannerCap(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	d := map[string]float64{}
 	for k := range 500000 {
@@ -812,6 +824,7 @@ func disturbedPodsSection(t *testing.T, dir string) string {
 // each with its Deployment, node, reason, message, time and place, in time order, and no measure
 // of the run changes for it.
 func TestJudgeInputPlacesEachDisturbedPodInItsStep(t *testing.T) {
+	t.Parallel()
 	dir := judgeInputFixture(t)
 	windowEnd := winStart.Add(30 * time.Minute)
 	writeJudgeStepJSON(t, dir, "meta.json", metaFile{
@@ -891,6 +904,7 @@ func TestJudgeInputPlacesEachDisturbedPodInItsStep(t *testing.T) {
 // at their counts, step 3 at its last write, steps 4 to 6 at the window's start count, step 7 at
 // loadgen run's start, then the warm-up.
 func TestDisturbedPodsBeforeTheWindowNameThePreWindowPhasesStep(t *testing.T) {
+	t.Parallel()
 	ws := winStart
 	spans := stepSpansBefore(metaFile{Start: ws.Add(-30 * time.Second)}, &reportPrewindow{
 		Before: &backgroundFile{At: ws.Add(-100 * time.Minute)}, Drain: &backgroundFile{At: ws.Add(-80 * time.Minute)},
@@ -920,6 +934,7 @@ func TestDisturbedPodsBeforeTheWindowNameThePreWindowPhasesStep(t *testing.T) {
 // unmeasured, naming the file; a record whose events kubectl refused lists the pods' statuses and
 // says a pod deleted outright is unmeasured, with the refusal; a record of none says none.
 func TestDisturbedPodsSayWhatTheRunCouldNotRead(t *testing.T) {
+	t.Parallel()
 	missing := judgeInputFixture(t)
 	if d := readAssembledInput(t, missing).DisturbedPods; d == nil || !strings.Contains(d.Unmeasured, disturbedPodsFileName) || len(d.Pods) != 0 {
 		t.Errorf("a step without %s read the disturbed pods as %+v, want them unmeasured naming the file", disturbedPodsFileName, d)

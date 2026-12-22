@@ -33,6 +33,7 @@ var manifestHostAliases = regexp.MustCompile(`(?m)^\s+hostAliases:\n\s+- ip: (\S
 // whose port 443 is the issuer URL's and reaches the stand-in; and the runner and the drive, whose
 // people sign in there, name the stand-in at its own port and trust the certificate it writes.
 func TestTheCopySignsPeopleInWithGoogleAtTheStandIn(t *testing.T) {
+	t.Parallel()
 	for _, manifest := range []string{"dispatch.yaml", "dispatch-migrate.yaml"} {
 		values := manifestValues(t, manifest)
 		for _, setting := range copySignInSettings {

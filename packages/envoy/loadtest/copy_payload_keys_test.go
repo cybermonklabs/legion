@@ -326,6 +326,7 @@ func derivedPayloadEventIDKeys(t *testing.T) []string {
 // is neither, with the places that write it, each key that is both, and each classification of a
 // key the code no longer writes.
 func TestEveryPayloadKeyThatHoldsAnEventIDIsMapped(t *testing.T) {
+	t.Parallel()
 	found := payloadKeyCandidates(t)
 	if len(found) == 0 {
 		t.Fatal("the server's code writes no key that names an event or a sequence, so the test reads nothing")

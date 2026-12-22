@@ -87,6 +87,7 @@ func readCopyDecisions(t *testing.T, handler http.Handler, key string) (entries,
 // the issue and its replica, where a value a reader cannot parse leaves its decision out; the
 // reason's words are gone from the copy.
 func TestAPrivateProjectsDecisionsReadTheSameFromTheCopy(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	const reason = "PrivateReason7159Delta would change it"
@@ -217,6 +218,7 @@ func goStringConsts(t *testing.T, dir, prefix, typ string) map[string]string {
 // name (their Attribute constants) is in copyStoreAttributes, as prose or kept with a reason. It
 // fails naming each attribute and kind no class names, and each class that names none.
 func TestEveryAttributeOfAPrivateNodeIsClassified(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	const dispatchDir = "../internal/dispatch"

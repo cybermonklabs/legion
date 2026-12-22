@@ -7,6 +7,7 @@ import "testing"
 // has decremented to 0 by the time the record is built. Seen failing first: record read
 // mr.docOpen.Load(), so doc_sockets.open was the post-cancel value.
 func TestMixRecordReadsTheDocSocketOpenCountCapturedBeforeCancel(t *testing.T) {
+	t.Parallel()
 	mr := &mixRun{setup: &mixSetup{}, counts: map[string]*mixEntryCounts{}, writes: newCollector[mixWrite](1)}
 	mr.docOpen.Store(5) // the live atomic; a real run's would be 0 here, after cancel
 	mr.docs.Open = 3    // the count execute captured before cancel, while the sockets were open
@@ -22,6 +23,7 @@ func TestMixRecordReadsTheDocSocketOpenCountCapturedBeforeCancel(t *testing.T) {
 // first: docRooms ran copyReplicaID on every draw, so a pool id was mapped again to an id no row
 // holds.
 func TestDocRoomsDrawOnlyIdsTheCopyHolds(t *testing.T) {
+	t.Parallel()
 	s := mixTestSetup(t, mixReplayOptions{})
 	s.copy.Multiple = 3
 	valid := map[string]bool{}

@@ -294,6 +294,7 @@ func restoreTestPublicTables(t *testing.T, dsn string) int {
 // empty database: every table holds the source's rows, a masked column its rule's value and no
 // seeded credential, and the database records the dump as the copy's source.
 func TestTheRestoreLoadsADumpOfASeedWithItsMaskedColumnsByTheirRules(t *testing.T) {
+	t.Parallel()
 	snapshot := time.Now().Add(-time.Hour).UTC()
 	dump := writeRestoreTestDump(t, snapshot)
 	target := restoreTestTarget(t)
@@ -353,6 +354,7 @@ func TestTheRestoreLoadsADumpOfASeedWithItsMaskedColumnsByTheirRules(t *testing.
 // pg_textsearch are not trusted extensions, so only a superuser creates them, and the test skips
 // where its login is not one.
 func TestTheRestoreCreatesTheDumpsExtensionsInADatabaseThatHoldsNone(t *testing.T) {
+	t.Parallel()
 	admin, _ := restoreTestServer(t)
 	ctx := context.Background()
 	conn, err := pgx.Connect(ctx, admin)
@@ -398,6 +400,7 @@ func TestTheRestoreCreatesTheDumpsExtensionsInADatabaseThatHoldsNone(t *testing.
 // missingExtensions, which the restore reads before it creates or loads anything, names the
 // extension the target's server does not offer and none of those it offers.
 func TestTheRestoreNamesAnExtensionTheTargetsServerDoesNotOffer(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	conn, err := pgx.Connect(ctx, restoreTestTarget(t))
 	if err != nil {
@@ -441,12 +444,14 @@ func restoreRefusal(t *testing.T, snapshot, runStart time.Time, change func(dir 
 func restoreRecentSnapshot() time.Time { return time.Now().Add(-time.Hour).UTC() }
 
 func TestTheRestoreRefusesAManifestThatLacksAField(t *testing.T) {
+	t.Parallel()
 	restoreRefusal(t, restoreRecentSnapshot(), time.Now().UTC(), func(_ string, m map[string]any) {
 		delete(m["release"].(map[string]any), "last_migration")
 	}, "lacks release.last_migration")
 }
 
 func TestTheRestoreRefusesOtherMaskedColumnsThanTheDecisions(t *testing.T) {
+	t.Parallel()
 	restoreRefusal(t, restoreRecentSnapshot(), time.Now().UTC(), func(_ string, m map[string]any) {
 		m["masked_columns"] = []string{"agent_read_tokens.token_hash", "agent_tokens.token_hash", "github_connections.access_token", "github_connections.refresh_token"}
 	}, "masked columns", "people.refresh_token")
@@ -461,6 +466,7 @@ var restoreTestTableMasks = map[string][]string{
 }
 
 func TestTheRestoreRefusesATablesMaskedColumnsWithoutItsTable(t *testing.T) {
+	t.Parallel()
 	for table, columns := range restoreTestTableMasks {
 		t.Run(table, func(t *testing.T) {
 			restoreRefusal(t, restoreRecentSnapshot(), time.Now().UTC(), func(_ string, m map[string]any) {
@@ -474,6 +480,7 @@ func TestTheRestoreRefusesATablesMaskedColumnsWithoutItsTable(t *testing.T) {
 // masked table's rows and names each of its masked columns is taken, and one that leaves one out,
 // or names them without the rows, is refused.
 func TestTheRestoreWantsATablesMaskedColumnsExactlyWhenTheDumpHoldsItsRows(t *testing.T) {
+	t.Parallel()
 	for table, columns := range restoreTestTableMasks {
 		held := []dumpLoadStep{{Part: "masked-rows/" + table + ".copy", Table: table}}
 		named := append(slices.Clone(restoreMaskedColumns), columns...)
@@ -493,6 +500,7 @@ func TestTheRestoreWantsATablesMaskedColumnsExactlyWhenTheDumpHoldsItsRows(t *te
 // TestTheRestoreRefusesAChangedPartBeforeItLoadsAnything changes a part in a way that still loads,
 // so only the part's check stops the restore.
 func TestTheRestoreRefusesAChangedPartBeforeItLoadsAnything(t *testing.T) {
+	t.Parallel()
 	restoreRefusal(t, restoreRecentSnapshot(), time.Now().UTC(), func(dir string, _ map[string]any) {
 		f, err := os.OpenFile(filepath.Join(dir, "masked-post-data.sql"), os.O_APPEND|os.O_WRONLY, 0)
 		if err != nil {
@@ -508,6 +516,7 @@ func TestTheRestoreRefusesAChangedPartBeforeItLoadsAnything(t *testing.T) {
 }
 
 func TestTheRestoreRefusesASnapshot25HoursBeforeTheRunsStart(t *testing.T) {
+	t.Parallel()
 	snapshot := time.Now().Add(-25 * time.Hour).UTC().Truncate(time.Second)
 	runStart := snapshot.Add(25 * time.Hour)
 	restoreRefusal(t, snapshot, runStart, func(string, map[string]any) {},

@@ -93,6 +93,8 @@ func namingChange(measures []measure, name string) []string {
 // ancestor of the build's commit, each line of the change's route, every statistic of it, and each
 // line of the family and kind and of the family that route is of says the build lacks the change,
 // with its name, link and what it changes; no line of another route or family says anything of it.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (namedChangeRepo, t.Setenv at judge_changes_test.go:29).
 func TestEachLineOfARouteOfANamedChangeTheBuildLacksSaysSo(t *testing.T) {
 	repo, change, _, lacks := namedChangeRepo(t)
 	c := issueCreateChange
@@ -126,6 +128,8 @@ func TestEachLineOfARouteOfANamedChangeTheBuildLacksSaysSo(t *testing.T) {
 
 // TestNoLineSaysAnythingOfANamedChangeTheBuildHolds: where git finds the change's commit an
 // ancestor of the build's commit, the build holds the change and no line names it.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (namedChangeRepo, t.Setenv at judge_changes_test.go:29).
 func TestNoLineSaysAnythingOfANamedChangeTheBuildHolds(t *testing.T) {
 	repo, change, holds, _ := namedChangeRepo(t)
 	c := issueCreateChange
@@ -148,6 +152,8 @@ func TestNoLineSaysAnythingOfANamedChangeTheBuildHolds(t *testing.T) {
 // directory that is no repository and a run that names no build commit each refuse the named
 // changes, naming the entry and, where git ran, git's own words, and where the run says why it
 // names no commit, that; never reading the change as held or lacked.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (namedChangeRepo, t.Setenv at judge_changes_test.go:29).
 func TestANamedChangeWhoseAncestryGitCannotTellIsRefused(t *testing.T) {
 	repo, change, holds, _ := namedChangeRepo(t)
 	const unread = "images.json names no build of sha256:aa, the image the Dispatch pods ran"
@@ -180,6 +186,7 @@ func TestANamedChangeWhoseAncestryGitCannotTellIsRefused(t *testing.T) {
 // route that is not a method and a pattern is refused, naming the entry, and so is a file that is
 // not a list of entries; a whole entry reads as written.
 func TestANamedChangesFileWithAnIncompleteEntryIsRefused(t *testing.T) {
+	t.Parallel()
 	whole := `{"name": "example/dispatch#1", "link": "https://example.com/dispatch/pull/1", "commit": "abc", "summary": "adds a trigger.", "routes": ["POST /api/v1/issues"]}`
 	for _, c := range []struct{ name, text, want string }{
 		{"no commit", `[{"name": "example/dispatch#1", "link": "l", "summary": "s", "routes": ["POST /api/v1/issues"]}]`, "example/dispatch#1"},
@@ -212,6 +219,8 @@ func TestANamedChangesFileWithAnIncompleteEntryIsRefused(t *testing.T) {
 // that the build lacks it, and REPORT.md's line of its route gives the reason while the line of
 // another route gives none. A change commit git does not know ends the judge with its input
 // status, naming the change and git's words, and writes no report.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (namedChangeRepo, t.Setenv at judge_changes_test.go:29).
 func TestLoadgenJudgeNamesEachNamedChangeAndLabelsItsLinesOnREPORTmd(t *testing.T) {
 	repo, change, _, lacks := namedChangeRepo(t)
 	in := namedChangeWindow()
@@ -288,6 +297,8 @@ func TestLoadgenJudgeNamesEachNamedChangeAndLabelsItsLinesOnREPORTmd(t *testing.
 // judges the change against that commit, and report.json's run names the commit and the image's
 // digest. Where images.json names no build of that image, the judge refuses the change, naming the
 // image, and writes no report.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (namedChangeRepo, t.Setenv at judge_changes_test.go:29).
 func TestLoadgenJudgeReadsNamedChangesAgainstTheImageTheDispatchPodsRan(t *testing.T) {
 	repo, change, _, lacks := namedChangeRepo(t)
 	c := issueCreateChange
@@ -341,6 +352,8 @@ func TestLoadgenJudgeReadsNamedChangesAgainstTheImageTheDispatchPodsRan(t *testi
 // the judge's family measures, so the family of a route of a change the build lacks says so in the
 // Sizing section, and no other family does; the section names each change, its commit, the build's
 // commit and whether the build holds it.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (namedChangeRepo, t.Setenv at judge_changes_test.go:29).
 func TestTheSizingSaysWhichNamedChangesItsFamiliesLack(t *testing.T) {
 	repo, change, _, lacks := namedChangeRepo(t)
 	in := sizingRunInput()

@@ -25,6 +25,7 @@ import (
 // before they write their certificate, so a stand-in that cannot bind leaves no certificate for
 // cluster.sh's wait to find, and that wait never passes a stand-in that does not serve.
 func TestAStandInThatCannotTakeItsPortWritesNoCertificate(t *testing.T) {
+	t.Parallel()
 	taken, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -51,13 +52,14 @@ func TestAStandInThatCannotTakeItsPortWritesNoCertificate(t *testing.T) {
 // stand-ins.json key, logs each refusal, and answers the counts at standInServedRoute, every key it
 // serves named even before it has served one; the count route is no answer of its own.
 func TestEachStandInCountsWhatItServed(t *testing.T) {
+	t.Parallel()
 	var logged bytes.Buffer
 	broker := &stubBroker{token: "dispatch-account", latency: time.Millisecond, lg: log.New(&logged, "", 0)}
 	server := httptest.NewServer(broker.handler())
 	t.Cleanup(server.Close)
 	served := func() map[string]standInServed {
 		t.Helper()
-		response, err := http.Get(server.URL + standInServedRoute)
+		response, err := server.Client().Get(server.URL + standInServedRoute)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -74,7 +76,7 @@ func TestEachStandInCountsWhatItServed(t *testing.T) {
 	call := func(token string) {
 		request, _ := http.NewRequest(http.MethodGet, server.URL+"/v1/pending?approver=ada", nil)
 		request.Header.Set("Authorization", "Bearer "+token)
-		response, err := http.DefaultClient.Do(request)
+		response, err := server.Client().Do(request)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -95,6 +97,7 @@ func TestEachStandInCountsWhatItServed(t *testing.T) {
 // so a client that has read an answer reads counts that hold it, even while the handler still runs
 // past its last byte.
 func TestAStandInCountsAnAnswerBeforeItsClientHasIt(t *testing.T) {
+	t.Parallel()
 	release := make(chan struct{})
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte("an answer"))
@@ -104,7 +107,7 @@ func TestAStandInCountsAnAnswerBeforeItsClientHasIt(t *testing.T) {
 	server := httptest.NewServer(countStandIn(handler, log.New(io.Discard, "", 0), func(*http.Request) string { return "k" }, "k"))
 	t.Cleanup(server.Close)
 	t.Cleanup(func() { close(release) })
-	response, err := http.Get(server.URL + "/answer")
+	response, err := server.Client().Get(server.URL + "/answer")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,15 +116,16 @@ func TestAStandInCountsAnAnswerBeforeItsClientHasIt(t *testing.T) {
 	if _, err := io.ReadFull(response.Body, body); err != nil || string(body) != "an answer" {
 		t.Fatalf("read %q, %v; want the answer", body, err)
 	}
-	if got := standInServedAt(t, server.URL)["k"]; got != (standInServed{Alive: true, Answered: 1}) {
+	if got := standInServedAt(t, server)["k"]; got != (standInServed{Alive: true, Answered: 1}) {
 		t.Errorf("after the client read the answer, the stand-in answers %+v, want the answer counted", got)
 	}
 }
 
-// standInServedAt is what the stand-in at url answers on its served route.
-func standInServedAt(t *testing.T, url string) map[string]standInServed {
+// standInServedAt is what the stand-in behind server answers on its served route, asked through
+// server's own client.
+func standInServedAt(t *testing.T, server *httptest.Server) map[string]standInServed {
 	t.Helper()
-	response, err := http.Get(url + standInServedRoute)
+	response, err := server.Client().Get(server.URL + standInServedRoute)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,6 +143,7 @@ func standInServedAt(t *testing.T, url string) map[string]standInServed {
 // is the service's own answer (standInAnswer) counts as an answer, and any other as a refusal, and a
 // call counted under another key (standInCountAs) counts there.
 func TestAStandInCountsACallItsCallerLeftAsAbandoned(t *testing.T) {
+	t.Parallel()
 	var logged lockedBuffer
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -167,7 +172,7 @@ func TestAStandInCountsACallItsCallerLeftAsAbandoned(t *testing.T) {
 		if after == nil {
 			time.AfterFunc(50*time.Millisecond, cancel)
 		}
-		response, err := http.DefaultClient.Do(request)
+		response, err := server.Client().Do(request)
 		if err == nil {
 			if after != nil {
 				after(response)
@@ -185,7 +190,7 @@ func TestAStandInCountsACallItsCallerLeftAsAbandoned(t *testing.T) {
 		}
 	})
 	for _, path := range []string{"/empty", "/service", "/refuse", "/other"} {
-		response, err := http.Get(server.URL + path)
+		response, err := server.Client().Get(server.URL + path)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -193,7 +198,7 @@ func TestAStandInCountsACallItsCallerLeftAsAbandoned(t *testing.T) {
 	}
 	want := map[string]standInServed{"k": {Alive: true, Answered: 1, Refused: 1, Abandoned: 3}, "other": {Alive: true, Answered: 1}}
 	deadline := time.Now().Add(5 * time.Second)
-	for got := standInServedAt(t, server.URL); !maps.Equal(got, want); got = standInServedAt(t, server.URL) {
+	for got := standInServedAt(t, server); !maps.Equal(got, want); got = standInServedAt(t, server) {
 		if time.Now().After(deadline) {
 			t.Fatalf("the stand-in served %+v, want %+v: the waited, streamed and empty calls abandoned, the service's 404 answered, the other 404 refused", got, want)
 		}
@@ -208,6 +213,7 @@ func TestAStandInCountsACallItsCallerLeftAsAbandoned(t *testing.T) {
 // on the copy, and so is a sample whose p50 is no time; a sample of answers under a millisecond
 // keeps their times, so a positive time never reads as 0.
 func TestAStandInRefusesATimeOfNothing(t *testing.T) {
+	t.Parallel()
 	tokenFile := filepath.Join(t.TempDir(), "token")
 	if err := os.WriteFile(tokenFile, []byte("t\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -250,6 +256,7 @@ func TestAStandInRefusesATimeOfNothing(t *testing.T) {
 // record lacks the day, are the fallback's reason, and neither -no-record nor -latency is taken beside
 // a sample.
 func TestAStandInFallsBackOnTheWordsOfAMissingRecord(t *testing.T) {
+	t.Parallel()
 	opts, err := stubMergeWindowArgs([]string{"-no-record", "the worker's log holds no line of 2026-11-30", "-latency", "2s"})
 	if err != nil {
 		t.Fatal(err)
@@ -268,6 +275,7 @@ func TestAStandInFallsBackOnTheWordsOfAMissingRecord(t *testing.T) {
 // refuses one logged at 2026-11-30T03:00Z, and its answer time states the window; a window that is
 // not one day starting on the sample's day, or half a window, is refused.
 func TestAStandInReadsTheNamedDaysWindow(t *testing.T) {
+	t.Parallel()
 	line := func(at string) map[string]any {
 		return map[string]any{"time": at, "message": "merge window: answered conflict questions", "duration": "1s"}
 	}
@@ -309,6 +317,7 @@ func TestAStandInReadsTheNamedDaysWindow(t *testing.T) {
 // TestAStandInRefusesASampleOverWhatAConfigMapCarries: a sample over 1 MiB, which no ConfigMap can
 // carry into the run, is refused by the stand-in itself, before it is read.
 func TestAStandInRefusesASampleOverWhatAConfigMapCarries(t *testing.T) {
+	t.Parallel()
 	line := map[string]any{"time": "2026-12-01T10:00:00Z", "message": "merge window: answered conflict questions", "duration": "1s"}
 	lines := make([]any, stubSampleLimit/80)
 	for i := range lines {
@@ -341,6 +350,7 @@ func keepSampleLine(t *testing.T, line string, read []string) string {
 // field it does not read, naming the line and the field, so no sample carries production's callers,
 // addresses, peers or user agents into the copy's ConfigMap or runner.
 func TestAStandInsSampleHoldsOnlyTheFieldsItReads(t *testing.T) {
+	t.Parallel()
 	const day, at = "2026-11-30", "2026-11-30T10:00:00Z"
 	tokenFile := filepath.Join(t.TempDir(), "token")
 	if err := os.WriteFile(tokenFile, []byte("t"), 0o600); err != nil {

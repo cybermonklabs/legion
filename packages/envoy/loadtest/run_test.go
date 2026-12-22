@@ -301,6 +301,7 @@ func twoPopulationStep(t *testing.T, sf seedFile, ls *loopSeed) (*step, runConfi
 // and none of -event-mix's: every write it plans is a kind -loop-event-mix draws, and it plans
 // each of them.
 func TestLoopOnlyStepDrawsLoopEventMix(t *testing.T) {
+	t.Parallel()
 	ls := loopTestSeed(t)
 	mix, err := parseEventMix(defaultEventMix)
 	if err != nil {
@@ -347,6 +348,7 @@ func TestLoopOnlyStepDrawsLoopEventMix(t *testing.T) {
 // -event-mix; and a step that drives both records the baseline's, -event-mix, each population's
 // own being under populations.
 func TestSummaryConfigRecordsTheMixTheStepDrew(t *testing.T) {
+	t.Parallel()
 	sf, ls := planFixtureSeed(8), loopTestSeed(t)
 	mix, err := parseEventMix(defaultEventMix)
 	if err != nil {
@@ -394,6 +396,7 @@ func TestSummaryConfigRecordsTheMixTheStepDrew(t *testing.T) {
 // newProbe's own timeout rather than a client that never times out and could hold the step open on
 // one unanswered read. Seen failing first: the hook passed &http.Client{}, with no timeout.
 func TestStartAccessProbeGivesTheProbeATimeout(t *testing.T) {
+	t.Parallel()
 	st := &step{
 		cfg: runConfig{probe: string(probeModeOne), ep: endpoints{dispatch: "http://127.0.0.1:0"}, out: t.TempDir()},
 		lg:  newLogger("test"),
@@ -416,6 +419,7 @@ func TestStartAccessProbeGivesTheProbeATimeout(t *testing.T) {
 // neither; a write outside the window counts nowhere, and a request begun a moment after the
 // window's end counts in its last, shorter minute.
 func TestMinuteFailuresCountsEachRequestInTheMinuteItBegan(t *testing.T) {
+	t.Parallel()
 	ws := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 	we := ws.Add(150 * time.Second)
 	at := func(d time.Duration) int64 { return ws.Add(d).UnixNano() }

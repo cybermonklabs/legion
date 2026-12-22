@@ -15,6 +15,7 @@ import (
 // transaction reads (pg_stat_xact_user_tables) are at most twice the rows the table holds, one
 // pass over its rows, however many pages of rewritten texts the remap writes.
 func TestTheRemapReadsEachSourceRowOnce(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	writeSmallCopySource(t, database, "RMP", 2)

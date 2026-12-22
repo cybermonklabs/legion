@@ -72,8 +72,9 @@ func agentGet(handler http.Handler, target string) *httptest.ResponseRecorder {
 // DISPATCH_TEST_ROUTE_DELAY delays its route alone, inside the time the request series records:
 // the hooked GET /api/v1/whoami is observed at no less than its delay, and GET /api/v1/projects,
 // served by the same router, well under it.
+//
+//nolint:paralleltest // it holds GET /api/v1/projects under the hook's 1 s delay, a wall-clock bound the load of tests running beside it could use up.
 func TestTheRouteDelayHookDelaysOnlyItsRoute(t *testing.T) {
-	t.Parallel()
 	const delay = time.Second
 	handler, registry := observedRouter(t, map[string]string{
 		"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_ROUTE_DELAY": "GET /api/v1/whoami=" + delay.String(),
@@ -329,7 +330,7 @@ func TestTheFinalLineHoldsARequestThatEndsAfterSIGTERM(t *testing.T) {
 	})
 	answered := make(chan error, 1)
 	go func() {
-		response, err := http.Get(rig.url + "/slow")
+		response, err := dispatchTestClient.Get(rig.url + "/slow")
 		if err == nil {
 			_, _ = io.Copy(io.Discard, response.Body)
 			_ = response.Body.Close()

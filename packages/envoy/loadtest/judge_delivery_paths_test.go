@@ -60,6 +60,7 @@ func serverDeliveryPaths(t *testing.T) map[string]events.DeliveryPath {
 // deliveries on one path fail its line and no other's. A path the server declares and the list
 // leaves out fails by name, as does a listed path the judge gives no line.
 func TestTheJudgeJudgesEveryLiveDeliveryPathOfTheServer(t *testing.T) {
+	t.Parallel()
 	declared := serverDeliveryPaths(t)
 	if len(declared) == 0 {
 		t.Fatal("the events package declares no DeliveryPath")

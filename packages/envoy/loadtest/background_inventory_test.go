@@ -134,6 +134,7 @@ func inventoryClasses() map[string][]string {
 }
 
 func TestEveryBackgroundLoopOfTheServerHasOneClass(t *testing.T) {
+	t.Parallel()
 	starts, err := gosource.BackgroundStarts("..", envoyModule, serverCommand, backgroundStartClasses)
 	if err != nil {
 		t.Fatal(err)
@@ -216,6 +217,7 @@ func TestEveryBackgroundLoopOfTheServerHasOneClass(t *testing.T) {
 }
 
 func TestTheStartReadingFindsEachStartOfACommand(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	for path, src := range map[string]string{
 		"cmd/server/main.go": `package main

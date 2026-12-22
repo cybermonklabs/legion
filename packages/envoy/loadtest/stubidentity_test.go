@@ -62,8 +62,12 @@ func serveStandIn(t *testing.T, signer, published *standInKey) string {
 	return issuer
 }
 
-// noRedirects is a client that reads a redirect rather than follows it, as signin.People does.
-var noRedirects = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+// noRedirects is a client that reads a redirect rather than follows it, as signin.People does, on a
+// transport of its own, whose idle connections no other test's httptest.Server.Close closes.
+var noRedirects = &http.Client{
+	Transport:     http.DefaultTransport.(*http.Transport).Clone(),
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+}
 
 // authorizeAt sends the authorization the server's code flow asks for (authURL) to the stand-in
 // as the person email, and answers the code its redirect carries, checking the redirect returns
@@ -129,6 +133,8 @@ func mustQuery(t *testing.T, raw string) url.Values {
 // of the person carries the same subject, so it ends none of their sessions; the hourly
 // confirmation's refresh names the person again; and a refresh token the server revoked is refused
 // as Google refuses one, which ends the person's sessions (identity.Membership).
+//
+//nolint:paralleltest // it sends on http.DefaultTransport (oidc.CodeFlow's discovery, exchange, refresh and revocation), whose idle connections another test's httptest.Server.Close closes.
 func TestTheServersSignInSignsAPersonInAtTheStandIn(t *testing.T) {
 	key := mustStandInKey(t, jose.RS256)
 	flow := oidc.NewCodeFlow(serveStandIn(t, key, key), testSignInClient, testSignInSecret, testSignInDomain)
@@ -169,6 +175,8 @@ func TestTheServersSignInSignsAPersonInAtTheStandIn(t *testing.T) {
 // sign-in. An issuer at the stand-in's address whose token endpoint signs with a key its key set
 // does not publish (a token of another issuer's key) signs nobody in: the server's code flow
 // refuses the ID token on its signature, as it refuses one of any issuer it was not pointed at.
+//
+//nolint:paralleltest // it sends on http.DefaultTransport (oidc.CodeFlow's discovery, exchange and key read), whose idle connections another test's httptest.Server.Close closes.
 func TestTheServersSignInRefusesAnIDTokenTheStandInsKeysDoNotVerify(t *testing.T) {
 	published, other := mustStandInKey(t, jose.RS256), mustStandInKey(t, jose.RS256)
 	flow := oidc.NewCodeFlow(serveStandIn(t, other, published), testSignInClient, testSignInSecret, testSignInDomain)
@@ -182,6 +190,7 @@ func TestTheServersSignInRefusesAnIDTokenTheStandInsKeysDoNotVerify(t *testing.T
 // account, sends the browser nowhere; a code is exchanged once, by the client's own secret and for
 // the redirect_uri it was issued to.
 func TestTheStandInRefusesWhatGoogleRefuses(t *testing.T) {
+	t.Parallel()
 	key := mustStandInKey(t, jose.RS256)
 	issuer := serveStandIn(t, key, key)
 	authorize := func(values url.Values) *http.Response {
@@ -208,7 +217,7 @@ func TestTheStandInRefusesWhatGoogleRefuses(t *testing.T) {
 	code := mustQuery(t, authorize(good).Header.Get("Location")).Get("code")
 	exchange := func(secret, redirect string) int {
 		t.Helper()
-		response, err := http.PostForm(issuer+stubIdentityTokenPath, url.Values{"grant_type": {"authorization_code"}, "code": {code},
+		response, err := noRedirects.PostForm(issuer+stubIdentityTokenPath, url.Values{"grant_type": {"authorization_code"}, "code": {code},
 			"redirect_uri": {redirect}, "client_id": {testSignInClient}, "client_secret": {secret}})
 		if err != nil {
 			t.Fatal(err)
@@ -263,6 +272,8 @@ func iapAssertion(t *testing.T, key *standInKey, audience, email string) string 
 // oidc.IAPVerifier, as cmd/dispatch's requestIdentityFor builds it), given the key set of a
 // stand-in's ES256 key where IAP's fixed address would be, admits the person of an assertion that
 // key signed, and refuses one another key signed, the negative control.
+//
+//nolint:paralleltest // it sends on http.DefaultTransport (oidc.Keys' read of the key set), whose idle connections another test's httptest.Server.Close closes.
 func TestTheServersIAPCheckVerifiesAnAssertionOfTheStandInsKey(t *testing.T) {
 	const audience = "/projects/123/global/backendServices/456"
 	key, other := mustStandInKey(t, jose.ES256), mustStandInKey(t, jose.ES256)
@@ -294,6 +305,8 @@ func TestTheServersIAPCheckVerifiesAnAssertionOfTheStandInsKey(t *testing.T) {
 // serviceTokenVerifier builds it), pointed at an issuer that publishes a stand-in's key, takes a
 // projected token that key signed for the audience, naming its service account, and refuses one
 // another key signed for the same issuer, the negative control.
+//
+//nolint:paralleltest // it sends on http.DefaultTransport (oidc.VerifierSet's discovery and key read), whose idle connections another test's httptest.Server.Close closes.
 func TestTheServersServiceTokenCheckVerifiesAProjectedTokenOfTheStandInsKey(t *testing.T) {
 	const audience, account = "dispatch", "system:serviceaccount:loadtest:replay"
 	key, other := mustStandInKey(t, jose.RS256), mustStandInKey(t, jose.RS256)
@@ -335,6 +348,7 @@ func TestTheServersServiceTokenCheckVerifiesAProjectedTokenOfTheStandInsKey(t *t
 // sign-in, or of another day, is refused by name, and so is a fallback beside a sample, and a run
 // that names no client.
 func TestStubIdentityAnswersAtTheSamplesTimesOrTheStatedFallback(t *testing.T) {
+	t.Parallel()
 	opts, err := stubIdentityArgs([]string{"-describe"})
 	if err != nil {
 		t.Fatal(err)
@@ -387,6 +401,7 @@ func TestStubIdentityAnswersAtTheSamplesTimesOrTheStatedFallback(t *testing.T) {
 // TestStubIdentityCountsATokenCallItsCallerLeftAsAbandoned: a token call whose caller leaves during
 // its answer's wait gets no token, and the stand-in counts it abandoned, not answered.
 func TestStubIdentityCountsATokenCallItsCallerLeftAsAbandoned(t *testing.T) {
+	t.Parallel()
 	stub := newStubIdentity("https://accounts.example", "client", "secret", testSignInDomain, mustStandInKey(t, jose.RS256))
 	stub.latency = time.Minute
 	stub.refresh["r1"] = "a@" + testSignInDomain
@@ -397,14 +412,14 @@ func TestStubIdentityCountsATokenCallItsCallerLeftAsAbandoned(t *testing.T) {
 	form := url.Values{"grant_type": {"refresh_token"}, "refresh_token": {"r1"}, "client_id": {"client"}, "client_secret": {"secret"}}
 	request, _ := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+stubIdentityTokenPath, strings.NewReader(form.Encode()))
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	if response, err := http.DefaultClient.Do(request); err == nil {
+	if response, err := server.Client().Do(request); err == nil {
 		_ = response.Body.Close()
 		t.Fatalf("the token call was answered %d before its caller left", response.StatusCode)
 	}
 	want := standInServed{Alive: true, Abandoned: 1}
-	for deadline := time.Now().Add(5 * time.Second); standInServedAt(t, server.URL)[stubIdentityKey] != want; time.Sleep(10 * time.Millisecond) {
+	for deadline := time.Now().Add(5 * time.Second); standInServedAt(t, server)[stubIdentityKey] != want; time.Sleep(10 * time.Millisecond) {
 		if time.Now().After(deadline) {
-			t.Fatalf("the stand-in served %+v, want the token call abandoned", standInServedAt(t, server.URL)[stubIdentityKey])
+			t.Fatalf("the stand-in served %+v, want the token call abandoned", standInServedAt(t, server)[stubIdentityKey])
 		}
 	}
 }

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
+//nolint:paralleltest // its drain's 100 ms bound is time the load of tests running beside it could use up.
 func TestBackgroundCountsAndDrainsWorkflowFactsWithoutAnEvent(t *testing.T) {
 	c := openBackgroundCopy(t)
 	ctx := context.Background()

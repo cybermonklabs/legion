@@ -14,6 +14,7 @@ import (
 // TestAPROBEBItemInACountReadIsALeak: a count read whose answer holds a PROBEB item, with every
 // count at its expected value, counts that item as a leak for a reader who does not see PROBEB.
 func TestAPROBEBItemInACountReadIsALeak(t *testing.T) {
+	t.Parallel()
 	const nonce = "deadbeef1234"
 	var count probeRead
 	var exp []copyProbeExpectation
@@ -51,6 +52,7 @@ func TestAPROBEBItemInACountReadIsALeak(t *testing.T) {
 // subscribed, PROBEB's window comment refused with 503 owes the socket no frame, so its line is
 // unmeasured naming the refusal; both writes answered 2xx leave it measured.
 func TestTheProbeSocketLineNeedsPROBEBsWritesToAnswer2xxAfterTheSubscribe(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name          string
 		commentStatus int
@@ -87,6 +89,7 @@ func TestTheProbeSocketLineNeedsPROBEBsWritesToAnswer2xxAfterTheSubscribe(t *tes
 // TestTheRankCheckWithNoRankWordsIsUnmeasured: copy.json with no reversed-rank words leaves the
 // search family unmeasured, naming the rank check, rather than passing with the check skipped.
 func TestTheRankCheckWithNoRankWordsIsUnmeasured(t *testing.T) {
+	t.Parallel()
 	p := newProbe(probeModeOne, "http://127.0.0.1:0", nil, copyProbe{Nonce: "deadbeef1234"}, t.TempDir(), log.New(io.Discard, "", 0))
 	p.rankRead(context.Background(), probeReaderA)
 	if res := p.results.get(familySearch); !strings.Contains(res.Unmeasured, "rank check") {
@@ -97,6 +100,7 @@ func TestTheRankCheckWithNoRankWordsIsUnmeasured(t *testing.T) {
 // TestAProbeFamilyWithNoReadIsUnmeasured: a family the probe made no read of is unmeasured, naming
 // that, rather than passing at 0 leaks; a family it read with no leak passes.
 func TestAProbeFamilyWithNoReadIsUnmeasured(t *testing.T) {
+	t.Parallel()
 	r := newProbeResults()
 	r.get(familyAsks).Reads = 1
 	for _, m := range r.measures() {
@@ -114,6 +118,7 @@ func TestAProbeFamilyWithNoReadIsUnmeasured(t *testing.T) {
 // whose window ended before PROBEB wrote anything owes no PROBEB frame, so its line is unmeasured,
 // naming that no write was made, not a pass at 0 leaks.
 func TestTheProbeSocketLineIsUnmeasuredWhenTheWindowEndsBeforePROBEBsWrites(t *testing.T) {
+	t.Parallel()
 	p := newProbe(probeModeOne, "http://127.0.0.1:0", nil, copyProbe{Nonce: "deadbeef1234"}, t.TempDir(), log.New(io.Discard, "", 0))
 	p.settle = 0
 	p.results.get(familyWebsockets).Reads = 1
@@ -131,6 +136,7 @@ func TestTheProbeSocketLineIsUnmeasuredWhenTheWindowEndsBeforePROBEBsWrites(t *t
 // whose answer holds no results array each leave their family unmeasured, naming the read, rather
 // than passing at 0 leaks.
 func TestAProbeCountItCannotReadIsUnmeasured(t *testing.T) {
+	t.Parallel()
 	words := []string{probeRankPrefix1 + probeTestNonce, probeRankPrefix2 + probeTestNonce}
 	var expected []copyProbeExpectation
 	for _, rd := range probeReads(probeTestNonce) {

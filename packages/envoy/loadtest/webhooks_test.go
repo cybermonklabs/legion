@@ -109,6 +109,7 @@ func listenerRouteEvents(t *testing.T) []string {
 }
 
 func TestTheSenderClassesEveryEventTheListenersGitHubRouteTakes(t *testing.T) {
+	t.Parallel()
 	events := listenerRouteEvents(t)
 	if len(events) < 10 {
 		t.Fatalf("read only %d events of the listener's GitHub route (%v): the read missed its table", len(events), events)
@@ -221,6 +222,7 @@ func testHead(repo string, number int) prHead {
 }
 
 func TestTheListenersGitHubRouteTakesEachDeliveryTheSenderSigns(t *testing.T) {
+	t.Parallel()
 	const secret = "the copy's webhook secret"
 	srv, spy := listenerRoute(t, secret)
 	poster := webhookPoster{client: srv.Client(), listener: srv.URL, secret: secret}
@@ -265,6 +267,7 @@ type sentDelivery struct {
 }
 
 func TestEachDeliveryThePhaseSendsHasItsOwnIDs(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	var sent []sentDelivery
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -360,6 +363,7 @@ func TestEachDeliveryThePhaseSendsHasItsOwnIDs(t *testing.T) {
 }
 
 func TestTheSenderPlacesEachHeadOnItsReplica(t *testing.T) {
+	t.Parallel()
 	spans := map[string]int{"ACME": 10}
 	heads := []prHead{
 		{Repo: "acme/widgets", Number: 1, State: "open", IssueKey: "ACME-3"},
@@ -423,6 +427,8 @@ func (s subscribedPulls) Subscriptions() ([]mergestate.Subscription, error) { re
 // has read them, the pushes to the base owe every one again. The controls are the same schedules
 // at shares 0: the pull_request deliveries name no subscribed pull request and the pushes no base,
 // and no read is owed.
+//
+//nolint:paralleltest // it spaces its deliveries 60 ms apart so that the listener's compare-and-swap takes every writer of a pull request's record, and the load of tests running beside it can slow the listener past that gap.
 func TestTheSendersDeliveriesOweTheSubscribedPullRequestsReadsAtTheMultiple(t *testing.T) {
 	const secret = "the copy's webhook secret"
 	_, url := testnats.Start(t)
@@ -540,6 +546,7 @@ func TestTheSendersDeliveriesOweTheSubscribedPullRequestsReadsAtTheMultiple(t *t
 }
 
 func TestThePlanRefusesAnEventTheSenderDoesNotClass(t *testing.T) {
+	t.Parallel()
 	rates := webhookRates{From: time.Unix(0, 0), To: time.Unix(86400, 0), Source: "test", Deliveries: []webhookRate{
 		{Event: "check_run", Action: "completed", Count: 86400, Hours: mixHours{0: 3600, 1: 7200}},
 		{Event: "installation", Action: "deleted", Count: 2},
@@ -563,6 +570,7 @@ func TestThePlanRefusesAnEventTheSenderDoesNotClass(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (log.SetOutput).
 func TestWebhookRatesCountsTheListenersOwnLineOfEachDelivery(t *testing.T) {
 	var logged bytes.Buffer
 	log.SetOutput(&logged)
@@ -616,6 +624,7 @@ func TestWebhookRatesCountsTheListenersOwnLineOfEachDelivery(t *testing.T) {
 // with -split carry the relay's count of each hour, each event and action taking its share of the
 // identity day's whole day, and name that day; the identity day's own hours do not reach them.
 func TestTheRatesTakeTheVolumeByHourFromTheRelayAndTheSplitFromTheIdentityDay(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	splitDay := time.Date(2026, 12, 19, 4, 0, 0, 0, time.UTC)
 	var lines strings.Builder
@@ -693,6 +702,7 @@ func TestTheRatesTakeTheVolumeByHourFromTheRelayAndTheSplitFromTheIdentityDay(t 
 // runs from 04:00Z to 04:00Z; rates of the same day are taken, and rates of the UTC date or of
 // another day are refused before anything is sent, naming both windows.
 func TestTheSenderTakesRatesOfTheMixsDayAlone(t *testing.T) {
+	t.Parallel()
 	doc, _, err := readMixFile(mixFixtureFile)
 	if err != nil {
 		t.Fatal(err)

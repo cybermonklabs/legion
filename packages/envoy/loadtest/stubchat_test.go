@@ -115,6 +115,8 @@ func stubChatCounting(t *testing.T, stub *stubChat) (*httptest.Server, func() in
 // sentence with no block, in one model call; the line the answerer logs of the run is a line a
 // sample holds, which the stand-in reads back as one model call that spent what the run spent;
 // and a call with another key is refused.
+//
+//nolint:paralleltest // it swaps slog's default logger for its buffer (stubChatAsk, logtest.Swap).
 func TestStubChatAnswersTheServersOwnAnswerer(t *testing.T) {
 	server, calls := stubChatCounting(t, &stubChat{token: stubChatTestToken, latency: 30 * time.Millisecond, lg: log.New(io.Discard, "", 0)})
 	started := time.Now()
@@ -161,6 +163,8 @@ func TestStubChatAnswersTheServersOwnAnswerer(t *testing.T) {
 // them, as an answerer that offered tools made, the card, which is offered no tool, makes the first
 // call alone: it waits that call's time, spends its tokens, takes the stand-in's answer and
 // searches only its own seeding search; the sample's answer time counts both calls.
+//
+//nolint:paralleltest // it swaps slog's default logger for its buffer (stubChatAsk, logtest.Swap).
 func TestStubChatPlaysASampledRun(t *testing.T) {
 	line := `time=2026-12-01T10:00:00.123Z msg="going: the short answer's steps" steps="model 0-80 drew 900 spent 1200; ` +
 		`search_dispatch 80-90; model 90-150 drew 1500 spent 1700"`
@@ -194,6 +198,8 @@ func TestStubChatPlaysASampledRun(t *testing.T) {
 // TestStubChatMakesTheSampledRunsCalls: given a sampled run whose answerer asked the model again
 // after its first call, the card makes two model calls and asks again once, as production's run
 // did, rather than ending at the stand-in's first answer, and spends both calls' tokens.
+//
+//nolint:paralleltest // it swaps slog's default logger for its buffer (stubChatAsk, logtest.Swap).
 func TestStubChatMakesTheSampledRunsCalls(t *testing.T) {
 	line := `time=2026-12-01T10:00:00.123Z msg="going: the short answer's steps" steps="model 0-30 drew 900 spent 1000; ` +
 		`model 30-60 drew 900 spent 1100 asked again"`
@@ -225,6 +231,8 @@ func TestStubChatMakesTheSampledRunsCalls(t *testing.T) {
 // none of them a call of the card's: the card makes the two calls that left a reply, the second,
 // which asks again, waiting the no-reply call's time too, so the run takes the sampled calls'
 // whole time; a no-reply call after a run's last reply adds its time to that last call.
+//
+//nolint:paralleltest // it swaps slog's default logger for its buffer (stubChatAsk, logtest.Swap).
 func TestStubChatMakesNoCallOfGoingsOwnSteps(t *testing.T) {
 	trailing, err := stubChatSteps("model 0-30 drew 900 spent 1000; model 30-80 drew 900 no reply")
 	if err != nil || len(trailing) != 1 || trailing[0].took != 80*time.Millisecond {
@@ -256,6 +264,7 @@ func TestStubChatMakesNoCallOfGoingsOwnSteps(t *testing.T) {
 // TestStubChatRefusesASampleItCannotRead: a line that is not the answerer's steps, one of another
 // day, steps with no times, and a sample whose model calls left no reply are each refused.
 func TestStubChatRefusesASampleItCannotRead(t *testing.T) {
+	t.Parallel()
 	steps := func(at, s string) string {
 		return `time=` + at + ` msg="going: the short answer's steps" steps="` + s + `"`
 	}
@@ -283,6 +292,7 @@ func TestStubChatRefusesASampleItCannotRead(t *testing.T) {
 // stand-ins.json keys; a fallback beside its route's sample, a negative fallback, -token and an
 // argument are refused.
 func TestStubChatArgs(t *testing.T) {
+	t.Parallel()
 	tokenFile := filepath.Join(t.TempDir(), "token")
 	if err := os.WriteFile(tokenFile, []byte(stubChatTestToken+"\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -322,6 +332,7 @@ func TestStubChatArgs(t *testing.T) {
 // route of the answerer the card replaced, is refused 404 in Anthropic's error shape; and the
 // stand-in counts the card's calls and Rewrite and Define's apart, under their stand-ins.json keys.
 func TestStubChatServesHTTPSOnItsCertificate(t *testing.T) {
+	t.Parallel()
 	certOut := filepath.Join(t.TempDir(), "cert.pem")
 	stub, err := newStubChatServer(stubChatOptions{listen: "127.0.0.1:0", certOut: certOut, token: stubChatTestToken, hosts: []string{"127.0.0.1"},
 		latency: time.Millisecond, gatewayLatency: time.Millisecond, lg: log.New(io.Discard, "", 0)})
@@ -459,6 +470,8 @@ func (l *lockedBuffer) String() string {
 // definition of each word; each call waits the time of its own kind of run (the rewrite's
 // whole_ms, the refine's refined_ms past it, the Define's whole_ms); and a call with another key is
 // refused 401.
+//
+//nolint:paralleltest // it sends on http.DefaultTransport (agentloop's model calls under reviewer.Rewrite and reviewer.Define), whose idle connections another test's httptest.Server.Close closes.
 func TestStubChatServesTheServersRewriteAndDefine(t *testing.T) {
 	day := time.Now().UTC().Format(time.DateOnly)
 	at := day + "T10:00:00Z"
@@ -538,6 +551,8 @@ func TestStubChatServesTheServersRewriteAndDefine(t *testing.T) {
 // at the drawn run's first_text_ms and ends at its whole_ms, in Anthropic's events; a call that
 // asks for no stream is answered whole at whole_ms; a call with another key as its x-api-key, or
 // with any key as its bearer, where agentloop sends none, is refused 401 in Anthropic's error shape.
+//
+//nolint:paralleltest // it sends on http.DefaultTransport (http.DefaultClient), whose idle connections another test's httptest.Server.Close closes; its 80 ms from the stream's first text to its end is time the load of tests running beside it could use up.
 func TestStubChatStreamsAGatewayAnswerAtTheSampledTimes(t *testing.T) {
 	opts, err := stubChatArgs([]string{"-describe", "-gateway-sample", writeStubSample(t, "2026-12-01", "a test", stubGatewayRunLine(t, "2026-12-01T10:00:00Z", "define", 40, 150, 0))})
 	if err != nil {
@@ -641,6 +656,7 @@ func TestStubChatStreamsAGatewayAnswerAtTheSampledTimes(t *testing.T) {
 // the whole answer, a refine not after it, a line that is no text line, and a sample whose runs
 // stored no words are each refused.
 func TestStubChatRefusesAGatewaySampleItCannotRead(t *testing.T) {
+	t.Parallel()
 	const at = "2026-12-01T10:00:00Z"
 	for _, tc := range []struct {
 		line any

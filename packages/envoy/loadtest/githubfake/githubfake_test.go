@@ -794,7 +794,10 @@ func hasList(key string) func(t *testing.T, header http.Header, body []byte) {
 // sample of its own waits as the repository read did; and -latency 0 answers with no wait: the
 // fake's own handling of each request, timed without the network, takes no more than 50ms.
 func TestTheFakeDelaysByItsSample(t *testing.T) {
-	t.Parallel()
+	// Not parallel: it bounds the fake's answers on the wall clock (a read whose sample took no
+	// time under 1 s, and an answer with -latency 0 within 50 ms), time the load of tests running
+	// beside it could use up. paralleltest takes the -latency 0 subtest's t.Parallel for this
+	// test's, so a nolint:paralleltest directive here would be one nolintlint reports unused.
 	oneSecond := sampleOf(map[string]time.Duration{"repository": time.Second, "pull_request": 0}, 1)
 	waits := []struct {
 		name, path string

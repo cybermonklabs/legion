@@ -35,6 +35,7 @@ import (
 // another wait. The reads cover the whole server, so only the waits of the test's own database
 // count.
 func TestTheDeployLockIsLabelledAndItsLongestWaitIsTheLongestRunOfOneWaiter(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	name := database.Pool.Config().ConnConfig.Database
@@ -172,6 +173,7 @@ func TestTheDeployLockIsLabelledAndItsLongestWaitIsTheLongestRunOfOneWaiter(t *t
 // advisory lock: a string literal of the file, not a comment, so a change of the deploy lock's
 // statement that drops the marker fails here rather than leave the sampler blind to the lock.
 func TestTheDeployLockMarkerIsTheStatementOfTheDeliveryPackage(t *testing.T) {
+	t.Parallel()
 	const source = "../internal/dispatch/delivery/deploys.go"
 	file, err := gosource.ParseFile(token.NewFileSet(), source, nil)
 	if err != nil {
@@ -201,6 +203,7 @@ func TestTheDeployLockMarkerIsTheStatementOfTheDeliveryPackage(t *testing.T) {
 // another waiter interrupts goes on, a sample without it ends it, and a wait on another lock is
 // none.
 func TestTheLongestDeployLockRunCountsOneBackendAtATime(t *testing.T) {
+	t.Parallel()
 	deploy := func(pid int32) lockWait { return lockWait{pid: pid, locktype: "advisory", target: deployLockTarget} }
 	other := lockWait{pid: 9, locktype: "advisory", target: "commit_order_lock"}
 	samples := []ungrantedSample{

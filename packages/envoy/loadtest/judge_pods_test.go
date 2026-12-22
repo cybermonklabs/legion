@@ -16,6 +16,7 @@ func restartPod(name, uid string, restarts int) kubePod {
 }
 
 func TestDeletedPodsUseOnlyMatchingTerminalWatchEvidence(t *testing.T) {
+	t.Parallel()
 	ws, we := winStart, winStart.Add(time.Hour)
 	api := restartPod("api-a", "api-old", 1)
 	worker := restartPod("worker-a", "worker", 0)
@@ -82,6 +83,7 @@ func TestDeletedPodsUseOnlyMatchingTerminalWatchEvidence(t *testing.T) {
 }
 
 func TestReplacementPodDoesNotHideItsPredecessorsRestarts(t *testing.T) {
+	t.Parallel()
 	ws, we := winStart, winStart.Add(time.Hour)
 	start := kubePodList{Items: []kubePod{restartPod("api-a", "old", 4)}}
 	start.Metadata.ResourceVersion = "100"

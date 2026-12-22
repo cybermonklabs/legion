@@ -207,6 +207,7 @@ func ceilGi(bytes *big.Rat) int64 {
 // budget. JetStream reserves each stream's limit on every replica against max_file_store, so a
 // store below S refuses a stream's placement for want of storage, which production's does not.
 func TestTheCopysHubFileStoreHoldsTheTopologysStreams(t *testing.T) {
+	t.Parallel()
 	headroom, kv := productionHubStoreRule(t)
 	limits := topologyFileLimits(t)
 	need := new(big.Rat).Mul(limits, new(big.Rat).Add(big.NewRat(1, 1), headroom))
@@ -227,6 +228,7 @@ func TestTheCopysHubFileStoreHoldsTheTopologysStreams(t *testing.T) {
 // copyHubRunMultiple over copyHubRunSeconds under the store watch's stop line; and that default is
 // not production's ⌈max_file_store / 0.9⌉, or the exception names nothing.
 func TestTheCopysHubClaimsHoldARunAtTenTimes(t *testing.T) {
+	t.Parallel()
 	perSecond := new(big.Rat)
 	for _, s := range topology.Declared() {
 		if s.Limit == nil {
@@ -274,6 +276,7 @@ func TestTheCopysHubClaimsHoldARunAtTenTimes(t *testing.T) {
 // the hub manifests/nats.yaml renders, the pods the judge's hub_store lines name, and stops the run
 // past the stop line the claims are sized under.
 func TestTheStoreWatchReadsEachHubPodAtTheClaimsStopLine(t *testing.T) {
+	t.Parallel()
 	script, err := os.ReadFile(filepath.Join("cluster", "cluster.sh"))
 	if err != nil {
 		t.Fatal(err)

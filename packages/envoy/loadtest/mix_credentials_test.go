@@ -26,6 +26,7 @@ import (
 // its own flag (mixCredentialFiles). A kind the server adds fails here by name until the replay
 // presents it.
 func TestEveryCallerKindTheRequestLineNamesIsPresented(t *testing.T) {
+	t.Parallel()
 	pkg := readGoPackage(t, filepath.Join("..", "internal", "dispatch", "accesslog"))
 	presented := map[string]string{mixPersonKind: "a person's sign-in", mixAnonymousKind: "no credential",
 		accesslog.KindSession: "the credential its line names", accesslog.KindSharedToken: "the endpoint's -token-file"}
@@ -86,6 +87,7 @@ func writeSecretFile(t *testing.T, dir, name string, b []byte) string {
 // session in the body under a bearer, and none under a broker token, which proves its own; every
 // other agent kind's write names none, as its line named none.
 func TestTheReplayPresentsEachCallersCredentialAtTheDaysShares(t *testing.T) {
+	t.Parallel()
 	doc := credentialTestMix(t,
 		map[string]float64{mixPersonKind: 10, accesslog.KindToken: 20, accesslog.KindBrokerToken: 10, accesslog.KindSession: 60},
 		map[string]float64{accesslog.KindSharedToken: 50, accesslog.KindBrokerToken: 25, accesslog.KindToken: 25})
@@ -151,6 +153,7 @@ func pemOf(t *testing.T, key *ecdsa.PrivateKey, pkcs8 bool) []byte {
 // dry plan reads no credential. A broker token goes with its key, which is a P-256 key in either
 // PEM form, and a mix whose session requests name no credential cannot be replayed faithfully.
 func TestARunIsRefusedACredentialItHoldsNoneOf(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	doc := credentialTestMix(t,
 		map[string]float64{mixPersonKind: 10, accesslog.KindToken: 20, accesslog.KindBrokerToken: 10, accesslog.KindSession: 60},

@@ -30,6 +30,7 @@ import (
 // of its deploy.recorded events are the issues sqlOpenCheckIssues selects; each issue on one side
 // alone fails by name.
 func TestTheOpenChecksAreTheIssuesTheDeployFanOutAnnouncesTo(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	pool := database.Pool

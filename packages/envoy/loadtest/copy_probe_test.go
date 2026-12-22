@@ -28,6 +28,7 @@ import (
 // expectation leaves them out and the head answers either it or, where the head leaks, it plus
 // exactly PROBEB's contribution, so the probe's leak is the count's difference.
 func TestTheProbeProjectsHoldTheirCountsForEachReader(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 

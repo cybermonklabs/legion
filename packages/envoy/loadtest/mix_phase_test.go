@@ -12,6 +12,7 @@ import (
 var issueKeyIn = regexp.MustCompile(`\b(FIXT2?)-([0-9]+)\b`)
 
 func TestThePhaseSendsEachWriteToEachReplicaWithItsOwnMarker(t *testing.T) {
+	t.Parallel()
 	window := mixTestSetup(t, mixReplayOptions{})
 	copies := window.copy.Multiple
 	if copies < 2 {

@@ -278,6 +278,7 @@ func verifyCopyFixtureKinds(ctx context.Context, pool *store.Pool) (map[string]i
 // non-empty, and confirms verifyCopyFixtureKinds refuses a fixture missing a kind of R1 (negative
 // control).
 func TestCopyFixtureHoldsEveryKind(t *testing.T) {
+	t.Parallel()
 	started := time.Now()
 	database := openCopyFixture(t)
 	t.Logf("openCopyFixture ready in %s", time.Since(started).Round(time.Millisecond))

@@ -25,6 +25,7 @@ const oldShapeBundle = "testdata/bundle-4a5720f4"
 // old one holds (the server's types carry more of each answer); and the same replay plan from
 // either.
 func TestABundleOfTheOldShapeStillDecodes(t *testing.T) {
+	t.Parallel()
 	old, err := readBundle(oldShapeBundle)
 	if err != nil {
 		t.Fatalf("the bundle of 4a5720f4 does not read: %v", err)

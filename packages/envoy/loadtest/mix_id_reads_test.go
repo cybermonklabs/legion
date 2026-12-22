@@ -318,6 +318,7 @@ func traceHoleValue(route, hole, id string) string {
 // and takes from the issue's daemon, on the stack's shared token as loadgen sends it; and the
 // replay sends each of them as a writer the server takes for it (writeSession).
 func TestTheReplayWritesAnIssuesDaemonRecordsAsThatDaemon(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	handler := newAgentTestServer(t, database)
 	copyTestPost(t, handler, "/api/v1/projects", fmt.Sprintf(`{"key":%q,"name":"Trace"}`, traceProject))
@@ -359,6 +360,7 @@ func TestTheReplayWritesAnIssuesDaemonRecordsAsThatDaemon(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it sends on http.DefaultTransport (the broker introspection client ciphertoken.New makes), whose idle connections another test's httptest.Server.Close closes.
 func TestDispatchTakesEachCredentialTheReplayPresents(t *testing.T) {
 	database := storetest.Open(t)
 	const (
@@ -619,6 +621,7 @@ func copyRemapsOwnUUID(expr, column string) bool {
 // as one - a uid of another column, a uid of another replica, a uid cast or wrapped, the array
 // form - names no replica of the row's own id.
 func TestTheRemapCheckTakesOnlyTheUIDOfTheColumnsOwnValue(t *testing.T) {
+	t.Parallel()
 	own, _ := columnExpr("widgets", copyTableRule{UUIDCols: []string{"id"}}, copyColumn{Name: "id", UDT: "uuid"})
 	if !copyRemapsOwnUUID(own, "id") {
 		t.Errorf("the copy's remap of a uuid column, %s, is not taken as the uid of its own value", own)

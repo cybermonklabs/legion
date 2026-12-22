@@ -76,6 +76,7 @@ func hundred(backgroundLoopDef) int64 { return 100 }
 // no base, or no phase, has no line; and a run at multiple 1 is its own base, with no second run to
 // compare stops with.
 func TestThePrewindowPhaseIsJudgedByEachLoopAndPod(t *testing.T) {
+	t.Parallel()
 	if tail, err := serverDuration("internal/dispatch/docs.compactTail"); err != nil || tail != prewindowCompactionTail {
 		t.Fatalf("the judge holds each pod's stop to %s, and the server's compactTail is %s (%v)", prewindowCompactionTail, tail, err)
 	}

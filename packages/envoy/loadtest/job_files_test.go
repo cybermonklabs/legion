@@ -109,6 +109,8 @@ func jobFilesStep(t *testing.T) (dir string, want map[string][]byte) {
 // TestJobFilesRoundTripsThroughCloudLogging: job-files frames the step's files, a fake Cloud
 // Logging holds the lines out of order and across two pages, and job-files-fetch gives back the
 // same bytes.
+//
+//nolint:paralleltest // it sends on http.DefaultTransport (fetchJobFiles in job_files.go), whose idle connections another test's httptest.Server.Close closes.
 func TestJobFilesRoundTripsThroughCloudLogging(t *testing.T) {
 	step, want := jobFilesStep(t)
 	lines := frameToLines(t, step, "run-7", "judge-input.json", "final-metrics-10.0.0.1.log")
@@ -131,6 +133,8 @@ func TestJobFilesRoundTripsThroughCloudLogging(t *testing.T) {
 
 // TestJobFilesFetchRefusesADroppedChunkByName: a file one of whose chunk lines never reached the
 // log is refused by name, and not written; the other file is still written.
+//
+//nolint:paralleltest // it sends on http.DefaultTransport (fetchJobFiles in job_files.go), whose idle connections another test's httptest.Server.Close closes.
 func TestJobFilesFetchRefusesADroppedChunkByName(t *testing.T) {
 	step, _ := jobFilesStep(t)
 	lines := frameToLines(t, step, "run-7", "judge-input.json", "final-metrics-10.0.0.1.log")
@@ -160,6 +164,8 @@ func TestJobFilesFetchRefusesADroppedChunkByName(t *testing.T) {
 
 // TestJobFilesFetchRefusesAWrongSha256ByName: a file whose header sha256 does not match the bytes
 // is refused by name.
+//
+//nolint:paralleltest // it sends on http.DefaultTransport (fetchJobFiles in job_files.go), whose idle connections another test's httptest.Server.Close closes.
 func TestJobFilesFetchRefusesAWrongSha256ByName(t *testing.T) {
 	step, _ := jobFilesStep(t)
 	lines := frameToLines(t, step, "run-7", "final-metrics-10.0.0.1.log")
@@ -181,6 +187,7 @@ func TestJobFilesFetchRefusesAWrongSha256ByName(t *testing.T) {
 // TestJobFilesRefusesANameOutsideTheStep: job-files frames no file whose name escapes the step
 // directory, so no credential outside it is ever written to the log.
 func TestJobFilesRefusesANameOutsideTheStep(t *testing.T) {
+	t.Parallel()
 	step := t.TempDir()
 	for _, name := range []string{"../secret", "/etc/passwd", "sub/../../escape"} {
 		if err := frameStepFile(&bytes.Buffer{}, step, "run-7", name); err == nil {

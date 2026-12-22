@@ -91,6 +91,7 @@ func writeLegionSample(t *testing.T, lines ...any) string {
 // events. The answer time is every line's. A line of another message, another day or no time is
 // refused by its number.
 func TestStubLegionReadsEachProjectsDayFromItsWholeReads(t *testing.T) {
+	t.Parallel()
 	sample := writeLegionSample(t,
 		legionReadLine("2026-11-30T06:00:00Z", "LGA", "5", "s0", 150000, "900ms"),
 		legionReadLine("2026-11-30T08:00:00Z", "LGA", "1000", "s1", 200000, "1.2s"),
@@ -141,6 +142,8 @@ func TestStubLegionReadsEachProjectsDayFromItsWholeReads(t *testing.T) {
 // after its time, and one whose record alone failed is answered good; each is the daemon's answer,
 // counted so. A bearer the stand-in does not hold is refused 403, as the daemon refuses it, and the
 // stand-in counts the answers and the refusal under its stand-ins.json key.
+//
+//nolint:paralleltest // it sends on http.DefaultTransport (Dispatch's Legion client, legion.New), whose idle connections another test's httptest.Server.Close closes.
 func TestStubLegionAnswersEachProjectsWholeReadThroughDispatchsOwnClient(t *testing.T) {
 	sample := writeStubSample(t, "2026-11-30", "a test",
 		legionReadLine("2026-11-30T06:00:00Z", "LGA", "5", "s0", 150000, "40ms"),
@@ -191,7 +194,7 @@ func TestStubLegionAnswersEachProjectsWholeReadThroughDispatchsOwnClient(t *test
 	if _, _, err := legion.New(server.URL, legion.WithBearer("another")).State(ctx); err == nil || !strings.Contains(err.Error(), "answered 403") {
 		t.Errorf("a bearer the stand-in does not hold gave %v, want the daemon's 403", err)
 	}
-	if served := standInServedAt(t, server.URL); served[stubLegionKey] != (standInServed{Alive: true, Answered: 4, Refused: 1}) {
+	if served := standInServedAt(t, server); served[stubLegionKey] != (standInServed{Alive: true, Answered: 4, Refused: 1}) {
 		t.Errorf("the stand-in served %+v, want four answers, one of them a failed read, and one refusal under %q", served, stubLegionKey)
 	}
 	if !strings.Contains(logged.String(), "refused GET /legion/v1/state (legion): HTTP 403") {
@@ -204,6 +207,7 @@ func TestStubLegionAnswersEachProjectsWholeReadThroughDispatchsOwnClient(t *test
 // Poisson process; each message carries one event at the sequence after the last, but a gap's,
 // which skips one, so the stream lacks an event the state holds and Dispatch reads it whole.
 func TestStubLegionPublishesAtTheDaysRatesTimesTheMultiple(t *testing.T) {
+	t.Parallel()
 	sample := writeStubSample(t, "2026-11-30", "a test",
 		legionReadLine("2026-11-30T08:00:00Z", "LGA", "1000", "s1", 2000, "1s"),
 		legionReadLine("2026-11-30T09:00:00Z", "LGA", "4600", "s1", 2000, "1s"))
@@ -255,6 +259,8 @@ func TestStubLegionPublishesAtTheDaysRatesTimesTheMultiple(t *testing.T) {
 // cursor at the last), and owes a gap read for a gap; the whole read line it logs is one the
 // stand-in's sample reader reads back once it holds only the fields the stand-in reads, and refuses
 // as logged. No message fails to publish.
+//
+//nolint:paralleltest // it swaps slog's default logger for the intake's lines (logtest.SetDefault).
 func TestStubLegionFeedsDispatchsOwnLegionIntake(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -355,7 +361,7 @@ func TestStubLegionFeedsDispatchsOwnLegionIntake(t *testing.T) {
 	})
 	stand.publishOne(publish, state, r.IntN(len(state.phases)), 1, true)
 	waitFor("owe a gap read for the gap", func(c cursor) bool { return strings.Contains(strings.Join(c.reasons, ","), legion.ReadReasonGap) })
-	if failed := standInServedAt(t, server.URL)[stubLegionKey].FailedPublishes; failed != 0 {
+	if failed := standInServedAt(t, server)[stubLegionKey].FailedPublishes; failed != 0 {
 		t.Errorf("the stand-in failed to publish %d of its messages to the copy's NATS", failed)
 	}
 
@@ -471,6 +477,7 @@ func legionPublishing(t *testing.T, stand *stubLegion, published *legionPublishe
 // TestStubLegionCountsAMessageItFailedToPublish: a message the stand-in could not publish is counted
 // on its served route as a failed publish, beside a message it published.
 func TestStubLegionCountsAMessageItFailedToPublish(t *testing.T) {
+	t.Parallel()
 	opts, err := stubLegionArgs([]string{"-sample", legionPhaseSample(t), "-token-file", writeLegionTokens(t, map[string]string{"LGA": "token-a"}), "-nats", "nats://127.0.0.1:1"})
 	if err != nil {
 		t.Fatal(err)
@@ -481,7 +488,7 @@ func TestStubLegionCountsAMessageItFailedToPublish(t *testing.T) {
 	refused := errors.New("nats: no responders available for request")
 	stand.publishOne(func(*natsgo.Msg) error { return refused }, stand.states["LGA"], 0, 3, false)
 	stand.publishOne(func(*natsgo.Msg) error { return nil }, stand.states["LGA"], 0, 1, false)
-	if served := standInServedAt(t, server.URL)[stubLegionKey]; served != (standInServed{Alive: true, FailedPublishes: 3}) {
+	if served := standInServedAt(t, server)[stubLegionKey]; served != (standInServed{Alive: true, FailedPublishes: 3}) {
 		t.Errorf("after 3 messages failed to publish and 1 published, the stand-in served %+v, want 3 failed publishes", served)
 	}
 }
@@ -493,6 +500,8 @@ func TestStubLegionCountsAMessageItFailedToPublish(t *testing.T) {
 // multiple again; and a phase at multiple 3, after a longer window, draws the same messages as one
 // at multiple 1: the phase draws afresh, whatever the window published. A setting the route cannot
 // read is refused 400.
+//
+//nolint:paralleltest // it sends on http.DefaultTransport (legionPublishing's http.Post), whose idle connections another test's httptest.Server.Close closes; its 300 ms phase and its 200 ms and 300 ms waits for the publisher to hold still are time the load of tests running beside it could use up.
 func TestStubLegionPublishesNothingFromStep2AndThePhasesMessagesMTimesInStep3(t *testing.T) {
 	start := func() (*stubLegion, *legionPublished, func(string) int) {
 		opts, err := stubLegionArgs([]string{"-sample", legionPhaseSample(t), "-token-file", writeLegionTokens(t, map[string]string{"LGA": "token-a"}), "-nats", "nats://127.0.0.1:1"})

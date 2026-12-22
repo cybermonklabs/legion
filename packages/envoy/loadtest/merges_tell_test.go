@@ -29,6 +29,7 @@ import (
 // with the merge's head, author, labels and time; a merge the fake refuses is not published and
 // is no merge of the record, and its two envelopes count as unacknowledged, naming the refusal.
 func TestTheMergesDriverTellsTheFakeOfEachMergeBeforeItPublishesIt(t *testing.T) {
+	t.Parallel()
 	var order []string
 	var told []githubfake.Merge
 	refuse := 2
@@ -84,6 +85,7 @@ func TestTheMergesDriverTellsTheFakeOfEachMergeBeforeItPublishesIt(t *testing.T)
 // at the envelope's time and commit, by that author, and a member of the population by the
 // server's own rule (delivery.IsPopulationPR), which is what intake checks before it completes it.
 func TestAMergeTheDriverPublishesIsOneTheServersIntakeCompletes(t *testing.T) {
+	t.Parallel()
 	const repo = "acme/widgets"
 	// More open heads than the minute's merges, so each merge closes a head of its own.
 	var open []prHead
@@ -156,6 +158,8 @@ func TestAMergeTheDriverPublishesIsOneTheServersIntakeCompletes(t *testing.T) {
 // tells the fake of, by an author of the settings' population, is one the server's intake
 // completes. Before pr-heads the copy holds no delivery settings, and the driver is refused,
 // naming them.
+//
+//nolint:paralleltest // it sends on http.DefaultTransport (shortClient, through the tell startMerges gives the driver), whose idle connections another test's httptest.Server.Close closes.
 func TestTheMergesDriverStartsOnACopyOfTheSeed(t *testing.T) {
 	database, handler, start, end := seedTestDatabase(t)
 	ctx := context.Background()

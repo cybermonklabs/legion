@@ -179,8 +179,9 @@ func TestASavepointRolledBackKeepsItsValues(t *testing.T) {
 // no commit hook, once for the connection however many of its transactions add values, and for a
 // transaction a pipeline commits, with how many values each hook lost. A pipeline that rolls its
 // transaction back loses nothing, and logs nothing.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault), whose records it reads.
 func TestACommitHookLogsTheValuesItCannotRun(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault), whose records it reads.
 	ctx := context.Background()
 	database := openEmptyTestStore(t)
 	records := &logtest.Recorder{}
@@ -324,8 +325,9 @@ func acquiredFrom(t *testing.T, pool *pgxpool.Pool) *pgxpool.Conn {
 
 // A hook that fails, by its error or by a panic, fails no commit: the commit stands, every other
 // hook of the transaction still runs, and the failure is logged naming the hook.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault), whose records it reads.
 func TestAFailingCommitHookLeavesTheCommitStanding(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault), whose records it reads.
 	ctx := context.Background()
 	database := openEmptyTestStore(t)
 	conn := acquiredConn(t, database)

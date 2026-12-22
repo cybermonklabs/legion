@@ -153,6 +153,7 @@ func copyFile(t *testing.T, multiple int) string {
 // loop the pre-window phase raises (the outbox's unpublished events) counts the same before and
 // after. At the window's end it only counts.
 func TestBackgroundRaisesEachReMarkLoopByMTimesMaxBRMinusR(t *testing.T) {
+	t.Parallel()
 	c := openBackgroundCopy(t)
 	ctx := context.Background()
 	c.exec(t, `insert into people (email, member_kind) values ('alice', 'full') on conflict do nothing`)
@@ -296,6 +297,7 @@ func TestBackgroundRaisesEachReMarkLoopByMTimesMaxBRMinusR(t *testing.T) {
 // background at -multiple 5 fails naming the loop, and the queue still owes its 1 row; at
 // -multiple 3 the raise of 2 fits.
 func TestBackgroundStopsARaiseTheCopyHoldsTooLittleDoneWorkFor(t *testing.T) {
+	t.Parallel()
 	c := openBackgroundCopy(t)
 	c.exec(t, `delete from embeddings`)
 	c.exec(t, `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding)
@@ -331,6 +333,7 @@ func TestBackgroundStopsARaiseTheCopyHoldsTooLittleDoneWorkFor(t *testing.T) {
 // most failures as samples, and for each issue with failures its heads and the keys the copy's
 // CI-record bucket holds of each, as the settler's lookup lists them.
 func TestBackgroundSummarizesTheCheckStatesMarksAtARefusedRaise(t *testing.T) {
+	t.Parallel()
 	c := openBackgroundCopy(t)
 	ctx := context.Background()
 	b40, c40, d40 := strings.Repeat("b", 40), strings.Repeat("c", 40), strings.Repeat("d", 40)
@@ -442,6 +445,7 @@ func TestBackgroundSummarizesTheCheckStatesMarksAtARefusedRaise(t *testing.T) {
 // document of no role holds a check block, its link names no pull request and a result names it
 // as the issue it was recorded on, not as its check's. An issue already marked is not marked again.
 func TestTheCheckStatesRaiseMarksEachIssueATriggerCanMark(t *testing.T) {
+	t.Parallel()
 	c := openBackgroundCopy(t)
 	ctx := context.Background()
 	c.exec(t, `insert into people (email, member_kind) values ('alice', 'full') on conflict do nothing`)
@@ -534,6 +538,7 @@ func TestTheCheckStatesRaiseMarksEachIssueATriggerCanMark(t *testing.T) {
 // from that count is refused naming the loop. Once a pass has set the cursor to the newest event,
 // as a serving process's first pass does, it is counted, owing 0.
 func TestBackgroundHoldsTheSweepUnmeasuredWhileItsCursorIsNull(t *testing.T) {
+	t.Parallel()
 	c := openBackgroundCopy(t)
 	c.exec(t, `insert into events (seq, type, actor, payload, notify)
 		select g, 'loadtest.fixture', '{}'::jsonb, '{}'::jsonb, false from generate_series(1, 5) g`)
@@ -566,6 +571,7 @@ func TestBackgroundHoldsTheSweepUnmeasuredWhileItsCursorIsNull(t *testing.T) {
 // lists them: a record's key and a deleted request are not counted. With no -nats, each of those
 // loops is unmeasured, and each database loop is still counted.
 func TestBackgroundCountsTheNATSLoopsOnTheCopysNATS(t *testing.T) {
+	t.Parallel()
 	c := openBackgroundCopy(t)
 	c.exec(t, `update suggestion_outcome_cursor set event_id = 0`)
 	ctx := context.Background()
@@ -695,6 +701,7 @@ func (g *mergeStateGitHub) MergeStates(_ context.Context, owner, repo string, nu
 // discovers the due topic in one pass, after which the count is the one read that discovery owes,
 // and 0 after a second pass. With no merge-state bucket the loop is unmeasured, naming the bucket.
 func TestBackgroundCountsTheMergeStateRecordsWhoseReadIsDue(t *testing.T) {
+	t.Parallel()
 	const loop = "merge-state reader"
 	c := openBackgroundCopy(t)
 	c.exec(t, `update suggestion_outcome_cursor set event_id = 0`)
@@ -795,6 +802,7 @@ func TestBackgroundCountsTheMergeStateRecordsWhoseReadIsDue(t *testing.T) {
 // pre-window phase above multiple 1 with no copy record, or above its copy's multiple, are refused
 // before it connects to anything, naming the multiples.
 func TestBackgroundRefusesWhatItCannotCount(t *testing.T) {
+	t.Parallel()
 	pgFile := credentialFileAt(t, "pg-url", "postgres://loadgen@127.0.0.1:1/dispatch\n")
 	out := filepath.Join(t.TempDir(), "background.json")
 	nats := "nats://127.0.0.1:1"

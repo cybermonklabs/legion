@@ -135,6 +135,7 @@ var owe = map[string][]string{
 // none, and each Work made owed on it, by the state its read finds owed, is named. A Work this
 // test cannot owe without a server's rows is one plantedByTheServer names.
 func TestOwedNamesEachBootWorkTheDatabaseStillOwes(t *testing.T) {
+	t.Parallel()
 	for _, work := range Works {
 		_, planted := owe[work.Name]
 		_, elsewhere := plantedByTheServer[work.Name]
@@ -167,6 +168,7 @@ func TestOwedNamesEachBootWorkTheDatabaseStillOwes(t *testing.T) {
 // TestABuildWithoutAWorksTableOwesNoneOfIt: a database older than the migration that made a
 // Work's table owes none of that Work, and reading it is no error, as on the build before it.
 func TestABuildWithoutAWorksTableOwesNoneOfIt(t *testing.T) {
+	t.Parallel()
 	for _, table := range []string{
 		"text_tree_rebuild", "document_search_backfill", "embeddings_project_key_backfill", "search_items_fill",
 		"priority_members_fill", "issue_resolved_fill", "priority_members_fields_fill", "priority_members_order_fill",
@@ -208,6 +210,7 @@ func TestABuildWithoutAWorksTableOwesNoneOfIt(t *testing.T) {
 // TestOwedAnswersTheErrorOfAReadThatFails: a read the database refuses is the caller's error,
 // never a Work read as settled.
 func TestOwedAnswersTheErrorOfAReadThatFails(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := testwait.Context(t)
 	tx, err := database.Pool.Begin(ctx)
@@ -225,6 +228,7 @@ func TestOwedAnswersTheErrorOfAReadThatFails(t *testing.T) {
 // TestAFillWhoseRecordIsMissingOrNullStillOwes: a fill's progress row that is gone, or whose done
 // is null, owes the fill as an unfinished one does, through the store's own read of each fill.
 func TestAFillWhoseRecordIsMissingOrNullStillOwes(t *testing.T) {
+	t.Parallel()
 	for _, table := range []string{
 		"document_search_backfill", "embeddings_project_key_backfill", "search_items_fill",
 		"priority_members_fill", "issue_resolved_fill", "priority_members_fields_fill", "priority_members_order_fill",
@@ -252,6 +256,7 @@ func TestAFillWhoseRecordIsMissingOrNullStillOwes(t *testing.T) {
 // until an operator records the backup and unpauses it, so no wait ends it; it owes nothing, as the
 // server reads it (store.MeaningVectorWorkSettled).
 func TestAPausedMeaningVectorFillOwesNothing(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := testwait.Context(t)
 	if _, err := database.Pool.Exec(ctx, `update meaning_vectors_fill set done = false, paused = true, requires_backup = true, backup_ref = null`); err != nil {

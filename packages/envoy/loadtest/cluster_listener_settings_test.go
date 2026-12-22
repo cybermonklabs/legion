@@ -604,6 +604,7 @@ var copyListenerUnsetSettings = map[string]unrendered{
 var goRuntimeSettings = []string{"GOGC", "GODEBUG", "GOMAXPROCS", "GOMEMLIMIT", "GOTRACEBACK"}
 
 func TestEveryListenerSettingIsClassifiedForTheCopy(t *testing.T) {
+	t.Parallel()
 	read := listenerSettings(t)
 	production := readProductionListener(t)
 	asProduction := map[string]bool{}
@@ -655,6 +656,7 @@ func TestEveryListenerSettingIsClassifiedForTheCopy(t *testing.T) {
 }
 
 func TestTheCopysListenerSetsEachSettingAsClassified(t *testing.T) {
+	t.Parallel()
 	production := readProductionListener(t)
 	want := map[string]struct{ copy, why string }{}
 	for _, name := range copyListenerAsProduction {

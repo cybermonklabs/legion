@@ -197,6 +197,8 @@ func withFakePGStats(t *testing.T, db pgStatsDB) {
 // run's meta.json names the window's start and that time has come, so the warm-up's statements are
 // out: here the run writes meta.json after the watcher starts, naming a start after that. A step
 // that ends before its run names a start is refused, so no file reads as the window's statements.
+//
+//nolint:paralleltest // it replaces the package hook openPGStats (withFakePGStats).
 func TestPGStatementsReadsItsStartEdgeAtTheWindowsStart(t *testing.T) {
 	db := newFakePGStats()
 	meta := filepath.Join(t.TempDir(), "meta.json")
@@ -231,6 +233,8 @@ func TestPGStatementsReadsItsStartEdgeAtTheWindowsStart(t *testing.T) {
 
 // TestPGStatementsRefusesAFailedStartRead: the window's start read is the baseline every increase
 // is measured from, so a step whose start read failed has no window to rank and writes no file.
+//
+//nolint:paralleltest // it replaces the package hook openPGStats (withFakePGStats).
 func TestPGStatementsRefusesAFailedStartRead(t *testing.T) {
 	db := newFakePGStats()
 	db.startReadErr = errors.New("canceling statement due to statement timeout")
@@ -245,6 +249,8 @@ func TestPGStatementsRefusesAFailedStartRead(t *testing.T) {
 
 // TestPGStatementsRefusesAFailedEndRead: the window's end read is the other edge of every
 // increase, so a step whose end read failed writes no file either.
+//
+//nolint:paralleltest // it replaces the package hook openPGStats (withFakePGStats).
 func TestPGStatementsRefusesAFailedEndRead(t *testing.T) {
 	db := newFakePGStats()
 	db.endReadErr = errors.New("server closed the connection unexpectedly")
@@ -260,6 +266,8 @@ func TestPGStatementsRefusesAFailedEndRead(t *testing.T) {
 // TestPGStatementsMarksTheListPartialOnADeallocRise: pg_stat_statements evicts its least-used
 // statements under load, and a statement it evicted between the two reads lost its start figures;
 // a rise in pg_stat_statements_info.dealloc between the reads marks the ranked list partial.
+//
+//nolint:paralleltest // it replaces the package hook openPGStats (withFakePGStats).
 func TestPGStatementsMarksTheListPartialOnADeallocRise(t *testing.T) {
 	db := newFakePGStats()
 	db.startDealloc, db.endDealloc = 3, 9
@@ -282,6 +290,7 @@ func TestPGStatementsMarksTheListPartialOnADeallocRise(t *testing.T) {
 // its increase though it is outside the cumulative top; a dealloc rise marks the list partial. The
 // expected increase is computed from the fixtures' own fields by hand.
 func TestTopStatementsRankByTheirIncreaseInTheWindow(t *testing.T) {
+	t.Parallel()
 	start := readStatementCSV(t, "testdata/pg-statements/start-synthetic.csv")
 	end := readStatementCSV(t, "testdata/pg-statements/end-synthetic.csv")
 
@@ -324,6 +333,7 @@ func TestTopStatementsRankByTheirIncreaseInTheWindow(t *testing.T) {
 // Seen failing first: the diff kept the last row of a queryid and subtracted every end row from it,
 // listing the statement several times with wrong increases.
 func TestTopStatementsSumRowsThatShareAQueryID(t *testing.T) {
+	t.Parallel()
 	start := []pgStatementReading{
 		{QueryID: 1, Calls: 5, TotalExecTime: 10, Rows: 1, SharedBlksRead: 2, SharedBlksHit: 3, Query: "q"},
 		{QueryID: 1, Calls: 3, TotalExecTime: 20, Rows: 4, SharedBlksRead: 5, SharedBlksHit: 6, Query: "q"},

@@ -126,6 +126,7 @@ func eventIDColumns(t *testing.T, ctx context.Context, database *store.Store) []
 // its NoEventIDCols; a table kept once, or emptied, keeps the clone's ids beside the clone's
 // events. It fails naming each column that holds event ids and that no rule maps.
 func TestEveryEventIDColumnIsKeyedAgainByTheCopy(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	writeEventIDFixture(t, ctx, database)
@@ -157,6 +158,7 @@ func TestEveryEventIDColumnIsKeyedAgainByTheCopy(t *testing.T) {
 // that names no int8 column of its table. A column that holds event ids and that a rule calls
 // something else is caught by what the server stores (TestEveryEventIDColumnIsKeyedAgainByTheCopy).
 func TestEveryInt8ColumnOfAReplicateTableIsAnEventIDOrNot(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	rows, err := database.Pool.Query(ctx, `
@@ -236,6 +238,7 @@ func TestEveryInt8ColumnOfAReplicateTableIsAnEventIDOrNot(t *testing.T) {
 // and before rather than at its source's. A row whose key the copy does not map (a graph node of
 // no issue or document) is kept once, its event the last replica's.
 func TestEachReplicaNamesItsOwnEvents(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	writeEventIDFixture(t, ctx, database)

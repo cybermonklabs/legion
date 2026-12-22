@@ -18,6 +18,7 @@ import (
 // 3+i. Editor 0 and the unit sessions each draw one number at an arrival, so on one stream they
 // would arrive together throughout; editor 0 types at none of the instants a unit session starts.
 func TestEditorSchedulesAreNoOtherGenerators(t *testing.T) {
+	t.Parallel()
 	sf, ls := planFixtureSeed(8), loopTestSeed(t)
 	mix, err := parseEventMix(defaultEventMix)
 	if err != nil {

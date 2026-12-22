@@ -11,6 +11,7 @@ import (
 // setting and its value in the Layout table, and only a Deployment that set none shows the
 // defaults.
 func TestTheLayoutTableShowsThePoolSizesTheRunSet(t *testing.T) {
+	t.Parallel()
 	var b strings.Builder
 	renderLayoutMarkdown(&b, &stepLayout{Layout: layoutSplit, Deployments: []layoutDeployment{
 		{Name: "dispatch", Roles: []string{"api", "rooms"}, Replicas: 2, CPU: "4", Memory: "8Gi",
@@ -46,6 +47,7 @@ func sizingRunInput() judgeInput {
 // judge made with its state, so a family that fails its limit leaves the sizing showing the run did
 // not meet the API families' limits.
 func TestEachFamilyMeasureReachesTheSizing(t *testing.T) {
+	t.Parallel()
 	in := sizingRunInput()
 	in.Families = []routeClass{{familyComments, kindRead}}
 	httpObs(in.Window.Delta, "GET", "/api/v1/issues/{key}/comments", "2xx", slices.Repeat([]float64{2.5}, 100)...)
@@ -67,6 +69,7 @@ func TestEachFamilyMeasureReachesTheSizing(t *testing.T) {
 // a ten-minute window, the background at multiple 1) gives counts that are not for production,
 // naming the condition it missed.
 func TestTheSizingIsForProductionOnlyFromR21sRun(t *testing.T) {
+	t.Parallel()
 	s := sizingOf(sizingRunInput(), nil)
 	if r := s.Run; r == nil || !r.ForProduction || r.RateMultiple != 11.7 || r.CopyMultiple != 3 || r.BackgroundMultiple == nil || *r.BackgroundMultiple != 10 || r.Window.To.Sub(r.Window.From) != time.Hour {
 		t.Fatalf("R21's run: %+v, want for production with its multiples and window recorded", s.Run)
@@ -100,6 +103,7 @@ func TestTheSizingIsForProductionOnlyFromR21sRun(t *testing.T) {
 // size, since the need is above the limit, as does a restart; and a run that read no restarts
 // leaves the fit unknown, saying why.
 func TestTheMemoryShareRule(t *testing.T) {
+	t.Parallel()
 	gib := func(n float64) *float64 { return new(n * (1 << 30)) }
 	role := func(max, limit float64, restarts, oom int) sizingRoleReading {
 		return sizingRoleReading{Deployment: "dispatch", MemoryBytesMax: gib(max), MemoryLimitBytes: gib(limit), Restarts: new(restarts), OOMKills: new(oom)}
@@ -142,6 +146,7 @@ func TestTheMemoryShareRule(t *testing.T) {
 // boot-line count, which holds its pools and every connection outside them, times its pods at the
 // worst roll, never its pool gauges' open connections; the worst roll sums them.
 func TestARolesConnectionsAreItsBootCountTimesItsPodsAtTheRoll(t *testing.T) {
+	t.Parallel()
 	r := sizeRole(sizingRoleReading{Deployment: "dispatch", CPU: "4", CPUCoresP95: new(7.0), CPUCoresMax: new(10.0),
 		ConnectionsMax: new(42.0), ConnectionsPerPod: new(87)})
 	if r.RollPods == nil || *r.RollPods != 9 || *r.RollConnections != 9*87 {

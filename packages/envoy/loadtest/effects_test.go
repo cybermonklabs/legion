@@ -39,6 +39,7 @@ func cleanEffects() effectsInput {
 
 // A clean run passes every effects measure.
 func TestEffectsCleanRunPassesEveryMeasure(t *testing.T) {
+	t.Parallel()
 	for _, id := range []string{measureEffectsLost, measureEffectsDoubled, measureEffectsGaps,
 		measureEffectsCycles, measureEffectsOrder, measureEffectsMissed} {
 		if state, v := effectsState(t, cleanEffects(), id); state != measurePass || v != 0 {
@@ -48,6 +49,7 @@ func TestEffectsCleanRunPassesEveryMeasure(t *testing.T) {
 }
 
 func TestEffectsFindALostWrite(t *testing.T) {
+	t.Parallel()
 	input := cleanEffects()
 	input.Writes[0].DBCount = 0 // the acknowledged write is in no row of the database
 	if state, v := effectsState(t, input, measureEffectsLost); state != measureFail || v != 1 {
@@ -59,6 +61,7 @@ func TestEffectsFindALostWrite(t *testing.T) {
 }
 
 func TestEffectsFindADoubledWrite(t *testing.T) {
+	t.Parallel()
 	input := cleanEffects()
 	input.Writes[1].DBCount = 2 // the acknowledged write is in two rows of the database
 	if state, v := effectsState(t, input, measureEffectsDoubled); state != measureFail || v != 1 {
@@ -70,6 +73,7 @@ func TestEffectsFindADoubledWrite(t *testing.T) {
 }
 
 func TestEffectsFindAGapInNumbers(t *testing.T) {
+	t.Parallel()
 	input := cleanEffects()
 	input.Numbers = []effectsNumber{{"ACME", 11}, {"ACME", 13}} // 12 is missing in ACME
 	if state, v := effectsState(t, input, measureEffectsGaps); state != measureFail || v != 1 {
@@ -78,6 +82,7 @@ func TestEffectsFindAGapInNumbers(t *testing.T) {
 }
 
 func TestEffectsFindACrossProjectCycle(t *testing.T) {
+	t.Parallel()
 	input := cleanEffects()
 	// ACME-11 is blocked by BET-5 and BET-5 by ACME-11: a cycle across two projects.
 	input.Links = []effectsLink{
@@ -98,6 +103,7 @@ func TestEffectsFindACrossProjectCycle(t *testing.T) {
 }
 
 func TestEffectsFindAnOutOfOrderFrame(t *testing.T) {
+	t.Parallel()
 	input := cleanEffects()
 	input.Subscribers[0].Got["ACME"] = []int64{1, 3, 2} // the owner's events out of order
 	if state, v := effectsState(t, input, measureEffectsOrder); state != measureFail || v != 1 {
@@ -109,6 +115,7 @@ func TestEffectsFindAnOutOfOrderFrame(t *testing.T) {
 }
 
 func TestEffectsFindAMissedFrame(t *testing.T) {
+	t.Parallel()
 	input := cleanEffects()
 	input.Subscribers[0].Got["ACME"] = []int64{1, 3} // seq 2 was owed and not got
 	if state, v := effectsState(t, input, measureEffectsMissed); state != measureFail || v != 1 {
@@ -119,6 +126,7 @@ func TestEffectsFindAMissedFrame(t *testing.T) {
 // A gated measure the run has no evidence to judge is unmeasured, not a pass: a check that cannot
 // fail is no check. Seen failing first: today each of these gives a pass at 0.
 func TestEffectsWithNoEvidenceAreUnmeasured(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name  string
 		id    string

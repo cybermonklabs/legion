@@ -119,6 +119,7 @@ func decodeRecords() map[string]decodeRecord {
 // decode into a type the list does not name, or a record field the server does not carry, fails
 // by name.
 func TestTheReplayDecodesOnlyFieldsOfTheServersShapes(t *testing.T) {
+	t.Parallel()
 	records := decodeRecords()
 	seen := map[string]bool{}
 	for _, f := range wirecheck.Check(t, "..", []string{"./loadtest"}, "github.com/sjawhar/envoy/internal/dispatch/model", replayTransport) {
@@ -169,6 +170,7 @@ func TestTheReplayDecodesOnlyFieldsOfTheServersShapes(t *testing.T) {
 // The field check names a field a record reads that the server's shape does not carry, at its
 // path, as F-dispatch-server-444 found: a comment answer read for a payload's thread_root_id.
 func TestReadsBeyondNamesAFieldTheServerDoesNotCarry(t *testing.T) {
+	t.Parallel()
 	type reply struct {
 		ID     string `json:"id"`
 		Thread string `json:"thread_root_id"`

@@ -16,6 +16,7 @@ import (
 // writes summary.json's minutes, the one minute of its 3 s window, whose 5xx count is every read it
 // sent in the window, so a run that wrote no minutes, or none from its requests, fails here.
 func TestTheRunsSummaryCountsEachMinutesFailures(t *testing.T) {
+	t.Parallel()
 	var gets atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {

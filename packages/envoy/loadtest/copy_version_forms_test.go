@@ -35,6 +35,7 @@ type copyVersionForm struct {
 // which checks a delta's length and SHA-256, at one text of the original's length. The public
 // delta and its replica read as they were written.
 func TestTheCopyReplacesThePrivateInsertsOfADeltaVersion(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	const marker = "QuokkaLedgerSentinel"
@@ -122,6 +123,7 @@ func TestTheCopyReplacesThePrivateInsertsOfADeltaVersion(t *testing.T) {
 // server's reader refuses, and names no replica of VBAD's, which it writes as corrupt as its
 // source.
 func TestTheCopyRefusesAReplicaDeltaVersionItBreaks(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	var refArt, badArt string

@@ -52,6 +52,7 @@ var mergeTestHeads = []prHead{
 // average one merge each 59.6 s, within 1%; it publishes each merge's two envelopes at the merge's
 // arrival, and every one the stream acknowledged is counted.
 func TestTheMergesDriverPublishesAtItsRate(t *testing.T) {
+	t.Parallel()
 	msgs, publish := capturedPublishes()
 	driver := &mergesDriver{perDay: mergesPerDayTenfold, seed: 1, workflowPath: ".github/workflows/deploy.yml",
 		heads: mergeTestHeads, authors: []string{"alice"}, tell: toldNothing, publish: publish, ackWait: time.Second}
@@ -96,6 +97,7 @@ func (f silentFuture) Msg() *nats.Msg          { return f.msg }
 // passes, each one of them, and the driver returns; and a run whose context ends returns at once,
 // counting each envelope still unanswered.
 func TestTheMergesDriverCountsEachEnvelopeTheStreamNeverAnswers(t *testing.T) {
+	t.Parallel()
 	_, acked := capturedPublishes()
 	silent := 0
 	publish := func(msg *nats.Msg) (nats.PubAckFuture, error) {
@@ -162,6 +164,7 @@ func mergePayload(t *testing.T, msg *nats.Msg) (contracts.Envelope, map[string]s
 // MergeCommitSHA); each goes on the subject the normalizer names under the notification stream's
 // GitHub subjects, which Dispatch's intake filters on, with a Nats-Msg-Id of its own.
 func TestTheMergesDriversEnvelopesNameAMergedCloseAndAWorkflowRun(t *testing.T) {
+	t.Parallel()
 	msgs, publish := capturedPublishes()
 	const workflowPath = ".github/workflows/deploy.yml"
 	authors := []string{"alice", "bob"}

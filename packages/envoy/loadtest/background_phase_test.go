@@ -177,6 +177,7 @@ func serverDuration(ref string) (time.Duration, error) {
 // period, read from the server's source; and the drains after the others, which wait one after
 // another once the longest of the others has ended, wait within step 1's bound with it.
 func TestEveryLoopThePhaseFeedsHasADrainWithinStepOnesBound(t *testing.T) {
+	t.Parallel()
 	if len(phaseLoops()) == 0 {
 		t.Fatal("backgroundLoops names no loop the pre-window phase feeds")
 	}
@@ -313,6 +314,7 @@ func typeIdent(lit *ast.CompositeLit) (string, bool) {
 }
 
 func TestStepOneReadsEachOwedDocumentThroughARouteWhoseReadQueuesItsCompaction(t *testing.T) {
+	t.Parallel()
 	patterns := documentCompactionReads(t)
 	if len(patterns) == 0 {
 		t.Fatal("read no route whose read class names docsCompactionNote: the server marks a compaction-queuing read elsewhere now")
@@ -395,6 +397,8 @@ func sortedSetApart(d []setApartRead) []setApartRead {
 // document whose read is refused otherwise, a 404 in a project the reader sees among them, is
 // named, with its answer, by the stop it leaves owed; and a drain that cannot read which projects
 // the reader sees stops, saying so.
+//
+//nolint:paralleltest // its drains' 300 ms bounds are time the load of tests running beside it could use up.
 func TestStepOneDrainsEachLoopAndStopsNamingOneStillOwing(t *testing.T) {
 	c := openBackgroundCopy(t)
 	ctx := context.Background()
@@ -505,6 +509,7 @@ func TestStepOneDrainsEachLoopAndStopsNamingOneStillOwing(t *testing.T) {
 // left unread; and a step whose total passes before its loops' bounds stops at the total, naming
 // each loop still owing.
 func TestStepOneReadsAndWaitsWithinItsBounds(t *testing.T) {
+	t.Parallel()
 	c := openBackgroundCopy(t)
 	ctx := context.Background()
 	wait := func(ctx context.Context, d time.Duration) bool { return sleepUntil(ctx, time.Now().Add(d)) }
@@ -548,6 +553,7 @@ func TestStepOneReadsAndWaitsWithinItsBounds(t *testing.T) {
 // owed documents the drain set apart, so the log alone says why the compaction sweep finished with
 // rows owed; a loop that sets nothing apart says nothing of it.
 func TestTheDrainsLogLinesGiveTheOwedDocumentsSetApart(t *testing.T) {
+	t.Parallel()
 	deleted, noRow := int64(2), int64(0)
 	const apart = "; set apart for the hourly sweep: 2 deleted, 0 with no document row, 1 by a read (410, or 404 hidden from the reader)"
 	for name, c := range map[string]struct {
@@ -572,6 +578,8 @@ func TestTheDrainsLogLinesGiveTheOwedDocumentsSetApart(t *testing.T) {
 // Step 1 drains the coverage counts' rows at or below the largest id at its start: rows the
 // embedder writes during the step are its standing work, not the step's, so a table it keeps
 // writing to still drains, and the drain records its mark and the rows written past it.
+//
+//nolint:paralleltest // its drains' 300 ms bounds are time the load of tests running beside it could use up.
 func TestStepOneDrainsTheCoverageRowsAtOrBelowItsStartMark(t *testing.T) {
 	c := openBackgroundCopy(t)
 	ctx := context.Background()
@@ -615,6 +623,7 @@ func TestStepOneDrainsTheCoverageRowsAtOrBelowItsStartMark(t *testing.T) {
 // its count first reads 0 is drained too, and it counts no mark due later. One whose issues with
 // a mark due now stay above 0 past its bound stops step 1, naming it and how many it left.
 func TestStepOneDrainsTheCheckStatesSettlerLastToNoMarkDueNow(t *testing.T) {
+	t.Parallel()
 	const settler = "check states settler"
 	c := openBackgroundCopy(t)
 	ctx := context.Background()
@@ -694,6 +703,7 @@ func TestStepOneDrainsTheCheckStatesSettlerLastToNoMarkDueNow(t *testing.T) {
 // see, is set apart by its read and waited for by none; and a wait that cannot read which projects
 // the reader sees stops, saying so.
 func TestStepZeroDrainsEachLoopsOwedWorkWithinTheBoundItsFirstMinuteGives(t *testing.T) {
+	t.Parallel()
 	c := openBackgroundCopy(t)
 	ctx := context.Background()
 	conn := openBackgroundConn(t, c)
@@ -858,6 +868,7 @@ func TestStepZeroDrainsEachLoopsOwedWorkWithinTheBoundItsFirstMinuteGives(t *tes
 }
 
 func TestStepZeroReadsBWithTheEmbeddingQueueAtItsTarget(t *testing.T) {
+	t.Parallel()
 	c := openBackgroundCopy(t)
 	ctx := context.Background()
 	c.exec(t, `delete from embeddings`)
@@ -906,6 +917,7 @@ func TestStepZeroReadsBWithTheEmbeddingQueueAtItsTarget(t *testing.T) {
 // answer of that route, a 404 of another code among them, leaves the projects unknown and is an
 // error naming the project and the answer.
 func TestTheDrainsReadDocumentsAndProjectsThroughTheCopysDispatch(t *testing.T) {
+	t.Parallel()
 	if projectNotFoundCode != apicode.ProjectNotFound.Name() || apicode.ProjectNotFound.Status() != http.StatusNotFound {
 		t.Errorf("the drains take %q for a project the reader does not see, and the server answers it %s %d", projectNotFoundCode, apicode.ProjectNotFound.Name(), apicode.ProjectNotFound.Status())
 	}
@@ -955,6 +967,7 @@ func TestTheDrainsReadDocumentsAndProjectsThroughTheCopysDispatch(t *testing.T) 
 }
 
 func TestStepOneTakesItsDispatchAndTokenByFile(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	pgFile := filepath.Join(dir, "pg-url")
 	if err := os.WriteFile(pgFile, []byte("postgres://dispatch@127.0.0.1:1/dispatch\n"), 0o600); err != nil {
@@ -977,6 +990,7 @@ func TestStepOneTakesItsDispatchAndTokenByFile(t *testing.T) {
 }
 
 func TestTheSettlementResumptionIsCoveredWithItsRatioNotGated(t *testing.T) {
+	t.Parallel()
 	i := slices.IndexFunc(backgroundLoops, func(def backgroundLoopDef) bool { return def.name == "settlement resumption" })
 	if i < 0 {
 		t.Fatal("backgroundLoops counts no settlement resumption")
@@ -1013,6 +1027,7 @@ func TestTheSettlementResumptionIsCoveredWithItsRatioNotGated(t *testing.T) {
 }
 
 func TestAShortRaiseRaisesNoLoop(t *testing.T) {
+	t.Parallel()
 	c := openBackgroundCopy(t)
 	c.exec(t, `delete from embeddings`)
 	c.exec(t, `delete from check_states_owed`)

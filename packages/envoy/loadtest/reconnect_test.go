@@ -14,6 +14,7 @@ import (
 // numbers the event schedule draws, nor socket 2's those of the request schedule, as they did
 // when socket i drew stream i.
 func TestSocketJitterRepeatsNoScheduleDraws(t *testing.T) {
+	t.Parallel()
 	mix, err := parseEventMix(defaultEventMix)
 	if err != nil {
 		t.Fatal(err)

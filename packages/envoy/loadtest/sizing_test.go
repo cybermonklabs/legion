@@ -24,6 +24,7 @@ import (
 // highest minute a maximum of 2. The readings of a quieter span (the first ten minutes of the same
 // run) give lower counts, so the counts follow the readings.
 func TestSizingRuleGivesTheCountsOfItsReadings(t *testing.T) {
+	t.Parallel()
 	cores := func(v float64) *float64 { return &v }
 	api := sizingRoleReading{Deployment: "dispatch", Roles: []string{"api", "rooms"}, Replicas: 2, CPU: "4", Memory: "8Gi",
 		CPUCoresP95: cores(7), CPUCoresMax: cores(10), MemoryBytesMax: cores(6 << 30), MemoryLimitBytes: cores(8 << 30), Restarts: new(0), OOMKills: new(0)}
@@ -57,6 +58,7 @@ func TestSizingRuleGivesTheCountsOfItsReadings(t *testing.T) {
 }
 
 func TestGonePodRestartsLeaveOnlyItsRoleUnmeasured(t *testing.T) {
+	t.Parallel()
 	pods := []layoutPod{{Pod: "api-a", Deployment: "dispatch"}, {Pod: "worker-a", Deployment: "dispatch-worker"}}
 	reading := func(deployment string, restarts *podRestarts) sizingRoleReading {
 		role := sizingRoleReading{Deployment: deployment, MemoryBytesMax: new(float64(1 << 30)), MemoryLimitBytes: new(float64(4 << 30))}
@@ -94,6 +96,7 @@ func shown[T any](p *T) any {
 // bring the pods to 40 and 60 connections it is 500 and fits; and a role whose boot line was not
 // read leaves the roll unproven.
 func TestTheWorstRollAtTheDefaultPoolsDoesNotFitTheInstance(t *testing.T) {
+	t.Parallel()
 	// role is a role sized by the rule at an autoscaler maximum of max (a p95 minute one pod holds
 	// and a highest minute of max - 1 pods' requests), each pod opening perPod connections.
 	role := func(name string, max, perPod int) reportSizingRole {
@@ -123,6 +126,7 @@ func TestTheWorstRollAtTheDefaultPoolsDoesNotFitTheInstance(t *testing.T) {
 // connections a pod demands; the profiler container's samples, beside the server's in the same
 // pod, are not the server's. The judge's sizing then gives the API 3 replicas and a maximum of 4.
 func TestJudgeInputReadsEachRolesSizingReadings(t *testing.T) {
+	t.Parallel()
 	dir := judgeInputFixture(t)
 	ws := winStart
 	we := ws.Add(30 * time.Minute)
@@ -277,6 +281,7 @@ func TestJudgeInputReadsEachRolesSizingReadings(t *testing.T) {
 // TestSizingIsSkippedWithItsReasonWithoutTheRolesApart: a run of layout all, and a run with no
 // layout.json, carry no sizing readings, and the report's Sizing section names why.
 func TestSizingIsSkippedWithItsReasonWithoutTheRolesApart(t *testing.T) {
+	t.Parallel()
 	dir := judgeInputFixture(t)
 	if j := readAssembledInput(t, dir); j.Sizing != nil {
 		t.Errorf("a step with no layout.json gave sizing readings %+v", j.Sizing)
@@ -331,6 +336,7 @@ var dispatchPoolTable = map[string]dispatchPoolRow{
 // field of the server's store.PoolSizes, has one row of the pool table, and each row names one such
 // pool, so a pool the server adds or drops fails here by name.
 func TestEveryPoolOfTheServerHasARowOfThePoolTable(t *testing.T) {
+	t.Parallel()
 	pools := reflect.TypeFor[store.PoolSizes]()
 	fields := map[string]bool{}
 	for i := range pools.NumField() {
@@ -352,6 +358,7 @@ func TestEveryPoolOfTheServerHasARowOfThePoolTable(t *testing.T) {
 // whole number it holds: not the connections, not the lease callers, and not a count the server
 // adds to the line.
 func TestTheBootLineCountsEachPoolOfThePoolTableAndNoOtherField(t *testing.T) {
+	t.Parallel()
 	want := map[string]int{}
 	line := `time=2026-12-01T11:50:00Z level=INFO msg="dispatch: roles" roles=all`
 	for i, name := range slices.Sorted(maps.Keys(dispatchPoolTable)) {
@@ -388,6 +395,7 @@ func TestTheBootLineCountsEachPoolOfThePoolTableAndNoOtherField(t *testing.T) {
 // setting cluster.sh lacks, adds or places on the wrong Deployment fails here by name. cluster.sh's
 // --worker-pools refuses none, so a pool the worker role does not open fails too.
 func TestClusterShSizesEachPoolOfThePoolTable(t *testing.T) {
+	t.Parallel()
 	out, err := exec.Command("bash", "-c", `source cluster/cluster.sh && printf 'setting %s\n' "${POOL_SETTINGS[@]}" && printf 'worker-only %s\n' $POOL_WORKER_ONLY`).CombinedOutput()
 	if err != nil {
 		t.Fatalf("reading cluster.sh's pool settings: %v\n%s", err, out)

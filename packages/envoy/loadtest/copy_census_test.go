@@ -18,6 +18,7 @@ import (
 // Dispatch's own coalesce(e.project_key, i.project_key, ar.project_key) join), and
 // census-<recovery point>.md rendering against exact hand-computed expectations.
 func TestCopyCensusCountsAndWriteTargetsExact(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	handler := newCopyTestServer(t, database)
@@ -247,6 +248,7 @@ func TestCopyCensusCountsAndWriteTargetsExact(t *testing.T) {
 // the same sizes each three times, as a copy at m = 3 holds its clone's: checkCopySizes holds the
 // copy's quantiles to the clone's, so the two must measure the same quantiles.
 func TestASetHeldThreeTimesKeepsItsQuantiles(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	const sizes = `select (case when g = 50 then 1000 else g end)::float8 as v from generate_series(1, 50) g`

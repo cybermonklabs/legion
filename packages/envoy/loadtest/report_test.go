@@ -13,6 +13,7 @@ import (
 // The judge's exit status is read from the gated measures alone: 1 naming each that fails, else 2
 // naming each that is unmeasured, else 0.
 func TestReportExitFollowsTheGatedMeasures(t *testing.T) {
+	t.Parallel()
 	gated := func(id string, state measureState) measure { return measure{ID: id, Gated: true, State: state} }
 	diagnostic := func(id string, state measureState) measure { return measure{ID: id, State: state} }
 	for _, tc := range []struct {
@@ -40,6 +41,7 @@ func TestReportExitFollowsTheGatedMeasures(t *testing.T) {
 // A measure is written with its state's own word and an unmeasured value as null, so a sibling's
 // check reads the report's states as K5 names them.
 func TestAMeasureWritesItsStateAndANullValue(t *testing.T) {
+	t.Parallel()
 	limit := 0.3
 	b, err := json.Marshal(measure{ID: "family.issue-read.read.p95", Unit: unitSeconds, Limit: &limit, Comparison: compareAtMost,
 		Gated: true, State: measureUnmeasured, Reason: "no request in the window"})
@@ -54,6 +56,7 @@ func TestAMeasureWritesItsStateAndANullValue(t *testing.T) {
 }
 
 func TestFixturePreparationReportsTheRecordedChangedEventCount(t *testing.T) {
+	t.Parallel()
 	const checksum = "9b0349e48790a80eafe98e3698f999024579020d3cc54289f5d83af037fd6ca0"
 	for _, count := range []int64{1, 7} {
 		step := judgeInputFixture(t)

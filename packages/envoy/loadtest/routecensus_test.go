@@ -47,6 +47,7 @@ func atDay(t *testing.T, name string, day time.Time) loggingEntry {
 	return e
 }
 
+//nolint:paralleltest // it sends on http.DefaultTransport (the request-log reader's client), whose idle connections another test's httptest.Server.Close closes.
 func TestRouteCensusNamesARouteWithNoCall(t *testing.T) {
 	to := time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC)
 	// key-hole.json is a GET /api/v1/issues/{key}/events and question-map.json a GET
@@ -82,6 +83,7 @@ func TestRouteCensusNamesARouteWithNoCall(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it sends on http.DefaultTransport (the request-log reader's client), whose idle connections another test's httptest.Server.Close closes.
 func TestRouteCensusNamesTheDaysItCovered(t *testing.T) {
 	to := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	day := func(d int) time.Time { return time.Date(2026, 11, d, 0, 0, 0, 0, time.UTC) }

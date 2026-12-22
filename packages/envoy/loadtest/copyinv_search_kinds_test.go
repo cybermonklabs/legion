@@ -14,6 +14,7 @@ import (
 // report's body. A kind the server counts and the census does not, or one the census counts and the
 // server no longer has, fails by name.
 func TestTheCensusCountsEverySearchCoverageKind(t *testing.T) {
+	t.Parallel()
 	sameKinds(t, "copySearchWindowKinds", copySearchWindowKinds, "embedqueue.WindowCoverageKinds", embedqueue.WindowCoverageKinds())
 	var report []string
 	body := reflect.TypeFor[model.SearchCoverageKinds]()

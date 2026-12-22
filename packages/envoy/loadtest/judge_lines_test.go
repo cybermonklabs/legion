@@ -18,6 +18,7 @@ import (
 // passes the reads, and holds the write route of more than 1,000 a day alone too; a route of 1,000
 // a day gets no 5xx line of its own.
 func TestThe5xxShareIsJudgedForEachFamilyKindAndEachRouteOverAThousandADay(t *testing.T) {
+	t.Parallel()
 	const comments = "/api/v1/issues/{key}/comments"
 	delta := map[string]float64{}
 	httpObs(delta, "GET", comments, "2xx", slices.Repeat([]float64{0.1}, 100_000)...)
@@ -45,6 +46,7 @@ func TestThe5xxShareIsJudgedForEachFamilyKindAndEachRouteOverAThousandADay(t *te
 // kind's, its route's and the global 5xx share; a family of no short entry is judged. judge-input
 // takes the short entries from summary.json's unmeasured_entries and refuses one its plan lacks.
 func TestTheMeasuresOfAnEntryTheReplaySentShortAreUnmeasured(t *testing.T) {
+	t.Parallel()
 	const comments = "/api/v1/issues/{key}/comments"
 	delta := map[string]float64{}
 	httpObs(delta, "GET", comments, "2xx", slices.Repeat([]float64{0.1}, 1000)...)
@@ -82,6 +84,7 @@ func TestTheMeasuresOfAnEntryTheReplaySentShortAreUnmeasured(t *testing.T) {
 // phase, the webhook sender and the stand-ins has for its file. A run that names none of them, with
 // no such file, has no line of theirs, and so no pods.restarts read as 0.
 func TestAPartTheRunRanWhoseFileIsMissingIsUnmeasured(t *testing.T) {
+	t.Parallel()
 	dir := judgeInputFixture(t)
 	for _, f := range []string{probeFile, pgStatementsFileName, podsWindowStartFile, podsWindowEndFile} {
 		if err := os.Remove(filepath.Join(dir, f)); err != nil {
@@ -145,6 +148,7 @@ func TestAPartTheRunRanWhoseFileIsMissingIsUnmeasured(t *testing.T) {
 // a pod of the start gone by the end is named, not counted, and leaves the line unmeasured where no
 // container restarted, since its restarts after the start are not read.
 func TestTheRestartsOfTheWindowAreEachContainersRiseBetweenTheTwoListings(t *testing.T) {
+	t.Parallel()
 	var start, end kubePodList
 	if err := json.Unmarshal([]byte(`{"items":[
 		{"metadata":{"name":"api-a"},"status":{"containerStatuses":[{"name":"envoy-dispatch","restartCount":1},{"name":"pprof","restartCount":0}]}},
@@ -180,6 +184,7 @@ func TestTheRestartsOfTheWindowAreEachContainersRiseBetweenTheTwoListings(t *tes
 // window and not the other is judged, its pods.restarts one line, unmeasured, naming the listing it
 // lacks, whether or not the run named its pod_restarts part.
 func TestOnePodListingAloneLeavesTheRestartsUnmeasured(t *testing.T) {
+	t.Parallel()
 	for _, missing := range []string{podsWindowStartFile, podsWindowEndFile} {
 		for _, parts := range [][]string{nil, {partPodRestarts}} {
 			dir := judgeInputFixture(t)
@@ -209,6 +214,7 @@ func TestOnePodListingAloneLeavesTheRestartsUnmeasured(t *testing.T) {
 // failed gated measure and 2 for an unmeasured one, and 3 for a step it cannot read and 4 for a
 // flag it refuses, so no status of a judge that judged nothing reads as a verdict.
 func TestTheJudgesExitStatusTellsAVerdictFromAJudgeThatJudgedNothing(t *testing.T) {
+	t.Parallel()
 	step := func(in judgeInputJSON) string {
 		dir := t.TempDir()
 		writeJudgeStepJSON(t, dir, judgeInputFile, in)
@@ -240,6 +246,7 @@ func TestTheJudgesExitStatusTellsAVerdictFromAJudgeThatJudgedNothing(t *testing.
 // read them has its live-sessions lines unmeasured with the reason, never a count, beside the
 // reason of a loadgen pr-subscribers record that cannot say how many of its sessions it held.
 func TestTheLiveSessionsAreTheListenersAtTheWindowsEnd(t *testing.T) {
+	t.Parallel()
 	sum := summary{Mix: &mixRecord{Sessions: 23_000}, Sessions: sessionsSummary{Registered: 30_000, ActiveAtWindowEnd: new(int64(22_000))}}
 	f := loadFactsOf(metaFile{}, sum, mixDocument{}, winStart, winStart.Add(time.Hour))
 	if f.SessionsHeld == nil || *f.SessionsHeld != 22_000 {
@@ -273,6 +280,7 @@ func TestTheLiveSessionsAreTheListenersAtTheWindowsEnd(t *testing.T) {
 // listener refused) and a run that ran the part with no record leave both lines unmeasured, saying
 // why, never a count.
 func TestTheLiveSessionsLeaveOutThePullRequestSubscribers(t *testing.T) {
+	t.Parallel()
 	judge := func(t *testing.T, parts []string, rec *prSubscribersRecord) (measure, measure) {
 		t.Helper()
 		dir := judgeInputFixture(t)
@@ -329,6 +337,7 @@ func TestTheLiveSessionsLeaveOutThePullRequestSubscribers(t *testing.T) {
 // cross-project cycle fails it gated; loadgen effects prints a line with no value without failing
 // on it.
 func TestTheCycleLineOfARunWithNoLinkIsReportedUngated(t *testing.T) {
+	t.Parallel()
 	none := measureByID(t, evaluateEffects(effectsInput{Writes: []effectsWrite{{Kind: "comment", DBCount: 1}}}), measureEffectsCycles)
 	if none.Gated || none.State != measureUnmeasured || !strings.Contains(none.Reason, "blocked_by") {
 		t.Errorf("no link: %+v, want an ungated unmeasured line naming blocked_by", none)
@@ -347,6 +356,7 @@ func TestTheCycleLineOfARunWithNoLinkIsReportedUngated(t *testing.T) {
 // TestTheResultsFamilyIsJudgedOverBothRoutes: one observation over the p95 or the p99 limit on
 // either results route alone fails the family's measure, so the family is not judged on one route.
 func TestTheResultsFamilyIsJudgedOverBothRoutes(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		id, route string
 		from, to  float64
@@ -369,6 +379,7 @@ func TestTheResultsFamilyIsJudgedOverBothRoutes(t *testing.T) {
 // hub-store.json has each pod's line unmeasured, naming the file; and no line of them decides the
 // verdict.
 func TestTheHubStoreLinesGiveEachClaimsPeakReportedNotGated(t *testing.T) {
+	t.Parallel()
 	dir := judgeInputFixture(t)
 	writeJudgeStepJSON(t, dir, "summary.json", summary{Mix: &mixRecord{Entries: []mixEntryRecord{issueReadPlanned}}, Parts: []string{partHubStore}})
 	size, under, over := int64(122406567936), int64(85684596736), int64(97925255168)
@@ -432,6 +443,7 @@ func TestTheHubStoreLinesGiveEachClaimsPeakReportedNotGated(t *testing.T) {
 }
 
 func TestUnreadEvidenceProducesNamedLines(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		part, file, id, raw string
 	}{
@@ -471,6 +483,7 @@ func TestUnreadEvidenceProducesNamedLines(t *testing.T) {
 }
 
 func TestAnUnreadStandInDoesNotHideOtherStandIns(t *testing.T) {
+	t.Parallel()
 	for _, broken := range []string{
 		`"not a stand-in"`,
 		`{"answer_time":"fallback","latency":"1s","why":"no sample","served":{"alive":true,"answered":5,"refused":0}}`,

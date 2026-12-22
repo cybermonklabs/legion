@@ -123,6 +123,7 @@ func (r errRow) Scan(...any) error { return r.err }
 // that Work, and a read of it that fails stops seed-finish naming the Work. It runs once for each
 // Work of bootwork.Works, the predicate whose inventory test holds it to the server's boot work.
 func TestSeedFinishReadsEveryBootWork(t *testing.T) {
+	t.Parallel()
 	for _, work := range bootwork.Works {
 		db := newOneWorkDB(work)
 		db.readErr = errors.New("planted read failure")
@@ -137,6 +138,7 @@ func TestSeedFinishReadsEveryBootWork(t *testing.T) {
 // TestSeedFinishWaitsForTheDisplayTreeFillThenPasses: seed-finish polls the display tree fill's
 // pass (text_tree_rebuild) every 2 s until it is done, then goes on.
 func TestSeedFinishWaitsForTheDisplayTreeFillThenPasses(t *testing.T) {
+	t.Parallel()
 	work, _ := bootWorkNamed("text_tree_rebuild")
 	db := newOneWorkDB(work)
 	db.reads = []int64{1, 1, 0}
@@ -157,6 +159,7 @@ func TestSeedFinishWaitsForTheDisplayTreeFillThenPasses(t *testing.T) {
 // TestSeedFinishRefusesABootWorkStillOwedAfterTheBound: once it has waited -timeout and a Work is
 // still owed, seed-finish fails naming the Work and how much of it, and nothing after it runs.
 func TestSeedFinishRefusesABootWorkStillOwedAfterTheBound(t *testing.T) {
+	t.Parallel()
 	work, _ := bootWorkNamed("search_items_queue")
 	db := newOneWorkDB(work)
 	db.reads = []int64{3}
@@ -179,6 +182,7 @@ func TestSeedFinishRefusesABootWorkStillOwedAfterTheBound(t *testing.T) {
 // owed again by the time every Work has had its turn is waited for again, and refused at the bound
 // by name.
 func TestSeedFinishReadsItsBootWorkAtOnceAfterEachTurn(t *testing.T) {
+	t.Parallel()
 	work, _ := bootWorkNamed("text_tree_rebuild")
 	db := newOneWorkDB(work)
 	db.reads = []int64{0, 1}

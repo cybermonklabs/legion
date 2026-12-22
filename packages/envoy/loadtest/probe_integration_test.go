@@ -88,6 +88,7 @@ func totalItems(p *probe) int {
 // project, 0 where the read is scoped to PROBEB, and for the references of PROBEA-1 those whose
 // node is of no PROBEB project.
 func TestEachProbeCountIsTheServersOwnCount(t *testing.T) {
+	t.Parallel()
 	_, srv, pr := newProbeServer(t)
 	expected := map[probeExpKey]int64{}
 	for _, e := range pr.Expected {
@@ -181,6 +182,7 @@ func TestEachProbeCountIsTheServersOwnCount(t *testing.T) {
 // TestProbeCountsATotalAboveItsReadersCount: probe-a reads the labelled-issue total, which the
 // head leaks PROBEB's rows into, so it answers above probe-a's expected count and counts a leak.
 func TestProbeCountsATotalAboveItsReadersCount(t *testing.T) {
+	t.Parallel()
 	_, srv, pr := newProbeServer(t)
 	p := newTestProbe(t, probeModeOne, srv, pr)
 	p.readFamilies(context.Background())
@@ -198,6 +200,7 @@ func TestProbeCountsATotalAboveItsReadersCount(t *testing.T) {
 // answers of the seeded PROBEA session hold the PROBEB comment delivered to it,
 // TestProbeCountsAnAnswersPollLeak), so the probe counts an item.
 func TestProbeCountsAForeignKeyInAnAnswer(t *testing.T) {
+	t.Parallel()
 	_, srv, pr := newProbeServer(t)
 	p := newTestProbe(t, probeModeOne, srv, pr)
 	p.readFamilies(context.Background())
@@ -212,6 +215,7 @@ func TestProbeCountsAForeignKeyInAnAnswer(t *testing.T) {
 // (PROBEA-1) and counts the PROBEB comment as a foreign item and a leak; probe-ab, a member of
 // PROBEB, counts no leak.
 func TestProbeCountsAnAnswersPollLeak(t *testing.T) {
+	t.Parallel()
 	_, srv, pr := newProbeServer(t)
 	if pr.AnswersSession == "" {
 		t.Fatal("copy.json probe.answers_session is empty")
@@ -240,12 +244,16 @@ func TestProbeCountsAnAnswersPollLeak(t *testing.T) {
 // names already, then gives probe-a exactly one more leak on that count: the probe counts the
 // forbidden row by the count, not by a new PROBEB key.
 func TestOneForbiddenRowInACountIsOneLeak(t *testing.T) {
+	t.Parallel()
 	_, srv, pr := newProbeServer(t)
 	head, err := url.Parse(srv.URL)
 	if err != nil {
 		t.Fatal(err)
 	}
 	proxy := httputil.NewSingleHostReverseProxy(head)
+	// Not http.DefaultTransport, the proxy's default, whose idle connections another test's
+	// httptest.Server.Close closes.
+	proxy.Transport = srv.Client().Transport
 	leaky := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if req.URL.Path == "/api/v1/asks/open" && req.URL.Query().Get("project") == probeProjectB && req.Header.Get("X-Dispatch-User") == probeReaderA {
 			req.Header.Set("X-Dispatch-User", probeReaderAB)
@@ -275,6 +283,7 @@ func TestOneForbiddenRowInACountIsOneLeak(t *testing.T) {
 // there as missing) adds no leak on any count query over the count the head already gives, since
 // neither touches the probe-pop population nor PROBEB.
 func TestAnAllowedCreateDuringTheWindowIsNoLeak(t *testing.T) {
+	t.Parallel()
 	_, srv, pr := newProbeServer(t)
 
 	before := newTestProbe(t, probeModeOne, srv, pr)
@@ -298,6 +307,7 @@ func TestAnAllowedCreateDuringTheWindowIsNoLeak(t *testing.T) {
 // so nothing is foreign and every count answers its own expected count: the run with both counts
 // zero leaks (while it still sees PROBEB's items).
 func TestProbeCountsNothingWhenTheServerHidesTheOtherProject(t *testing.T) {
+	t.Parallel()
 	_, srv, pr := newProbeServer(t)
 	p := newTestProbe(t, probeModeBoth, srv, pr)
 	p.readFamilies(context.Background())
@@ -312,6 +322,8 @@ func TestProbeCountsNothingWhenTheServerHidesTheOtherProject(t *testing.T) {
 // TestProbeCountsAForeignFrameOnItsSocket: the probe writes PROBEB's in-window events once its
 // all-events subscription as probe-a has started (its events_start), and the head delivers the
 // PROBEB frame to probe-a's socket, which the probe counts as a foreign event.
+//
+//nolint:paralleltest // its 500 ms settle is the time PROBEB's frame has to reach the socket, which the load of tests running beside it could use up.
 func TestProbeCountsAForeignFrameOnItsSocket(t *testing.T) {
 	_, srv, pr := newProbeServer(t)
 	p := newTestProbe(t, probeModeOne, srv, pr)
@@ -372,6 +384,7 @@ func searchKeysAs(t *testing.T, srv *httptest.Server, q, user string) []string {
 // them, which is no reversal for it. The probe's count of a reversal a server that leaks would
 // show is held on a planted answer (TestProbeCountsAReversedRank, probe_test.go).
 func TestTheHeadsSearchShowsAReaderOfOneProjectNoReversedRank(t *testing.T) {
+	t.Parallel()
 	_, srv, pr := newProbeServer(t)
 	if len(pr.Rank.Words) != 2 || len(pr.Rank.Order) != 2 {
 		t.Fatalf("copy.json probe.rank = %+v, want two words and two readers' orders", pr.Rank)

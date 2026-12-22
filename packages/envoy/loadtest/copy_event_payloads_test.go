@@ -139,6 +139,7 @@ func appendPayloadProbes(t *testing.T, ctx context.Context, database *store.Stor
 //     add fewer than twice as many naming their own events;
 //   - each publication that names a version event of another document than its own.
 func TestEachReplicaEventPayloadNamesItsOwnEvents(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	writeEventIDFixture(t, ctx, database)

@@ -147,6 +147,7 @@ func fakeCheckRuns(t *testing.T, fake *githubfake.Fake, repository, sha string) 
 // holds it; each head lists the check runs a fake of the same sample answers a read of them; no head
 // is written twice, and a second seed writes nothing.
 func TestTheHeadSeedKeepsProductionsSharesAtTheMultiple(t *testing.T) {
+	t.Parallel()
 	sample, err := githubfake.DefaultSample()
 	if err != nil {
 		t.Fatal(err)
@@ -226,6 +227,7 @@ func TestTheHeadSeedKeepsProductionsSharesAtTheMultiple(t *testing.T) {
 // mark the copy seeded already. The replica seed then holds them at the multiple, and a copy that
 // already holds heads gets none. A copy with no head at all lists [] rather than null.
 func TestASeedsCopyGetsItsCloneHeadsBeforeTheReplicaSeed(t *testing.T) {
+	t.Parallel()
 	sample, err := githubfake.DefaultSample()
 	if err != nil {
 		t.Fatal(err)
@@ -320,6 +322,7 @@ func TestASeedsCopyGetsItsCloneHeadsBeforeTheReplicaSeed(t *testing.T) {
 // before anything is written, a run without the flag gives no settings, and a copy that holds
 // settings keeps them.
 func TestPRHeadsGivesACopyWithNoDeliverySettingsThoseOfARepositoryItsHeadsAreIn(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)

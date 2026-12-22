@@ -17,6 +17,7 @@ import (
 // (commit-trigger.sql). The copy names the first alone, and refuses before it scrubs or
 // multiplies anything.
 func TestTheCopyRefusesATableNoRuleNames(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	writeSmallCopySource(t, database, "RUL", 1)
@@ -66,6 +67,7 @@ func TestTheCopyRefusesATableNoRuleNames(t *testing.T) {
 // would read as a source made at the run's start, so the copy refuses, naming -recovery-point,
 // before it writes anything.
 func TestTheCopyOfASourceNoRestoreLoadedNeedsItsSnapshotTime(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	_, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
@@ -88,6 +90,7 @@ func TestTheCopyOfASourceNoRestoreLoadedNeedsItsSnapshotTime(t *testing.T) {
 // the kind, its count and its floor; one that reaches every floor passes; and a multiple the run
 // gives promises no floor.
 func TestACopyBelowAFloorItsMultipleWasChosenForIsRefused(t *testing.T) {
+	t.Parallel()
 	floors := map[string]int64{}
 	reached := map[string]int64{}
 	for i, kind := range copyFloorKinds {

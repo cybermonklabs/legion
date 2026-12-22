@@ -12,6 +12,7 @@ import (
 // keeps the class it was observed under at its first byte, since it is observed as that byte is
 // sent and holds its connection for as long as its reader stays.
 func TestAStreamAbortedAfterItsFirstByteIsClassedByItsKind(t *testing.T) {
+	t.Parallel()
 	t.Run("an attachment is a 5xx", func(t *testing.T) {
 		rig := newObservedRig()
 		func() {

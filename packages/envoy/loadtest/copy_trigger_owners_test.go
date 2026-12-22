@@ -164,6 +164,7 @@ var (
 //     written last follows every table the writers read, and a counter (copyKeptCounters) takes
 //     any order.
 func TestEveryTriggerOwnerIsWrittenInOrder(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	meta, err := loadCopyTableMeta(ctx, database.Pool)
@@ -260,6 +261,7 @@ func TestEveryTriggerOwnerIsWrittenInOrder(t *testing.T) {
 // copies at multiple 3: meaning_vectors holds three times the clone's rows, a replica's written by
 // the trigger from the replica's own owner.
 func TestEachReplicaHoldsItsMeaningVectors(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	writeSmallCopySource(t, database, "MVC", 3)

@@ -10,9 +10,9 @@ import (
 // flags, and setting the previous slog default back undoes neither, so a later test that reads
 // the listener's log lines, as TestWebhookRatesCountsTheListenersOwnLineOfEachDelivery does,
 // would find them in the finished buffer with no time (internal/logtest).
+//
+//nolint:paralleltest // it runs tests that swap the process's default logger, and reads the log package's process-wide output and flags.
 func TestTheStandInTestsGiveTheLogPackageItsOutputBack(t *testing.T) {
-	// Not parallel: it reads the log package's process-wide output and flags, and runs tests that
-	// replace the process's default logger.
 	for _, test := range []struct {
 		name string
 		run  func(*testing.T)

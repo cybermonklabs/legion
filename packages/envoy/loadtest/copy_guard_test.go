@@ -37,6 +37,7 @@ func (f fakeCopyProbe) serverVersion(context.Context) (string, error)   { return
 // refused, while a clean clone whose probe sees only the allowed set passes -check-target, all
 // before any write.
 func TestCopyRefusesProductionAndAForeignDatabase(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 
@@ -122,6 +123,7 @@ func TestCopyRefusesProductionAndAForeignDatabase(t *testing.T) {
 // labels -service-run and -lock-run hand it, from a pod that mounts no ServiceAccount token, are
 // held to the same rule, and one of the two alone is refused.
 func TestTheInClusterTargetMustBeTheCopysOwnPostgres(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 
 	var svcRunLabel, lockRun string
@@ -266,6 +268,7 @@ func TestTheInClusterTargetMustBeTheCopysOwnPostgres(t *testing.T) {
 // still refuses each other database beside them: a production instance's broker, and a database
 // named like the ranking copy that the copy does not make.
 func TestTheGuardAdmitsTheRankingCopyTheCopyMakes(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	const addr = "198.51.100.20"
 	targets := []struct {
@@ -306,6 +309,7 @@ func TestTheGuardAdmitsTheRankingCopyTheCopyMakes(t *testing.T) {
 // test target or bypass the production guard, and that storeTestCopyTarget itself refuses any
 // database outside storetest's dispatch_test_* prefix.
 func TestNoFlagBuildsATestTarget(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	dsnPath := filepath.Join(dir, "dsn")
 	if err := os.WriteFile(dsnPath, []byte("postgres://user@127.0.0.1:5432/dispatch?sslmode=disable\n"), 0o600); err != nil {

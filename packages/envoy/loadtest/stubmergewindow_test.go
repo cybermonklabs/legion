@@ -30,6 +30,7 @@ func stubMergeWindowSHA(n int) string { return strings.Repeat(fmt.Sprintf("%x", 
 // after the answer time; it chunks pairs past 64 into two requests as it does for the worker; and
 // the stand-in refuses what the worker refuses, by the worker's own rules.
 func TestStubMergeWindowAnswersTheServersOwnClient(t *testing.T) {
+	t.Parallel()
 	const latency = 50 * time.Millisecond
 	server := httptest.NewServer(&stubMergeWindow{latency: latency, lg: log.New(io.Discard, "", 0)})
 	t.Cleanup(server.Close)
@@ -99,6 +100,7 @@ func TestStubMergeWindowAnswersTheServersOwnClient(t *testing.T) {
 // TestStubMergeWindowArgs: with no sample the answer time is the fallback, the chosen second or
 // -latency, and says why; a negative -latency, an argument and -latency beside -sample are refused.
 func TestStubMergeWindowArgs(t *testing.T) {
+	t.Parallel()
 	opts, err := stubMergeWindowArgs(nil)
 	if err != nil || opts.listen != "127.0.0.1:8780" || opts.latency != stubMergeWindowLatencyDefault || opts.delays != nil {
 		t.Fatalf("no flags gave %+v and %v, want 127.0.0.1:8780, %s, no sample and no error", opts, err, stubMergeWindowLatencyDefault)
@@ -138,6 +140,8 @@ func writeStubSample(t *testing.T, day, source string, lines ...any) string {
 // stand-in refuses); the stand-in reads their durations by route, gives the answer time its count,
 // p50 and p95, draws a request's time from its own route's durations, or from all where its route
 // has none, and waits it before it answers the server's client.
+//
+//nolint:paralleltest // it swaps slog's default logger for the worker's lines (logtest.SetDefault).
 func TestStubMergeWindowReadsTheWorkersOwnLines(t *testing.T) {
 	var logged bytes.Buffer
 	logtest.SetDefault(t, logging.NewCloudHandler(&logged))
@@ -242,6 +246,7 @@ func mustRaw(t *testing.T, values ...any) []json.RawMessage {
 // of another day, a line that is not the worker's, and a duration that is none are each refused by
 // what they lack.
 func TestStubMergeWindowRefusesASampleItCannotRead(t *testing.T) {
+	t.Parallel()
 	at := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
 	good := stubMergeWindowLine{Time: at, Message: "merge window: answered conflict questions", Duration: "1s"}
 	for _, tc := range []struct {

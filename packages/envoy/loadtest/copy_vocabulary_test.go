@@ -99,6 +99,7 @@ func copyServerValues(t *testing.T) map[string]bool {
 // (copyServerValues): it fails naming each word of the code the file lacks and each word of the
 // file no value of the code holds. LOADTEST_WRITE_VOCABULARY=1 writes the file from the code.
 func TestTheCopyKeepsEveryWordOfTheServersCode(t *testing.T) {
+	t.Parallel()
 	words := map[string]bool{}
 	for value := range copyServerValues(t) {
 		for _, word := range copyWords(value) {

@@ -73,6 +73,7 @@ func writeSmallCopySource(t *testing.T, database *store.Store, key string, n int
 // and a comment's age at the copy's start is its age at the recovery point, in the source and in
 // its replica.
 func TestCopyShiftsTimesSoAgesAreKept(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	writeSmallCopySource(t, database, "AGE", 1)
@@ -122,6 +123,7 @@ func TestCopyShiftsTimesSoAgesAreKept(t *testing.T) {
 // shift moves first_at once, by issue_sessions' own update, and no trigger of events moves it again
 // from the shifted events.
 func TestCopyShiftsAnIssueSessionPairOnce(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	writeSmallCopySource(t, database, "SES", 1)
@@ -173,6 +175,7 @@ func TestCopyShiftsAnIssueSessionPairOnce(t *testing.T) {
 // TestCopyKeepsNextNumberPastEveryIssue copies a project of three issues at m = 3 and finds its
 // next_number past the nine issues, and a new issue in it numbered 10.
 func TestCopyKeepsNextNumberPastEveryIssue(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	writeSmallCopySource(t, database, "NXT", 3)
@@ -204,6 +207,7 @@ func TestCopyKeepsNextNumberPastEveryIssue(t *testing.T) {
 // m times each with the same quantiles passes the size check, and that a copy whose counts are
 // right and whose sizes are even (every issue the mean) fails it.
 func TestAFlattenedCopyFailsTheSizeCheck(t *testing.T) {
+	t.Parallel()
 	clone := copySizeDistributions{
 		IssueBytes:          copyDistribution{Count: 1000, P50: 2400, P90: 9100, P95: 15000, P99: 61000, Max: 240000},
 		VersionsPerDocument: copyDistribution{Count: 2000, P50: 3, P90: 9, P95: 14, P99: 30, Max: 88},
@@ -396,6 +400,7 @@ func replicaUUID(t testing.TB, ctx context.Context, pool *store.Pool, id string,
 // three times in the copy, both as copy.json counts it and by its table's own count, and each
 // project's issues in each status three times.
 func TestCopyMultipliesEachKindByTheMultiple(t *testing.T) {
+	t.Parallel()
 	database, facts := openCopiedFixture(t)
 	ctx := context.Background()
 	recorded := map[string]copyKindCount{}
@@ -430,6 +435,7 @@ func TestCopyMultipliesEachKindByTheMultiple(t *testing.T) {
 // (a reference the copy rewrites names a longer key), and the copy's size distributions the
 // clone's times m.
 func TestEachReplicaKeepsItsSourcesSizesAndBacklinks(t *testing.T) {
+	t.Parallel()
 	database, facts := openCopiedFixture(t)
 	ctx := context.Background()
 	after, err := readCopyIssueFacts(ctx, database.Pool)
@@ -470,6 +476,7 @@ func TestEachReplicaKeepsItsSourcesSizesAndBacklinks(t *testing.T) {
 // issue of another project: each replica of the comment names the target's replica of the same
 // replica, in its reference rows and in its text, and never the clone's target.
 func TestACrossProjectLinkStaysInItsReplica(t *testing.T) {
+	t.Parallel()
 	database, facts := openCopiedFixture(t)
 	ctx := context.Background()
 	link := facts.CrossLink
@@ -502,6 +509,7 @@ func TestACrossProjectLinkStaysInItsReplica(t *testing.T) {
 // TestNoKeyOrIdIsInTheCopyTwice finds every issue key, document reference key, stored session,
 // event id and uuid id of the copy once, and every issue number inside its project's m*N_P.
 func TestNoKeyOrIdIsInTheCopyTwice(t *testing.T) {
+	t.Parallel()
 	database, facts := openCopiedFixture(t)
 	ctx := context.Background()
 	for _, q := range []struct{ name, sql string }{
@@ -538,6 +546,7 @@ func TestNoKeyOrIdIsInTheCopyTwice(t *testing.T) {
 // reads a replica issue, comments on it and reads the comment back, and makes a new issue whose
 // number is past the replicas'.
 func TestTheCopyedServerReadsAndWritesAReplica(t *testing.T) {
+	t.Parallel()
 	database, facts := openCopiedFixture(t)
 	handler := newCopyTestServer(t, database)
 	source := facts.CrossLink.Issue
@@ -578,6 +587,7 @@ func TestTheCopyedServerReadsAndWritesAReplica(t *testing.T) {
 // text no longer names) and finds each replica's backlinks as its source's, and the replica
 // comment's text within 10% of its source's bytes.
 func TestAReindexOfACopiedTextKeepsTheReplicasBacklinks(t *testing.T) {
+	t.Parallel()
 	database, facts := openCopiedFixture(t)
 	ctx := context.Background()
 	link := facts.CrossLink
@@ -618,6 +628,7 @@ func TestAReindexOfACopiedTextKeepsTheReplicasBacklinks(t *testing.T) {
 // (store.FillVersionCounts) one row for every artifact of the multiplied tables, replicas among
 // them, holding that artifact's count of versions.
 func TestTheServersBootFillGivesEachCopiedDocumentItsVersionCount(t *testing.T) {
+	t.Parallel()
 	database, _ := openCopiedFixture(t)
 	ctx := context.Background()
 	if kept := countTable(t, ctx, database.Pool, "artifact_version_counts"); kept != 0 {
@@ -649,6 +660,7 @@ func TestTheServersBootFillGivesEachCopiedDocumentItsVersionCount(t *testing.T) 
 // the copy rewrote and of one it left as it was, and finds each holding its newest version's
 // markdown, with no version more than its source.
 func TestAReplicaDocumentOpensWithItsVersionsText(t *testing.T) {
+	t.Parallel()
 	database, _ := openCopiedFixture(t)
 	ctx := context.Background()
 	persist := docs.NewPgVersioned(database)
@@ -781,6 +793,7 @@ func writeResumeCopySource(t *testing.T, database *store.Store) {
 // under the same copy id, and finds each kind exactly three times, the census the first run
 // counted, and every step of public.loadtest_copy_progress written once.
 func TestCopyResumesWhereItStopped(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	writeResumeCopySource(t, database)
 	ctx := context.Background()
@@ -883,6 +896,7 @@ func requireHNSWIndexesRebuilt(t *testing.T, ctx context.Context, pool *store.Po
 // constraint refuses timestamp updates and replica writes while any HNSW index remains live, so the
 // copy must drop every index before the shift, not merely before writing replicas.
 func TestCopyRebuildsTheEmbeddingsIndex(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	writeSmallCopySource(t, database, "HNSW", 2)
@@ -935,6 +949,7 @@ func TestCopyRebuildsTheEmbeddingsIndex(t *testing.T) {
 // resumed copy rebuilds them from the definitions the drop step recorded, since the catalog no
 // longer holds them.
 func TestCopyResumedAfterTheIndexDropRebuildsEveryHNSWIndex(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	writeSmallCopySource(t, database, "HNSW", 2)
@@ -967,6 +982,7 @@ func TestCopyResumedAfterTheIndexDropRebuildsEveryHNSWIndex(t *testing.T) {
 // its source's rank and the next source's rank (and after the last source's rank for the project's
 // last issue), and a server built at the head moves a replica issue between two others with no error.
 func TestEachReplicaTakesARankOfItsOwnInOrder(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	writeSmallCopySource(t, database, "RNKA", 4)
@@ -1086,6 +1102,7 @@ func TestEachReplicaTakesARankOfItsOwnInOrder(t *testing.T) {
 // replica's keys, ids and search vectors, even when the event log holds an event payload that
 // FillToHorizon cannot read.
 func TestCopyReplicatesSearchTextVersions(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	writeSmallCopySource(t, database, "STV", 3)
@@ -1164,6 +1181,7 @@ func TestCopyReplicatesSearchTextVersions(t *testing.T) {
 // replica of that row owed, so the copy carries what the clone owes in both directions: it neither
 // drops a marker the clone holds nor sets one the clone left unset.
 func TestTheCopyOfASettledCloneOwesNoDecisionsBackfill(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	const followerSession = "backfill-follower"
 

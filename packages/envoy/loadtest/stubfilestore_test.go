@@ -31,6 +31,7 @@ import (
 // TestFileStoreSumsHashEachSizeOfOneFixedStream: the sum of each size is the SHA-256 of that many
 // bytes of the one fixed stream, which every read of the stream gives again.
 func TestFileStoreSumsHashEachSizeOfOneFixedStream(t *testing.T) {
+	t.Parallel()
 	sizes := []int{3, 0, 1 << 20, 3, 70000}
 	sums := fileStoreSums(sizes)
 	stream := fileStoreStream(1 << 20)
@@ -145,7 +146,7 @@ func TestStubFileStoreAnswersDispatchsOwnStore(t *testing.T) {
 	}
 	served := func() standInServed {
 		t.Helper()
-		return standInServedAt(t, server.URL)[stubFileStoreKey]
+		return standInServedAt(t, server)[stubFileStoreKey]
 	}
 	if got := served(); got != (standInServed{Alive: true, Answered: 10, Refused: 1}) {
 		t.Errorf("the stand-in served %+v, want 10 answers (the probe, four for each upload, the byteless one) and the read of the object it did not hold refused", got)
@@ -194,6 +195,7 @@ func TestStubFileStoreAnswersDispatchsOwnStore(t *testing.T) {
 // for an upload; the stand-in's record is the sample's, and a line of a route that calls no store,
 // one answered with no 2xx, and one of another day are refused by number.
 func TestStubFileStoreDrawsItsAnswerTimesFromTheDaysRequestLines(t *testing.T) {
+	t.Parallel()
 	const day = "2026-11-30"
 	sample := writeStubSample(t, day, "a test",
 		brokerRequestLine("2026-11-30T10:00:00Z", "GET", "/api/v2/artifacts/{id}/versions/{number}", 200, 300, 60, 40, 0),
@@ -228,6 +230,7 @@ func TestStubFileStoreDrawsItsAnswerTimesFromTheDaysRequestLines(t *testing.T) {
 // names each of Dispatch's routes whose handler reaches the file store (Deps.Files' Get or Put),
 // read from the api package's code, and nothing else, each with the store call that handler makes.
 func TestStubFileStoreDrawsEachDispatchRouteFromTheStoreCallItMakes(t *testing.T) {
+	t.Parallel()
 	reach := apiClientReach(t, "Files", "files.Store", map[string]map[string]bool{"Get": {stubFileStoreMedia: true}, "Put": {stubFileStoreUpload: true}})
 	derived := map[string]map[string]bool{}
 	for route, decl := range serverDeclarations(t) {
@@ -260,6 +263,7 @@ func TestStubFileStoreDrawsEachDispatchRouteFromTheStoreCallItMakes(t *testing.T
 // document's version as they are, writes the sizes the stand-in serves, and a second run changes
 // nothing.
 func TestFileStoreRewriteGivesEachBytelessVersionTheStreamsSum(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	exec := func(sql string, args ...any) {

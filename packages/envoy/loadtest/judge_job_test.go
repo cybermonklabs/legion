@@ -46,6 +46,8 @@ func fakeJudgeMonitoring() http.Handler {
 // its log (fake Cloud Logging), reads the clone's CPU and disk operations over the window (fake
 // Cloud Monitoring) into cloudsql-cpu.json and the two disk diagnostics, and judges. The fixture
 // passes, so the command exits 0 (returns nil).
+//
+//nolint:paralleltest // it sends on http.DefaultTransport (fetchJobFiles' client, shortClient), whose idle connections another test's httptest.Server.Close closes.
 func TestJudgeJobFetchesReadsCPUAndDiskAndJudges(t *testing.T) {
 	windowEnd := winStart.Add(2 * time.Minute)
 

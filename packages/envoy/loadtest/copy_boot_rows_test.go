@@ -55,6 +55,7 @@ func migratedTableRows(t *testing.T, ctx context.Context, pool *store.Pool) map[
 // (truncateNonKeptTables) then runs on that database, and each table must still hold every row
 // it held, named where it does not.
 func TestEveryRowAMigrationInsertsSurvivesTheCopy(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	migrated := migratedTableRows(t, ctx, database.Pool)
@@ -232,6 +233,7 @@ func awaitCopyWorkSettled(t *testing.T, ctx context.Context, database *store.Sto
 // embedder's token bucket and the suggestion sweep's cursor, which no fill reads, are each one row,
 // the cursor at the start of a pass.
 func TestTheServersFillsRunOnTheCopy(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := testwait.Context(t)
 	writeSmallCopySource(t, database, "BOOT", 2)

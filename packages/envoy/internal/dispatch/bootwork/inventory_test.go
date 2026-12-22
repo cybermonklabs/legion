@@ -381,6 +381,7 @@ func schemaState(reason, migration string) string {
 
 // The schema census must stay closed when a migration adds an ordinary table or a new debt.
 func TestEveryFillQueueAndDebtTheServerOwesAtBootIsBootWorkOrOut(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	for _, problem := range inventoryProblems(t, testwait.Context(t), database.Pool, serverCommand) {
 		t.Error(problem)
@@ -388,6 +389,7 @@ func TestEveryFillQueueAndDebtTheServerOwesAtBootIsBootWorkOrOut(t *testing.T) {
 }
 
 func TestTheInventoryNamesABootFillAndAQueueTableNoWorkReads(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := testwait.Context(t)
 	if _, err := database.Pool.Exec(ctx, `create table public.planted_owed (id bigint primary key);
