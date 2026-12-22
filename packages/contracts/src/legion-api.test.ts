@@ -2984,12 +2984,12 @@ test("escalation wire requests preserve each destination and refuse a missing or
     requestId: "0b6f3c1e-4a2d-4f8b-9c7e-1d2a3b4c5d6e",
     reason: "the deployment grant was refused",
   };
-  const held = { grantId: "grant-208", issue: "LEGION-209", decision: "escalate" };
+  const held = { grantId: "grant-208", issue: "LEGION-209", decision: "escalate" as const };
   for (const [schema, body] of [
     [LegionEscalateRequest, direct],
     [LegionPhaseRetryRequest, held],
   ] as const) {
-    for (const to of ["parent", "person", "operator"]) {
+    for (const to of ["parent", "person", "operator"] as const) {
       const request = { ...body, to };
       expect(schema.parse(request)).toEqual(request);
     }
@@ -3004,7 +3004,7 @@ test("a phase retry preserves the request with no destination and refuses a dest
   const request = {
     grantId: "grant-208",
     issue: "LEGION-209",
-    decision: "retry",
+    decision: "retry" as const,
     reason: "the node is ready again",
     task: "b",
   };
@@ -4446,6 +4446,7 @@ test("a reader at contract 152 parses the repositories block served below 202", 
   expect(served.contract).toEqual({ caller: Math.max(...recordedBelow) });
   expect("intakeGiveUps" in served).toBeFalse();
   expect("operatorFaults" in served).toBeFalse();
+  expect("operatorNoticesPending" in served).toBeFalse();
   const {
     repositories: _narrowedBlock,
     contract: _narrowedMark,
@@ -4459,6 +4460,7 @@ test("a reader at contract 152 parses the repositories block served below 202", 
     dispatchCredential: _credential,
     intakeGiveUps: _giveUps,
     operatorFaults: _faults,
+    operatorNoticesPending: _noticesPending,
     ...rest
   } = servedBelowSlotsReadingContract(fixtureBody("state.json"));
   const daemon = rest.daemon as Record<string, unknown>;
