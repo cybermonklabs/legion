@@ -210,6 +210,43 @@ func failedInputs(stored *record.StoredPlan, task record.PlanTask, position int,
 	return failed
 }
 
+func attestsOtherWork(inputs []string, task string) bool {
+	return len(inputs) > 1 || len(inputs) == 1 && inputs[0] != task
+}
+
+// failedInputsAtHead also checks that each failed input still has the head the step read.
+func failedInputsAtHead(stored *record.StoredPlan, task record.PlanTask, position int, entry int64, head string,
+	evidence []record.Attestation,
+) ([]string, bool) {
+	failed := failedInputs(stored, task, position, entry, evidence)
+	for _, id := range failed {
+		a, _ := evidenceOf(evidence, id, task.Task, position)
+		input, _ := stored.TaskOf(id)
+		if a.ReadHead != head || a.SourceHead != input.PassedHead {
+			return nil, false
+		}
+	}
+	return failed, true
+}
+
+type failedAttestation struct {
+	row      record.PhaseRow
+	evidence record.Attestation
+}
+
+func appendFailedAttestations(failed []failedAttestation, task string, position int, row record.PhaseRow,
+	evidence []record.Attestation, ids []string,
+) []failedAttestation {
+	for _, id := range ids {
+		if id == task || slices.ContainsFunc(failed, func(f failedAttestation) bool { return f.evidence.Task == id }) {
+			continue
+		}
+		a, _ := evidenceOf(evidence, id, task, position)
+		failed = append(failed, failedAttestation{row: row, evidence: a})
+	}
+	return failed
+}
+
 func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, trigger TriggerKind, row record.PhaseRow, joinedReports ...[]record.PhaseRow) error {
 	evidence, err := e.store.Attestations(ctx, tx, s.issue.Key, s.issue.Generation)
 	if err != nil {
@@ -219,26 +256,11 @@ func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 	if len(joinedReports) > 0 {
 		reports = joinedReports[0]
 	}
-	return e.returnAttestedEvidence(ctx, tx, s, trigger, row, evidence, reports, nil)
-}
-
-// returnAttestedEvidence returns the other tasks a step failed. A review event supplies the inputs
-// it can return in only; other callers already fenced the failure and pass nil.
-func (e *Engine) returnAttestedEvidence(ctx context.Context, tx pgx.Tx, s TaskScope, trigger TriggerKind, row record.PhaseRow,
-	evidence []record.Attestation, reports []record.PhaseRow, only []string,
-) error {
 	task, _ := s.plan.TaskOf(s.walk.Task)
 	if reports == nil {
 		reports = []record.PhaseRow{row}
 	}
-	type failedReport struct {
-		position int
-		row      record.PhaseRow
-		evidence record.Attestation
-	}
-	failed := make(map[string]failedReport)
-	var failedOrder []string
-	ownFailed := false
+	var failed []failedAttestation
 	for _, report := range reports {
 		position := task.Place.Position
 		if report.StepTask == task.Task && report.StepPlace > 0 {
@@ -248,24 +270,19 @@ func (e *Engine) returnAttestedEvidence(ctx context.Context, tx pgx.Tx, s TaskSc
 		if err != nil {
 			return err
 		}
-		for _, id := range failedInputs(s.plan, task, position, run.Entry.Entry, evidence) {
-			if only != nil && !slices.Contains(only, id) {
-				continue
-			}
-			if id == task.Task {
-				ownFailed = true
-				continue
-			}
-			if _, exists := failed[id]; exists {
-				continue
-			}
-			a, _ := evidenceOf(evidence, id, task.Task, position)
-			failed[id] = failedReport{position: position, row: report, evidence: a}
-			failedOrder = append(failedOrder, id)
-		}
+		ids := failedInputs(s.plan, task, position, run.Entry.Entry, evidence)
+		failed = appendFailedAttestations(failed, task.Task, position, report, evidence, ids)
 	}
-	if len(failedOrder) == 0 {
-		return fmt.Errorf("return inputs of task %s: the failure identifies no failed input", task.Task)
+	return e.returnAttestedEvidence(ctx, tx, s, trigger, row, reports, failed, false)
+}
+
+// returnAttestedEvidence returns other work already identified and fenced by the reporting steps.
+// The caller returns the attester's own work separately if it too was identified.
+func (e *Engine) returnAttestedEvidence(ctx context.Context, tx pgx.Tx, s TaskScope, trigger TriggerKind, row record.PhaseRow,
+	reports []record.PhaseRow, failed []failedAttestation, ownFailed bool,
+) error {
+	if len(failed) == 0 {
+		return fmt.Errorf("return inputs of task %s: the failure identifies no failed input", s.walk.Task)
 	}
 	if !ownFailed {
 		if err := e.waitAttestation(ctx, tx, s, trigger, row); err != nil {
@@ -280,15 +297,15 @@ func (e *Engine) returnAttestedEvidence(ctx context.Context, tx pgx.Tx, s TaskSc
 		}
 		joinedText = text.String()
 	}
-	for _, id := range failedOrder {
-		a := failed[id].evidence
-		if err := e.tellInputHead(ctx, tx, s.issue, s.plan, id, a.SourceHead, "failed", a.ReadHead); err != nil {
+	for _, report := range failed {
+		a := report.evidence
+		if err := e.tellInputHead(ctx, tx, s.issue, s.plan, a.Task, a.SourceHead, "failed", a.ReadHead); err != nil {
 			return err
 		}
 	}
 	held := false
-	for _, id := range failedOrder {
-		report := failed[id]
+	for _, report := range failed {
+		id := report.evidence.Task
 		current, err := e.store.Issue(ctx, tx, s.issue.Key)
 		if err != nil {
 			return err
@@ -335,7 +352,7 @@ func (e *Engine) returnAttestedEvidence(ctx context.Context, tx pgx.Tx, s TaskSc
 		if reportText == "" {
 			reportText = attestationReport(s.issue, report.row)
 		}
-		why := fmt.Sprintf("task %s step %d failed input %s at %s: %s", task.Task, report.position, id, input.PassedHead, reportText)
+		why := fmt.Sprintf("task %s step %d failed input %s at %s: %s", s.walk.Task, report.evidence.Position, id, input.PassedHead, reportText)
 		if len(open) > 0 {
 			if err := e.holdForChildren(ctx, tx, back, TriggerBackward, to, record.TaskPlace{Kind: record.PlaceStep, Position: step.Position},
 				report.row, pr, why, open, back.walk.endingRole(back.at()), nil); err != nil {
@@ -527,7 +544,7 @@ func (e *Engine) rejectedAttestation(ctx context.Context, tx pgx.Tx, s TaskScope
 		position = joined
 	}
 	inputs := s.plan.AttestedInputs(task.Task, position)
-	if len(inputs) == 0 || len(inputs) == 1 && inputs[0] == task.Task {
+	if !attestsOtherWork(inputs, task.Task) {
 		return true, false, nil
 	}
 	evidence, err := e.store.Attestations(ctx, tx, s.issue.Key, s.issue.Generation)
@@ -538,15 +555,15 @@ func (e *Engine) rejectedAttestation(ctx context.Context, tx pgx.Tx, s TaskScope
 	if err != nil {
 		return false, false, err
 	}
-	failed := failedInputs(s.plan, task, position, run.Entry.Entry, evidence)
-	if len(failed) > 0 && row.Decision != nil {
-		for _, id := range failed {
-			a, _ := evidenceOf(evidence, id, task.Task, position)
-			input, _ := s.plan.TaskOf(id)
-			if a.ReadHead != row.Decision.Head || a.SourceHead != input.PassedHead {
-				return false, false, nil
-			}
+	var failed []string
+	if row.Decision != nil {
+		var current bool
+		failed, current = failedInputsAtHead(s.plan, task, position, run.Entry.Entry, row.Decision.Head, evidence)
+		if !current {
+			return false, false, nil
 		}
+	}
+	if len(failed) > 0 {
 		back, err := e.returnableRejection(ctx, tx, s, row, run, failed, rejected)
 		if err != nil || len(back) == 0 {
 			return false, false, err
@@ -558,16 +575,15 @@ func (e *Engine) rejectedAttestation(ctx context.Context, tx pgx.Tx, s TaskScope
 		if ownFailed && len(back) == 1 {
 			return true, false, nil
 		}
-		if err := e.returnAttestedEvidence(ctx, tx, s, TriggerReviewRejected, row, evidence, nil, back); err != nil {
+		reports := appendFailedAttestations(nil, task.Task, position, row, evidence, back)
+		if err := e.returnAttestedEvidence(ctx, tx, s, TriggerReviewRejected, row, nil, reports, ownFailed); err != nil {
 			return false, false, err
 		}
 		return ownFailed, true, nil
 	}
-	if len(inputs) != 1 || row.Decision == nil {
+	if len(inputs) != 1 || row.Decision == nil || s.plan.Implements(task.Task) {
 		if row.Decision != nil {
-			if err := e.clarifyAttestationFailure(ctx, tx, s, row, inputs); err != nil {
-				return false, false, err
-			}
+			return false, false, e.clarifyAttestationFailure(ctx, tx, s, claim.RoleReviewer, run, row.Decision.Head, inputs)
 		}
 		return false, false, nil
 	}
@@ -827,22 +843,27 @@ func (e *Engine) tellAttestedHeads(ctx context.Context, tx pgx.Tx, issue record.
 	return nil
 }
 
-func (e *Engine) clarifyAttestationFailure(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, inputs []string) error {
-	run, err := e.entryRunOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
+func (e *Engine) clarifyAttestationFailure(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, run record.Run,
+	head string, inputs []string,
+) error {
+	token, err := entryWorker(s, role, run)
 	if err != nil {
 		return err
 	}
-	token, err := entryWorker(s, claim.RoleReviewer, run)
-	if err != nil {
-		return err
+	key := fmt.Sprintf("%s:%d:%s:%d:%d:%s", s.issue.Key, s.issue.Generation, s.walk.Task, run.Entry.Entry, s.walk.JoinAttempt, head)
+	if role != claim.RoleReviewer {
+		key += ":" + string(role)
 	}
-	key := fmt.Sprintf("%s:%d:%s:%d:%d:%s", s.issue.Key, s.issue.Generation, s.walk.Task, run.Entry.Entry, s.walk.JoinAttempt, row.Decision.Head)
 	fresh, err := e.store.MarkProcessed(ctx, tx, "attestation-failure-clarification", key)
 	if err != nil || !fresh {
 		return err
 	}
-	body := fmt.Sprintf("Your review of task %s at head %s requested changes. It reads implementation tasks %v. "+
-		"Complete the review with failed_tasks listing every failed input. Reuse the handoff record if its report is unchanged. "+
-		"No input returned because the failure identifies no tasks.", s.walk.Task, row.Decision.Head, inputs)
-	return e.enqueue(ctx, tx, s.issue.Key, record.CapPrompt{Role: claim.RoleReviewer, Claim: token, Body: body})
+	step, outcome := "review", "requested changes"
+	if role == claim.RoleTester {
+		step, outcome = "test", "failed"
+	}
+	body := fmt.Sprintf("Your %s of task %s at head %s %s. It reads implementation tasks %v. "+
+		"Complete the %s with failed_tasks listing every failed input. Reuse the handoff record if its report is unchanged. "+
+		"No input returned because the failure identifies no tasks.", step, s.walk.Task, head, outcome, inputs, step)
+	return e.enqueue(ctx, tx, s.issue.Key, record.CapPrompt{Role: role, Claim: token, Body: body})
 }
