@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# On demand, never in CI: it needs a Kubernetes cluster of its own (kind, Agent Sandbox, gVisor) and
+# this head's worker image. Run it by hand as scripts/e2e/README.md's "On-demand proofs" says.
 # The current role resources on Agent Sandbox and gVisor, read from first model requests.
 # Five repository cases cover plain files, overlay, replace, absent files and this repository's
 # own role files. Controller reads include its repository's skill references.

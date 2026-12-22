@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# On demand, never in CI: a one-time comparison with a frozen baseline whose answer main may change on
+# purpose. Run it by hand as scripts/e2e/README.md's "On-demand proofs" says.
 # The live proof that the default results read, `GET /api/v1/issues/{key}/results` as the packaged
 # `dispatch results` command makes it, compares every open pull-request head of a large issue inside
 # the client's 60 s bound, with no head, check or result left out, a failed GitHub read answered as

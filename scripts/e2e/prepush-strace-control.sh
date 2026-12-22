@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# On demand, never in CI: a recorded series of the prepush strace recorder on a native host's ptrace,
+# not a merge test. Run it by hand as scripts/e2e/README.md's "On-demand proofs" says.
 # Stage 2 of the prepush strace control: the counted series, recorded and not classified
 # (scripts/e2e/docs/prepush-strace-control.md). It runs only after Stage 1
 # (prepush-strace-experiment.sh) distinguished the arms. On the pull request's frozen final head

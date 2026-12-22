@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# On demand, never in CI: it needs root (/etc/hosts, port 443, the system's trusted authorities) on a
+# throwaway machine. Run it by hand as scripts/e2e/README.md's "On-demand proofs" says.
 # scripts/e2e/pod-airlock.sh
 #
 # The proof of the path a pod's gh calls take through the secrets broker, and the stand-ins it

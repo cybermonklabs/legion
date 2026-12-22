@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# On demand, never in CI: it captures the fixtures the daemon's tests read, from a real API server on
+# a kind cluster of its own. Run it by hand as scripts/e2e/README.md's "On-demand proofs" says.
 # Kubernetes' answers to the writes of the gateway-class mark, captured from a real API server on a
 # throwaway kind cluster. Legion's daemon writes the pod-template label
 # `legion.dev/gateway-class: high` and its counter annotation `legion.dev/gateway-class-seq` on an

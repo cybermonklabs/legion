@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# On demand, never in CI: a measurement of the prepush strace recorder's recipe on a native host's
+# ptrace, not a merge test. Run it by hand as scripts/e2e/README.md's "On-demand proofs" says.
 # Stage 1 of the prepush strace control: feasibility only, and it counts nothing
 # (scripts/e2e/docs/prepush-strace-experiment.md). It builds the corrected recorder from the
 # checkout's recipe and the base recorder from that recipe with the correction taken out

@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# On demand, never in CI: it needs Kubernetes clusters of its own (kind, gVisor) and the worker images
+# of this head and its base. Run it by hand as scripts/e2e/README.md's "On-demand proofs" says.
 # The issue-pod start proof of issue-pod-start-kind.sh on a small repository, tmux/tmux (master):
 # the same two arms, base and then head, on one runner, each a throwaway kind cluster with two
 # issue pods under gVisor, and the same reads of each arm's second pod, with the verdict that the

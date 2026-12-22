@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# On demand, never in CI: a report on Ubuntu's live security archive, whose answer changes with no
+# commit. Run it by hand as scripts/e2e/README.md's "On-demand proofs" says.
 # The tar pin report. packages/daemon/docker/worker.Dockerfile builds the worker image's
 # /usr/bin/tar from Ubuntu's tar source package at the version its three ARG TAR_ lines pin
 # (TAR_VERSION, TAR_ORIG_SHA256 and TAR_DEBIAN_SHA256). A tar this repository builds takes no

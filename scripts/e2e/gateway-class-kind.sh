@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# On demand, never in CI: it needs a Kubernetes cluster of its own (kind, Agent Sandbox, gVisor) and
+# this head's worker image. Run it by hand as scripts/e2e/README.md's "On-demand proofs" says.
 # The gateway-class mark's live proof on a throwaway kind cluster: check c-kind-mark. Legion's
 # daemon labels the pod template of its project controller's pod, and of each issue pod whose issue
 # its record resolves to P0, `legion.dev/gateway-class: high`, keeps it in step with the record and

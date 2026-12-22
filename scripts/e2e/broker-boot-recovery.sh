@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# On demand, never in CI: it compares a branch with its actual merge base, starts privileged Docker
+# sidecars and observes for hours. Run it by hand as scripts/e2e/README.md's "On-demand proofs" says.
 # K9's cases, arms, conditions, evidence and exit statuses are in scripts/e2e/docs/broker-boot-recovery.md.
 set -euo pipefail
 

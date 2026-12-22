@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# On demand, never in CI: it needs a Kubernetes cluster of its own (kind, gVisor) and this head's
+# worker image. Run it by hand as scripts/e2e/README.md's "On-demand proofs" says.
 # Prove first-message delivery through a whole daemon and listener into a kind issue pod.
 # Needs Docker, kind, kubectl, curl, jq, bun, openssl and this checkout's head worker image by
 # digest (LEGION_E2E_IMAGE, else the image kind_sandbox_worker_image names for this head).

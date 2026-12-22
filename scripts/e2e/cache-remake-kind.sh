@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# On demand, never in CI: it needs Kubernetes clusters of its own (kind, Agent Sandbox, gVisor) and
+# this head's worker image. Run it by hand as scripts/e2e/README.md's "On-demand proofs" says.
 # The source overlays and live recovery oracles are described in scripts/e2e/docs/cache-remake-kind.md.
 set -euo pipefail
 

@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# On demand, never in CI: it needs a Kubernetes cluster of its own (kind, gVisor) and this head's
+# worker image. Run it by hand as scripts/e2e/README.md's "On-demand proofs" says.
 # C53: ordinary writable review work in real tmux and gVisor issue-pod launches, fresh at A and
 # resumed at B. Both arms execute testdata/shared-review/proof.sh in the actual agent cwd/env and
 # use its one verify.py. The tmux arm also runs all four isolated failure controls.

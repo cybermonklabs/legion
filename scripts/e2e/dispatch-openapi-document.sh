@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# On demand, never in CI: it compares this head's Dispatch with its merge base on main, which a branch
+# alone has. Run it by hand as scripts/e2e/README.md's "On-demand proofs" says.
 # Run the real-process OpenAPI proof on a loopback PostgreSQL server with pgvector:
 #   LEGION_TEST_PG_DSN=... bash scripts/e2e/dispatch-openapi-document.sh
 # DISPATCH_BIN and ISSUER_BIN replace this checkout's builds. BASE_BIN replaces the base

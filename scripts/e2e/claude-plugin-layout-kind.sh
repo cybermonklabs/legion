@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# On demand, never in CI: it needs a Kubernetes cluster of its own (kind, Agent Sandbox, gVisor) and
+# this head's worker image. Run it by hand as scripts/e2e/README.md's "On-demand proofs" says.
 # Prove five Claude Code launches on Agent Sandbox and gVisor with one strict evidence reader.
 # The single-launch-change revert is judged by the same reader, so missing plugins fail the control.
 #

@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# On demand, never in CI: it needs a Kubernetes cluster of its own (kind, Agent Sandbox, gVisor) and
+# this head's worker image. Run it by hand as scripts/e2e/README.md's "On-demand proofs" says.
 # The automatic-upgrade live proof on a throwaway kind cluster: the whole daemon,
 # booted as `legion start` boots it, runs
 # one task of a scratch project in a pod Agent Sandbox v1.0.3's controller runs under gVisor. The

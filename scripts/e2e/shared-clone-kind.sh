@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# On demand, never in CI: it needs a Kubernetes cluster of its own (kind, gVisor) and this head's
+# worker image. Run it by hand as scripts/e2e/README.md's "On-demand proofs" says.
 # The issue-clone live proof on a throwaway kind cluster. An issue pod that the daemon's own code
 # launches under gVisor holds one repository at `/legion/repos/github.com/<owner>/<repo>`, with no
 # `/legion/feed`. The pod's one `workspace-init` container receives the provisioning token, unpacks

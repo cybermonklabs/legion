@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# On demand, never in CI: it needs Kubernetes clusters of its own (kind, gVisor) and the worker images
+# of this head and its base. Run it by hand as scripts/e2e/README.md's "On-demand proofs" says.
 # The issue-pod start proof under gVisor, at the base and at the head. An issue pod of a large
 # repository spends its start in workspace-init, and most of that in jj's checkout of the tree:
 # this proof starts two issue pods of rust-lang/crates.io-index (389,087 files, 6.93 GB in its tree)
