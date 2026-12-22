@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// 20261222043510 claim-words: a claim's state is served as one of four claim words, the words of a
+// 20261222232936 claim-words: a claim's state is served as one of four claim words, the words of a
 // session's start and run (amendment v10 R42: a session is starting, running or failed to start;
 // dispatch://SAMI-1/comment/35c0397e-d495-4e7f-83ee-99070beafe51), with whether its agent is in a
 // turn beside the word. The word of each state a claim is stored in (ClaimWordOf):
@@ -62,7 +62,7 @@ import (
 // So no answer serves `retired` or `launch_uncertain` as a claim's state, nor `retired` as a
 // stranded claim's. Each stays a recorded value of its field, because a value, once a contract
 // admits it, stays admitted.
-const claimWordsContract = 20261222043510
+const claimWordsContract = 20261222232936
 
 func init() {
 	registerEntry(contractEntry{
@@ -164,7 +164,7 @@ func StateChangesAt(changes []stateevent.FieldChange, contract int) ([]stateeven
 // the old value of a claim the store held no row of. A row the release before queued holds that
 // release's states, which the upgrade's migrations rewrote in the claims table but not in pending
 // rows: a suspended or retired claim is queued with its session kept
-// (20261222043500_claim_suspension_removed, 20261222043505_claims_over), and a launch_uncertain
+// (20261222232925_claim_suspension_removed, 20261222232929_claims_over), and a launch_uncertain
 // claim is launching, so such a row is served in those states' words.
 func storedClaimState(value json.RawMessage) (supervise.ClaimState, error) {
 	var state *string

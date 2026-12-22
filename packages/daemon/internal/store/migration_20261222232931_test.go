@@ -5,19 +5,19 @@ import (
 	"testing"
 )
 
-// claimsReleaseStoppedVersion is 20261222144251_claims_release_stopped.
-const claimsReleaseStoppedVersion = 20261222144251
+// claimsReleaseStoppedVersion is 20261222232931_claims_release_stopped.
+const claimsReleaseStoppedVersion = 20261222232931
 
 // A database the release with the project release (20261221094715_project_release) migrated can
 // hold a claim that release stopped: suspended by `project_release`, its session kept for the
 // next boot, which starts it again. The upgrade queues it with its session kept and marks it
 // release_stopped, which the boot reads, and drops the table that carried its token across the
-// drop of suspended_by (20261222043500_claim_suspension_removed). A claim the daemon suspended and
+// drop of suspended_by (20261222232925_claim_suspension_removed). A claim the daemon suspended and
 // a ready claim are the controls: the first is queued with no mark, the second is left as it was.
 //
 // The ways back of this release, newest first as a rollback runs them, suspend that claim by
 // `project_release` again, which the release before's boot starts, and leave the daemon's own
-// suspension queued, as 20261222043500's way back says. Between the two, a claim write records the
+// suspension queued, as 20261222232925's way back says. Between the two, a claim write records the
 // mark and the store's read gives it back, set and then cleared.
 func TestTheUpgradeMarksAClaimAProjectReleaseStoppedAndTheWayBackSuspendsItAgain(t *testing.T) {
 	t.Parallel()

@@ -71,7 +71,7 @@ func TestTheProjectReleaseMigrationAppliesOverTodaysRows(t *testing.T) {
 	t.Logf("before the migration there is no record and the check refuses the source: %v", err)
 
 	// Through its own version only: the release after it takes claim suspension and the idle
-	// release out (20261222043457 and after), which this test does not read.
+	// release out (20261222232922 and after), which this test does not read.
 	migrateThrough(t, store, projectReleaseVersion)
 
 	for _, c := range today {

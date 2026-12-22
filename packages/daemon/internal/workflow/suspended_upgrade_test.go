@@ -22,9 +22,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// claimSuspensionRemovedUpgrade is 20261222043500_claim_suspension_removed, the migration that
+// claimSuspensionRemovedUpgrade is 20261222232925_claim_suspension_removed, the migration that
 // releases every suspended claim.
-const claimSuspensionRemovedUpgrade = 20261222043500
+const claimSuspensionRemovedUpgrade = 20261222232925
 
 // This release has no suspension, so the upgrade releases every claim a v28 database holds
 // suspended, whatever recorded it: the operator, the controller, the idle release, the daemon, a

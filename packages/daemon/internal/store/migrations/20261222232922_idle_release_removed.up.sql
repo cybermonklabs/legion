@@ -1,4 +1,4 @@
--- 20261222043457_idle_release_removed.up.sql — no idle release of a pod a claim holds, no backstop.
+-- 20261222232922_idle_release_removed.up.sql — no idle release of a pod a claim holds, no backstop.
 --
 -- The daemon no longer releases an issue pod that a claim holds for idle time, arms no backstop,
 -- pairs no wake with a release, and holds no pod for a project pause. This drops the tables only
@@ -36,7 +36,7 @@
 -- workspace check loses its all-heads member, which this release neither makes nor decodes, and
 -- runs as the ordinary read. A claim a project release stopped (`project_release`,
 -- 20261221094715_project_release) keeps that source, which
--- 20261222043500_claim_suspension_removed records before it drops the column.
+-- 20261222232925_claim_suspension_removed records before it drops the column.
 --
 -- The release before reads and writes every table and column this drops, and the ways back of the
 -- migrations under this one read some of them (20261208231848_step_run_waits rewrites pod_resumes'
@@ -152,7 +152,7 @@
 --     end loop;
 --   end if;
 -- end $restore_tree_fence$;
--- delete from schema_version where version = 20261222043457;
+-- delete from schema_version where version = 20261222232922;
 -- commit;
 delete from outbox o using issue_releases m
   where o.issue = m.issue and o.id between m.first_row and m.last_row

@@ -1,4 +1,4 @@
--- 20261222043501_quiet_replacements.up.sql — the daemon's quiet replacement rows: one for each
+-- 20261222232926_quiet_replacements.up.sql — the daemon's quiet replacement rows: one for each
 -- issue whose pod may run an older image.
 --
 -- The daemon replaced a quiet pod on an older image from passes over every claim. That is now a
@@ -20,7 +20,7 @@
 -- begin;
 -- drop table quiet_replacements;
 -- drop sequence deadline_pulls;
--- delete from schema_version where version = 20261222043501;
+-- delete from schema_version where version = 20261222232926;
 -- commit;
 create sequence deadline_pulls;
 

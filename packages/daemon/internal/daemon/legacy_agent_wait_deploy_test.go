@@ -29,7 +29,7 @@ import (
 // legacyAgentWaitsMigration, applied as the store applies one (the SQL and its schema_version row in
 // one transaction), so 20261217084907_core_agent_wait has marked each wait for an agent 0, and
 // claims_architect as that release built it while it served, on the column retired that
-// 20261222043505_claims_over renames to over. Its Migrate is the deploy of this release: it applies
+// 20261222232929_claims_over renames to over. Its Migrate is the deploy of this release: it applies
 // what the binary embeds at or above that stamp, and a release that ships no conversion of legacy
 // waits embeds none there.
 func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {

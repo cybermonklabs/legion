@@ -9,7 +9,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// An idle release in flight when a database upgrades past 20261222043457_idle_release_removed is
+// An idle release in flight when a database upgrades past 20261222232922_idle_release_removed is
 // one of two kinds. A release whose teardown committed (issue_releases.committed) or recorded the
 // release (a pod_releases row names its mark) may have taken its pod already: its mark and its
 // queued teardown row stay, and this release's teardown, which reads such a mark ReleaseActs whatever

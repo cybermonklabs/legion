@@ -126,7 +126,7 @@ const claimSelect = claimColumns + `
 // of the session drops it (supervise's ended): the start that brings the claim back marks afresh.
 // It ends the sign-off mark, nulling its time and keeping its row, where the claim ended the mark
 // of the row the store holds (supervise's endSignOffMark), never a newer one. The move into over
-// clears the message mark too (20261222043505_claims_over's triggers). Where the write lands it
+// clears the message mark too (20261222232929_claims_over's triggers). Where the write lands it
 // answers the over mark it left on the row (putClaim), and false with its error where it does not.
 func (s *Store) PutClaim(ctx context.Context, c supervise.Claim) (bool, error) {
 	var over bool
@@ -561,7 +561,7 @@ func lockedClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim, state *state
 // first, may have inserted that generation already. This insert preserves its immutable profile.
 //
 // It never writes claims.over, which the store's trigger computes from the state and the issue the
-// row holds (20261222043505_claims_over's claims_over_follows_state), and it answers the mark the
+// row holds (20261222232929_claims_over's claims_over_follows_state), and it answers the mark the
 // trigger left, read back by the statement itself (returning over).
 func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error) {
 	for _, fit := range []struct {
@@ -1015,7 +1015,7 @@ func (s *Store) ShownClaimsPage(ctx context.Context, project, dispatchProject st
 // claimLive is the predicate of a live claim of the claims row alias names: one that is not over.
 // A claim is over once it is queued and its issue has left the workflow for good: its status is
 // done, triage or icebox. The store's triggers keep that in the column over at every write of the
-// claim and of its issue's status (20261222043505_claims_over): what the desired state can no
+// claim and of its issue's status (20261222232929_claims_over): what the desired state can no
 // longer want of it. A claim of no issue, a claim of an issue in the workflow or in backlog, and a
 // claim that runs or failed are live.
 func claimLive(alias string) string {
@@ -1391,7 +1391,7 @@ func (s *Store) IssueRunsElsewhere(ctx context.Context, project, issue, tree str
 // locator lacks podUid/container/generation, so the normal strict locator decoder would refuse
 // first without naming the layout migration that is needed. The census runs before the start
 // migrates the database, so it reads live on the schema it finds: claims.over
-// (20261222043505_claims_over), else the column it renamed, retired (20261205105245_claims_reads),
+// (20261222232929_claims_over), else the column it renamed, retired (20261205105245_claims_reads),
 // else the state that column was generated from.
 func (s *Store) HasLegacySandboxClaims(ctx context.Context, project string) (bool, error) {
 	var legacy bool

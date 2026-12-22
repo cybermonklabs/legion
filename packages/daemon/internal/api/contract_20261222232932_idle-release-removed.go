@@ -1,6 +1,6 @@
 package api
 
-// 20261222043507 idle-release-removed: the daemon releases no issue pod that a claim holds for
+// 20261222232932 idle-release-removed: the daemon releases no issue pod that a claim holds for
 // idle time any more, and arms no backstop. `POST /legion/v1/claims/release-records` is removed:
 // the records it served were of that release and its wakes, and a plugin at this contract or
 // above has no `read_release_records` tool. The route stays only to answer an older plugin's call
@@ -17,7 +17,7 @@ package api
 // `releasedNoResume` is no longer served. No pause holds a pod after the project's resume, so the
 // project release is refused only while the project is paused (releasePausedFailure), and its
 // refusal carries no `heldPods`, the list the project release entry added to a PauseFailure.
-const idleReleaseRemovedContract = 20261222043507
+const idleReleaseRemovedContract = 20261222232932
 
 func init() {
 	registerEntry(contractEntry{id: idleReleaseRemovedContract, slug: "idle-release-removed",

@@ -71,7 +71,7 @@ func OutOfWorkflow(status string) bool {
 // done, triage or icebox, the out-of-workflow statuses (OutOfWorkflow) but backlog, which parks an
 // issue for a while. A queued claim of an issue in one of them is over (supervise.Claim.Over): the
 // store's issues_left_workflow spells the same three in SQL (migration
-// 20261222043505_claims_over), and its triggers mark the claims as the status moves.
+// 20261222232929_claims_over), and its triggers mark the claims as the status moves.
 func LeftWorkflowForGood(status string) bool {
 	return status == DoneStatus || status == "triage" || status == "icebox"
 }

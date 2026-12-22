@@ -5,10 +5,10 @@ import (
 	"testing"
 )
 
-// pauseStopsOfTheControllerVersion is 20261222043503_pause_stops_of_the_controller.
-const pauseStopsOfTheControllerVersion = 20261222043503
+// pauseStopsOfTheControllerVersion is 20261222232927_pause_stops_of_the_controller.
+const pauseStopsOfTheControllerVersion = 20261222232927
 
-// Before 20261222043503 a pause stop of no issue is refused; after it the controller's stop of no
+// Before 20261222232927 a pause stop of no issue is refused; after it the controller's stop of no
 // issue is admitted, and a stop of no issue of any other role is still refused, as is a stop
 // whose issue is no issue key. A stop of an issue, written before the migration in its own shape,
 // is kept.
