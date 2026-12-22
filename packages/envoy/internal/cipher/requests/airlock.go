@@ -507,7 +507,7 @@ func (m *Machine) airlockRelease(ctx context.Context, grantID string, expires *t
 		if err != nil {
 			return nil, fmt.Errorf("release %s behind the airlock: %w", name, err)
 		}
-		entry := AirlockName{Value: value, Slots: slots, Variables: []string{}}
+		entry := AirlockName{Value: value, Slots: slots}
 		if kind := rules.KindOf(rules.Lookup(name)); kind != nil {
 			entry.Hosts = kind.Hosts
 			entry.Variables = append(entry.Variables, kind.Variables...)
