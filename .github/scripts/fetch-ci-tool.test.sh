@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tests for `fetch-ci-tool.sh`: for this machine's row of a tool released as a bare binary
-# (shfmt), as a tarball (prometheus-nats-exporter) and as a zip (natscli), it puts the executable at <out> and
+# (shfmt), as a tarball (nats-server) and as a zip (natscli), it puts the executable at <out> and
 # names the tool, the version and the row; a release whose bytes are not the row's digest, and an
 # archive that holds nothing at the member path the file names, are refused, and neither leaves
 # anything at <out> or beside it; a tool the file names no row for is refused before any fetch;
@@ -44,10 +44,10 @@ stand_in() {
 # The three releases, each at the path under $release that its github.com address names.
 shfmt_url=https://github.com/mvdan/sh/releases/download/v3.14.1/shfmt_v3.14.1_linux_$arch
 stand_in "$release/${shfmt_url#https://github.com/}" shfmt
-exporter_url=https://github.com/nats-io/prometheus-nats-exporter/releases/download/v0.17.3/prometheus-nats-exporter-v0.17.3-linux-$arch.tar.gz
-stand_in "$work/tar/prometheus-nats-exporter" prometheus-nats-exporter
-mkdir -p "$(dirname "$release/${exporter_url#https://github.com/}")"
-tar -czf "$release/${exporter_url#https://github.com/}" -C "$work/tar" prometheus-nats-exporter
+nats_url=https://github.com/nats-io/nats-server/releases/download/v2.15.3/nats-server-v2.15.3-linux-$arch.tar.gz
+stand_in "$work/tar/nats-server-v2.15.3-linux-$arch/nats-server" nats-server
+mkdir -p "$(dirname "$release/${nats_url#https://github.com/}")"
+tar -czf "$release/${nats_url#https://github.com/}" -C "$work/tar" "nats-server-v2.15.3-linux-$arch/nats-server"
 natscli_url=https://github.com/nats-io/natscli/releases/download/v0.5.2/nats-0.5.2-linux-$arch.zip
 stand_in "$work/zip/nats" natscli
 mkdir -p "$(dirname "$release/${natscli_url#https://github.com/}")"
@@ -59,10 +59,8 @@ with zipfile.ZipFile(sys.argv[1], "w") as archive:
     archive.write(sys.argv[2], sys.argv[3])
 PY
 # A tarball that holds the binary at a path other than the one fetch-ci-tool.sh names.
-misplaced_url=https://github.com/nats-io/prometheus-nats-exporter/releases/download/v0.17.3/misplaced-linux-$arch.tar.gz
-mkdir -p "$work/misplaced/bin"
-cp "$work/tar/prometheus-nats-exporter" "$work/misplaced/bin/"
-tar -czf "$release/${misplaced_url#https://github.com/}" -C "$work/misplaced" bin/prometheus-nats-exporter
+misplaced_url=https://github.com/nats-io/nats-server/releases/download/v2.15.3/misplaced-linux-$arch.tar.gz
+tar -czf "$release/${misplaced_url#https://github.com/}" -C "$work/tar/nats-server-v2.15.3-linux-$arch" nats-server
 
 digest_of() { sha256sum "$release/${1#https://github.com/}" | cut -d' ' -f1; }
 # row <name> <version> <url> <digest>: one manifest row whose primary is <url>.
@@ -83,19 +81,18 @@ row() {
     mirror_member: ""
 EOF
 }
-# manifest <file> <exporter url> <exporter digest>: the fixture manifest, whose
-# prometheus-nats-exporter row the caller names, for the cases that serve it other bytes or another
-# archive.
+# manifest <file> <nats-server url> <nats-server digest>: the fixture manifest, whose nats-server
+# row the caller names, for the cases that serve it other bytes or another archive.
 manifest() {
   {
     printf 'registry: ghcr.io/cybermonklabs/legion/ci\ntools:\n'
     row "shfmt$suffix" 3.14.1 "$shfmt_url" "$(digest_of "$shfmt_url")"
-    row "prometheus-nats-exporter$suffix" 0.17.3 "$2" "$3"
+    row "nats-server$suffix" 2.15.3 "$2" "$3"
     row "natscli$suffix" 0.5.2 "$natscli_url" "$(digest_of "$natscli_url")"
   } >"$1"
 }
-manifest "$work/manifest.yaml" "$exporter_url" "$(digest_of "$exporter_url")"
-manifest "$work/wrong-digest.yaml" "$exporter_url" "$(digest_of "$shfmt_url")"
+manifest "$work/manifest.yaml" "$nats_url" "$(digest_of "$nats_url")"
+manifest "$work/wrong-digest.yaml" "$nats_url" "$(digest_of "$shfmt_url")"
 manifest "$work/misplaced.yaml" "$misplaced_url" "$(digest_of "$misplaced_url")"
 
 # fetch <manifest> <tool> <out>: runs the helper over the fixture, with its status in $status and
@@ -119,10 +116,10 @@ check "it names the tool, the version and the row" \
 check "it leaves nothing beside <out>" "$(is "$(left_in "$work/out/bare")" "$work/out/bare/shfmt ")"
 
 echo "a tarball's member"
-fetch "$work/manifest.yaml" prometheus-nats-exporter "$work/out/tar/prometheus-nats-exporter"
+fetch "$work/manifest.yaml" nats-server "$work/out/tar/nats-server"
 check "it succeeds" "$(is "$status" 0)"
-check "it puts the member at <out>, executable" "$(contains "$("$work/out/tar/prometheus-nats-exporter" --version 2>&1)" '^prometheus-nats-exporter stand-in --version$')"
-check "it leaves nothing beside <out>" "$(is "$(left_in "$work/out/tar")" "$work/out/tar/prometheus-nats-exporter ")"
+check "it puts the member at <out>, executable" "$(contains "$("$work/out/tar/nats-server" --version 2>&1)" '^nats-server stand-in --version$')"
+check "it leaves nothing beside <out>" "$(is "$(left_in "$work/out/tar")" "$work/out/tar/nats-server ")"
 
 echo "a zip's member"
 fetch "$work/manifest.yaml" natscli "$work/out/zip/nats"
@@ -130,16 +127,16 @@ check "it succeeds" "$(is "$status" 0)"
 check "it puts the member at <out>, executable" "$(contains "$("$work/out/zip/nats" --version 2>&1)" '^natscli stand-in --version$')"
 
 echo "bytes that are not the row's digest"
-fetch "$work/wrong-digest.yaml" prometheus-nats-exporter "$work/out/wrong/prometheus-nats-exporter"
+fetch "$work/wrong-digest.yaml" nats-server "$work/out/wrong/nats-server"
 check "it fails" "$(is "$status" 1)"
 check "it says the row could not be fetched" \
-  "$(contains "$out_text" "prometheus-nats-exporter 0.17.3, the prometheus-nats-exporter$suffix row of .github/ci-tools.yaml, could not be fetched")"
+  "$(contains "$out_text" "nats-server 2.15.3, the nats-server$suffix row of .github/ci-tools.yaml, could not be fetched")"
 check "it leaves nothing at <out> or beside it" "$(is "$(left_in "$work/out/wrong")" "")"
 
 echo "an archive with nothing at the member path"
-fetch "$work/misplaced.yaml" prometheus-nats-exporter "$work/out/misplaced/prometheus-nats-exporter"
+fetch "$work/misplaced.yaml" nats-server "$work/out/misplaced/nats-server"
 check "it fails" "$(is "$status" 1)"
-check "it names the member" "$(contains "$out_text" "archive gave up no prometheus-nats-exporter")"
+check "it names the member" "$(contains "$out_text" "archive gave up no nats-server-v2.15.3-linux-$arch/nats-server")"
 check "it leaves nothing at <out> or beside it" "$(is "$(left_in "$work/out/misplaced")" "")"
 
 echo "a tool the file names no row for"

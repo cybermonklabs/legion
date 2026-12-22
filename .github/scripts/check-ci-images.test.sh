@@ -76,14 +76,6 @@ TAR_BUILD_NEXT=sha256:93a4b5c6d7e8f90a93a4b5c6d7e8f90a93a4b5c6d7e8f90a93a4b5c6d7
 TAR_DOCKERFILE=.github/tar-build/tar-build.Dockerfile
 TAR_LABEL=legion.tar-build-image.source-sha256
 REGISTRY=ghcr.io/cybermonklabs/legion/ci
-# The nats-server fork commit the fixture's nats-hub Dockerfile builds (ARG NATS_COMMIT), and the
-# pseudo-version of that commit every fixture go.mod replaces nats-server with, which rule 14
-# holds the two to. NATS_FORK_OTHER is another commit's pseudo-version.
-NATS_FORK_COMMIT=0123456789ab0123456789ab0123456789ab0123
-NATS_FORK_VERSION=v2.0.0-20261221025907-0123456789ab
-NATS_FORK_OTHER=v2.0.0-20261222000000-fedcba987654
-# The three go.mod files whose nats-server replace rule 14 reads.
-NATS_GO_MODS="packages/envoy/go.mod packages/daemon/go.mod packages/envoy/infra/go.mod"
 # The same package as a job's services: and container: images name it (check-ci-images.sh's
 # RUNNER_REGISTRY): the runner logs in before it pulls from a registry host of exactly ghcr.io.
 RUNNER_REGISTRY=ghcr.io:443/cybermonklabs/legion/ci
@@ -149,8 +141,7 @@ fixture() {
   fi
   mkdir -p "$root/.github/scripts" "$root/.github/workflows" "$root/.github/docker" \
     "$root/.github/actions/pull-test-images" \
-    "$root/.github/pgvector-textsearch" "$root/.github/tar-build" "$root/.github/nats-hub" \
-    "$root/.github/ci-tools" \
+    "$root/.github/pgvector-textsearch" "$root/.github/tar-build" "$root/.github/ci-tools" \
     "$root/packages/envoy/docker" "$root/packages/envoy/infra/host/heldportwrapper" \
     "$root/packages/envoy/infra/frontdoor-tailscale" \
     "$root/packages/daemon/docker" \
@@ -236,17 +227,6 @@ YAML
 FROM $REGISTRY@$NATS
 RUN echo the CI tools
 YAML
-  cat > "$root/.github/nats-hub/nats-hub.Dockerfile" <<YAML
-ARG NATS_COMMIT=$NATS_FORK_COMMIT
-FROM $REGISTRY@$NATS
-RUN echo the clustered hub server
-YAML
-  # The three modules whose builds link the fork commit that Dockerfile builds.
-  local go_mod
-  for go_mod in $NATS_GO_MODS; do
-    printf 'module example.com/%s\n\ngo 1.25.0\n\nreplace github.com/nats-io/nats-server/v2 => github.com/example/nats-server/v2 %s\n' \
-      "${go_mod%/go.mod}" "$NATS_FORK_VERSION" > "$root/$go_mod"
-  done
   cat > "$root/packages/envoy/infra/frontdoor-tailscale/frontdoor-tailscale.Dockerfile" <<YAML
 FROM $REGISTRY@$NATS
 RUN echo the front-door tailscaled
@@ -482,7 +462,7 @@ browser_job() {
 YAML
 }
 
-# tar_row <root> <digest>: appends the tar-build row at that digest, a row only main builds.
+# tar_row <root> <digest>: appends the tar-build row at that digest, the one row only main builds.
 tar_row() {
   cat >> "$1/.github/ci-images.yaml" <<YAML
   - built: $TAR_DOCKERFILE
@@ -944,7 +924,7 @@ check "with the branch dispatch as their remedy" \
 
 echo "case: rule 13 — the worker's tar stage builds on the tar-build row alone"
 # Rule 6 accepts a FROM on any row's digest, so the tree mode passes a tar stage on another
-# row. The package mode holds that stage to the tar-build row, whose image only main builds.
+# row. The package mode holds that stage to the tar-build row, whose image alone main builds.
 root=$(fixture tar-stage-other-row)
 tar_row "$root" "$TAR_BUILD"
 browser_row "$root"
@@ -1553,95 +1533,6 @@ run_check tree "$root"
 check "a script that assigns it only inside a block fails" "$(is "$status" 1)"
 check "naming the script and the constant" \
   "$(contains "$out" "packages/pi-legion/scripts/skill-scenarios/rig.sh:1: the test of //bazel/images:ci_ubuntu_24_04 holds its loaded tag to this file's constant judge_image, and the file assigns judge_image no string literal")"
-
-echo "case: rule 14 — the nats-hub image builds another fork commit than the go.mod replaces pin"
-# The nats-hub image builds nats-server from the fork commit its ARG NATS_COMMIT names, and the
-# tests link the commit the nats-server replace of three go.mod files pins. A cut of the fork
-# moves all four: one moved alone leaves the hub running a commit no test ran.
-root=$(fixture nats-commit-moved-alone)
-sed -i "s|ARG NATS_COMMIT=$NATS_FORK_COMMIT|ARG NATS_COMMIT=fedcba9876540123456789ab0123456789ab0123|" \
-  "$root/.github/nats-hub/nats-hub.Dockerfile"
-run_check tree "$root"
-check "a NATS_COMMIT the replaces do not pin fails" "$(is "$status" 1)"
-check "naming the ARG, its line and the commit the replaces pin" \
-  "$(contains "$out" ".github/nats-hub/nats-hub.Dockerfile:1: ARG NATS_COMMIT=fedcba9876540123456789ab0123456789ab0123 is not the commit 0123456789ab that the nats-server replace of packages/envoy/go.mod, packages/daemon/go.mod and packages/envoy/infra/go.mod pins")"
-
-root=$(fixture nats-replace-disagrees)
-sed -i "s|$NATS_FORK_VERSION|$NATS_FORK_OTHER|" "$root/packages/daemon/go.mod"
-run_check tree "$root"
-check "go.mod replaces that disagree fail" "$(is "$status" 1)"
-check "naming the go.mod that disagrees, its line, and the one it disagrees with" \
-  "$(contains "$out" "packages/daemon/go.mod:5: the nats-server replace names github.com/example/nats-server/v2 $NATS_FORK_OTHER, and packages/envoy/go.mod:5 names github.com/example/nats-server/v2 $NATS_FORK_VERSION")"
-
-root=$(fixture nats-replace-gone)
-sed -i '/^replace github.com\/nats-io\/nats-server\/v2 /d' "$root/packages/envoy/infra/go.mod"
-run_check tree "$root"
-check "a go.mod that replaces no nats-server fails" "$(is "$status" 1)"
-check "naming that go.mod" \
-  "$(contains "$out" "packages/envoy/infra/go.mod:1: this file replaces no github.com/nats-io/nats-server/v2")"
-
-# A replace by a directory names no commit: it is a replace, and it is refused as one that names
-# no pseudo-version, not as no replace at all.
-root=$(fixture nats-replace-directory)
-sed -i "s|=> github.com/example/nats-server/v2 $NATS_FORK_VERSION|=> ../nats-server|" "$root/packages/daemon/go.mod"
-run_check tree "$root"
-check "a replace by a directory fails" "$(is "$status" 1)"
-check "naming the replace as one that names no pseudo-version" \
-  "$(contains "$out" "packages/daemon/go.mod:5: the nats-server replace names ../nats-server (a directory), which is no pseudo-version")"
-
-# Go reads a replace line that ends in a // comment as the replace alone, and so does this rule.
-root=$(fixture nats-replace-commented)
-sed -i "s|$NATS_FORK_VERSION\$|$NATS_FORK_VERSION // the fork|" "$root/packages/envoy/go.mod"
-run_check tree "$root"
-check "a replace line that ends in a comment passes" "$(is "$status" 0)"
-
-# A nats-server replace in go.work overrides the three go.mod files' replaces in every workspace
-# build and in Bazel, whose go_deps reads go.work, so the rule refuses one, whatever it names.
-root=$(fixture nats-replace-in-go-work)
-printf 'go 1.25.0\n\nuse ./packages/envoy\n\nreplace github.com/nats-io/nats-server/v2 => github.com/example/nats-server/v2 %s\n' \
-  "$NATS_FORK_OTHER" > "$root/go.work"
-run_check tree "$root"
-check "a nats-server replace in go.work fails" "$(is "$status" 1)"
-check "naming go.work, its line and what it replaces nats-server with" \
-  "$(contains "$out" "go.work:5: the workspace replaces github.com/nats-io/nats-server/v2 with github.com/example/nats-server/v2 $NATS_FORK_OTHER, which overrides the nats-server replace of packages/envoy/go.mod, packages/daemon/go.mod and packages/envoy/infra/go.mod")"
-
-# A go.work that replaces another module, as the repository's own replaces gorilla/websocket, passes.
-root=$(fixture nats-go-work-other-replace)
-printf 'go 1.25.0\n\nuse ./packages/envoy\n\nreplace github.com/gorilla/websocket => github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4\n' \
-  > "$root/go.work"
-run_check tree "$root"
-check "a go.work that replaces another module passes" "$(is "$status" 0)"
-
-# A second ARG NATS_COMMIT with a value: a stage's own value overrides the one before the first
-# FROM, so the build stage below would fetch another commit than the last line names. The rule
-# refuses a second value rather than guess which one a stage reads. The ARG with no value, which
-# brings the first one into a stage, is no second value.
-root=$(fixture nats-commit-twice)
-cat > "$root/.github/nats-hub/nats-hub.Dockerfile" <<YAML
-ARG NATS_COMMIT=$NATS_FORK_COMMIT
-FROM $REGISTRY@$NATS AS build
-ARG NATS_COMMIT=fedcba9876540123456789ab0123456789ab0123
-RUN echo builds the fork at that commit
-FROM $REGISTRY@$NATS
-ARG NATS_COMMIT=$NATS_FORK_COMMIT
-ARG NATS_COMMIT
-RUN echo the clustered hub server
-YAML
-run_check tree "$root"
-check "a second ARG NATS_COMMIT value fails" "$(is "$status" 1)"
-check "naming the lines that give it a value" \
-  "$(contains "$out" ".github/nats-hub/nats-hub.Dockerfile:3: ARG NATS_COMMIT is given a value on 3 lines (1, 3, 6)")"
-
-root=$(fixture nats-commit-moved-together)
-sed -i "s|ARG NATS_COMMIT=$NATS_FORK_COMMIT|ARG NATS_COMMIT=fedcba9876540123456789ab0123456789ab0123|" \
-  "$root/.github/nats-hub/nats-hub.Dockerfile"
-for go_mod in $NATS_GO_MODS; do
-  sed -i "s|$NATS_FORK_VERSION|$NATS_FORK_OTHER|" "$root/$go_mod"
-done
-run_check tree "$root"
-check "the ARG and the three replaces moved together pass" "$(is "$status" 0)"
-check "and the check says it held them" \
-  "$(contains "$out" "the nats-hub image's ARG NATS_COMMIT is the fork commit the nats-server replace of 3 go.mod file(s) pins")"
 
 echo "case: rule 9 — a row the package does not hold"
 root=$(fixture not-published)

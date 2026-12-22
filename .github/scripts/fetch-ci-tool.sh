@@ -24,6 +24,9 @@
 #                              answers its HELM version, and the natslive tests of
 #                              packages/envoy/infra/gcp, each outside Bazel: under Bazel the
 #                              declared helm (bazel/tools/defs.bzl) is on PATH
+#   nats-server                scripts/e2e/lib/daemon-go-job-run.sh (the daemon Job's runner),
+#                              scripts/e2e/lib/nats-server.sh's fetch_nats_release, README.md and
+#                              scripts/e2e/docs/hook-prompt-two-builds.md
 #   natscli                    packages/daemon/internal/notify/testdata/publish/capture.sh
 #   prometheus-nats-exporter   the natslive tests of packages/envoy/infra/gcp
 #   shfmt                      scripts/e2e/lib/source-scan.ts, the source scan's parser
@@ -53,6 +56,8 @@ case "$tool:$machine" in
   changie:aarch64) row=changie-aarch64 arch=arm64 ;;
   helm:x86_64) row=helm arch=amd64 ;;
   helm:aarch64) row=helm-aarch64 arch=arm64 ;;
+  nats-server:x86_64) row=nats-server arch=amd64 ;;
+  nats-server:aarch64) row=nats-server-aarch64 arch=arm64 ;;
   natscli:x86_64) row=natscli arch=amd64 ;;
   natscli:aarch64) row=natscli-aarch64 arch=arm64 ;;
   prometheus-nats-exporter:x86_64) row=prometheus-nats-exporter arch=x86_64 ;;
@@ -74,6 +79,7 @@ case $tool in
   bazelisk | bazel-remote | shfmt) member='' ;;
   changie | prometheus-nats-exporter) member=$tool ;;
   helm) member=linux-$arch/helm ;;
+  nats-server) member=nats-server-v$version-linux-$arch/nats-server ;;
   natscli) member=nats-$version-linux-$arch/nats ;;
 esac
 

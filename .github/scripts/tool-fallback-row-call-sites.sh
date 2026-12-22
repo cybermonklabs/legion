@@ -34,7 +34,7 @@ for row in $rows; do
   readers=$(grep -rn -- "$row" .github/actions .github/scripts/ci-tools-proof.sh .github/scripts/fetch-ci-tool.sh \
     | grep -E 'ci_tools_|row=' || true)
   # The line of MODULE.bazel that names the row to a Bazel repository rule, matched whole, so a
-  # row never matches the line of another whose name it begins (nats-server-2.10.29 and its -aarch64).
+  # row never matches the line of another whose name it begins (nats-server, nats-server-aarch64).
   bazel_reader=$(grep -Hnx -F -- "    row = \"$row\"," MODULE.bazel || true)
   if [ -n "$bazel_reader" ]; then
     readers=${readers:+$readers$'\n'}$bazel_reader

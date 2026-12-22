@@ -90,8 +90,7 @@
 # refusal of the attestation adds the signer workflow, source ref and runner of each attestation gh
 # finds for the digest with --repo alone, a read that decides nothing.
 # A person runs it at the root of a checkout, with crane, gh and git on PATH, after the
-# dispatch of image-publish.yaml, or for the nats-hub and tar-build rows the push to main, prints
-# the digest.
+# dispatch of image-publish.yaml, or for the tar-build row the push to main, prints the digest.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."

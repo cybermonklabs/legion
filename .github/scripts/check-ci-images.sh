@@ -147,21 +147,6 @@
 #      its file, `ghcr.io/cybermonklabs/legion/ci@<digest>`, whose digest starts with the last
 #      `-`-separated part of that loader's tag: `const <name> = "<reference>"` in Go and
 #      TypeScript, `<name>=<reference>` at the start of a line in a shell script.
-#  14. an ARG NATS_COMMIT of .github/nats-hub/nats-hub.Dockerfile that is not the commit the
-#      nats-server replace of packages/envoy/go.mod, packages/daemon/go.mod and
-#      packages/envoy/infra/go.mod pins, or three replaces that do not name one module version.
-#      The nats-hub image builds nats-server from the fork commit that ARG names, and every
-#      in-process server and built e2e server of the tests runs the commit the replaces pin, so a
-#      cut of the fork that moves one side alone leaves the hub running a commit no test ran. As
-#      rule 7 holds a Go FROM to ARG GO_VERSION, this rule holds the ARG to the replaces: the
-#      12-character commit that ends the replace's pseudo-version must begin NATS_COMMIT. A
-#      go.mod that replaces no nats-server, and a replace that names no pseudo-version, fail
-#      too, since neither names a commit to hold the ARG to. Go refuses a workspace whose
-#      modules disagree on a replace, and this rule refuses it in the tree too, naming the file.
-#      It refuses a nats-server replace in go.work, which overrides the three go.mod files' in
-#      every workspace build and in Bazel (MODULE.bazel's go_deps reads go.work), and a second
-#      line that gives ARG NATS_COMMIT a value: a stage's own value overrides the one before the
-#      first FROM, so with two the commit a stage fetches need not be the one this rule reads.
 #
 # IN PACKAGE MODE:
 #
@@ -207,13 +192,12 @@
 #      pin-built proves that before it writes: it runs `gh attestation verify` with
 #      ci_images.attestation_verify_args, which accepts only an attestation of the digest that
 #      this repository's registered signer workflow made on a GitHub-hosted runner, at the
-#      row's source ref when ci_images.BUILT_IMAGES names one (main, for the nats-hub and
-#      tar-build rows), and refuses another workflow, another repository, a self-hosted runner
-#      and a digest with no attestation. A row moved by hand instead is held by this rule to its
-#      label alone.
-#      A row whose BuiltImage names a source ref (the nats-hub and tar-build rows, main) is
-#      admitted at a digest the row pins at the change base, whatever recipe its image's label
-#      carries:
+#      row's source ref when ci_images.BUILT_IMAGES names one (main, for the tar-build row),
+#      and refuses another workflow, another repository, a self-hosted runner and a
+#      digest with no attestation. A row moved by hand instead is held by this rule to its label
+#      alone.
+#      A row whose BuiltImage names a source ref (the tar-build row, main) is admitted at a
+#      digest the row pins at the change base, whatever recipe its image's label carries:
 #      ci_images.py refuses to build that row's image on any other ref, so a change that moves
 #      its recipe cannot publish the image it makes, and the row keeps the base's digest until
 #      the push to main has published the new recipe and a change of its own moves the row onto
@@ -223,8 +207,8 @@
 #      CI_IMAGES_BASE_STATE; a run with none admits no row at a base digest.
 #  13. a `tar` stage of packages/daemon/docker/worker.Dockerfile whose FROM names any image but
 #      the digest of the row built from .github/tar-build/tar-build.Dockerfile. Production's
-#      worker image copies its /usr/bin/tar from that stage, and that row is built and attested
-#      on main alone; rule 6 accepts a FROM on any row's digest, so without this rule a
+#      worker image copies its /usr/bin/tar from that stage, and that row alone is built and
+#      attested on main alone; rule 6 accepts a FROM on any row's digest, so without this rule a
 #      change that added a row could point the stage at it. While that row exists, a worker
 #      Dockerfile with no stage named `tar` is refused too, so renaming the stage does not take
 #      the copy past this rule.
@@ -488,26 +472,6 @@ LOADED_CONSTANTS = {
     "ci_nats_2_10": (Path("packages/envoy-client/test/nats-server.ts"), "NATS_IMAGE_DIGEST"),
     "ci_ubuntu_24_04": (Path("packages/pi-legion/scripts/skill-scenarios/rig.sh"), "judge_image"),
 }
-# Rule 14: the nats-hub image's Dockerfile, the ARG that names the fork commit it builds, the
-# go.mod files whose nats-server replace pins the commit the tests link, and the replace line
-# itself, alone or inside a replace block: a module and its version, or a directory, which has
-# none, read with any `//` comment cut off. A pseudo-version ends in the commit's first 12 hex.
-# NATS_COMMIT_VALUE is any ARG line that gives NATS_COMMIT a value, of any form, and go.work the
-# workspace file whose replace overrides the go.mod files'.
-NATS_HUB_DOCKERFILE = Path(".github/nats-hub/nats-hub.Dockerfile")
-NATS_COMMIT_ARG = re.compile(r"^ARG\s+NATS_COMMIT=([0-9a-f]{40})\s*$")
-NATS_COMMIT_VALUE = re.compile(r"^\s*(?i:ARG)\s+(?:\S+\s+)*NATS_COMMIT=")
-NATS_GO_WORK = Path("go.work")
-NATS_GO_MODS = (
-    Path("packages/envoy/go.mod"),
-    Path("packages/daemon/go.mod"),
-    Path("packages/envoy/infra/go.mod"),
-)
-NATS_SERVER_MODULE = "github.com/nats-io/nats-server/v2"
-NATS_REPLACE = re.compile(
-    rf"^(?:replace\s+)?{re.escape(NATS_SERVER_MODULE)}(?:\s+\S+)?\s+=>\s+(\S+)(?:\s+(\S+))?\s*$"
-)
-PSEUDO_COMMIT = re.compile(r"\d{14}-([0-9a-f]{12})$")
 # The two upstream repositories a pin of this repository names: rule 3 asks for a row at each
 # pin, and rule 7 holds a Dockerfile FROM on a GOLANG_REPOSITORY row to ARG GO_VERSION. Both are
 # written as upstream_parts gives a repository, with Docker Hub's implicit `library/` spelled
@@ -2168,113 +2132,6 @@ for name, (path, constant) in LOADED_CONSTANTS.items():
             f"start of {constant}'s digest. Write {wanted}, the digest of the oci.pull {name}."
         )
 
-# ---------------------------------------------------------------- rule 14: the nats-hub commit
-# The nats-hub image builds the fork commit its ARG NATS_COMMIT names, and the tests link the
-# commit the nats-server replace of each NATS_GO_MODS file pins, so the four are held together.
-go_mods_listed = ", ".join(str(path) for path in NATS_GO_MODS[:-1]) + f" and {NATS_GO_MODS[-1]}"
-hub_commit, hub_line = "", 1
-hub_text = read_text(NATS_HUB_DOCKERFILE) if NATS_HUB_DOCKERFILE.is_file() else None
-if hub_text is None:
-    problems.append(
-        f"{NATS_HUB_DOCKERFILE}:1: this file is gone or is not readable as text, and its ARG "
-        f"NATS_COMMIT is the fork commit the nats-hub image builds, which the nats-server replace "
-        f"of {go_mods_listed} pins. Restore it."
-    )
-else:
-    hub_lines = hub_text.splitlines()
-    for number, text in enumerate(hub_lines, 1):
-        found = NATS_COMMIT_ARG.match(text)
-        if found:
-            hub_commit, hub_line = found.group(1), number
-    valued = [number for number, text in enumerate(hub_lines, 1) if NATS_COMMIT_VALUE.match(text)]
-    if len(valued) > 1:
-        problems.append(
-            f"{NATS_HUB_DOCKERFILE}:{valued[1]}: ARG NATS_COMMIT is given a value on "
-            f"{len(valued)} lines ({', '.join(map(str, valued))}), and a stage's own value "
-            f"overrides the one before the first FROM, so the commit a stage fetches need not be "
-            f"the one the nats-server replace of {go_mods_listed} pins. Give it one value, before "
-            f"the first FROM, and bring it into a stage with `ARG NATS_COMMIT` alone."
-        )
-        hub_commit = ""  # no single commit to hold to the replaces
-    elif not hub_commit:
-        problems.append(
-            f"{NATS_HUB_DOCKERFILE}:1: this file declares no ARG NATS_COMMIT=<40 hex characters>, "
-            f"the fork commit the image builds, which the nats-server replace of {go_mods_listed} "
-            f"must pin."
-        )
-nats_replaces: list[tuple[Path, int, str, str, str]] = []  # (go.mod, line, module, version, commit)
-for path in NATS_GO_MODS:
-    text = read_text(path) if path.is_file() else None
-    if text is None:
-        problems.append(
-            f"{path}:1: this file is gone or is not readable as text, and its nats-server replace "
-            f"pins the fork commit {NATS_HUB_DOCKERFILE}'s ARG NATS_COMMIT names. Restore it."
-        )
-        continue
-    replace = None
-    for number, line_text in enumerate(text.splitlines(), 1):
-        found = NATS_REPLACE.match(line_text.split("//", 1)[0].strip())
-        if found:
-            replace = (number, found.group(1), found.group(2))
-    if replace is None:
-        problems.append(
-            f"{path}:1: this file replaces no {NATS_SERVER_MODULE}, so its builds link another "
-            f"nats-server than the fork commit {NATS_HUB_DOCKERFILE}'s ARG NATS_COMMIT names. "
-            f"Replace it with the fork at that commit's pseudo-version, as {NATS_GO_MODS[0]} does."
-        )
-        continue
-    number, module, version = replace
-    commit = PSEUDO_COMMIT.search(version) if version else None
-    if commit is None:
-        problems.append(
-            f"{path}:{number}: the nats-server replace names {module} "
-            f"{version or '(a directory)'}, which is no pseudo-version, so it names no commit "
-            f"{NATS_HUB_DOCKERFILE}'s ARG NATS_COMMIT can be held to. Replace it with the fork at "
-            f"the pseudo-version of that commit."
-        )
-        continue
-    nats_replaces.append((path, number, module, version, commit.group(1)))
-if nats_replaces:
-    first_path, first_line, first_module, first_version, first_commit = nats_replaces[0]
-    disagree = [entry for entry in nats_replaces[1:] if entry[2:4] != (first_module, first_version)]
-    for path, number, module, version, _ in disagree:
-        problems.append(
-            f"{path}:{number}: the nats-server replace names {module} {version}, and "
-            f"{first_path}:{first_line} names {first_module} {first_version}. Go refuses a "
-            f"workspace whose modules disagree on a replace, and the nats-hub image builds one "
-            f"commit: move {go_mods_listed} and {NATS_HUB_DOCKERFILE}'s ARG NATS_COMMIT together."
-        )
-    if not disagree and hub_commit and not hub_commit.startswith(first_commit):
-        problems.append(
-            f"{NATS_HUB_DOCKERFILE}:{hub_line}: ARG NATS_COMMIT={hub_commit} is not the commit "
-            f"{first_commit} that the nats-server replace of {go_mods_listed} pins "
-            f"({first_module} {first_version}), so the nats-hub image would run another commit "
-            f"than the tests link. Move the ARG and the three replaces together."
-        )
-
-# A nats-server replace in go.work overrides the go.mod files' wherever the workspace builds.
-if NATS_GO_WORK.is_file():
-    work_text = read_text(NATS_GO_WORK)
-    if work_text is None:
-        problems.append(
-            f"{NATS_GO_WORK}:1: this file is not readable as text, so this rule cannot tell "
-            f"whether it replaces {NATS_SERVER_MODULE}, which would override the replace of "
-            f"{go_mods_listed}."
-        )
-    else:
-        for number, line_text in enumerate(work_text.splitlines(), 1):
-            found = NATS_REPLACE.match(line_text.split("//", 1)[0].strip())
-            if found:
-                target = " ".join(part for part in found.groups() if part)
-                problems.append(
-                    f"{NATS_GO_WORK}:{number}: the workspace replaces {NATS_SERVER_MODULE} with "
-                    f"{target}, which overrides the nats-server replace of {go_mods_listed} in "
-                    f"every workspace build and in Bazel (MODULE.bazel's go_deps reads "
-                    f"{NATS_GO_WORK}), so the tests could link another commit than "
-                    f"{NATS_HUB_DOCKERFILE}'s ARG NATS_COMMIT names. Delete it: the three go.mod "
-                    f"files hold the fork's replace."
-                )
-
 # ---------------------------------------------------------------- the mirror.gcr.io sweep
 # The files git tracks (the tracked list above).
 
@@ -2332,8 +2189,6 @@ verdict(
     f"file(s) of CI's reach name {REGISTRY} by digest; {len(loaders)} loader(s) of {LOADERS} load "
     f"the oci.pull of their name under its row's tag; {constants_held} constant(s) a loader's "
     f"test holds its tag to name that tag's digest; of {len(swept)} tracked text file(s) "
-    f"swept, the {len(naming_mirror)} that name {MIRROR} are all in the exception list; the "
-    f"nats-hub image's ARG NATS_COMMIT is the fork commit the nats-server replace of "
-    f"{len(nats_replaces)} go.mod file(s) pins",
+    f"swept, the {len(naming_mirror)} that name {MIRROR} are all in the exception list",
 )
 PY

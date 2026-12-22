@@ -146,9 +146,8 @@ class BuiltImage(NamedTuple):
 # branch or tag too, and that workflow's attest job signs every digest it pushes, so the reusable
 # workflow is the signer GitHub names in the attestation's certificate. A row that accepts any ref
 # takes the digest a pull request that changes its recipe dispatched on its own branch. The
-# tar-build row builds the tar of the worker image that production runs, and the nats-hub row is
-# the NATS server built for the clustered hub, so each takes only a digest that main published,
-# and build_outputs refuses to build its image on any other ref.
+# tar-build row builds the tar of the worker image that production runs, so it takes only a
+# digest that main published, and build_outputs refuses to build its image on any other ref.
 BUILT_WORKFLOW = ".github/workflows/ci-image-build.yaml"
 BUILT_IMAGES = {
     ".github/docker/browser.Dockerfile": BuiltImage(
@@ -159,14 +158,6 @@ BUILT_IMAGES = {
         ("linux/amd64", "linux/arm64"),
         BUILT_WORKFLOW,
         None,
-    ),
-    # The nats-hub image, built for the clustered hub on runners of both architectures; main alone
-    # builds it, as the comment above says.
-    ".github/nats-hub/nats-hub.Dockerfile": BuiltImage(
-        "legion.nats-hub-image.source-sha256",
-        ("linux/amd64", "linux/arm64"),
-        BUILT_WORKFLOW,
-        "refs/heads/main",
     ),
     ".github/tar-build/tar-build.Dockerfile": BuiltImage(
         "legion.tar-build-image.source-sha256",
@@ -265,7 +256,7 @@ def row_tag(kind: str, source: str, digest: str) -> str:
 def recipe_tag(dockerfile: str, recipe: str) -> str:
     """The second tag an image of a row that names a source ref carries once that ref built it:
     the stem of the Dockerfile's name, the word recipe, then the first twelve hex characters of
-    the recipe's sha256 (recipe_sha256). image-publish.yaml's recipe-tag job of the row writes it,
+    the recipe's sha256 (recipe_sha256). image-publish.yaml's tar-build-recipe-tag job writes it,
     and build_outputs reads it on a push to that ref, so a row that still pins an older recipe's
     image reuses the image that ref already built rather than building it on every push. It is a
     pointer and not a proof: any writer of the package can move a tag, so the build still holds
@@ -413,7 +404,7 @@ def build_outputs(dockerfile: str, context: str) -> None:
 
 
 def recipe_tag_output(dockerfile: str, digest: str) -> None:
-    """Print the recipe tag the row's recipe-tag job of image-publish.yaml puts on `digest`, the
+    """Print the recipe tag image-publish.yaml's tar-build-recipe-tag job puts on `digest`, the
     digest its build reported, or nothing where that is the row's own digest: a build that
     reused the row's image built nothing, and that image may be one another ref built."""
     import yaml

@@ -57,16 +57,15 @@
 # registered platform's recipe label and runs `gh attestation verify` on the digest the build
 # printed, refuses a digest of another recipe, another image, or another signer than this
 # repository's ci-image-build.yaml on a GitHub-hosted runner, at any ref for the browser and
-# pgvector-textsearch rows and at main for the nats-hub and tar-build rows, and only then moves
-# the row's `digest:` and `tag:` and every tracked file that pins the old ones, leaving testdata
+# pgvector-textsearch rows and at main for the tar-build row, and only then moves the row's
+# `digest:` and `tag:` and every tracked file that pins the old ones, leaving testdata
 # snapshots and history as they were. A pin that names neither, such as one written as another
 # digest, moves by hand in that push or stays where it is. A browser or pgvector-textsearch pin's
-# provenance names the ref and commit that built it, which need not be on main. The nats-hub and
-# tar-build rows are built on main alone, so a change to either recipe keeps the row's digest,
-# which rule 10 admits at the digest the change base pins; after that change merges, a change of
-# its own runs pin-built on the digest the push to main printed. A dispatch of image-publish.yaml
-# on main publishes the nats-hub and tar-build images even with their recipes unchanged, for a pin
-# that main did not build.
+# provenance names the ref and commit that built it, which need not be on main. The tar-build row
+# is built on main alone, so a change to its recipe keeps the row's digest, which rule 10 admits
+# at the digest the change base pins; after that change merges, a change of its own runs pin-built
+# on the digest the push to main printed. A dispatch of image-publish.yaml on main publishes the
+# tar-build image even with its recipe unchanged, for a pin that main did not build.
 # A row whose image a loader of //bazel/images loads also keeps its oci.pull in MODULE.bazel,
 # its tag in bazel/images/tags.bzl and the test constant its test holds that tag to
 # (testpg.go's Image, nats-server.ts's NATS_IMAGE_DIGEST, rig.sh's judge_image) together in that
@@ -134,7 +133,7 @@ images:
     tag: nats-2.10-5498ba57
     digest: sha256:5498ba57b9471840be3d15b033a4eec554d1c02fa6c2cc0ca2d888637f6c6e2f
 
-  # NATS 2.15.4, the upstream release of the version packages/envoy/go.mod requires, as the scratch
+  # NATS 2.15.4, the release packages/envoy/go.mod links and the clustered hub runs, as the scratch
   # image: the `services:` NATS of ci.yaml's test-x86_64 legs, and packages/envoy's testnats.Image.
   - upstream: docker.io/library/nats:2.15.4@sha256:a12897667ebef56d372cf2d3cc18bdea3491c1af362e641e28668f71e83fe23d
     tag: nats-2.15.4-a1289766
@@ -212,9 +211,8 @@ images:
     tag: bun-1.4.4-slim-1846adf2
     digest: sha256:1846adf22496bd711036aae8be147e57bdebbaea2e5264e3e0b5af1db187d9a4
 
-  # The Go build stage of the Envoy listener image, the held-port wrapper, the worker image, the
-  # merge window worker's image (packages/envoy/docker/merge-window.Dockerfile) and the nats-hub
-  # image, which builds with the Go its source's go.mod names on its toolchain line.
+  # The Go build stage of the Envoy listener image, the held-port wrapper, the worker image and the
+  # merge window worker's image (packages/envoy/docker/merge-window.Dockerfile).
   # Its upstream tag carries worker.Dockerfile's ARG GO_VERSION, and check-ci-images.sh refuses
   # a file where no row carries that version.
   - upstream: docker.io/library/golang:1.27.3-alpine
@@ -222,13 +220,11 @@ images:
     digest: sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb
 
   # The base of the tar-build image (.github/tar-build/tar-build.Dockerfile), in which the worker
-  # image's tar stage builds static GNU tar on musl, of the front-door Tailscale image's build
-  # stage (packages/envoy/infra/frontdoor-tailscale/frontdoor-tailscale.Dockerfile), and of the
-  # runtime stage of the nats-hub image. Rule 7 of check-ci-images.sh ties the golang row to ARG
-  # GO_VERSION, so sharing it would move tar's toolchain and change the binary's bytes, and push a
-  # new front-door image, with every Go bump. This row pins the multi-platform index digest. The
-  # tar-build and front-door builds use linux/amd64; the nats-hub image uses linux/amd64 and
-  # linux/arm64.
+  # image's tar stage builds static GNU tar on musl, and of the front-door Tailscale image's build
+  # stage (packages/envoy/infra/frontdoor-tailscale/frontdoor-tailscale.Dockerfile). Rule 7 of
+  # check-ci-images.sh ties the golang row to ARG GO_VERSION, so sharing it would move tar's
+  # toolchain and change the binary's bytes, and push a new front-door image, with every Go bump.
+  # This row pins the multi-platform index digest. The builds use linux/amd64.
   - upstream: docker.io/library/alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
     tag: alpine-3.24.4-f59abe65
     digest: sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf

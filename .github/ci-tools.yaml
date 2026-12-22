@@ -880,12 +880,51 @@ tools:
     mirror_from: https://github.com/buchgr/bazel-remote/releases/download/v2.6.4/bazel-remote-2.6.4-linux-arm64
     mirror_member: ""
 
+  # nats-server, the NATS server the real-hub topology test runs
+  # (packages/envoy/internal/topology/realhub): the upstream release of the version linked into Go
+  # tests and run by the clustered hub. bazel/ci_tools.bzl's ci_tools_archive reads this row, which
+  # MODULE.bazel names to it for the repository nats_server_linux_amd64. The tarball holds the
+  # binary at nats-server-v2.15.4-linux-amd64/nats-server, and the digest is the one the release's
+  # own SHA256SUMS gives for it.
+  - name: nats-server
+    version: 2.15.4
+    digest: f18e89a0646174fef4eae3ba9f6e8bec96f277657f089f1c2e6b51d3f37b9d85
+    digest_of: the release tarball nats-server-v2.15.4-linux-amd64.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/nats-io/nats-server/releases/download/v2.15.4/nats-server-v2.15.4-linux-amd64.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/nats-io/nats-server/releases/download/v2.15.4/nats-server-v2.15.4-linux-amd64.tar.gz
+    mirror_member: ""
+
+  # nats-server for an arm64 machine: the release of the row above, built for arm64, which
+  # bazel/ci_tools.bzl's ci_tools_archive reads for the repository nats_server_linux_arm64 that
+  # MODULE.bazel names it to; the real-hub test's BUILD.bazel picks one of the two repositories by
+  # the target platform. The digest is the one the release's own SHA256SUMS gives for this tarball.
+  - name: nats-server-aarch64
+    version: 2.15.4
+    digest: 8ce448e40add804c5ed7be3fffe6d0e821d62afe4206c3241dad5c1266434d93
+    digest_of: the release tarball nats-server-v2.15.4-linux-arm64.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/nats-io/nats-server/releases/download/v2.15.4/nats-server-v2.15.4-linux-arm64.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/nats-io/nats-server/releases/download/v2.15.4/nats-server-v2.15.4-linux-arm64.tar.gz
+    mirror_member: ""
+
   # nats-server 2.10.29, the older server the nats:2.10 row of .github/ci-images.yaml gives the
   # refusal tests and the consumer cap's pre-2.15 cases, as a release binary a test runs as a
   # declared input in place of that image. ci_tools_archive reads this row and the -aarch64 row
   # below for the repositories nats_server_2_10_29_linux_amd64 and nats_server_2_10_29_linux_arm64.
-  # A row named for its version, so its name says which release it pins and no other row's name
-  # begins with it. The digest is the one the release's own SHA256SUMS gives for this tarball.
+  # A row of its own name, because a second row named nats-server would be a second row of one
+  # name: the version is in the name, and the row is its own pin. The digest is the one the
+  # release's own SHA256SUMS gives for this tarball.
   - name: nats-server-2.10.29
     version: 2.10.29
     digest: e314da74a83a1d3876db8814c27eb990fe729640fd6452025b441bcede8390da
