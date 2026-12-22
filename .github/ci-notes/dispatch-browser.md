@@ -1634,9 +1634,7 @@ Its tools (`bazel/tools/with-tools.sh`) set PLAYWRIGHT_BROWSERS_PATH to the decl
 install and PGBIN to the bin/ of the declared PostgreSQL 18 tree, which its script,
 e2e/verified-github-run.sh, hands the harness as DISPATCH_E2E_PG_BIN, so each run's stack starts its
 Postgres with that tree's initdb and pg_ctl (e2e/harness-postgres.ts's binaries provider) and reads
-no image and no Docker. The command names the built-inputs options word by word, not through
-`_VERIFIED_GITHUB_BUILT`: packages/dispatch/web/scripts/census/bazel-steps.ts reads a
-`bun_script_test`'s command only as a literal list.
+no image and no Docker.
 
 ## Verified GitHub binaries
 

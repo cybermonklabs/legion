@@ -314,9 +314,7 @@ exports_files(
 
 # Job test-arm64: issue-create-clients.sh's settings-drops control, applied to a copy of the tree
 # and the dashboard's app program type-checked, as the driver type-checks it before it builds the
-# bundle (scripts/e2e/docs/control-patches.md). It stands here, not in packages/dispatch, whose
-# typecheck targets the program census holds to one for each program
-# (//packages/dispatch:check_programs).
+# bundle (scripts/e2e/docs/control-patches.md).
 # resources:memory: its processes held 2,390 MB at once (run 50601219288's test-arm64 (4), its
 # leg's `ci-leg: machine` line at 08:32:08Z), with a tenth more (INFRA-6469).
 ts_control_test(

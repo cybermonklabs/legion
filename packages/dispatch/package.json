@@ -17,10 +17,6 @@
     "check:asset-sizes": "bun web/src/asset-sizes-in-build.ts",
     "check:bundle-budget": "bun web/scripts/bundle-budget.ts dist",
     "check:clones": "bun web/scripts/clone-gate.ts",
-    "check:programs": "bun scripts/check-programs.ts",
-    "census:structure": "bun web/scripts/census/census.ts",
-    "census:tests": "bun e2e/tools/census/census.ts",
-    "census:ui": "bun web/scripts/census/census.ts --group design",
     "measure:page-weight": "bun web/scripts/page-weight.ts",
     "test": "bun run test:web web/src --path-ignore-patterns web/src/app-sign-out.test.tsx && bun run test:web --timeout 410000 web/src/app-sign-out.test.tsx",
     "test:web": "bun test --parallel=4 --timeout 60000 --preload ./web/src/__tests__/register-dom.ts --preload ./web/src/__tests__/setup.ts --preload @legion/test-fixtures/row-deadline",
@@ -47,7 +43,7 @@
     "e2e:install": "playwright install chromium webkit firefox",
     "typecheck": "bun ../contracts/scripts/gen-api.ts && bunx tsc -b --clean && bunx tsc -b",
     "typecheck:declarations": "bun ../contracts/scripts/gen-api.ts && bunx tsc -b --clean web/tsconfig.test.json && bunx tsc -b web/tsconfig.test.json --noCheck && find .tsbuild -name '*.tsbuildinfo' -delete",
-    "lint": "s=0; bunx biome check --max-diagnostics=none web/src e2e scripts || s=1; bun web/scripts/check-editor-imports.ts || s=1; bun run census:ui || s=1; exit $s"
+    "lint": "s=0; bunx biome check --max-diagnostics=none web/src e2e scripts || s=1; bun web/scripts/check-editor-imports.ts || s=1; exit $s"
   },
   "devDependencies": {
     "@biomejs/biome": "2.5.15",

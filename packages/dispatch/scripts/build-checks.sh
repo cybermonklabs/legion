@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # The build of the dashboard and the checks over it, in their order, as //packages/dispatch:build
 # runs them in a test-arm64 leg of ci.yaml (from this package's directory of its copy; run it from
-# packages/dispatch). It changes no directory itself, so the census of the package's scripts
-# (web/scripts/census/groups/scripts.ts) reads each command it runs from that directory.
+# packages/dispatch). It changes no directory itself.
 #
 # The build writes web/dist/THIRD_PARTY_NOTICES.txt, failing on a bundled package whose license
 # cannot be determined; the listing shows the build shipped it. Every build writes each chunk's
