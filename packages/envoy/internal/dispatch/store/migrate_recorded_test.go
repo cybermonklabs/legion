@@ -45,7 +45,7 @@ func countingPool(counter *countingStatements) func(*pgxpool.Config) {
 // applied and judged; the same set again, where nothing is; and a set with one migration more,
 // where that one alone is applied and judged, so the skip cannot be a boot that does nothing.
 //
-// Control: take the `recorded[migration.Version]` skip out of migrateThrough and the second
+// Control: take the `recorded[migration.Version]` skip out of applyPending and the second
 // migrate judges all five again (5, not 0), and the third all six (6, not 1), and this fails on
 // the first of them.
 func TestABootJudgesOnlyTheMigrationsItsPrepareDidNotReadAsRecorded(t *testing.T) {

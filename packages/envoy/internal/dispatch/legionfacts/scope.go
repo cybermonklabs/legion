@@ -69,7 +69,7 @@ type projectStanding struct {
 //
 // The mark names the build that made that whole read (R27). The rule that decides which issues
 // carry Legion phase work lives in the build: the title shape of legion/session_title.go, which
-// legion.ParseSessionTitle reads, with any role legionrole.IsRole takes (Legion's six and every
+// legion.ParseSessionTitle reads, with any role legionclaim.IsRole takes (Legion's six and every
 // other name of the role grammar but the controller's), and legion.PhaseWorkKeys's reading of
 // handoffs. A release can therefore give an issue phase work or take it away while no
 // event, observation or delivery change names that issue: the issue that gains work holds no row

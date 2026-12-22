@@ -194,8 +194,9 @@ func (refusal *artifactDeletedRefusal) body(code string) artifactDeletedBody {
 //
 // The rows go in one transaction: first the rows the artifact's own delete would leave behind or
 // be refused by (artifactRemovalClears) and the reference rows package refs keeps for the
-// document (refs.ForgetDocument); then the document's node, stated gone with each changed_by_run
-// it states now retracted; then the artifact row, which cascades the keys that do cascade, its row
+// document (refs.ForgetDocument); then the document's node, where the document's address fits the
+// store's bound (graphstore.AddressFits), stated gone with each changed_by_run it states now
+// retracted; then the artifact row, which cascades the keys that do cascade, its row
 // of artifact_deletions among them; then every lens on the document that the delete left stale,
 // with all that stands under each. The artifact.removed event is appended after them and outlives
 // the document: an issue document's events are the issue's (events_one_owner, ownerForArtifact),

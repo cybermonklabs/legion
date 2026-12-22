@@ -868,7 +868,7 @@ func (s *Store) freeKeyThenClose(ctx context.Context, pooled *pgxpool.Conn, key 
 // It then judges every row before the runner applies anything (pgmigrate.ReconcileRecorded, whose
 // rule pgmigrate.Reconcile states): a refusal writes nothing and applies nothing. The fills commit
 // with the table, and each is logged once they have (pgmigrate.LogFixes). It answers the versions
-// that judgment read as recorded, which the runner applies nothing for (migrateThrough). This
+// that judgment read as recorded, which the runner applies nothing for (applyPending). This
 // transaction gives the table each identity column it lacks before that judgment
 // (pgmigrate.EnsureIdentityColumns), so that judgment, and each migration's recheck after the
 // commit (pgmigrate.RecheckRecorded, in applyMigrationOnce), select the columns by name: a boot

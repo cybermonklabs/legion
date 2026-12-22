@@ -69,10 +69,10 @@ var ErrLensKindMalformed = errors.New("the lens kind is not one the catalogue ca
 // constraint's id, a fresh uuid.
 //
 // The seed of migrations 20261123174710 and 20261123174720 writes the same shape, and the shape is
-// a contract with cybermonklabs/legion#4177's project clause (the catalogue list of its
-// refs/catalogue.go): every catalogue constraint is the far end of exactly one constrained_by tuple
-// from a lens_kind node, and the catalogue writes no other constraint node. So adding a kind is one
-// node, its source and one tuple, and no code changes.
+// a contract with refs.LensCatalogue, which reads it as the catalogue: every catalogue constraint
+// is the far end of exactly one constrained_by tuple from a lens_kind node, and the catalogue
+// writes no other constraint node. So adding a kind is one node, its source and one tuple, and no
+// code changes.
 //
 // An id the catalogue holds, at any state, is refused with a LensKindHeldError and nothing is
 // written. The read of it takes a transaction lock on the id first, so two adds of one id at once
