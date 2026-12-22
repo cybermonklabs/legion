@@ -197,8 +197,8 @@ func TestHealthzIsDegradedOnceTheKnownSessionStoresReadsCannotCompleteForTheBoun
 	}
 }
 
-// incompleteReads is the listener's session cache with ReadErr taken from watcher, none of whose
-// reads completes; every other method is the session cache's own.
+// incompleteReads is one of the listener's caches with ReadErr taken from watcher, none of whose
+// reads completes; every other method is that cache's own.
 type incompleteReads struct {
 	kvCache
 	watcher *kvwatch.Watcher
