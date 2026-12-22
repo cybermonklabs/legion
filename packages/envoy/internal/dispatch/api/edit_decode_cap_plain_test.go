@@ -32,8 +32,9 @@ import (
 // the document as it was. The text of the document is far below the cap: its live state keeps
 // every item its earlier versions deleted. With the room evicted, the same edit is taken: the
 // history is rebuilt, and the route answers the edit, its token and its version.
+//
+//nolint:paralleltest // the room and the edit's fork each hold a history of a million items.
 func TestAnEditPastTheDecodeCapAnswersOverHTTP(t *testing.T) {
-	// Not parallel: the room and the edit's fork each hold a history of a million items.
 	handler, database, deps := newTestServer(t, testServerOptions{documentSocket: true, settle: time.Hour})
 	issue := createInteractionIssue(t, handler, "TEST", "Edit past the decode cap", "Spec paragraph.\n")
 	artifact := uploadIssueDocument(t, handler, issue.Key, "notes.md", "Seed paragraph.\n")
