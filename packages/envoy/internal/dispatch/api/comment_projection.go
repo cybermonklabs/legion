@@ -264,7 +264,7 @@ func (s *server) giveCommentAnchorRefreshes(ctx context.Context, tx pgx.Tx, ledg
 	}
 	build, err := s.commentAnchorRefreshEvent(ctx, tx, comment, actor, stored)
 	if err != nil {
-		return err
+		return fmt.Errorf("refresh transactional document anchors: %w", err)
 	}
 	for _, refresh := range refreshes {
 		event, err := build(refresh.Anchor)
