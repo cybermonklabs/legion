@@ -180,6 +180,21 @@ func (issue Issue) ReturnsFromBacklog() bool {
 		!OutOfWorkflow(issue.DispatchStatus)
 }
 
+// OutOfLineForBacklog says whether the admission line passes over the issue for Dispatch backlog
+// (Waiting): Dispatch stops it, itself or through an ancestor, or a stop episode of it is under
+// way, or its stop has ended and the issue had a run (CarriesRun), which only the line's return
+// (LineReturning, workflow's ReturnFromBacklog) brings back. An issue whose stop has ended and that
+// had no run — a root waiting for its promotion, a member waiting for its first phase — has
+// nothing to return to: ordinary admission takes it as before the stop, its blockers and its
+// promotion among it, and that promotion or first phase ends the episode (admit's promoteHolds).
+// The phase is the mark, since the stop keeps it while it gives the issue's slot back.
+func (issue Issue) OutOfLineForBacklog() bool {
+	if !issue.WantsBacklogStop() && issue.BacklogAt == nil {
+		return false
+	}
+	return !issue.ReturnsFromBacklog() || issue.CarriesRun()
+}
+
 // RunsAgain says whether an issue's work runs again: it is in the workflow (InWorkflow) and not
 // waiting in verifying for the checks of its goal. It is the production check's "runs again": an
 // issue in verifying has merged its work and no role works the wait, so its looks run there, and
@@ -1858,7 +1873,7 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 	// at admitted as often as not, where the first-phase branch would reach it again.
 	releasedForWait := make(map[string]struct{})
 	for _, issue := range issues {
-		if issue.BacklogAt != nil || issue.WantsBacklogStop() {
+		if issue.OutOfLineForBacklog() {
 			// A member returns only into a tree that runs (live, and not waiting for its root's
 			// promotion: inUnopenedTree), as every other member of the line stands in it only then
 			// (NeedsSlot and inUnopenedTree below). A person can take a stopped root out of the
@@ -1950,7 +1965,7 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 
 	var starting []LineEntry
 	for _, issue := range queued {
-		if issue.BacklogAt != nil || issue.WantsBacklogStop() {
+		if issue.OutOfLineForBacklog() {
 			continue
 		}
 		if issue.Answered() {
@@ -1991,7 +2006,7 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 		starting = append(starting, LineEntry{Issue: issue, Kind: LineQueuedRoot, Holds: holds})
 	}
 	for _, issue := range issues {
-		if issue.BacklogAt != nil || issue.WantsBacklogStop() {
+		if issue.OutOfLineForBacklog() {
 			continue
 		}
 		// An issue the first loop has already put in the line, waiting on another issue, stands

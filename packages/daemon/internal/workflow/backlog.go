@@ -88,6 +88,15 @@ func (e *Engine) stopForBacklog(ctx context.Context, tx pgx.Tx, issue record.Iss
 	return e.enqueue(ctx, tx, issue.Key, record.BacklogStop{Tree: issue.Tree, Generation: issue.Generation, At: at})
 }
 
+// EndBacklogEpisode ends the backlog episode of an issue that had no run when Dispatch stopped it
+// (record.Issue.OutOfLineForBacklog): its stop has ended, and ordinary admission takes it, whose
+// promotion or first phase is its return (admit's promoteHolds). Nothing of a run is restarted:
+// the issue had none.
+func (e *Engine) EndBacklogEpisode(ctx context.Context, tx pgx.Tx, key string) error {
+	_, err := tx.Exec(ctx, `update issues set backlog_at = null, backlog_stopped = false where key = $1`, key)
+	return err
+}
+
 // ReturnFromBacklog is reached only from admission, after the previous processes have ended. It
 // ends the backlog episode and sends Dispatch what the stop left unsaid: the stop dropped the
 // issue's queued status writes (stopForBacklog), so where Dispatch shows another status of the
