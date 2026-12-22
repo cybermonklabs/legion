@@ -50,14 +50,14 @@ var rulesInstallations = map[string]int64{
 // resolves there asks it for that repository's default branch. It also answers the rate reading's
 // start with the App's own token: the list of the App's installations, which it answers empty, and
 // the App's identity. For the CI reconcile, whose pass a test may let run (reconcileOnce), it
-// answers the check runs, check suites and commit status of each head the test gives it (setRuns)
-// and its workflow runs (/actions/runs?head_sha=), page by page as GitHub links them, and the
-// GraphQL query of the CI rollups a CI reconcile process's first pass sends (serveRollups). The
-// results read and the check states settler ask it for none of those: they read Dispatch's CI
-// record, which the listener's CI copies feed through the server's CI intake, and a test that gives
-// a head runs here gives the results read nothing. Any other request fails the test
-// (githubtest.Unexpected). It records every request it is sent (served), and counts each CI read by
-// kind (counter, requireAskedNothingForCI).
+// answers the check runs and check suites of each head the test gives it (setRuns), its commit
+// statuses (setStatuses) and its workflow runs (/actions/runs?head_sha=), page by page as GitHub
+// links them, and the GraphQL query of the CI rollups a CI reconcile process's first pass sends
+// (serveRollups). The results read and the check states settler ask it for none of those: they
+// read Dispatch's CI record, which the listener's CI copies feed through the server's CI intake,
+// and a test that gives a head runs or statuses here gives the results read nothing. Any other
+// request fails the test (githubtest.Unexpected). It records every request it is sent (served),
+// and counts each CI read by kind (counter, requireAskedNothingForCI).
 type rulesGitHub struct {
 	t  *testing.T
 	mu sync.Mutex
@@ -68,6 +68,8 @@ type rulesGitHub struct {
 	files map[string]*string
 	// runs is the check runs GitHub lists at each head, by rulesHead, in the order given.
 	runs map[string][]map[string]any
+	// statuses is the commit statuses GitHub lists at each head, by rulesHead, in the order given.
+	statuses map[string][]map[string]any
 	// workflowRuns is the workflow runs GitHub lists at each head, by rulesHead, in the order
 	// given.
 	workflowRuns map[string][]rulesWorkflowRun
@@ -84,7 +86,7 @@ type rulesGitHub struct {
 func newRulesGitHub(t *testing.T) *rulesGitHub {
 	return &rulesGitHub{
 		t: t, branches: map[string]map[string]string{}, files: map[string]*string{}, runs: map[string][]map[string]any{},
-		workflowRuns: map[string][]rulesWorkflowRun{},
+		statuses: map[string][]map[string]any{}, workflowRuns: map[string][]rulesWorkflowRun{},
 	}
 }
 
@@ -133,6 +135,15 @@ func (g *rulesGitHub) setRuns(repo, head string, runs ...map[string]any) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.runs[rulesHead(repo, head)] = runs
+}
+
+// setStatuses is the commit statuses GitHub lists at head in repo
+// (/repos/{owner}/{repo}/commits/{ref}/statuses), in the order given, newest first: each as GitHub
+// lists a status, with its id, state, context and created_at.
+func (g *rulesGitHub) setStatuses(repo, head string, statuses ...map[string]any) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.statuses[rulesHead(repo, head)] = statuses
 }
 
 // setWorkflowRuns is the workflow runs GitHub lists at head in repo
@@ -372,10 +383,9 @@ func (g *rulesGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	case strings.HasPrefix(rest, "/commits/") && strings.HasSuffix(rest, "/check-suites"):
 		g.serveSuites(w, r, repo, strings.TrimSuffix(strings.TrimPrefix(rest, "/commits/"), "/check-suites"))
 	case strings.HasPrefix(rest, "/commits/") && strings.HasSuffix(rest, "/status"):
-		// No head of these tests holds a commit status.
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"state": "pending", "sha": strings.TrimSuffix(strings.TrimPrefix(rest, "/commits/"), "/status"), "total_count": 0, "statuses": []any{},
-		})
+		g.serveCombinedStatus(w, repo, strings.TrimSuffix(strings.TrimPrefix(rest, "/commits/"), "/status"))
+	case strings.HasPrefix(rest, "/commits/") && strings.HasSuffix(rest, "/statuses"):
+		g.serveStatuses(w, r, repo, strings.TrimSuffix(strings.TrimPrefix(rest, "/commits/"), "/statuses"))
 	case rest == "/actions/runs" && r.URL.Query().Get("head_sha") != "":
 		g.serveWorkflowRuns(w, r, repo, r.URL.Query().Get("head_sha"))
 	case len(branches) == 0:
@@ -491,11 +501,47 @@ func rulesFailed(run map[string]any) bool {
 	return true
 }
 
+// serveCombinedStatus answers the combined status of head in repo, as GitHub's
+// /commits/{ref}/status does: the newest status of each context setStatuses gave it, and the
+// combined state, failure where one of them is failure or error, else pending where one is pending
+// or there is none, else success.
+func (g *rulesGitHub) serveCombinedStatus(w http.ResponseWriter, repo, head string) {
+	newest := []map[string]any{}
+	seen := map[any]bool{}
+	for _, status := range g.statuses[rulesHead(repo, head)] {
+		if !seen[status["context"]] {
+			seen[status["context"]] = true
+			newest = append(newest, status)
+		}
+	}
+	state := "success"
+	if len(newest) == 0 {
+		state = "pending"
+	}
+	for _, status := range newest {
+		switch status["state"] {
+		case "failure", "error":
+			state = "failure"
+		case "pending":
+			if state != "failure" {
+				state = "pending"
+			}
+		}
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{"state": state, "sha": head, "total_count": len(newest), "statuses": newest})
+}
+
+// serveStatuses answers the commit statuses of head in repo (rulesPage), as GitHub's
+// /commits/{ref}/statuses lists them.
+func (g *rulesGitHub) serveStatuses(w http.ResponseWriter, r *http.Request, repo, head string) {
+	_ = json.NewEncoder(w).Encode(append([]map[string]any{}, rulesPage(w, r, g.statuses[rulesHead(repo, head)])...))
+}
+
 // serveRollups answers GitHub's GraphQL query of commits' CI rollups: field h<i> names its
 // repository's owner, its name and its commit in the variables o<i>, n<i> and s<i>, from h0 on, and
 // answers the commit's statusCheckRollup from the runs setRuns gave it: null where it has none,
 // PENDING where one has not completed, else FAILURE where one failed (rulesFailed), else SUCCESS.
-// Check suites and commit statuses are no part of it: no head of these tests holds a status.
+// Check suites and commit statuses are no part of it.
 func (g *rulesGitHub) serveRollups(w http.ResponseWriter, r *http.Request) {
 	var asked struct {
 		Variables map[string]any `json:"variables"`

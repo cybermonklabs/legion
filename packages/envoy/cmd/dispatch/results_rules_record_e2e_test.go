@@ -4,11 +4,11 @@ package main
 
 // The listener of the result-rule tests (results_rules_*_e2e_test.go) and the GitHub webhooks a
 // test posts to it, signed, which feed Dispatch's CI record: each check_run, check_suite,
-// workflow_run and workflow_job delivery (rulesListener), whose copy on GitHub's lane the server's
-// CI intake applies to the record (awaitCIApplied); a head fed whole, so the record holds it with
-// no gap (postWholeHead, serveHead); the ambiguous rows' feed of a head whose runs a re-run placed
-// in attempts (ambiguousPostHead); and the wait until each settle of a head has stored its states
-// (ciSettled).
+// workflow_run, workflow_job and status delivery (rulesListener), whose copy on GitHub's lane the
+// server's CI intake applies to the record (awaitCIApplied); a head fed whole, so the record holds
+// it with no gap (postWholeHead, serveHead); the ambiguous rows' feed of a head whose runs a re-run
+// placed in attempts (ambiguousPostHead); and the wait until each settle of a head has stored its
+// states (ciSettled).
 
 import (
 	"bytes"
@@ -44,6 +44,12 @@ const rulesWebhookSecret = "results-rules-webhook-secret"
 // rulesListenerAPIToken is the listener's ENVOY_API_TOKEN, which no test call presents.
 const rulesListenerAPIToken = "results-rules-listener"
 
+// rulesDispatchAppID is the id of the GitHub App each test's envoy-dispatch runs as (githubAppEnv's
+// DISPATCH_APP_ID). It is the listener's ENVOY_MERGE_WINDOW_APP_ID, the one App whose webhook may
+// deliver a status the listener copies (webhook.WithStatusApp), and every delivery the tests post
+// names that App's webhook as its hook target (send), as GitHub's deliveries to an App's webhook do.
+const rulesDispatchAppID = "4242"
+
 // rulesDeliveries numbers the deliveries the tests post, so each has an id of its own.
 var rulesDeliveries atomic.Int64
 
@@ -59,9 +65,10 @@ type rulesListener struct {
 // machineID on the NATS server natsURL names, which holds the stream ENVOY_NOTIFICATIONS and the
 // buckets a listener copies (startRulesServerOn provisions them), with GitHub's webhooks served
 // under rulesWebhookSecret and each CI delivery's copy published on GitHub's lane
-// (ENVOY_GITHUB_CI_COPIES=on), once /healthz answers 200, on a loopback port the test holds. Each
-// copy reaches Dispatch's CI record through the server's CI intake, so it waits first for the
-// intake to make its durable, dispatch-ci, which takes no copy published before it is made.
+// (ENVOY_GITHUB_CI_COPIES=on), a status's among them where the webhook of rulesDispatchAppID
+// delivered it (ENVOY_MERGE_WINDOW_APP_ID), once /healthz answers 200, on a loopback port the test
+// holds. Each copy reaches Dispatch's CI record through the server's CI intake, so it waits first
+// for the intake to make its durable, dispatch-ci, which takes no copy published before it is made.
 func startRulesListenerFrom(t *testing.T, natsURL, binary, machineID string) *rulesListener {
 	t.Helper()
 	if binary == "" {
@@ -83,7 +90,7 @@ func startRulesListenerFrom(t *testing.T, natsURL, binary, machineID string) *ru
 		"PORT=" + strconv.Itoa(held.Port), "ENVOY_LISTEN_HOST=127.0.0.1", "ENVOY_MACHINE_ID=" + machineID,
 		"NATS_URLS=" + natsURL, "ENVOY_API_TOKEN=" + rulesListenerAPIToken,
 		"ENVOY_WEBHOOKS=github", "ENVOY_GITHUB_WEBHOOK_SECRET=" + rulesWebhookSecret, "ENVOY_REVIEWER_APP_ID=1",
-		"ENVOY_GITHUB_CI_COPIES=on",
+		"ENVOY_GITHUB_CI_COPIES=on", "ENVOY_MERGE_WINDOW_APP_ID=" + rulesDispatchAppID,
 	}
 	held.Pass(cmd, "ENVOY_LISTEN_FD")
 	listener := &rulesListener{process: cmdtest.Start(t, "the listener "+machineID, cmd), port: held.Port, ci: ci}
@@ -179,8 +186,9 @@ func (l *rulesListener) awaitCIApplied(t *testing.T) {
 	})
 }
 
-// send posts payload to the listener as GitHub posts a delivery of event: as JSON, signed with
-// rulesWebhookSecret, under a delivery id of its own, and answers the listener's status and body.
+// send posts payload to the listener as GitHub posts a delivery of event to the webhook of the App
+// rulesDispatchAppID: as JSON, signed with rulesWebhookSecret, under a delivery id of its own, with
+// that App as its hook target, and answers the listener's status and body.
 func (l *rulesListener) send(ctx context.Context, event string, payload any) (int, []byte, error) {
 	body, err := json.Marshal(payload)
 	if err != nil {
@@ -197,6 +205,8 @@ func (l *rulesListener) send(ctx context.Context, event string, payload any) (in
 	request.Header.Set("X-GitHub-Delivery", delivery)
 	request.Header.Set("X-GitHub-Event", event)
 	request.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
+	request.Header.Set("X-GitHub-Hook-Installation-Target-Type", "integration")
+	request.Header.Set("X-GitHub-Hook-Installation-Target-ID", rulesDispatchAppID)
 	response, err := dispatchTestClient.Do(request)
 	if err != nil {
 		return 0, nil, fmt.Errorf("post the %s delivery %s to the listener: %w", event, delivery, err)
