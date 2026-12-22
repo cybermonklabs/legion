@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -2369,5 +2370,94 @@ func TestADaemonsWriteRecordsNoScopeAnActCannotCarry(t *testing.T) {
 				t.Errorf("the act records scopes %q, want %q", actor.Act.Scopes, c.scopes)
 			}
 		})
+	}
+}
+
+// TestABrokerTokenTiesItsSessionToItsPerson: the first request a broker-issued token makes records
+// its session's tie to the person it acts for (session_owners), in one statement. The session's
+// next request sends none: the process remembers the person it tied the session to. A token that
+// names a service and no person ties its session to nobody and sends no tie statement, and so does
+// a results token, whose person is not the one whose code its run executes.
+//
+// Controls: take recordSessionToken out of brokerTokenActor, and session_owners holds no tie; drop
+// the results token's skip from recordSessionToken, and it holds the workflow's session too.
+func TestABrokerTokenTiesItsSessionToItsPerson(t *testing.T) {
+	t.Parallel()
+	statements := &statementCounter{}
+	rig := newBrokerTokenRigOn(t, testServerOptions{tracer: statements})
+	caller := newBrokerCaller(t)
+	const acting, machine, machineSession = "a-token-acting-for-its-person", "a-token-of-a-machine-nobody-signed-in-on", "ses_machine"
+	rig.broker.Says(acting, personScopedTokenAnswer(caller.jkt))
+	machineAnswer := serviceOnlyToken(caller.jkt)
+	machineAnswer.Session = machineSession
+	rig.broker.Says(machine, machineAnswer)
+	const results = "a-token-of-a-results-entry"
+	resultsAnswer := resultsOnlyToken(caller.jkt, resultsTokenProject)
+	rig.broker.Says(results, resultsAnswer)
+	// get makes one GET of path under token and answers how many statements it sent, and how many
+	// of them wrote a tie of session.
+	get := func(path, token, session string) (sent, tied int) {
+		t.Helper()
+		mark := statements.mark()
+		if response := rig.serve(caller.presenting(t, http.MethodGet, path, token, nil)); response.Code != http.StatusOK {
+			t.Fatalf("GET %s under %s: status=%d body=%s", path, token, response.Code, response.Body.String())
+		}
+		return statements.mark() - mark, statements.count(mark, "insert into session_owners", session)
+	}
+
+	firstSent, firstTied := get("/api/v1/whoami", acting, brokerTestSession)
+	if _, machineTied := get("/api/v1/whoami", machine, machineSession); machineTied != 0 {
+		t.Errorf("the request of a token that names no person sent %d tie statements, want none", machineTied)
+	}
+	// A results token is served on its results list and the caller-introspection routes alone, so
+	// it reads the OpenAPI document.
+	if _, resultsTied := get("/api/v2/openapi", results, resultsAnswer.Session); resultsTied != 0 {
+		t.Errorf("the request of a results token sent %d tie statements, want none", resultsTied)
+	}
+	rows, err := rig.database.Pool.Query(context.Background(), `select session_id || ' ' || login from session_owners order by 1`)
+	if err != nil {
+		t.Fatalf("read session_owners: %v", err)
+	}
+	ties, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read session_owners: %v", err)
+	}
+	if want := []string{brokerTestSession + " " + brokerTestPerson}; !slices.Equal(ties, want) {
+		t.Fatalf("session_owners holds %v, want %v: the session tied to its person, and the machine's and the workflow's to nobody", ties, want)
+	}
+	if firstTied != 1 {
+		t.Errorf("the session's first request sent %d tie statements, want 1", firstTied)
+	}
+	laterSent, laterTied := get("/api/v1/whoami", acting, brokerTestSession)
+	t.Logf("whoami under a broker token that names a person: %d statements on the session's first request, %d on its next", firstSent, laterSent)
+	if laterTied != 0 {
+		t.Errorf("the session's next request sent %d tie statements, want none: the process remembers the tie", laterTied)
+	}
+}
+
+// TestTheSessionMemoryKeepsTheSessionsSeenLast: recordSessionToken's memory holds at most
+// sessionRecordsLimit sessions. A session seen again moves to the front, and a new one past the
+// limit drops the session seen least recently, not the one just seen again.
+//
+// Control: drop the eviction from remember, and the memory holds one session past its limit.
+func TestTheSessionMemoryKeepsTheSessionsSeenLast(t *testing.T) {
+	t.Parallel()
+	var records sessionRecords
+	for i := range sessionRecordsLimit {
+		records.remember(fmt.Sprintf("ses_%d", i))
+	}
+	records.remember("ses_0")
+	records.remember("ses_new")
+	if len(records.items) != sessionRecordsLimit || records.order.Len() != sessionRecordsLimit {
+		t.Fatalf("the memory holds %d sessions in its map and %d in its order, want its limit %d in each",
+			len(records.items), records.order.Len(), sessionRecordsLimit)
+	}
+	if _, held := records.items["ses_1"]; held {
+		t.Errorf("the memory still holds ses_1, the session seen least recently, after one past its limit came")
+	}
+	for _, session := range []string{"ses_0", "ses_2", "ses_new"} {
+		if _, held := records.items[session]; !held {
+			t.Errorf("the memory dropped %s, which was seen more recently than ses_1", session)
+		}
 	}
 }
