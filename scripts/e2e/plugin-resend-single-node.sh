@@ -429,6 +429,10 @@ EOF
   done
   [ "$(contract_of older)" -lt "$(contract_of b0)" ] ||
     fail "the older pair's contract $(contract_of older) is not below b0's $(contract_of b0): PR 2 would not read it as an older plugin"
+  # Each daemon refuses and relaunches a session on another contract than its own, so a B2 on
+  # another contract than B0 would relaunch every pane B0 launched at the swap.
+  [ "$(contract_of b0)" = "$(contract_of b2)" ] ||
+    fail "B0's plugin speaks contract $(contract_of b0) and B2's $(contract_of b2): the swap would relaunch every pane B0 launched"
   answer=$(omp_in b0 -p 'Reply with the single word ok' 2>>"$evidence/logs/omp-check.log") || fail "one omp turn under profile b0 failed; see $evidence/logs/omp-check.log"
   note "one omp turn under profile b0 answered: $answer"
 }
