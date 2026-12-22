@@ -68,6 +68,15 @@ class ClassifyTest(unittest.TestCase):
         self.assertEqual(result['disputed'], [
             {'kind': 'a', 'reason': 'The user made a new request.', 'lines': (8,), 'reader': 'reader-fixture'}])
 
+    def test_nonboolean_reader_cannot_accept_a_confident_prediction(self):
+        from classify import classify_episode
+
+        for value in ('false', 0, None):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, 'decide'):
+                classify_episode(example(), book(), lambda *_: ('fixture', {'a': .98, 'b': 0, 'c': 0}),
+                                 lambda *_: {'_model': 'reader-fixture', 'judgments': {
+                                     'a': {'applies': value, 'reason': 'Cited evidence.', 'lines': [8]}}})
+
     def test_classify_all_stores_a_cited_correction_outside_the_frozen_codebook(self):
         from classify import classify_all
         from pathlib import Path
@@ -204,6 +213,59 @@ class ClassifyTest(unittest.TestCase):
         self.assertEqual(unread['status'], 'classifier_unread')
         self.assertEqual(unread['error'], 'malformed_response')
         self.assertEqual(unread['labels'], [])
+
+    def test_replay_refuses_missing_model_and_conflicting_terminal_states(self):
+        from classify import jev_key, replay_probabilities
+        from sources import SourceError
+        state, questions = {'message': 'example'}, {'a': {}}
+        key = jev_key(state, questions)
+        for fields in ({'probabilities': {'a': .9}},
+                       {'model': 'fixture', 'probabilities': {'a': .9}, 'context_limit': 'false'},
+                       {'model': 'fixture', 'probabilities': {'a': .9}, 'unread_reason': 'model refusal'},
+                       {'model': 'fixture', 'context_limit': True, 'unread_reason': 'model refusal'}):
+            with self.subTest(fields=fields), self.assertRaises(SourceError):
+                replay_probabilities([{'key': key, **fields}], 'fixture')
+
+    def test_completed_jev_request_checkpoints_before_an_earlier_request_is_interrupted(self):
+        from classify import jev_key, solve_file
+        from pathlib import Path
+        from sources import read_rows, write_rows
+        from tempfile import TemporaryDirectory
+        from threading import Event
+        import sqlite3
+        from time import monotonic, sleep
+
+        questions = {'failure': {}}
+        states = [0, 1]
+        keys = [jev_key(s, questions) for s in states]
+        with TemporaryDirectory() as d:
+            path = Path(d)
+            write_rows(path / 'requests.jsonl', [{'key': key, 'state': state, 'questions': questions}
+                                                for state, key in zip(states, keys)])
+            second_started = Event()
+
+            def interrupt(state, _):
+                if state == 1:
+                    second_started.set()
+                    return 'fixture', {'failure': .4}
+                self.assertTrue(second_started.wait(2))
+                deadline = monotonic() + 2
+                with sqlite3.connect(path / 'results.checkpoint.sqlite3') as db:
+                    while monotonic() < deadline:
+                        if db.execute('SELECT key FROM results WHERE key = ?', (keys[1],)).fetchone():
+                            raise KeyboardInterrupt
+                        sleep(.01)
+                self.fail('earlier in-flight request blocked the later successful checkpoint')
+
+            def resume(state, _):
+                self.assertEqual(state, 0)
+                return 'fixture', {'failure': .9}
+
+            with self.assertRaises(KeyboardInterrupt):
+                solve_file(path / 'requests.jsonl', path / 'results.jsonl', interrupt, workers=2)
+            solve_file(path / 'requests.jsonl', path / 'results.jsonl', resume, workers=2)
+            self.assertEqual({r['key']: r['probabilities']['failure'] for r in read_rows(path / 'results.jsonl')},
+                             {keys[0]: .9, keys[1]: .4})
 
     def test_interrupted_jev_stage_reuses_completed_requests(self):
         from classify import jev_key, solve_file

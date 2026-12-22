@@ -209,6 +209,32 @@ class ReportTest(unittest.TestCase):
             write_rows(path / 'labels.jsonl', [{**frozen, 'missing_citations': []}, open_case], replace=True)
             with self.assertRaisesRegex(ValueError, 'frozen decisions'):
                 verify_report(text, path, START, END)
+            for omitted in ('named_predictions', 'unresolved_kinds', 'missing_citations'):
+                with self.subTest(omitted=omitted):
+                    partial = {key: value for key, value in frozen.items() if key != omitted}
+                    write_rows(path / 'labels.jsonl', [partial, open_case], replace=True)
+                    with self.assertRaisesRegex(ValueError, 'incomplete frozen'):
+                        verify_report(text, path, START, END)
+
+    def test_staged_comparison_cannot_also_audit_the_result(self):
+        from argparse import ArgumentParser
+        from unittest.mock import patch
+        from models import JEV
+        from report import _run, configure
+        parser = ArgumentParser()
+        configure(parser)
+        with TemporaryDirectory() as d:
+            result = Path(d) / 'jev-results.jsonl'
+            args = parser.parse_args(['--phase', 'finish', '--classifier', 'staged-opus',
+                                      '--start', START, '--end', END, '--output', d,
+                                      '--comparison-results', str(result)])
+            with patch.dict(os.environ, {'ANALYSIS_GATEWAY_URL': 'https://gateway.example.com',
+                                         'ANALYSIS_GATEWAY_TOKEN': 'fixture',
+                                         'ANALYSIS_GATEWAY_TOKEN_FILE': '', 'ANALYSIS_GATEWAY_IDENTITY_URL': '',
+                                         'ANALYSIS_ADJUDICATOR_MODEL': 'openai/fixture-reader',
+                                         'ANALYSIS_AUDIT_MODEL': f'openai/{JEV}', 'ANALYSIS_PAGE_LABELS': ''}):
+                with self.assertRaisesRegex(ValueError, 'audit reader must not have built'):
+                    _run(args)
 
     def test_episode_outputs_leave_no_recognized_credentials(self):
         from kinds import episode_state

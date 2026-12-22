@@ -1,6 +1,5 @@
-from collections import deque
 from contextlib import closing
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import asdict
 import hashlib
 import json
@@ -99,6 +98,8 @@ def classify_episode(episode, codebook, classify_probabilities, reader, *, compa
         raise ValueError('reader did not return judgment objects')
     if any(name not in judgments or type(judgments[name].get('applies')) is not bool for name in uncertain):
         raise ValueError('reader did not decide all ambiguous probabilities')
+    if any('applies' in judgments.get(name, {}) and type(judgments[name]['applies']) is not bool for name in yes):
+        raise ValueError('reader did not decide a confident judgment with a boolean')
     disputed = [{'kind': name, **_citation(episode, judgments[name]), 'reader': reply['_model']}
                 for name in yes if judgments[name].get('applies') is False]
     rejected = {item['kind'] for item in disputed}
@@ -187,11 +188,18 @@ def solve_requests(requests, jev, workers, previous=None):
             return {'key': r['key'], 'error': str(exc) if isinstance(exc, SourceError) else type(exc).__name__}
     pending = iter(requests)
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        active = deque(pool.submit(solve, r) for r in islice(pending, workers))
+        active = {pool.submit(solve, r) for r in islice(pending, workers)}
         while active:
-            yield active.popleft().result()
-            for r in islice(pending, 1):
-                active.append(pool.submit(solve, r))
+            done, active = wait(active, return_when=FIRST_COMPLETED)
+            failed = None
+            for future in done:
+                if future.exception() is None:
+                    yield future.result()
+                else:
+                    failed = future
+            if failed is not None:
+                failed.result()
+            active.update(pool.submit(solve, r) for r in islice(pending, len(done)))
 
 
 def solve_file(request_path, result_path, jev, workers):
@@ -215,8 +223,18 @@ def solve_file(request_path, result_path, jev, workers):
 def replay_probabilities(results, model):
     indexed = {}
     for result in results:
-        if result['key'] in indexed or ('model' in result and result['model'] != model):
+        key = result['key']
+        if key in indexed or ('model' in result and result['model'] != model):
             raise SourceError('staged results contain a duplicate request or an unexpected model version')
+        context = result.get('context_limit', False)
+        unread = result.get('unread_reason')
+        has_scores, has_error = 'probabilities' in result, 'error' in result
+        if (type(context) is not bool or ('unread_reason' in result
+                                         and unread not in ('malformed_response', 'model refusal'))
+                or (has_error and not isinstance(result['error'], str))
+                or (has_scores and result.get('model') != model)
+                or sum((has_scores, context, unread is not None, has_error and not context and unread is None)) != 1):
+            raise SourceError('staged result lacks model provenance or a single valid outcome')
         indexed[result['key']] = result
 
     def replay(state, questions):
@@ -227,8 +245,6 @@ def replay_probabilities(results, model):
         if result.get('context_limit'):
             raise ContextLimit('staged episode exceeds model context')
         if reason := result.get('unread_reason'):
-            if reason != 'malformed_response' or 'probabilities' in result:
-                raise SourceError('invalid staged unread result')
             raise ClassifierUnread(reason)
         if 'error' in result:
             raise SourceError(result['error'])

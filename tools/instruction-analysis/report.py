@@ -34,8 +34,11 @@ FROZEN_CLASSIFIER = 'frozen-opus'
 
 def _named_predictions(result):
     proposed = {label['kind'] for label in result['labels']} - NOT_A_KIND
-    if 'named_predictions' not in result:
+    fields = {'named_predictions', 'unresolved_kinds', 'missing_citations'}
+    if not fields & result.keys():
         return proposed
+    if not fields <= result.keys():
+        raise ValueError('incomplete frozen decision fields')
     frozen = set(result['named_predictions'])
     unresolved = set(result['unresolved_kinds'])
     missing = set(result['missing_citations'])
@@ -396,7 +399,7 @@ def _prepare(args, output, gateway, third):
     write_json(output / 'run-inputs.json', inputs, replace=True)
 
 
-def _finish(args, output, reader, third_version, audit_version, auditor, jev, compare=None):
+def _finish(args, output, reader, third_version, audit_version, auditor, jev, compare=None, compare_model=None):
     records = list(episode_index(output).values())
     data = json.loads((output / 'codebook.json').read_text())
     book = Codebook(data['version'], tuple(Kind(**kind) for kind in data['kinds']))
@@ -408,6 +411,7 @@ def _finish(args, output, reader, third_version, audit_version, auditor, jev, co
     if args.comparison_results:
         with args.comparison_results.open('rb') as stream:
             classifier_config['comparison_sha256'] = file_digest(stream, 'sha256').hexdigest()
+        classifier_config['comparison_model'] = compare_model
     if classifier_path.exists():
         if json.loads(classifier_path.read_text()) != classifier_config:
             raise SourceError('cannot resume a diagnosis using another classifier or adjudicator')
@@ -420,6 +424,8 @@ def _finish(args, output, reader, third_version, audit_version, auditor, jev, co
     audit_purpose = 'independent held-out audit'
     built_models = {r['served_model'] for r in read_rows(calls_path) if r['purpose'] != audit_purpose}
     built_models.update(r['classifier_model'] for r in results if r['status'] == 'classified')
+    if compare_model is not None:
+        built_models.add(compare_model)
     held_out = set(json.loads((output / 'held-out.json').read_text()))
     audit_path = output / 'audit.jsonl'
     audit_route = os.environ['ANALYSIS_AUDIT_MODEL']
@@ -543,16 +549,16 @@ def _run(args):
     if args.phase == 'prepare':
         return 0
     audit_version, auditor = _model(gateway, 'ANALYSIS_AUDIT_MODEL')
-    if audit_version in {OPUS, SOL, third_version}:
+    compare_model = (OPUS if args.classifier == 'jev' else JEV) if args.comparison_results else None
+    if audit_version in {OPUS, SOL, third_version, compare_model}:
         raise ValueError('the audit reader must not have built the labels')
     compare = None
     if args.comparison_results:
-        compare_model = OPUS if args.classifier == 'jev' else JEV
         compare = replay_probabilities(read_rows(args.comparison_results), compare_model)
     if args.classifier == 'gateway-opus':
         jev = gateway_opus_classifier(gateway)
     elif args.phase == 'finish':
         filename, model = ('opus-results.jsonl', OPUS) if args.classifier == 'staged-opus' else ('jev-results.jsonl', JEV)
         jev = replay_probabilities(read_rows(output / filename), model)
-    _finish(args, output, third, third_version, audit_version, auditor, jev, compare=compare)
+    _finish(args, output, third, third_version, audit_version, auditor, jev, compare=compare, compare_model=compare_model)
     return 0
