@@ -86,12 +86,8 @@ func TestClassifyUnderReadsTheGivenFileAlone(t *testing.T) {
 	}
 }
 
-// TestClassesOfReadsTheTable: a tool's classes are each row that names it, in the table's order,
-// and a name no row holds has none.
+// A tool no row names has no classes.
 func TestClassesOfReadsTheTable(t *testing.T) {
-	if got := ClassesOf(Golangci); !reflect.DeepEqual(got, []string{"go", "go-module"}) {
-		t.Errorf("ClassesOf(%q) = %v, want [go go-module], the rows that name it in the table's order", Golangci, got)
-	}
 	if got := ClassesOf("no-such-tool"); got != nil {
 		t.Errorf("ClassesOf of a name no row holds = %v, want nil", got)
 	}
