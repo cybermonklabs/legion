@@ -74,14 +74,11 @@ func stillOpen(t *testing.T, pool *pgxpool.Pool, key string, want phase.Phase, a
 	}
 }
 
-// closedDone fails the test unless the merge of key's set moved key to its close after after: since
-// dispatch://INFRA-5580 a merge that nothing of the issue's set holds stands the issue in verifying,
-// with the status testing, where its close waits for the read of its checks (closeMerged), and
-// writes no done; closedAtRead makes that read.
 func closedDone(t *testing.T, pool *pgxpool.Pool, key, after string) {
 	t.Helper()
-	if got := storedIssue(t, pool, key); got.Phase != phase.Verifying || got.Status != "testing" {
-		t.Fatalf("after %s %s stands in %s at %s, want verifying at testing: nothing of its set holds its close", after, key, got.Phase, got.Status)
+	got := storedIssue(t, pool, key)
+	if got.Phase != phase.Verifying {
+		t.Fatalf("after %s %s stands in %s at %s, want verifying", after, key, got.Phase, got.Status)
 	}
 	for _, write := range statusWrites(t, pool, key) {
 		if write.Status == "done" {

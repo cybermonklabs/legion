@@ -582,8 +582,12 @@ func (a *Admission) tickWake(ctx context.Context, tx pgx.Tx, final func() (*pass
 		reading := *read.slots
 		pg.OnCommit(ctx, func() { a.log.Info("admission: slots reading", "slots", reading) })
 	}
+	report, err := a.parentWaitReport(ctx, tx)
+	if err != nil {
+		return err
+	}
 	_, err = a.wakeController(ctx, tx, record.ControllerNotice{Kind: record.TickNotice, Held: read.held,
-		Blocked: read.blocked, Silent: read.silent, Slots: read.slots}, a.project, a.now())
+		Blocked: read.blocked, Silent: read.silent, Slots: read.slots, Reason: report}, a.project, a.now())
 	return err
 }
 
@@ -2420,6 +2424,9 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 		if err := a.store.CarryPlan(ctx, tx, stored.Key, oldGeneration, stored.Generation, true); err != nil {
 			return fmt.Errorf("carry the plan to re-admitted orphan %s: %w", stored.Key, err)
 		}
+		if err := a.engine.EnterCarriedVerification(ctx, tx, &written); err != nil {
+			return fmt.Errorf("enter carried verification of re-admitted orphan %s: %w", stored.Key, err)
+		}
 		written.Phase, written.Hold = phase.Admitted, nil
 	}
 	if err := a.engine.WriteIssue(ctx, tx, written); err != nil {
@@ -3683,10 +3690,12 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 						continue
 					}
 					// The operator opened a tree under this root's key: this root waits until
-					// that tree's cleanup confirms, and the candidates behind it go on.
+					// the operator's close of that tree confirms its cleanup, and the candidates
+					// behind it go on. Its own word says so (record.PassedOperatorTree), apart from
+					// the reserved cleanup above: the operator's close is its next move.
 					if errors.Is(err, treelifecycle.ErrAuthorityHeld) {
 						a.log.Warn("admission waits for its tree's other authority", "issue", issue.Key, "tree", issue.Tree, "error", err)
-						moves.pass(candidate, place, record.PassedTreeCleanup)
+						moves.pass(candidate, place, record.PassedOperatorTree)
 						continue
 					}
 					return admitted, released, fmt.Errorf("open admission lifecycle of %s: %w", issue.Key, err)
@@ -4097,7 +4106,8 @@ func (a *Admission) ReleaseCatchUp(key string) {
 }
 
 // TreeCleanupConfirmed is intake.CleanupWaiter's: it owes the pass that admits a root waiting for
-// its tree's cleanup (record.PassedTreeCleanup), as ReleaseCatchUp owes the pass that decides a
+// its tree's cleanup (record.PassedTreeCleanup) or for the operator's close of a tree the operator
+// opened under its key (record.PassedOperatorTree), as ReleaseCatchUp owes the pass that decides a
 // released root. The cleanup confirms outside any fact (store.CleanupReservedTree, at the outbox's
 // tree close or the operator's), so no fact's pass rule owes a pass for it, and without this owe
 // the root would wait for whatever pass came next, a controller tick or an entry sweep up to a

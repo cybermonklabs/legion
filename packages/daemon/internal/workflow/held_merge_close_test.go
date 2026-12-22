@@ -149,26 +149,13 @@ func setBack(rig *waitRig, told string) record.Notice {
 // after naming the done: the done of a writer that is not the child's owning architect.
 const heldDoneSetBack = " Its pull request merged, but it stays held with its task stopped. Only the done of the architect that owns it stands it in verifying, where its checks close it, or a person closes it."
 
-// The owning architect's done on a child held with its task stopped, whose own pull request merged
-// in this generation, stands the child in verifying at that merge in the same move, as a merge in
-// merging does (entryStands): the status testing, the merge snapshot of that merge, the stored
-// wait with the entry's moment and the read it waits for, one row for close-wait.md, one read of
-// its checks and one close-waits notice of the entry. Its status rows are the move's testing,
-// observed at the done, and then the set-back of the done, the daemon's testing re-asserted over
-// it at the done's sequence. The child holds no hold, its task is done at its merge, and the
-// set-back of the done is told on the root, whose architect wrote it.
-//
-// The fault it catches is a done set back over a child its merge moved nowhere, which leaves it
-// held, where nothing reads its checks (its control: architectsDoneSetBack without the move, under
-// which the child stays held).
 func TestAnArchitectsDoneStandsAHeldMergedChildInVerifying(t *testing.T) {
 	t.Parallel()
 	rig := heldMergedChild(t, stoppedBeforeItsFirstStep)
 	architectsDone(rig)
-	rig.entryStands(waitChild, waitChildNumber, waitChildMerge, headTwo)
-	want := []record.StatusWrite{record.OrdinaryStatusWrite("testing", "done", ""), record.ReassertStatusWrite("testing", "done", 2)}
-	if got := statusWrites(t, rig.pool, waitChild); !slices.Equal(got, want) {
-		t.Fatalf("%s's status rows = %+v, want %+v: the move's testing, then the testing re-asserted over the done", waitChild, got, want)
+	rig.entryStands(waitChild, waitChildNumber, waitChildMerge, headTwo, "done")
+	if got := statusWrites(t, rig.pool, waitChild); len(got) != 0 {
+		t.Fatalf("%s's status rows at verification entry = %+v, want none", waitChild, got)
 	}
 	if hold := rig.issue(waitChild).Hold; hold != nil {
 		t.Fatalf("%s stands in verifying with the hold %+v, want none", waitChild, hold)
@@ -208,7 +195,7 @@ func TestAnArchitectsDoneStandsAHeldMergedChildOnItsNextChangeInVerifying(t *tes
 	})
 	rig.mergeChild()
 	architectsDone(rig)
-	rig.entryStands(waitChild, waitChildNumber, waitChildMerge, headTwo)
+	rig.entryStands(waitChild, waitChildNumber, waitChildMerge, headTwo, "done")
 	if got := rig.issue(waitChild); got.Generation != waitGeneration || got.NextChange != 0 {
 		t.Fatalf("%s stands at generation %d with change %d open, want %d with none: its merge ended the change", waitChild, got.Generation,
 			got.NextChange, waitGeneration)
@@ -280,7 +267,13 @@ func TestAHeldMergedChildItsArchitectsDoneStoodInVerifyingClosesOnItsChecks(t *t
 	rig := heldMergedChild(t, stoppedBeforeItsFirstStep)
 	architectsDone(rig)
 	rig.read(waitChild, answerOf(waitChild, nil, passing("c-child", waitChildMerge)))
-	closedOnChecks(t, rig, waitChild)
+	rig.stands(waitChild, phase.Done, "done")
+	if got := rig.issue(waitChild).ClosedOnChecksAt; got == nil {
+		t.Fatal("the child was not marked closed on its checks")
+	}
+	if got := rig.statusWrites(waitChild, "done"); got != 0 {
+		t.Fatalf("%s's done status writes = %d, want none: Dispatch already showed done", waitChild, got)
+	}
 }
 
 // A child its owning architect's done stood in verifying stays there while a check of its goal has
@@ -323,6 +316,7 @@ func TestTheEchoOfTheDaemonsStatusWritesLeavesAHeldMergedChildItsDoneStoodInVeri
 	t.Parallel()
 	rig := heldMergedChild(t, stoppedBeforeItsFirstStep)
 	architectsDone(rig)
+	rig.read(waitChild, answerOf(waitChild, nil, noResult("c-child", waitChildMerge)))
 	shown := echoStatusWrites(rig, "done", 2)
 	if got := rig.issue(waitChild); got.Phase != phase.Verifying || got.Status != "testing" || got.Generation != waitGeneration {
 		t.Fatalf("after Dispatch's echoes of the daemon's status writes %s stands in %s at status %s and generation %d, want verifying at testing and generation %d",
@@ -414,11 +408,11 @@ func TestAMergeAloneLeavesAChildHeldWithItsTaskStoppedWhereItStands(t *testing.T
 // The fault it catches is a move made on the done of any session that claims the tree, each of whose
 // done the daemon sets back. The implementer holds no architect claim of the tree, so the read of the
 // writer's architect claim refuses the move before the owner is read (its control:
-// architectsDoneSetBack without its reads of the writer's architect claim and of the owner, under
+// setBackAndJudge without its reads of the writer's architect claim and of the owner, under
 // which the implementer's done stands the child in verifying). The read of the owner alone is held by
 // TestTheChildsOwnArchitectsDoneLeavesAHeldMergedChildHeld. It also catches a set-back that tells
 // the writer the child's checks close it and to read its close-wait.md while nothing reads them (its
-// control: architectsDoneSetBack without the notice of a done that tried no move).
+// control: setBackAndJudge without the notice of a done that tried no move).
 func TestAWorkersDoneLeavesAHeldMergedChildHeld(t *testing.T) {
 	t.Parallel()
 	rig := heldMergedChild(t, stoppedBeforeItsFirstStep)
@@ -450,10 +444,10 @@ func TestAWorkersDoneLeavesAHeldMergedChildHeld(t *testing.T) {
 // in verifying, and points to no close-wait.md, which a held child has none of.
 //
 // The fault it catches is a move made on the done of any architect of the tree, where only the
-// owning architect's done stands the child in verifying (its control: architectsDoneSetBack without
+// owning architect's done stands the child in verifying (its control: setBackAndJudge without
 // its read of the owner, architectOwns, under which the child's own architect's done stands it in
 // verifying). It also catches a set-back that tells that architect the child's checks close it and
-// to read its close-wait.md while nothing reads them (its control: architectsDoneSetBack without the
+// to read its close-wait.md while nothing reads them (its control: setBackAndJudge without the
 // notice of a done that tried no move).
 func TestTheChildsOwnArchitectsDoneLeavesAHeldMergedChildHeld(t *testing.T) {
 	t.Parallel()
@@ -513,7 +507,7 @@ func TestAnArchitectsDoneStandsAHeldMergedChildInVerifyingBesideATaskThatStandsA
 	seedPR(t, rig.pool, ownPullRequestOfB(record.PullRequestMerged))
 	rig.mergeChild()
 	architectsDone(rig)
-	rig.entryStands(waitChild, waitChildNumber, waitChildMerge, headTwo)
+	rig.entryStands(waitChild, waitChildNumber, waitChildMerge, headTwo, "done")
 	assertTask(t, tasksOf(t, rig.pool, rig.engine, waitChild), "b", record.TaskPassed, stepPlace(1))
 }
 

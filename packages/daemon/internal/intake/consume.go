@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -58,10 +59,11 @@ const (
 // and its author's repository permission (resolveReviewPermission) — and handleMessage makes them
 // one after another, so they add up rather than overlap. A Dispatch fact makes at most two
 // windows too: its read-back from Dispatch (readDispatchFact, ConsumerSpec.ReadDispatchEvent or
-// ReadDispatchProjectEvent), then its preparation (prepareRepository or prepareArtifact), if
-// needed. Rank cues need no preparation. Every other fact makes one read or none. The operator's
-// sentence for the limit names the review's two reads (daemon.IntakeHandlerLimitLine), written by
-// hand there, so a read added here has to be named there by hand too.
+// ReadDispatchProjectEvent), then its preparation (prepareRepository, prepareArtifact or
+// prepareChildRemoval), if needed. Rank cues need no preparation. Every other fact makes one read
+// or none. The operator's sentence for the limit names the review's two reads
+// (daemon.IntakeHandlerLimitLine), written by hand there, so a read added here has to be named
+// there by hand too.
 const boundedReadsPerFact = 2
 
 // HandlerLimitCeiling is the derived limit above which a wedged handler's message no longer
@@ -276,6 +278,9 @@ type ConsumerSpec struct {
 	// Dispatch stores (ReadDispatchEvent), after the read-back. No preparer (a test) applies the
 	// fact as decoded, with no view, which queues nothing.
 	PrepareArtifact func(ctx context.Context, artifact DispatchArtifact) (DispatchArtifact, error)
+	// ReadDispatchIssueRow reads the former parent's chain after read-back, within one AckWait.
+	// The removal event has no ancestors, and an ancestor need not have a local record.
+	ReadDispatchIssueRow func(ctx context.Context, key string) (dispatch.Issue, error)
 	// ReadDispatchEvent reads back one Dispatch event by the issue key of the delivery's subject
 	// and id, the n of the envelope's event_id `dispatch-<n>` (Dispatch's GET
 	// /api/v1/issues/{key}/events?ids={id}): the event as Dispatch stores it and true, false where
@@ -283,9 +288,9 @@ type ConsumerSpec struct {
 	// for a delivered Dispatch fact to apply only as Dispatch stores it: the stored event's fact
 	// takes the place of the delivered one, and a fact of an event Dispatch does not store applies
 	// nothing (readDispatchFact). The read is made within AckWait, before any preparation
-	// (PrepareRepository or PrepareArtifact). With a preparation, handling makes two bounded
-	// windows, as a review does (boundedReadsPerFact). A foreign rank cue needs only the
-	// read-back. A read that fails is retried after the nak delay (nakDelay) and given
+	// (PrepareRepository, PrepareArtifact or ReadDispatchIssueRow). With a preparation, handling
+	// makes two bounded windows, as a review does (boundedReadsPerFact). A foreign rank cue needs
+	// only the read-back. A read that fails is retried after the nak delay (nakDelay) and given
 	// up at the bound, as a failed preparation is. OpenConsumers refuses a spec with none: a
 	// consumer that applied the envelope unread would apply what no Dispatch stores, and one that
 	// dropped every Dispatch fact would lose the events Dispatch does store.
@@ -1007,8 +1012,8 @@ func (p *consumerProgress) lastHandled() time.Time {
 // that order (ConsumerLag), read fresh from JetStream: per consumer one CONSUMER.INFO and, while
 // messages wait, one STREAM.MSG.GET per filter subject for the first message at or after the
 // sequence above its ack floor on that subject, the smallest sequence's time being the oldest; a
-// message at that sequence ends the reads, since no filter can give an older one. The consumers
-// the same time, each within consumerLagBound of its own, and each consumer's gets within
+// message at that sequence ends the reads, since no filter can give an older one. The consumers are
+// read at the same time, each within consumerLagBound of its own, and each consumer's gets within
 // consumerOldestBound of their own, so a read that does not answer costs only its own consumer
 // its answer: never another consumer's info, nor its own consumer's waiting count.
 // Each consumer's info is read through a handle of its own, as DispatchPosition reads, so nothing
@@ -1684,6 +1689,7 @@ func handleMessage(work context.Context, log messageLog, position *streamPositio
 			return outcome
 		}
 		decoded = stored
+		decoded.Fact = prepareChildRemoval(work, log, spec, decoded.Fact)
 	}
 	// A review of a pull request the daemon does not record goes to its transaction with no read
 	// of GitHub, where it is kept for the path that records the pull request, which reads the pull
@@ -1816,7 +1822,7 @@ func readDispatchFact(work context.Context, log messageLog, position *streamPosi
 	case ProjectUpdated:
 		stored, err = decodeProjectReadBack(decoded.ProjectKey, event)
 	case ForeignIssue:
-		stored, err = decodeForeignIssueEvent(decoded.IssueKey, event, spec.RankWatch)
+		stored, err = decodeForeignIssueEvent(decoded.IssueKey, spec.Project, event, spec.RankWatch)
 	default:
 		stored, err = decodeDispatchIssueEvent(decoded.IssueKey, spec.Project, event)
 	}
@@ -1983,6 +1989,34 @@ func prepareArtifact(ctx context.Context, spec ConsumerSpec, fact Fact) (Fact, e
 	read, cancel := context.WithTimeout(ctx, spec.AckWait)
 	defer cancel()
 	return spec.PrepareArtifact(read, artifact)
+}
+
+func prepareChildRemoval(ctx context.Context, log messageLog, spec ConsumerSpec, fact Fact) Fact {
+	removal, ok := fact.(DispatchChildRemoved)
+	if !ok || spec.ReadDispatchIssueRow == nil {
+		return fact
+	}
+	read, cancel := context.WithTimeout(ctx, spec.AckWait)
+	defer cancel()
+	parent := removal.CloseIssues[0]
+	for key := parent; ; {
+		issue, err := spec.ReadDispatchIssueRow(read, key)
+		if err != nil {
+			// Only the former parent is named by the event; another cue can supply the complete chain.
+			log(slog.LevelWarn, "could not read the former parent's Dispatch chain", "issue", key, "parent", parent, "error", err)
+			return fact
+		}
+		next := ParentKey(issue.Parent)
+		if next == "" || slices.Contains(removal.CloseIssues, next) {
+			break
+		}
+		removal.CloseIssues = append(removal.CloseIssues, next)
+		key = next
+	}
+	removal.CloseIssues = slices.DeleteFunc(removal.CloseIssues, func(key string) bool {
+		return !claim.KeyOfProject(spec.Project, key)
+	})
+	return removal
 }
 
 // resolveReviewPermission fills a review's AuthorCanWrite from ConsumerSpec.ReviewPermission

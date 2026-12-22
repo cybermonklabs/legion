@@ -35,7 +35,7 @@ func TestACloseReadQueuedBeforeAProductionChangeCountsForIt(t *testing.T) {
 	now := since.Add(2 * time.Minute)
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
 		ProductionCheckRole: claim.RoleTester, Clock: func() time.Time { return now }}, quietLogger(), workflowtest.Core)
-	issue := waitingIssue(t, since, record.StoredWait{Entered: since})
+	issue := waitingIssue(t, since, record.StoredWait{Entered: since, EnteredGeneration: 4})
 	issue.Phase, issue.Status = phase.Implementing, "in_progress"
 	issue.Generation, issue.NextChange, issue.NextChanges = 4, 4, 1
 	merge := record.Merge{Number: 70, Head: "1111111111111111111111111111111111111111",
@@ -153,7 +153,7 @@ func TestAWithdrawnHeldChangeEndsAtTheReadItsRecoveryQueued(t *testing.T) {
 			now := since.Add(2 * time.Minute)
 			clock := func() time.Time { return now }
 			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Clock: clock}, quietLogger(), workflowtest.Core)
-			issue := waitingIssue(t, since, record.StoredWait{Entered: since})
+			issue := waitingIssue(t, since, record.StoredWait{Entered: since, EnteredGeneration: 4})
 			issue.Phase, issue.Status, issue.DispatchStatus = phase.Held, "in_progress", "in_progress"
 			issue.Hold = &record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped, Since: &since}
 			issue.Generation, issue.NextChange, issue.NextChanges = 4, 4, 1
@@ -312,8 +312,8 @@ func TestAWithdrawnHeldChangeEndsAtTheReadItsRecoveryQueued(t *testing.T) {
 			board.results = resultsAt(merge.SHA)
 			run(fresh)
 			got := storedIssueOf(t, ctx, pool, records, issue.Key)
-			if got.Phase != phase.Verifying || got.Status != "testing" || got.Generation != 4 || got.NextChange != 0 || got.Hold != nil {
-				t.Fatalf("%s after the fresh read stands in %s with status %s at generation %d with change %d and hold %+v, want verifying with testing at generation 4 with no change or hold",
+			if got.Phase != phase.Verifying || got.Status != "in_progress" || got.Generation != 4 || got.NextChange != 0 || got.Hold != nil {
+				t.Fatalf("%s after the fresh read stands in %s with status %s at generation %d with change %d and hold %+v, want verifying with its shown in_progress status at generation 4 with no change or hold",
 					issue.Key, got.Phase, got.Status, got.Generation, got.NextChange, got.Hold)
 			}
 			var stored *record.StoredPlan

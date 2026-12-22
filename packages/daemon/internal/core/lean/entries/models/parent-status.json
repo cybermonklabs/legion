@@ -1,0 +1,6 @@
+{
+  "id": "parent-status",
+  "lean": {
+    "modules": ["Cores.Workflow.ParentStatus", "Cores.Workflow.Link"]
+  }
+}

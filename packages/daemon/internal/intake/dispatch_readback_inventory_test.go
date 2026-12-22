@@ -22,8 +22,8 @@ type inventoryRow struct {
 	want string
 	// variant names the captured pair of a row whose pair is nil.
 	variant string
-	// pair builds the row's pair where no capture holds one: the digest's (digestPair) and the
-	// check state's (checkStatePair), each from its contract fixture.
+	// pair builds the row's pair where no capture holds one: the digest's (digestPair), the check
+	// state's (checkStatePair) and the child removal's (childRemovalPair), each from its contract.
 	pair func(t *testing.T) capturedPair
 	// fields are the fact's fields the divergent stored event changes, its sequence among them.
 	fields []string
@@ -43,21 +43,22 @@ type inventoryRow struct {
 // event by the subject's issue key and the envelope's id for each delivery, and then the event
 // Dispatch stores applies, or nothing. The table holds one row of each pair of an event type that
 // dispatchFactTypes lists and the fact variant it decodes to, each of a pair captured from a real
-// Dispatch (testdata/dispatch-readback; the digest's and the check state's are built from their
-// contract fixtures, since no Dispatch of this source writes either event), and it fails for a type
-// the list holds that no row reads back and for a row with no pair of fixtures.
+// Dispatch (testdata/dispatch-readback; the digest's, the check state's and the child removal's are
+// built from their contracts, since no Dispatch of this source writes them in a capture), and it
+// fails for a type the list holds that no row reads back and for a row with no pair of fixtures.
 //
 // For each row: not stored, the reader is asked once and nothing is prepared, applied or recorded,
 // the warn line names the delivery, and the message is acknowledged once, with no termination and
 // no nak; stored, the fact applied, recorded under the envelope's id and handed to the preparers is
 // the fact the delivered envelope decodes to, which proves that the decoder reads the feed's
 // answer as it reads the envelope; and stored with its sequence and one more field changed, the
-// fact applied is the stored event's, not the delivery's. A person's approval also takes the
-// not-stored deliveries that may have an open failure: a redelivery, and the first delivery
-// of a consumer made again, whose delete of the open failure, refused, is a nak and, answered, comes
-// before the acknowledgement. The read is by the subject's key, not the envelope's topic, and the
-// subject's project form is read back as its key-alone form is. A variant that decodes to no fact
-// makes no read.
+// fact applied is the stored event's, not the delivery's. A row with no fields (the child removal,
+// whose fact holds only the former parent) shows instead that its changed payload leaves the fact
+// unchanged. A person's approval also takes the not-stored deliveries that may have an open
+// failure: a redelivery, and the first delivery of a consumer made again, whose delete of the open
+// failure, refused, is a nak and, answered, comes before the acknowledgement. The read is by the
+// subject's key, not the envelope's topic, and the subject's project form is read back as its
+// key-alone form is. A variant that decodes to no fact makes no read.
 func TestEveryDispatchFactIsReadBackBeforeItApplies(t *testing.T) {
 	t.Parallel()
 	status := func(t *testing.T, pair capturedPair) ([]byte, []byte) { return storedBacklog(t, pair), pair.envelope }
@@ -89,6 +90,10 @@ func TestEveryDispatchFactIsReadBackBeforeItApplies(t *testing.T) {
 			fields: []string{"Seq", "Status"}, diverge: status},
 		{name: "issue.closed", eventType: "issue.closed", want: "DispatchIssue", variant: "issue-closed",
 			fields: []string{"Seq", "Status"}, diverge: status},
+		{name: "child.removed", eventType: "child.removed", want: "DispatchChildRemoved", pair: childRemovalPair,
+			diverge: storedWith(func(t *testing.T, event map[string]any) {
+				object(t, event, "payload")["child_key"] = "OTHER-10"
+			})},
 		{name: "artifact.approved by a person at the browser", eventType: "artifact.approved", want: "DispatchArtifact approved",
 			variant: "artifact-approved-person", fields: []string{"Mark.Seq", "Actor"}, diverge: actor, failures: true},
 		{name: "artifact.approved by a person through a session", eventType: "artifact.approved", want: "DispatchArtifact approved",
@@ -230,11 +235,18 @@ func TestEveryDispatchFactIsReadBackBeforeItApplies(t *testing.T) {
 				t.Parallel()
 				requireStoredApplies(t, pair)
 			})
-			t.Run("stored with its "+strings.Join(row.fields, " and ")+" changed", func(t *testing.T) {
+			change := strings.Join(row.fields, " and ")
+			if change == "" {
+				change = "unused fields"
+			}
+			t.Run("stored with its "+change+" changed", func(t *testing.T) {
 				t.Parallel()
 				storedEvent, envelope := row.diverge(t, pair)
 				stored := decodedEvent(t, pair.key, storedEvent)
 				delivered := decodedEnvelope(t, pair.subject, envelope)
+				if len(row.fields) == 0 && !reflect.DeepEqual(stored, delivered) {
+					t.Errorf("unused fields changed the cue from %#v to %#v", delivered, stored)
+				}
 				for _, field := range row.fields {
 					if same := factField(t, stored, field); reflect.DeepEqual(same, factField(t, delivered, field)) {
 						t.Fatalf("the stored event's %s is the delivered one's, %+v: the row cannot tell them apart", field, same)
@@ -389,6 +401,14 @@ func TestEveryDispatchFactIsReadBackBeforeItApplies(t *testing.T) {
 			requireAsked(t, d, 1, 0, 0)
 		})
 	}
+}
+
+func childRemovalPair(t *testing.T) capturedPair {
+	t.Helper()
+	const event = `{"id":303,"issue_key":"ACME-1","seq":32,"notify":true,"type":"child.removed","payload":{"child_key":"OTHER-9"}}`
+	pair := pairOf(t, []byte(event), envelopeJSON(t, "dispatch-303", "dispatch", event))
+	pair.subject = "notifications.dispatch.issue.ACME-1.child.removed"
+	return pair
 }
 
 // inventoryPair is the pair a row reads back: the one its pair builds, or else its capture.

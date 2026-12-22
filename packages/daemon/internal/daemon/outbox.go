@@ -244,6 +244,8 @@ type outbox struct {
 	// clock nil, which is the wall clock (timers).
 	now   func() time.Time
 	clock supervise.Clock
+	// Close evidence and the entry it must follow use the same workflow clock.
+	closeReadClock func() time.Time
 	// sweepEvery is how often Run sweeps the lanes (sweepInterval): zero is outboxLease, the
 	// daemon's. A whole-daemon test that changes a row behind the daemon — a lease it lets lapse, a
 	// backoff it makes due — sets it short through overrides.outboxSweep (attach), so the row runs
@@ -2172,8 +2174,6 @@ func (r *outbox) overAcceptance(ctx context.Context, row record.OutboxRow, paylo
 // (record.OrdinaryStatusRow).
 type ordinaryRule struct{}
 
-// firstAttempt settles nothing of its own: an ordinary row's fences are the ones every kind
-// shares, which its caller has taken.
 func (ordinaryRule) firstAttempt(context.Context, *outbox, record.OutboxRow, record.StatusWrite, dispatch.Issue) (bool, error) {
 	return true, nil
 }
@@ -2755,10 +2755,7 @@ func (r *outbox) publishStepExperiment(ctx context.Context, row record.OutboxRow
 	return nil
 }
 
-// stepWriteOf is the step write of payload's fields, the rating, the commits and the experiment
-// aside: the identity of the run, and each field of its start or its end that payload carries.
-// Answers stay nil where payload's are, and an empty list stays an empty list, which Dispatch
-// keeps as a step with no call.
+// Dispatch distinguishes omitted answers from an empty list, which records a step with no call.
 func stepWriteOf(payload record.StepRecord) dispatch.StepWrite {
 	var answers *[]dispatch.ModelCalls
 	if payload.Answers != nil {
@@ -2771,7 +2768,8 @@ func stepWriteOf(payload record.StepRecord) dispatch.StepWrite {
 	return dispatch.StepWrite{Task: payload.Task, Step: payload.Step, Kind: payload.Kind, Role: payload.Role,
 		Type: payload.Type, Agent: payload.Agent, Generation: payload.Generation, Session: payload.Session,
 		Model: payload.Model, SetModel: payload.SetModel, Answers: answers, Profile: payload.Profile, StartedAt: payload.StartedAt,
-		EndedAt: payload.EndedAt, Result: payload.Result, ReturnedTo: payload.ReturnedTo, Report: payload.Report}
+		EndedAt: payload.EndedAt, Result: payload.Result, ReturnedTo: payload.ReturnedTo, Report: payload.Report,
+		StepPullRequest: (*dispatch.StepPullRequest)(payload.StepPullRequest)}
 }
 
 // publishPlanRecord writes the plan one run of an issue carries out onto Dispatch, under the row's

@@ -74,6 +74,7 @@ go_library(
         "next_change.go",
         "next_change_write.go",
         "owner_acceptance.go",
+        "parent_status.go",
         "parked_decision.go",
         "plan.go",
         "plan_given.go",
@@ -116,6 +117,8 @@ go_library(
         "//packages/daemon/internal/classify",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/core",
+        "//packages/daemon/internal/core/jjrevset",
+        "//packages/daemon/internal/core/workflow",
         "//packages/daemon/internal/corerun",
         "//packages/daemon/internal/dispatch",
         "//packages/daemon/internal/experiment",
@@ -213,11 +216,17 @@ go_test(
         "claims_of_a_task_test.go",
         "clear_generation_test.go",
         "cleared_merge_test.go",
+        "close_agent_status_test.go",
+        "close_boot_entry_test.go",
         "close_doors_test.go",
         "close_events_test.go",
+        "close_judge_doors_test.go",
+        "close_leaf_status_test.go",
         "close_root_held_test.go",
         "close_root_test.go",
         "close_test.go",
+        "close_unmerged_change_test.go",
+        "close_upgrade_entry_test.go",
         "close_wait_failed_read_test.go",
         "close_wait_test.go",
         "closed_check_failed_test.go",
@@ -526,6 +535,7 @@ go_test(
         "step_claim_rule_test.go",
         "step_commits_test.go",
         "step_models_test.go",
+        "step_pull_request_test.go",
         "step_role_readers_test.go",
         "step_rollback_test.go",
         "step_rows_test.go",
@@ -612,6 +622,7 @@ go_test(
         "//packages/daemon/internal/admit:awaiting_person_test.go",  # keep
         "//packages/daemon/internal/admit:hold_test.go",  # keep
         "//packages/daemon/internal/api:state.go",  # keep
+        "//packages/daemon/internal/corerun/workflowcore:sources_for_close_census",  # keep
         "//packages/daemon/internal/daemon:awaiting_catchup.go",  # keep
         "//packages/daemon/internal/intake:all_files",  # keep
         "//packages/daemon/internal/phase:phase.go",  # keep
@@ -652,6 +663,8 @@ go_test(
         "//packages/daemon/internal/corerun/workflowcore",
         "//packages/daemon/internal/dispatch",
         "//packages/daemon/internal/dispatch/dispatchtest",
+        "//packages/daemon/internal/fixtureenv",
+        "//packages/daemon/internal/fixturegit",
         "//packages/daemon/internal/ghbranch",
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/githubrest",

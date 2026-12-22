@@ -37,6 +37,9 @@ func (e *Engine) checkState(ctx context.Context, tx pgx.Tx, fact intake.Dispatch
 	if changed {
 		e.logOnCommit(ctx, "workflow: a check state is held", "issue", fact.Key, "check", fact.Check, "repo", fact.Repo, "head", fact.Head,
 			"state", fact.State, "reason", fact.Reason)
+		if checksJudged(*issue) {
+			return intake.Result{}, e.askCloseRead(ctx, tx, *issue)
+		}
 	}
 	return intake.Result{}, nil
 }
