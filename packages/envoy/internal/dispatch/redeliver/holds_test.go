@@ -65,7 +65,9 @@ func installationsGitHub(t *testing.T) string {
 //   - GitHub refusing a read with installation 7's token with its primary limit holds
 //     installation 7, all of it, for primary_limit, in installation 7's message;
 //   - GitHub refusing a query with installation 8's token with its secondary limit holds
-//     installation 8, all of it, for secondary_limit, in installation 8's message;
+//     installation 8, all of it, for secondary_limit, in installation 8's message, and, as a
+//     precaution, the App's GraphQL queries (the graphql resource) for the same cause, in the App's
+//     message (githubapp's recordGraphQLLimit);
 //   - the webhook redelivery sweep stopping at the floor of the App's budget (holdForBudget) holds
 //     the App's webhook redelivery calls alone, for budget_floor, in the App's message;
 //   - a hold of twenty seconds that has ended before the next message is still in it;
@@ -130,7 +132,7 @@ func TestEachHoldCarriesItsCauseScopeAndWhatItStops(t *testing.T) {
 	}
 
 	appKey := githubrate.AppKey(strconv.Itoa(appID))
-	for _, want := range []struct {
+	wants := []struct {
 		key, scope string
 		kind       githubrate.ScopeKind
 		id         string
@@ -140,8 +142,23 @@ func TestEachHoldCarriesItsCauseScopeAndWhatItStops(t *testing.T) {
 	}{
 		{"7", githubapp.InstallationScope(7), githubrate.ScopeInstallation, "7", githubrate.StopsAll, "", githubrate.CausePrimaryLimit},
 		{"8", githubapp.InstallationScope(8), githubrate.ScopeInstallation, "8", githubrate.StopsAll, "", githubrate.CauseSecondaryLimit},
+		{appKey, githubapp.GraphQLScope, githubrate.ScopeApp, strconv.Itoa(appID), githubrate.StopsResource, "graphql", githubrate.CauseSecondaryLimit},
 		{appKey, "redelivery", githubrate.ScopeApp, strconv.Itoa(appID), githubrate.StopsCaller, "webhook_redelivery", githubrate.CauseBudgetFloor},
-	} {
+	}
+	// Each message is taken once, and each of its holds must be one of the rows of its key.
+	taken, rows := map[string][]githubrate.Hold{}, map[string]int{}
+	for _, want := range wants {
+		if _, ok := taken[want.key]; !ok {
+			_, taken[want.key] = holds.Take(want.key)
+		}
+		rows[want.key]++
+	}
+	for key, got := range taken {
+		if len(got) != rows[key] {
+			t.Errorf("the message of %s carries %d holds, want %d: %+v", key, len(got), rows[key], got)
+		}
+	}
+	for _, want := range wants {
 		var until, started time.Time
 		var cause, setBy *string
 		if err := h.database.Pool.QueryRow(ctx, `select until, started_at, cause, set_by from github_rate_limits where scope = $1`, want.scope).
@@ -151,9 +168,14 @@ func TestEachHoldCarriesItsCauseScopeAndWhatItStops(t *testing.T) {
 		if cause == nil || *cause != string(want.cause) || setBy == nil || *setBy != "dispatch-holds/1" {
 			t.Errorf("the row of %s holds cause %s and set_by %s, want %s set by dispatch-holds/1", want.scope, nullable(cause), nullable(setBy), want.cause)
 		}
-		_, got := holds.Take(want.key)
+		var got []githubrate.Hold
+		for _, hold := range taken[want.key] {
+			if hold.HoldID == githubrate.HoldID(want.scope, started) {
+				got = append(got, hold)
+			}
+		}
 		if len(got) != 1 {
-			t.Errorf("the message of %s carries %d holds, want the one on %s: %+v", want.key, len(got), want.scope, got)
+			t.Errorf("the message of %s carries %d holds on %s, want one: %+v", want.key, len(got), want.scope, taken[want.key])
 			continue
 		}
 		hold := got[0]

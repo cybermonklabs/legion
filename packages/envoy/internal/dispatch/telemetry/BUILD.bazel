@@ -31,7 +31,11 @@ go_library(
 # The stored timeline's case (timeline_stored_test.go) waits out the refresh's 10-second margin at
 # each of its steps, and the volume case (timeline_volume_test.go) fills a store of 7 million rows,
 # on servers of its own sized 2 GiB, and stores every issue's timeline before it reads; each has a
-# named part, the volume case's under the eternal timeout (CONTAINER_PART_TIMEOUTS).
+# named part, the volume case's under the eternal timeout (CONTAINER_PART_TIMEOUTS). The review
+# rounds' read (review_rounds_test.go) and the deliveries' projection read
+# (projection_by_kind_time_test.go) each fill a store of 160,000 rows or more, which went past
+# ClickHouse's 819 MiB server limit in CI after a part's earlier tests on the same servers, and the
+# timeline's figures by issue type ran part 1 past its timeout: each has a named part too.
 # keep
 CONTAINER_PARTS = {
     "telemetry_containers_acceptance_edges_test": [
@@ -81,13 +85,21 @@ CONTAINER_PARTS = {
     "telemetry_containers_issue_prs_test": [
         "TestAnIssuesPullRequestsKeepEveryCreditedPullRequest",
     ],
+    "telemetry_containers_review_rounds_read_test": [
+        "TestOneIssuesReviewRoundsReadItsOwnPullRequests",
+    ],
+    "telemetry_containers_deliveries_projection_test": [
+        "TestAClosedPullRequestReadReadsTheKindTimeProjection",
+    ],
+    "telemetry_containers_timeline_figures_test": [
+        "TestTheTimelinesFiguresByIssueType",
+    ],
     "telemetry_containers_1_test": [
         "TestGithubUseViewsAnchorWindowOnVisibleHours",
         "TestGithubUseViewsReadThirtyDaysUnderTheReaderLimits",
         "TestLegionReaderReadsNoGithubUseRowOfAProjectNotMarkedPublic",
         "TestStoreFixtureResetsTheDatabaseAndStreams",
         "TestTheBusWriterReachesEveryTypedTableThroughBusIn",
-        "TestTheTimelinesFiguresByIssueType",
     ],
     "telemetry_containers_2_test": [
         "TestAPrivateProjectsRowsReachNoViewLegionReaderReads",
@@ -114,7 +126,6 @@ CONTAINER_PARTS = {
         "TestTheRunnerRecordsWhenItAppliedEachVersion",
     ],
     "telemetry_containers_6_test": [
-        "TestAClosedPullRequestReadReadsTheKindTimeProjection",
         "TestADispatchRowOfNoProjectCarriesItsOwnerAndParties",
         "TestAGithubRateMessageTakenTwiceIsOneRowAndOneOnTheRetiredSubjectIsNone",
         "TestTheReferencePageListsEveryColumn",
@@ -139,7 +150,6 @@ CONTAINER_PARTS = {
         "TestGithubRefusedHourlyGivesTheRowsOfOneInstantWhicheverViewReadsTheClockFirst",
         "TestIssueFactsKeepARepairCommentWhole",
         "TestLegionReaderReadsTheReviewRoundsOfAPublicProjectAlone",
-        "TestOneIssuesReviewRoundsReadItsOwnPullRequests",
         "TestTheMigrationKeepsTheStoredVisibilityUntilTheNextSnapshot",
         "TestTheReviewRoundsOfAnIssue",
         "TestTwoRepositoriesOfOneNameReadAsTwo",
