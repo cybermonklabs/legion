@@ -24,8 +24,8 @@
 -- resumes on roll-forward. Re-arm only this migration, to visit new obsolete holds written meanwhile.
 -- The two retired queued notices are not recreated on rollback. If the old release queues either
 -- again, roll-forward retires it without changing any normal pending start or other notice.
--- This release counts a step's return to itself as a move (phase.SameStepPhases): a hook prompt
--- (outbox kind hook_prompt) can name implementing-implementing, testing-testing or
+-- This release counts a step's return to itself as a move (phase.MovePairs, phase.IsMovePair): a
+-- hook prompt (outbox kind hook_prompt) can name implementing-implementing, testing-testing or
 -- reviewing-reviewing. The preceding release refuses such a row at every attempt (its
 -- phase.IsMovePair) and retries it until the roll-forward, so the way back deletes each one still
 -- queued: a delivered prompt has left the outbox already, and with every daemon stopped a lease

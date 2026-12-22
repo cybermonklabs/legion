@@ -115,7 +115,7 @@ func TestTheStepPhaseEndsWithNoHandoffRecord(t *testing.T) {
 }
 
 // MovePairs is every move the daemon counts: each pair of two different phases of Order, each
-// pair of step with one of them, step-step, and each phase of SameStepPhases with itself. A task in
+// pair of step with one of them, step-step, and each phase of sameStepPhases with itself. A task in
 // another order than today's moves back by its own order (workflow's Walk.MovesBack), so a move
 // back of one task, testing-reviewing, is a forward pair of Order; a step of a role the deployment
 // defines runs as step, so its fail back to the implementer is step-implementing, and a task whose
