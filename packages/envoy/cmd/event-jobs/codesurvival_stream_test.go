@@ -123,17 +123,19 @@ func TestPatchStreamHoldsNoCommitsPatch(t *testing.T) {
 	}
 }
 
-// TestPatchStreamKeepsEachFilesHunksAtTheirSize reads a commit of 20,000 files of five hunks
-// each and holds each file's hunks to no spare capacity: a commit of a few hundred thousand files
-// keeps, per file, its paths, its status and its hunks alone. Before, each file kept the slice
-// its hunks were appended to, eight hunks' room for five.
+// TestPatchStreamKeepsEachFilesHunksAtTheirSize reads a commit of 20,000 files, of five hunks and
+// of seventeen in turn, and holds each file's hunks to no spare capacity: a commit of a few
+// hundred thousand files keeps, per file, its paths, its status and its hunks alone. Before, each
+// file kept the slice its hunks were appended to, eight hunks' room for five; a copy rounded up to
+// the allocator's size, as slices.Clone gives, keeps eighteen hunks' room for seventeen.
 func TestPatchStreamKeepsEachFilesHunksAtTheirSize(t *testing.T) {
-	const files, hunks = 20_000, 5
+	const files = 20_000
+	counts := [2]int{5, 17}
 	var log strings.Builder
 	log.WriteString("\x01" + strings.Repeat("3", 40) + "\n")
 	for i := range files {
 		fmt.Fprintf(&log, "diff --git a/dir/f%05d.txt b/dir/f%05d.txt\nindex 1111111..2222222 100644\n--- a/dir/f%05d.txt\n+++ b/dir/f%05d.txt\n", i, i, i, i)
-		for h := range hunks {
+		for h := range counts[i%2] {
 			fmt.Fprintf(&log, "@@ -%d +%d @@\n-old\n+new\n", 10*h+1, 10*h+1)
 		}
 	}
@@ -147,14 +149,14 @@ func TestPatchStreamKeepsEachFilesHunksAtTheirSize(t *testing.T) {
 	}
 	runtime.GC()
 	runtime.ReadMemStats(&after)
-	t.Logf("%d files of %d hunks: %d bytes of live heap per file, the patch %d bytes per file",
-		files, hunks, (int64(after.HeapAlloc)-int64(before.HeapAlloc))/files, log.Len()/files)
+	t.Logf("%d files of 5 and 17 hunks in turn: %d bytes of live heap per file, the patch %d bytes per file",
+		files, (int64(after.HeapAlloc)-int64(before.HeapAlloc))/files, log.Len()/files)
 	if len(read) != files {
 		t.Fatalf("read %d files, want %d", len(read), files)
 	}
-	for _, file := range read {
-		if len(file.Hunks) != hunks || cap(file.Hunks) != hunks {
-			t.Fatalf("%s holds %d hunks in room for %d, want %d in room for %d", file.NewPath, len(file.Hunks), cap(file.Hunks), hunks, hunks)
+	for i, file := range read {
+		if want := counts[i%2]; len(file.Hunks) != want || cap(file.Hunks) != want {
+			t.Fatalf("%s holds %d hunks in room for %d, want %d in room for %d", file.NewPath, len(file.Hunks), cap(file.Hunks), want, want)
 		}
 	}
 }
