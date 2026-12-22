@@ -6,7 +6,7 @@ jobs:
       - run: echo gate
   test-arm64:
     needs: [gate]
-    if: needs.gate.outputs.check != 'none'
+    if: needs.gate.outputs.check == 'check'
     runs-on: ubuntu-24.04
     steps:
       - run: echo test

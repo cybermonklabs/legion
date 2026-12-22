@@ -333,7 +333,7 @@ func TestTheSetIsFoundAgainAtBoot(t *testing.T) {
 	if got := linkedRow(t, r.st.Pool(), linkedDeploy, linked); got == nil || !got.Linked {
 		t.Errorf("%s#%d is %+v, want a pull request %s links", linkedDeploy, linked, got, r.key)
 	}
-	subject := "notifications.github." + strings.ReplaceAll(linkedDeploy, "/", ".") + ".>"
+	subject := "notifications.github." + strings.ReplaceAll(linkedDeploy, "/", ".") + ".pr.>"
 	var heard []string
 	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
 		heard = r.githubFilterSubjects()
@@ -343,8 +343,8 @@ func TestTheSetIsFoundAgainAtBoot(t *testing.T) {
 	}
 }
 
-// githubFilterSubjects is the subjects the daemon's GitHub consumer hears on the walk's broker, a
-// subject for each repository it hears.
+// githubFilterSubjects is the filter subjects of the daemon's GitHub consumer on the walk's broker:
+// for each repository it hears, a pair for each GitHub kind but ci.
 func (r *stepRecordsRig) githubFilterSubjects() []string {
 	r.t.Helper()
 	ctx := context.Background()

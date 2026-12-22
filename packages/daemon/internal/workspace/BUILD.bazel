@@ -41,6 +41,7 @@ go_library(
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/clock",
+        "//packages/daemon/internal/core/jjrevset",
         "//packages/daemon/internal/fault",
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/memoryguard",
@@ -128,7 +129,6 @@ go_test(
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/repocache/fakegcs",
-        "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/testbin",
         "//packages/daemon/internal/testfifo",

@@ -1043,7 +1043,8 @@ func TestASearchIndexBuildWhoseProcessIsKilledBeforeItsScanEndsValid(t *testing.
 		t.Fatalf("take the writer's lock the build waits for: %v", err)
 	}
 	child := exec.CommandContext(testwait.Context(t), os.Args[0], "-test.run=^TestASearchIndexBuildInAProcessThatIsKilledChild$", "-test.count=1", "-test.v")
-	child.Env = append(os.Environ(), killedBuildChildEnv+"="+store.Pool.Config().ConnString(), killedBuildIndexEnv+"="+index.Name)
+	// The child runs a named case, which belongs to a different shard.
+	child.Env = append(os.Environ(), "TEST_TOTAL_SHARDS=", killedBuildChildEnv+"="+store.Pool.Config().ConnString(), killedBuildIndexEnv+"="+index.Name)
 	var output bytes.Buffer
 	child.Stdout, child.Stderr = &output, &output
 	if err := child.Start(); err != nil {

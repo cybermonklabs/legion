@@ -698,7 +698,7 @@ func argumentParts(args []string) []string {
 func controllerHelperPids(t *testing.T, dir string, log *lockedBuffer) map[string]int {
 	t.Helper()
 	var body []byte
-	if !testwait.Holds(beforeDeadline(t), testwait.Poll, func() bool {
+	if !testwait.Holds(waitBound(t), testwait.Poll, func() bool {
 		var err error
 		body, err = os.ReadFile(filepath.Join(dir, "pids"))
 		return err == nil

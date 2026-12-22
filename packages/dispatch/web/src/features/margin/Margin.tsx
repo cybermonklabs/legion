@@ -61,8 +61,8 @@ export function Margin({
   const model = useMarginSheet(addressActs);
   const {
     columnShown,
+    draws,
     drawer,
-    hasMargin,
     isCompactViewport,
     railShown,
     width: marginWidth,
@@ -131,7 +131,7 @@ export function Margin({
   // preference is untouched, so it returns as they left it on the next issue or document.
   // `routeHasMargin` is the one answer the shell reserves its gutter from too. A send the margin
   // had out when the reader left is the held-send store's, which keeps it for their return.
-  if (!isCompactViewport && !hasMargin) {
+  if (!draws) {
     return null;
   }
 
