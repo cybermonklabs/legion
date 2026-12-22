@@ -190,7 +190,7 @@ func r4NativeRunR4Family(t *testing.T, h *identifierRefusalsHarness) {
 // (identifierMayChange). B refuses no form for a lone CR, so a form B refuses was refused before
 // this release, and its 4xx is stored where the existing rule stores it: a compat form's
 // keyStoresAnswer, and for any other form a keyed route (inventory keyed; the keyed layer stores a
-// 4xx as it stores a 2xx, api/request_keys.go:76-78 at B, :77-79 at H).
+// 4xx as it stores a 2xx, api/request_keys.go:77-79 at B, :78-80 at H).
 func r4MainControlMayChange(req identifierBuiltRequest, entry identifierInventoryEntry, spec identifierFormSpec, ans httpAnswer) []string {
 	storesRefusal := entry.Keyed
 	if spec.Class == formClassCompat {
@@ -214,8 +214,8 @@ func r4CredentialIdentities(kind identifierCredentialKind) []string {
 }
 
 // r4CredentialSession is the session a credential proves itself, which B's act records where a
-// request names none (model.Credential.Session, read by actingPerson, api/server.go:2603 at B
-// 9021eea7): a broker token's and the shared agent token's; a personal token or a cookie proves
+// request names none (model.Credential.Session, read by actingPerson, api/server.go:2648 at B
+// da72fb0f): a broker token's and the shared agent token's; a personal token or a cookie proves
 // none.
 func r4CredentialSession(kind identifierCredentialKind) string {
 	switch kind {
