@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  MergeBotLeftOutV2 adds optional `own_readiness` for an unproven stack layer. It gives `ready`
+  or the layer's own readiness reason, such as `ci_ok_not_passed`. The row's exclusion reason
+  remains `stack_not_proven`.
+time: 2026-12-21T02:27:55Z
+custom:
+  Issue: INFRA-7964
