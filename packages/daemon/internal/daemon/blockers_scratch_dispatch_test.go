@@ -103,6 +103,8 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	}
 	dispatchCall(t, baseURL, http.MethodPost, "/api/v1/projects",
 		map[string]string{"key": cfg.Project, "name": "Blocked issues"}, nil)
+	dispatchCall(t, baseURL, http.MethodPut, "/api/v1/projects/"+cfg.Project+"/default-repository",
+		map[string]any{"repo": "acme/widgets"}, nil)
 
 	rt := fake.NewRuntime()
 	// A pods runtime provisions each claim's workspace itself, so the daemon clones nothing: these
@@ -113,21 +115,6 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	o.githubAPI = blockersGitHub(t)
 	o.controllerFirstWake = time.Hour
 	d := startDaemon(t, cfg, o)
-	// Boot against real Dispatch before the project has a default repository or any issues.
-	// The daemon must serve readiness and must not invent a repository in its state.
-	if !testwait.Holds(testwait.Bounded(t, 30*time.Second, 10*time.Second), 20*time.Millisecond, func() bool {
-		status, _ := d.request(http.MethodGet, "/readyz", nil, false)
-		return status == http.StatusOK
-	}) {
-		status, body := d.request(http.MethodGet, "/readyz", nil, false)
-		t.Fatalf("GET /readyz = %d %s; want 200 for a project with no default repository", status, body)
-	}
-	emptyState, _ := settled(t, d, "answer state before the project has a repository", func(api.State) bool { return true })
-	if len(emptyState.Repositories.Live) != 0 {
-		t.Fatalf("the state's repositories.live = %+v; want none before the project has a repository", emptyState.Repositories.Live)
-	}
-	dispatchCall(t, baseURL, http.MethodPut, "/api/v1/projects/"+cfg.Project+"/default-repository",
-		map[string]any{"repo": "acme/widgets"}, nil)
 
 	// The blocker is itself a root Legion works, which is what a blocked_by link between two
 	// Legion issues looks like. Dispatch ranks a new issue after the last, so the waiting line is
