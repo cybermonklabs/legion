@@ -1,0 +1,762 @@
+load("//bazel/go:defs.bzl", "go_test")
+load("//bazel/sh:defs.bzl", "step_test")  # keep
+load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
+
+# The replay runs the declared Quint (bazel/tools/defs.bzl's quint tool): with-tools.sh puts the
+# Quint the .github/ci-tools.yaml row pins first on PATH and sets QUINT_HOME to the directory
+# holding its pinned evaluator, both runfiles, so their bytes key the result. block-network: Quint
+# fetches an evaluator it cannot find, and that read must fail here rather than pass.
+go_test(
+    name = "deliverypromise_test",
+    srcs = ["trace_test.go"],
+    data = [
+        "//tests/models:delivery-promise/delivery_promise.qnt",  # keep
+    ],
+    tags = ["block-network"],  # keep
+    tools = ["quint"],  # keep
+    deps = ["//packages/envoy/modelreplay"],
+)
+
+# Job test-arm64: the delivery-promise model's run as tests/models/matrix-leg.sh runs it: `models
+# run delivery-promise --depth ci --enforce-limit` with the settings `models select` gives (Java
+# among them), from the root: Quint's tests, simulation and exhaustive check, the trace replay of
+# this package, and each fault patch, which must break its property, in a copy of the tree. Its
+# data are deliverypromise_test, this package's files, the code path the manifest lists
+# (listenerwire/native), the manifest and models under tests/models and the models command;
+# exclusive-if-local, so it runs alone, with a 25-minute deadline.
+# keep
+step_test(
+    name = "formal_model_delivery_promise",
+    command = [
+        "bash",
+        "tests/models/matrix-leg.sh",
+        "run",
+        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+        "delivery-promise",
+    ],
+    data = [
+        ":all_files",
+        ":deliverypromise_test",
+        "//.github/actions/install-model-tools:all_files",
+        "//:go_work",
+        "//packages/envoy/listenerwire/native:all_files",
+        "//tests/models:matrix-leg.sh",
+        "//tests/models:tree",
+        "//tools/models/cmd/models",
+    ],
+    deadline = 1500,
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# Job test-arm64: the manifest row delivery-promise-restore-streams-direct-unregistered, the
+# delivery-promise model over its profile that restores both streams, publishing a direct message
+# alone, with the restore before N's registration, with copies that expire, as
+# tests/models/matrix-leg.sh runs it: its Quint simulation and exhaustive check, and each of its
+# fault patches, which must break its property, in a copy of the tree; the data of
+# formal_model_delivery_promise, exclusive-if-local, with a 25-minute deadline.
+# keep
+step_test(
+    name = "formal_model_delivery_promise_restore_streams_direct_unregistered",
+    command = [
+        "bash",
+        "tests/models/matrix-leg.sh",
+        "run",
+        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+        "delivery-promise-restore-streams-direct-unregistered",
+    ],
+    data = [
+        ":all_files",
+        ":deliverypromise_test",
+        "//.github/actions/install-model-tools:all_files",
+        "//:go_work",
+        "//packages/envoy/listenerwire/native:all_files",
+        "//tests/models:matrix-leg.sh",
+        "//tests/models:tree",
+        "//tools/models/cmd/models",
+    ],
+    deadline = 1500,
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# Job test-arm64: the manifest row delivery-promise-restore-streams-direct-registered, the
+# delivery-promise model over its profile that restores both streams, publishing a direct message
+# alone, with the restore after N's registration, with copies that expire, as
+# tests/models/matrix-leg.sh runs it: its Quint simulation and exhaustive check, and each of its
+# fault patches, which must break its property, in a copy of the tree; the data of
+# formal_model_delivery_promise, exclusive-if-local, with a 25-minute deadline.
+# keep
+step_test(
+    name = "formal_model_delivery_promise_restore_streams_direct_registered",
+    command = [
+        "bash",
+        "tests/models/matrix-leg.sh",
+        "run",
+        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+        "delivery-promise-restore-streams-direct-registered",
+    ],
+    data = [
+        ":all_files",
+        ":deliverypromise_test",
+        "//.github/actions/install-model-tools:all_files",
+        "//:go_work",
+        "//packages/envoy/listenerwire/native:all_files",
+        "//tests/models:matrix-leg.sh",
+        "//tests/models:tree",
+        "//tools/models/cmd/models",
+    ],
+    deadline = 1500,
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# Job test-arm64: the manifest row delivery-promise-restore-streams-topic, the delivery-promise
+# model over its profile that restores both streams, publishing a B message alone, with copies that
+# expire, as tests/models/matrix-leg.sh runs it: its Quint simulation and exhaustive check, and each
+# of its fault patches, which must break its property, in a copy of the tree; the data of
+# formal_model_delivery_promise, exclusive-if-local, with a 25-minute deadline.
+# keep
+step_test(
+    name = "formal_model_delivery_promise_restore_streams_topic",
+    command = [
+        "bash",
+        "tests/models/matrix-leg.sh",
+        "run",
+        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+        "delivery-promise-restore-streams-topic",
+    ],
+    data = [
+        ":all_files",
+        ":deliverypromise_test",
+        "//.github/actions/install-model-tools:all_files",
+        "//:go_work",
+        "//packages/envoy/listenerwire/native:all_files",
+        "//tests/models:matrix-leg.sh",
+        "//tests/models:tree",
+        "//tools/models/cmd/models",
+    ],
+    deadline = 1500,
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# Job test-arm64: the manifest row delivery-promise-restore-fanout, the delivery-promise model over
+# its profile that restores envoy_fanout, publishing a direct or B message, with copies that expire,
+# as tests/models/matrix-leg.sh runs it: its Quint simulation and exhaustive check, and each of its
+# fault patches, which must break its property, in a copy of the tree; the data of
+# formal_model_delivery_promise, exclusive-if-local, with a 25-minute deadline.
+# keep
+step_test(
+    name = "formal_model_delivery_promise_restore_fanout",
+    command = [
+        "bash",
+        "tests/models/matrix-leg.sh",
+        "run",
+        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+        "delivery-promise-restore-fanout",
+    ],
+    data = [
+        ":all_files",
+        ":deliverypromise_test",
+        "//.github/actions/install-model-tools:all_files",
+        "//:go_work",
+        "//packages/envoy/listenerwire/native:all_files",
+        "//tests/models:matrix-leg.sh",
+        "//tests/models:tree",
+        "//tools/models/cmd/models",
+    ],
+    deadline = 1500,
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# Job test-arm64: the manifest row delivery-promise-notifications-restore-direct, the
+# delivery-promise model over its profile that restores ENVOY_NOTIFICATIONS alone, publishing a
+# direct message alone, with copies that expire, as tests/models/matrix-leg.sh runs it: its Quint
+# simulation and exhaustive check, and each of its fault patches, which must break its property, in
+# a copy of the tree; the data of formal_model_delivery_promise, exclusive-if-local, with a
+# 25-minute deadline.
+# keep
+step_test(
+    name = "formal_model_delivery_promise_notifications_restore_direct",
+    command = [
+        "bash",
+        "tests/models/matrix-leg.sh",
+        "run",
+        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+        "delivery-promise-notifications-restore-direct",
+    ],
+    data = [
+        ":all_files",
+        ":deliverypromise_test",
+        "//.github/actions/install-model-tools:all_files",
+        "//:go_work",
+        "//packages/envoy/listenerwire/native:all_files",
+        "//tests/models:matrix-leg.sh",
+        "//tests/models:tree",
+        "//tools/models/cmd/models",
+    ],
+    deadline = 1500,
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# Job test-arm64: the manifest row delivery-promise-notifications-restore-topic, the
+# delivery-promise model over its profile that restores ENVOY_NOTIFICATIONS alone, publishing a B
+# message alone, with copies that expire, as tests/models/matrix-leg.sh runs it: its Quint
+# simulation and exhaustive check, and each of its fault patches, which must break its property, in
+# a copy of the tree; the data of formal_model_delivery_promise, exclusive-if-local, with a
+# 25-minute deadline.
+# keep
+step_test(
+    name = "formal_model_delivery_promise_notifications_restore_topic",
+    command = [
+        "bash",
+        "tests/models/matrix-leg.sh",
+        "run",
+        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+        "delivery-promise-notifications-restore-topic",
+    ],
+    data = [
+        ":all_files",
+        ":deliverypromise_test",
+        "//.github/actions/install-model-tools:all_files",
+        "//:go_work",
+        "//packages/envoy/listenerwire/native:all_files",
+        "//tests/models:matrix-leg.sh",
+        "//tests/models:tree",
+        "//tools/models/cmd/models",
+    ],
+    deadline = 1500,
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# Job test-arm64: the manifest row delivery-promise-restart-restore-direct-kept, the
+# delivery-promise model over its profile that restarts the owner's process and then restores both
+# streams, publishing a direct message alone, with a snapshot that keeps the owner's mailbox fence
+# in force, with copies that expire, as tests/models/matrix-leg.sh runs it: its Quint simulation and
+# exhaustive check, and each of its fault patches, which must break its property, in a copy of the
+# tree; the data of formal_model_delivery_promise, exclusive-if-local, with a 25-minute deadline.
+# keep
+step_test(
+    name = "formal_model_delivery_promise_restart_restore_direct_kept",
+    command = [
+        "bash",
+        "tests/models/matrix-leg.sh",
+        "run",
+        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+        "delivery-promise-restart-restore-direct-kept",
+    ],
+    data = [
+        ":all_files",
+        ":deliverypromise_test",
+        "//.github/actions/install-model-tools:all_files",
+        "//:go_work",
+        "//packages/envoy/listenerwire/native:all_files",
+        "//tests/models:matrix-leg.sh",
+        "//tests/models:tree",
+        "//tools/models/cmd/models",
+    ],
+    deadline = 1500,
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# Job test-arm64: the manifest row delivery-promise-restart-restore-direct-older-unregistered, the
+# delivery-promise model over its profile that restarts the owner's process and then restores both
+# streams, publishing a direct message alone, with a snapshot that puts an older mailbox fence back,
+# before N's registration, with copies that expire, as tests/models/matrix-leg.sh runs it: its Quint
+# simulation and exhaustive check, and each of its fault patches, which must break its property, in
+# a copy of the tree; the data of formal_model_delivery_promise, exclusive-if-local, with a
+# 25-minute deadline.
+# keep
+step_test(
+    name = "formal_model_delivery_promise_restart_restore_direct_older_unregistered",
+    command = [
+        "bash",
+        "tests/models/matrix-leg.sh",
+        "run",
+        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+        "delivery-promise-restart-restore-direct-older-unregistered",
+    ],
+    data = [
+        ":all_files",
+        ":deliverypromise_test",
+        "//.github/actions/install-model-tools:all_files",
+        "//:go_work",
+        "//packages/envoy/listenerwire/native:all_files",
+        "//tests/models:matrix-leg.sh",
+        "//tests/models:tree",
+        "//tools/models/cmd/models",
+    ],
+    deadline = 1500,
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# Job test-arm64: the manifest row
+# delivery-promise-restart-restore-direct-older-registered-copy-lost, the delivery-promise model
+# over its profile that restarts the owner's process and then restores both streams after N's
+# registration, publishing a direct message alone, with a snapshot of ENVOY_MAILBOXES that puts an
+# older mailbox fence back and a snapshot of ENVOY_NOTIFICATIONS that loses the restart's copy
+# fence, with copies that expire, as tests/models/matrix-leg.sh runs it: its Quint simulation and
+# exhaustive check, and each of its fault patches, which must break its property, in a copy of the
+# tree; the data of formal_model_delivery_promise, exclusive-if-local, with a 25-minute deadline.
+# keep
+step_test(
+    name = "formal_model_delivery_promise_restart_restore_direct_older_registered_copy_lost",
+    command = [
+        "bash",
+        "tests/models/matrix-leg.sh",
+        "run",
+        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+        "delivery-promise-restart-restore-direct-older-registered-copy-lost",
+    ],
+    data = [
+        ":all_files",
+        ":deliverypromise_test",
+        "//.github/actions/install-model-tools:all_files",
+        "//:go_work",
+        "//packages/envoy/listenerwire/native:all_files",
+        "//tests/models:matrix-leg.sh",
+        "//tests/models:tree",
+        "//tools/models/cmd/models",
+    ],
+    deadline = 1500,
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# Job test-arm64: the manifest row
+# delivery-promise-restart-restore-direct-older-registered-copy-kept-k0, the delivery-promise model
+# over its profile that restarts the owner's process and then restores both streams after N's
+# registration, publishing a direct message alone, with a snapshot of ENVOY_MAILBOXES that puts an
+# older mailbox fence back and keeps no message, and a snapshot of ENVOY_NOTIFICATIONS that keeps
+# the restart's copy fence, with copies that expire, as tests/models/matrix-leg.sh runs it: its
+# Quint simulation and exhaustive check, and each of its fault patches, which must break its
+# property, in a copy of the tree; the data of formal_model_delivery_promise,
+# exclusive-if-local, with a 25-minute deadline.
+# keep
+step_test(
+    name = "formal_model_delivery_promise_restart_restore_direct_older_registered_copy_kept_k0",
+    command = [
+        "bash",
+        "tests/models/matrix-leg.sh",
+        "run",
+        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+        "delivery-promise-restart-restore-direct-older-registered-copy-kept-k0",
+    ],
+    data = [
+        ":all_files",
+        ":deliverypromise_test",
+        "//.github/actions/install-model-tools:all_files",
+        "//:go_work",
+        "//packages/envoy/listenerwire/native:all_files",
+        "//tests/models:matrix-leg.sh",
+        "//tests/models:tree",
+        "//tools/models/cmd/models",
+    ],
+    deadline = 1500,
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# Job test-arm64: the manifest row
+# delivery-promise-restart-restore-direct-older-registered-copy-kept-k1, the delivery-promise model
+# over its profile that restarts the owner's process and then restores both streams after N's
+# registration, publishing a direct message alone, with a snapshot of ENVOY_MAILBOXES that puts an
+# older mailbox fence back and keeps one message, and a snapshot of ENVOY_NOTIFICATIONS that keeps
+# the restart's copy fence, with copies that expire, as tests/models/matrix-leg.sh runs it: its
+# Quint simulation and exhaustive check, and each of its fault patches, which must break its
+# property, in a copy of the tree; the data of formal_model_delivery_promise,
+# exclusive-if-local, with a 25-minute deadline.
+# keep
+step_test(
+    name = "formal_model_delivery_promise_restart_restore_direct_older_registered_copy_kept_k1",
+    command = [
+        "bash",
+        "tests/models/matrix-leg.sh",
+        "run",
+        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+        "delivery-promise-restart-restore-direct-older-registered-copy-kept-k1",
+    ],
+    data = [
+        ":all_files",
+        ":deliverypromise_test",
+        "//.github/actions/install-model-tools:all_files",
+        "//:go_work",
+        "//packages/envoy/listenerwire/native:all_files",
+        "//tests/models:matrix-leg.sh",
+        "//tests/models:tree",
+        "//tools/models/cmd/models",
+    ],
+    deadline = 1500,
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# Job test-arm64: the manifest row
+# delivery-promise-restart-restore-direct-older-registered-copy-kept-k2-up, the delivery-promise
+# model over its profile that restarts the owner's process and then restores both streams after N's
+# registration, publishing a direct message alone, with a snapshot of ENVOY_MAILBOXES that puts an
+# older mailbox fence back and keeps two messages or more, and a snapshot of ENVOY_NOTIFICATIONS
+# that keeps the restart's copy fence, with copies that expire, as tests/models/matrix-leg.sh runs
+# it: its Quint simulation and exhaustive check, and each of its fault patches, which must break its
+# property, in a copy of the tree; the data of formal_model_delivery_promise,
+# exclusive-if-local, with a 25-minute deadline.
+# keep
+step_test(
+    name = "formal_model_delivery_promise_restart_restore_direct_older_registered_copy_kept_k2_up",
+    command = [
+        "bash",
+        "tests/models/matrix-leg.sh",
+        "run",
+        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+        "delivery-promise-restart-restore-direct-older-registered-copy-kept-k2-up",
+    ],
+    data = [
+        ":all_files",
+        ":deliverypromise_test",
+        "//.github/actions/install-model-tools:all_files",
+        "//:go_work",
+        "//packages/envoy/listenerwire/native:all_files",
+        "//tests/models:matrix-leg.sh",
+        "//tests/models:tree",
+        "//tools/models/cmd/models",
+    ],
+    deadline = 1500,
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# Job test-arm64: the manifest row delivery-promise-restart-restore-topic-kept, the delivery-promise
+# model over its profile that restarts the owner's process and then restores both streams,
+# publishing a B message alone, with a snapshot that keeps the owner's mailbox fence in force, with
+# copies that expire, as tests/models/matrix-leg.sh runs it: its Quint simulation and exhaustive
+# check, and each of its fault patches, which must break its property, in a copy of the tree; the
+# data of formal_model_delivery_promise, exclusive-if-local, with a 25-minute deadline.
+# keep
+step_test(
+    name = "formal_model_delivery_promise_restart_restore_topic_kept",
+    command = [
+        "bash",
+        "tests/models/matrix-leg.sh",
+        "run",
+        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+        "delivery-promise-restart-restore-topic-kept",
+    ],
+    data = [
+        ":all_files",
+        ":deliverypromise_test",
+        "//.github/actions/install-model-tools:all_files",
+        "//:go_work",
+        "//packages/envoy/listenerwire/native:all_files",
+        "//tests/models:matrix-leg.sh",
+        "//tests/models:tree",
+        "//tools/models/cmd/models",
+    ],
+    deadline = 1500,
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# Job test-arm64: the manifest row delivery-promise-restart-restore-topic-older-copy-lost, the
+# delivery-promise model over its profile that restarts the owner's process and then restores both
+# streams, publishing a B message alone, with a snapshot of ENVOY_MAILBOXES that puts an older
+# mailbox fence back and a snapshot of ENVOY_NOTIFICATIONS that loses the restart's copy fence, with
+# copies that expire, as tests/models/matrix-leg.sh runs it: its Quint simulation and exhaustive
+# check, and each of its fault patches, which must break its property, in a copy of the tree; the
+# data of formal_model_delivery_promise, exclusive-if-local, with a 25-minute deadline.
+# keep
+step_test(
+    name = "formal_model_delivery_promise_restart_restore_topic_older_copy_lost",
+    command = [
+        "bash",
+        "tests/models/matrix-leg.sh",
+        "run",
+        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+        "delivery-promise-restart-restore-topic-older-copy-lost",
+    ],
+    data = [
+        ":all_files",
+        ":deliverypromise_test",
+        "//.github/actions/install-model-tools:all_files",
+        "//:go_work",
+        "//packages/envoy/listenerwire/native:all_files",
+        "//tests/models:matrix-leg.sh",
+        "//tests/models:tree",
+        "//tools/models/cmd/models",
+    ],
+    deadline = 1500,
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# Job test-arm64: the manifest row delivery-promise-restart-restore-topic-older-copy-kept-k0, the
+# delivery-promise model over its profile that restarts the owner's process and then restores both
+# streams, publishing a B message alone, with a snapshot of ENVOY_MAILBOXES that puts an older
+# mailbox fence back and keeps no message, and a snapshot of ENVOY_NOTIFICATIONS that keeps the
+# restart's copy fence, with copies that expire, as tests/models/matrix-leg.sh runs it: its Quint
+# simulation and exhaustive check, and each of its fault patches, which must break its property, in
+# a copy of the tree; the data of formal_model_delivery_promise, exclusive-if-local, with a
+# 25-minute deadline.
+# keep
+step_test(
+    name = "formal_model_delivery_promise_restart_restore_topic_older_copy_kept_k0",
+    command = [
+        "bash",
+        "tests/models/matrix-leg.sh",
+        "run",
+        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+        "delivery-promise-restart-restore-topic-older-copy-kept-k0",
+    ],
+    data = [
+        ":all_files",
+        ":deliverypromise_test",
+        "//.github/actions/install-model-tools:all_files",
+        "//:go_work",
+        "//packages/envoy/listenerwire/native:all_files",
+        "//tests/models:matrix-leg.sh",
+        "//tests/models:tree",
+        "//tools/models/cmd/models",
+    ],
+    deadline = 1500,
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# Job test-arm64: the manifest row delivery-promise-restart-restore-topic-older-copy-kept-k1-up, the
+# delivery-promise model over its profile that restarts the owner's process and then restores both
+# streams, publishing a B message alone, with a snapshot of ENVOY_MAILBOXES that puts an older
+# mailbox fence back and keeps one message or more, and a snapshot of ENVOY_NOTIFICATIONS that keeps
+# the restart's copy fence, with copies that expire, as tests/models/matrix-leg.sh runs it: its
+# Quint simulation and exhaustive check, and each of its fault patches, which must break its
+# property, in a copy of the tree; the data of formal_model_delivery_promise,
+# exclusive-if-local, with a 25-minute deadline.
+# keep
+step_test(
+    name = "formal_model_delivery_promise_restart_restore_topic_older_copy_kept_k1_up",
+    command = [
+        "bash",
+        "tests/models/matrix-leg.sh",
+        "run",
+        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+        "delivery-promise-restart-restore-topic-older-copy-kept-k1-up",
+    ],
+    data = [
+        ":all_files",
+        ":deliverypromise_test",
+        "//.github/actions/install-model-tools:all_files",
+        "//:go_work",
+        "//packages/envoy/listenerwire/native:all_files",
+        "//tests/models:matrix-leg.sh",
+        "//tests/models:tree",
+        "//tools/models/cmd/models",
+    ],
+    deadline = 1500,
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# Job test-arm64: the manifest row delivery-promise-restart-fanout-restore-direct, the
+# delivery-promise model over its profile that restarts the owner's process and then restores
+# envoy_fanout, publishing a direct message alone, with copies that expire, as
+# tests/models/matrix-leg.sh runs it: its Quint simulation and exhaustive check, and each of its
+# fault patches, which must break its property, in a copy of the tree; the data of
+# formal_model_delivery_promise, exclusive-if-local, with a 25-minute deadline.
+# keep
+step_test(
+    name = "formal_model_delivery_promise_restart_fanout_restore_direct",
+    command = [
+        "bash",
+        "tests/models/matrix-leg.sh",
+        "run",
+        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+        "delivery-promise-restart-fanout-restore-direct",
+    ],
+    data = [
+        ":all_files",
+        ":deliverypromise_test",
+        "//.github/actions/install-model-tools:all_files",
+        "//:go_work",
+        "//packages/envoy/listenerwire/native:all_files",
+        "//tests/models:matrix-leg.sh",
+        "//tests/models:tree",
+        "//tools/models/cmd/models",
+    ],
+    deadline = 1500,
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# Job test-arm64: the manifest row delivery-promise-restart-fanout-restore-topic, the
+# delivery-promise model over its profile that restarts the owner's process and then restores
+# envoy_fanout, publishing a B message alone, with copies that expire, as tests/models/matrix-leg.sh
+# runs it: its Quint simulation and exhaustive check, and each of its fault patches, which must
+# break its property, in a copy of the tree; the data of formal_model_delivery_promise,
+# exclusive-if-local, with a 25-minute deadline.
+# keep
+step_test(
+    name = "formal_model_delivery_promise_restart_fanout_restore_topic",
+    command = [
+        "bash",
+        "tests/models/matrix-leg.sh",
+        "run",
+        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+        "delivery-promise-restart-fanout-restore-topic",
+    ],
+    data = [
+        ":all_files",
+        ":deliverypromise_test",
+        "//.github/actions/install-model-tools:all_files",
+        "//:go_work",
+        "//packages/envoy/listenerwire/native:all_files",
+        "//tests/models:matrix-leg.sh",
+        "//tests/models:tree",
+        "//tools/models/cmd/models",
+    ],
+    deadline = 1500,
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# The delivery-promise legs that `models select --depth deep` gives, each one leg id, as
+# //tests/models:formal_models_listed_deep checks: tests/models/matrix-leg.sh runs one leg per call.
+# keep
+DEEP_LEGS = [
+    "delivery-promise",
+    "delivery-promise-notifications-restore-direct",
+    "delivery-promise-notifications-restore-topic",
+    "delivery-promise-restart-fanout-restore-direct",
+    "delivery-promise-restart-fanout-restore-topic",
+    "delivery-promise-restart-restore-direct-kept",
+    "delivery-promise-restart-restore-direct-older-registered-copy-kept-k0",
+    "delivery-promise-restart-restore-direct-older-registered-copy-kept-k1",
+    "delivery-promise-restart-restore-direct-older-registered-copy-kept-k2-up",
+    "delivery-promise-restart-restore-direct-older-registered-copy-lost",
+    "delivery-promise-restart-restore-direct-older-unregistered",
+    "delivery-promise-restart-restore-topic-kept",
+    "delivery-promise-restart-restore-topic-older-copy-kept-k0",
+    "delivery-promise-restart-restore-topic-older-copy-kept-k1-up",
+    "delivery-promise-restart-restore-topic-older-copy-lost",
+    "delivery-promise-restore-fanout",
+    "delivery-promise-restore-streams-direct-registered",
+    "delivery-promise-restore-streams-direct-unregistered",
+    "delivery-promise-restore-streams-topic",
+]
+
+# The nightly deep search of each delivery-promise leg, sealed as the fixture and stall-notice
+# models' deep targets are: the declared model tools and Go, the declared reads of the models
+# command (//tests/models:model_reads, which holds this package and listenerwire/native), no
+# network, and size enormous, so it runs on main at night and in no run that gates a merge.
+# keep
+[
+    with_tools_test(
+        name = "formal_model_" + leg.replace("-", "_") + "_deep",
+        size = "enormous",
+        args = [
+            "--",
+            "bash",
+            "tests/models/matrix-leg.sh",
+            "run",
+            "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+            leg,
+            "deep",
+        ],
+        data = [
+            "//tests/models:model_reads",
+            "//tools/models/cmd/models",
+        ],
+        tags = [
+            "block-network",
+            "cpu:16",
+            "merge-group-excluded",
+        ],
+        test = "//bazel/sh:checkout.sh",
+        tools = [
+            "go",
+            "jq",
+            "model_tools",
+            "source_tree",
+        ],
+    )
+    for leg in DEEP_LEGS
+]
