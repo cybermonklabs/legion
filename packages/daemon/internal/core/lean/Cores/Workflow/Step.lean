@@ -331,10 +331,10 @@ def stalePlaces (s : State) (t : Task) (testing : Bool) : List Int64 :=
 def joinReruns (t : Task) (stale : List Int64) : List Int64 :=
   placesFrom (fun _ => true) t.line 1 |>.filter fun p => t.reruns.contains p || stale.contains p
 
-/-- What the agent of a step that runs again in place at the merge is told. -/
+/-- The stale-step instruction matches `core/workflow/words_review.go:35–37`. -/
 def rerunWords (t : Task) (why : String) : String :=
-  s!"Task {t.id} waits at its merge, and its approval was reset: {why}. Your step's pass went stale: it runs again in " ++
-  "place at the task's head, and the merger merges once it passed again (INFRA-3570 R13)."
+  s!"Task {t.id} waits at its merge: {why}. Your step's pass went stale. Run the step again at the task's head; " ++
+  "the merger can merge once the stale steps pass again."
 
 /-- S3 (point 3): the held start of a stale step whose agent is busy, keyed to the step's own place (`view` is the task
 as it stood there): its row entered, its owed start withdrawn, and its wait. -/
