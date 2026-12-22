@@ -1,0 +1,133 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "context": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Context"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "continues": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "conversation": {
+      "type": "string"
+    },
+    "created_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "finished_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "first_step_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "first_text_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "id": {
+      "type": "string"
+    },
+    "issues": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "level": {
+      "enum": [
+        "fast",
+        "standard",
+        "deep"
+      ],
+      "type": "string"
+    },
+    "line": {
+      "enum": [
+        "ask",
+        "do",
+        "file",
+        null
+      ],
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "mode": {
+      "enum": [
+        "ask",
+        "auto_review"
+      ],
+      "type": "string"
+    },
+    "state": {
+      "enum": [
+        "queued",
+        "working",
+        "waiting",
+        "done",
+        "stopped",
+        "failed"
+      ],
+      "type": "string"
+    },
+    "stop_reason": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "used": {
+      "$ref": "#/components/schemas/Used"
+    },
+    "words": {
+      "type": "string"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    }
+  },
+  "required": [
+    "id",
+    "conversation",
+    "continues",
+    "words",
+    "context",
+    "level",
+    "mode",
+    "line",
+    "state",
+    "stop_reason",
+    "issues",
+    "used",
+    "created_at",
+    "first_step_at",
+    "first_text_at",
+    "finished_at"
+  ],
+  "type": "object"
+}
