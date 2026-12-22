@@ -136,7 +136,7 @@ func (w *rankWindow) turnOn(server *scratchDispatch, env ...string) []string {
 	}
 	w.github.mu.Unlock()
 	server.env = append(append(server.env, "DISPATCH_MERGE_WINDOW_REPOS="+strings.Join(repos, ","), "DISPATCH_MERGE_WINDOW_WORKER_URL="+w.worker), env...)
-	server.env = append(server.env, "DISPATCH_TEST_HOOKS=1", "DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL="+rankReconcilePeriod.String())
+	server.env = append(server.env, "DISPATCH_TEST_HOOKS=1", "DISPATCH_TEST_WINDOW_RECONCILE_INTERVAL="+rankReconcilePeriod.String())
 	server.start()
 	w.board.note("started Dispatch at %s again on the step's database with its merge window on over %v", server.base, repos)
 	return repos

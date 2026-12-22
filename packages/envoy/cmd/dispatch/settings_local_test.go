@@ -609,6 +609,27 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		refusedWith(t, map[string]string{"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": "1s"}, "DISPATCH_TEST_HOOKS=1 required")
 	},
+	"DISPATCH_TEST_WINDOW_RECONCILE_INTERVAL": func(t *testing.T) {
+		const key = "DISPATCH_TEST_WINDOW_RECONCILE_INTERVAL"
+		if boot := resolveWith(t, map[string]string{}); boot.WindowReconcileInterval != 0 {
+			t.Errorf("unset %s changed the window's default period", key)
+		}
+		boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", key: "5s"})
+		if boot.WindowReconcileInterval != 5*time.Second || boot.DeliveryReconcileInterval != 0 {
+			t.Errorf("window period %s, delivery period %s, want 5s and the default", boot.WindowReconcileInterval, boot.DeliveryReconcileInterval)
+		}
+		refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", key: "0s"}, "expected a positive Go duration")
+		refusedWith(t, map[string]string{key: "5s"}, "DISPATCH_TEST_HOOKS=1 required")
+	},
+	"DISPATCH_TEST_RANK_CUTOVER_HOLD": func(t *testing.T) {
+		const key = "DISPATCH_TEST_RANK_CUTOVER_HOLD"
+		dir := t.TempDir()
+		boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", key: dir})
+		if boot.RankCutoverHold != dir {
+			t.Errorf("cutover hold = %q, want %q", boot.RankCutoverHold, dir)
+		}
+		refusedWith(t, map[string]string{key: dir}, "DISPATCH_TEST_HOOKS=1 required")
+	},
 	"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL": func(t *testing.T) {
 		if boot := resolveWith(t, map[string]string{}); boot.MaintenanceSweepInterval != 0 {
 			t.Errorf("DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL unset: MaintenanceSweepInterval = %v, want 0 (api.MaintenanceSweepInterval's minute)", boot.MaintenanceSweepInterval)

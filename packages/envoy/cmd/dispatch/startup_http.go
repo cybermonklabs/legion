@@ -53,7 +53,7 @@ func (state *startupState) prepareServer() {
 		Lists:  startup.BuildLists{Emits: model.RecordEventTypes, EmitsFields: model.RecordEventFields},
 		Agreed: api.DeliveryRankCutover(api.Deps{Store: database, Events: state.broker}, buildCommit),
 	}
-	if dir := os.Getenv("DELIVERY_RANK_CUTOVER_HOLD"); boot.TestHooksEnabled && dir != "" {
+	if dir := boot.RankCutoverHold; dir != "" {
 		announce.BeforeCommit = func(ctx context.Context) error {
 			if err := os.WriteFile(filepath.Join(dir, "arrived"), nil, 0o600); err != nil {
 				return err
