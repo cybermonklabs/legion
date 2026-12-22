@@ -55,7 +55,6 @@
       "!!packages/envoy/cmd/merge-bot-check/testdata/required-set/today.json",
       "!!packages/envoy/cmd/listener/testdata/recipient-counts-at-main.json",
       "!!packages/envoy/internal/cipher/api/testdata",
-      "!!bazel/testdata/coverage-list",
       "!!tools/bazelci/testdata/.gitignore",
       "!!tools/bazelci/testdata/README.md",
       "!!tools/bazelci/testdata/artifacts",

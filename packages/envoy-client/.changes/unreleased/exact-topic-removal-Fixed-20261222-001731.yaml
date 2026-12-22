@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A plugin that shares one relay across conversations can register or remove the exact list of topics it sends. This allows a wildcard and its exact base to have separate owners. Other clients still expand wildcard topics to include the exact base by default.
+time: 2026-12-22T00:17:31Z
+custom:
+    Issue: INFRA-9369

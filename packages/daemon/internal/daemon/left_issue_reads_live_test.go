@@ -176,8 +176,9 @@ func (row leftReadsRow) String() string {
 // reads that issue's results no more; a read that an open production check of the issue will use
 // stays, with the check's timer, and its retry backs off past a minute. TestLeftIssueReadsLive
 // holds both on the whole daemon, in the four rows the file's header names, in order.
+//
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live), and its rows hold the daemon to spans of the wall clock (a held read's 9 to 12 s, the 15 s after a leave, the 120 s after the eighth failed read) that the load of tests beside it could push it past.
 func TestLeftIssueReadsLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live), and its rows hold the daemon to spans of the wall clock (a held read's 9 to 12 s, the 15 s after a leave, the 120 s after the eighth failed read) that the load of tests beside it could push it past.
 	fixtureenv.Live(t)
 	r := newLeftReadsProof(t)
 	r.row("reads-time-out", r.readsTimeOut)
@@ -219,7 +220,7 @@ func newLeftReadsProof(t *testing.T) *leftReadsProof {
 		r.evidence = filepath.Dir(daemonLog)
 	}
 	r.github = startStatesGitHub(t)
-	r.dispatch = startStatesDispatch(t, root, natsURL, r.github.url, r.evidence)
+	r.dispatch = startStatesDispatch(t, root, natsURL, r.github.url, r.evidence, nil)
 	if err := os.WriteFile(r.cfg.DispatchTokenFile, []byte(r.dispatch.token+"\n"), 0o600); err != nil {
 		t.Fatalf("write the Dispatch token file: %v", err)
 	}

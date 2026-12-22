@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/core"
 	"github.com/sjawhar/legion/daemon/internal/corerun"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -182,13 +181,19 @@ func tallyPool(t *testing.T) *pgxpool.Pool {
 	return pool
 }
 
+// factPool is pool as the daemon hands it out (testpg.ForProject): a runner on it waits in its fact
+// gate and takes the barrier of its project, as the daemon's does.
+func factPool(pool *pgxpool.Pool) corerun.Pool {
+	return testpg.ForProject(pool).(corerun.Pool)
+}
+
 var epoch = time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC)
 
 // ms is the runner time of t.
 func ms(t time.Time) core.Time { return core.Time(t.UnixMilli()) }
 
 func newTally(pool *pgxpool.Pool, c *clocktest.Fake) *corerun.Runner[tallyState, tallyEvent, tallyEffect] {
-	return corerun.NewComposed[tallyState, tallyEvent, tallyEffect](store.NewPool(pool), tally{}).WithClock(c)
+	return corerun.NewComposed[tallyState, tallyEvent, tallyEffect](factPool(pool), tally{}).WithClock(c)
 }
 
 func apply(t *testing.T, r *corerun.Runner[tallyState, tallyEvent, tallyEffect], subject, key string, e tallyEvent) corerun.Result[tallyEffect] {
