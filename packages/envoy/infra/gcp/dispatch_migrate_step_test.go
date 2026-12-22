@@ -47,6 +47,7 @@ func dispatchPodFixtures(t *testing.T) []dispatchPodFixture {
 		{dispatchPublicOriginGolden, "example-dispatch", dispatchPublicOriginArgs, 0},
 		{dispatchIAPGolden, "example-dispatch", dispatchIAPArgs, 0},
 		{dispatchServiceIdentityGolden, "example-dispatch", dispatchServiceIdentityArgs, 0},
+		{dispatchEventStoreGolden, "example-dispatch", dispatchArgsWith(setEventStore), 0},
 		{"dispatch-listener-pod.golden", "example-dispatch-listener", dispatchArgs, 0},
 		{"dispatch-listener-pod-with-service-identity.golden", "example-dispatch-listener", dispatchServiceIdentityArgs, 0},
 		{"dispatch-tailnet-pod.golden", "example-dispatch-tailnet", dispatchArgs, 0},

@@ -68,8 +68,9 @@ func seedClosedBootRepair(t *testing.T, ctx context.Context, database *store.Sto
 
 // The first leased repair withdraws an ask an older close left open, naming that close's
 // actor and logging the counts.
+//
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault).
 func TestTheFirstLeasedIssueAskRepairWithdrawsAndLogsItsCounts(t *testing.T) {
-	// Not parallel: it replaces the process's default logger (logtest.SetDefault).
 	ctx := poolguard.WithTransactionTracking(context.Background())
 	database := storetest.Open(t)
 	broker, ask := seedClosedBootRepair(t, ctx, database)
@@ -118,8 +119,8 @@ func TestTheFirstLeasedIssueAskRepairWithdrawsAndLogsItsCounts(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it replaces the default logger with logtest.SetDefault.
 func TestTheFirstLeasedIssueAskRepairLogsNoDocumentText(t *testing.T) {
-	// Not parallel: it replaces the default logger with logtest.SetDefault.
 	const address = "person-7@example.com"
 	ctx := poolguard.WithTransactionTracking(context.Background())
 	database := storetest.Open(t)
@@ -235,8 +236,8 @@ func TestTheFirstLeasedIssueAskRepairLogsNoDocumentText(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it replaces the default logger with logtest.SetDefault.
 func TestBootRepairKeepsNonDocumentErrorDiagnostics(t *testing.T) {
-	// Not parallel: it replaces the default logger with logtest.SetDefault.
 	logs := &logtest.Recorder{}
 	logtest.SetDefault(t, logs)
 	slog.Info("unrelated background record")

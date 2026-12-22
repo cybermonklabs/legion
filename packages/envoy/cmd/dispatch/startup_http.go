@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -48,6 +49,9 @@ func (state *startupState) listenWhileStarting() {
 	// path; none of those responses writes an access line.
 	state.observer = accesslog.NewObserver(state.met, nil)
 	state.server = newHTTPServer(state.gate, time.Now, state.observer)
+	if state.boot.TestHooksEnabled {
+		state.server.Handler = accesslog.RecordRequestStart(state.server.Handler)
+	}
 	state.serveErr = startServing(state.cancel, state.server, listener)
 }
 
@@ -154,6 +158,7 @@ func (state *startupState) prepareServer() {
 	}
 	announcer := startup.New(startup.Deps{
 		Pool: database.Pool, Publisher: announcements, Commit: buildCommit, TupleKinds: refs.TupleKinds,
+		Lists:  startup.BuildLists{Emits: model.RecordEventTypes, EmitsFields: model.RecordEventFields},
 		Agreed: api.DeliveryRankCutover(api.Deps{Store: database, Events: state.broker}, buildCommit),
 	})
 
@@ -300,6 +305,9 @@ func (state *startupState) serve() {
 		// Every route's request is timed into the request series as its line is written; the probes
 		// and /metrics write no line, so neither they nor a scrape are timed.
 		state.server = newHTTPServer(handler, time.Now, accesslog.NewObserver(met, mountedMethods()))
+		if boot.TestHooksEnabled {
+			state.server.Handler = accesslog.RecordRequestStart(state.server.Handler)
+		}
 		var err error
 		if state.listener, err = listenDispatch(boot); err != nil {
 			slog.Error("dispatch: listen", "addr", boot.ListenAddr, "error", err)

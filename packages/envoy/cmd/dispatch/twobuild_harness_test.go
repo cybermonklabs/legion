@@ -250,6 +250,26 @@ func laneDatabase(t *testing.T, key string, earlier, later twoBuildExecutable) *
 	})
 }
 
+// soloMigrationTemplate keys the cold migration by the bytes the server will execute.
+// Build stamps and recorded migration identities can agree for different executables.
+func soloMigrationTemplate(t *testing.T, binary twoBuildExecutable) storetest.Built {
+	t.Helper()
+	file, err := twoBuildDigests.open(binary.path)
+	if err != nil {
+		t.Fatalf("measure solo migration executable: %v", err)
+	}
+	key := "solo " + file.sha256
+	t.Logf("solo template for %s is keyed %s", binary.path, key)
+	return storetest.Built{
+		Key: key, From: storetest.Template1,
+		Build: func(_ context.Context, url string) error {
+			file.requirePath(t, binary.path)
+			migrateInOrder(t, url, laneStep{binary, "boot"})
+			return nil
+		},
+	}
+}
+
 // lanePageEntry is the entry chunk of the dashboard used by the candidate step and serving boot.
 const lanePageEntry = "/assets/index-twobuild-lane.js"
 
