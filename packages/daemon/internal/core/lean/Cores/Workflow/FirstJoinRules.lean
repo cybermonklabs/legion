@@ -44,7 +44,7 @@ its join at the next attempt, its Pass raised) and its join is asked, where no t
 (`settleAt st j`) verifies; where one does, nothing re-attests (LEGION's rule, `aTaskVerifies`), and `p` holds it for
 that verifying instead (`verifyingHeld`), as `AttestRule` holds the other rejoins. -/
 def UnjoinedIn (p : Stepping → Stepping) : Prop :=
-  ∀ st : Stepping, (st.s.tasks.map (·.id)).Nodup → st.s.attests = true → st.s.lingers = false →
+  ∀ st : Stepping, (st.s.tasks.map (·.id)).Nodup → st.s.attests = true →
     ∀ j, j < st.s.tasks.length → RejoinsUnjoined st.s (st.s.tasks.getD j default) →
       (stepAt (st.s.tasks.getD j default) (firstAttesting (st.s.tasks.getD j default))).2 = true →
       (aTaskVerifies (settleAt st j).s.tasks = false →
@@ -55,15 +55,15 @@ def UnjoinedIn (p : Stepping → Stepping) : Prop :=
 
 /-- The copy's pass keeps the rule. -/
 theorem unjoined_in : UnjoinedIn settlePass := by
-  intro st hN ha hl j hj hR hok
-  obtain ⟨m, hm, hrule⟩ := settle_rule st hN ha hl
+  intro st hN ha j hj hR hok
+  obtain ⟨m, hm, hrule⟩ := settle_rule st hN ha
   obtain ⟨h1, h2⟩ := (hrule j hj).2.1 (Rejoins.unjoined hR) hok
   exact ⟨fun hv => ⟨(h1 hv).1, m, hm, (h1 hv).2⟩, h2⟩
 
 /-- The rule over a pass `p` without the guard for a verifying: each such task is rejoined whether or not a task
 verifies. `unguarded_refuted` shows the copy's pass does not keep it. -/
 def UnjoinedInUnguarded (p : Stepping → Stepping) : Prop :=
-  ∀ st : Stepping, (st.s.tasks.map (·.id)).Nodup → st.s.attests = true → st.s.lingers = false →
+  ∀ st : Stepping, (st.s.tasks.map (·.id)).Nodup → st.s.attests = true →
     ∀ j, j < st.s.tasks.length → RejoinsUnjoined st.s (st.s.tasks.getD j default) →
       (stepAt (st.s.tasks.getD j default) (firstAttesting (st.s.tasks.getD j default))).2 = true →
       (p st).s.tasks.getD j default = Rejoined (st.s.tasks.getD j default) ∧
@@ -225,7 +225,7 @@ theorem unguarded_refuted : ¬ UnjoinedInUnguarded settlePass := by
   have hheld : ((settlePass verifyingCase).s.tasks.getD 1 default).wait = WaitVerifying ∧
       (settlePass verifyingCase).effects.all (fun f => f.kind != EffectJoin) = true := by
     decide +kernel
-  have e := (h verifyingCase (by decide +kernel) rfl rfl 1 (by decide) hR (by decide +kernel)).1
+  have e := (h verifyingCase (by decide +kernel) rfl 1 (by decide) hR (by decide +kernel)).1
   have hw := congrArg Task.wait e
   rw [hheld.1] at hw
   exact absurd hw (by decide +kernel)

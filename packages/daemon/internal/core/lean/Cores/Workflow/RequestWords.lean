@@ -86,9 +86,6 @@ def backwardReturnPhaseWords (n p : Int64) (word task : String) (runs to : Phase
 def backwardMergedWords (role issue : String) (to : Phase) : String :=
   s!"the {role}'s move of {issue} to {to} changed nothing: its pull request has merged; a merged change never moves back"
 
-def backwardLingeringWords (tree role : String) (to : Phase) (issue : String) : String :=
-  s!"the tree {tree} is lingering after it left the workflow, so the {role}'s backward move to {to} of {issue} changed nothing"
-
 def backwardStaleWords (issue role : String) («at» : Phase) (current served : Int64) : String :=
   s!"{issue} handed the {role} phase {«at»} again: this move back is of entry {served}, which is {current - served} behind the entry {current} the phase is on, so it changed nothing. " ++
     "End this turn without moving the issue. The task of the entry the phase is on is owed to this claim, and the daemon sends it by itself: " ++
@@ -148,9 +145,6 @@ def restartsStoppedWords (issue : String) (o : Owe) (limit : Int64) : String :=
 def stepMovedWords (role issue now asked : String) : String :=
   s!"the {role}'s step of {issue} is the claim {now}'s now, not {asked}'s, so nothing restarted it"
 
-def restartLingeringWords (tree role issue : String) : String :=
-  s!"the tree {tree} is lingering after it left the workflow, so the operator's restart of the {role} of {issue} changed nothing"
-
 /-- Go's `retryHeldParentWords` (`intake.RetryOfHeldParent`, `RetryOfHeldParentUntilTreeRuns`): why a parent held
 before its retro is not retried, by the first hold on its acceptance, or, where none holds it, by its tree. -/
 def retryHeldParentWords (s : State) (t : Task) : String :=
@@ -159,9 +153,7 @@ def retryHeldParentWords (s : State) (t : Task) : String :=
   if holds then
     s!"{s.issue} waits before {before} while {(retroHoldTexts hold.code).1 ++ ": " ++ hold.names}. {heldParentRetroStarts} This retry changed nothing."
   else
-    let waits :=
-      if s.lingers then s!"its tree {s.tree} lingers after its root left the workflow, and Legion starts {before} once the tree runs again"
-      else s!"its tree {s.tree} waits in the line to be opened, and Legion starts {before} once the tree runs"
+    let waits := s!"its tree {s.tree} waits in the line to be opened, and Legion starts {before} once the tree runs"
     s!"{s.issue} waits before {before}, and no issue holds it any longer: {waits}. This retry changed nothing."
 
 end Workflow

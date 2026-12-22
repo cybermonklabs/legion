@@ -563,7 +563,7 @@ ended with none running, and the task runs free at that step, the step leaves th
 the core did not owe it, opens its step obligation, owned by the issue's owner (the architect); where the core did not
 owe it, the end reaches no bound (`lostAtBound`; `LostWorkerStopped` states the end at the bound). -/
 def LostWorkerOwed (stepFn : State → Event → State × List Effect) : Prop :=
-  ∀ (s : State) (t : Core.Time) (w : WorkerLost) (run : Run), lostRun s w = some run → s.lingers = false →
+  ∀ (s : State) (t : Core.Time) (w : WorkerLost) (run : Run), lostRun s w = some run →
     s.outOfWorkflow = false → w.claim ≠ "" → run.entry ≠ 0 →
     (entryRun s.runs run.task run.place w.role).1.entry = run.entry → runsFreeAt s.tasks run.task run.place = true →
     (stepAt (s.tasks.getD (taskIndex s.tasks run.task).1 default) run.place).2 = true →
@@ -578,7 +578,7 @@ run, this one counted, reach its limit (`lostAtBound`), the step owes nothing ne
 owner (the architect) in its one effect that the restarts stopped, naming the entry and the bound, and keeps the end's
 point. -/
 def LostWorkerStopped (stepFn : State → Event → State × List Effect) : Prop :=
-  ∀ (s : State) (t : Core.Time) (w : WorkerLost) (run : Run), lostRun s w = some run → s.lingers = false →
+  ∀ (s : State) (t : Core.Time) (w : WorkerLost) (run : Run), lostRun s w = some run →
     s.outOfWorkflow = false → w.claim ≠ "" → run.entry ≠ 0 →
     (entryRun s.runs run.task run.place w.role).1.entry = run.entry → runsFreeAt s.tasks run.task run.place = true →
     (stepAt (s.tasks.getD (taskIndex s.tasks run.task).1 default) run.place).2 = true →
@@ -591,7 +591,7 @@ def LostWorkerStopped (stepFn : State → Event → State × List Effect) : Prop
 
 /-- G4: the copy meets `LostWorkerOwed`. -/
 theorem lost_worker_owed : LostWorkerOwed step := by
-  intro s t w run hrun hl ho hc he hcur hfree hok hrole hbound
+  intro s t w run hrun ho hc he hcur hfree hok hrole hbound
   rw [step_workerLost_eq s (e := NewWorkerLost t w) rfl]
   show owes (workerLost s t w).1.owed w.claim run = true ∧ (_ → ∃ f ∈ (workerLost s t w).2, _)
   cases hown : owes s.owed w.claim run
@@ -605,7 +605,7 @@ theorem lost_worker_owed : LostWorkerOwed step := by
         (stepAt (s.tasks.getD (taskIndex s.tasks run.task).1 default) run.place).1.role != w.role) = false := by
       simp only [List.getD_eq_getElem?_getD] at hok hrole
       simp [he, hcur, hfree, hown, hok, hrole]
-    have h0 : (s.lingers || s.outOfWorkflow || w.claim == "") = false := by simp [hl, ho, hc]
+    have h0 : (s.outOfWorkflow || w.claim == "") = false := by simp [ho, hc]
     have hj : workerLostJudge s t w = .reowe (lostOwe s w run) (some (lostPoint t w run)) := by
       unfold workerLostJudge
       rw [if_neg (by rw [h0]; decide), hrun]
@@ -636,7 +636,7 @@ theorem lost_worker_owed : LostWorkerOwed step := by
 
 /-- G4 at the bound: the copy meets `LostWorkerStopped`. -/
 theorem lost_worker_stopped : LostWorkerStopped step := by
-  intro s t w run hrun hl ho hc he hcur hfree hok hrole hown hb
+  intro s t w run hrun ho hc he hcur hfree hok hrole hown hb
   rw [step_workerLost_eq s (e := NewWorkerLost t w) rfl]
   show (workerLost s t w).1.owed = s.owed ∧ (∃ f, (workerLost s t w).2 = [f] ∧ _) ∧
     ∃ n, (workerLost s t w).1.lostWorkers = _
@@ -646,7 +646,7 @@ theorem lost_worker_stopped : LostWorkerStopped step := by
       (stepAt (s.tasks.getD (taskIndex s.tasks run.task).1 default) run.place).1.role != w.role) = false := by
     simp only [List.getD_eq_getElem?_getD] at hok hrole
     simp [he, hcur, hfree, hown, hok, hrole]
-  have h0 : (s.lingers || s.outOfWorkflow || w.claim == "") = false := by simp [hl, ho, hc]
+  have h0 : (s.outOfWorkflow || w.claim == "") = false := by simp [ho, hc]
   have hj : workerLostJudge s t w = .stopped (lostOwe s w run) (lostPoint t w run) w.limit := by
     unfold workerLostJudge
     rw [if_neg (by rw [h0]; decide), hrun]

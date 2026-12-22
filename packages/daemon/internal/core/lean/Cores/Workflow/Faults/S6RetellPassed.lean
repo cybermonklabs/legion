@@ -16,7 +16,7 @@ open Workflow Workflow.Witness Workflow.S6Cases
 
 /-- The copy's `releaseHeldRetro`, whose re-tell words the hold as the pass of the task's last step. -/
 def releasePassed (st : Stepping) : Stepping := Id.run do
-  if st.s.outOfWorkflow || st.s.lingers || st.s.treeWaits then
+  if st.s.outOfWorkflow || st.s.treeWaits then
     return st
   let mut st := st
   for ti in [0:st.s.tasks.length] do

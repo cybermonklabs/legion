@@ -77,8 +77,8 @@ theorem refutes : ¬ SettlePassesAt plant := by
   subst hA0
   have hfin : ∀ k, k < startState.tasks.length → ¬ HeldAtRetro (startState.tasks.getD k default) := by
     decide +kernel
-  obtain ⟨-, hDo⟩ := later_effects hK rfl hB hC hD hfin
-  have hDa : D.s.attests = false := (later_attests hK rfl hB hC hD hfin).trans rfl
+  obtain ⟨-, hDo⟩ := later_effects hB hC hD hfin
+  have hDa : D.s.attests = false := (later_attests hB hC hD hfin).trans rfl
   rw [returnLacking_not_attests hDa, plant_at] at hS
   have ho : ([] : List Owed) = D.s.owed := congrArg (fun p => p.1.owed) hS
   rw [hDo] at ho

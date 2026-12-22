@@ -435,7 +435,6 @@ structure State where
   tree : String
   generation : Int64
   owner : String
-  lingers : Bool
   mergerOwed : Bool
   receipts : List MergerReceipt
   attests : Bool
@@ -466,7 +465,6 @@ structure State where
   runningAgents : List AgentOccupant := []
   openRuns : List OpenRun := []
   treeWaits : Bool := false
-  mergeCannotLand : Bool := false
   /-- Go's `OpenStep`: the open run of a step of the event's task (`record.Store.OpenStep`), which the architect's
   move back is fenced on. -/
   openStep : StepEntry := default

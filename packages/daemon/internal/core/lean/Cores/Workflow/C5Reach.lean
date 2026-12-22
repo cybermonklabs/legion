@@ -241,7 +241,7 @@ theorem places_set {l : List Task} {i : Nat} {x : Task} (h : (l.getD i default).
 /-- What a `Pre` stepping keeps of the input: each task's id, place, line, state and wait, and the plan's
 settings. -/
 def Kept (s : State) (st : Stepping) : Prop :=
-  Places st.s.tasks = Places s.tasks ∧ st.s.attests = s.attests ∧ st.s.lingers = s.lingers
+  Places st.s.tasks = Places s.tasks ∧ st.s.attests = s.attests
 
 theorem keepAttestations_kept {s : State} {st : Stepping} (h : Kept s st) (ti : Nat) (r : Report)
     (kept : List Attestation) : Kept s (keepAttestations st ti r kept) := by

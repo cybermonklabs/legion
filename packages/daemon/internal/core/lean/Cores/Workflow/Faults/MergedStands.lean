@@ -71,7 +71,7 @@ def bodyOld (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Steppin
 
 /-- The copy's `settleAttestations` at 324e7d84. -/
 def settleOld (st : Stepping) : Stepping :=
-  if (!st.s.attests || st.s.lingers) = true then st
+  if !st.s.attests = true then st
   else Id.run (forIn (finishAttested st).s.tasks (finishAttested st) (bodyOld (finishAttested st).s))
 
 def testStep : LineStep :=
@@ -165,7 +165,7 @@ def pullRequestGuarded (held : Task → Bool) (s : State) («at» : Core.Time) (
     return (st.s, [])
   let pr := p.pullRequest
   if pr.state == PullRequestClosed || pr.state == PullRequestMerged && row.commit != pr.head then
-    if !s.lingers && !stepsPassed t then
+    if !stepsPassed t then
       if onMain t || mergedToMain pr then
         let (word, _) := handoffOf Implementing
         let (ended, worked) := endingOf s t Implementing row (entryRun s.runs t.id row.place Implementer).1
@@ -176,7 +176,7 @@ def pullRequestGuarded (held : Task → Bool) (s : State) («at» : Core.Time) (
         st := endHold st ti (settledPullRequestWords t.id row.commit pr)
           (endingOf s t Implementing row (entryRun s.runs t.id row.place Implementer).1).2
   else if row.commit == pr.head then
-    if !s.lingers && appliesImplementation pr then
+    if appliesImplementation pr then
       let (word, _) := handoffOf Implementing
       st := { st with s.movedAt := «at» }
       let (entry, _) := entryRun s.runs t.id row.place Implementer

@@ -1251,7 +1251,6 @@ func TestLean_Proofs_no_inputs_runs_its_step_again(t *testing.T) {
 var r3WorkflowPullRequestRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.PullRequestRules",
 	"Workflow.PullRequestRules.covers_held_pass",
 	"Workflow.PullRequestRules.covers_held_pass_moves",
-	"Workflow.PullRequestRules.covers_lingers",
 	"Workflow.PullRequestRules.covers_missing",
 	"Workflow.PullRequestRules.covers_merged_other_head",
 	"Workflow.PullRequestRules.covers_closed_after_hold",
@@ -1271,10 +1270,6 @@ func TestLean_PullRequestRules_covers_held_pass(t *testing.T) {
 
 func TestLean_PullRequestRules_covers_held_pass_moves(t *testing.T) {
 	r3WorkflowPullRequestRules.Check(t, "Workflow.PullRequestRules.covers_held_pass_moves")
-}
-
-func TestLean_PullRequestRules_covers_lingers(t *testing.T) {
-	r3WorkflowPullRequestRules.Check(t, "Workflow.PullRequestRules.covers_lingers")
 }
 
 func TestLean_PullRequestRules_covers_missing(t *testing.T) {
@@ -1593,9 +1588,7 @@ var r3cWorkflowSettleDetermined = leanlink.NewTheorems("../../lean", "Cores.Work
 	"Workflow.SettleDetermined.free_implementer",
 	"Workflow.SettleDetermined.free_issue",
 	"Workflow.SettleDetermined.free_lastEffect",
-	"Workflow.SettleDetermined.free_lingers",
 	"Workflow.SettleDetermined.free_linked",
-	"Workflow.SettleDetermined.free_mergeCannotLand",
 	"Workflow.SettleDetermined.free_mergerOwed",
 	"Workflow.SettleDetermined.free_openChildren",
 	"Workflow.SettleDetermined.free_openRuns",
@@ -1689,16 +1682,8 @@ func TestLean_SettleDetermined_free_lastEffect(t *testing.T) {
 	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.free_lastEffect")
 }
 
-func TestLean_SettleDetermined_free_lingers(t *testing.T) {
-	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.free_lingers")
-}
-
 func TestLean_SettleDetermined_free_linked(t *testing.T) {
 	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.free_linked")
-}
-
-func TestLean_SettleDetermined_free_mergeCannotLand(t *testing.T) {
-	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.free_mergeCannotLand")
 }
 
 func TestLean_SettleDetermined_free_mergerOwed(t *testing.T) {

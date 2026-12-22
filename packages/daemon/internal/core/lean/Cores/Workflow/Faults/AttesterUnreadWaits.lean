@@ -23,7 +23,7 @@ open Workflow Workflow.UnreadRules Workflow.LackingRules Workflow.Rows Workflow.
 
 /-- The settle's last pass with its returns and no rejoin. -/
 def returnsOnlyPass (st : Stepping) : Stepping := Id.run do
-  if !st.s.attests || st.s.lingers then
+  if !st.s.attests then
     return st
   let s0 := st.s
   let mut st := st

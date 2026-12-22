@@ -12,8 +12,8 @@ statement word for word). `settle_passes` reads each pass of its first pass as `
 Each relation fixes its output: two outputs of one input are one (`settle_moves_determines`, `settled_determines`).
 Where the tasks' ids are distinct, the contract `settle_moves` takes, the copy's `settlePass` meets both, so each holds
 of the copy's output and of nothing else (`settle_moves_is_the_copy`, `settled_is_the_copy`, `settle_moves_iff`).
-These read the settle's pass; `ReportRuleSettle.settleRepeatsTo_iff` fixes the repeat. Where the plan does not attest
-or the tree lingers, the relation names its output, the input.
+These read the settle's pass; `ReportRuleSettle.settleRepeatsTo_iff` fixes the repeat. Where the plan does not attest,
+the relation names its input as the output.
 Elsewhere the chain of the pass's steps (`SettleAttest.SettleChain`) names it, each part whole: it starts from the
 rounds whole (`RoundsWrite`, which the copy's finish is, `finishAttested_eq`); a rejoin is `rejoinedFrom`; a move
 starts from the pass recorded (`passedFrom`) and leaves its whole output at the input's time (`MovesFrom`: past the
@@ -65,19 +65,15 @@ instance (s : State) (T : Task) (m : List Effect) : Decidable (EndsStep s T m) :
 
 /-- `settle_moves`' relation fixes its output: two outputs of one input are one. -/
 theorem settle_moves_determines {st A A' : Stepping} (hA : MovesBody st A) (hA' : MovesBody st A') : A = A' := by
-  by_cases h : st.s.attests = false ∨ st.s.lingers = true
+  by_cases h : st.s.attests = false
   · exact (hA.1 h).trans (hA'.1 h).symm
   · have ha : st.s.attests = true := by
       cases hx : st.s.attests
-      · exact absurd (Or.inl hx) h
+      · exact absurd hx h
       · rfl
-    have hl : st.s.lingers = false := by
-      cases hx : st.s.lingers
-      · rfl
-      · exact absurd (Or.inr hx) h
     obtain ⟨-, -, -, -, _m, -, -, hr⟩ := hA
     obtain ⟨-, -, -, -, _m', -, -, hr'⟩ := hA'
-    exact chain_determines (hr ha hl).2 (hr' ha hl).2
+    exact chain_determines (hr ha).2 (hr' ha).2
 
 /-- Where the tasks' ids are distinct, an output in `settle_moves`' relation is the copy's pass (`settlePass`). -/
 theorem settle_moves_is_the_copy {st A : Stepping} (hN : (st.s.tasks.map (·.id)).Nodup) (hA : MovesBody st A) :
@@ -190,7 +186,7 @@ def OldSettleChain (st A : Stepping) : Prop :=
 
 /-- `settle_moves`' relation before the restatement. -/
 def OldMovesBody (st out : Stepping) : Prop :=
-    ((st.s.attests = false ∨ st.s.lingers = true) → out = st) ∧
+    (st.s.attests = false → out = st) ∧
     out.s.applied = st.s.applied ∧ out.s.movedAt = st.s.movedAt ∧ out.s.tasks.map (·.id) = st.s.tasks.map (·.id) ∧
     ∃ m, out.effects = st.effects ++ m ∧
       (∀ j, out.s.tasks.getD j default = st.s.tasks.getD j default ∨
@@ -201,7 +197,7 @@ def OldMovesBody (st out : Stepping) : Prop :=
                       (f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id))) ∨
            (holdable (st.s.tasks.getD j default) = true ∧
             out.s.tasks.getD j default = { st.s.tasks.getD j default with wait := WaitVerifying })) ∧
-      (st.s.attests = true → st.s.lingers = false →
+      (st.s.attests = true →
         (∀ j, j < st.s.tasks.length → OldAttestRule st j (out.s.tasks.getD j default) m) ∧
         OldSettleChain st out)
 
@@ -394,9 +390,9 @@ abbrev carried0 (st : Stepping) : Handoff :=
     (stepRow st.s (st.s.tasks.getD 0 default))
 
 /-- An input with one task, running and waiting for attestation, that the rounds leave as it is and that moves on by
-the rule where no merge's gate is read, on an attesting plan whose tree does not linger. -/
+the rule where no merge's gate is read, on an attesting plan. -/
 def OneMove (st : Stepping) : Prop :=
-  st.s.attests = true ∧ st.s.lingers = false ∧ st.effects = [] ∧ st.s.tasks.length = 1 ∧
+  st.s.attests = true ∧ st.effects = [] ∧ st.s.tasks.length = 1 ∧
     finishedTasks st.s = st.s.tasks ∧
     (st.s.tasks.getD 0 default).state = TaskRunning ∧ (st.s.tasks.getD 0 default).wait = WaitAttestation ∧
     SettleAttest.MovesOn st.s (st.s.tasks.getD 0 default) ∧ ¬ GateRead (st.s.tasks.getD 0 default) ∧
@@ -415,7 +411,7 @@ theorem one_move {st A B : Stepping} (hO : OneMove st) (hAF : AttestFrame (settl
     (hids : A.s.tasks.map (·.id) = st.s.tasks.map (·.id))
     (hends : EndsStep st.s (st.s.tasks.getD 0 default) A.effects) :
     OldMovesBody st A := by
-  obtain ⟨ha, hl, he, hlen, hfin, hrun, hw, hmo, hng, hrej, hX⟩ := hO
+  obtain ⟨ha, he, hlen, hfin, hrun, hw, hmo, hng, hrej, hX⟩ := hO
   have hlenA : A.s.tasks.length = 1 := by
     have := congrArg List.length hids
     simp only [List.length_map] at this
@@ -424,10 +420,9 @@ theorem one_move {st A B : Stepping} (hO : OneMove st) (hAF : AttestFrame (settl
     unfold OldMovedStep
     dsimp only
     exact ⟨fun _ => ⟨B, hAF, hB, hMF⟩, fun h => absurd h hng⟩
-  refine ⟨fun h => ?_, happ, hmv, hids, A.effects, by rw [he]; rfl, fun j => ?_, fun _ _ => ⟨fun j hj => ?_, ?_⟩⟩
-  · rcases h with h | h
-    · rw [ha] at h; cases h
-    · rw [hl] at h; cases h
+  refine ⟨fun h => ?_, happ, hmv, hids, A.effects, by rw [he]; rfl, fun j => ?_, fun _ => ⟨fun j hj => ?_, ?_⟩⟩
+  · rw [ha] at h
+    cases h
   · rcases j with _ | j
     · obtain ⟨f, hf, hk, ht, -⟩ := hends
       exact Or.inr (Or.inr (Or.inl ⟨Or.inl hw, Or.inr ⟨f, hf, Or.inl ⟨hk, ht⟩⟩⟩))
@@ -858,13 +853,6 @@ theorem free_generation :
       ¬ MovesBody soloCase (soloWith fun s => { s with generation := 1 }) :=
   moves_pair (fun A => A.s.generation) (b := true) (extra := []) (by decide +kernel) (by decide +kernel)
 
-/-- Lingers: doc.go:32, the tree lingers; the settle of the attestations runs only where it does not (doc.go:662). -/
-theorem free_lingers :
-    OldMovesBody soloCase soloOut ∧ OldMovesBody soloCase (soloWith fun s => { s with lingers := true }) ∧
-      soloOut.s.lingers ≠ (soloWith fun s => { s with lingers := true }).s.lingers ∧
-      ¬ MovesBody soloCase (soloWith fun s => { s with lingers := true }) :=
-  moves_pair (fun A => A.s.lingers) (b := true) (extra := []) (by decide +kernel) (by decide +kernel)
-
 /-- OutOfWorkflow: doc.go:49-50, the issue is out of the workflow. -/
 theorem free_outOfWorkflow :
     OldMovesBody soloCase soloOut ∧ OldMovesBody soloCase (soloWith fun s => { s with outOfWorkflow := true }) ∧
@@ -879,19 +867,12 @@ theorem free_openRuns :
       ¬ MovesBody soloCase (soloWith fun s => { s with openRuns := [default] }) :=
   moves_pair (fun A => A.s.openRuns) (b := true) (extra := []) (by decide +kernel) (by decide +kernel)
 
-/-- TreeWaits: doc.go:197-199, the tree runs nothing yet for a cause other than its linger. -/
+/-- TreeWaits: the tree runs nothing yet. -/
 theorem free_treeWaits :
     OldMovesBody soloCase soloOut ∧ OldMovesBody soloCase (soloWith fun s => { s with treeWaits := true }) ∧
       soloOut.s.treeWaits ≠ (soloWith fun s => { s with treeWaits := true }).s.treeWaits ∧
       ¬ MovesBody soloCase (soloWith fun s => { s with treeWaits := true }) :=
   moves_pair (fun A => A.s.treeWaits) (b := true) (extra := []) (by decide +kernel) (by decide +kernel)
-
-/-- MergeCannotLand: doc.go:200-206, the issue's merge can no longer land in the tree. -/
-theorem free_mergeCannotLand :
-    OldMovesBody soloCase soloOut ∧ OldMovesBody soloCase (soloWith fun s => { s with mergeCannotLand := true }) ∧
-      soloOut.s.mergeCannotLand ≠ (soloWith fun s => { s with mergeCannotLand := true }).s.mergeCannotLand ∧
-      ¬ MovesBody soloCase (soloWith fun s => { s with mergeCannotLand := true }) :=
-  moves_pair (fun A => A.s.mergeCannotLand) (b := true) (extra := []) (by decide +kernel) (by decide +kernel)
 
 /-! ## `retroCase`: a move that enters a retro -/
 
@@ -969,13 +950,12 @@ theorem free_runs_owed :
   ⟨oldSettled_of (copy_settled retroCase (by decide)), retro_settled, hr, by decide +kernel,
     settled_refused (by decide) (fun A => A.s.runs) hr⟩
 
-/-- The relation before the restatement did not fix the settle: two outputs both in it, at one attesting input whose
-tree does not linger, differ. -/
+/-- The relation before the restatement did not fix the settle: two outputs at one attesting input differ. -/
 theorem old_moves_not_determined :
-    ¬ ∀ st A A' : Stepping, (st.s.tasks.map (·.id)).Nodup → st.s.attests = true → st.s.lingers = false →
+    ¬ ∀ st A A' : Stepping, (st.s.tasks.map (·.id)).Nodup → st.s.attests = true →
       OldMovesBody st A → OldMovesBody st A' → A = A' := fun h =>
   free_issue.2.2.1 (congrArg (fun A : Stepping => A.s.issue)
-    (h soloCase _ _ (by decide) (by decide) (by decide) free_issue.1.2 free_issue.2.1.2))
+    (h soloCase _ _ (by decide) (by decide) free_issue.1.2 free_issue.2.1.2))
 
 /-! ## Controls: the relations and the shape check can fail at `soloCase`
 
@@ -1261,10 +1241,6 @@ info: 'Workflow.SettleDetermined.free_generation' depends on axioms: [propext, C
 -/
 #guard_msgs in #print axioms free_generation
 /--
-info: 'Workflow.SettleDetermined.free_lingers' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms free_lingers
-/--
 info: 'Workflow.SettleDetermined.free_outOfWorkflow' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms free_outOfWorkflow
@@ -1276,10 +1252,6 @@ info: 'Workflow.SettleDetermined.free_openRuns' depends on axioms: [propext, Cla
 info: 'Workflow.SettleDetermined.free_treeWaits' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms free_treeWaits
-/--
-info: 'Workflow.SettleDetermined.free_mergeCannotLand' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms free_mergeCannotLand
 /--
 info: 'Workflow.SettleDetermined.holdOut_writes' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/

@@ -4,26 +4,23 @@ import Cores.Workflow.ProgressStated
 /-!
 # ProgressHolds: each hold of the copy, against progress (INFRA-6532)
 
-The copy still has the holds R29, R41 and R42 forbid, which the plan's p-core-holds removes after the cutover. The
-proof's invariant keeps none (`NoHolds`, `Progress.lean`); the statement does not assume that (`ProgressStated.lean`),
-and `fact_keeps_progress_step` (`ProgressFinal.lean`) splits on a hold at the fact's first state or after one of its
-writes: that branch is a `sorry` naming p-core-holds, and `holds_stalls` is its control on the statement's own terms
-(`InvL`, `Kept`, `FactActsL`): the lingering tree, a state the loader gives (the issue row's linger, which the engine
-writes), from which one fact leaves an open task with no next move. Here on #10082's core (re-checked 2026-12-19: each
-counterexample and control below holds on that core). For holds
-(1) to (3) this file gives, on the copy's `step`, a state `s` that meets `Contract`, `Ledger []` and
+The copy still has holds forbidden by R29 and R42. The proof's invariant excludes them (`NoHolds`,
+`Progress.lean`); the statement does not assume that (`ProgressStated.lean`).
+`fact_keeps_progress_step` (`ProgressFinal.lean`) splits on a hold at the fact's first state or after one of its
+writes. `holds_stalls` witnesses that branch on the statement's terms (`InvL`, `Kept`, `FactActsL`): an issue
+beneath holds the retro, and one fact leaves an open task with no next move. For holds
+(2) and (3) this file gives, on the copy's `step`, a state `s` that meets `Contract`, `Ledger []` and
 `Occupants` and fails `NoHolds` in that one part (the same state without the hold meets `Inv`), and a fact whose acts
 meet `FactActs` after which the issue, which wants agents, has an open task with no next move for any `reaches`; and the
 control: the same fact from the state without the hold meets `FactActs` and leaves that task a next move (M1, its start
 owed), so the issue progresses. Hold (6) gives the same, but its fact has a write after which the hold still stands, so
 it meets every contract of `FactActs` but that write's `NoHolds`. Hold (5) gives a counterexample from a state that
-fails `NoHolds` in that part, as (1) to (3) do. Hold (4) gives no such counterexample; it says what excludes it instead.
+fails `NoHolds` in that part, as (2) and (3) do. Hold (4) gives no such counterexample; it says what excludes it instead.
 `Occupants`, which M2's release reads through `Inv` (`ProgressRelease2.lean`, `HeldOccupantCx`), reads every occupant,
 one held for its children too (LEGION 2026-12-18 08:34Z, decision 11). No state here records an occupant held for its
 children (the one occupant, of `planning`, names task `a`, idle at its step), so each `Occupants` part below holds under
 the old reading and the new.
 
-- (1) The tree lingers (R41): `lingers_cx`, control `planning_impl_control`.
 - (2) A retro held for children (R29, R13; R5 and R37 for a resting root): issues beneath (`beneath_cx`), a resting root
   (`resting_cx`), an open Dispatch child (`child_retro_cx`); control `planning_retro_control`.
 - (3) `awaiting_children` (R29): `awaiting_cx`, control `planning_impl_control`.
@@ -119,7 +116,7 @@ theorem stopped_no_move {reaches : Notice → Prop} {s : State} {t : Task} (hr :
   | notice _ hn _ => cases hn <;> exact hr ‹Idle t›.1
   | mergeQueued hm => exact hr hm.1.1
   | needsWait hu _ _ _ _ => exact hr hu.1
-  | startReady _ hu _ => exact hr hu.1
+  | startReady hu _ => exact hr hu.1
   | heldByVerifying hw hv => exact hV ⟨hw, hv⟩
 
 /-- A running task that waits for nothing has no next move where it has started (its place is not 0), nothing is owed
@@ -156,7 +153,7 @@ theorem idle_no_move {reaches : Notice → Prop} {s : State} {t : Task} (hI : Id
     | pullRequestClosed _ hp _ => exact hM hp
   | mergeQueued hm => exact hM hm.2.1
   | needsWait hu _ _ _ _ => exact h0 hu.2.2
-  | startReady _ hu _ => exact h0 hu.2.2
+  | startReady hu _ => exact h0 hu.2.2
   | heldByVerifying hv _ => rw [hw] at hv; exact absurd hv (by decide)
 
 /-- A task that waits for its agent has no next move where no held start of it is blocked (`Blocked`): its only move
@@ -180,7 +177,7 @@ theorem held_free_no_move {reaches : Notice → Prop} {s : State} {t : Task} (hs
   | needsWait hu' _ _ _ _ => exact hu hu'
   | notice _ hn _ => cases hn <;> exact hni ‹Idle t›
   | mergeQueued hm => exact hni hm.1
-  | startReady _ hu' _ => exact hu hu'
+  | startReady hu' _ => exact hu hu'
   | heldByVerifying hv _ => exact absurd (hw.symm.trans hv) (by decide)
 
 /-- The only task of a state. -/
@@ -230,11 +227,8 @@ def planned : Report :=
     key := "planner-1", claim := "p", role := Planner, task := "a", generation := 3, serving := 3, entry := 1,
     commit := "h1", body := "{}", record := "rec", version := 1, session := "s" }
 
-/-- The fact of (1) to (3): the planner's completion at 200, and the close at 300. -/
+/-- The fact of (2) and (3): the planner's completion at 200, and the close at 300. -/
 def plannedFact : List Act := [.event (NewReport 200 planned)]
-
-/-- (1) `planning implementStep` in a tree that lingers. -/
-def lingering : State := { planning implementStep with lingers := true }
 
 /-- (2) `planning retroStep` while an issue beneath is in the workflow. -/
 def beneathHeld : State := { planning retroStep with beneath := ["L-8"] }
@@ -254,9 +248,9 @@ def childOpenRetro : State := { planning retroStep with openChildren := [openChi
 /-- (3) `planning implementStep` while a Dispatch child is open. -/
 def awaiting : State := { planning implementStep with openChildren := [openChild] }
 
-/-! ## (1) The tree lingers (R41) -/
+/-! ## A ready implementation -/
 
-/-- The control of (1) and (3): from `planning implementStep`, which keeps the invariant, the planner's completion moves
+/-- The control of (3): from `planning implementStep`, which keeps the invariant, the planner's completion moves
 task `a` to its implementing step and owes its start; the close ends the planning run. Task `a` has M1. -/
 theorem planning_impl_control :
     Inv (planning implementStep) ∧ FactActs step 300 [] [] (planning implementStep) [] plannedFact ∧
@@ -265,22 +259,6 @@ theorem planning_impl_control :
   · simp only [plannedFact, FactActs, ActsOK, CloseOK]
     decide +kernel
   · exact progressing_one (by decide +kernel) (NextMove.owed (by decide +kernel) (by decide +kernel))
-
-/-- (1): the tree lingers. The planner's completion is refused `TREE_LINGERING` (spent); the close's settle finds the
-planning run over (`runOver`: the tree lingers and the step is no merge), withdraws its owed start (`moot`, `run_end`)
-and ends the run (`end_step`, stopped), and its other passes stop. Task `a` stays running at its planning step, waiting
-for nothing, with nothing owed and no run open: no next move. -/
-theorem lingers_cx :
-    Contract lingering ∧ Ledger [] lingering ∧ Occupants lingering ∧ ¬ NoHolds lingering ∧
-    lingering = { planning implementStep with lingers := true } ∧
-    FactActs step 300 [] [] lingering [] plannedFact ∧
-    ∀ reaches, ¬ Progressing reaches (factOf step lingering plannedFact 300 [] []) := by
-  refine ⟨by contract_dec, by decide +kernel, by decide +kernel, by decide +kernel, rfl, ?_, fun reaches => ?_⟩
-  · simp only [plannedFact, FactActs, ActsOK, CloseOK]
-    decide +kernel
-  · exact not_progressing (by decide +kernel) (by decide +kernel)
-      (idle_no_move (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-        (by decide +kernel) (by decide +kernel))
 
 /-! ## (2) A retro held for children (R29, R13, R5, R37) -/
 
@@ -676,14 +654,11 @@ theorem stale_children_excluded :
 
 /-! ## The control of the statement's hold split -/
 
-/-- **The hold split's control** (`fact_keeps_progress_step`, `ProgressFinal.lean`; p-core-holds): `lingering` meets
-the statement's premises, the loader's contract `InvL` and `Kept` (no evidence), the planner's completion meets
-`FactActsL`, a hold stands (the tree lingers), and the fact leaves task `a` open with no next move: guarantee 1 is false
-there, so its branch is a `sorry`. -/
+/-- The hold split's control: an issue beneath holds the retro, leaving an open task with no next move. -/
 theorem holds_stalls :
-    InvL lingering ∧ Kept lingering ∧ FactActsL step 300 [] [] lingering [] plannedFact ∧ ¬ NoHolds lingering ∧
-    ∀ reaches, ¬ Progressing reaches (factOf step lingering plannedFact 300 [] []) := by
-  obtain ⟨hC, hL, hO, hN, -, hF, hP⟩ := lingers_cx
+    InvL beneathHeld ∧ Kept beneathHeld ∧ FactActsL step 300 [] [] beneathHeld [] plannedFact ∧ ¬ NoHolds beneathHeld ∧
+    ∀ reaches, ¬ Progressing reaches (factOf step beneathHeld plannedFact 300 [] []) := by
+  obtain ⟨hC, hL, hO, hN, -, hF, hP⟩ := beneath_cx
   exact ⟨⟨contractL_of hC, fun _ => ⟨hO, fun _ => hL⟩⟩, kept_empty rfl, factActsL_of hF, hN, hP⟩
 
 /-- The hold split's control refutes guarantee 1 for the copy's `step`. -/
@@ -695,8 +670,6 @@ theorem holds_refutes : ¬ FactKeepsProgress step := fun h => by
 
 /-- info: 'Workflow.Progress.Holds.planning_impl_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms planning_impl_control
-/-- info: 'Workflow.Progress.Holds.lingers_cx' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms lingers_cx
 /-- info: 'Workflow.Progress.Holds.planning_retro_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms planning_retro_control
 /-- info: 'Workflow.Progress.Holds.beneath_cx' depends on axioms: [propext, Classical.choice, Quot.sound] -/

@@ -1352,6 +1352,7 @@ MODULES = {
         "Cores.Workflow.Faults.Compare",
         "Cores.Workflow.ParentStatus",
         "Cores.Workflow.Step",
+        "Cores.Workflow.TreeClose",
     ],
     "Cores.Workflow.LoadedPlan": [
         "Cores.Workflow.Types",
@@ -1857,6 +1858,7 @@ MODULES = {
     "Cores.Workflow.Tree": [
         "Cores.Workflow.Stepping",
     ],
+    "Cores.Workflow.TreeClose": [],
     "Cores.Workflow.Types": [
         "Cores.Core",
     ],

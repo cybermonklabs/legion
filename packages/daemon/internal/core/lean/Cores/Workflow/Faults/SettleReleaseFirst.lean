@@ -20,9 +20,8 @@ def settle (s : State) (at_ : Core.Time) : State × List Effect :=
   (st.s, st.effects)
 
 theorem joinedAgain_prefix {C D : Stepping} (h : JoinedAgain C D) : ∃ l, D.effects = C.effects ++ l := by
-  cases hl : C.s.lingers
-  · rw [h.2 hl]; exact ⟨_, rfl⟩
-  · rw [h.1 hl]; exact ⟨[], by simp⟩
+  rw [h]
+  exact ⟨_, rfl⟩
 
 /-- Every `Settle` the four passes give, in the rule's order, of `settleState` writes the stopped `end_step` of `a`'s
 retro run; the fault writes none. -/

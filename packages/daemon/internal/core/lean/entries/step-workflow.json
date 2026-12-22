@@ -2529,11 +2529,6 @@
       "test": "TestLean_PullRequestRules_covers_not_own"
     },
     {
-      "name": "Workflow.PullRequestRules.covers_lingers",
-      "module": "Cores.Workflow.PullRequestRules",
-      "test": "TestLean_PullRequestRules_covers_lingers"
-    },
-    {
       "name": "Workflow.PullRequestRules.covers_missing",
       "module": "Cores.Workflow.PullRequestRules",
       "test": "TestLean_PullRequestRules_covers_missing"
@@ -3019,11 +3014,6 @@
       "test": "TestLean_SettleDetermined_free_generation"
     },
     {
-      "name": "Workflow.SettleDetermined.free_lingers",
-      "module": "Cores.Workflow.SettleDetermined",
-      "test": "TestLean_SettleDetermined_free_lingers"
-    },
-    {
       "name": "Workflow.SettleDetermined.free_outOfWorkflow",
       "module": "Cores.Workflow.SettleDetermined",
       "test": "TestLean_SettleDetermined_free_outOfWorkflow"
@@ -3037,11 +3027,6 @@
       "name": "Workflow.SettleDetermined.free_treeWaits",
       "module": "Cores.Workflow.SettleDetermined",
       "test": "TestLean_SettleDetermined_free_treeWaits"
-    },
-    {
-      "name": "Workflow.SettleDetermined.free_mergeCannotLand",
-      "module": "Cores.Workflow.SettleDetermined",
-      "test": "TestLean_SettleDetermined_free_mergeCannotLand"
     },
     {
       "name": "Workflow.SettleDetermined.free_runs_owed",
@@ -6084,11 +6069,6 @@
       "test": "TestLean_S6Cases_retry_other_claim_refused"
     },
     {
-      "name": "Workflow.S6Cases.retry_lingering_refused",
-      "module": "Cores.Workflow.S6Cases",
-      "test": "TestLean_S6Cases_retry_lingering_refused"
-    },
-    {
       "name": "Workflow.S6Cases.retry_holds_fresh",
       "module": "Cores.Workflow.S6Cases",
       "test": "TestLean_S6Cases_retry_holds_fresh"
@@ -7987,11 +7967,6 @@
       "name": "Workflow.Progress.Holds.planning_impl_control",
       "module": "Cores.Workflow.ProgressHolds",
       "test": "TestLean_Progress_Holds_planning_impl_control"
-    },
-    {
-      "name": "Workflow.Progress.Holds.lingers_cx",
-      "module": "Cores.Workflow.ProgressHolds",
-      "test": "TestLean_Progress_Holds_lingers_cx"
     },
     {
       "name": "Workflow.Progress.Holds.planning_retro_control",

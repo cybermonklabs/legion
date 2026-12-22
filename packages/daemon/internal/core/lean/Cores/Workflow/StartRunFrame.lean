@@ -79,20 +79,20 @@ theorem rf_ite {a b : Stepping} {c : Prop} [Decidable c] (ha : Rf X G a) (hb : R
   · exact hb
 
 /-- A write of a stepping that keeps its open runs and its generation, whatever else it writes. -/
-theorem rf_update {x : Stepping} {issue tree owner : String} {lingers mergerOwed : Bool}
+theorem rf_update {x : Stepping} {issue tree owner : String} {mergerOwed : Bool}
     {receipts : List MergerReceipt} {attests : Bool} {evidence : List Attestation} {told : List Told}
     {pullRequest : PullRequest} {implementer : String} {movedAt : Core.Time} {tasks : List Task} {runs : List Run}
     {rows : List Row} {applied : List Applied} {owed : List Owed} {lastEffect : Core.EffectID} {planRoles : List String}
     {outOfWorkflow : Bool} {ownArchitect : String} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
     {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot} {linked : List PullRequest}
     {closeHeld : Bool} {entries : List RoleEntry} {agentWaiters : List AgentWaiter} {runningAgentsKnown : Bool}
-    {runningAgents : List AgentOccupant} {treeWaits mergeCannotLand : Bool} {openStep : StepEntry} {effects : List Effect}
+    {runningAgents : List AgentOccupant} {treeWaits : Bool} {openStep : StepEntry} {effects : List Effect}
     {lostWorkers : List LostWorker} {at' : Core.Time}
     (h : Rf X G x) :
-    Rf X G ⟨⟨issue, tree, x.s.generation, owner, lingers, mergerOwed, receipts, attests, evidence, told,
+    Rf X G ⟨⟨issue, tree, x.s.generation, owner, mergerOwed, receipts, attests, evidence, told,
       pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, planRoles, outOfWorkflow,
       ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld, entries,
-      agentWaiters, runningAgentsKnown, runningAgents, x.s.openRuns, treeWaits, mergeCannotLand, openStep, lostWorkers⟩,
+      agentWaiters, runningAgentsKnown, runningAgents, x.s.openRuns, treeWaits, openStep, lostWorkers⟩,
       effects, at'⟩ :=
   h
 

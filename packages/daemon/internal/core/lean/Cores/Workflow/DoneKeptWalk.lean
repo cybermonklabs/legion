@@ -850,9 +850,8 @@ theorem KeepsPast.releaseHeldRetro {a x : Stepping} (h : KeepsPast a x) : KeepsP
       rw [getD_default_of_le (by omega)] at hc
       exact hc (by decide)
 
-theorem attests_of_guard {s : State} (h : ¬ ((!s.attests || s.lingers) = true)) : s.attests = true := by
-  simp only [Bool.or_eq_true, Bool.not_eq_true', not_or] at h
-  simpa using h.1
+theorem attests_of_guard {s : State} (h : ¬ (!s.attests = true)) : s.attests = true := by
+  simpa using h
 
 theorem KeepsPast.settlePass {a x : Stepping} (h : KeepsPast a x) : KeepsPast a (settlePass x) := by
   ok_unfold [Workflow.settlePass]

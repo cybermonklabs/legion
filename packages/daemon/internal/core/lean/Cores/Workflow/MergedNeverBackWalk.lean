@@ -1398,7 +1398,7 @@ def MergedNeverBack.settleBody (settled : State) (t : Task) (st : Stepping) : Id
                                 body := row.report } ended worked)
 
 theorem MergedNeverBack.settlePass_eq (st : Stepping) :
-    settlePass st = if (!st.s.attests || st.s.lingers) = true then st
+    settlePass st = if !st.s.attests = true then st
       else Id.run (forIn (finishAttested st).s.tasks (finishAttested st)
         (MergedNeverBack.settleBody (finishAttested st).s)) := by
   unfold settlePass

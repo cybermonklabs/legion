@@ -66,7 +66,7 @@ def guardBody (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Stepp
 
 /-- One pass of the settle of the attestations with `guardBody`, the waiting rejoin that excludes `onMain` tasks. -/
 def guardSettle (st : Stepping) : Stepping :=
-  if (!st.s.attests || st.s.lingers) = true then st
+  if !st.s.attests = true then st
   else Id.run (forIn (finishAttested st).s.tasks (finishAttested st) (guardBody (finishAttested st).s))
 
 /-- The whole `Settle` with the plant's settle of the attestations (`settle`, Step.lean). -/
@@ -143,7 +143,6 @@ def implB : Stepping := { s := implState, effects := [], «at» := 300 }
 /-- At `waitState PullRequestMerged`: `m` is on main, implements nothing, and the waiting rejoin takes it. -/
 theorem facts :
     ((waitB PullRequestMerged).s.tasks.map (·.id)).Nodup ∧ (waitB PullRequestMerged).s.attests = true ∧
-      (waitB PullRequestMerged).s.lingers = false ∧
       onMain ((waitB PullRequestMerged).s.tasks.getD 1 default) = true ∧
       RejoinsWaiting (waitB PullRequestMerged).s ((waitB PullRequestMerged).s.tasks.getD 1 default) ∧
       (stepAt ((waitB PullRequestMerged).s.tasks.getD 1 default)
@@ -202,8 +201,8 @@ theorem plant_stalls :
 passed. -/
 theorem refutes_guard : ¬ RejoinsWaitingOnMain guardSettle := by
   intro h
-  obtain ⟨hN, ha, hl, hm, hR, hok, -⟩ := facts
-  have hs := (h (waitB PullRequestMerged) hN ha hl 1 (by decide) hm hR hok (by decide +kernel)).2.2.2.2.2.2.1
+  obtain ⟨hN, ha, hm, hR, hok, -⟩ := facts
+  have hs := (h (waitB PullRequestMerged) hN ha 1 (by decide) hm hR hok (by decide +kernel)).2.2.2.2.2.2.1
   rw [guard_passes.1] at hs
   exact absurd hs (by decide)
 

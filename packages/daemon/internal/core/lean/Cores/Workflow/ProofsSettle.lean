@@ -1198,9 +1198,8 @@ theorem settled_pass (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
       | with_reducible exact rejoin_step hx (fun _ _ _ _ => hS n)
       | with_reducible exact move_step hx hS hxl hxN hr hw _ _ _ (endingOf_task _ _ _ _ _)
 
-theorem pass_idle (st : Stepping) (h : st.s.attests = false ∨ st.s.lingers = true) : settlePass st = st := by
-  unfold settlePass
-  rcases h with h | h <;> simp [h]
+theorem pass_idle (st : Stepping) (h : st.s.attests = false) : settlePass st = st := by
+  simp [settlePass, h]
 
 /-- The task at the start of pass `k` is either the original task, or the result of an ordinary attestation wait.
 That pass has a verifier and writes only the wait on this task. Later passes leave that task value in the output. -/
@@ -1351,7 +1350,7 @@ theorem settled_settle (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
   obtain ⟨ha, hmv, hid, m, hm, hM⟩ := settled_passes st hN n
   exact ⟨ha, hmv, hid, m, hm, n, rfl, hM⟩
 
-theorem settle_idle (st : Stepping) (h : st.s.attests = false ∨ st.s.lingers = true) : settleAttestations st = st :=
+theorem settle_idle (st : Stepping) (h : st.s.attests = false) : settleAttestations st = st :=
   SettleRepeat.settle_of_pass_eq (pass_idle st h)
 
 theorem Moved.stated {st0 x : Stepping} {m : List Effect} {j : Nat} (h : Moved st0 x m j) :
@@ -1427,7 +1426,7 @@ end SettleFrame
 
 open SettleFrame in
 /--
-INFRA-6532 R4, what the settle of the attestations may move. On a plan that does not attest, or a tree that lingers,
+INFRA-6532 R4, what the settle of the attestations may move. On a plan that does not attest,
 it is nothing. Else it keeps the keys, `movedAt` and every task's id, only adds effects `m`, and leaves each task
 as it was, or made done with its wait cleared (Go's `finishAttested`, which reads no wait), or, only where the task
 waited for its attestation or implements nothing, waiting for its attestation or ended (`end_step`)
@@ -1446,7 +1445,7 @@ The hypothesis is not implied by the Lean State type: `settle_moves_false_dup` s
 -/
 theorem settle_moves_frame (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
     let out := settleAttestations st
-    ((st.s.attests = false ∨ st.s.lingers = true) → out = st) ∧
+    (st.s.attests = false → out = st) ∧
     out.s.applied = st.s.applied ∧ out.s.movedAt = st.s.movedAt ∧ out.s.tasks.map (·.id) = st.s.tasks.map (·.id) ∧
     ∃ m, out.effects = st.effects ++ m ∧
       ∀ j, out.s.tasks.getD j default = st.s.tasks.getD j default ∨
@@ -1464,7 +1463,7 @@ open SettleFrame in
 /-- `settle_moves_frame` of one pass of the settle (`settlePass`), which `settle_moves` reads. -/
 theorem pass_moves_frame (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
     let out := settlePass st
-    ((st.s.attests = false ∨ st.s.lingers = true) → out = st) ∧
+    (st.s.attests = false → out = st) ∧
     out.s.applied = st.s.applied ∧ out.s.movedAt = st.s.movedAt ∧ out.s.tasks.map (·.id) = st.s.tasks.map (·.id) ∧
     ∃ m, out.effects = st.effects ++ m ∧
       ∀ j, out.s.tasks.getD j default = st.s.tasks.getD j default ∨
@@ -1487,7 +1486,7 @@ the first task by their shared id and moves it on. The first task implements and
 theorem settle_moves_false_dup :
     ¬ ∀ st : Stepping,
       let out := settleAttestations st
-      ((st.s.attests = false ∨ st.s.lingers = true) → out = st) ∧
+      (st.s.attests = false → out = st) ∧
       out.s.applied = st.s.applied ∧ out.s.movedAt = st.s.movedAt ∧ out.s.tasks.map (·.id) = st.s.tasks.map (·.id) ∧
       ∃ m, out.effects = st.effects ++ m ∧
         ∀ j, out.s.tasks.getD j default = st.s.tasks.getD j default ∨

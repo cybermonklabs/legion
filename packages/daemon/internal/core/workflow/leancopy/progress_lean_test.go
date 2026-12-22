@@ -1004,7 +1004,6 @@ func TestLean_Progress_HeldChain_EH_blocker_moves(t *testing.T) {
 
 var progressModProgressHolds = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressHolds",
 	"Workflow.Progress.Holds.planning_impl_control",
-	"Workflow.Progress.Holds.lingers_cx",
 	"Workflow.Progress.Holds.planning_retro_control",
 	"Workflow.Progress.Holds.beneath_cx",
 	"Workflow.Progress.Holds.resting_cx",
@@ -1027,10 +1026,6 @@ var progressModProgressHolds = leanlink.NewTheorems("../../lean", "Cores.Workflo
 
 func TestLean_Progress_Holds_planning_impl_control(t *testing.T) {
 	progressModProgressHolds.Check(t, "Workflow.Progress.Holds.planning_impl_control")
-}
-
-func TestLean_Progress_Holds_lingers_cx(t *testing.T) {
-	progressModProgressHolds.Check(t, "Workflow.Progress.Holds.lingers_cx")
 }
 
 func TestLean_Progress_Holds_planning_retro_control(t *testing.T) {

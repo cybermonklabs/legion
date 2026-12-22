@@ -45,7 +45,6 @@ def judge (s : State) («at» : Core.Time) (r : Retry) : Restart :=
     (t.state == TaskRunning || t.state == TaskHeldForChildren)
   if s.outOfWorkflow || !works then .refused 409 "PHASE_NOT_RESTARTED" (phaseNotRestartedWords r.role s.issue (stoodAt t))
   else if t.state == TaskHeldForChildren then .refused 409 "HELD_FOR_CHILDREN" (retryHeldParentWords s t)
-  else if s.lingers then .refused 409 "TREE_LINGERING" (restartLingeringWords s.tree r.role s.issue)
   else if r.claim != "" && isIssueKey s.issue && stepWorker s t r.role != r.claim then
     .refused 409 "PHASE_NOT_RESTARTED" (stepMovedWords r.role s.issue (stepWorker s t r.role) r.claim)
   else if t.wait == WaitAgent then

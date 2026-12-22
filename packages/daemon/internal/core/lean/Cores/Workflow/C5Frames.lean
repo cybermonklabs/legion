@@ -161,7 +161,7 @@ def PullRequestPlaceCandidate (s : State) (p : PullRequestEvent) (task : String)
 /-- A task that runs and waits for its attestation, or for a verifying whose end a `Settle` releases first
 (`releaseVerifying`, LEGION's ruling (a)), can move on to the place after its own. -/
 def WaitingAttestationPlaceCandidate (s : State) (task : String) (place : Int64) : Prop :=
-  s.attests = true ∧ s.lingers = false ∧
+  s.attests = true ∧
     ∃ target ∈ s.tasks, target.id = task ∧ target.state = TaskRunning ∧
       (target.wait = WaitAttestation ∨ target.wait = WaitVerifying) ∧ place = target.«at» + 1
 
@@ -236,14 +236,14 @@ def EnteredByEvent (s : State) (e : Event) (task : String) (place : Int64) : Pro
     e.kind = EventRetry ∧ RetryEntry s task place
 
 /-- The event runs the settle pass that can rejoin task `task` (doc.go:325-327; the copy's `rejoinAttester`, which
-only `settleAttestations` calls): a taken report or a `Settle`, where the plan attests and does not linger, of a task
+only `settleAttestations` calls): a taken report or a `Settle`, where the plan attests, of a task
 that implements nothing, at its first attesting step. It reads none of the pass's guards (ready inputs, a current
 join, rejected work), so it is exact only together with the settle statement `SettlePassesAt` (`SettlePasses.lean`)
 at a `Settle` of a state whose task ids are distinct, where it fixes the whole answer, and at a taken report the
 report statement `ValidReportAdvancesRule`, which states a taken report's cases (no theorem fixes a taken report's
 answer whole, as `AccWf.SettleForgedCauses.settle_fixed` does for a `Settle`). -/
 def JoinedByEvent (s : State) (e : Event) (task : String) : Prop :=
-  (e.kind = EventReport ∧ Taken s e.report ∨ e.kind = EventSettle) ∧ s.attests = true ∧ s.lingers = false ∧
+  (e.kind = EventReport ∧ Taken s e.report ∨ e.kind = EventSettle) ∧ s.attests = true ∧
     ∃ t ∈ s.tasks, t.id = task ∧ implements t = false ∧ (stepAt t (firstAttesting t)).2 = true
 
 /-! ## The task of an id -/

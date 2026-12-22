@@ -462,13 +462,13 @@ before it starts at that fact, the fact closes it `started`. -/
 theorem migrated_released (s : State) (at' : Core.Time) (hN : (s.tasks.map (·.id)).Nodup) (hM : Migrated s)
     {t : Task} (ht : t ∈ s.tasks) (hw : AgentWaiting t) :
     ∃ j < (reconciled s at').s.agentWaiters.length, HeldStartOf (reconciled s at').s t j ∧
-      (s.lingers = false → WaitReady (reconciled s at').s j →
+      (WaitReady (reconciled s at').s j →
         (∀ i < j, ¬ StartReady (reconciled s at').s i) →
         startedClose (reconciled s at') j ∈ (step s (NewAgentAvailable at' s.generation)).2) := by
   obtain ⟨w, hwm, hh⟩ := (backed_iff s).1 (migrated_backed s hN hM) t ht hw
   obtain ⟨j, hj, hheld, -⟩ := reconciled_keeps hwm hh at'
-  refine ⟨j, hj, hheld, fun hl hready hfirst => ?_⟩
-  have hpass := (agent_available s (NewAgentAvailable at' s.generation) rfl rfl).2 hl
+  refine ⟨j, hj, hheld, fun hready hfirst => ?_⟩
+  have hpass := agent_available s (NewAgentAvailable at' s.generation) rfl rfl
   refine startPass_reaches _ 0 _ _ j hpass (Nat.zero_le j) (by rw [Nat.zero_add]; exact hj)
     (fun k _ hk => hfirst k hk) ?_
   exact ⟨hheld.2.2.2.1, hheld.2.2.2.2.1, hheld.2.2.2.2.2, hready⟩

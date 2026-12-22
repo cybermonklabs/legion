@@ -19,17 +19,16 @@ open Workflow
 
 set_option linter.unusedSimpArgs false
 
-/-- `st` keeps `a`'s time, open runs, Generation, Lingers, MergeCannotLand, OutOfWorkflow and TreeWaits. -/
+/-- `st` keeps `a`'s time, open runs, generation, workflow status and tree wait. -/
 def Kept (a st : Stepping) : Prop :=
-  st.«at» = a.«at» ∧ st.s.openRuns = a.s.openRuns ∧ st.s.generation = a.s.generation ∧ st.s.lingers = a.s.lingers ∧
-    st.s.mergeCannotLand = a.s.mergeCannotLand ∧ st.s.outOfWorkflow = a.s.outOfWorkflow ∧
-    st.s.treeWaits = a.s.treeWaits
+  st.«at» = a.«at» ∧ st.s.openRuns = a.s.openRuns ∧ st.s.generation = a.s.generation ∧
+    st.s.outOfWorkflow = a.s.outOfWorkflow ∧ st.s.treeWaits = a.s.treeWaits
 
-theorem Kept.refl (a : Stepping) : Kept a a := ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+theorem Kept.refl (a : Stepping) : Kept a a := ⟨rfl, rfl, rfl, rfl, rfl⟩
 
 theorem Kept.trans {a b c : Stepping} (h1 : Kept a b) (h2 : Kept b c) : Kept a c :=
-  ⟨h2.1.trans h1.1, h2.2.1.trans h1.2.1, h2.2.2.1.trans h1.2.2.1, h2.2.2.2.1.trans h1.2.2.2.1,
-    h2.2.2.2.2.1.trans h1.2.2.2.2.1, h2.2.2.2.2.2.1.trans h1.2.2.2.2.2.1, h2.2.2.2.2.2.2.trans h1.2.2.2.2.2.2⟩
+  ⟨h2.1.trans h1.1, h2.2.1.trans h1.2.1, h2.2.2.1.trans h1.2.2.1,
+    h2.2.2.2.1.trans h1.2.2.2.1, h2.2.2.2.2.trans h1.2.2.2.2⟩
 
 def KeptP (a : Stepping) (p : Bool × Stepping) : Prop := Kept a p.2
 
@@ -67,10 +66,10 @@ theorem kept_update {x : Stepping} {issue tree owner : String} {mergerOwed : Boo
     {runningAgentsKnown : Bool} {runningAgents : List AgentOccupant} {openStep : StepEntry}
     {lostWorkers : List LostWorker} {effects : List Effect}
     (h : Kept a x) :
-    Kept a ⟨⟨issue, tree, x.s.generation, owner, x.s.lingers, mergerOwed, receipts, attests, evidence, told,
+    Kept a ⟨⟨issue, tree, x.s.generation, owner, mergerOwed, receipts, attests, evidence, told,
       pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, planRoles, x.s.outOfWorkflow,
       ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld, entries,
-      agentWaiters, runningAgentsKnown, runningAgents, x.s.openRuns, x.s.treeWaits, x.s.mergeCannotLand, openStep,
+      agentWaiters, runningAgentsKnown, runningAgents, x.s.openRuns, x.s.treeWaits, openStep,
       lostWorkers⟩,
       effects, x.«at»⟩ :=
   h
@@ -470,14 +469,11 @@ def lastOf : Core.EffectID → List Effect → Core.EffectID
   | last, [] => last
   | last, _ :: es => lastOf (last + 1) es
 
-/-- doc.go's fourth pass from the stepping `C`: where Lingers is false, each task `JoinsAgain` names is joined again
-in task order, and its JoinUnqueued becomes false; where the tree lingers, nothing. -/
+/-- Each carried join is made again in task order, clearing its task's `JoinUnqueued` (`settle.go`, `joinCarried`). -/
 def JoinedAgain (C D : Stepping) : Prop :=
-  (C.s.lingers = true → D = C) ∧
-  (C.s.lingers = false →
-    D = { s := { C.s with tasks := C.s.tasks.map joinedTask, lastEffect := lastOf C.s.lastEffect (carriedJoins C.s.tasks) },
-          effects := C.effects ++ numbered C.s.lastEffect (carriedJoins C.s.tasks),
-          «at» := C.«at» })
+  D = { s := { C.s with tasks := C.s.tasks.map joinedTask, lastEffect := lastOf C.s.lastEffect (carriedJoins C.s.tasks) },
+        effects := C.effects ++ numbered C.s.lastEffect (carriedJoins C.s.tasks),
+        «at» := C.«at» }
 
 theorem numbered_append : ∀ (last : Core.EffectID) (es : List Effect) (e : Effect),
     numbered last (es ++ [e]) = numbered last es ++ [{ e with id := lastOf last es + 1 }] ∧
@@ -550,31 +546,27 @@ theorem joinsSoFar_step (C : Stepping) (k : Nat) (hk : k < C.s.tasks.length) :
     rw [hT, hjt, ← List.drop_eq_getElem_cons hk]
 
 theorem joinedAgain_joinCarried (C : Stepping) : JoinedAgain C (joinCarried C) := by
-  refine ⟨fun h => ?_, fun h => ?_⟩
-  · unfold joinCarried
-    simp [h]
-  · unfold joinCarried
-    simp only [h, Bool.false_eq_true, ↓reduceIte, Std.Legacy.Range.forIn_eq_forIn_range', Id.run_bind,
-      Id.run_pure]
-    have hsize : [:C.s.tasks.length].size = C.s.tasks.length := by simp [Std.Legacy.Range.size]
-    rw [hsize]
-    generalize hres : (forIn (List.range' 0 C.s.tasks.length) C _ : Id Stepping) = res
-    have hF : res = joinsSoFar C C.s.tasks.length := by
-      rw [← hres]
-      refine forIn_range_induct _ _ _ (fun k b => b = joinsSoFar C k) (by simp [joinsSoFar, lastOf, numbered,
-        carriedJoins]) ?_
-      intro k b hk hb
-      subst hb
-      refine ⟨joinsSoFar C (k + 1), ?_, rfl⟩
-      rw [joinsSoFar_getD C k hk, joinsAgain_bool, ← joinsSoFar_step C k hk]
-      by_cases hj : JoinsAgain C.s.tasks[k]
-      · simp only [hj, decide_true, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
-        rfl
-      · simp only [hj, decide_false, Bool.not_false, ↓reduceIte]
-        rfl
-    rw [hF]
-    simp only [joinsSoFar, List.take_length, List.drop_length, List.append_nil, h]
-    rfl
+  unfold joinCarried
+  simp only [Std.Legacy.Range.forIn_eq_forIn_range', Id.run_bind, Id.run_pure]
+  have hsize : [:C.s.tasks.length].size = C.s.tasks.length := by simp [Std.Legacy.Range.size]
+  rw [hsize]
+  generalize hres : (forIn (List.range' 0 C.s.tasks.length) C _ : Id Stepping) = res
+  have hF : res = joinsSoFar C C.s.tasks.length := by
+    rw [← hres]
+    refine forIn_range_induct _ _ _ (fun k b => b = joinsSoFar C k) (by simp [joinsSoFar, lastOf, numbered,
+      carriedJoins]) ?_
+    intro k b hk hb
+    subst hb
+    refine ⟨joinsSoFar C (k + 1), ?_, rfl⟩
+    rw [joinsSoFar_getD C k hk, joinsAgain_bool, ← joinsSoFar_step C k hk]
+    by_cases hj : JoinsAgain C.s.tasks[k]
+    · simp only [hj, decide_true, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+      rfl
+    · simp only [hj, decide_false, Bool.not_false, ↓reduceIte]
+      rfl
+  rw [hF]
+  simp only [joinsSoFar, List.take_length, List.drop_length, List.append_nil]
+  rfl
 
 /-- info: 'Workflow.SettleKeeps.joinedAgain_joinCarried' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms joinedAgain_joinCarried
