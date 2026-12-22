@@ -1258,7 +1258,7 @@ theorem heldHeadWords_completed (s x : State) (t : Core.Time) (r : Report) (pr :
       (completedRow s t r).role = (Case.row s r).role := by
     unfold completedRow
     split <;> unfold ratedRow <;> split <;> exact ⟨rfl, rfl, rfl⟩
-  simp only [heldHeadWords, fields.1, fields.2.1, fields.2.2]
+  simp only [heldHeadWords, pullRequestAtAnotherHeadWords, fields.1, fields.2.1, fields.2.2]
 
 /-- The report_step effect of a report of a run a move already ended. -/
 def reportStepEffect (s : State) (t : Core.Time) (r : Report) : Effect :=
