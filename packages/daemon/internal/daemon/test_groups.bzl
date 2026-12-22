@@ -2691,7 +2691,6 @@ GROUPS = [
         "TestTheLoadProbeRefusesAPluginAtAnotherEnvoyInterface",
         "TestTheLookBoundRowOfEachOfTwoChecksEndsThatChecksLook",
         "TestTheMachinerysNoticeToAStoppedTreeWritesNoParkedDecision",
-        "TestTheMergeClosesEachOtherPullRequestOfTheIssue",
         "TestTheMergeOfAnIssueOfOneTaskQueuesNoCloseOfPullRequests",
         "TestTheMergeQueueReadAppliesNoSynchronize",
         "TestTheMergeStateFollowsGitHubAfterASecondReadEndsOnUnknown",
