@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
@@ -117,6 +118,10 @@ func (c *conn) createFork(ctx context.Context, actor event.Actor, source session
 	if err != nil {
 		return uuid.Nil, 0, logError(sid, err)
 	}
+	keep, err = c.forkToolBound(ctx, source, at, point, keep)
+	if err != nil {
+		return uuid.Nil, 0, err
+	}
 	open, err := reqctx.ForkCheckpoint(at, event.ForkRef{Session: sid, Seq: point}, "", oneTurn, keep)
 	if err != nil {
 		return uuid.Nil, 0, err
@@ -155,6 +160,40 @@ func (c *conn) createFork(ctx context.Context, actor event.Actor, source session
 		return uuid.Nil, 0, invalidParams("delivery id already names a different session")
 	}
 	return forkID, fork.Spec.Fork.Seq, nil
+}
+
+// A fork keeps a durable subset even when its first window has a withdrawal marker. A soft
+// compaction can drop that marker, and a historical cursor can point before it existed.
+func (c *conn) forkToolBound(ctx context.Context, source sessionlog.Head, at reqctx.At, point int64, keep []string) ([]string, error) {
+	names := reqctx.WindowToolNames(at.Head, at.AfterItems, at.WindowItems)
+	if source.Spec.Fork != nil && source.Spec.Fork.Keep != nil {
+		names = intersectForkTools(names, source.Spec.Fork.Keep)
+	}
+	if point < source.CheckpointSeq {
+		ev, err := c.g.log.Checkpoint(ctx, source.ID, source.CheckpointSeq)
+		if err != nil {
+			return nil, logError(source.ID, err)
+		}
+		if ev == nil {
+			return nil, parameterError(source.ID, legionacp.ErrNoWindow, reqctx.ErrNoWindow.Error())
+		}
+		cp, err := event.Decode[event.Checkpoint](ev.Body)
+		if err != nil {
+			return nil, err
+		}
+		if cp.WindowHead == nil {
+			return nil, parameterError(source.ID, legionacp.ErrNoWindow, "the source's checkpoint has no window head")
+		}
+		names = intersectForkTools(names, reqctx.WindowToolNames(*cp.WindowHead, cp.AfterItems, cp.WindowItems))
+	}
+	if keep != nil {
+		names = intersectForkTools(names, keep)
+	}
+	return names, nil
+}
+
+func intersectForkTools(names, bound []string) []string {
+	return slices.DeleteFunc(names, func(name string) bool { return !slices.Contains(bound, name) })
 }
 
 func (c *conn) cursorPoint(ctx context.Context, sid uuid.UUID, cursor string, head int64, invalidPoint error) (int64, error) {

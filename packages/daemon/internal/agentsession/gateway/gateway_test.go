@@ -1847,3 +1847,86 @@ func TestRewindEndedWithoutOutcome(t *testing.T) {
 		t.Fatalf("unnamed rewind returned %v (%+v), want internal error for session %s and request %d", err, data, sid, request)
 	}
 }
+
+func TestForkInheritsTheSourceToolBound(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	c := r.dialStdio()
+	c.initializePlain()
+	source := c.newSession()
+	r.write(source, mustEvent(t, event.KindCheckpoint, event.AuthorDriver, event.Checkpoint{
+		Method: event.MethodOpen, WindowHead: &event.WindowHead{Tools: []event.ToolSpec{
+			{Name: "notes", Schema: json.RawMessage(`{}`)},
+			{Name: "history", Schema: json.RawMessage(`{}`)},
+		}},
+	}))
+	r.write(source, forkDocs(t, 1)...)
+	fork := func(sid uuid.UUID, cursor string, keep []string) (uuid.UUID, error) {
+		t.Helper()
+		p := forkRequest(t, sid, cursor, "", true)
+		if keep != nil {
+			setForkMeta(t, &p.Meta, legionacp.KeyTools, keep)
+		}
+		resp, err := c.conn.UnstableForkSession(r.ctx, p)
+		if err != nil {
+			return uuid.Nil, err
+		}
+		return uuid.MustParse(string(resp.SessionId)), nil
+	}
+	for _, keep := range [][]string{{"history"}, {}} {
+		restricted, err := fork(source, "after:2", keep)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// At event 2 the historical source window still declared both tools.
+		for _, cursor := range []string{"after:3", "after:2"} {
+			nested, err := fork(restricted, cursor, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			snap, err := r.log.Load(r.ctx, nested)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := snap.Head.Spec.Fork.Keep; got == nil || !slices.Equal(got, keep) {
+				t.Fatalf("fork at %s recorded keep %v (nil=%v), want %v; compaction would lose the tool bound", cursor, got, got == nil, keep)
+			}
+			cp, err := event.Decode[event.Checkpoint](snap.Checkpoint.Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.EqualFunc(cp.WindowHead.Tools, []string{"notes", "history"}, func(a event.ToolSpec, b string) bool { return a.Name == b }) {
+				t.Fatalf("fork rewrote the advertised tool list: %v", cp.WindowHead.Tools)
+			}
+			if len(cp.AfterItems) == 0 {
+				t.Fatal("nested fork did not carry a tool restriction marker")
+			}
+			allowed, ok := cp.AfterItems[len(cp.AfterItems)-1].AllowedTools()
+			if !ok || !slices.Equal(allowed, keep) {
+				t.Fatalf("fork at %s opens with tools %v, want %v", cursor, allowed, keep)
+			}
+		}
+		narrowed, err := fork(restricted, "after:2", []string{"notes"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		h, err := r.log.Head(r.ctx, narrowed)
+		if err != nil || h.Spec.Fork == nil || h.Spec.Fork.Keep == nil || len(h.Spec.Fork.Keep) != 0 {
+			t.Fatalf("asking for a withdrawn tool left authority %v, %v; want no tools", h.Spec.Fork, err)
+		}
+	}
+	// An older cursor cannot restore a tool that the source's current window no longer offers.
+	r.write(source, mustEvent(t, event.KindCheckpoint, event.AuthorDriver, event.Checkpoint{
+		Method: event.MethodSoft, CoversToSeq: 2, WindowHead: &event.WindowHead{Tools: []event.ToolSpec{
+			{Name: "history", Schema: json.RawMessage(`{}`)},
+		}},
+	}))
+	older, err := fork(source, "after:2", []string{"notes", "history"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := r.log.Head(r.ctx, older)
+	if err != nil || h.Spec.Fork == nil || !slices.Equal(h.Spec.Fork.Keep, []string{"history"}) {
+		t.Fatalf("a historical cursor regained a tool missing from the current window: %v, %v", h.Spec.Fork, err)
+	}
+}

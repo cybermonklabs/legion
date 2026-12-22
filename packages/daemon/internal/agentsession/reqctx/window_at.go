@@ -133,8 +133,10 @@ func ForkCheckpoint(at At, fork event.ForkRef, parent string, oneTurn bool, keep
 	cp := at.checkpoint(event.MethodFork, fork.Seq, core.EncodeState(s))
 	cp.Fork = &fork
 	if keep != nil {
-		allowed := toolIntersection(at.Head.Tools, keep)
-		if len(allowed) < len(at.Head.Tools) {
+		allowed := WindowToolNames(at.Head, at.AfterItems, at.WindowItems)
+		before := len(allowed)
+		allowed = slices.DeleteFunc(allowed, func(name string) bool { return !slices.Contains(keep, name) })
+		if len(allowed) < before {
 			cp.AfterItems = append(slices.Clone(cp.AfterItems), event.ToolsAllowed(allowed))
 		}
 	}
@@ -169,6 +171,15 @@ func checkpointEvent(cp event.Checkpoint, raw []byte) (event.Event, error) {
 		ev.Raw = raw
 	}
 	return ev, err
+}
+
+// WindowToolNames gives the advertised tools that the window's latest withdrawal still allows.
+// After items follow the opening, so their newest marker takes precedence.
+func WindowToolNames(head event.WindowHead, after, opening []event.Item) []string {
+	if keep, ok := newestToolList(after, opening); ok {
+		return toolIntersection(head.Tools, keep)
+	}
+	return toolIntersection(head.Tools)
 }
 
 func newestToolList(groups ...[]event.Item) ([]string, bool) {

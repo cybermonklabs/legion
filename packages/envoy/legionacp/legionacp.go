@@ -65,7 +65,8 @@ const (
 	// KeyCheckpoint marks the updates that show a checkpoint's window items.
 	KeyCheckpoint = Namespace + "/checkpoint"
 	// KeyCursor is the fork point for session/fork; when omitted, the fork starts after the
-	// source's head. KeyTools selects the retained tools; its absence keeps every tool.
+	// source's head. KeyTools can narrow the tools available from the source at the fork point;
+	// omitting KeyTools retains that subset.
 	KeyCursor = Namespace + "/cursorId"
 	// KeyHeadSeq is required on MethodRewind and names the head the client observed.
 	KeyHeadSeq = Namespace + "/headSeq"
