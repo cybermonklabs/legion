@@ -77,7 +77,7 @@ func TestBaseMergedNotice(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
-			seedBaseMergedRecords(t, pool, tc.at, tc.child)
+			seedBaseMergedRecords(t, pool, tc.at, tc.child, baseMergedFixture{})
 			bystanders := []string{bmX, bmW}
 			if tc.child {
 				bystanders = append(bystanders, bmZ)
@@ -184,19 +184,36 @@ func TestBaseMergedNoticeAcrossRetarget(t *testing.T) {
 	for _, order := range []struct {
 		name          string
 		retargetFirst bool
+		fixture       baseMergedFixture
+		retargetBase  string
+		wantNone      bool
 	}{
 		{name: "merge first"},
 		{name: "retarget first", retargetFirst: true},
+		{name: "merge first with stale prerequisite base", fixture: baseMergedFixture{prerequisiteBase: new("release")}},
+		{name: "retarget first with stale prerequisite base", retargetFirst: true, fixture: baseMergedFixture{prerequisiteBase: new("release")}},
+		{name: "retarget first with no recorded prerequisite base", retargetFirst: true, fixture: baseMergedFixture{prerequisiteBase: new("")}},
+		{name: "retarget to a different merge target", retargetFirst: true, retargetBase: "release", wantNone: true},
+		{name: "retarget first and reopen last", retargetFirst: true, fixture: baseMergedFixture{prerequisiteClosed: true}},
+		{name: "merge first and reopen last", fixture: baseMergedFixture{prerequisiteClosed: true}},
+		{name: "merge first across repository rename", fixture: baseMergedFixture{renamed: true}},
+		{name: "retarget first across repository rename", retargetFirst: true, fixture: baseMergedFixture{renamed: true}},
 	} {
 		t.Run(order.name, func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
-			seedBaseMergedRecords(t, pool, phase.Reviewing, false)
+			seedBaseMergedRecords(t, pool, phase.Reviewing, false, order.fixture)
 			engine := testEngine(config.DesignGateRootIssues, nil)
-			const repo = "sjawhar/legion"
-			merge := intake.PullRequestMerged{Repo: repo, Number: 12, Base: "main", MergeSHA: "merge-12", MergedAt: engine.now()}
-			retarget := intake.PullRequestSynchronized{Repo: repo, Number: 34, Branch: "legion/" + bmX,
-				HeadSHA: bmX + "-head", Base: "main", UpdatedAt: merge.MergedAt}
+			if order.fixture.renamed {
+				engine.cfg.RepositoryRenames = renamedLegion
+			}
+			base := order.retargetBase
+			if base == "" {
+				base = "main"
+			}
+			merge := intake.PullRequestMerged{Repo: bmRepo, Number: 12, Base: "main", MergeSHA: "merge-12", MergedAt: engine.now()}
+			retarget := intake.PullRequestSynchronized{Repo: order.fixture.dependentRepo(), Number: 34, Branch: "legion/" + bmX,
+				HeadSHA: bmX + "-head", Base: base, UpdatedAt: merge.MergedAt}
 			apply := func(id string, fact intake.Fact) {
 				t.Helper()
 				if result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "github", id, fact, engine, admissionStub{}); err != nil || result.Refusal != nil {
@@ -206,12 +223,16 @@ func TestBaseMergedNoticeAcrossRetarget(t *testing.T) {
 			applyRetarget := func() {
 				t.Helper()
 				apply("retarget", retarget)
-				if pr := storedPullRequest(t, pool, repo, 34); pr == nil || pr.Base != "main" {
-					t.Fatalf("pull request #34 after retarget = %+v, want base main", pr)
+				if pr := storedPullRequest(t, pool, retarget.Repo, 34); pr == nil || pr.Base != base {
+					t.Fatalf("pull request #34 after retarget = %+v, want base %s", pr, base)
 				}
 			}
 			checkNotice := func() {
 				t.Helper()
+				if order.wantNone {
+					assertNoticeCount(t, pool, record.BaseMergedNotice, 0)
+					return
+				}
 				told := noticesOf(t, pool, bmX, record.BaseMergedNotice)
 				if len(told) != 1 || told[0].Role != claim.RoleArchitect ||
 					!strings.Contains(told[0].Reason, "pull request #12 of "+bmY) ||
@@ -226,8 +247,8 @@ func TestBaseMergedNoticeAcrossRetarget(t *testing.T) {
 				assertNoticeCount(t, pool, record.BaseMergedNotice, 0)
 			}
 			apply("merged", merge)
-			if pr := storedPullRequest(t, pool, repo, 12); pr == nil || pr.State != record.PullRequestMerged {
-				t.Fatalf("pull request #12 after merge = %+v, want merged", pr)
+			if pr := storedPullRequest(t, pool, bmRepo, 12); pr == nil || pr.State != record.PullRequestMerged || pr.Base != "main" {
+				t.Fatalf("pull request #12 after merge = %+v, want merged into main", pr)
 			}
 			checkNotice()
 			if !order.retargetFirst {
@@ -235,42 +256,73 @@ func TestBaseMergedNoticeAcrossRetarget(t *testing.T) {
 			}
 			apply("retarget again", retarget)
 			apply("merged again", merge)
+			if order.fixture.prerequisiteClosed {
+				apply("reopened late", intake.PullRequestOpened{Repo: bmRepo, Number: 12, Branch: bmBranch,
+					Base: "main", HeadSHA: bmY + "-head", Reopened: true, UpdatedAt: merge.MergedAt})
+				if pr := storedPullRequest(t, pool, bmRepo, 12); pr == nil || pr.State != record.PullRequestMerged {
+					t.Fatalf("pull request #12 after its late reopen = %+v, want still merged", pr)
+				}
+			}
 			checkNotice()
 		})
 	}
 }
 
+const bmRepo = "sjawhar/legion"
+
+type baseMergedFixture struct {
+	prerequisiteBase   *string
+	prerequisiteClosed bool
+	renamed            bool
+}
+
+func (f baseMergedFixture) dependentRepo() string {
+	if f.renamed {
+		return "cybermonklabs/legion"
+	}
+	return bmRepo
+}
+
 // seedBaseMergedRecords records the issues and pull requests of TestBaseMergedNotice: Y, a running
-// root in at, with its open pull request #12 on bmBranch, based on main; X and W, running roots of
+// root in at, with its open pull request #12 on bmBranch; X and W, running roots of
 // trees of their own in implementing, each holding an admission slot, X's open pull request #34
 // based on bmBranch and W's #56 on main; and, where child is set, Z, a child of Y in implementing
 // holding a slot, its architect claim working, its open pull request #13 based on bmBranch.
-func seedBaseMergedRecords(t *testing.T, pool *pgxpool.Pool, at phase.Phase, child bool) {
+func seedBaseMergedRecords(t *testing.T, pool *pgxpool.Pool, at phase.Phase, child bool, fixture baseMergedFixture) {
 	t.Helper()
-	issue := func(key, tree string, parent *string, stands phase.Phase, rank string) record.Issue {
-		return record.Issue{Key: key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: tree, Parent: parent,
+	issue := func(key, tree, repo string, parent *string, stands phase.Phase, rank string) record.Issue {
+		return record.Issue{Key: key, Repo: repo, DefaultBranch: "main", GitHubRepo: repo, Tree: tree, Parent: parent,
 			Project: "LEGION", Title: key, Phase: stands, Generation: 3, Status: PhaseStatus(stands), Rank: rank, LastDispatchSeq: 1}
 	}
-	pullRequest := func(key string, number int, base string) record.PullRequest {
-		return record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "sjawhar/legion", Number: number, Branch: "legion/" + key, Base: base,
+	pullRequest := func(key, repo string, number int, base string) record.PullRequest {
+		return record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: repo, Number: number, Branch: "legion/" + key, Base: base,
 			HeadSHA: key + "-head", Failing: []string{}}
 	}
-	seedAt(t, pool, issue(bmY, bmY, nil, at, "U"), at)
+	seedAt(t, pool, issue(bmY, bmY, bmRepo, nil, at, "U"), at)
 	seedTreeLifecycle(t, pool, bmY)
-	seedPR(t, pool, pullRequest(bmY, 12, "main"))
-	seedAt(t, pool, issue(bmX, bmX, nil, phase.Implementing, "W"), phase.Implementing)
+	base := "main"
+	if fixture.prerequisiteBase != nil {
+		base = *fixture.prerequisiteBase
+	}
+	prerequisite := pullRequest(bmY, bmRepo, 12, base)
+	if fixture.prerequisiteClosed {
+		prerequisite.State = record.PullRequestClosed
+	}
+	seedPR(t, pool, prerequisite)
+	dependentRepo := fixture.dependentRepo()
+	seedAt(t, pool, issue(bmX, bmX, dependentRepo, nil, phase.Implementing, "W"), phase.Implementing)
 	seedSlot(t, pool, record.Slot{Issue: bmX, Index: 0})
-	seedPR(t, pool, pullRequest(bmX, 34, bmBranch))
-	seedAt(t, pool, issue(bmW, bmW, nil, phase.Implementing, "X"), phase.Implementing)
+	seedPR(t, pool, pullRequest(bmX, dependentRepo, 34, bmBranch))
+	seedAt(t, pool, issue(bmW, bmW, bmRepo, nil, phase.Implementing, "X"), phase.Implementing)
 	seedSlot(t, pool, record.Slot{Issue: bmW, Index: 1})
-	seedPR(t, pool, pullRequest(bmW, 56, "main"))
+	seedPR(t, pool, pullRequest(bmW, bmRepo, 56, "main"))
 	if child {
-		seedAt(t, pool, issue(bmZ, bmY, new(bmY), phase.Implementing, "V"), phase.Implementing)
+		seedAt(t, pool, issue(bmZ, bmY, bmRepo, new(bmY), phase.Implementing, "V"), phase.Implementing)
 		seedRecord(t, pool, func(tx pgx.Tx) error {
 			return record.NewStore().PutSlot(t.Context(), tx, record.Slot{Issue: bmZ, Index: 2})
 		})
 		seedArchitectClaimIn(t, pool, bmY, bmZ, 3, supervise.StateWorking, "")
-		seedPR(t, pool, pullRequest(bmZ, 13, bmBranch))
+		seedPR(t, pool, pullRequest(bmZ, bmRepo, 13, bmBranch))
 	}
 }
 

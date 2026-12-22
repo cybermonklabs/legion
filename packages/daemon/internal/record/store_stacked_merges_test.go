@@ -124,3 +124,63 @@ func TestTheStackedMergesOfABaseAreOneIndexedRead(t *testing.T) {
 
 // errRollBack ends the control's transaction without keeping its drop of the index.
 var errRollBack = errors.New("roll the control's transaction back")
+
+func TestTheOpenDependentsOfABaseAreOneIndexedRead(t *testing.T) {
+	ctx := t.Context()
+	st := migratedStore(t)
+	records := NewStore()
+	const repo, base = "acme/widgets", "legion/LEGION-300"
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, writeIssue(ctx, tx, records, issueFixture("LEGION-208")))
+		for number := 1; number <= 2000; number++ {
+			pr := PullRequest{Issue: "LEGION-208", Repo: repo, Number: number,
+				Branch: fmt.Sprintf("legion/LEGION-208.t%d", number), Base: fmt.Sprintf("base-%d", number),
+				HeadSHA: fmt.Sprintf("%040d", number), State: PullRequestOpen, Failing: []string{}}
+			if number == 1 {
+				pr.Base = base
+			}
+			must(t, records.PutPullRequest(ctx, tx, pr))
+		}
+	})
+	_, err := st.Pool().Exec(ctx, "analyze pull_requests")
+	must(t, err)
+
+	for _, tc := range []struct {
+		name string
+		read func(pgx.Tx) ([]PullRequest, error)
+	}{
+		{"base push", func(tx pgx.Tx) ([]PullRequest, error) {
+			return records.OpenPullRequestsOnBase(ctx, tx, repo, base)
+		}},
+		{"base merge", func(tx pgx.Tx) ([]PullRequest, error) {
+			return records.TakeBaseMergedDependents(ctx, tx, PullRequest{Repo: repo, Branch: base, Number: 2001, Base: "main"}, "")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			meter := pgplan.New(t, "pull_requests")
+			inTx(t, st, func(tx pgx.Tx) {
+				got, err := tc.read(meter.Tx(tx))
+				must(t, err)
+				if len(got) != 1 || got[0].Number != 1 {
+					t.Fatalf("open dependents on %s = %+v, want only #1", base, got)
+				}
+			})
+			statements := meter.Statements()
+			if len(statements) != 1 || len(statements[0].Measured) != 2 {
+				t.Fatalf("measured statements = %+v, want one in both plan forms", statements)
+			}
+			for _, measured := range statements[0].Measured {
+				if measured.Form != pgplan.Generic {
+					continue
+				}
+				for _, scan := range pgplan.IndexScans(t, measured.Plan, "pull_requests") {
+					if scan.Index == "pull_requests_open_on_base" {
+						return
+					}
+				}
+				t.Fatalf("generic plan did not use pull_requests_open_on_base:\n%s", pgplan.Outline(t, measured.Plan))
+			}
+			t.Fatal("no generic plan was measured")
+		})
+	}
+}

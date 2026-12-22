@@ -138,7 +138,8 @@ func (e *Engine) putPullRequest(ctx context.Context, tx pgx.Tx, pr record.PullRe
 	}
 	if recorded != nil && recorded.State == record.PullRequestOpen && pr.State == record.PullRequestOpen &&
 		recorded.Base != "" && pr.Base != "" && recorded.Base != pr.Base {
-		if err := e.store.RememberBaseMergeWait(ctx, tx, pr.Repo, pr.Number, recorded.Base, pr.Base); err != nil {
+		partner, _ := e.cfg.RepositoryRenames.Partner(pr.Repo)
+		if err := e.store.RememberBaseMergeWait(ctx, tx, pr.Repo, partner.StringOrEmpty(), pr.Number, recorded.Base, pr.Base); err != nil {
 			return err
 		}
 	}
@@ -973,12 +974,9 @@ func (e *Engine) settleRoundsAfter(ctx context.Context, tx pgx.Tx, apply func(co
 // head the merge names is final and no push from it is code on its way (classify.CodeOnItsWay). A
 // merge that names no head leaves the recorded head and its pushes.
 //
-// It then tells the architect of each open pull request that the record holds on the merged pull
-// request's branch, whose issue is the daemon's own on that repository and project (tellBaseMerged,
-// through ownPullRequest), that its base merged (record.BaseMergedNotice; validNoticeKinds says
-// why), before the close or the pr-merged notice and in every phase, merging included. It tells
-// them once for each merge: a redelivered merge finds the pull request recorded merged and tells
-// nobody again.
+// It then tells the architect of each open dependent whose issue the daemon owns on that
+// repository and project (tellBaseMerged), even if the dependent already retargeted. It queues
+// the notice once, before the close or pr-merged notice, regardless of the phase.
 //
 // It then queues the close of each other open pull request of the issue's tasks where the merged
 // pull request is the one of the task that merges and merged into no other issue's branch
@@ -1049,7 +1047,7 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 	if err := e.closeOtherTaskPullRequests(ctx, tx, *pr, *issue); err != nil {
 		return intake.Result{}, err
 	}
-	if err := e.tellBaseMerged(ctx, tx, *pr); err != nil {
+	if err := e.tellBaseMerged(ctx, tx, *pr, issue); err != nil {
 		return intake.Result{}, err
 	}
 	s, err := pullRequestScope(ctx, e.store, tx, *issue, *pr)
@@ -1542,8 +1540,12 @@ func (e *Engine) closeOtherTasksCarriedBy(ctx context.Context, tx pgx.Tx, merged
 // tellBaseMerged tells the architect about a prerequisite's merge even if GitHub's retarget
 // reached Legion first. The merge and its notices commit together, so redelivery of the merge
 // writes none again. The notice does not decide what the stacked work does next.
-func (e *Engine) tellBaseMerged(ctx context.Context, tx pgx.Tx, merged record.PullRequest) error {
-	stacked, err := e.store.TakeBaseMergedDependents(ctx, tx, merged)
+func (e *Engine) tellBaseMerged(ctx context.Context, tx pgx.Tx, merged record.PullRequest, issue *record.Issue) error {
+	if to := e.issueNameOf(*issue, merged.Repo); to != "" {
+		merged.Repo = to
+	}
+	partner, _ := e.cfg.RepositoryRenames.Partner(merged.Repo)
+	stacked, err := e.store.TakeBaseMergedDependents(ctx, tx, merged, partner.StringOrEmpty())
 	if err != nil {
 		return err
 	}

@@ -402,10 +402,10 @@ type Store interface {
 	// taken behind or dirty.
 	OpenPullRequestsOnBase(ctx context.Context, tx pgx.Tx, repo, base string) ([]PullRequest, error)
 	// RememberBaseMergeWait keeps the relationship a retarget would otherwise erase.
-	RememberBaseMergeWait(ctx context.Context, tx pgx.Tx, repo string, number int, fromBase, toBase string) error
+	RememberBaseMergeWait(ctx context.Context, tx pgx.Tx, repo, partner string, number int, fromBase, toBase string) error
 	// TakeBaseMergedDependents finds open dependents on the merged branch, including those that
 	// already retargeted, and consumes the waits in the merge's transaction.
-	TakeBaseMergedDependents(ctx context.Context, tx pgx.Tx, merged PullRequest) ([]PullRequest, error)
+	TakeBaseMergedDependents(ctx context.Context, tx pgx.Tx, merged PullRequest, partner string) ([]PullRequest, error)
 	// StackedMergesOnBase is every merged pull request of repo recorded on the base branch base as a
 	// merge into another issue's branch (PullRequest.MergedIntoIssueBase), repo compared without
 	// case, by issue: the stacked merges a merge of base carries on (workflow's
