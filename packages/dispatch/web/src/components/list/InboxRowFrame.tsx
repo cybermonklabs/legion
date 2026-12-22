@@ -1,13 +1,14 @@
+import type { TimeValue } from "@legion/design/forms";
 import { type FocusEvent, type ReactNode, useContext } from "react";
 
 import type { AskUrgency } from "../../api/types";
 import type { PriorityView } from "../../features/issue/issue-priority";
 import { closestMatching } from "../../features/shell/roving";
 import { listFocusRing, surfaceMutedBg, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
-import { CompactAge, Timestamp } from "./age";
+import { CompactAge, Timestamp, timeTitle, useRelativeTimeTick } from "./age";
 import { WindowSlotContext } from "./ListFrame";
 import { PriorityTag } from "./priority";
-import { compactAgeWords } from "./relative-time";
+import { compactAgeWords, relativeTimeLabel } from "./relative-time";
 import { UrgencyBadge } from "./urgency";
 
 /** Everything inside a short row that answers a click itself: its links, its checkbox, and
@@ -25,6 +26,27 @@ const AGE_CLASS = `shrink-0 text-xs ${textMutedOnSurfaceMuted}`;
  * use `Timestamp` and do not need a precomputed label. */
 export function compactInboxRowAge(at: string | undefined, clock: number): string | undefined {
   return at === undefined ? undefined : compactAgeWords(at, clock);
+}
+
+export function useInboxRowTime(
+  at: string,
+  form: "compact" | "relative",
+  words?: string
+): TimeValue {
+  useRelativeTimeTick(words === undefined);
+  const date = new Date(at);
+  const dataAttributes = {
+    "data-inbox-row-age": "",
+    "data-list-part": "age",
+    "data-list-form": form,
+    elementtiming: "inbox-content",
+  };
+  return {
+    dateTime: at,
+    full: timeTitle(date),
+    relative: words ?? relativeTimeLabel(date, Date.now(), "short") ?? at,
+    dataAttributes,
+  };
 }
 
 /** The `<li>` both layouts sit in: where the row is, what the reader's hand does to it, and the

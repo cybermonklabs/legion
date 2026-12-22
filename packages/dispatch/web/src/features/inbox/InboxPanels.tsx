@@ -315,48 +315,26 @@ function ViewField({
           }}
           value={section.value}
         >
-          {section.options.map((option) => {
-            const checked = option.value === section.value;
-            return (
-              <MenuRadioItem
-                aria-label={option.label}
-                className={FIELD_ROW}
-                closeOnClick
-                key={option.value}
-                label={option.label}
-                ref={
-                  checked
-                    ? (element) => {
-                        selected.current = element;
-                      }
-                    : undefined
-                }
-                render={(
-                  { "aria-checked": _checked, children, className, role: _role, ...item },
-                  state
-                ) => (
-                  <label className="relative block">
-                    <input
-                      {...item}
-                      checked={checked}
-                      className="peer absolute inset-0 size-full cursor-pointer opacity-0"
-                      readOnly
-                      type="radio"
-                      value={option.value}
-                    />
-                    <span
-                      className={`${className} peer-focus-visible:ring-2 peer-focus-visible:ring-focus ${state.highlighted ? "bg-surface-hover" : ""}`}
-                    >
-                      {children}
-                    </span>
-                  </label>
-                )}
-                value={option.value}
-              >
-                {option.label}
-              </MenuRadioItem>
-            );
-          })}
+          {section.options.map((option) => (
+            <MenuRadioItem
+              aria-label={option.label}
+              className={FIELD_ROW}
+              closeOnClick
+              key={option.value}
+              label={option.label}
+              nativeRadio
+              ref={
+                option.value === section.value
+                  ? (element) => {
+                      selected.current = element;
+                    }
+                  : undefined
+              }
+              value={option.value}
+            >
+              {option.label}
+            </MenuRadioItem>
+          ))}
         </MenuRadioGroup>
       </MenuPopup>
     </Menu>

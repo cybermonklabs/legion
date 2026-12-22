@@ -7,9 +7,7 @@ import {
 import type { PersonValue } from "@legion/design/forms";
 import { type ReactNode, useRef } from "react";
 import type { DisplayTree, InboxThreadType, MyReplyRow } from "../../api/types";
-import { timeTitle, useRelativeTimeTick } from "../../components/list/age";
-import { InboxRowShell } from "../../components/list/InboxRowFrame";
-import { relativeTimeLabel } from "../../components/list/relative-time";
+import { InboxRowShell, useInboxRowTime } from "../../components/list/InboxRowFrame";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { gateStepLabel } from "../issue/gated-steps";
 import { AgentName, useAgentText } from "../refs/AgentName";
@@ -168,11 +166,11 @@ function CompactInboxRowBody({
         : row.kind === "answered"
           ? { kind: "person", name: "You" }
           : { kind: "unknown", name: "Unknown writer" };
-  const at = rowLastActivityAt(row);
-  useRelativeTimeTick(age === undefined);
-  const date = new Date(at);
-  const relative = age ?? relativeTimeLabel(date, Date.now(), "short") ?? at;
-  const timing = { "data-inbox-row-age": "", elementtiming: "inbox-content" };
+  const time = useInboxRowTime(
+    rowLastActivityAt(row),
+    row.kind === "ask" ? "compact" : "relative",
+    age
+  );
   const priority = rowPriority(row);
   const urgency = rowUrgency(row);
   const unread = thread?.unread === true;
@@ -362,13 +360,8 @@ function CompactInboxRowBody({
                   onMark(id, event instanceof MouseEvent && event.shiftKey),
               }
         }
-        time={{
-          compact: relative,
-          dateTime: at,
-          full: timeTitle(date),
-          relative,
-          dataAttributes: timing,
-        }}
+        time={time}
+        timeLine="one"
         timeTabIndex={-1}
         title={title}
         titleContent={titleContent}

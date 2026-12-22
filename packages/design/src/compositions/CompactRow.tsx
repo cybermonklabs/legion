@@ -75,6 +75,8 @@ export interface CompactRowProps extends RowFrameProps {
   readonly priorityDataAttributes?: Readonly<Record<`data-${string}`, string>>;
   readonly approval?: RowApproval;
   readonly time: TimeValue;
+  /** Some lists keep the time beside the title rather than the preview. */
+  readonly timeLine?: "one" | "two";
   readonly timeTabIndex?: number;
   readonly selection?: RowSelection;
   readonly contextContent?: ReactNode;
@@ -114,6 +116,7 @@ export function CompactRow({
   priorityDataAttributes,
   approval,
   time,
+  timeLine = "two",
   timeTabIndex,
   selection,
   contextContent,
@@ -249,6 +252,15 @@ export function CompactRow({
             <Urgency dataAttributes={priority.urgencyDataAttributes} value={priority.urgency} />
           )}
         </span>
+        {timeLine === "one" && (
+          <Time
+            className="shrink-0 whitespace-nowrap"
+            compact
+            data-row-part="age"
+            tabIndex={timeTabIndex}
+            value={time}
+          />
+        )}
       </div>
       <div
         {...lineTwoDataAttributes}
@@ -276,9 +288,11 @@ export function CompactRow({
             {children ?? previewText}
           </span>
         </span>
-        <span className="shrink-0 whitespace-nowrap" data-row-part="age">
-          <Time compact tabIndex={timeTabIndex} value={time} />
-        </span>
+        {timeLine === "two" && (
+          <span className="shrink-0 whitespace-nowrap" data-row-part="age">
+            <Time compact tabIndex={timeTabIndex} value={time} />
+          </span>
+        )}
         {actions}
       </div>
     </div>
