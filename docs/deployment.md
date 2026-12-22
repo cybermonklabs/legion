@@ -39,8 +39,9 @@ Alerts and watched workflows' failed runs leave the controller.
 Set `LEGION_ALERT_TOPIC` to their destination; with the variable unset, the daemon logs each as undelivered.
 
 Each of Legion's roles also gets its repository's role file, `.legion/roles/<role>.md`, where that file exists.
-The file's front matter says how it applies: with `mode: overlay`, or with no `mode`, it comes after Legion's own role text; with `mode: replace`, it takes the place of the role's own files, and Legion keeps the parts the role shares, which give it its task rules, its handoff and its `legion` operations: `roles/pod.md` and `roles/common.md`, or for the controller `roles/common.md` and the part that says how it runs.
-A replace file therefore does not get the role's own notes on how it works with Legion, which stand in the role's own files.
+The file's front matter selects the mode. With `mode: overlay` or no `mode`, the file follows the whole role text.
+With `mode: replace`, issue roles keep `roles/pod.md` and `roles/common.md`. Architects keep `roles/architect-operations.md` before those parts.
+The controller keeps `roles/common.md` and its launch part. The repository file replaces the other parts.
 Legion's text for a role is its files joined whole, in a fixed order, with one blank line between two of them: the daemon reads no heading in them.
 The controller also gets the skills of its project's default repository, from that repository's `.omp/skills/` and `.claude/skills/`, read at the commit its role file is read at.
 [Guides for your repository](https://cybermonklabs.github.io/legion/legion/repository-guides/#a-file-for-each-of-legions-roles) says which file each role reads and what a failed read does.
