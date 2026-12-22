@@ -228,7 +228,7 @@ func acceptedReport(s State, t Task) Handoff {
 		word = ""
 	}
 	return Handoff{Word: word, Version: row.Version, Role: row.Role, Session: row.Session, Head: row.Commit, Verdict: row.Verdict,
-		Summary: row.Summary, Body: row.Report}
+		Summary: row.Summary, Body: row.Report, Record: row.Record}
 }
 
 // settleStart is the settle before a start of starting's task at its place (EventSettleStart, the
