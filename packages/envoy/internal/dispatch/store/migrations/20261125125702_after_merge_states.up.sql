@@ -74,12 +74,13 @@
 -- where schema_migrations records them (the file refuses before that),
 -- 20261125125702_after_merge_states.down.sql also takes the schema back: it loses every stored
 -- hold, deploy, merge commit, merge time, run attempt and mark, and it deletes this migration's
--- version row, so the next boot applies this migration again, which then reads each hold from
--- GitHub again and holds no deploy until the next one is recorded. A results read then refreshes
--- a merged row with no merge time only where a rule older than delivery.AttributionRuleVersion last
--- judged it, and a set of merges that still holds a row with no merge time stays unordered. Run
--- that file as it is: it is one statement, so its drops and its delete are one transaction however
--- it is run, and a failure of any part leaves the schema and the version row.
+-- version row, so the next boot of a release that carries this migration applies it again, which
+-- then reads each hold from GitHub again and holds no deploy until the next one is recorded. A
+-- results read then refreshes a merged row with no merge time only where a rule older than
+-- delivery.AttributionRuleVersion last judged it, and a set of merges that still holds a row with
+-- no merge time stays unordered. Run that file as it is: it is one statement, so its drops and
+-- its delete are one transaction however it is run, and a failure of any part leaves the schema
+-- and the version row.
 --
 -- The first text of this version, which the first replaces line names, differs in its comment
 -- alone: it copied the down file's drops and delete as separate statements, which psql with

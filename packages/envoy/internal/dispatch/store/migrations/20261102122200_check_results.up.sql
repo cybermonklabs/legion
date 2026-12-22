@@ -55,10 +55,10 @@
 -- digest differ. The table's own check refuses a `pass` that counts a failed, skipped or excluded
 -- case.
 --
--- `check_results_check` serves the read of one Verification document's results, by
--- check_artifact_id and ordered by check and then newest first (api/results_rows.go
--- loadCheckResults). `check_results_issue` is keyed on issue_key, and no read in the code selects
--- results by issue_key or by check_issue_key.
+-- `check_results_check` serves the read of one Verification document's results that the
+-- Verification tab draws (GET /api/v1/issues/{key}/results), by check_artifact_id and ordered by
+-- check and then newest first (api/results_rows.go loadCheckResults). `check_results_issue` is
+-- keyed on issue_key, and no read in the code selects results by issue_key or by check_issue_key.
 create table check_results (
     id uuid primary key default gen_random_uuid(),
     issue_key text not null references issues (key) on delete cascade,
