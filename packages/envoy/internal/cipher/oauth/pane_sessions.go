@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"authelia.com/provider/oauth2"
+	"authelia.com/provider/oauth2/handler/rfc8693"
 	"authelia.com/provider/oauth2/token/jwt"
 
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
@@ -235,4 +236,30 @@ func (p *Provider) paneDecision(ctx context.Context, request oauth2.Requester, p
 // token names a service a pane is not.
 func paneEntry(listing exchange.Listing, listed bool) bool {
 	return listed && listing.Person != "" && !listing.Job.Listed()
+}
+
+// paneSessionHandler claims a pane's trade (oauthwire.SubjectTokenTypePaneSession) for the
+// library, whose actor-token check refuses a subject token type no token type handler recorded a
+// subject token for. It records the subject token as the machine it names and decides nothing:
+// the token is no token to verify, and exchangeGrant decides the trade once the library has
+// checked its DPoP proof (paneDecision). Every other type it leaves to its own handler.
+type paneSessionHandler struct {
+	*rfc8693.ActorTokenValidationHandler
+}
+
+func paneSessionTypeFactory(oauth2.Configurator, any, any) any {
+	return &paneSessionHandler{ActorTokenValidationHandler: &rfc8693.ActorTokenValidationHandler{}}
+}
+
+func (h *paneSessionHandler) HandleTokenEndpointRequest(_ context.Context, request oauth2.AccessRequester) error {
+	form := request.GetRequestForm()
+	if form.Get(FormSubjectTokenType) != oauthwire.SubjectTokenTypePaneSession {
+		return nil
+	}
+	session, ok := request.GetSession().(*oauthstore.ExchangeSession)
+	if !ok {
+		return oauth2.ErrServerError.WithDebug("The pane-session trade has no exchange session.")
+	}
+	session.SetSubjectToken(map[string]any{"sub": form.Get("subject_token")})
+	return nil
 }
