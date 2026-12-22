@@ -1680,11 +1680,23 @@ type idlePassRig struct {
 }
 
 // newIdlePassRig is newIdleWakeRig with the daemon ticking at tick and its passes counted. It
-// follows newIdleWakeRigWith with no option set, step for step, and that function says why each
-// step is there; only the boot is this rig's own (idlePassRig.boot). A change to the assembly of
-// newIdleWakeRigWith is a change to this copy as well.
+// follows newIdleWakeRigWith and newIdleRigWith with no option set, step for step, and those
+// functions say why each step is there; only the boot is this rig's own (idlePassRig.boot). A
+// change to the assembly of newIdleWakeRigWith or newIdleRigWith is a change to this copy as well.
 func newIdlePassRig(t *testing.T, tick time.Duration, plans map[string]idleRigPlan, issues ...string) *idlePassRig {
 	t.Helper()
+	for name := range plans {
+		if !slices.Contains(issues, name) {
+			t.Fatalf("the rig seeded no issue called %s", name)
+		}
+	}
+	seeds := make([]idleRigSeed, len(issues))
+	for i, name := range issues {
+		seeds[i] = idleRigSeed{name: name, roles: []claim.Role{claim.RoleImplementer}, pull: name == idleRigChecks}
+		if plan, ok := plans[name]; ok {
+			seeds[i].plan = &plan
+		}
+	}
 	pool := isolatedOutboxPool(t)
 	if _, err := pool.Exec(context.Background(), idleRigSessionTable()); err != nil {
 		t.Fatalf("make the session table the launchers look a resume up in: %v", err)
@@ -1694,7 +1706,7 @@ func newIdlePassRig(t *testing.T, tick time.Duration, plans map[string]idleRigPl
 	cfg := workflowConfig(t, natsURL)
 	cfg.PostgresDSN = pool.Config().ConnString()
 	cfg.EnvoyURL = listener.url
-	cfg.AdmissionCap = len(issues) + 4
+	cfg.AdmissionCap = len(seeds) + 4
 	streamSocket, streamPort := heldSocket(t)
 	cfg.WorkerStreamPort = streamPort
 	cfg.Linger = idleRigLinger
@@ -1716,8 +1728,9 @@ func newIdlePassRig(t *testing.T, tick time.Duration, plans map[string]idleRigPl
 	cfg.DispatchURL = board.url
 	rig := &idlePassRig{
 		idleWakeRig: &idleWakeRig{t: t, cfg: cfg, board: board, pool: pool, natsURL: natsURL, js: workflowJetStream(t, natsURL),
-			kube: newIssueSandboxAPI(), agents: newIdleRigAgents(t, pool), listener: listener,
-			records: record.NewStore(), project: project, logs: &syncBuffer{}, built: &built{}, streamSocket: streamSocket},
+			kube: newIssueSandboxAPI(), kubeconfigs: map[*issueSandboxAPI]string{}, agents: newIdleRigAgents(t, pool),
+			listener: listener, records: record.NewStore(), project: project, logs: &syncBuffer{}, built: &built{},
+			streamSocket: streamSocket},
 		passes: &idleRigPassCount{}, idleTick: tick,
 	}
 	rig.pods = newIdleRigPods(t, func(string, string) (string, bool, bool) { return rig.address(), false, true },
@@ -1725,66 +1738,61 @@ func newIdlePassRig(t *testing.T, tick time.Duration, plans map[string]idleRigPl
 		func(context.Context, sessionproxy.Signer) (sessionproxy.Dialer, error) {
 			return idleRigDialer{address: idleRigHostPort(t, pool)}, nil
 		})
-	rig.kube.serve(t)
-	rig.cfg.Runtime.Kubernetes.Kubeconfig = writeKubeconfig(t, rig.kube.url, "test")
-	rig.kube.onPodReady = rig.podReady
-	rig.kube.onPodGone = rig.pods.podGone
-	rig.kube.onSecret = rig.pods.project
-	rig.kube.run(t)
+	keys := make([]string, len(seeds))
+	for i := range seeds {
+		keys[i] = cfg.Project + "-" + strconv.Itoa(i+1)
+	}
+	rig.kube.prefix = "a-"
+	rig.serveCluster(rig.kube)
+	rig.aimAt(rig.kube)
 
 	rig.clock = stillClock{}
-	for i, name := range issues {
-		key, tree := cfg.Project+"-"+strconv.Itoa(i+1), ""
-		if parent, child := idleRigChildOf[name]; child {
+	for i, seed := range seeds {
+		tree := ""
+		if parent, child := idleRigChildOf[seed.name]; child {
 			tree = rig.issue(parent).key
 		}
-		rig.issues = append(rig.issues, rig.seed(name, key, i, tree))
-	}
-	for name, plan := range plans {
-		issue := rig.issue(name)
-		rig.agents.setPlan(issue.key, string(issue.role), plan)
+		rig.issues = append(rig.issues, rig.seed(seed, keys[i], i, tree))
 	}
 	rig.agents.holdEnvoy(true)
 	rig.boot()
 	rig.awaitListenerReady()
 	rig.agents.holdEnvoy(false)
-	for _, issue := range rig.issues {
-		rig.launch(issue)
-	}
+	rig.launchAll()
 	return rig
 }
 
-// boot is (idleWakeRig).boot with the daemon ticking at r.idleTick and its store traced by
-// r.passes; every other part is that method's, which says why each is there. The log's writer is
-// taken on the test's own goroutine, so its cleanup runs after r.stopDaemon's.
+// boot is (idleWakeRig).boot with no option set, the daemon ticking at r.idleTick and its store
+// traced by r.passes; every other part is that method's, which says why each is there. The log's
+// writer is taken on the test's own goroutine, so its cleanup runs after r.stopDaemon's.
 func (r *idlePassRig) boot() {
 	r.t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	logger := slog.New(slog.NewJSONHandler(io.MultiWriter(r.logs, r.logFile()), &slog.HandlerOptions{Level: slog.LevelDebug}))
+	o := overrides{
+		listen: heldListen, streamListen: heldSocketListen(r.streamSocket, r.cfg.WorkerStreamPort), runtime: r.newRuntime,
+		clock: r.clock, idleTick: r.idleTick, outboxSweep: idleRigOutboxSweep, storeTracer: r.passes,
+		workflowTokens: idleRigAppTokens{workflowTokenRecorder: &workflowTokenRecorder{}}, githubAPI: r.github(), owedRest: testOwedPassRest,
+		podStartClock: supervise.RealClock{},
+	}
 	go func() {
-		done <- run(ctx, r.cfg, logger, bootEnviron(r.cfg, overrides{
-			listen: heldListen, streamListen: heldSocketListen(r.streamSocket, r.cfg.WorkerStreamPort), runtime: r.newRuntime, clock: r.clock,
-			idleTick: r.idleTick, outboxSweep: idleRigOutboxSweep, storeTracer: r.passes,
-			workflowTokens: idleRigAppTokens{workflowTokenRecorder: &workflowTokenRecorder{}}, githubAPI: repositoriesGitHub(r.t), owedRest: testOwedPassRest,
-		}))
+		done <- run(ctx, r.cfg, logger, bootEnviron(r.cfg, o))
 	}()
 	r.stopMu.Lock()
 	r.stop, r.done = cancel, done
 	r.stopMu.Unlock()
-	r.t.Cleanup(r.stopDaemon)
+	r.owner().Cleanup(r.stopDaemon)
 	awaitHealthz(r.t, r.cfg, done)
 	transport := &http.Transport{}
-	r.t.Cleanup(transport.CloseIdleConnections)
-	replies, cancelReplies := replyContext(r.t)
-	r.t.Cleanup(cancelReplies)
-	r.api = &daemon{t: r.t, cfg: r.cfg, ctx: replies, transport: transport, client: &http.Client{Transport: transport},
+	r.owner().Cleanup(transport.CloseIdleConnections)
+	r.api = &daemon{t: r.t, cfg: r.cfg, transport: transport, client: &http.Client{Transport: transport},
 		base: "http://127.0.0.1:" + strconv.Itoa(r.cfg.Port)}
 	r.api.stopped.Store(true)
 }
 
-// restart is (idleWakeRig).restart through this rig's boot, so the daemon it boots again ticks at
-// r.idleTick and its passes are counted, as the first one's were.
+// restart is (idleWakeRig).restart with no option set, through this rig's boot, so the daemon it
+// boots again ticks at r.idleTick and its passes are counted, as the first one's were.
 func (r *idlePassRig) restart() {
 	r.t.Helper()
 	r.stopDaemon()
