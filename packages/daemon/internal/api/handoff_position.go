@@ -143,6 +143,9 @@ func (p completionPosition) runPlace(role claim.Role) (record.StepPlace, bool) {
 // loader sets no wait off a plan, load.go's task); and at a retro or a merge the place's own role
 // alone works there, a merge reserving no agent. p holds an issue.
 func (p completionPosition) stands(role claim.Role, entry int64) bool {
+	if p.run.AuxiliaryRead != nil {
+		return p.run.Mark == record.RunOpen && p.run.Role == role && p.run.Entry.Entry == entry
+	}
 	place, ok := p.runPlace(role)
 	at := place.TaskPlace()
 	var superseding int64
@@ -175,6 +178,9 @@ func (p completionPosition) roleEntry(role claim.Role) record.Run {
 	if role == claim.RoleArchitect {
 		architect := record.ArchitectRow(p.rows)
 		return record.Run{Role: role, Entry: record.RunEntry{Entry: architect.Entry, Task: architect.EntryTask}}
+	}
+	if p.run.AuxiliaryRead != nil && p.run.Role == role {
+		return p.run
 	}
 	place, placed := p.runPlace(role)
 	return record.EntryRunAt(p.entries, p.issue.Key, p.issue.Generation, role, place, placed)
@@ -295,7 +301,7 @@ func (s *server) handoffPosition(ctx context.Context, key string, role claim.Rol
 			}
 		}
 		role = pos.stepRole(role)
-		if pos.roleRow(role).StepTask != "" {
+		if pos.run.AuxiliaryRead != nil || pos.roleRow(role).StepTask != "" {
 			if pos.stepClaim, err = pos.stepWorker(s.project, role); err != nil {
 				return err
 			}
@@ -388,6 +394,14 @@ func (s *server) completionStanding(ctx context.Context, tx pgx.Tx, issue *recor
 			// verifying reaches the workflow rather than being refused as a finished task's,
 			// by the case of record.StandingOfTask that holds it.
 			pos.phase, pos.hold = record.StandingOfTask(*issue, task, record.Line(stored.Steps[task.Task], pos.merges))
+			// A task whose merge came before the issue's last stands done while its issue runs
+			// its other tasks, and its merge owes its merger's completion on its own
+			// (record.PlanTask.MergerOwedEntry): the completion of that merger's run, at the entry
+			// the task owes, reaches the workflow as the merger's owed completion in verifying,
+			// which it judges by that task's debt (the workflow core's mergerCompleted).
+			if pos.phase == phase.Done && owesItsMerger(task, run, ran) {
+				pos.phase = phase.Verifying
+			}
 		}
 	}
 	pos.pass = counts.Pass
@@ -397,6 +411,21 @@ func (s *server) completionStanding(ctx context.Context, tx pgx.Tx, issue *recor
 		pos.completion, pos.ran = run.Phase()
 	}
 	return pos, nil
+}
+
+// owesItsMerger says whether run, the completing claim's run, is the merge run of task whose
+// completion task's merge still owes: a done task's debt names that run's entry
+// (record.PlanTask.MergerOwedEntry). Any other run of a done task completes nothing of it.
+func owesItsMerger(task record.PlanTask, run record.Run, ran bool) bool {
+	return ran && task.State == record.TaskDone && task.MergerOwedEntry > 0 && run.Ref.Kind() == record.PlaceMerge &&
+		run.Ref.Place().Task == task.Task && run.Entry.Entry == task.MergerOwedEntry
+}
+
+// lateMerger says whether p's completion is the merger's completion of the run its task's merge
+// still owes (owesItsMerger), which the close of the issue's last merge did not wait for.
+func (p completionPosition) lateMerger() bool {
+	task, ok := p.plan.TaskOf(p.task)
+	return ok && !p.noStep && owesItsMerger(task, p.run, true)
 }
 
 // readCompletionRetro reads only the retro named by the claim or an unambiguous legacy entry.

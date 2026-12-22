@@ -36,6 +36,14 @@ func (st *stepping) oweMerger(task string, entry int64) {
 		func(x, y MergerDebt) int { return cmp.Compare(x.Task, y.Task) })
 }
 
+// lateMergerCompletion says whether r, a report of t judged not current, is the merger's
+// completion of the run t's merge still owes (MergerDebt, at entry's Entry): the one completion a
+// tree that lingers after the close of its last merge answers as already recorded, since that close
+// waits for no merger (R22). A completion of any other entry, or of a task that owes none, is not.
+func lateMergerCompletion(s State, t Task, r Report, entry Run, current bool) bool {
+	return !current && r.Role == Merger && slices.Contains(s.MergerOwed, MergerDebt{Task: t.ID, Entry: entry.Entry})
+}
+
 // mergerCompleted keeps the receipt of r, the merger's completion of t's merge taken on entry, the
 // merger's run, and clears t's debt alone. The receipt outlasts what a repeat of r could otherwise be
 // judged on: the claim's task, which the claim drops once its task left merging, and the merger's

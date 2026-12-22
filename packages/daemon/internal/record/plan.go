@@ -676,34 +676,75 @@ func (p *StoredPlan) VerifyingTask() (string, bool) {
 	return "", false
 }
 
-// BaseOf returns the base of a task's pull request: the default branch for a task with no needs,
-// a task that merges by itself (TaskMerges) and a task with no step of the type implementation,
-// the need's branch for a task with one need, and the task's join branch (JoinBranchOf) for any
-// other. A task the plan does not hold, or a need of the task it does not hold, is an error naming
-// it.
+// BaseOf returns the base of a task's pull request: the default branch for a task whose join merges
+// no need (JoinOf), a task that merges by itself (TaskMerges) and a task with no step of the type
+// implementation, the need's branch for a task whose join is made on its own branch at that need's
+// head, and the task's join branch (JoinBranchOf) for any other. A task the plan does not hold, or
+// a need of the task it does not hold, is an error naming it.
 func (p StoredPlan) BaseOf(issue Issue, id string) (string, error) {
 	task, ok := p.TaskOf(id)
 	if !ok {
 		return "", fmt.Errorf("the base of task %s of %s: its plan holds no such task", id, issue.Key)
 	}
-	var first PlanTask
-	for i, name := range task.Needs {
-		need, ok := p.TaskOf(name)
-		if !ok {
-			return "", fmt.Errorf("the base of task %s of %s: it needs %s, which its plan holds no task of", id, issue.Key, name)
-		}
-		if i == 0 {
-			first = need
-		}
+	join, err := p.JoinOf(issue, task)
+	if err != nil {
+		return "", err
 	}
 	switch {
-	case len(task.Needs) == 0 || p.TaskMerges(task) || !p.Implements(id):
+	case len(join.Needs) == 0 || p.TaskMerges(task) || !p.Implements(id):
 		return issue.DefaultBranch, nil
-	case len(task.Needs) == 1:
-		return first.BranchOf(issue.Key), nil
+	case !join.OnJoinBranch:
+		return join.Needs[0].BranchOf(issue.Key), nil
 	default:
 		return task.JoinBranchOf(issue.Key), nil
 	}
+}
+
+// Join is how the join of a task's needs is made, the work its first step starts on: Needs, each
+// need whose branch it merges, in the order of the task's needs; Merged, each need that merged by
+// itself (MergedByItself), whose work the default branch holds; FromDefault, whether it starts at
+// the issue's default branch, as it does where it merges no need or a need merged by itself, so the
+// task starts from current main, which holds that merge; and OnJoinBranch, whether it is made on
+// the task's join branch (JoinBranchOf) rather than its own branch, as it is wherever it merges a
+// need into a start that is not that need's head.
+type Join struct {
+	Needs        []PlanTask
+	Merged       []PlanTask
+	FromDefault  bool
+	OnJoinBranch bool
+}
+
+// JoinOf is the join of task, a task of p, as the daemon's task_branch row makes it, its pull
+// request's base reads it (BaseOf) and its first step is told it (workflow's startsFrom). A need
+// carried from an ended change whose work did not merge (CarriedUnmerged) is no part of it, and a
+// need that merged by itself is read on the default branch, never on its own branch, which GitHub
+// may have deleted with the merge. A need the plan does not hold is an error naming it.
+func (p StoredPlan) JoinOf(issue Issue, task PlanTask) (Join, error) {
+	var join Join
+	for _, name := range task.Needs {
+		need, ok := p.TaskOf(name)
+		if !ok {
+			return Join{}, fmt.Errorf("the join of task %s of %s: it needs %s, which its plan holds no task of", task.Task, issue.Key, name)
+		}
+		switch {
+		case need.CarriedUnmerged():
+		case p.MergedByItself(need):
+			join.Merged = append(join.Merged, need)
+		default:
+			join.Needs = append(join.Needs, need)
+		}
+	}
+	join.FromDefault = len(join.Needs) == 0 || len(join.Merged) > 0
+	join.OnJoinBranch = len(join.Needs) > 1 || len(join.Needs) == 1 && join.FromDefault
+	return join, nil
+}
+
+// MergedByItself says whether need's own work is on its issue's default branch by its own merge in
+// the running change: it merges by itself (TaskMerges), and the take of that merge left it done
+// (the workflow core's takeMerge). A task carried from an ended change whose work did not merge
+// (EndedUnmerged) did not.
+func (p StoredPlan) MergedByItself(need PlanTask) bool {
+	return !need.EndedUnmerged && need.State == TaskDone && p.TaskMerges(need)
 }
 
 // Implements reports whether the task has a step of type implementation: the step that opens the
@@ -2210,18 +2251,4 @@ func (s *planRolesScan) roles(issue string, generation uint64) []PlanRole {
 			Type: plan.Type(s.types[i]), Model: s.models[i], Prompt: s.prompts[i]}
 	}
 	return roles
-}
-
-// StepTypes is the type stored with each step of p, by task in step order (plan.StepTypes): the type
-// the engine judges the step's attestation at (AttestingStep), which the workflow judges a version
-// at for each step it keeps.
-func (p *StoredPlan) StepTypes() plan.StepTypes {
-	types := make(plan.StepTypes, len(p.Steps))
-	for task, steps := range p.Steps {
-		types[task] = make([]plan.Type, len(steps))
-		for i, step := range steps {
-			types[task][i] = step.Type
-		}
-	}
-	return types
 }

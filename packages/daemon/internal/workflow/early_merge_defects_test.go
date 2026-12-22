@@ -120,7 +120,7 @@ func TestAnEarlyMergeKeepsTheChangesDefects(t *testing.T) {
 	})
 	root.NextChange = root.Generation
 	applyInTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
-		got, ended, err := rig.engine.changeMerged(ctx, tx, root, nil, waitMergedAt)
+		got, ended, err := rig.engine.changeMerged(ctx, tx, root, "a", nil, waitMergedAt)
 		if err == nil && (got.NextChange != root.Generation || ended != nil) {
 			t.Errorf("a's early merge left change %d, ended=%+v; want change %d to stay open", got.NextChange, ended, root.Generation)
 		}

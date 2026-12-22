@@ -648,12 +648,16 @@ func (e *Engine) endChange(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 	return e.openChecksInVerifying(ctx, tx, ended, after.facts.Production)
 }
 
-// changeMerged ends the issue's open next change at its merge: issues.next_change is cleared and
-// each reason that change carries is marked merged (record.Store.MergeDefects), so a reason a
-// merged change carried holds the close no more and starts no change after it. It answers the
-// issue as the end left it and what the stored wait says of that end. A merge of a generation
-// that is no open change of the issue ends nothing.
-func (e *Engine) changeMerged(ctx context.Context, tx pgx.Tx, issue record.Issue, pr *record.PullRequest, at time.Time) (record.Issue, *record.WaitChangeEnd, error) {
+// changeMerged ends the issue's open next change at the merge of merging, the task that merged:
+// issues.next_change is cleared and each reason that change carries is marked merged
+// (record.Store.MergeDefects), so a reason a merged change carried holds the close no more and
+// starts no change after it. It answers the issue as the end left it and what the stored wait says
+// of that end. A merge of a generation that is no open change of the issue ends nothing, and
+// neither does a merge before the last of a plan of several tasks: another task of the plan is
+// still unfinished (neither done nor left), so the change still works it. The merge is judged by
+// the task that merged, whatever task the pull request's row names, which may name none (a pull
+// request on the issue's own branch).
+func (e *Engine) changeMerged(ctx context.Context, tx pgx.Tx, issue record.Issue, merging string, pr *record.PullRequest, at time.Time) (record.Issue, *record.WaitChangeEnd, error) {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
 		return issue, nil, err
@@ -664,7 +668,7 @@ func (e *Engine) changeMerged(ctx context.Context, tx pgx.Tx, issue record.Issue
 			case record.TaskDone, record.TaskLeft:
 				continue
 			}
-			if pr == nil || pr.Task != task.Task || task.Place.Kind != record.PlaceMerge {
+			if task.Task != merging || task.Place.Kind != record.PlaceMerge {
 				return issue, nil, nil
 			}
 		}
@@ -707,7 +711,7 @@ func (e *Engine) mergedEntry(ctx context.Context, tx pgx.Tx, s *TaskScope, pr *r
 	if at.IsZero() {
 		at = now
 	}
-	issue, ended, err := e.changeMerged(ctx, tx, issue, pr, at)
+	issue, ended, err := e.changeMerged(ctx, tx, issue, s.walk.Task, pr, at)
 	if err != nil {
 		return nil, err
 	}

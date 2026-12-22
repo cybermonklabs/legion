@@ -364,8 +364,10 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// answer is the whole of it, and it says who reports here and who has nothing to
 	// (doneNotServed). It reads the issue's own record (completionPosition.issue), never where
 	// the completing task stands: a done task of an issue that runs its other tasks is refused
-	// below.
-	if issue.Phase == phase.Done {
+	// below. The merger's completion of the run its task's merge still owes goes on to the workflow,
+	// since the close of the last merge waits for no merger (R22): the workflow answers it as already
+	// recorded where the tree lingers, and takes it otherwise (completionPosition.lateMerger).
+	if issue.Phase == phase.Done && !position.lateMerger() {
 		message := doneNotServed(grant.Issue, position.newestOpenCheck, position.openRetros, position.retro, unratedAfterReport)
 		s.writeFailure(w, r, http.StatusConflict, "CHECK_LOOK_NOT_SERVED", message)
 		return
@@ -390,14 +392,16 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// read, so the same completion sent again once it finished its task is answered as received,
 	// as every retry of a completion taken is. An issue of one task stands where it stands itself,
 	// which the refusal above has read.
-	finished := stands == phase.Done
+	auxiliary := position.run.AuxiliaryRead != nil
+	finished := stands == phase.Done && !auxiliary
 	// The stored run's role chooses the report rules, since a keyed claim can run another role's
 	// step. A role of the issue's plan reports a commit and pass or fail and
 	// writes no handoff record; its type gives a built-in role's rules to no claim.
 	role := position.stepRole(grant.Role)
 	planRole := claim.IsPlanRoleName(role)
 	customStep := planRole && of != phase.Retro
-	if (role == claim.RoleImplementer || role == claim.RoleMerger || planRole) && !s.requireFailureFields(w, r, field{"commit", req.Commit}) {
+	if (role == claim.RoleImplementer || role == claim.RoleMerger || planRole || auxiliary) &&
+		!s.requireFailureFields(w, r, field{"commit", req.Commit}) {
 		return
 	}
 	passOrFail := req.Verdict == "pass" || req.Verdict == "fail"
@@ -405,12 +409,18 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		s.writeFailure(w, r, http.StatusBadRequest, "TESTER_VERDICT_REQUIRED", "tester verdict must be pass or fail")
 		return
 	}
-	if customStep && !passOrFail {
+	if (customStep || auxiliary) && !passOrFail {
 		s.writeFailure(w, r, http.StatusBadRequest, "STEP_VERDICT_REQUIRED", fmt.Sprintf("a step of the role %s reports the verdict pass or fail; nothing was recorded", role))
 		return
 	}
-	if role != claim.RoleTester && !customStep && req.Verdict != "" {
-		s.writeFailure(w, r, http.StatusBadRequest, "VERDICT_ROLE_FORBIDDEN", "only a tester or a role of the issue's plan reports a verdict")
+	if role != claim.RoleTester && !customStep && !auxiliary && req.Verdict != "" {
+		s.writeFailure(w, r, http.StatusBadRequest, "VERDICT_ROLE_FORBIDDEN",
+			"only a tester, a role of the issue's plan, or an extra attestation can report a verdict")
+		return
+	}
+	if auxiliary && req.ReturnTo != nil {
+		s.writeFailure(w, r, http.StatusBadRequest, "AUXILIARY_RETURN_TO_FORBIDDEN",
+			"An extra attestation can name failed inputs, but cannot choose a return step.")
 		return
 	}
 	// The step a failed step's task returns to is named by a fail alone, the tester's or a role of
@@ -451,6 +461,10 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	serving, entry, notCurrent := position.claimServes(c, role, completing.Entry.Entry)
 	at.entry = entry
 	works := serving != 0 && intake.StepWorkerFence(grant.Issue, role, grant.Claim, position.stepClaim) == nil
+	if auxiliary && (serving == 0 || entry != completing.Entry.Entry) {
+		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_STALE_ENTRY", "This claim is not serving the entry of the extra attestation run.")
+		return
+	}
 	// A completion of a run that is over is refused here, before the fact is applied, so nothing is
 	// recorded under its key: the workflow core spends the key of its own refusal of a stale run,
 	// and the worker's retry at the same commit would be answered HANDOFF_ALREADY_RECORDED,
@@ -822,16 +836,23 @@ func returnToRefusal(req HandoffCompleteRequest, failsAStep bool, what string) *
 // and the idempotency key, whose run is the issue's generation, are untouched.
 func (p completionPosition) claimServes(c supervise.Claim, role claim.Role, runEntry int64) (serving uint64, entry int64, notCurrent string) {
 	issue, at := p.issue, p.phase
+	if p.run.AuxiliaryRead != nil {
+		at = p.completion
+	}
 	if held := c.Pending; c.ServingGeneration == 0 && held != nil && held.ConfirmedAt.IsZero() && held.DeliveredAt.IsZero() &&
 		supervise.HoldsTaskOf(held, issue.Generation, at) && at == phase.Step {
-		step, found := record.StepOfPlace(p.steps, p.at)
+		place := p.at
+		if p.run.AuxiliaryRead != nil {
+			place = p.attestationPlace()
+		}
+		step, found := record.StepOfPlace(p.steps, place)
 		if !found {
 			return 0, 0, fmt.Sprintf("the task this claim holds (%s) is the step phase's, and task %q of %s has no step at its current place",
 				held.ID, p.task, issue.Key)
 		}
 		if claim.Role(step.Role) != role {
 			return 0, 0, fmt.Sprintf("the task this claim holds (%s) is the step phase's, and step %d of task %q of %s is the %s's, not this claim's %s",
-				held.ID, p.at.Position, p.task, issue.Key, step.Role, role)
+				held.ID, place.Position, p.task, issue.Key, step.Role, role)
 		}
 	}
 	serving, entry = c.ServingAt(issue.Generation, at, role)
