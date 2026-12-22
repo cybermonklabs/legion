@@ -28,8 +28,7 @@ import (
 // open: the core's run loader reads that entry-0 run in its place, so the tester's newest run it
 // loads is tester-2's own run of t, and the report is taken on t's own row. The control keeps m's
 // entry-2 run current: the worker check reads it, under own, and refuses the report 409
-// HANDOFF_NOT_THE_STEPS_WORKER, its key unspent. Either way the route writes the handoff record
-// first.
+// HANDOFF_NOT_THE_STEPS_WORKER, its key unspent. Only the report the core takes is written to Dispatch.
 func TestALatePassIgnoresAnEntryReplacedByAnEntryZeroRun(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -73,7 +72,7 @@ func TestALatePassIgnoresAnEntryReplacedByAnEntryZeroRun(t *testing.T) {
 			want := lateAnswer{status: http.StatusOK, taken: true, keys: 1, written: 1}
 			if !tc.replaced {
 				want = lateAnswer{status: http.StatusConflict, code: "HANDOFF_NOT_THE_STEPS_WORKER",
-					words: workerRefusalWords(second, own, claim.RoleTester, key), written: 1}
+					words: workerRefusalWords(second, own, claim.RoleTester, key)}
 			}
 			holdsLateAnswer(t, h, key, claim.RoleTester, resp, before, want)
 		})
@@ -88,8 +87,8 @@ func TestALatePassIgnoresAnEntryReplacedByAnEntryZeroRun(t *testing.T) {
 // 0, sends t's late pass, which the route's entry comparison leaves to the core. The tester's newest
 // run is t's own step-3 run, under another claim: the core's worker check reads it, whatever its
 // task, and refuses the report 409 HANDOFF_NOT_THE_STEPS_WORKER, its key unspent. The control: no
-// newer run, and the report is taken on t's own row. Either way the route writes the handoff record
-// first.
+// newer run, and the report is taken on t's own row. Only the report the core takes is written to
+// Dispatch.
 func TestALateReportBesideTheRolesNewerRunOfTheSameTask(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -139,7 +138,7 @@ func TestALateReportBesideTheRolesNewerRunOfTheSameTask(t *testing.T) {
 			want := lateAnswer{status: http.StatusOK, taken: true, keys: 1, written: 1}
 			if tc.newer {
 				want = lateAnswer{status: http.StatusConflict, code: "HANDOFF_NOT_THE_STEPS_WORKER",
-					words: workerRefusalWords(second, own, claim.RoleTester, key), written: 1}
+					words: workerRefusalWords(second, own, claim.RoleTester, key)}
 			}
 			holdsLateAnswer(t, h, key, claim.RoleTester, resp, before, want)
 		})
@@ -154,7 +153,7 @@ func TestALateReportBesideTheRolesNewerRunOfTheSameTask(t *testing.T) {
 // comparison reads the tester's entry at place 3, where no run raised one, so it leaves the report to
 // the core. The core reads the tester at its place on t (place 3), whose worker is tester-2, never
 // the role's newest run, and its left-phase rule refuses the report 409 HANDOFF_NOT_CURRENT_PHASE,
-// spending its key, whatever m runs. The route writes the handoff record first.
+// spending its key, whatever m runs. The refusal writes no handoff record.
 func TestALateReportOfAStepItsRoleKeepsAnotherPlaceForAnswersAsTheCore(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -210,7 +209,7 @@ func TestALateReportOfAStepItsRoleKeepsAnotherPlaceForAnswersAsTheCore(t *testin
 			resp := h.complete(latePassOfT(t, c))
 
 			holdsLateAnswer(t, h, key, claim.RoleTester, resp, before, lateAnswer{status: http.StatusConflict, code: "HANDOFF_NOT_CURRENT_PHASE",
-				words: notRunningImplementing(key), keys: 1, written: 1})
+				words: notRunningImplementing(key), keys: 1})
 		})
 	}
 }

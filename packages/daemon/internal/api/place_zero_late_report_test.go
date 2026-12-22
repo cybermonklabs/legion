@@ -359,8 +359,8 @@ func TestTheLateRunFenceAnswersAfterTheKeyAndTheFinishedTask(t *testing.T) {
 // step 2 is tester-2's too. tester-2, still in its turn of t's test, sends t's late pass with its
 // report. Where m's tester step starts at entry 2 under the same tester-2 claim, its task given and
 // no row completed, while the route writes the handoff record to Dispatch, the start lands after the
-// route's own reads of the record and before the fact is applied. The fact is judged on the record
-// as the apply reads it, where that run is the tester's newest:
+// core judges that it takes the report and before the fact is applied. The apply reads that run as
+// the tester's newest:
 //   - Serving entry 1, the claim's entry is behind the tester's, which runs no step at implementing:
 //     409 HANDOFF_NOT_CURRENT_PHASE, its key unspent, no row completed.
 //   - Serving entry 0, the claim's run is now m's, no run of t: t's report has no run of t to
@@ -419,12 +419,11 @@ func TestALateReportWhileTheRoleStartsOnAnotherTask(t *testing.T) {
 // reviewer's own claim running m's review open at entry 2. reviewer-2, still in its turn of t's review,
 // sends t's late review through the route: a completion of reviewing while t stands at testing. The
 // reviewer runs a step at testing (m's join), so the route's late-run fence leaves the completion to
-// the workflow core, whether the claim serves entry 1 or entry 0, and the route writes its handoff
-// record to Dispatch first. The core reads it on t's own run, and its worker check reads the
-// reviewer's newest run, m's, under another claim: it refuses the completion 409
-// HANDOFF_NOT_THE_STEPS_WORKER, its key unspent and t's own row untouched. The control: m runs no
-// reviewer, and the report is taken on t's own row, its one handoff record written, at either served
-// entry.
+// the workflow core, whether the claim serves entry 1 or entry 0. The core reads it on t's own run,
+// and its worker check reads the reviewer's newest run, m's, under another claim: it refuses the
+// completion 409 HANDOFF_NOT_THE_STEPS_WORKER, its key unspent and t's own row untouched. The route
+// writes no handoff record. The control: m runs no reviewer, and the report is taken on t's own row,
+// its one handoff record written, at either served entry.
 func TestANumberedAgentsLateReportBesideAJoinedStep(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -485,7 +484,7 @@ func TestANumberedAgentsLateReportBesideAJoinedStep(t *testing.T) {
 				return
 			}
 			holdsLateAnswer(t, h, key, claim.RoleReviewer, resp, before, lateAnswer{status: http.StatusConflict, code: "HANDOFF_NOT_THE_STEPS_WORKER",
-				words: workerRefusalWords(second, own, claim.RoleReviewer, key), written: 1})
+				words: workerRefusalWords(second, own, claim.RoleReviewer, key)})
 			if row, held := phasesRow(t, h, key, claim.RoleReviewer, "t", 0); held != beforeRowHeld || !reflect.DeepEqual(row, beforeRow) {
 				t.Errorf("t's own row changed from %+v (held %t) to %+v (held %t); want it untouched", beforeRow, beforeRowHeld, row, held)
 			}
