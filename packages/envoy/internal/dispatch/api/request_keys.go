@@ -1731,7 +1731,7 @@ func storedStatus(status int, keepsFailure bool) bool {
 func storedAnswer(status int, body []byte, keepsFailure bool) bool {
 	switch status {
 	case http.StatusForbidden:
-		return refusalCode(body) != apicode.IssueCreateScopeRequired.Name()
+		return true
 	case http.StatusServiceUnavailable:
 		if !keepsFailure {
 			return refusalCode(body) == contracts.CheckStatesUnsettled
