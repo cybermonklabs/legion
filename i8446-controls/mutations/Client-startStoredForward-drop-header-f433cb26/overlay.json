@@ -1,0 +1,5 @@
+{
+  "Replace": {
+    "/legion/workspaces/cybermonklabs/legion/infra-8446/packages/envoy/internal/bus/nats.go": "/legion/scratch/tmp/i8446/r4ctl/i8446-controls/mutations/Client-startStoredForward-drop-header-f433cb26/nats.go"
+  }
+}
