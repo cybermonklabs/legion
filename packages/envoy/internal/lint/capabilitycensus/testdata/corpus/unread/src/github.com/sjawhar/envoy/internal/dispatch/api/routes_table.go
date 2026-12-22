@@ -72,6 +72,10 @@ var _ = declareRow(func(s *server) routeRow {
 })
 
 var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPost, Pattern: "/unread/applied", Handler: s.handleApplied, Versions: onlyV2}
+})
+
+var _ = declareRow(func(s *server) routeRow {
 	return routeRow{Method: http.MethodPost, Pattern: "/unread/param-named", Handler: s.handleParamNamed, Versions: onlyV2}
 })
 
@@ -122,6 +126,7 @@ var goingToolRoutesV2 = map[string][]goingToolRoute{
 	"dispatch_unread_goroutine_channel":     {{Method: http.MethodPost, Pattern: "/api/v2/unread/goroutine-channel"}},
 	"dispatch_unread_judge_unfollowed":      {{Method: http.MethodPost, Pattern: "/api/v2/unread/judge-unfollowed"}},
 	"dispatch_unread_channel_func":          {{Method: http.MethodPost, Pattern: "/api/v2/unread/channel-func"}},
+	"dispatch_unread_applied":               {{Method: http.MethodPost, Pattern: "/api/v2/unread/applied"}},
 	"dispatch_unread_param_named":           {{Method: http.MethodPost, Pattern: "/api/v2/unread/param-named"}},
 	"dispatch_unread_param_unnamed":         {{Method: http.MethodPost, Pattern: "/api/v2/unread/param-unnamed"}},
 	"dispatch_unread_param_variable":        {{Method: http.MethodPost, Pattern: "/api/v2/unread/param-variable"}},

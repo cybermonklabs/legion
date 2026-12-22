@@ -404,6 +404,9 @@ type corpusTable struct {
 	atCalls map[corpusSite][]string
 	// resolution is the caller resolution's list of writes (r3-writes), by site, table and columns.
 	resolution []corpusWrite
+	// callbacks are, by a function outside the module, the func parameter it hands a callback and
+	// the functions of the module a call of it runs (r3-closed).
+	callbacks map[string]corpusCallback
 }
 
 // frameStatusAnswerers and frameNoRows are the entries of the frame gen.py writes into every
@@ -497,6 +500,14 @@ type corpusCall struct {
 	reason   string
 }
 
+// corpusCallback is a func parameter a function outside the module hands the callback at argument
+// arg, its index param in the callback, and the functions of the module a call of it runs.
+type corpusCallback struct {
+	arg, param int
+	runs       []string
+	reason     string
+}
+
 // corpusMapping is a named mapping: the function that maps, the error it maps, its constraint where
 // it is a unique violation, its code and its reason.
 type corpusMapping struct {
@@ -542,6 +553,7 @@ var corpusRows = []corpusRow{
 	{task: "r3-sink", kind: "sink", form: "admitted-retry-of-a-closed-field-func", check: ckAdmitted, tree: "sinkstore"},
 	{task: "r3-sink", kind: "sink", form: "retry-of-a-field-func-with-an-open-write", check: ckRule, tree: "sinkstore"},
 	{task: "r3-sink", kind: "sink", form: "retry-of-a-parameter-field-func-with-an-open-argument", check: ckRule, tree: "sinkstore"},
+	{task: "r3-closed", kind: "sink", form: "admitted-retry-of-a-context-func-its-key-stores", check: ckAdmitted, tree: "sinkstore"},
 	{task: "r3-sink", kind: "sink", form: "spread-of-an-appended-slice", check: ckRule, tree: "sinkstore"},
 	{task: "r3-sink", kind: "sink", form: "holds-returns-kept-failure", check: ckHeld, tree: "sinkstore"},
 	{task: "r3-sink", kind: "sink", form: "admitted-holds-returns-kept-failure-pinned", check: ckAdmitted, tree: "sinkstore"},
@@ -697,6 +709,7 @@ var corpusRows = []corpusRow{
 	{task: "r3-closed", kind: "unread", form: "method-value", check: ckAdmitted},
 	{task: "r3-closed", kind: "unread", form: "generic-instantiation", check: ckAdmitted},
 	{task: "r3-closed", kind: "unread", form: "type-param-method", check: ckUnread},
+	{task: "r3-closed", kind: "unread", form: "admitted-outside-callback-parameter-the-table-names", check: ckAdmitted},
 	{task: "r3-closed", kind: "unread", form: "wg-go", check: ckRule},
 	{task: "r3-closed", kind: "unread", form: "goroutine-channel", check: ckRule},
 	{task: "r3-closed", kind: "unread", form: "judge-walk-unfollowed", check: ckUnread},
@@ -1066,6 +1079,10 @@ var corpusTables = map[string]corpusTable{
 		depsFields: map[string]string{
 			"api.Deps.ResolveReviewers": "reviewersOf (rows_unread.go) reads who a write would notify and, on the field's error, answers " +
 				"Known false and refuses nothing; only main wires the field in, through DepsInput",
+		},
+		callbacks: map[string]corpusCallback{
+			"example.com/applier.Apply": {arg: 0, param: 0, runs: []string{"api.observeApplied"},
+				reason: "run runs the function it is handed and then each observer Observe registered, observeApplied alone"},
 		},
 		sites: map[string]map[string]corpusCount{
 			"api.server.handleTypeParamMethod":   {"": {count: 1, reason: "the corpus frame: the handler answers each of its rows' errors as the row makes it; the rows test the judge's carry or the census's reading, and this answer is no rule of theirs"}},

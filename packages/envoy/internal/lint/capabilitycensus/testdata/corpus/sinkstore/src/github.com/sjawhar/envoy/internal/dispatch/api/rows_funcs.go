@@ -1,6 +1,9 @@
 package api
 
-import "net/http"
+import (
+	"context"
+	"net/http"
+)
 
 // retry runs try once more on failure and answers its error.
 // corpus+: sink/admitted-retry-of-a-closed-field-func
@@ -152,6 +155,35 @@ func (s *server) handleSpread(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) judgeSpread(input string) (*ruleAtCall, error) {
+	if err := refuseRow(input); err != nil {
+		return nil, err
+	}
+	return nil, nil
+}
+
+// attemptKey is the request context's key of the attempt withAttempt stores.
+type attemptKey struct{}
+
+// withAttempt is r with a function literal under attemptKey, the one store of the key, whose rule
+// the judge reaches.
+// corpus+: sink/admitted-retry-of-a-context-func-its-key-stores
+func withAttempt(r *http.Request, text string) *http.Request {
+	return r.WithContext(context.WithValue(r.Context(), attemptKey{}, func() error { return refuseRow(text) }))
+}
+
+// The call runs the value the request's context holds under attemptKey, which only withAttempt
+// stores, so the rule it makes is the judge's.
+// corpus: sink/admitted-retry-of-a-context-func-its-key-stores
+func (s *server) handleRetryContext(w http.ResponseWriter, r *http.Request) {
+	r = withAttempt(r, r.Method)
+	if try, ok := r.Context().Value(attemptKey{}).(func() error); ok {
+		if err := try(); err != nil {
+			s.writeHandlerError(w, r, err)
+		}
+	}
+}
+
+func (s *server) judgeRetryContext(input string) (*ruleAtCall, error) {
 	if err := refuseRow(input); err != nil {
 		return nil, err
 	}

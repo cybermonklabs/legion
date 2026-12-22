@@ -64,6 +64,13 @@ type Census struct {
 	// entry, an entry that names no call, and an entry that names no rule or a name that is no
 	// function of package api or of a package it imports, are faults.
 	AtCalls map[SiteKey][]string
+	// Callbacks are, by a function outside the module ("<import path>.<name>", a method as
+	// "<type>.<method>"), the func parameter it hands the callback a call of it passes (Arg, the
+	// callback's index among the call's arguments; Param, that parameter's index in the callback),
+	// with the functions of the module a call of that parameter runs, by the census's name, and why
+	// it runs those alone. The walks read each call of the parameter in a function literal passed
+	// there as running them; an entry naming a function the program does not hold is a fault.
+	Callbacks map[string]Callback
 	// Undeleted are the tables no statement of the module deletes a row of, each with the stops
 	// ("route <METHOD> <pattern> <function>") and the verdict-matrix states ("state <key>") whose
 	// reasons lean on that, as a later read of a row an earlier read found cannot miss it: every
@@ -412,6 +419,15 @@ type RouteStop struct {
 	Facts  Facts
 }
 
+// Callback is an entry of Census.Callbacks: Arg, the index of the callback among the outside call's
+// arguments, Param, the index of the callback's func parameter the outside function supplies, Runs,
+// the functions of the module a call of that parameter runs, and Reason.
+type Callback struct {
+	Arg, Param int
+	Runs       []string
+	Reason     string
+}
+
 // Stops is the census of the server's routes.
 var Stops = Census{
 	Walk:            walkStops,
@@ -422,6 +438,7 @@ var Stops = Census{
 	SameRead:        sameReadStops,
 	Routes:          routeStops,
 	AtCalls:         atCalls,
+	Callbacks:       callbacks,
 	Undeleted:       undeletedTables,
 	UnreadDeletes:   unreadDeletes,
 	Held:            stopsHeld,
@@ -562,6 +579,10 @@ var testSeams = map[string]string{
 	"cipherclient.SignInAuthority.now":             "only test files of internal/cipherclient set it",
 	"ciphertoken.Options.Now":                      "only tests set it; main leaves it nil, which New reads as time.Now",
 	"ciphertoken.Options.WaitArm":                  "only tests set it; main leaves it nil",
+	"docs.PgVersioned.afterAppendCommit":           "only test files of internal/dispatch/docs set it",
+	"docs.PgVersioned.afterAppendRelease":          "only test files of internal/dispatch/docs set it",
+	"docs.PgVersioned.beforeAppendRollback":        "only test files of internal/dispatch/docs set it",
+	"docs.PgVersioned.beforeAppendUnlock":          "only test files of internal/dispatch/docs set it",
 	"docs.PgVersioned.beforeFold":                  "only test files of internal/dispatch/docs set it",
 	"docs.PgVersioned.storedHistoryHeld":           "only test files of internal/dispatch/docs set it",
 	"docs.Service.admissionRendered":               "only test files of internal/dispatch/docs set it",
@@ -630,6 +651,7 @@ var testSeams = map[string]string{
 	"pglisten.Hub.disconnected":                    "only OnDisconnected sets it, and only tests call that",
 	"pmdoc.blockIDGenerator.mint":                  "only SetBlockIDGenerator sets it, and only tests call that",
 	"pmdoc.readBackObserver":                       "only test files of internal/dispatch/pmdoc set it",
+	"refs.countStatementKey{}":                     "only WithCountStatement stores it, and only tests call that",
 }
 
 // undeletedTables are the tables no statement of the module deletes a row of, with the stops and
@@ -935,6 +957,27 @@ var specFormCarry = []string{"api.SpecForm.approvedSpecTexts", "api.specFormMark
 // docs.ScanArtifact).
 var afterUploadText = append([]string{"docs.Ledger.CommitReading", "graphstore.QueueCaused", "docs.MoveApprovalAsk", "docs.CarryUploadedApproval"},
 	specFormCarry...)
+
+// callbacks are the func parameters functions outside the module hand the callbacks module calls
+// pass them (Census.Callbacks).
+var callbacks = map[string]Callback{
+	"github.com/reearth/ygo/provider/websocket.Server.Apply": {Arg: 2, Param: 1,
+		Runs: []string{
+			"the function literal at internal/dispatch/docs/websocket.go:941 in docs.Service.onLoadDocument",
+			"the function literal at internal/dispatch/docs/websocket.go:984 in docs.Service.onLoadDocument",
+			"docs.servicePersistenceAdapter.StoreUpdateStored", "docs.servicePersistenceAdapter.StoreUpdateContext",
+			"docs.servicePersistenceAdapter.StoreUpdate",
+		},
+		Reason: "Apply hands its callback transact, which runs the function it is handed inside the room's Doc.Transact (ygo " +
+			"provider/websocket inject.go:361), whose commit fires the observers registered on the room's live document: the two " +
+			"onLoadDocument registers as the room loads; those VerifyMark, applyCaptured and applyRemoteBatch hold while they run, which a " +
+			"concurrent Apply's transaction meets since Apply holds no room lock across its callback, only signal a channel or copy the " +
+			"update, so no summary keeps them and the walk has nothing of theirs to run; and ygo's own, of which only the " +
+			"persistence queue runs module code on the committing goroutine: on a retired room persistStranded stores the update through " +
+			"storeOne, which calls the adapter's StoreUpdateStored, StoreUpdateContext or StoreUpdate. No other code of the module observes " +
+			"a live room's document; the function transact is handed is the call's own argument, which the walk enters with the function " +
+			"that holds it"},
+}
 
 // resultOnly are the calls outside the module the walk of the capability route's writes passes,
 // each computing only its result (Census.ResultOnly).
@@ -1561,8 +1604,6 @@ var unreadOrigins = map[string]string{
 		"are data: " + pmdocMapped,
 	"built net/url.Error":   githubappReason,
 	"built time.ParseError": githubappReason,
-	"call apply": "the apply queueAskDetails or queueAskReadDetails returns: backlinkCountStatement's refusal of a node kind with no counting arms " +
-		"and missingAskOpenedEvent's, fmt.Errorf texts that writeHandlerError maps none of",
 	"call context.Context.Err": "context.Canceled or context.DeadlineExceeded: no context of the standard library answers another, nor does the " +
 		"one context type of the module with an Err of its own, clocktest's deadlineContext, a test package no production package imports, and " +
 		"writeHandlerError maps neither",
@@ -2053,6 +2094,9 @@ var literalStops = []LiteralStop{
 	{"api.server.commentActionAs", "ALREADY_ACTIONED", 1, "the update's Exec callback answers a race over its affected-row count; the inline check of a decided suggestion before it is the stored-row rule"},
 	{"api.queueRequestKeyRecovery", "KEY_IN_FLIGHT", 1, keyedReason},
 	{"api.queueStatusChangeStep", "KEY_IN_FLIGHT", 1, keyedReason},
+	{"api.markRequestKeyCommitted", "KEY_IN_FLIGHT", 1, "the commit hook refuses a request whose Idempotency-Key another attempt took " +
+		"over while it ran (errRequestKeyTakenOver), which only that concurrent writer decides, and the hook runs only as a write's " +
+		"transaction commits, which the check's rolled-back transaction never does"},
 	{"api.server.refuseUploadToAClosedIssue", "ISSUE_NOT_FOUND", 1, "the upload gate's not-found of its issue is the target's answer, which judgeStep answers TARGET_NOT_READABLE where closedOwnerRefusal finds the issue unreadable"},
 	{"api.server.refuseUploadToAClosedIssue", "NOT_FOUND", 1, "the upload gate's not-found of its issue on /api/v1, pgx.ErrNoRows, is the target's answer, which judgeStep answers TARGET_NOT_READABLE where closedOwnerRefusal finds the issue unreadable"},
 	{"api.server.gateApproveOnlyAskAnswer", "NOT_FOUND", 1, "an approve-only credential's ask it may not read is answered on /api/v1 as a missing one, pgx.ErrNoRows (hiddenRowRefusal): the target's answer, which the row's judge answers at-call TARGET_NOT_READABLE where the ask is missing or unreadable"},

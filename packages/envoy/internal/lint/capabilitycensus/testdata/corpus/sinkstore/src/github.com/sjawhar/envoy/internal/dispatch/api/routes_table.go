@@ -112,6 +112,10 @@ var _ = declareRow(func(s *server) routeRow {
 })
 
 var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPost, Pattern: "/sinkstore/retry-context", Handler: s.handleRetryContext, Versions: onlyV2}
+})
+
+var _ = declareRow(func(s *server) routeRow {
 	return routeRow{Method: http.MethodPost, Pattern: "/sinkstore/spread", Handler: s.handleSpread, Versions: onlyV2}
 })
 
@@ -196,6 +200,7 @@ var goingToolRoutesV2 = map[string][]goingToolRoute{
 	"dispatch_sinkstore_retry":             {{Method: http.MethodPost, Pattern: "/api/v2/sinkstore/retry"}},
 	"dispatch_sinkstore_retry_fallback":    {{Method: http.MethodPost, Pattern: "/api/v2/sinkstore/retry-fallback"}},
 	"dispatch_sinkstore_retry_relay":       {{Method: http.MethodPost, Pattern: "/api/v2/sinkstore/retry-relay"}},
+	"dispatch_sinkstore_retry_context":     {{Method: http.MethodPost, Pattern: "/api/v2/sinkstore/retry-context"}},
 	"dispatch_sinkstore_spread":            {{Method: http.MethodPost, Pattern: "/api/v2/sinkstore/spread"}},
 	"dispatch_sinkstore_kept":              {{Method: http.MethodPost, Pattern: "/api/v2/sinkstore/kept"}},
 	"dispatch_sinkstore_kept_pinned":       {{Method: http.MethodPost, Pattern: "/api/v2/sinkstore/kept-pinned"}},

@@ -94,6 +94,7 @@ func init() {
 	declareCapabilityJudge("POST /api/v2/unread/goroutine-channel", (*server).judgeGoroutineChannel)
 	declareCapabilityJudge("POST /api/v2/unread/judge-unfollowed", (*server).judgeTargetRead)
 	declareCapabilityJudge("POST /api/v2/unread/channel-func", (*server).judgeChannelFunc)
+	declareCapabilityJudge("POST /api/v2/unread/applied", (*server).judgeApplied)
 	declareCapabilityJudge("POST /api/v2/unread/param-named", (*server).judgeParamNamed)
 	declareCapabilityJudge("POST /api/v2/unread/param-unnamed", (*server).judgeParamUnnamed)
 	declareCapabilityJudge("POST /api/v2/unread/param-variable", (*server).judgeParamVariable)
