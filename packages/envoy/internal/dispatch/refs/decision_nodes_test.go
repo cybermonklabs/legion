@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // typedVersion is one version of a document as the typed-node pass and the block index read it:
@@ -231,7 +232,7 @@ func TestTheReconcilerMovesNoRowTheTypedPassWrote(t *testing.T) {
 		if err != nil {
 			return graphstore.Uncaused{}, err
 		}
-		_, _, write, err := IndexBlocks(ctx, tx, document.artifact, 1, firstRecord.at, first.markdown, first.blocks, first.located, first.pointers, text.Origins{}, facts)
+		_, _, write, err := IndexBlocks(ctx, tx, versions.HeadForm, document.artifact, 1, firstRecord.at, first.markdown, first.blocks, first.located, first.pointers, text.Origins{}, facts)
 		return write, err
 	}, firstRecord.event)
 	if got := mentionRows(t, database.Pool, document.artifact); got != 1 {
@@ -312,7 +313,7 @@ func TestTheReconcilerMovesNoRowTheTypedPassWrote(t *testing.T) {
 		}
 		// The block index plans the typed-node pass's own facts of the version into its one
 		// write (TypedFacts.indexedFacts), as the reconciler indexes it.
-		_, won, write, err := IndexBlocks(ctx, tx, document.artifact, 2, secondRecord.at, second.markdown, second.blocks, second.located, second.pointers, text.Origins{}, facts)
+		_, won, write, err := IndexBlocks(ctx, tx, versions.HeadForm, document.artifact, 2, secondRecord.at, second.markdown, second.blocks, second.located, second.pointers, text.Origins{}, facts)
 		if err == nil && !won {
 			err = fmt.Errorf("the reconciler lost the revision fence over version 2")
 		}
@@ -360,7 +361,7 @@ func TestAOneWordEditWritesOnlyTheNodesOfTheBlocksItMoved(t *testing.T) {
 			// The typed-node pass's own nodes, as the block index plans them beside its own, and
 			// every node the one write of the index writes.
 			own, _ := facts.indexedFacts(record.at, nil)
-			_, won, write, err := IndexBlocks(ctx, tx, document.artifact, number, record.at, version.markdown, version.blocks, version.located, version.pointers, text.Origins{}, facts)
+			_, won, write, err := IndexBlocks(ctx, tx, versions.HeadForm, document.artifact, number, record.at, version.markdown, version.blocks, version.located, version.pointers, text.Origins{}, facts)
 			if err == nil && !won {
 				err = fmt.Errorf("version %d lost the revision fence", number)
 			}
@@ -443,7 +444,7 @@ func indexWhole(t *testing.T, database *store.Store, document parentDocument, nu
 		if err != nil {
 			return graphstore.Uncaused{}, err
 		}
-		_, won, write, err := IndexBlocks(ctx, tx, document.artifact, number, record.at, version.markdown, version.blocks, version.located, version.pointers, text.Origins{}, facts)
+		_, won, write, err := IndexBlocks(ctx, tx, versions.HeadForm, document.artifact, number, record.at, version.markdown, version.blocks, version.located, version.pointers, text.Origins{}, facts)
 		if err == nil && !won {
 			err = fmt.Errorf("version %d lost the revision fence", number)
 		}
