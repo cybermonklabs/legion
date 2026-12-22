@@ -1157,6 +1157,7 @@ func (e *Engine) stopTree(ctx context.Context, tx pgx.Tx, root record.Issue, sta
 	if plan.kind != retroCloseNone {
 		spared[root.Key] = spareClaim(spared[root.Key], plan.agent)
 	}
+	rootRetros := slices.Clone(spared[root.Key])
 	if rootLeaving {
 		if err := e.endTaskWithLeave(ctx, tx, &root, status); err != nil {
 			return err
