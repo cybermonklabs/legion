@@ -1279,6 +1279,16 @@
       "test": "TestLean_Witnesses_GroupEntryRetirement_serial_unnamed"
     },
     {
+      "name": "Workflow.Witnesses.GroupEntryRetirement.AwaitCause.synthetic_entry",
+      "module": "Cores.Workflow.Witnesses.GroupEntryRetirement",
+      "test": "TestLean_Witnesses_GroupEntryRetirement_await_synthetic_entry"
+    },
+    {
+      "name": "Workflow.Witnesses.GroupEntryRetirement.AwaitCause.await_control",
+      "module": "Cores.Workflow.Witnesses.GroupEntryRetirement",
+      "test": "TestLean_Witnesses_GroupEntryRetirement_await_control"
+    },
+    {
       "name": "Workflow.Witnesses.NoFailedInputs.own_step_runs_again",
       "module": "Cores.Workflow.Witnesses.NoFailedInputs",
       "test": "TestLean_Witnesses_NoFailedInputs_own_step_runs_again"
