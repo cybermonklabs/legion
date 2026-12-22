@@ -56,7 +56,7 @@ func TestRepoRootStaysInsideTheRunfiles(t *testing.T) {
 	}
 	found := func() string {
 		t.Helper()
-		root, err := repoRoot()
+		root, err := RepoRoot()
 		if err != nil {
 			return "error: " + err.Error()
 		}
@@ -68,23 +68,23 @@ func TestRepoRootStaysInsideTheRunfiles(t *testing.T) {
 
 	t.Setenv("TEST_SRCDIR", "")
 	if got := found(); got != top {
-		t.Fatalf("control, TEST_SRCDIR unset: repoRoot = %q, want %q", got, top)
+		t.Fatalf("control, TEST_SRCDIR unset: RepoRoot = %q, want %q", got, top)
 	}
 	t.Setenv("TEST_SRCDIR", runfiles)
 	if got := found(); !strings.HasPrefix(got, "error: ") || !strings.Contains(got, "TEST_SRCDIR "+runfiles) {
-		t.Fatalf("runfiles without a marker: repoRoot = %q, want a refusal naming TEST_SRCDIR %s", got, runfiles)
+		t.Fatalf("runfiles without a marker: RepoRoot = %q, want a refusal naming TEST_SRCDIR %s", got, runfiles)
 	}
 	mainTree := filepath.Join(runfiles, "_main")
 	write(t, filepath.Join(mainTree, ".bazelversion"), "")
 	if got := found(); got != mainTree {
-		t.Fatalf("runfiles with a marker: repoRoot = %q, want %q", got, mainTree)
+		t.Fatalf("runfiles with a marker: RepoRoot = %q, want %q", got, mainTree)
 	}
 
 	tree := filepath.Join(top, "tmp", "legion-models-1", "tree-1")
 	write(t, filepath.Join(tree, ".bazelversion"), "")
 	t.Chdir(mkdir(filepath.Join(tree, "packages", "envoy", "modelreplay", "fixturelock")))
 	if got := found(); got != tree {
-		t.Fatalf("scratch tree outside TEST_SRCDIR %s: repoRoot = %q, want %q", runfiles, got, tree)
+		t.Fatalf("scratch tree outside TEST_SRCDIR %s: RepoRoot = %q, want %q", runfiles, got, tree)
 	}
 }
 
