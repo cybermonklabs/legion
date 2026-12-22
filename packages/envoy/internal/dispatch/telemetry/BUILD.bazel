@@ -94,6 +94,7 @@ CONTAINER_PARTS = {
         "TestTheHistoryCheckFindsACrossKeyPairUntilTheRepair",
     ],
     "telemetry_containers_9_test": [
+        "TestAMergeKeepsTheEarliestDeliveryOfAReview",
         "TestGithubRefusedHourlyGivesTheRowsOfOneInstantWhicheverViewReadsTheClockFirst",
         "TestLegionReaderReadsTheReviewRoundsOfAPublicProjectAlone",
         "TestOneIssuesReviewRoundsReadItsOwnPullRequests",

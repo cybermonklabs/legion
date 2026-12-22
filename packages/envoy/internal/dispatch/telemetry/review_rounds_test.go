@@ -230,10 +230,72 @@ func TestLegionReaderReadsTheReviewRoundsOfAPublicProjectAlone(t *testing.T) {
 	}
 }
 
-// changedReviewView makes the review rounds migration's view again with each old text replaced by
-// its new one, as the schema login; each replacement must change the text, so a control cannot
-// pass because its rule moved. restore makes the view as the migration writes it.
-func changedReviewView(t *testing.T, store *telemetrytest.Store, view string, replacements ...string) (restore func()) {
+// reviewDeliveriesFill is the agent's one-time fill of events.pull_request_reviews from the stored
+// deliveries (REFERENCE.md, "Each issue's review rounds").
+const reviewDeliveriesFill = "INSERT INTO events.pull_request_reviews (repository, number, review_id, action, fact_key, received_at, payload) " +
+	"SELECT repository, number, toUInt64OrZero(JSONExtractString(payload, 'review_id')) AS review_id, action, fact_key, received_at, payload " +
+	"FROM events.github_deliveries WHERE kind = 'review' AND action IN ('submitted', 'dismissed') AND number != 0 AND review_id != 0"
+
+// A merge keeps each review's earliest delivery, whichever was inserted last. Review 602's dismissal
+// is delivered at 13:00 and again at 14:00 (another delivery id, a later insert), and review 600's
+// submission at 13:30 and again at 13:31. Before the merge the table holds two rows of each; after
+// OPTIMIZE ... FINAL it holds one, the earliest (13:00, 13:30), and events.review_rounds still gives
+// 602's dismissal at 13:00. The control is the table made again without its version and filled by
+// the agent's statement, the 13:00 dismissal in one insert and the 14:00 one in a later insert: its
+// merge keeps the last inserted row, and the view then gives 14:00.
+func TestAMergeKeepsTheEarliestDeliveryOfAReview(t *testing.T) {
+	store, _ := reviewRoundsStore(t)
+	again := newTimelineFixture(t)
+	again.reviewOf("d-602-dismissed-again", "2026-12-10T14:00:00Z", 7, 602, "dismissed", "dismissed", "legion-reviewer[bot]", "Dismissed.", headB, "2026-12-10T12:44:00Z")
+	again.send(store)
+	admin := store.Client(telemetrytest.Admin)
+	exec := func(statement string) {
+		t.Helper()
+		if err := admin.Exec(t.Context(), statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	const kept = "SELECT review_id, action, count(), arrayStringConcat(arraySort(groupArray(formatDateTime(received_at, '%H:%i'))), ',') " +
+		"FROM events.pull_request_reviews WHERE review_id IN (600, 602) AND (review_id, action) IN ((600, 'submitted'), (602, 'dismissed')) " +
+		"GROUP BY review_id, action ORDER BY review_id"
+	const dismissed = "SELECT formatDateTime(dismissed_at, '%H:%i') FROM events.review_rounds WHERE project = 'TL' AND issue_key = 'TL-1' AND review_id = 602"
+	if got, want := timelineRows(t, store, kept), "600\tsubmitted\t2\t13:30,13:31\n602\tdismissed\t2\t13:00,14:00"; got != want {
+		t.Fatalf("events.pull_request_reviews before the merge:\n got %s\nwant %s", got, want)
+	}
+	exec("SYSTEM START MERGES events.pull_request_reviews")
+	exec("OPTIMIZE TABLE events.pull_request_reviews FINAL")
+	if got, want := timelineRows(t, store, kept), "600\tsubmitted\t1\t13:30\n602\tdismissed\t1\t13:00"; got != want {
+		t.Errorf("events.pull_request_reviews after OPTIMIZE FINAL:\n got %s\nwant %s", got, want)
+	}
+	if got := timelineRows(t, store, dismissed); got != "13:00" {
+		t.Errorf("events.review_rounds gives review 602's dismissal at %q after the merge, want 13:00", got)
+	}
+	if got := timelineRows(t, store, "SELECT count() FROM events.review_rounds WHERE project = 'TL' AND issue_key = 'TL-1'"); got != "3" {
+		t.Errorf("events.review_rounds gives TL-1 %s rounds after the merge, want 3", got)
+	}
+
+	table := reviewStatement(t, "CREATE TABLE IF NOT EXISTS events.pull_request_reviews (")
+	const engine = "ENGINE = ReplicatedReplacingMergeTree(version)\n"
+	if !strings.Contains(table, engine) {
+		t.Fatalf("control: events.pull_request_reviews' statement holds no %q", engine)
+	}
+	exec("DROP TABLE events.pull_request_reviews SYNC")
+	exec(strings.Replace(table, engine, "ENGINE = ReplicatedReplacingMergeTree\n", 1))
+	exec(reviewDeliveriesFill + " AND received_at < '2026-12-10 14:00:00'")
+	exec(reviewDeliveriesFill + " AND received_at >= '2026-12-10 14:00:00'")
+	exec("OPTIMIZE TABLE events.pull_request_reviews FINAL")
+	if got := timelineRows(t, store, "SELECT count() FROM events.pull_request_reviews WHERE review_id = 602 AND action = 'dismissed'"); got != "1" {
+		t.Fatalf("control: the versionless table holds %s rows of review 602's dismissal after OPTIMIZE FINAL, want 1", got)
+	}
+	if got := timelineRows(t, store, dismissed); got == "13:00" {
+		t.Errorf("control: over a versionless table, events.review_rounds still gives review 602's dismissal at 13:00 after the merge")
+	} else {
+		t.Logf("control: over a versionless table, events.review_rounds gives review 602's dismissal at %s after the merge", got)
+	}
+}
+
+// reviewStatement is the review rounds migration's statement that holds start.
+func reviewStatement(t *testing.T, start string) string {
 	t.Helper()
 	text, err := telemetry.SchemaFiles.ReadFile(reviewRoundsMigration)
 	if err != nil {
@@ -243,11 +305,19 @@ func changedReviewView(t *testing.T, store *telemetrytest.Store, view string, re
 	if err != nil {
 		t.Fatal(err)
 	}
-	index := slices.IndexFunc(statements, func(s string) bool { return strings.Contains(s, "CREATE OR REPLACE VIEW events."+view+"\n") })
+	index := slices.IndexFunc(statements, func(s string) bool { return strings.Contains(s, start) })
 	if index < 0 {
-		t.Fatalf("the review rounds migration holds no view events.%s", view)
+		t.Fatalf("the review rounds migration holds no statement %q", start)
 	}
-	original := statements[index]
+	return statements[index]
+}
+
+// changedReviewView makes the review rounds migration's view again with each old text replaced by
+// its new one, as the schema login; each replacement must change the text, so a control cannot
+// pass because its rule moved. restore makes the view as the migration writes it.
+func changedReviewView(t *testing.T, store *telemetrytest.Store, view string, replacements ...string) (restore func()) {
+	t.Helper()
+	original := reviewStatement(t, "CREATE OR REPLACE VIEW events."+view+"\n")
 	changed := original
 	for i := 0; i+1 < len(replacements); i += 2 {
 		if !strings.Contains(changed, replacements[i]) {

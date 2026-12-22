@@ -1632,7 +1632,7 @@ WHERE kind = 'review' AND action IN ('submitted', 'dismissed') AND number != 0 A
 
 ### events.pull_request_reviews
 
-GitHub's review deliveries of each pull request, filled by `events.pull_request_reviews_mv` from each insert into `events.github_deliveries`: each submission and each dismissal of a review, keyed by the pull request, the review and the action, so a copy of a delivery folds into one row once ClickHouse merges. Each fact is computed once from the payload, which it does not keep. `legion_reader` does not read it.
+GitHub's review deliveries of each pull request, filled by `events.pull_request_reviews_mv` from each insert into `events.github_deliveries`: each submission and each dismissal of a review, keyed by the pull request, the review and the action, so a copy of a delivery folds into one row once ClickHouse merges. The merge keeps the earliest delivery, whichever was inserted last: the row of the greatest `version`, which is greatest for the earliest `received_at`. Each fact is computed once from the payload, which it does not keep. `legion_reader` does not read it.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -1642,6 +1642,7 @@ GitHub's review deliveries of each pull request, filled by `events.pull_request_
 | `action` | `LowCardinality(String)` | `submitted` or `dismissed`. |
 | `fact_key` | `String` | As `events.github_deliveries`. |
 | `received_at` | `DateTime64(3, 'UTC')` | As `events.github_deliveries`: when the listener received it. |
+| `version` | `UInt64` | The bitwise complement of `received_at`'s milliseconds, so a merge, which keeps the row of the greatest version, keeps the earliest delivery. |
 | `payload` | `String` | `EPHEMERAL`: the delivery's payload as an insert gives it. |
 | `reviewer` | `String` | The login of the review's author. |
 | `state` | `LowCardinality(String)` | The review's state, in lower case: `approved`, `changes_requested` or `commented` on a submission, `dismissed` on a dismissal. |
