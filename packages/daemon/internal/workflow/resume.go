@@ -558,10 +558,12 @@ func (e *Engine) startSuspendedOwner(ctx context.Context, tx pgx.Tx, owner suspe
 // request of another task of its plan takes nothing. A release before left such an issue in
 // merging, waiting for the issues beneath it, and so does a merge this process applied before its
 // boot's fact (AwaitBoot); the boot moves it into verifying, whose close
-// waits for those issues as a term (closeMerged; D16, door 4). Each is re-read before its move: a
-// child's close may have moved the merged issues above it. An issue it moves is told close-waits
-// once, at that move. The sweep skips merges recorded as merges into other issues' branches
-// (record.PullRequest.MergedIntoIssueBase), and moves nothing of an issue whose
+// waits for those issues as a term (closeMerged; D16, door 4). So it does for a child held with
+// its task stopped whose merge no move took (closeMerged, takeStoppedMerge), and for a child whose
+// merge into another issue's branch a release before left in merging. Each is re-read before its
+// move: a child's close may have moved the merged issues above it. An issue it moves is told
+// close-waits once, at that move. The sweep skips a root's merge into another issue's branch
+// (ownMergeTakes), and moves nothing of an issue whose
 // merge a pull request of its set still holds (closeMerged). Then it reads again, completes the
 // merge snapshot of each issue in verifying whose snapshot is not complete (record.Merge.Complete)
 // from its merged row (completeSnapshotFromRow), since a release before could enter verifying with
@@ -575,8 +577,9 @@ func (e *Engine) sweepMerged(ctx context.Context, tx pgx.Tx) error {
 	if err != nil {
 		return err
 	}
+	awaits := func(issue record.Issue) bool { return awaitsMerge(issue) || stoppedChild(issue) }
 	for _, listed := range issues {
-		if !awaitsMerge(listed) {
+		if !awaits(listed) {
 			continue
 		}
 		pr, err := e.store.MergeRunPullRequestRow(ctx, tx, listed.Key)
@@ -587,13 +590,13 @@ func (e *Engine) sweepMerged(ctx context.Context, tx pgx.Tx) error {
 			continue
 		}
 		issue, err := e.store.Issue(ctx, tx, listed.Key)
-		if err != nil || issue == nil || !awaitsMerge(*issue) {
+		if err != nil || issue == nil || !awaits(*issue) {
 			if err != nil {
 				return err
 			}
 			continue
 		}
-		if pr.MergedIntoIssueBase {
+		if !ownMergeTakes(*issue, pr) {
 			continue
 		}
 		s, err := pullRequestScope(ctx, e.store, tx, *issue, *pr)

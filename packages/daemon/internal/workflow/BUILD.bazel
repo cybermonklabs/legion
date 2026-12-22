@@ -116,6 +116,7 @@ go_library(
         "//packages/daemon/internal/classify",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/core",
+        "//packages/daemon/internal/core/workflow",
         "//packages/daemon/internal/corerun",
         "//packages/daemon/internal/dispatch",
         "//packages/daemon/internal/experiment",

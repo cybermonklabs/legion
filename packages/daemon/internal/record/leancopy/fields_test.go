@@ -13,13 +13,13 @@ import (
 // of them is the issue's own status, so a person's close of the issue is no input of the judge.
 var copiedFields = []string{"Repo", "Merge", "Merges", "Renames", "Entered", "EnteredGeneration", "Beneath", "OpenChildren",
 	"PullRequests", "Read", "Generation", "Production", "ProductionOn", "Defects", "OpenChange", "NextChangeFollows",
-	"NextChangeFollowsRepo", "Told", "Unmerged"}
+	"NextChangeFollowsRepo", "Told", "Unmerged", "Carried"}
 
 // judgeFields is copiedFields as the judge's Facts names them: Issue.NextChangeFollows and its
 // repository are Rules.Facts' followsNumber and followsRepo.
 var judgeFields = []string{"Repo", "Merge", "Merges", "Renames", "Entered", "EnteredGeneration", "Beneath", "OpenChildren",
 	"PullRequests", "Read", "Generation", "Production", "ProductionOn", "Defects", "OpenChange", "FollowsNumber",
-	"FollowsRepo", "Told", "Unmerged"}
+	"FollowsRepo", "Told", "Unmerged", "Carried"}
 
 // uncopied is each field of typ, in order, that want does not name, and whether its fields are want
 // in order.

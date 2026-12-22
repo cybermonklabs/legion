@@ -1182,13 +1182,13 @@ When merged work awaits verification, Legion sets back an agent session's `done`
 `icebox` or `triage`, even when that session has no claim in the tree. The controller can pause
 verification with `backlog` or `icebox`. The pause keeps the agreed checks, and `todo` resumes
 verification. A controller cannot mark merged work done. The owning architect's `done` on a merged
-child is also set back.
-A child held with its task stopped before its merge does not await its merge, so the merge moves it
-nowhere, and its owning architect's `done` then stands it in `verifying` at that merge, where its
-checks decide its close.
+child is also set back: no actor's `done` stands merged work in `verifying`.
+A child held with its task stopped before its merge takes its merge where its task stands, so the
+merge itself stands it in `verifying` at that merge, where its checks decide its close.
 Where that cannot be done (a next change of it has merged no pull request of its own, another task
 of its plan is not done, a pull request of its set holds the close, or the daemon's boot has still
-to take the running issues' links), the child stays held and the set-back says why.
+to take the running issues' links), the child stays held and its architect is told why; a `done`
+on it is set back and moves nothing.
 `close_root` is refused for a root whose own pull request merged, which closes by its checks.
 Where its architect judges the rest moot, it withdraws each defect with its reason and asks a
 person, whose `done` closes the root.
@@ -1395,9 +1395,11 @@ daemon refuses a backward move of a closed issue. A requirement that the retro f
 the architect of the tree's root, which puts it to you as one decision. A requirement that another
 open child of the same parent carries is pending and goes to no one. If the issue is still open but
 its pull request merged, the retro reports an unmet requirement as a defect with `report_defect`,
-which starts the issue's next change. A pull request that merged into another issue's branch is the
-exception: that issue stays in `merging` until you, or for a child its architect, end it with
-`done`, so its retro sends an unmet requirement to the architect of the tree's root, as after a
+which starts the issue's next change. A child's pull request that merged into another issue's
+branch is its merge too: the child waits in `verifying`, where its close also waits for a merge into
+the default branch that contains that merge commit, which only GitHub's comparison proves. A root's
+pull request that merged into another issue's branch is the exception: the root stays in `merging`
+until you end it with `done`, so its retro sends an unmet requirement to its architect, as after a
 close.
 
 The retro ends with its report, which rates the plan as every retro does, or 24 hours after it

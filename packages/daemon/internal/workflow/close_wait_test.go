@@ -748,6 +748,60 @@ func TestAMemberOfALingeringTreeClosesOnItsChecks(t *testing.T) {
 	}
 }
 
+// A member of a closed tree, its root done and its tree lingering, that its owner held with its
+// task stopped before its first step closes from its own recorded merge and its own checks, and no
+// actor writes done on its merged work: the merge of its own pull request stands it in verifying at
+// that merge, a redelivered merge moves it again nowhere, a read GitHub's clock places before the
+// entry counts for nothing, a read with no pass keeps it waiting, and a read with a current pass
+// closes it once, with child-closed to the architect above it.
+//
+// The fault it catches is a merge that leaves a stopped member held, so its close waits for an
+// actor's done (its control: closeMerged without takeStoppedMerge, under which the member stays
+// held with its task stopped and no read of its checks is queued).
+func TestAMemberOfAClosedTreeClosesOnItsChecks(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, "")
+	until := rig.now.Add(time.Hour)
+	seedAt(t, rig.pool, record.Issue{Key: waitRoot, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: waitRoot, Project: "LEGION",
+		Title: "root", Phase: phase.Done, Generation: waitGeneration, Status: "done", DispatchStatus: "done", Rank: "U", LingerUntil: &until, LastDispatchSeq: 1}, phase.Done)
+	parent := waitRoot
+	seedIssue(t, rig.pool, record.Issue{Key: waitChild, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: waitRoot, Project: "LEGION",
+		Title: waitChild, Parent: &parent, Phase: phase.Held, Hold: &record.Hold{From: phase.Admitted, Reason: record.HoldTaskStopped},
+		Generation: waitGeneration, Status: "todo", DispatchStatus: "todo", Rank: "V", LastDispatchSeq: 1})
+	seedTasks(t, rig.pool, waitChild, waitGeneration, stoppedBeforeItsFirstStep)
+	seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestOpen, Issue: waitChild, Repo: waitRepo, Number: waitChildNumber,
+		Branch: claim.IssueBranch(waitChild), Base: "main", HeadSHA: headTwo, Failing: []string{}})
+
+	rig.mergeChild()
+	rig.stands(waitChild, phase.Verifying, "testing")
+	if got := rig.issue(waitChild).Merge; got.Number != waitChildNumber || got.SHA != waitChildMerge {
+		t.Fatalf("%s's merge snapshot = %+v, want #%d at %s: its own merge", waitChild, got, waitChildNumber, waitChildMerge)
+	}
+	reads := rig.rows(waitChild, "close_read")
+	if reads != 1 {
+		t.Fatalf("close_read rows of %s at its merge = %d, want one", waitChild, reads)
+	}
+	rig.mergeChild()
+	rig.stands(waitChild, phase.Verifying, "testing")
+	if got := rig.statusWrites(waitChild, "testing"); got != 1 {
+		t.Fatalf("%s's testing writes after a redelivered merge = %d, want the one entry's", waitChild, got)
+	}
+
+	rig.fact(intake.CloseChecksRead{Issue: waitChild, Generation: waitGeneration, ReadAt: waitMergedAt.Add(-time.Minute),
+		Answer: new(answerOf(waitChild, nil, passing("c-after", waitChildMerge)))})
+	rig.stands(waitChild, phase.Verifying, "testing")
+	rig.read(waitChild, answerOf(waitChild, nil, noResult("c-after", waitChildMerge)))
+	rig.stands(waitChild, phase.Verifying, "testing")
+	if got := noticesOfKind(t, rig.pool, waitChild, "child-closed"); len(got) != 0 {
+		t.Fatalf("child-closed notices while %s waits = %+v, want none", waitChild, got)
+	}
+	rig.read(waitChild, answerOf(waitChild, nil, passing("c-after", waitChildMerge)))
+	closedOnChecks(t, rig, waitChild)
+	if got := noticesOfKind(t, rig.pool, waitChild, "child-closed"); len(got) != 1 {
+		t.Fatalf("child-closed notices at the close = %+v, want one", got)
+	}
+}
+
 // A child whose production check closed recorded while it stood in verifying has its pod suspended
 // once at its close on its checks: the check's close closed the tester's claim and deleted nothing
 // of the pod, and the close queues the one IssueSuspend. Where its project runs no production
