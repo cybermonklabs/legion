@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // catchUpDelivery is a root architect's catch-up between its queueing and its delivery: the
@@ -46,7 +47,7 @@ func newCatchUpDelivery(t *testing.T) *catchUpDelivery {
 		runner: &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher,
 			supervisor: sup, project: "legion", gatedSteps: config.DesignGateRootIssues.Steps(), now: func() time.Time { return now },
 			engine: workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
-				Clock: func() time.Time { return now }}, quietLogger())}}
+				Clock: func() time.Time { return now }}, quietLogger(), workflowtest.Core), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}}
 }
 
 // write runs one write against the record between the queueing and the delivery.
@@ -582,7 +583,7 @@ func TestACatchUpWhoseFirstAnswerIsLostKeepsTheKeptApprovalItsStoredForwardWithh
 	w.runner.notices = listener
 
 	leased, queued := leaseCatchUp(t, w.pool, w.records, "LEGION-1", w.now)
-	_, key := queued.Published(leased.ID)
+	key := queued.PublishKey(leased)
 	lost := w.runner.notice(ctx, leased, queued)
 	if lost == nil {
 		t.Fatal("the delivery whose answer was lost finished, want it to fail so that the row retries")

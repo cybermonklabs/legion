@@ -4,10 +4,8 @@
 package natsauth
 
 import (
-	"errors"
 	"fmt"
 	"log/slog"
-	"net"
 	"regexp"
 	"slices"
 	"strings"
@@ -18,9 +16,9 @@ import (
 
 	"github.com/sjawhar/envoy/natsconn"
 	"github.com/sjawhar/envoy/natsurl"
-	"github.com/sjawhar/envoy/tlsalert"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 )
 
 // SeedFileKey is the configuration key naming the seed's file, in `legion.yaml` and the operator's
@@ -162,16 +160,23 @@ func (s seedSource) seed() (string, error) {
 // ConnectService opens does, because the daemon dials NATS through these two alone and both dial
 // the one way (dial): the pings are this package's, not a caller's to pass.
 //
+// Every connection it opens also keeps no reconnect buffer (nats.ReconnectBufSize(-1)): a publish
+// made while the connection is cut fails at once, where nats.go's default would hold it and send
+// it on the new connection. Each daemon connection creates or updates consumers of the daemon's
+// family, and a create that a guard passed before a cut must not reach the server after a hold's
+// release on its own, unchecked. An acknowledgement made while cut fails too and is logged; its
+// message is delivered again, which the daemon applies once.
+//
 // name is what the connection calls itself to the server, and it is a parameter rather than an
 // option because an option can be forgotten and an unnamed connection is one nobody can place:
 // an operator reading /connz on the Envoy NATS sees which process holds each connection, and a
 // test fixture reporting a connection a test left open can say which client it was. The daemon
 // names its build after its name (ConnectionName). It is appended after the caller's own options,
-// beside detectSilentCuts, so a caller's own nats.Name does not win here. A server URL whose
-// userinfo cannot be read as userinfo is refused naming it by its position in urls alone
-// (unreadableURL), before any dial. A connect that fails prints as its class alone
-// (natsconn.ConnectionError), never nats.go's text, which names the server it failed at by its host
-// and port; errors.Is and errors.As still read the error beneath it.
+// beside detectSilentCuts and the empty reconnect buffer, so a caller's own nats.Name or buffer
+// does not win here. A server URL whose userinfo cannot be read as userinfo is refused naming it
+// by its position in urls alone (unreadableURL), before any dial. A connect that fails prints as
+// its class alone (natsconn.ConnectionError), never nats.go's text, which names the server it
+// failed at by its host and port; errors.Is and errors.As still read the error beneath it.
 //
 // It leaves nats.go's IgnoreAuthErrorAbort at its default, so a connection with a seed, or with no
 // credential, that the server refuses the same way twice while reconnecting closes: that refusal
@@ -197,11 +202,12 @@ func Connect(urls []string, seed string, name string, options ...nats.Option) (*
 
 // dial is the dial Connect and ConnectService share, once each has refused what it refuses and
 // added its credential to options: urls joined with commas, the server list nats.go reads, with
-// options and then detectSilentCuts and nats.Name(name), last, so these pings and this name hold
-// whatever the options before them set. A connect that fails prints as its class alone
-// (natsconn.ConnectionError).
+// options and then the options every daemon connection carries, so neither function can drop one:
+// detectSilentCuts, no reconnect buffer (nats.ReconnectBufSize(-1), Connect) and nats.Name(name),
+// last, so these pings, this buffer and this name hold whatever the options before them set. A
+// connect that fails prints as its class alone (natsconn.ConnectionError).
 func dial(urls []string, name string, options []nats.Option) (*nats.Conn, error) {
-	options = append(options, detectSilentCuts, nats.Name(name))
+	options = append(options, detectSilentCuts, nats.ReconnectBufSize(-1), nats.Name(name))
 	conn, err := nats.Connect(strings.Join(urls, ","), options...)
 	if err != nil {
 		return nil, natsconn.ConnectionError(err)
@@ -306,7 +312,7 @@ func LogEvents(log *slog.Logger) nats.Option {
 		// Connect has set the servers by the time an option runs (nats.Connect).
 		servers := slices.Clone(o.Servers)
 		o.AsyncErrorCB = func(_ *nats.Conn, sub *nats.Subscription, err error) {
-			if !errors.Is(err, nats.ErrPermissionViolation) {
+			if fault.NATS(fault.NATSAsync, err).Class != fault.Permanent {
 				subject := ""
 				if sub != nil {
 					subject = sub.Subject
@@ -361,38 +367,15 @@ func WithLastError(err error, conn *nats.Conn) error {
 	return err
 }
 
-// Unreachable reports whether err means NATS is not reachable yet, as against a misconfiguration
-// — a permission or an authorization violation the server itself refuses, a TLS alert, on the
-// handshake or on a later record (tlsalert.In: a server that demands a client certificate, say, or
-// speaks no TLS version this client does), or a malformed seed (userKey, before any dial is
-// attempted) — that no wait fixes. The alert is read before the dial's shape because crypto/tls
-// returns it as a *net.OpError too, which would otherwise read as a NATS not up yet and be waited
-// out forever.
-// Matched by concrete, named shapes only, never the net.Error interface: two unrelated
-// standard library types satisfy that interface without being network failures at all —
-// context.DeadlineExceeded and *url.Error — so a caller must never classify by the interface
-// alone. A permission violation reports its cause asynchronously and never closes the
-// connection, so the blocked call's own synchronous error is a bare context.DeadlineExceeded with
-// no sign of it, until a caller folds the connection's own LastError in first
-// (natsauth.WithLastError) — the errors.Is check above is what then recognizes it by name. A
-// bare context.DeadlineExceeded with nothing joined is refused by the same default a genuinely
-// unanswered call takes (a clustered JetStream that is itself unavailable, say): this package has
-// no way to tell that shape from an unjoined permission violation, so both are refused rather
-// than waited on.
-// It knows nothing of the credential, so an authorization violation is a misconfiguration here
-// whatever was presented, as it is for a seed and for no credential; the start's wait with the
-// daemon's service token waits one out (Credential.WaitsOut, Refused), since the NATS auth service
-// refuses a token while it cannot read the key set of the token's issuer, and the server answers
-// that refusal as it answers every other.
+// Unreachable reports whether the NATS connection policy recognizes a fault
+// that can clear by waiting. Join the connection's last error first when
+// available (WithLastError). A cut connection is such a fault: a request made
+// while it is cut fails at once with nats.ErrReconnectBufExceeded, since every
+// daemon connection keeps no reconnect buffer (Connect), and a read of the
+// server's version made while it is cut answers natsversion.ErrNotConnected at
+// its deadline; the boot waits each cut out as it waits out a server not up yet.
 func Unreachable(err error) bool {
-	if errors.Is(err, nats.ErrPermissionViolation) || errors.Is(err, nats.ErrAuthorization) || tlsalert.In(err) {
-		return false
-	}
-	if errors.Is(err, nats.ErrNoServers) {
-		return true
-	}
-	var opErr *net.OpError
-	return errors.As(err, &opErr)
+	return fault.NATS(fault.NATSConnect, err).RecognizedTransient()
 }
 
 // PublicKey is the public key of the nkey user seed is the seed of, a seed Seed answered: what a

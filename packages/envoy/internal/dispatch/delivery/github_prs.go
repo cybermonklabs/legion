@@ -190,9 +190,12 @@ func fetchPullRequestPayload(ctx context.Context, waits pageClock, client *githu
 		return pullRequestPayload{}, fmt.Errorf("fetch %s/%s PR #%d: %w", owner, repo, number, err)
 	}
 	if status == http.StatusNotFound || status == http.StatusGone {
-		return pullRequestPayload{}, fmt.Errorf("fetch %s/%s PR #%d: %w (status %d)", owner, repo, number, ErrPullRequestNotFound, status)
+		return pullRequestPayload{}, fmt.Errorf("fetch %s/%s PR #%d: %w: %w", owner, repo, number, ErrPullRequestNotFound, &githubapp.StatusError{Status: status, Body: string(body)})
 	}
 	if err := githubapp.CheckRepositoryResponse(status, header, body, owner+"/"+repo, pullPath); err != nil {
+		if errors.Is(err, githubapp.ErrRepositoryUnreadable) {
+			err = fmt.Errorf("%w: %w", err, &githubapp.StatusError{Status: status, Body: string(body)})
+		}
 		return pullRequestPayload{}, fmt.Errorf("fetch %s/%s PR #%d: %w", owner, repo, number, err)
 	}
 	var payload pullRequestPayload
@@ -209,16 +212,17 @@ const commitPullPages = 10
 
 // fetchCommitPullPayloads is every pull request GitHub associates with one commit
 // (`GET /repos/{owner}/{repo}/commits/{sha}/pulls`), every page GitHub's Link names up to
-// commitPullPages, each page through pageRetry's bounded retry under a token of its own,
-// decoded as the same pullRequestPayload the single-pull-request read answers, so both of the head
-// row's GitHub readers build it from one type. Dispatch reads this when a result names a commit
-// that is the head of no pull request it has an event for, so a pull request opened while Dispatch
-// was not listening is known at once.
+// commitPullPages, each page through pageRetry's bounded retry under a token of its own and read
+// within githubapp.CommitPullRequestsResponseLimit, decoded as the same pullRequestPayload the
+// single-pull-request read answers, so both of the head row's GitHub readers build it from one
+// type. Dispatch reads this when a result names a commit that is the head of no pull request it has
+// an event for, so a pull request opened while Dispatch was not listening is known at once.
 //
 // A commit the repository does not have answers an empty list, as GitHub's own 422 for it
 // does. Every other answer is githubapp.CheckRepositoryResponse's, so a 403 or 404 is
 // githubapp.ErrRepositoryUnreadable, which the results read takes as unknown, never as a
-// commit it placed elsewhere.
+// commit it placed elsewhere. A page past the bound is a *githubapp.ResponseTooLargeError and
+// answers no pull request, so the results read takes it as a failed read too.
 func fetchCommitPullPayloads(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo, sha string) ([]pullRequestPayload, error) {
 	var payloads []pullRequestPayload
 	err := client.ListCommitPullRequests(ctx, owner, repo, sha, commitPullPages, pageRetry(waits), func(body []byte) error {

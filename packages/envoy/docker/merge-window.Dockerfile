@@ -9,6 +9,17 @@
 # (//packages/envoy:merge_window_image) holds each of them in its data, so a change to any of them
 # runs it.
 
+# The modules go-licenses links (tools/pinned/go-licenses), in the form a GOPROXY serves, which the
+# go-licenses build below reads before any other source. This file leaves the stage empty, so a
+# build that names no context of this name reads them from GOPROXY's sources, as the release's
+# build does. The image target names the declared tree (@go_module_proxy_go_licenses, MODULE.bazel)
+# and GOPROXY=off, so its build reads no module proxy. What keeps every build off the checksum
+# database is go.sum: each go command here runs in readonly mode, and the go.sum of each module it
+# builds holds every module it reads, so go checks each against go.sum and asks sum.golang.org
+# nothing (a module go.sum lacked would fail the build, not be looked up). The image target also
+# passes GOSUMDB=off, so no later go command in its build can ask.
+FROM scratch AS go-licenses-modules
+
 # Go version must match go.mod.
 # ghcr.io/cybermonklabs/legion/ci, the copy of golang:1.27.3-alpine (.github/ci-images.yaml)
 FROM ghcr.io/cybermonklabs/legion/ci@sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb AS build
@@ -16,15 +27,23 @@ FROM ghcr.io/cybermonklabs/legion/ci@sha256:d200d2dd76b03a99b52651fd1325aff7dcd3
 WORKDIR /src
 
 # As docker/Dockerfile's build stage: a `|` falls through to the next source after any error, and
-# go.sum holds each module's hash either way.
-ENV GOPROXY=https://proxy.golang.org|direct
+# go.sum holds each module's hash either way. Build arguments, which the image target sets to off;
+# GOSUMDB has no default here, so the release's build keeps Go's.
+ARG GOPROXY=https://proxy.golang.org|direct
+ARG GOSUMDB
 
-# The direct fallback uses Git, which the Alpine Go image does not include.
-RUN apk add --no-cache git
+# The direct fallback uses Git, which the Alpine Go image does not include. A build whose GOPROXY
+# names no direct source fetches nothing with Git, so it installs none.
+RUN case "$GOPROXY" in *direct*) apk add --no-cache git ;; esac
 
-# go-licenses (pinned in go-third-party-notices.sh) in a layer of its own, before any source.
+# go-licenses (built from tools/pinned/go-licenses, whose go.mod and go.sum
+# go-third-party-notices.sh finds at /usr/local/tools/pinned/go-licenses) in a layer of its own,
+# before any source. A `,` after the go-licenses-modules tree falls through to GOPROXY only for a
+# file the tree lacks.
 COPY scripts/go-third-party-notices.sh scripts/assemble-third-party-notices.sh /usr/local/bin/
-RUN go-third-party-notices.sh --install
+COPY tools/pinned/go-licenses/go.mod tools/pinned/go-licenses/go.sum /usr/local/tools/pinned/go-licenses/
+RUN --mount=type=bind,from=go-licenses-modules,target=/go-licenses-modules \
+    GOPROXY="file:///go-licenses-modules,$GOPROXY" go-third-party-notices.sh --install
 
 # The packages the worker compiles, and nothing else of the module: the command, the conflict
 # method and the log handler, each importing the standard library alone.

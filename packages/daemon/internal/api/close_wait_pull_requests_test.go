@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -98,7 +99,7 @@ func TestTheCloseWaitNamesEachPullRequestThatHoldsItFromTheEntryOn(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Transact(ctx, st.Pool(), func(_ context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), st.Pool(), func(_ context.Context, tx pgx.Tx) error {
 		if _, err := recordtest.SeedAt(ctx, tx, records, record.Issue{Key: waiting, Tree: waiting, Project: pullRequestsProject, Title: waiting, Phase: phase.Verifying,
 			Generation: 1, Status: "testing", Rank: "A", HandedOver: true, LastDispatchSeq: 1, Repo: "acme/widgets", DefaultBranch: "main",
 			GitHubRepo: "acme/widgets", CloseWait: wait, CloseWaitSince: &merged}, phase.Verifying); err != nil {
@@ -110,7 +111,7 @@ func TestTheCloseWaitNamesEachPullRequestThatHoldsItFromTheEntryOn(t *testing.T)
 		t.Fatalf("record the issue: %v", err)
 	}
 
-	handler := api.NewServer("127.0.0.1", 8437, api.Options{State: pullRequestsState{}, StateTransactions: st.Pool()}).Handler
+	handler := api.NewServer("127.0.0.1", 8437, api.Options{State: pullRequestsState{}, StateTransactions: st.Pool(), OperatorToken: pullRequestsOperator}).Handler
 	since := merged.Format(time.RFC3339)
 	heldSince := held.Format(time.RFC3339)
 	for _, tc := range []struct {

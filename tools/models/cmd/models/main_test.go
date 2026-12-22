@@ -10,11 +10,14 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 
 	"github.com/sjawhar/legion/tools/models/internal/manifest"
+	"github.com/sjawhar/legion/tools/models/internal/runner"
 	"github.com/sjawhar/legion/tools/models/internal/selection"
 )
 
@@ -37,6 +40,17 @@ func TestMissingGitIsAPrerequisiteError(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("PATH", root)
 	command(t, root, []string{"validate"}, 1, "", "models: missing prerequisite: git is not on PATH\n")
+}
+
+// cpus prints the count run gives each fuzz target as its workers and its GOMAXPROCS, which a
+// script that fuzzes by hand passes on (packages/envoy/scripts/airlock-check.sh). The count is set
+// to one Go's own count never gives, so a cpus that printed that count fails on any box.
+func TestCPUsPrintsTheRunnersCount(t *testing.T) {
+	previous := runner.CPUs
+	runner.CPUs = max(runtime.NumCPU(), runtime.GOMAXPROCS(0)) + 3
+	t.Cleanup(func() { runner.CPUs = previous })
+	command(t, t.TempDir(), []string{"cpus"}, 0, strconv.Itoa(runner.CPUs)+"\n", "")
+	command(t, t.TempDir(), []string{"cpus", "extra"}, 2, "", "models: unknown command \"extra\" for \"models cpus\"\n")
 }
 
 func TestToolsRefusesGroupWritableDirectory(t *testing.T) {

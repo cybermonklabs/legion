@@ -73,7 +73,7 @@ func strandedReleaseWakes(ctx context.Context, st *store.Store, tx pgx.Tx, proje
 // the boot's account of its claims, and no step after it depends on it. A read the daemon's stop
 // cancels is not a failure and logs nothing; one that outlives strandedReportTimeout is. project is
 // the configured project the line names, as `legion daemon started` does; projectToken selects the
-// project's claims (store.Store.EveryClaimOfProjectTx); steps are the design-gate steps the
+// project's claims; steps are the design-gate steps the
 // deployment gates; clock is the daemon's one clock, which the wakes' stuck clocks are judged
 // against.
 func reportStranded(ctx context.Context, st *store.Store, records record.Store, project, projectToken string, steps []record.DesignStep, clock func() time.Time, log *slog.Logger) {
@@ -97,18 +97,18 @@ func reportStranded(ctx context.Context, st *store.Store, records record.Store, 
 }
 
 // readStranded is the claims nothing will wake (workflow.Stranded), judged as the state route
-// judges them (its strandedClaims): every claim of projectToken and the released pods' wakes
+// judges them (its strandedClaims): the shown claims of projectToken and the released pods' wakes
 // (strandedReleaseWakes), read in one repeatable-read snapshot of their own, at clock's now. The
 // arguments are reportStranded's. The pause rig's checks read it in place of the whole state when
 // stranded claims are all they need (pauseDaemonRig.strandedClaims).
 func readStranded(ctx context.Context, st *store.Store, records record.Store, project, projectToken string, steps []record.DesignStep, clock func() time.Time) ([]supervise.Claim, error) {
 	var stranded []supervise.Claim
 	err := store.TransactWith(ctx, st.Pool(), pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		claims, err := st.EveryClaimOfProjectTx(ctx, tx, projectToken)
+		now := clock().UTC()
+		claims, err := st.ShownClaimsTx(ctx, tx, projectToken, project, now)
 		if err != nil {
 			return err
 		}
-		now := clock().UTC()
 		resumes, err := strandedReleaseWakes(ctx, st, tx, projectToken, claims, now)
 		if err != nil {
 			return err

@@ -60,7 +60,7 @@ func newReconnectWaitFixture(t *testing.T, name string) *reconnectWaitFixture {
 	if err != nil {
 		t.Fatalf("subscribe: %v", err)
 	}
-	if err := subscriber.Flush(); err != nil {
+	if err := subscriber.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the subscription: %v", err)
 	}
 	f.envelope = contracts.Envelope{
@@ -106,7 +106,7 @@ func (f *reconnectWaitFixture) awaitAnswer(t *testing.T, answer <-chan error) er
 // is the marker only when that publish sent nothing.
 func (f *reconnectWaitFixture) requireNothingReceived(t *testing.T, what string, publishErr error) {
 	t.Helper()
-	if err := f.client.Conn.Flush(); err != nil {
+	if err := f.client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the publisher's connection: %v", err)
 	}
 	marker := "the marker published after " + what

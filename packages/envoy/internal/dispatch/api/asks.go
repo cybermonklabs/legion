@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -548,7 +549,7 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 	// The person this credential acts for, where it holds the `person` scope, resolved here and
 	// not at the author check below: resolving a credential reads the store, and the pool
 	// refuses a second connection inside the transaction the next line opens
-	// (store.ErrNestedAcquire). It is nil for every credential that is nobody's person.
+	// (poolguard.ErrNestedAcquire). It is nil for every credential that is nobody's person.
 	var asThePerson *model.Actor
 	if s.callerHoldsScope(r, model.ScopePerson) {
 		person, held := s.actingPerson(w, r)
@@ -682,7 +683,7 @@ func (wording askWording) applyTo(ask model.Ask) model.Ask {
 
 // writeAskEdit writes wording into the open ask as actor's edit, in tx, whose document context
 // is ctx and whose writes queue on ledger (docs.API.Join): the edit route's one path (rewordAsk),
-// which a Rewrite takes too (applyAskRewrite, rewriteDecisionBlock). The caller has taken the
+// which a Rewrite takes too (writeRunRewrite, rewriteDecisionBlock). The caller has taken the
 // ask's owner's lock, read the ask under it and checked the wording's bounds. A block ask's
 // `:::ask` block is written first and the row takes what
 // the block parses back to, so the document's next version holds the wording; the row, the ask's
@@ -824,9 +825,9 @@ func blockArtifactOf(ask model.Ask) (string, error) {
 // askDocument is the document a write of an ask would write, read beside the ask in the
 // statement readAskForTransition sends: a block ask's document is the one holding its block, and
 // an approval request's the one it asks approval of. It holds whether the row is there, its slug
-// and name, and its deleted mark. The read runs in the writer's transaction, which holds the ask's
-// owner's lock: a block ask's owner is its block document's owner (createAskBlock), and the delete
-// and the restore take that lock too, so the mark read is the mark as it stands.
+// and name, and the deleted mark an earlier build's delete left. The read runs in the writer's
+// transaction, which holds the ask's owner's lock: a block ask's owner is its block document's
+// owner (createAskBlock). No route of this build writes or clears the mark.
 type askDocument struct {
 	found      bool
 	slug, name *string
@@ -953,12 +954,18 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 		since = &value
 	}
 
+	credential, err := s.requestCredentialArgument(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+
 	// At a cut the answer stands at the cut: as_of is the cut, and each ask's age counts from it
 	// (decision 12 of INFRA-4620's plan).
-	clock, args := `statement_timestamp()`, []any{sessionID, since, project}
+	clock, args := `statement_timestamp()`, []any{sessionID, since, project, credential}
 	cut, atCut := asof.CutFrom(r.Context())
 	if atCut {
-		clock, args = `$4::timestamptz`, append(args, cut.Time())
+		clock, args = `$5::timestamptz`, append(args, cut.Time())
 	}
 	var asOf time.Time
 	var openedSince bool
@@ -967,16 +974,16 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 	// every ask of the scope, which at a cut includes the asks shadow's search vector, about
 	// 0.7 ms an ask on a copy of production's event log. node_kind is among them because the
 	// open test reads the ask's node where its row names one (askOpenOf).
-	err := s.deps.Store.Pool.QueryRow(r.Context(), `
-		with recursive mine as (
+	err = s.deps.Store.Pool.QueryRow(r.Context(), `
+		with recursive ask_visibility as materialized (select `+access.ResolveArgumentSQL("$4")+` as arg), mine as (
 			select a.id, a.issue_key, a.artifact_id, a.question, a.kind, a.urgency, a.state, a.created_at,
 				a.approval, a.asked_of, a.handed_back_reply_id, a.node_kind
 			from asks a
 			left join issues i on i.key = a.issue_key
 			left join artifacts ar on ar.id = a.artifact_id
-			where
-				($1 <> '' and a.author->>'kind' = 'session' and a.author->>'id' = $1)
-				or ($3 <> '' and coalesce(i.project_key, ar.project_key) = $3)
+			where `+askProjectVisible(inboxViewer)+`
+				and (($1 <> '' and a.author->>'kind' = 'session' and a.author->>'id' = $1)
+				or ($3 <> '' and `+askOwnerProject+` = $3))
 		), subjects as (
 			-- The issues of the scope's asks that are open as the listing below tests it, by their
 			-- row and their node (askOpenOf), which the priority walk climbs from once for the
@@ -1387,8 +1394,12 @@ func (s *server) loadAskAnswers(ctx context.Context, q queryer, askID string) ([
 }
 
 // loadAsk reads one ask for a response: unlike readAskForTransition, which feeds the
-// ask.* event payloads, it carries WaitingOn for an open ask.
+// ask.* event payloads, it carries WaitingOn for an open ask. An ask its request's caller does not
+// read (hidesID) answers pgx.ErrNoRows, as an id no ask has, reading nothing.
 func (s *server) loadAsk(ctx context.Context, q queryer, id string) (model.Ask, error) {
+	if hidesID(ctx, id) {
+		return model.Ask{}, pgx.ErrNoRows
+	}
 	var openedEventID *int64
 	ask, _, err := scanAskRead(q.QueryRow(ctx, `
 		select `+askReadColumns+`, `+events.AskOpenedEventIDSQL(ctx)+`

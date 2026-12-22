@@ -3,10 +3,9 @@
 # median and a 95th percentile, read from the merged report's passing results alone.
 #
 # Who runs it: the step "Reading four, the row durations" of
-# .github/workflows/dispatch-browser.yaml's merge job;
-# .github/ci-notes/dispatch-browser.md#what-reading-four-measures-and-which-rows-it-reads says
-# which results the reading takes and why a failed or a skipped row is none of them. It takes no
-# argument: it reads
+# .github/workflows/dispatch-browser.yaml's merge job. It reads passing results alone: a failed
+# row's duration is the time it took to fail or to reach its timeout, which says nothing about
+# what the row costs, and a skipped row's is no run. It takes no argument: it reads
 # $RUNNER_TEMP/report.json, the report the merge step wrote, writes $RUNNER_TEMP/durations.txt,
 # one line per passing result, and adds its table to $GITHUB_STEP_SUMMARY. A run with no merged
 # report is a warning and exit 0 here, reading one having already said why there is none.
@@ -38,7 +37,7 @@ jq -r '[.. | objects | select(has("specs")) | .specs[] | .tests[]] | .[]
 for class in stubbed real-stack; do
   # The nearest-rank percentile of the sorted durations, which is the reading the
   # per-test budget's own jq takes, and three zeroes where the lane ran no row of
-  # that class - the pull-request lane before a row moved, or a shard that drew none.
+  # that class.
   stats=$(awk -v want="$class" '$1 == want { print $2 }' "$RUNNER_TEMP/durations.txt" |
     sort -n |
     awk '{ d[NR] = $1 } END { if (NR == 0) { print 0, 0, 0 } else {

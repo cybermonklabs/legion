@@ -1,4 +1,5 @@
 -- pgmigrate:non-transactional
+-- replaces: 20261207080200_issues_in_flight_projects.up.sql sha256:b388925b248acabce626acda701a5e6362de2d37c42b62f40cb7ac5aee7d2aca
 -- 20261207080200_issues_in_flight_projects.up.sql
 --
 -- The partial index of the open issues in flight (closed_at is null and a status of
@@ -45,5 +46,10 @@
 -- drops with DROP INDEX CONCURRENTLY and builds again on its next attempt or boot. The release
 -- before this one writes the same conditions, so while it still serves its planner proves this
 -- predicate as it proved issues_in_flight's.
+--
+-- The concurrent drop's locks and retry are owned by
+-- 20261207080201_drop_issues_in_flight.up.sql.
+-- replaces: 20261207080200_issues_in_flight_projects.up.sql sha256:d305dd5a8e41f762aab3a998d52d495fcc10cb8630482e74239132607b389bf1
+
 create index concurrently if not exists issues_in_flight_projects on issues (key) include (project_key)
     where closed_at is null and status in ('in_progress', 'testing', 'needs_review', 'retro');

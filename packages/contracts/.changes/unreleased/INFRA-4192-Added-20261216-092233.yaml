@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  The Dispatch v2 OpenAPI document gains `GET /api/v2/access/projects/{key}/repositories`, which
+  no `/api/v1` path serves: a `ProjectRepositories`, the project's key and each repository its
+  issues and their pull requests resolve to, as `owner/name` in lower case, sorted and never null.
+  Only a verified service-account token whose subject `DISPATCH_PROJECT_REPOSITORY_READERS` lists
+  may read it. Every other caller gets the new v2 code `PROJECT_REPOSITORY_READER_REQUIRED` (403),
+  which the path's description names and the document's codes list.
+time: 2026-12-16T09:22:33Z
+custom:
+  Issue: INFRA-4192

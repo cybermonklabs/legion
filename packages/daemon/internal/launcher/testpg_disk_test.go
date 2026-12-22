@@ -232,7 +232,7 @@ func (r *pgDiskRig) superuserSocket() []string {
 const madeSQL = `select coalesce(string_agg(datname, ' ' order by datname), '') from pg_database where datname like 'tpg\_%'`
 
 // makeDatabases makes each database through the DSN, as a test harness does, with JIT off as every
-// database a test makes (testdb.WithoutJIT, docs/testing.md, "A database a Go test creates").
+// database a test makes (testdb.WithoutJIT, docs/testing/a-database-a-go-test-creates.md, "A database a Go test creates").
 func (r *pgDiskRig) makeDatabases(t *testing.T, names ...string) {
 	t.Helper()
 	for _, name := range names {

@@ -2,13 +2,12 @@ package store
 
 import (
 	"context"
-	"errors"
 	"io/fs"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // TestDeliveryRankMigrationsKeepOldWriters checks the actual migration statements on a bloated
@@ -74,11 +73,10 @@ func TestDeliveryRankMigrationsKeepOldWriters(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = blocked.Exec(ctx, string(trigger))
-	var pgerr *pgconn.PgError
-	if !errors.As(err, &pgerr) || pgerr.Code != "55P03" {
-		t.Fatalf("issue trigger migration while the old writer holds issues = %v, want lock timeout 55P03", err)
+	if !ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+		t.Fatalf("issue trigger migration while the old writer holds issues = %v, want lock timeout SQLSTATE %s", err, pgerrcode.LockNotAvailable)
 	}
-	t.Logf("an open old writer made the issue trigger migration return PostgreSQL %s at its lock timeout", pgerr.Code)
+	t.Logf("an open old writer made the issue trigger migration return PostgreSQL %s at its lock timeout", pgerrcode.LockNotAvailable)
 	if err := blocked.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}

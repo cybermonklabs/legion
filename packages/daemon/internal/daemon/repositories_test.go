@@ -967,6 +967,41 @@ func TestEveryReaderOfARepositoryTakesItsAnswerFromOneLookup(t *testing.T) {
 	}
 }
 
+// Under github_apps.one_app_for_both_roles both roles are the one App, which has one installation
+// covering a repository whichever role works there, so a preparation reads it once, as the
+// implement App's, and answers both roles from that read: installed for both where the App is
+// installed, not installed for both where it is not. With two Apps it reads each App's.
+func TestOneAppForBothRolesReadsARepositorysInstallationOnce(t *testing.T) {
+	t.Parallel()
+	installed := appInstallation{answered: true, installed: true}
+	missing := appInstallation{answered: true}
+	for _, tc := range []struct {
+		name    string
+		oneApp  bool
+		missing bool
+		asks    []string
+		want    appInstallations
+	}{
+		{name: "two Apps", asks: []string{"implement acme/widgets", "review acme/widgets"}, want: appInstallations{installed, installed}},
+		{name: "one App, installed", oneApp: true, asks: []string{"implement acme/widgets"}, want: appInstallations{installed, installed}},
+		{name: "one App, not installed", oneApp: true, missing: true, asks: []string{"implement acme/widgets"}, want: appInstallations{missing, missing}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			installs := &installations{}
+			installs.setMissing(tc.missing, "implement acme/widgets")
+			w := &workflowRuntime{installs: installs, oneApp: tc.oneApp, repositories: newRepositories("LEGION", ghrepo.Renames{}), log: quietLogger()}
+			apps, unread := w.readInstallations(context.Background(), ghrepo.MustParse("acme/widgets"))
+			if apps != tc.want || unread != "" {
+				t.Errorf("readInstallations = %+v, %q; want %+v and every read answered", apps, unread, tc.want)
+			}
+			if got := installs.asks(); !slices.Equal(got, tc.asks) {
+				t.Errorf("the preparation asked GitHub %q, want %q", got, tc.asks)
+			}
+		})
+	}
+}
+
 // An unlabelled todo issue under a parent of another project is the top of a tree of its own, which
 // only its own legion label hands to Legion: admission records nothing of it, so its event is no
 // admission event (intake.DispatchIssue.AdmissionBound), and its preparation reads GitHub for

@@ -1,5 +1,15 @@
-load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
+
+# The tests that need a group of the process other than its own (otherGroup): two give an entry
+# that group, and TestSameOwnerAsksForWhatTheProcessMayGive reads what print asks to give it.
+# spec-check_groups_test runs them.
+# keep
+OTHER_GROUP = [
+    "TestPrintKeepsTheModeAndTheOwnerOfEachFile",
+    "TestSameOwnerAsksForWhatTheProcessMayGive",
+    "TestWriteDirChangesAllOrNone",
+]
 
 go_library(
     name = "spec-check_lib",
@@ -101,17 +111,35 @@ go_test(
         "state_refusal_test.go",
         "state_test.go",
     ],
+    # Every test but OTHER_GROUP's, which spec-check_groups_test runs.
+    args = [
+        "-test.skip",
+        anchored(OTHER_GROUP),
+    ],  # keep
     data = glob(["testdata/**"]) + [
+        ":spec-check",  # keep
         "//packages/envoy:.changes/unreleased/pr4183-Added-20261116-091606.yaml",  # keep
         "//packages/envoy/internal/dispatch/specgraph:files_testdata_all",  # keep
     ],
     deadline = 600,  # keep
     embed = [":spec-check_lib"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
+    # Its tests run the command Bazel built (cmdtest's ENVOY_TEST_BINARIES), the runner's git
+    # (LEGION_RUNNER_TOOLS), and the declared go with its module proxy, which they and the command
+    # (go list, go test) run over copies of specgraph's fixture module. They read the fixtures in the
+    # tree of the files declared here (source_tree, testcheckout): the runfiles hold links, which
+    # the importer passes over as no spec file. So they run in the sandbox and Bazel can reuse their
+    # result.
+    env = {"ENVOY_TEST_BINARIES": json.encode({
+        "command": "spec-check",
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath :spec-check)",
+        }],
+    })},  # keep
+    tags = ["x86_64"],  # keep
+    tools = [
+        "go",
+        "source_tree",
     ],  # keep
     deps = [
         "//packages/envoy/internal/cmdtest",
@@ -157,6 +185,27 @@ go_test(
         ],
         "//conditions:default": [],
     }),
+)
+
+# OTHER_GROUP, outside the sandbox: each test needs one of the process's groups other than its own,
+# and linux-sandbox maps the runner's own group alone into its user namespace, where every other
+# group reads as the overflow group 65534, whose chown the kernel refuses (EINVAL). So they run on
+# the runner's groups, which no input of a key holds, and the part is external. They call print
+# and writeDir in the process and read only temporary directories, so it names no tool and no
+# built command (env).
+# keep
+go_test_part(
+    name = "spec-check_groups_test",
+    of = "spec-check_test",
+    args = [
+        "-test.run",
+        anchored(OTHER_GROUP),
+    ],
+    env = {},
+    tags = [
+        "no-sandbox",
+        "x86_64",
+    ],
 )
 
 # Files the tests of other packages read, each named in the data of that test.

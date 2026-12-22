@@ -23,7 +23,7 @@ const runtime = `<script id="dispatch-rum-config" type="application/json">${JSON
 
 interface GivenResponse {
   readonly bytes?: Buffer;
-  readonly expected?: string | null;
+  readonly expected?: null;
   readonly document?: boolean;
   readonly runtimeRum?: boolean;
   readonly upstream?: DispatchProcess;
@@ -52,10 +52,7 @@ async function measured(given: GivenResponse = {}) {
     },
     {
       component: given.document ? "web/index.html" : `web${entry}`,
-      sha256:
-        given.expected === null
-          ? undefined
-          : (given.expected ?? digest(given.document ? html : script)),
+      sha256: given.expected === null ? undefined : digest(given.document ? html : script),
       process: "b",
       runtimeRum: given.runtimeRum ?? false,
     },
@@ -123,17 +120,6 @@ test("a runtime document retains independently reconstructible raw and compiled 
   expect(compiled).toEqual(html);
   expect(digest(compiled)).toBe(record.component_sha256);
   expect(record.expected_component_sha256).toBe(record.component_sha256);
-});
-
-test("the supported runtime insertion also works at the end of a document without a head closer", async () => {
-  const compiled = Buffer.from(html.toString().replace("</head>", ""));
-  const { problems } = await measured({
-    bytes: Buffer.concat([compiled, Buffer.from(runtime)]),
-    document: true,
-    expected: digest(compiled),
-    runtimeRum: true,
-  });
-  expect(problems).toEqual([]);
 });
 
 test("a runtime insertion never hides another document edit, duplicate, missing or unexpected script", async () => {

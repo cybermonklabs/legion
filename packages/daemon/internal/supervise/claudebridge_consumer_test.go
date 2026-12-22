@@ -273,13 +273,13 @@ func TestClaudeBridgeBackgroundFailureIsJudgedOnce(t *testing.T) {
 				t.Fatalf("the refused turn's end left no pending task; original id %s", first)
 			}
 			kept := *seen.afterTurnEnd
-			if kept.ID == first || kept.Task != "consumer task" || !kept.ConfirmedAt.IsZero() {
-				t.Fatalf("unrun prompt was not made eligible to resend: %+v; original id %s", kept, first)
+			if kept.ID != first || kept.Task != "consumer task" || !kept.ConfirmedAt.IsZero() {
+				t.Fatalf("unrun prompt was not made eligible to resend: %+v; want it unconfirmed under its own id %s", kept, first)
 			}
 			if kept.ProviderErrorRetries != 0 {
 				t.Fatalf("task retry count %d, want 0: the background failure must not charge the unrun task", kept.ProviderErrorRetries)
 			}
-			t.Log("consumer: task kept under a new id, confirmed=false, providerErrorRun live=1 stored=1, taskRetries=0")
+			t.Log("consumer: task kept under its id, confirmed=false, providerErrorRun live=1 stored=1, taskRetries=0")
 			var resend bridgeConsumerInput
 			if err := r.inputs.Decode(&resend); err != nil {
 				t.Fatalf("the eligible task was not actually resent: %v", err)
@@ -359,10 +359,10 @@ func TestClaudeBridgeQueuedSendDoesNotCompleteUnrunPrompt(t *testing.T) {
 			}
 			if mid.lateRefusal {
 				kept := h.pending()
-				if kept.ID == first || kept.Task != "consumer task" || !kept.ConfirmedAt.IsZero() || kept.ProviderErrorRetries != 0 {
-					t.Fatalf("after busy refusal: pending=%+v (original %s), want rotated unconfirmed task with 0 retries", kept, first)
+				if kept.ID != first || kept.Task != "consumer task" || !kept.ConfirmedAt.IsZero() || kept.ProviderErrorRetries != 0 {
+					t.Fatalf("after busy refusal: pending=%+v, want the task unconfirmed under its own id %s with 0 retries", kept, first)
 				}
-				t.Log("consumer: before queued Send completes, lateRefusal rotated task unconfirmed, providerErrorRun live=1 stored=1, taskRetries=0")
+				t.Log("consumer: before queued Send completes, lateRefusal took the task back unconfirmed, providerErrorRun live=1 stored=1, taskRetries=0")
 			}
 			r.release(t)
 			sendAnswer := readInboxAnswer(t, inboxReader)
@@ -455,8 +455,8 @@ func TestClaudeBridgeCapturedInterruptionPreservesPromptEligibility(t *testing.T
 		t.Fatalf("person delivery answer: %+v, want withdrawn", personAnswer)
 	}
 	kept := h.pending()
-	if kept.ID == first || kept.Task != "consumer task" || kept.ProviderErrorRetries != 0 || h.claim().ServingGeneration != 0 {
-		t.Fatalf("unrun prompt after interrupted deferred finish: pending=%+v serving=%d (original %s)", kept, h.claim().ServingGeneration, first)
+	if kept.ID != first || kept.Task != "consumer task" || kept.ProviderErrorRetries != 0 || h.claim().ServingGeneration != 0 {
+		t.Fatalf("unrun prompt after interrupted deferred finish: pending=%+v serving=%d, want it under its own id %s", kept, h.claim().ServingGeneration, first)
 	}
 	var resend bridgeConsumerInput
 	if err := r.inputs.Decode(&resend); err != nil {

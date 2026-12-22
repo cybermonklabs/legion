@@ -9,13 +9,7 @@ on:
         default: ''
 jobs:
   plain:
-    strategy:
-      matrix:
-        leg: [1, 2]
     steps:
-      - name: Native plain legs
-        working-directory: mod
-        run: python3 ../.github/scripts/go_legs.py mod plain ${{ matrix.leg }} ${{ strategy.job-total }} | xargs -r scripts/database-skips.sh --count-table
       - name: Native Bun tests
         working-directory: lib
         run: bun run test --path-ignore-patterns=skip.test.ts
@@ -23,23 +17,6 @@ jobs:
         run: python3 -m unittest -v kept_test
       - name: Native harness
         run: scripts/own.test.sh
-  race:
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.job == 'race' }}
-    strategy:
-      matrix:
-        leg: [1, 2]
-    steps:
-      - name: Native race groups
-        working-directory: mod
-        run: python3 ../.github/scripts/go_legs.py mod race ${{ matrix.leg }} ${{ strategy.job-total }} -race | xargs -r env GODEBUG=checkfinalizers=1 ../.github/scripts/race_memory.py go test -json -race -count=1
-  projected:
-    strategy:
-      matrix:
-        leg: ${{ fromJSON(inputs.legs || '[1]') }}
-    steps:
-      - name: Native projected plain legs
-        working-directory: mod
-        run: python3 ../.github/scripts/go_legs.py mod plain ${{ matrix.leg }} 2 | xargs -r scripts/database-skips.sh --count-table
   browser:
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.job == 'browser' }}
     uses: ./.github/workflows/browser.yaml

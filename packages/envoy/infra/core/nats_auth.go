@@ -45,6 +45,8 @@ type Rules struct {
 type Authorization struct {
 	Users      []User `json:"users"`
 	NoAuthUser string `json:"noAuthUser"` // "" for none; else the Name of a keyed user without a seed
+	// StaticUsersTCPOnly keeps every configured nkey user off the WebSocket listener.
+	StaticUsersTCPOnly bool `json:"-"`
 	// Callout is nil for a server with no auth service, which renders exactly today's text.
 	Callout *AuthCallout `json:"callout"`
 	// PrivateProjects says the deployment may make a project private (R12 of
@@ -308,6 +310,9 @@ func (a Authorization) render(header []string) string {
 		user := Object{
 			{"nkey", u.NKey},
 			{"permissions", Object{{"publish", u.Publish.object()}, {"subscribe", u.Subscribe.object()}}},
+		}
+		if a.StaticUsersTCPOnly {
+			user = append(user, Field{"allowed_connection_types", []string{"STANDARD"}})
 		}
 		b.WriteString("    # " + u.Name + "\n")
 		b.WriteString("    " + PyJSON(user, PyJSONOptions{SortKeys: true}) + "\n")

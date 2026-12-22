@@ -82,7 +82,8 @@ const (
 var ErrSessionPullStalled = errors.New("bus: the session consumer's pull heard nothing from the server")
 
 // ErrSessionPullReconnected ends a pull (SessionPull.Next) whose request the loss of its connection
-// cut off: nats.go's report of the connection dropped - reconnecting, disconnected or closed - or a
+// cut off: nats.go's report of the connection dropped - reconnecting (not a failed reconnect
+// handshake's, connLife), disconnected or closed - or a
 // connection event of the client (Client.ConnectionChanged) that found it lost: a reconnect in
 // place, a close, or a connection dialled to replace a closed one (connWatch). The pull sends
 // nothing more for that request. The server does not drop it with its connection: it keeps a
@@ -177,9 +178,11 @@ type SessionPull struct {
 	droppedHeld     int
 
 	// flushEnded is the SessionConsumers' flush observer when the pull started (SetFlushObserver),
-	// and drainBegun its drain observer (SetDrainObserver); both nil outside tests.
-	flushEnded func(SessionPullFlushEnd)
-	drainBegun func()
+	// drainBegun its drain observer (SetDrainObserver) and beforeNextPull its hold before each
+	// later pull request (SetBeforeNextPull); each nil outside tests.
+	flushEnded     func(SessionPullFlushEnd)
+	drainBegun     func()
+	beforeNextPull func(sessionID string)
 
 	// drain, when not nil, wraps the real sub.Drain so a test can hold its initiation.
 	drain func() error
@@ -225,10 +228,19 @@ func (e SessionPullFlushEnd) String() string {
 // server delivers each message it delivered and was not acked for again only once its ack wait
 // has passed, or at a restart (RestartAtFloor). A pull started while the connection is down sends
 // nothing and answers the loss at once, unsent, as every request of the session consumers' client
-// does (withLossAtOnce, connForRequest).
+// does (withLossAtOnce, connForRequest). A pull whose ctx has already ended sends nothing either
+// and answers ctx's error: its caller has given it up, and a request sent then would take messages
+// into a pull nobody reads, each awaiting an ack until a release or a restart gives it back. A relay
+// whose run lost its session during its restart is such a caller (cmd/listener's
+// sessionRelays.restart): connForRequest reads only whether the connection is up, so its pull went
+// on to take every message the consumer held, which its hand-over then gave back as a further
+// delivery of each.
 func (s *SessionConsumers) Pull(ctx context.Context, sessionID, name string) (*SessionPull, error) {
 	if !consumerNameToken(name) {
 		return nil, fmt.Errorf("%w: consumer %q", ErrNoSessionConsumerName, name)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("bus: the pull of consumer %q sent no pull request, since its caller's context had ended (%v): %w", name, context.Cause(ctx), err)
 	}
 	if err := s.client.connForRequest(ctx); err != nil {
 		return nil, err
@@ -253,12 +265,12 @@ func (s *SessionConsumers) Pull(ctx context.Context, sessionID, name string) (*S
 	watch := s.client.watchConnection()
 	conn := watch.conn
 	s.pendingMu.Lock()
-	flushEnded, drainBegun := s.flushEnded, s.drainBegun
+	flushEnded, drainBegun, beforeNextPull := s.flushEnded, s.drainBegun, s.beforeNextPull
 	s.pendingMu.Unlock()
 	p := &SessionPull{
 		watch: watch, sessionID: sessionID, name: name, next: consumerAPI("MSG.NEXT", name), inbox: conn.NewInbox(),
 		ack: "$JS.ACK." + Stream + "." + name + ".", request: request, logger: s.logger, heartbeat: s.pullHeartbeat,
-		clock: cmp.Or(s.pullClock, clock.Real()), wake: make(chan struct{}, 1), flushEnded: flushEnded, drainBegun: drainBegun,
+		clock: cmp.Or(s.pullClock, clock.Real()), wake: make(chan struct{}, 1), flushEnded: flushEnded, drainBegun: drainBegun, beforeNextPull: beforeNextPull,
 	}
 	if p.sub, err = conn.Subscribe(p.inbox, p.receive); err != nil {
 		return nil, err
@@ -371,6 +383,10 @@ func (p *SessionPull) pull() error {
 func (p *SessionPull) Next(ctx context.Context) (SessionMessage, error) {
 	for {
 		if p.remaining == 0 {
+			// Pull sent the first request, so each one sent here follows one that ended.
+			if p.beforeNextPull != nil {
+				p.beforeNextPull(p.sessionID)
+			}
 			if err := p.pull(); err != nil {
 				return SessionMessage{}, err
 			}

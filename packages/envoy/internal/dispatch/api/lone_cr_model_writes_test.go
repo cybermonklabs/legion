@@ -146,7 +146,7 @@ func TestADefineUseWithNoReplyNamesTheDeploymentWithLineFeeds(t *testing.T) {
 		Deployment:      modelpace.Deployment{Kind: "openai-chat", Host: "stand-in", Name: deployment},
 		TokensPerMinute: 2 * reviewer.DefaultOutputTokens,
 	})
-	if err := share.Wait(t.Context(), 2*reviewer.DefaultOutputTokens); err != nil {
+	if _, err := share.Reserve(t.Context(), 0, 2*reviewer.DefaultOutputTokens); err != nil {
 		t.Fatalf("spend the share's minute of tokens: %v", err)
 	}
 	// The call's bound outlasts the pacer's wait, so the pacer sleeps rather than refusing the call.

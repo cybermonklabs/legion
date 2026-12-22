@@ -523,16 +523,36 @@ func awaitDurableBound(ctx context.Context, clk clock.Clock, client *bus.Client,
 	}
 }
 
-// durableNeedsDelivery reports whether the stored message on subject, stored at stream sequence
-// storedSeq, may need this listener's delivery handler, read from the subject alone, and when it
-// does not, how many sessions of this machine take it another way. A role lane's subject always
-// needs it. A session's agent subject does unless the session has a record or is another
-// listener's (agentSubjectNeedsDelivery). Any other subject does when it matches a topic of an
+// durableVerdict is what the durable's handler does with a stored message before it decodes it
+// (durableNeedsDelivery).
+type durableVerdict uint8
+
+const (
+	// durableDeliver: the message goes to the delivery paths, which decide it by its envelope.
+	durableDeliver durableVerdict = iota
+	// durableAcknowledge: no session of this machine needs this listener's delivery, and the
+	// message is acknowledged unread, counting one skipped delivery for each session that takes
+	// it another way.
+	durableAcknowledge
+	// durableHoldForConsumer: the message is a copy on a session's agent subject that the
+	// session's own consumer holds, which this listener holds in the stream until that consumer
+	// takes it (consumer_hold.go, decideConsumerCopy). It is decoded, since the wake a copy the
+	// consumer did not take reports is keyed on the envelope, and decided before any delivery
+	// path sees it.
+	durableHoldForConsumer
+)
+
+// durableNeedsDelivery reports what the durable's handler does with the stored message on
+// subject, stored at stream sequence storedSeq and, where heldForConsumer, held by this listener for
+// a session's consumer, read from the subject alone, and how many sessions of this machine take an acknowledged
+// message another way. A role lane's subject is always delivered. A session's agent subject is
+// decided by agentSubjectNeedsDelivery: held for the session's consumer, acknowledged as another
+// listener's, or delivered. Any other subject is delivered when it matches a topic of an
 // interest of this machine (the registry's subject index) whose session's consumer does not hold
 // it (session.SessionEntry.ConsumerHoldsStored; a message stored below a consumer's start is in
 // no consumer, and fanoutDelivery in cmd/listener/delivery.go decides it); with none, the fan-out
 // would deliver it to nobody and report nothing. On a listener that is not an edge, a subject
-// also needs it when a stopped row (store.Registry.AnyStopped), or an interest of this machine
+// is also delivered when a stopped row (store.Registry.AnyStopped), or an interest of this machine
 // whose session is gone, follows it and is owed a wake (followedWakeOwed). The fan-out reports
 // that wake (reportFollowedWakes). A subject that reaches a private subject for that follower
 // or whose wake is already stored for the interval needs no decode for that wake. An
@@ -541,12 +561,19 @@ func awaitDurableBound(ctx context.Context, clk clock.Clock, client *bus.Client,
 // and is skipped with its WARN line (skipLeftOutInterest): were it read as a consumer that holds
 // the message, the message would be acknowledged here, before the fan-out could see it, with no
 // word.
-func durableNeedsDelivery(cfg listenerDeliveryHandlerConfig, subject string, storedSeq uint64) (needed bool, skipped int) {
+//
+// A followed topic whose every interested session's consumer holds it is acknowledged here, not
+// held: one such message is left to as many consumers as follow the topic, so the read that
+// decides a hold would be one consumer read per follower per message, where an agent subject's
+// is one. The wake such a message owes a session whose process ended is the followed-topic wake,
+// which the fan-out reports for a stopped or gone follower (reportFollowedWakes), and which this
+// release leaves as it was.
+func durableNeedsDelivery(cfg listenerDeliveryHandlerConfig, subject string, storedSeq uint64, heldForConsumer bool) (durableVerdict, int) {
 	if strings.HasPrefix(subject, contracts.RoleTopicPrefix) {
-		return true, 0
+		return durableDeliver, 0
 	}
 	if strings.HasPrefix(subject, contracts.AgentTopicPrefix) {
-		return agentSubjectNeedsDelivery(cfg, agentSubjectSession(subject))
+		return agentSubjectNeedsDelivery(cfg, agentSubjectSession(subject), storedSeq, heldForConsumer)
 	}
 	var interval time.Time
 	var overlapsPrivate bool
@@ -559,12 +586,13 @@ func durableNeedsDelivery(cfg listenerDeliveryHandlerConfig, subject string, sto
 		return followedWakeOwed(cfg, interval, key, overlapsPrivate)
 	}
 	if cfg.edge == nil && cfg.registry.AnyStopped(subject, wakeOwed) {
-		return true, 0
+		return durableDeliver, 0
 	}
+	skipped := 0
 	for _, interest := range cfg.registry.Match(cfg.machineID, subject) {
 		if cfg.edge == nil {
 			if _, state := cfg.sessions.Lookup(interest.SessionID); state == session.Gone && wakeOwed(interest.SessionID) {
-				return true, 0
+				return durableDeliver, 0
 			}
 		}
 		if skipLeftOutInterest(cfg.logger, interest, subject) {
@@ -572,28 +600,60 @@ func durableNeedsDelivery(cfg listenerDeliveryHandlerConfig, subject string, sto
 		}
 		entry, err := cfg.sessions.Get(interest.SessionID)
 		if err != nil || !entry.ConsumerHoldsStored(storedSeq) {
-			return true, 0
+			return durableDeliver, 0
 		}
 		skipped++
 	}
-	return false, skipped
+	return durableAcknowledge, skipped
 }
 
-// agentSubjectNeedsDelivery is durableNeedsDelivery for sessionID's agent subject. The session's
-// own consumer delivers every message on it, so this listener has nothing to deliver. It
-// acknowledges the message, counting one skipped delivery, when its cached record of the session
-// reads live or unresponsive, whatever that consumer holds: the consumer delivers the message, or
-// the consumer that the session's next registration starts does. A record past the gone horizon
-// counts as none. It acknowledges the message with no count when its cached interest row names
-// another listener, which decides the message itself (session.AgentOwnedElsewhere). Every other
-// message goes to agentSubjectDelivery, which reads the session bucket itself, since this cache
-// trails it, and waits once before it reports a wake.
-func agentSubjectNeedsDelivery(cfg listenerDeliveryHandlerConfig, sessionID string) (needed bool, skipped int) {
-	if _, state := cfg.sessions.Lookup(sessionID); notGone(state) {
-		return false, 1
+// agentSubjectNeedsDelivery is durableNeedsDelivery for sessionID's agent subject. Every message
+// on it is the session's own consumer's to deliver, so this listener delivers none of them; what
+// it decides is whether that consumer took the copy.
+//
+// A copy whose session has a cached record that is not past the gone horizon, and whose consumer
+// that record says holds the copy (session.SessionEntry.ConsumerHoldsStored), is held for that
+// consumer (consumer_hold.go): before this release it was acknowledged here, counting one skipped
+// delivery, which lost the wake of a session whose process had ended while its record still stood.
+// The skip is counted when the hold's own decision acknowledges it. It is held only by the
+// listener the session's cached interest row names, or by each listener where the row names none
+// or none is cached, as agentSubjectDelivery decides a session with no record: every listener's
+// durable reads every copy, and one hold per copy is the owner's. A copy whose row names another
+// listener, and one whose record names no consumer delivery or a consumer that starts past it, is
+// acknowledged as before, counting that skip: the owner holds the first, and no consumer of this
+// session holds the second, which the consumer its next registration starts delivers. A listener
+// that may not read session consumers (readsSessionConsumers) holds nothing and acknowledges every
+// such copy here, as before: an edge listener, which may not report the wake a hold decides, and
+// the listener beside envoy-dispatch, whose user may not read the consumer a hold is decided on
+// (decideConsumerCopy). A shared listener whose cached row names the edge
+// holds none of that edge's sessions' copies either, as a session whose row the edge holds gets
+// no wake from any listener on the gone path (reportNoRecordWake).
+//
+// A copy this listener already held for the consumer is held again - that is, decoded and decided
+// on a read of the consumer (decideConsumerCopy) - whatever its record and its row say now: the
+// record may have gone during the hold, and a copy the consumer took before the session went owes
+// no wake. Neither the record nor the row is read first, so no delete that landed during the hold
+// can turn that decision into a silent acknowledgement.
+//
+// Every other copy is acknowledged with no count when the cached interest row names another
+// listener, which decides it itself (session.AgentOwnedElsewhere), and delivered otherwise, to
+// agentSubjectDelivery, which reads the session bucket itself, since this cache trails it.
+func agentSubjectNeedsDelivery(cfg listenerDeliveryHandlerConfig, sessionID string, storedSeq uint64, heldForConsumer bool) (durableVerdict, int) {
+	if heldForConsumer {
+		return durableHoldForConsumer, 0
 	}
 	interest, cached := cfg.registry.CachedInterest(sessionID)
-	return !cached || interest.MachineID == "" || interest.MachineID == cfg.machineID, 0
+	ours := !cached || interest.MachineID == "" || interest.MachineID == cfg.machineID
+	if entry, state := cfg.sessions.Lookup(sessionID); notGone(state) {
+		if ours && entry.ConsumerHoldsStored(storedSeq) && readsSessionConsumers(cfg) {
+			return durableHoldForConsumer, 0
+		}
+		return durableAcknowledge, 1
+	}
+	if ours {
+		return durableDeliver, 0
+	}
+	return durableAcknowledge, 0
 }
 
 // agentSubjectSession is the session an agent subject names, in either form: the session alone

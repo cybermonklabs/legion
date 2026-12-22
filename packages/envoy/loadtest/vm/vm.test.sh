@@ -157,10 +157,11 @@
 # other. A part is a run of whole groups in this file's order, a group being the cases from one
 # top-level reset_fake or restore_up to the next, and its function part_<name> holds them; no part
 # reads anything another part made, only the shared setup. `vm.test.sh --parts` prints the parts,
-# one a line; no argument, or a name that is no part, exits 2 before the setup. Each name `--parts`
-# prints has exactly one step in .github/workflows/ci-job-envoy-go-checks.yaml, and a change that
-# adds a part adds its step there. This loop runs every part, each alone, and fails when any part
-# fails (in a subshell or a script, since it exits), which is what those fourteen steps do:
+# one a line; no argument, or a name that is no part, exits 2 before the setup. The Bazel target
+# //packages/envoy/loadtest:vm_test runs each name `--parts` prints, each in a process of its own,
+# through bazel/sh/harness.sh, so a part added here runs with no edit there. This loop runs every
+# part, each alone, and fails when any part fails (in a subshell or a script, since it exits), as
+# that target does:
 #
 #   rc=0; for p in $(bash loadtest/vm/vm.test.sh --parts); do bash loadtest/vm/vm.test.sh "$p" || rc=1; done; exit "$rc"
 #
@@ -1333,7 +1334,7 @@ credential_read() {
 # stub has ended, its own release having removed stub-port, and with the pid file emptied: a
 # restored deployment has no stub running, stub_embed_stop signals no one, and a new stub claims
 # the port at its first check. The stub is a process this test started, so the wait for its end
-# reads its /proc entry by its pid rather than looking for it with ps or pgrep (docs/testing.md);
+# reads its /proc entry by its pid rather than looking for it with ps or pgrep (docs/testing/a-test-that-looks-for-a-process-it-started.md);
 # a zombie, state Z there, has exited and waits only for its parent to reap it.
 restore_up() {
   local pid stat state waited=0

@@ -19,5 +19,4 @@ go_test(
     name = "oidctest_test",
     srcs = ["issuer_test.go"],
     embed = [":oidctest"],
-    tags = ["native-envoy-go"],
 )

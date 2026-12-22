@@ -274,11 +274,11 @@ func TestWorkspaceInitCacheServesTheRepositoryUntilStopped(t *testing.T) {
 		if i := strings.LastIndexByte(line, ' '); i >= 0 {
 			tokenFile, held = line[:i], line[i+1:]
 		}
-		if held != "ghs_test" || !strings.HasPrefix(tokenFile, v.tmp+string(filepath.Separator)) {
+		if held != provisionToken || !strings.HasPrefix(tokenFile, v.tmp+string(filepath.Separator)) {
 			t.Fatalf("the first fill was handed %s holding %q, want the provisioning token under TMPDIR %s", tokenFile, held, v.tmp)
 		}
 	}
-	holdsNoToken(t, v.root, "while the cache serves")
+	v.holdsNoToken(t, "while the cache serves")
 
 	cancel()
 	if code := testwait.Receive(t, "the cache to stop with its context", exited); code != 0 {

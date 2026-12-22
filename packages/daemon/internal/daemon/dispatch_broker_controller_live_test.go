@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	coredaemon "github.com/sjawhar/legion/daemon/internal/core/daemon"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -51,7 +52,7 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 		t.Cleanup(st.Close)
 		tokens := loginTokens{appauth.Implement: "legion-implementer[bot]", appauth.Review: "legion-reviewer[bot]"}
 		w, err := openWorkflow(ctx, cfg, st, project, transport, nil, newRepositories(cfg.Project, cfg.RepositoryRenames),
-			appauth.NewInstalled(), quietLogger(), tokens, repositoriesGitHub(t), nil, "", time.Now, nil, nil, ownActs{})
+			appauth.NewInstalled(), quietLogger(), tokens, repositoriesGitHub(t), nil, "", time.Now, nil, nil, ownActs{}, coredaemon.Limits{})
 		if err != nil {
 			t.Fatalf("open the workflow: %v", err)
 		}
@@ -370,13 +371,13 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 	// POSSIBLE_DUPLICATE).
 	tryP0(rollback, r.createIssue(rigP, "Flag off: the binding stays cleared", ""), false)
 
+	// The workflow of a daemon on the shared file: readBoot refuses such a boot now, so its
+	// transport is the bearer itself, and openWorkflow (boot) still reads no broker row without the
+	// setting.
 	sharedCfg := cfg
 	sharedCfg.DispatchTokenBroker = false
 	sharedCfg.DispatchTokenFile = r.file("controller-shared-token", r.dispatch.token)
-	sharedTransport, err := settledDispatch(ctx, sharedCfg, r.dispatch.token, getenvOf(nil), quietLogger())
-	if err != nil {
-		t.Fatal(err)
-	}
+	sharedTransport := dispatch.BearerTransport(r.dispatch.token, http.DefaultTransport)
 	mark := r.proxy.count()
 	shared, sharedWorkflow := boot(sharedCfg, sharedTransport)
 	queued(0)

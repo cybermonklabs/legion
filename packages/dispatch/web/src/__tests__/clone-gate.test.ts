@@ -10,12 +10,18 @@
  *
  * Each row runs the gate's own script, copied into a git repository of the row's own laid out as
  * packages/dispatch and packages/proof-editor are, which starts with a baseline that holds no
- * clone. Every row but the `workflow_dispatch`, merge-group and no-base ones takes the head commit
- * as the ratchet's base, so only the scan and the marks decide it; those rows commit a baseline
- * that grew and read their base from the event, the merge-group row through
- * .github/scripts/edited-migrations-base.sh and the fetch it runs, copied into its repository
- * beside the gate, or pass the no-base fact of a run outside CI, CI_COMPARISON_KIND=none, under
- * which the ratchet compares nothing and every other part still decides.
+ * clone. Every row but the `workflow_dispatch`, pull request, merge-group and no-base ones takes
+ * the head commit as the ratchet's base, so only the scan and the marks decide it; those rows
+ * commit a baseline that grew and read their base from the event, or pass the no-base fact of a
+ * run outside CI, CI_COMPARISON_KIND=none, under which the ratchet compares nothing and every
+ * other part still decides. The merge-group rows read their base through
+ * .github/scripts/edited-migrations-base.sh, copied into the repository beside the gate, which
+ * holds main's tip at refs/remotes/origin/main as a CI job's history step leaves it. The pull
+ * request row runs the gate in the checkout a CI job makes of the repository: a clone one commit
+ * deep, as actions/checkout leaves it, with the real .github/scripts/fetch-main-history.sh run in
+ * it. That checkout holds the base commit and no copy of the base's baseline, which git fetches
+ * from the repository as the ratchet reads it; a checkout the history step did not run in holds
+ * no base, which the gate refuses by name rather than fetching it.
  */
 import { expect, test } from "bun:test";
 import { chmodSync, copyFileSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -27,7 +33,8 @@ import { versionControlEnvironment } from "@legion/test-fixtures/version-control
 
 const PACKAGE_DIR = resolve(import.meta.dir, "..", "..", "..");
 const GATE = join(PACKAGE_DIR, "web", "scripts", "clone-gate.ts");
-/** The repository's own .github/scripts, whose base script the merge-group row copies. */
+/** The repository's own .github/scripts: the merge-group rows copy its base script, and the pull
+ *  request row runs its history step. */
 const SCRIPTS = resolve(PACKAGE_DIR, "..", "..", ".github", "scripts");
 const START = "jscpd:ignore-start";
 const END = "jscpd:ignore-end";
@@ -382,6 +389,59 @@ test("a workflow_dispatch that names migration-base compares the push with that 
   expect(itself.code).toBe(0);
 });
 
+// A pull request's run checks out the merge ref GitHub built on the base branch's tip, and the
+// ratchet reads the base's baseline at the merge ref's first parent. Only the history step puts
+// that commit in the checkout, and only without its files.
+test("a pull request reads its base's baseline in the checkout CI makes, and a checkout without the base is refused", () => {
+  if (GIT === null) throw new Error("this host has no git");
+  const repo = repository();
+  const root = resolve(repo.dispatch, "..", "..");
+  run(root, repo.env, [GIT, "branch", "-M", "main"]);
+  const base = run(root, repo.env, [GIT, "rev-parse", "HEAD"]).trim();
+  const baseFile = run(root, repo.env, [
+    GIT,
+    "rev-parse",
+    "HEAD:packages/dispatch/web/scripts/jscpd-baseline.json",
+  ]).trim();
+  run(root, repo.env, [GIT, "checkout", "-q", "-b", "topic"]);
+  writeFileSync(
+    join(repo.dispatch, "web/scripts/jscpd-baseline.json"),
+    `${JSON.stringify({ version: 1, fingerprints: { ffffffffffffffff: 1 } }, null, 2)}\n`
+  );
+  commit(repo, "the pull request, which grows the baseline");
+  run(root, repo.env, [GIT, "checkout", "-q", "main"]);
+  run(root, repo.env, [
+    GIT,
+    "-c",
+    "user.name=Legion Test",
+    "-c",
+    "user.email=legion-test@example.invalid",
+    "merge",
+    "-q",
+    "--no-ff",
+    "--no-edit",
+    "topic",
+  ]);
+
+  const checkout = ciCheckout(repo, root, true);
+  expect(holds(checkout, `${base}^{commit}`)).toBe(true);
+  expect(holds(checkout, baseFile)).toBe(false);
+  const pulled = gate(checkout, { GITHUB_EVENT_NAME: "pull_request" });
+  expect(pulled.out).toContain(`base ${base.slice(0, 12)} holds`);
+  expect(pulled.out).toContain("fingerprint ffffffffffffffff is new");
+  expect(pulled.code).toBe(1);
+  expect(holds(checkout, baseFile)).toBe(true);
+
+  const cut = ciCheckout(repo, root, false);
+  expect(holds(cut, `${base}^{commit}`)).toBe(false);
+  const refused = gate(cut, { GITHUB_EVENT_NAME: "pull_request" });
+  expect(refused.out).toContain(
+    `could not read the base: the commit GitHub built this pull request's merge ref on (${base}) is no commit this checkout holds: a CI job's step that runs .github/scripts/fetch-main-history.sh`
+  );
+  expect(refused.code).toBe(1);
+  expect(holds(cut, `${base}^{commit}`)).toBe(false);
+});
+
 // The queue builds the second group on the head of the first, E1, which the second group's
 // payload names as its base_sha. Compared with E1, the second group's own entry grows nothing and
 // passes; the queue could then land E1's grown baseline on the second group's pass.
@@ -402,8 +462,7 @@ test("a merge group behind another holds the ratchet to main's commit under it, 
   const ahead = run(root, repo.env, [GIT, "rev-parse", "HEAD"]).trim();
   writeFileSync(join(repo.dispatch, "web", "src", "second.ts"), "export const second = 2;\n");
   commit(repo, "the second entry, which grows nothing");
-  // origin is the repository itself, whose main is still at the commit under both entries.
-  run(root, repo.env, [GIT, "remote", "add", "origin", root]);
+  originMain(repo, root);
   const payload = join(scratch("events"), "group.json");
   writeFileSync(payload, JSON.stringify({ merge_group: { base_sha: ahead } }));
   const behind = gate(repo, { GITHUB_EVENT_NAME: "merge_group", GITHUB_EVENT_PATH: payload });
@@ -442,8 +501,7 @@ test("a dispatch of a merge-group ref holds the ratchet to main's commit under i
     `${JSON.stringify({ version: 1, fingerprints: { ffffffffffffffff: 1 } }, null, 2)}\n`
   );
   commit(repo, "the entry, which re-adds the copy");
-  // origin is the repository itself, whose main is the commit under the entry.
-  run(root, repo.env, [GIT, "remote", "add", "origin", root]);
+  originMain(repo, root);
   const payload = join(scratch("events"), "dispatch.json");
   writeFileSync(payload, JSON.stringify({ inputs: { "migration-base": older } }));
   const dispatched = gate(repo, {
@@ -458,14 +516,74 @@ test("a dispatch of a merge-group ref holds the ratchet to main's commit under i
   expect(dispatched.code).toBe(1);
 });
 
-/** The base script and its fetch helper, copied into the row's repository at `root`. */
+/** The base script, copied into the row's repository at `root`. */
 function baseScripts(root: string): void {
-  for (const script of ["edited-migrations-base.sh", "fetch-depth-if-shallow.sh"]) {
-    const into = join(root, ".github", "scripts", script);
-    mkdirSync(dirname(into), { recursive: true });
-    copyFileSync(join(SCRIPTS, script), into);
-    chmodSync(into, 0o755);
+  const into = join(root, ".github", "scripts", "edited-migrations-base.sh");
+  mkdirSync(dirname(into), { recursive: true });
+  copyFileSync(join(SCRIPTS, "edited-migrations-base.sh"), into);
+  chmodSync(into, 0o755);
+}
+
+/** The row's repository at `root` with main's tip at refs/remotes/origin/main, where a CI job's
+ *  history step (.github/scripts/fetch-main-history.sh) leaves it and the base script reads it. */
+function originMain(repo: Repository, root: string): void {
+  if (GIT === null) throw new Error("this host has no git");
+  run(root, repo.env, [GIT, "update-ref", "refs/remotes/origin/main", "refs/heads/main"]);
+}
+
+/** What a CI job makes of the row's repository at `root`: actions/checkout's clone of main, one
+ *  commit deep, then, given `history`, the real .github/scripts/fetch-main-history.sh run in it,
+ *  as each job of ci.yaml that reads history runs it. The repository serves a filtered fetch and
+ *  any commit reachable from a ref by its sha, as GitHub does. No clone carries jscpd, so it is
+ *  linked in as `repository()` links it. */
+function ciCheckout(repo: Repository, root: string, history: boolean): Repository {
+  if (GIT === null || JSCPD === null) throw new Error("this host has no git or no jscpd");
+  run(root, repo.env, [GIT, "config", "uploadpack.allowFilter", "true"]);
+  run(root, repo.env, [GIT, "config", "uploadpack.allowReachableSHA1InWant", "true"]);
+  const into = scratch(history ? "checkout" : "checkout-without-history");
+  run(root, repo.env, [
+    GIT,
+    "clone",
+    "-q",
+    "--depth=1",
+    "--no-tags",
+    "--single-branch",
+    "--branch",
+    "main",
+    `file://${root}`,
+    into,
+  ]);
+  if (history) {
+    // The history step's own pkill and pgrep, after a fetch that does not complete, would kill
+    // every git process of the machine the test runs on (fetch-main-history.test.sh), so
+    // stand-ins that find no process come first on its PATH.
+    const stubs = scratch("history-stubs");
+    for (const tool of ["pkill", "pgrep"]) {
+      writeFileSync(join(stubs, tool), "#!/usr/bin/env bash\nexit 1\n");
+      chmodSync(join(stubs, tool), 0o755);
+    }
+    run(into, { ...repo.env, PATH: `${stubs}:${repo.env.PATH ?? ""}` }, [
+      join(SCRIPTS, "fetch-main-history.sh"),
+    ]);
   }
+  const dispatch = join(into, "packages", "dispatch");
+  mkdirSync(join(dispatch, "node_modules", ".bin"), { recursive: true });
+  symlinkSync(JSCPD, join(dispatch, "node_modules", ".bin", "jscpd"));
+  return { dispatch, env: repo.env };
+}
+
+/** Whether the row's checkout holds `object` itself: lazy fetching is off, so the look does not
+ *  fetch the object it asks about. */
+function holds(repo: Repository, object: string): boolean {
+  if (GIT === null) throw new Error("this host has no git");
+  const done = Bun.spawnSync({
+    cmd: [GIT, "cat-file", "-e", object],
+    cwd: repo.dispatch,
+    env: { ...repo.env, GIT_NO_LAZY_FETCH: "1" },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  return done.exitCode === 0;
 }
 
 /** A repository whose head commits a baseline that grew: the ratchet refuses it against its

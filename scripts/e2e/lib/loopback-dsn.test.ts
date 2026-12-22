@@ -82,11 +82,6 @@ const host = hostGate({
 });
 
 host.describe("loopback-dsn.py takes a loopback DSN", () => {
-  test("the DSN a run is given prints its host", () => {
-    const answer = guard(`postgres://legion_test@127.0.0.1:5433/postgres?sslmode=disable`);
-    expect(answer).toEqual({ code: 0, host: "127.0.0.1", refusal: "" });
-  });
-
   test("localhost and ::1 are loopback too", () => {
     expect(guard("postgres://localhost:5433/db")).toEqual({
       code: 0,

@@ -344,6 +344,69 @@ func TestDeadlineIsFailed(t *testing.T) {
 	})
 }
 
+// TestToolsOwnDeadlineReplacesTheEnvsDeadline: a tool that env.Deadlines names runs each side
+// under that deadline: a side longer than env.Deadline and shorter than the tool's own is compared,
+// and one longer than the tool's own is FAILED with it and compares nothing. A tool it does not
+// name keeps env.Deadline. It runs in a testing/synctest bubble for the reason
+// TestSideDeadlineWaitsForTheRunsCleanupError gives.
+func TestToolsOwnDeadlineReplacesTheEnvsDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		env := fakeEnv(t, map[string]string{"a.go": "go", "a.sh": "shell"})
+		env.Deadline = 50 * time.Millisecond
+		env.Deadlines = map[string]time.Duration{"golangci-lint": 200 * time.Millisecond}
+		changes := []gitx.Change{{Status: 'M', Path: "a.go"}, {Status: 'M', Path: "a.sh"}}
+		golangci := func(run func(ctx context.Context, side Side) (Result, error)) *fakeTool {
+			tool := &fakeTool{name: "golangci-lint", pin: "2.15.0"}
+			tool.plan = func(context.Context, Env, []string, []string, bool) (Plan, error) {
+				return Plan{Units: []string{"."}}, nil
+			}
+			tool.run = func(ctx context.Context, _ Env, side Side, _ Plan) (Result, error) { return run(ctx, side) }
+			return tool
+		}
+
+		slow := golangci(func(_ context.Context, side Side) (Result, error) {
+			time.Sleep(100 * time.Millisecond)
+			res := Result{Version: "2.15.0", Inputs: 1}
+			if side.Name == "head" {
+				res.Findings = []diag.Finding{{Tool: "golangci-lint", Rule: "errcheck", Path: "a.go", Message: "Error return value is not checked"}}
+			}
+			return res, nil
+		})
+		row := Execute(context.Background(), slow, env, changes)
+		requireStatus(t, row, StatusRan)
+		if row.Inputs != [2]int{1, 1} || len(row.Delta.New) != 1 {
+			t.Fatalf("Inputs %v, %d new; want [1 1] and the head's 1 new finding", row.Inputs, len(row.Delta.New))
+		}
+
+		hung := golangci(func(ctx context.Context, _ Side) (Result, error) {
+			<-ctx.Done()
+			return Result{}, ctx.Err()
+		})
+		row = Execute(context.Background(), hung, env, changes)
+		requireStatus(t, row, StatusFailed)
+		if want := "base: did not end within 200ms"; row.Reason != want {
+			t.Fatalf("Reason = %q, want %q", row.Reason, want)
+		}
+		if !reflect.DeepEqual(row.Delta, diag.Delta{}) || row.Inputs != [2]int{} {
+			t.Fatalf("Delta %+v, Inputs %v; want no comparison from a side that did not end", row.Delta, row.Inputs)
+		}
+		if hung.ran("head") {
+			t.Fatal("the head side ran after the base side did not end")
+		}
+
+		shell := shellTool()
+		shell.run = func(ctx context.Context, _ Env, _ Side, _ Plan) (Result, error) {
+			<-ctx.Done()
+			return Result{}, ctx.Err()
+		}
+		row = Execute(context.Background(), shell, env, changes)
+		requireStatus(t, row, StatusFailed)
+		if want := "base: did not end within 50ms"; row.Reason != want {
+			t.Fatalf("Reason = %q, want %q", row.Reason, want)
+		}
+	})
+}
+
 // TestRunThatIgnoresItsDeadlineIsAbandoned: a base Run that ignores its context is left behind
 // once its side's deadline and sideAbandonAfter have passed, and the row names the deadline. It
 // runs in a testing/synctest bubble for the reason TestSideDeadlineWaitsForTheRunsCleanupError

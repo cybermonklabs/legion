@@ -289,6 +289,43 @@ test("composer caret: a parent render queued before a keystroke writes no older 
   });
 });
 
+// happy-dom has no `execCommand`, so the box's history writes an undo and a redo back through the
+// composer's `setText`, as a browser does where the native edit command is unavailable. Neither
+// caret it restores is the end of the box.
+test("composer caret: an undo and a redo written back through the composer write no older text", async () => {
+  await withComposer("abcd", 2, async ({ composer, input, writes }) => {
+    // A press and its release in the box end the draft's typed run and settle the caret where the
+    // draft left it, so the undo takes back the `x` alone and puts the caret before it.
+    await act(async () => {
+      input.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      input.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
+      typeText(input, "x");
+    });
+    expect(input.value).toBe("abxcd");
+
+    const readings = [];
+    for (const key of ["z", "y"]) {
+      const from = writes.length;
+      await outsideAct(() => {
+        input.dispatchEvent(
+          new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ctrlKey: true, key })
+        );
+      });
+      readings.push({
+        caret: [input.selectionStart, input.selectionEnd],
+        composer: composer.getState().text,
+        value: input.value,
+        writes: writes.slice(from),
+      });
+    }
+
+    expect(readings).toEqual([
+      { caret: [2, 2], composer: "abcd", value: "abcd", writes: ["abcd"] },
+      { caret: [3, 3], composer: "abxcd", value: "abxcd", writes: ["abxcd"] },
+    ]);
+  });
+});
+
 test.each([
   { draft: "", caret: 0, typed: "a", name: "clears a one-character draft back to empty" },
   { draft: "abcd", caret: 2, typed: "x", name: "restores the draft from before the keystroke" },

@@ -116,7 +116,7 @@ func TestAWindowAnswersATopicTheStreamDoesNotCaptureAsNotCaptured(t *testing.T) 
 	if err != nil {
 		t.Fatalf("subscribe to the uncaptured topic: %v", err)
 	}
-	if err := reader.Flush(); err != nil {
+	if err := reader.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the subscription: %v", err)
 	}
 
@@ -133,10 +133,10 @@ func TestAWindowAnswersATopicTheStreamDoesNotCaptureAsNotCaptured(t *testing.T) 
 	// sent, into the reader's connection ahead of anything later; once the reader's own flush is
 	// answered, that message is in the subscription's queue. A window of 300 ms (before) could pass
 	// with a wrongly sent message still on its way on a loaded machine.
-	if err := client.Conn.Flush(); err != nil {
+	if err := client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the client: %v", err)
 	}
-	if err := reader.Flush(); err != nil {
+	if err := reader.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the reader: %v", err)
 	}
 	if queued, _, err := received.Pending(); err != nil || queued != 0 {

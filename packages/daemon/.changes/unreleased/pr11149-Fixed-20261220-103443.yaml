@@ -1,0 +1,10 @@
+kind: Fixed
+body: >-
+    A turn that Oh My Pi begins while the daemon still holds the earlier turn open, with no
+    `agent_end` for it on the worker stream, is now logged. The daemon writes `supervise: a turn
+    ended` with `endRead=false` for the earlier turn and `supervise: a turn started` with
+    `inOpenTurn=true` for the new one, each with the claim and its generation. Before, neither line
+    was written, and two turns read in the log as one turn hours long.
+time: 2026-12-20T10:34:43Z
+custom:
+    Issue: pr11149

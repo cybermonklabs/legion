@@ -372,9 +372,9 @@ var goingToolRoutes = map[string][]goingToolRoute{
 			Path: map[string]string{"session_id": goingCallerSession},
 		},
 	},
-	// The delete of a document and its restore, each by the document's id. The delete marks the
-	// row and the restore clears the mark, and neither writes an edge: the document's references
-	// stay as they were.
+	// The removal of an untouched document and the restore, each by the document's id. The
+	// removal states the document's node gone and writes no edge of its own; the restore is refused
+	// and writes nothing.
 	"dispatch_artifact_delete": {{
 		Method: http.MethodDelete, Pattern: "/api/v1/artifacts/{id}",
 		Path: map[string]string{"id": "artifact"},

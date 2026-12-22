@@ -11,12 +11,16 @@ import { rowLimit, runBounded } from "./bounded-subprocess";
 // it to that: Biome's `noRestrictedImports` (the root `biome.json`) in every override under
 // web/src, which features/doc/editor.ts, the editor widget module, alone is allowed past, and
 // `web/scripts/check-editor-imports.ts` for the forms Biome does not read. Each row plants files
-// in a tree of its own that holds what the lint reads - the root's biome.json, this package's
-// package.json and the check, and its node_modules - and runs the lint's own commands there.
+// in a tree of its own that holds what the lint reads - the root's biome.json, the sleep rule's
+// plugin an override of it names, this package's package.json and the check, and its
+// node_modules - and runs the lint's own commands there.
 
 const dispatch = fileURLToPath(new URL("../../", import.meta.url));
 /** The configuration the package's Biome reads: the repository root's. */
 const BIOME_CONFIG = fileURLToPath(new URL("../../../../biome.json", import.meta.url));
+/** The sleep rule's plugin, from the root: an override of that configuration names it, and Biome
+ *  runs under no configuration whose plugin it cannot read. */
+const SLEEP_PLUGIN = ".github/biome/no-test-sleep.grit";
 const CHECK = "web/scripts/check-editor-imports.ts";
 const scratch = temporaryDirectories("editor-import-rule");
 
@@ -61,12 +65,19 @@ const REGIONS = [
 function lintTree(files: Record<string, string>): string {
   const root = scratch();
   copyFileSync(BIOME_CONFIG, join(root, "biome.json"));
+  mkdirSync(join(root, dirname(SLEEP_PLUGIN)), { recursive: true });
+  copyFileSync(join(dirname(BIOME_CONFIG), SLEEP_PLUGIN), join(root, SLEEP_PLUGIN));
   // Biome's VCS settings read the root's ignore file; a tree without one stops the run.
   writeFileSync(join(root, ".gitignore"), "node_modules\n");
   const tree = join(root, "packages/dispatch");
   mkdirSync(join(tree, "e2e"), { recursive: true });
   mkdirSync(join(tree, dirname(CHECK)), { recursive: true });
-  copyFileSync(join(dispatch, "package.json"), join(tree, "package.json"));
+  // The package's manifest with census:ui made a no-op: the lint's design census reads the
+  // repository's tracked files, which this planted tree is not among, and the census has its own
+  // rows (census-design.test.ts, //packages/dispatch:census_design).
+  const manifest = JSON.parse(readFileSync(join(dispatch, "package.json"), "utf8"));
+  manifest.scripts["census:ui"] = "true";
+  writeFileSync(join(tree, "package.json"), JSON.stringify(manifest, null, 2));
   copyFileSync(join(dispatch, CHECK), join(tree, CHECK));
   symlinkSync(join(dispatch, "node_modules"), join(tree, "node_modules"));
   for (const [path, text] of Object.entries(files)) {

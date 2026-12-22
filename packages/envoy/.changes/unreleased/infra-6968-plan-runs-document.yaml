@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  The issue steps reads name the plan document and version of each task in the newest plan and
+  the plan version in force when each run started. Runs without a matching plan answer null.
+time: 2026-12-20T18:36:31Z
+custom:
+  Issue: INFRA-6968

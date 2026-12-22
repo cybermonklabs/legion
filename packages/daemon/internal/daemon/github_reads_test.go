@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -92,10 +93,21 @@ func readRuntime(pool *store.Pool, api string, log *slog.Logger) *workflowRuntim
 }
 
 // engineOver gives w the engine readRuntime gives it, writing through records, and applies the
-// facts w's reads make with it (workflowRuntime.handlers).
-func (w *workflowRuntime) engineOver(records record.Store) {
-	w.engine = workflow.New(records, workflow.Config{Project: "CAPTURE", Repositories: testRepositories,
-		ReadMergeState: w.queueMergeStateOf, ReadBaseMergeStates: w.queueBaseMergeStates}, w.log)
+// facts w's reads make with it (workflowRuntime.handlers). The engine raises the core's
+// pull_request event through the runtime's runner, as the daemon builds it (workflowCore) but with
+// the adapter over records, so an opened a read applies moves the held phase on, not only records
+// the pull request.
+func (w *workflowRuntime) engineOver(records record.Store) { w.engineUnder(records, ghrepo.Renames{}) }
+
+// engineUnder is engineOver on a deployment that configures renames (workflow.Config.RepositoryRenames).
+func (w *workflowRuntime) engineUnder(records record.Store, renames ghrepo.Renames) {
+	w.engine = workflow.New(records, workflow.Config{Project: "CAPTURE", Repositories: testRepositories, RepositoryRenames: renames,
+		ReadMergeState: w.queueMergeStateOf, ReadBaseMergeStates: w.queueBaseMergeStates}, w.log,
+		func(records record.Store, engine *workflow.Engine) workflow.CoreEvents {
+			adapter := workflowcore.New(records, engine)
+			w.runner = workflowcore.Runner(w.pool, adapter).WithClock(engine)
+			return workflowcore.NewEvents(w.runner, adapter)
+		})
 	w.handlers = []intake.Handler{w.engine}
 }
 

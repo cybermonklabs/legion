@@ -31,8 +31,9 @@ const MaxPayload = 64 << 10
 // a read from the stream's leader) runs on that client's clock, which nothing moves before the
 // test's give-up; a watcher's create waits its request wait, the time left to the give-up; and a
 // write or read whose context names no deadline on a bucket handle opened on it, a chunk's write
-// among them, waits that time too (bus.WithJetStreamDefaultTimeout), not nats.go's five seconds,
-// as a raw connection's would on the wall clock. The connection is a fixture's (bustest.Fixture),
+// among them, waits that time too, as the client's request wait alone would give it
+// (bus.WithJetStreamDefaultTimeout, jetStreamOptions), not the ten seconds a connection no client
+// owns waits on the wall clock. The connection is a fixture's (bustest.Fixture),
 // so a store opened on it creates the copied bucket it finds missing, since no listener creates
 // one.
 func SmallPayloadNATS(t *testing.T) *natsgo.Conn {
@@ -223,7 +224,9 @@ func (j headFailingJetStream) Update(ctx context.Context, key string, value []by
 // each chunk write it runs Before, when set, which a case uses to move the store's clock. A store
 // sends each chunk's create under its caller's context (bus.KeyValue.CreateWithin), through the
 // bucket's jetstream handle, so a test installs the handle's jetstream twin too (Watching), and
-// the chunks count as one through either.
+// the chunks count as one through either. It intercepts Create alone, which a handle that counts
+// nothing sends: a counting handle's create sends Update in its place (bus.KeyValue.CountingSends),
+// which this handle neither counts nor fails, so a write it is to fail passes no counting series.
 type ChunkFailing struct {
 	natsgo.KeyValue
 	Before  func()

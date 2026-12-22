@@ -59,8 +59,6 @@ func rowOnlyDispatch(t *testing.T, rows map[string]string) *rowOnlyServer {
 		}
 	}))
 	t.Cleanup(server.Close)
-	// The client sends on the server's own transport, whose connections no other test's server
-	// closes as it closes http.DefaultTransport's.
 	reads.client = dispatch.New(server.URL, dispatch.BearerTransport("dispatch-test-token", server.Client().Transport))
 	return reads
 }
@@ -213,7 +211,7 @@ func TestAStatusWriteReadsTheIssuesRowWhenItsDetailCannotBeRead(t *testing.T) {
 			// the row is enqueued and leased as the lane leases it; after a refusal the write asks
 			// whether it is still wanted, which reads the issue's record: an issue the daemon keeps
 			// none of is judged by the read alone.
-			runner := &outbox{log: quietLogger(), pool: isolatedOutboxPool(t), records: record.NewStore()}
+			runner := &outbox{log: quietLogger(), pool: isolatedOutboxPool(t), records: record.NewStore(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 			if tc.refusedOnce {
 				written, fake = &refusing.outboxDispatch, refusing
 			}

@@ -100,6 +100,15 @@ post
 check "exits 0" "$(is "$status" 0)"
 check "posts one check run" "$(is "$(posted)" 1)"
 check "with the failure conclusion" "$(is "$(field .conclusion)" failure)"
+check "with the failure title" "$(is "$(field .output.title)" 'A tool could not run, ran out of time or could not read its input, a path has no class, or the report did not finish')"
+
+echo "case: a report that concluded failure, as a tool that could not run makes it, is posted as failure"
+artifact "{\"run_id\": \"41\", \"run_attempt\": \"2\", \"head_sha\": \"$head_sha\"}" failure
+post
+check "exits 0" "$(is "$status" 0)"
+check "posts one check run" "$(is "$(posted)" 1)"
+check "with the failure conclusion" "$(is "$(field .conclusion)" failure)"
+check "with a title that names a tool that could not run" "$(contains "$(field .output.title)" 'A tool could not run')"
 
 echo "case: refused: the artifact names another run"
 artifact "{\"run_id\": \"40\", \"run_attempt\": \"2\", \"head_sha\": \"$head_sha\"}" success

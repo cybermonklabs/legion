@@ -82,10 +82,10 @@ func TestCarryScopesSymbolsToTheMovesModule(t *testing.T) {
 		ID: "20261207120000-envoy-redact", Kind: manifest.FileRename,
 		Sources:      []string{"packages/envoy/internal/redact", "packages/envoy/internal/clock"},
 		Destinations: []string{"packages/envoy/redact", "packages/envoy/clock"},
-		NonGoTargets: []string{".github/go-legs.yaml"},
+		NonGoTargets: []string{".github/legs.yaml"},
 		Symbols:      map[string]string{"internal/redact": "redact", "internal/clock": "clock"},
 		SymbolsScope: manifest.ScopeModule,
-		Writes:       []string{"packages/envoy", ".github/go-legs.yaml"},
+		Writes:       []string{"packages/envoy", ".github/legs.yaml"},
 	}
 
 	rows := []struct {
@@ -93,7 +93,7 @@ func TestCarryScopesSymbolsToTheMovesModule(t *testing.T) {
 		check func(t *testing.T)
 	}{
 		{"the branch's legs file carries with the envoy line at its new place and the daemon lines as they are", func(t *testing.T) {
-			files := map[string]string{".github/go-legs.yaml": baseLegs}
+			files := map[string]string{".github/legs.yaml": baseLegs}
 			for _, module := range []string{"daemon", "envoy"} {
 				root := "packages/" + module
 				files[root+"/go.mod"] = "module example.com/" + module + "\n\ngo 1.27\n"
@@ -108,7 +108,7 @@ func TestCarryScopesSymbolsToTheMovesModule(t *testing.T) {
 			testrepo.Git(t, dir, "update-ref", "refs/heads/main", upstream)
 			testrepo.Git(t, dir, "checkout", "-q", "-b", "branch", base)
 			testrepo.Commit(t, dir, map[string]string{
-				".github/go-legs.yaml":                           branchLegs,
+				".github/legs.yaml": branchLegs,
 				"packages/daemon/internal/redact/extra/extra.go": "package extra\n",
 			}, nil, "branch work")
 
@@ -119,7 +119,7 @@ func TestCarryScopesSymbolsToTheMovesModule(t *testing.T) {
 			if !slices.Equal(o.result.Moves, []string{m.ID}) {
 				t.Fatalf("Moves = %v, want [%s]", o.result.Moves, m.ID)
 			}
-			testrepo.SameLines(t, "the carried .github/go-legs.yaml", testrepo.Show(t, dir, "HEAD", ".github/go-legs.yaml"), carriedLegs)
+			testrepo.SameLines(t, "the carried .github/legs.yaml", testrepo.Show(t, dir, "HEAD", ".github/legs.yaml"), carriedLegs)
 		}},
 	}
 	if len(rows) == 0 {

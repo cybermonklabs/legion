@@ -1,0 +1,20 @@
+kind: Changed
+body: |-
+  `merge-bot-check goal` checks R10 from the cutover's time (`--from`, RFC 3339) for `--days` days:
+  the top-ranked 10% of the pull requests ready in the window, by `mergewindow.CompareRank` on the
+  rank of each one's first ready record, wait at most 2 hours at the median and 4 hours at each
+  hourly reading; merges into `main` a day, counted from `main`'s own first-parent history at
+  `--main-ref`, stay at or above the smaller of the week before's and the window's newly ready pull
+  requests a day; no more pull requests are ready and not merged at the end than at the start;
+  under 20% of group runs are cancelled; and no commit the bot merged, bound through its merge
+  journal and staging, adds a failed test that is not on `main`'s record. A pull request is ready
+  when the latest recorded group lists it or leaves it out `beyond_size`, or a staging in flight
+  holds it; a group that leaves it out `fact_not_read`, `not_judged` or `stack_not_proven` leaves
+  its readiness unknown. `--github-token-command` gives the GitHub token,
+  renewed before it expires, after a rate-limit wait and on a 401; core reads keep 5,000 calls of
+  the shared budget for others, and a token whose hourly limit is no more is refused.
+  `--job-minutes-file`, which `job-minutes.sh` writes from the spend dataset, gives each week's
+  runner job-minutes. A rank with an issue and no ordering inputs (`ranked`) is UNKNOWN.
+time: 2026-12-20T06:47:14Z
+custom:
+  Issue: INFRA-7964

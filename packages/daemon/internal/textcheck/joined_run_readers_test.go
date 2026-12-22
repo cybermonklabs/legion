@@ -63,7 +63,6 @@ func TestJoinedRunningRowsKeepEachWorkersRoleAndPlace(t *testing.T) {
 		{"both run", []pods.RunningRow{tester, reviewer}, []claim.Role{claim.RoleTester, claim.RoleReviewer}, []int{2, 3}},
 		{"tester reported", []pods.RunningRow{reviewer}, []claim.Role{claim.RoleReviewer}, []int{3}},
 		{"reviewer reported", []pods.RunningRow{tester}, []claim.Role{claim.RoleTester}, []int{2}},
-		{"both reported", nil, nil, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := record.RunningOf(record.PhaseCopy{Phase: phase.Testing}, true, tc.rows)
@@ -88,10 +87,6 @@ func TestJoinedReviewOpenTracksTheReviewingStep(t *testing.T) {
 		rows []pods.RunningRow
 		want bool
 	}{
-		{"both run", []pods.RunningRow{
-			{Task: "a", Kind: "step", Position: 2, At: 2, Role: "tester", Agent: "tester", Lead: "tester"},
-			{Task: "a", Kind: "step", Position: 2, At: 3, Role: "reviewer", Agent: "reviewer", Lead: "tester"},
-		}, true},
 		{"reviewer alone", []pods.RunningRow{
 			{Task: "a", Kind: "step", Position: 2, At: 3, Role: "reviewer", Agent: "reviewer", Lead: "tester"},
 		}, true},

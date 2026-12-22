@@ -4,7 +4,6 @@ import (
 	"context"
 
 	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
@@ -182,14 +181,6 @@ func (e *Engine) ReenterChild(ctx context.Context, tx pgx.Tx, child record.Issue
 // starts it (gateOpened) when the line reaches it. The gate and the blockers are therefore read
 // where the line is read, once for the whole project, rather than here once per child.
 //
-// A child entering beneath an ancestor the daemon has already accepted waits while that ancestor
-// stands in retro or merging before anything starts it (record.AcceptedAncestor, which the
-// waiting line reads),
-// and the architect above the child is told so here. The two doors an agent uses refuse such a
-// child outright (api's CHILD_UNDER_ACCEPTED_PARENT), so what reaches this is a person's own move
-// to todo, which the daemon records rather than undoes: the record is the honest one, and the
-// notice says what the daemon will and will not do with it.
-//
 // It draws nothing: the one entry the daemon holds no record of the child before is
 // recordChild's, which draws that child's issue-unit experiments in this same transaction once
 // this has recorded it.
@@ -202,14 +193,7 @@ func (e *Engine) enterChild(ctx context.Context, tx pgx.Tx, root record.Issue, f
 	if readmitted {
 		child.ReadmittedGeneration, child.ReadmittedSeq = generation, fact.Seq
 	}
-	if err := e.WriteIssue(ctx, tx, child); err != nil {
-		return err
-	}
-	ancestor, err := record.AcceptedAncestorOf(ctx, e.store, tx, root.Tree, child.Key, parentKey)
-	if err != nil || ancestor == "" {
-		return err
-	}
-	return e.notice(ctx, tx, child.Key, ChildUnderAcceptedParentNotice(child.Key, ancestor))
+	return e.WriteIssue(ctx, tx, child)
 }
 
 // drawExperiments draws every issue-unit experiment the project declares (Config.Experiments)

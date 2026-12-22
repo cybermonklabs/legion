@@ -37,8 +37,9 @@ var githubPageBackoff = retry.Backoff{Base: githubPageRetryWait, Cap: 2 * github
 // narrowing of clock.Clock: clock.Real in production, and a test's clocktest.Fake, on which a page
 // is asked again only once the test moves the fake past the wait before it. The reconcile passes
 // its own (Reconcile.clock) and the intakes theirs (heldDurable.clock) down through every reader
-// below them; a read the results routes make through an exported reader that takes no clock
-// (Attributor.ReadCommitPulls, PullRequestOpenOrMerged and their kin) waits on clock.Real.
+// below them; a read the results routes make through the Attributor's own readers
+// (Attributor.ReadCommitPulls and its kin) waits on the Attributor's (Attributor.WithPageWaits,
+// clock.Real in production), and one through PullRequestOpenOrMerged on clock.Real.
 type pageClock interface {
 	Sleep(ctx context.Context, d time.Duration) error
 }

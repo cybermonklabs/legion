@@ -12,11 +12,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// How the corpus a priority's issue list is measured and compared over is built
-// (TestAPriorityListAnswersWithinItsBoundOnEveryPlan, TestAPriorityListAnswersAsTheMergeBaseAnswers,
-// TestAPriorityListAnswersAsTheMergeBaseAnswersBeforeTheFill,
-// TestNoListingRequestReadsMoreOnTheGenericPlan, TestNoListingShapeReadsMoreThanMainsText).
-// It is a file of its own for the reason priority_speed_seed_test.go is: none of it is a reading.
+// The plan and cardinality tests need a production-size corpus because PostgreSQL can choose a
+// different plan on a small graph. The functional filter comparison uses seedListGraph instead.
+// TestAPriorityListAnswersAsTheMergeBaseAnswers still uses this corpus for its plan subtest.
 //
 // The corpus holds production's counts and row widths: 17,646 issues, 14 live priorities, 11,225
 // issues that advance one, and 1,286 open issues under the largest, of the 2,977 issues under it,
@@ -255,7 +253,7 @@ func listCorpusStatus(place int, open bool) string {
 }
 
 // listCorpusTemplate is the key of the template the list corpus is built in (storetest.OpenFilled),
-// so the five tests that read over it share one build and each clones a clean database of its own.
+// so the tests share one build per binary and each clones a clean database of its own.
 const listCorpusTemplate = "the priority issue list corpus of production's counts and widths (writeListCorpus)"
 
 // listCorpusBuilt is the template's metadata and census, written once inside OpenFilled's sync.Once.
@@ -513,6 +511,28 @@ func writeListCorpus(t *testing.T, database *store.Store) error {
 		projectRows = append(projectRows, seededProject(key, numbers[index], at))
 	}
 
+	// The search vectors the issues end with hold 2.58 million lexemes, most of them written by the
+	// update below that widens them, and each one is an entry of the GIN index issues_search, which
+	// keeps fastupdate off, so each is an insert of its own into the index: most of that update's
+	// time (about 4 of its 6 s alone on a 4-CPU pod). The index is dropped before the issues are
+	// written and built again from their rows once the update has run, from the definition the
+	// server holds (pg_get_indexdef), so it holds the same entries. An index over an expression of
+	// search stands for it meanwhile: an update of an indexed column is not a heap-only one, so each
+	// new version still takes an entry in every other index of issues, and the table and its
+	// indexes land as they did with issues_search in place.
+	var searchIndex string
+	if err := database.Pool.QueryRow(ctx, `select pg_get_indexdef('issues_search'::regclass)`).Scan(&searchIndex); err != nil {
+		return fmt.Errorf("read the definition of issues_search: %w", err)
+	}
+	for _, stmt := range []string{
+		`create index list_corpus_search_written on issues ((search is null))`,
+		`drop index issues_search`,
+	} {
+		if _, err := database.Pool.Exec(ctx, stmt); err != nil {
+			return fmt.Errorf("stand an index of search in for issues_search while the issues are written: %w", err)
+		}
+	}
+
 	// Suspend the per-row triggers of priority_members and issue_resolved during bulk COPY so
 	// 17,646 issues and 1,034 tuples do not recompute row by row; re-enable immediately after and
 	// populate both via their batched boot fills (fillPriorityMembers, fillIssueResolved) so each
@@ -554,8 +574,10 @@ func writeListCorpus(t *testing.T, database *store.Store) error {
 	// p99 61,292, max 162,532; ~72.35% > 2,000 B TOASTed out of line). The bottom 24% keep the
 	// ~300 B vector issues_search built on COPY; updating the upper 76% leaves their first COPY
 	// versions dead, landing issues right near production's 3,512 heap pages with TOAST pages once
-	// vacuumed and analyzed. Also seed one primary doc artifact per issue so spec resolution
-	// exercises artifacts_one_primary as production does.
+	// vacuumed and analyzed. The thirteen bucket vectors are built once (materialized): inlined into
+	// the join, Postgres built a bucket's vector again for every issue it joined, 13,338 builds in
+	// place of 13. Also seed one primary doc artifact per issue so spec resolution exercises
+	// artifacts_one_primary as production does.
 	for _, statement := range []string{
 		`with buckets(lo, hi, lexemes, positions) as (
 			values
@@ -572,7 +594,7 @@ func writeListCorpus(t *testing.T, database *store.Store) error {
 				(9900,  9960, 3052,  2),
 				(9960,  9990, 4738,  2),
 				(9990, 10000, 8114,  2)
-		), vectors as (
+		), vectors as materialized (
 			select b.lo, b.hi, (
 				select string_agg(substr(md5('list-corpus lexeme/' || n), 1, 10) || ':' ||
 					(select string_agg((n + (j - 1) * b.lexemes)::text, ',')
@@ -590,6 +612,8 @@ func writeListCorpus(t *testing.T, database *store.Store) error {
 		from assigned a
 		join vectors v on a.slot >= v.lo and a.slot < v.hi
 		where i.key = a.key`,
+		searchIndex,
+		`drop index list_corpus_search_written`,
 		`insert into artifacts (id, project_key, issue_key, slug, name, kind, is_primary, created_by, created_at)
 			select md5('list-corpus spec/' || key)::uuid, project_key, key, 'spec', 'spec.md', 'doc', true, created_by, created_at
 			from issues`,

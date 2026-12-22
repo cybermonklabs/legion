@@ -231,6 +231,7 @@ func TestFuzzStageDecidesItsGoProperty(t *testing.T) {
 	}{{"pass", 0}, {"fail", 1}} {
 		t.Run(test.action, func(t *testing.T) {
 			r, m, stdout := leanFixture(t)
+			workers := distinctCPUs(t)
 			fuzzFixture(r, &m, t)
 			m.GoTests[0].Tags = []string{"integration", "lean"}
 			m.GoTests[0].Postgres = true
@@ -259,6 +260,9 @@ func TestFuzzStageDecidesItsGoProperty(t *testing.T) {
 				if c.Env["LEGION_TEST_PG_DSN"] != "test-dsn" || !manifest.RegularFile(c.Env["MODEL_EXE"]) || c.Env["LEGION_MODEL_INPUTS"] != filepath.Join(c.Dir, "input") || c.Env["LEGION_MODEL_SEEDS"] != "1,42" || c.Env["LEGION_MODEL_CASES"] != "7" {
 					t.Fatalf("env: %+v", c.Env)
 				}
+				if (c.Env["GOMAXPROCS"] == workers) != (c.Args[1] == "test") {
+					t.Fatalf("%v ran with GOMAXPROCS=%q: only the fuzz run gets the %s CPUs the process may use", c.Args, c.Env["GOMAXPROCS"], workers)
+				}
 				switch c.Args[1] {
 				case "list":
 					return checker.Output{Text: goPackage + "\n", Elapsed: new(250 * time.Millisecond)}
@@ -276,7 +280,7 @@ func TestFuzzStageDecidesItsGoProperty(t *testing.T) {
 			}
 			o := Options{Depth: "ci", EnforceLimit: true, Report: filepath.Join(r.Root, "report.jsonl")}
 			run(t, r, []selection.Model{m}, o, test.status)
-			want := [][]string{{"lake", "build"}, {"go", "list", "-tags", "integration,lean", "-f", "{{.ImportPath}}", "."}, {"go", "env", "GOCACHE"}, {"go", "test", "-tags", "integration,lean", "-trimpath", "-count=1", "-json", "-run", pattern, "-fuzz", pattern, "-fuzztime", "3s", "-timeout=0", "."}}
+			want := [][]string{{"lake", "build"}, {"go", "list", "-tags", "integration,lean", "-f", "{{.ImportPath}}", "."}, {"go", "env", "GOCACHE"}, {"go", "test", "-tags", "integration,lean", "-trimpath", "-count=1", "-json", "-run", pattern, "-fuzz", pattern, "-fuzztime", "3s", "-timeout=0", "-parallel", workers, "."}}
 			if !slices.EqualFunc(calls, want, slices.Equal[[]string, string]) {
 				t.Fatalf("%v, want %v", calls, want)
 			}

@@ -1,0 +1,56 @@
+/* A layer is written `z-(--layer-<name>)`; Tailwind has no theme namespace for z-index, so the
+   layers are plain custom properties. */
+:root {
+  --layer-popup: 400;
+  --layer-modal: 500;
+  --layer-popup-in-modal: 600;
+  --layer-notice: 700;
+}
+
+@theme {
+  --color-bg: var(--color-slate-50);
+  --color-surface: var(--color-white);
+  --color-surface-hover: var(--color-slate-100);
+  --color-border: var(--color-slate-200);
+  --color-border-strong: var(--color-slate-300);
+  --color-text: var(--color-slate-900);
+  --color-text-muted: var(--color-slate-700);
+  --color-accent: var(--color-sky-500);
+  --color-focus: var(--color-sky-600);
+  --color-primary: var(--color-sky-700);
+  --color-on-primary: var(--color-white);
+  --color-attention: var(--color-amber-500);
+  --color-attention-tint: var(--color-amber-50);
+  --color-danger: var(--color-rose-700);
+  --color-success: var(--color-emerald-700);
+  --color-progress: var(--color-sky-500);
+  --color-merged: #57534e;
+  --leading-prose: 22px;
+  --spacing-indent: 28px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --color-bg: var(--color-slate-950);
+    --color-surface: var(--color-slate-900);
+    --color-surface-hover: var(--color-slate-800);
+    --color-border: var(--color-slate-800);
+    --color-border-strong: var(--color-slate-700);
+    --color-text: var(--color-slate-100);
+    --color-text-muted: var(--color-slate-300);
+    --color-accent: var(--color-sky-400);
+    --color-focus: var(--color-sky-400);
+    --color-attention-tint: var(--color-amber-950);
+    --color-danger: var(--color-rose-400);
+    --color-success: var(--color-emerald-400);
+    --color-merged: #cad5e2;
+  }
+}
+
+/* Controls opt in so importing the theme does not change existing app focus treatments. */
+@layer base {
+  :where([data-design-focus]):focus-visible {
+    outline: 2px solid var(--color-focus);
+    outline-offset: 2px;
+  }
+}

@@ -26,7 +26,9 @@
 #       scripts/e2e/lib/held-port.py also holds each server's port; unset, the checkout this file
 #       is part of is read instead.
 #
-#       BASELINE_BINARY, the path of a baseline server already built (a `./cmd/dispatch` binary).
+#       BASELINE_BINARY, the path of a baseline server already built (a `./cmd/dispatch` binary,
+#       built with `-tags testhooks` as the harness builds its own, the build that acts on the
+#       DISPATCH_TEST_* settings BASELINE_EXTRA_ENV may give).
 #       Set, it is the server booted, and nothing is built for it: no `git archive` and no
 #       `go build`, so a caller that runs several checks against one baseline builds it once, not
 #       once a run. No tree is read then, so BASELINE_SHA is not read either, and a checkout whose
@@ -383,8 +385,13 @@ baseline_read_extra_env() {
 # refused registration by the one already live.
 baseline_boot() {
   local name="$1" binary="$2" database_url="$3"
-  local held="$baseline_workspace/scripts/e2e/lib/held-port.py"
+  local held="$baseline_workspace/scripts/e2e/lib/held-port.py" held_python
   [[ -r "$held" ]] || baseline_fail "$held is missing: it holds the port each server here serves on"
+  # The server gets HOME=/nonexistent (below), so held-port.py runs on python3 by its own path,
+  # read here under the caller's HOME (scripts/e2e/lib/host-tools.sh).
+  # shellcheck source-path=SCRIPTDIR source=../../../../scripts/e2e/lib/host-tools.sh
+  . "$(dirname "${BASH_SOURCE[0]}")/../../../../scripts/e2e/lib/host-tools.sh"
+  held_python=$(host_tool python3) || baseline_fail "python3 has no path of its own; host_tool said why above"
   baseline_log="$baseline_work/logs/$name.log"
   : >"$baseline_log" || baseline_fail "could not write $baseline_log"
   (
@@ -424,7 +431,7 @@ baseline_boot() {
     # a variable of this shell, so that a NAME this shell uses too (binary, held, an array) reaches
     # the server as the caller wrote it and changes nothing here. None can replace one of the
     # harness's own names, which baseline_read_extra_env refused.
-    exec env "${baseline_extra_env[@]}" python3 "$held" exec --fd-env DISPATCH_LISTEN_FD \
+    exec env "${baseline_extra_env[@]}" "$held_python" "$held" exec --fd-env DISPATCH_LISTEN_FD \
       --env 'DISPATCH_PORT={port}' --env 'DISPATCH_SERVER_URL=http://127.0.0.1:{port}' \
       -- "$binary"
   ) >>"$baseline_log" 2>&1 &
@@ -570,7 +577,7 @@ baseline_start() {
       baseline_fail "could not take the tree of $baseline_commit out of $baseline_workspace"
     # Stamped with its own commit, as the image build stamps it: unstamped, the server registers an
     # empty commit, which no fleet agrees on and no reader can tell from another unstamped build's.
-    go -C "$baseline_work/tree/packages/envoy" build -ldflags "-X main.buildCommit=$baseline_commit" \
+    go -C "$baseline_work/tree/packages/envoy" build -tags testhooks -ldflags "-X main.buildCommit=$baseline_commit" \
       -o "$baseline_work/bin/dispatch-baseline" ./cmd/dispatch ||
       baseline_fail "the ./cmd/dispatch of $baseline_commit did not build"
     baseline_binary="$baseline_work/bin/dispatch-baseline"
@@ -692,7 +699,7 @@ baseline_stop_server
 branch_commit="$(git -C "$baseline_workspace" rev-parse HEAD)" ||
   fail upgrade "read the commit this branch's server is stamped with" \
     "git rev-parse HEAD failed in $baseline_workspace"
-go -C "$baseline_workspace/packages/envoy" build -ldflags "-X main.buildCommit=$branch_commit" \
+go -C "$baseline_workspace/packages/envoy" build -tags testhooks -ldflags "-X main.buildCommit=$branch_commit" \
   -o "$baseline_work/bin/dispatch-branch" ./cmd/dispatch ||
   fail upgrade "build this branch's ./cmd/dispatch" "go build exited non-zero"
 baseline_boot branch-server "$baseline_work/bin/dispatch-branch" "$baseline_database_url"

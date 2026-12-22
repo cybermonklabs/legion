@@ -46,13 +46,13 @@ func TestTheWalkJudgesAKeyedStartOfARoleOfThePlanByItsSlotAlone(t *testing.T) {
 			issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
 				Tree: "LEGION-208", Title: "Workflow", Phase: phase.Implementing, Generation: 1, Status: "in_progress"}
 			putOutboxIssue(t, pool, records, issue)
-			seedKeyedPlanRole(t, &outbox{pool: pool, records: records}, issue)
+			seedKeyedPlanRole(t, &outbox{pool: pool, records: records, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}, issue)
 			st := outboxTreeStore(t, pool, issue.Tree)
 			sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 			sup.deps.Runtime = podRolesRuntime{Runtime: rt, podFacts: podFacts{lacks: tc.lacks}}
 			sup.deps.Store, sup.store = st, st
 			implementer := mustClaimToken(t, issue.Key, claim.RoleImplementer)
-			if _, _, err := sup.Create(ctx, supervise.Claim{Token: implementer, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
+			if _, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: implementer, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
 				Role: claim.RoleImplementer, State: supervise.StateQueued}, ""); err != nil {
 				t.Fatalf("create the claim of %s: %v", implementer, err)
 			}

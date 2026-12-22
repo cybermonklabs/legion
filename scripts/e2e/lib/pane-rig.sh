@@ -161,8 +161,8 @@ pane_rig_long_version_bytes=$((1 << 20))
 pane_rig_long_version_mark='pane-rig long version'
 
 # The nats-server the run builds when the box has none: the version packages/envoy/go.mod pins, as
-# lib/live-daemon-proof.sh installs it.
-pane_rig_nats_version=v2.15.1
+# lib/live-daemon-proof.sh builds it.
+pane_rig_nats_version=v2.15.4
 
 # lib/run-verdict.sh holds the end mark the entry script sets (run_end) and the last line
 # pane_rig_cleanup prints from it (run_verdict).
@@ -170,6 +170,8 @@ pane_rig_nats_version=v2.15.1
 . "$root/scripts/e2e/lib/run-verdict.sh"
 # shellcheck source-path=SCRIPTDIR source=transcript.sh
 . "$root/scripts/e2e/lib/transcript.sh"
+# shellcheck source-path=SCRIPTDIR source=nats-server.sh
+. "$root/scripts/e2e/lib/nats-server.sh"
 
 begin() {
   check=$1
@@ -208,6 +210,8 @@ fail() {
 # lib/process-tree.sh with them.
 # shellcheck source-path=SCRIPTDIR source=rig.sh
 . "$root/scripts/e2e/lib/rig.sh"
+# shellcheck source-path=SCRIPTDIR source=host-tools.sh
+. "$root/scripts/e2e/lib/host-tools.sh"
 
 # pane_rig_setup LABEL SLUG EVIDENCE makes the run's directories, lays out what the daemon and
 # its panes read, starts the transcript and takes the EXIT trap. LABEL begins the run's last
@@ -248,6 +252,12 @@ pane_rig_setup() {
   project_token=${project_token//[^a-z0-9]/}
   daemon_socket=legion-$project_token
   outer_socket=$project_token-outer
+  # The daemon, the outer tmux server and the panes run under the run's own HOME, and the outer
+  # pane starts python3 by name, as the daemon runs the tmux LEGION_TMUX_PATH names (below,
+  # `command -v tmux`); so the real python3 and tmux go first on PATH, each by its own path
+  # (lib/host-tools.sh), before the two PATHs below are made from it.
+  PATH=$(host_tools "$work/host-bin" python3 tmux):$PATH ||
+    fail "python3 or tmux has no path of its own; host_tool said why above"
   # The two PATHs: the daemon's own and the one `pane_env` gives every pane, each led by the
   # launcher directory (legion_path, lib/rig.sh), and no two of them the same string.
   daemon_path=$(legion_path "$state_dir")
@@ -303,9 +313,6 @@ pane_rig_teardown() {
   [ -z "$daemon_socket" ] || TMUX_TMPDIR=$tmux_tmpdir tmux -L "$daemon_socket" kill-server >/dev/null 2>&1 || true
   [ -z "$outer_socket" ] || TMUX_TMPDIR=$outer_tmpdir tmux -L "$outer_socket" kill-server >/dev/null 2>&1 || true
   stop_pid "${daemon_keeper_pid:-}"
-  # The nats-server leads a process group of its own (start_process), and under `go run` the
-  # server is a child of the process this run started, so the group is what ends them both.
-  signal_group "${natsd_pid:-}" TERM
   stop_pid "${natsd_pid:-}"
   if [ -n "$database" ]; then
     psql_env LEGION_E2E_PG_DSN -X -q -v ON_ERROR_STOP=1 \
@@ -375,19 +382,20 @@ pane_rig_services() {
   local nats_bin nats_port
   begin services
   # The box's own nats-server where there is one, as this pod and the worker image carry; else the
-  # pinned one, which `go run` builds and runs out of the module cache.
+  # one built at packages/envoy's pin.
   if [ -x /usr/local/bin/nats-server ]; then
     nats_bin=/usr/local/bin/nats-server
     note "nats-server $("$nats_bin" --version) at $nats_bin"
   else
-    nats_bin="go run github.com/nats-io/nats-server/v2@$pane_rig_nats_version"
-    note "this box has no /usr/local/bin/nats-server, so the run builds and runs $pane_rig_nats_version with go run"
+    nats_bin=$work/bin/nats-server
+    note "this box has no /usr/local/bin/nats-server, so the run builds $pane_rig_nats_version, the version packages/envoy pins"
+    build_nats_server "$root/packages/envoy" "$pane_rig_nats_version" "$nats_bin" ||
+      fail "nats-server $pane_rig_nats_version, the version packages/envoy pins, did not build"
   fi
   mkdir -p "$work/nats-store"
   # The port is the kernel's own pick (`-p -1`), read back from the line the server logs once it
   # listens: the server binds the port before anything else can take it.
-  # shellcheck disable=SC2086 # nats_bin is one path, or the words of the `go run` above
-  start_process natsd $nats_bin -js -a 127.0.0.1 -p -1 -sd "$work/nats-store"
+  start_process natsd "$nats_bin" -js -a 127.0.0.1 -p -1 -sd "$work/nats-store"
   await_start natsd "$natsd_pid" 180 "the nats-server to be ready" \
     grep -q 'Server is ready' "$evidence/logs/natsd.log"
   nats_port=$(report_port "$evidence/logs/natsd.log" 'Listening for client connections on [^ ]*:') ||
@@ -519,7 +527,7 @@ pane_rig_launch_daemon() {
   local command
   pane_rig_daemon_environment
   command="exec python3 $(printf '%q' "$root/scripts/e2e/lib/held-port.py") exec"
-  command+=" --from $(printf '%q' "$work/daemon_keeper.sock") --fd-env LEGION_LISTEN_FD"
+  command+=" --from $(printf '%q' "${rig_keeper_socket[daemon_keeper]}") --fd-env LEGION_LISTEN_FD"
   command+=" --env TMUX_TMPDIR=$(printf '%q' "$tmux_tmpdir") --"
   command+=" $(printf '%q' "$legion") start --config $(printf '%q' "$work/legion.yaml")"
   command+=" >>$(printf '%q' "$evidence/logs/daemon.log") 2>&1"

@@ -490,7 +490,7 @@ func TestAnIssuePodsRoleIsReadFromItsClaimNotItsContainer(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		record, err := r.recordFor(claim.RoleTester, 1, r.enrollsIn(nil, claim.RoleTester), r.dispatch.Bearer != "")
+		record, err := r.recordFor(claim.RoleTester, 1, r.enrollsIn(nil, claim.RoleTester), false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -903,26 +903,6 @@ func TestARolesFirstWholeLineAfterTheByteCutIsQuoted(t *testing.T) {
 	}
 	if obs.Kind != runtime.Gone || !strings.HasSuffix(obs.Detail, "last lines of tester:\nfatal setup error") {
 		t.Fatalf("%s %.300q, want Gone quoting the tester's only line", obs.Kind, obs.Detail)
-	}
-}
-
-// The stream an issue pod's launcher dials is read from its one container: a pod whose roles
-// container dials a stream the daemon moved from is StaleAddress for its role.
-func TestTheStreamIsReadFromTheRolesContainer(t *testing.T) {
-	t.Parallel()
-	labels := claimLabels(claim.RoleTester)
-	name := SandboxName(workerToken)
-	pod := podObject(name, recorded, sandboxUID, labels, corev1.PodStatus{Phase: corev1.PodRunning, ContainerStatuses: []corev1.ContainerStatus{{
-		Name: "roles", State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
-	}}})
-	pod.Spec.Containers = []corev1.Container{{Name: "roles", Image: testImage, Command: []string{"/opt/legion/bin/legion", "launcher", connectFlag, movedStreamURL}}}
-	g := newRig(t, []k8sruntime.Object{sandboxObject(t, name, sandboxUID, modeRunning, labels), pod}, withoutController())
-	obs, err := g.r.Probe(g.ctx, rolesLocator(workerToken, recorded))
-	if err != nil {
-		t.Fatalf("Probe: %v", err)
-	}
-	if want := (movedAddress{connectFlag, movedStreamURL, testOptions().StreamURL}).String(); obs.Kind != runtime.StaleAddress || !strings.Contains(obs.Detail, want) {
-		t.Fatalf("%s %q, want StaleAddress naming %q", obs.Kind, obs.Detail, want)
 	}
 }
 

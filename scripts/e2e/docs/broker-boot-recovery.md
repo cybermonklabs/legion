@@ -15,7 +15,7 @@ LEGION_TEST_PG_DSN='postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disabl
 ```
 
 With no `--case` the script makes the whole of K9.
-It reads the merge base of `HEAD` with `main` from GitHub's anonymous compare through [`lib/merge-base.sh`](./lib/merge-base.md#libmerge-basesh), fetches that one commit where the checkout lacks it, and runs these cases in order:
+It reads the merge base of `HEAD` with `main` with git through [`lib/merge-base.sh`](./lib/merge-base.md#libmerge-basesh), fetches that one commit where the checkout lacks it, and runs these cases in order:
 
 - `candidate-all`: `--case all` against the checkout's daemon code, the sidecars at `--cpus 0.2` with one nginx worker.
 
@@ -67,7 +67,7 @@ The script builds `cipherd`, Dispatch and `dev-oidc-issuer` once from the checko
 A run whose binaries are not the ones built is a harness failure.
 
 The base's tree is a `git archive` of the actual merge base.
-The script copies the checkout's driver files into it, including the Docker owner/reaper (`broker_boot_recovery_docker_test.go`) but not its fake-Docker test suite (`broker_boot_recovery_docker_owner_test.go`).
+The script copies the checkout's driver files into it, including the Docker owner/reaper (`broker_boot_recovery_docker_test.go`).
 A base with `supervise.BindingWrite` takes the same adapter as the candidate, `broker_boot_recovery_adapter_live_test.go`.
 That adapter calls the arm's own production `supervise.BindingWrite`, sets `Binding`, `Now` and `Taken` as `Machine.ensureRegistered` does, and forwards to the arm's own `brokerRegistrar` and `cipher.Client`.
 A real pre-fix base instead takes `scripts/e2e/lib/broker-boot-recovery-base.go.txt`, which calls its older registrar without those fields and classifies every first write as in-call.
@@ -374,9 +374,9 @@ A connect-stage failure versus a TLS-stage failure is not per-call proof of a li
 
 Diagnostic evidence does not change behavioral conditions, thresholds or `requests.csv` rows.
 Loss, incomplete persistence or failed producer shutdown instead fails the separate `transport-evidence` harness guard.
-The recorder, direct dialer/origin guard, kernel reader and their regressions have no build tag (`broker_boot_recovery_diagnostics_test.go`, `broker_boot_recovery_capture_test.go`, `broker_boot_recovery_origin_test.go` and `broker_boot_recovery_kernel_test.go`), so they also compile in ordinary daemon tests.
-`TestBootDiagnosticsPreservesArmLabels` checks the persisted arm labels of the base, candidate and unpaced control and keeps unrecognized arm labels sanitized as `unknown`.
-The Docker owner/reaper and its fake-Docker suite are also tagless, in `broker_boot_recovery_docker_test.go` and `broker_boot_recovery_docker_owner_test.go` respectively.
+The recorder and the direct dialer's origin check, with their regressions, have no build tag (`broker_boot_recovery_diagnostics_test.go`, `broker_boot_recovery_origin_test.go`), so they also compile in ordinary daemon tests.
+`TestBootDiagnosticsPreservesArmLabels` checks that an unrecognized arm label is sanitized as `unknown`.
+The kernel reader (`broker_boot_recovery_kernel_test.go`), the Docker owner/reaper (`broker_boot_recovery_docker_test.go`) and the parts of the recorder and the origin guard that only the driver calls carry `//go:build e2e`, as the driver does.
 
 ### Attributing Dispatch's 503s
 

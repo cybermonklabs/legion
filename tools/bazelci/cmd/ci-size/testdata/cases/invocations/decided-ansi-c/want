@@ -1,0 +1,3 @@
+exit 0
+invocation	playwright test	.github/workflows/w.yaml#e2e / step 1	packages/web		bunx playwright test --config e2e/playwright.config.ts '--grep=@pr|@smoke'	2 spec files, config packages/web/e2e/playwright.config.ts	run by .github/scripts/tags.sh
+not-followed	playwright test	.github/workflows/w.yaml#e2e / step 1	packages/web		bunx playwright test --config e2e/playwright.config.ts --grep=__HOLE__	selection not read: no config file, or a variable argument	run by .github/scripts/tags.sh

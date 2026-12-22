@@ -14,6 +14,7 @@ go_library(
     deps = [
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/record",
+        "//packages/envoy/commitid",
     ],
 )
 

@@ -1,0 +1,29 @@
+-- replaces: 20261217042125_handoffs_step_session.up.sql sha256:e5b8b6d6d5eaf862839a0e09d53c5ab8f581873b67a422eaf777a2814ce69b57
+-- 20261217042125_handoffs_step_session.up.sql
+--
+-- Gives a handoff the session of the step it reports. The Legion daemon of an issue's own project
+-- writes the handoff a step's completion carries once that step's own session is gone, and it
+-- writes it as itself: the record's author is the daemon's session, proven by its broker token, and
+-- step_session is the session that held the step (api/handoffs.go, recordHandoffInput). Null on
+-- every handoff an agent writes of its own step, since there the author is that session, and null
+-- on every handoff written before this column.
+--
+-- A nullable column with no default, so the alter writes no row, and the release before this one,
+-- which neither reads nor writes it, keeps inserting handoffs beside this one unchanged
+-- (internal/dispatch/store/README.md, "Rolling releases"). The column and its check are two
+-- statements: an inline check is validated at once, which reads every row of the table under the
+-- alter's ACCESS EXCLUSIVE lock, while a check added `not valid` writes the catalog alone and still
+-- refuses every row written or updated after it. No stored row breaks it, since every one holds
+-- null.
+--
+-- The way back is an image rollback alone: the release before reads neither the column nor the
+-- check, and a handoff it writes leaves the column null. To drop them by hand, after no serving
+-- release writes the column:
+--   alter table handoffs drop constraint handoffs_step_session_check;
+--   alter table handoffs drop column step_session;
+--   delete from schema_migrations where version = 20261217042125;
+-- That loses which session each daemon-written handoff reports, which nothing else holds. With the
+-- version row deleted, the next boot of a release that carries this migration adds the column
+-- again, empty, so those handoffs then read as written by the daemon for no named step.
+alter table handoffs add column step_session text;
+alter table handoffs add constraint handoffs_step_session_check check (step_session is null or btrim(step_session) <> '') not valid;

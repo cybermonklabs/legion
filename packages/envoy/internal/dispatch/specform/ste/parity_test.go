@@ -78,6 +78,10 @@ func TestPortMatchesSteLintOnTheCorpus(t *testing.T) {
 			t.Fatalf("ste-lint must run here (GITHUB_ACTIONS or %s is set), and python3 is not on PATH: %v", steLintRerun, err)
 		}
 		command := exec.Command(python, "testdata/run_corpus.py", "testdata/corpus.jsonl")
+		// run_corpus.py imports ste-lint.py, and Python writes its bytecode beside the source it
+		// imports: outside a sandbox that is the checkout, where a later build's glob of testdata
+		// reads it as a new input. The bytecode goes under the test's temporary directory instead.
+		command.Env = append(os.Environ(), "PYTHONPYCACHEPREFIX="+t.TempDir())
 		var stderr bytes.Buffer
 		command.Stderr = &stderr
 		out, err := command.Output()

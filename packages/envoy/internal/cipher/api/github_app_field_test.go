@@ -132,7 +132,7 @@ func newGitHubAppFieldServer(t *testing.T, off bool) *gitHubAppFieldServer {
 		shared.Tags[policy.TagGitHubOwners] = policytest.FixtureGitHubOwners + " cybermonklabs"
 		local.Put(shared)
 		local.Put(policytest.TypeSecret("GITHUB_APP_ADA", boxPerson, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)))
-		cur := policytest.ProfiledCurrent(t, local, oldClientProfiles, oldClientService, otherService)
+		cur := policytest.Roll(t, d.Machine.Policy, local, d.Machine.Store, oldClientProfiles, oldClientService, otherService)
 		d.Policy, d.Machine.Policy, d.MachineLogin.Policy = cur, cur, cur
 		d.Machine.ServicesByAccount = map[string]string{workerAccount: oldClientService, otherAccount: otherService}
 		d.Machine.AirlockProxyURL = "http://airlock.example:3128"
@@ -143,11 +143,11 @@ func newGitHubAppFieldServer(t *testing.T, off bool) *gitHubAppFieldServer {
 		// answered no field but for their own App, which
 		// TestTheOldBodyIsAnsweredForNoRequesterTheDeploymentDoesNotName holds; with no list at
 		// all the broker answers no service.
-		d.Machine.GitHubAppFieldRequesters = oldClientService + "," + boxPerson
+		d.Machine.GitHubAppFieldRequesters = []string{oldClientService, boxPerson}
 		// BROKER_GITHUB_APP_FIELD_SECRETS: the stored Apps this deployment's earlier broker
 		// handed over raw. An App outside it is refused, which
 		// TestAnAppTheDeploymentDoesNotNameIsRefused holds.
-		d.Machine.GitHubAppFieldSecrets = "LEGION_IMPLEMENT_APP,GITHUB_APP_ADA"
+		d.Machine.GitHubAppFieldSecrets = []string{"LEGION_IMPLEMENT_APP", "GITHUB_APP_ADA"}
 		d.Machine.Minters = map[string]requests.Minter{policy.TypeGitHubApp: s.mint}
 	})
 	return s
@@ -678,7 +678,7 @@ func TestTheOldBodyKeepsTheProfilesRefusals(t *testing.T) {
 	s := newGitHubAppFieldServer(t, false)
 	// WORKER_TOKEN is named here so the one case below reaches the servability refusal rather
 	// than the secrets setting's, which TestAnAppTheDeploymentDoesNotNameIsRefused holds.
-	s.machine.GitHubAppFieldSecrets += ",WORKER_TOKEN"
+	s.machine.GitHubAppFieldSecrets = append(s.machine.GitHubAppFieldSecrets, "WORKER_TOKEN")
 	pod := s.legionPod(t, "claim-refused", "")
 	box := s.box(t, boxPerson)
 	ada := bodyOf(t, "box write")
@@ -836,7 +836,7 @@ func TestAReadOnlyBodyGetsTheReadSetOfTheEarlierBroker(t *testing.T) {
 func TestAnAppTheDeploymentDoesNotNameIsRefused(t *testing.T) {
 	t.Parallel()
 	s := newGitHubAppFieldServer(t, false)
-	s.machine.GitHubAppFieldSecrets = "GITHUB_APP_ADA"
+	s.machine.GitHubAppFieldSecrets = []string{"GITHUB_APP_ADA"}
 	pod := s.legionPod(t, "claim-unnamed-app", "")
 	status, raw := s.create(t, pod, shadowSessionBody.name, shadowSessionBody.request)
 	reply := decode[wireError](t, raw)
@@ -875,8 +875,9 @@ func TestAnAppServedOnlyByOtherNamesWithAProjectTagIsAnswered(t *testing.T) {
 		app.Tags[policy.TagProject] = "PUB"
 		local.Put(app)
 		loader := policytest.Loader(local, oldClientService)
-		loader.Profiles = policytest.Profiles(t, profiles, oldClientService)
-		loader.ProjectChecks = true
+		loader.Profiles = policytest.Profiles(t, policytest.NextGeneration(t, d.Machine.Policy, profiles), oldClientService)
+		loader.Configuration.ProjectChecks = true
+		loader = policytest.Bind(loader, d.Machine.Store)
 		current, err := policy.NewCurrent(t.Context(), loader, time.Hour)
 		if err != nil {
 			t.Fatalf("policy.NewCurrent: %v", err)
@@ -884,8 +885,8 @@ func TestAnAppServedOnlyByOtherNamesWithAProjectTagIsAnswered(t *testing.T) {
 		d.Policy, d.Machine.Policy, d.MachineLogin.Policy = current, current, current
 		d.Machine.Projects = access
 		d.Machine.ServicesByAccount = map[string]string{workerAccount: oldClientService}
-		d.Machine.GitHubAppFieldRequesters = oldClientService
-		d.Machine.GitHubAppFieldSecrets = "TAGGED_APP"
+		d.Machine.GitHubAppFieldRequesters = []string{oldClientService}
+		d.Machine.GitHubAppFieldSecrets = []string{"TAGGED_APP"}
 		d.Machine.Minters = map[string]requests.Minter{policy.TypeGitHubApp: s.mint}
 	})
 	pod := s.legionPod(t, "claim-tagged", "")
@@ -929,7 +930,7 @@ func TestTakingAnAppOutOfTheListRefusesItsReleases(t *testing.T) {
 	}
 	s.take()
 
-	s.machine.GitHubAppFieldSecrets = "GITHUB_APP_ADA"
+	s.machine.GitHubAppFieldSecrets = []string{"GITHUB_APP_ADA"}
 	status, raw = s.release(t, pod, *created.GrantID, body.release)
 	reply := decode[wireError](t, raw)
 	if status != http.StatusBadRequest || reply.Code != "GITHUB_APP_FIELD_REMOVED" ||
@@ -940,7 +941,7 @@ func TestTakingAnAppOutOfTheListRefusesItsReleases(t *testing.T) {
 		t.Fatalf("the refused release minted %d times, want none", len(minted))
 	}
 
-	s.machine.GitHubAppFieldSecrets = "LEGION_IMPLEMENT_APP,GITHUB_APP_ADA"
+	s.machine.GitHubAppFieldSecrets = []string{"LEGION_IMPLEMENT_APP", "GITHUB_APP_ADA"}
 	if status, raw = s.release(t, pod, *created.GrantID, body.release); status != http.StatusOK {
 		t.Fatalf("the release once the App is listed again = %d %s, want 200", status, raw)
 	}

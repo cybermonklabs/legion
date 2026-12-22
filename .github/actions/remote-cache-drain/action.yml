@@ -6,7 +6,7 @@ description: >-
   its own, so it runs this action as soon as it decides that the job uses the remote cache. At the
   job's end the post step runs .github/actions/setup-bazel/remote-cache.sh drain, which waits a
   bounded time for the uploads the job's bazel-remote has queued and prints the job's remote cache
-  hits (.github/ci-notes/ci-caches.md#the-remote-cache). The main step does nothing.
+  hits. The main step does nothing.
 runs:
   using: node24
   main: main.mjs

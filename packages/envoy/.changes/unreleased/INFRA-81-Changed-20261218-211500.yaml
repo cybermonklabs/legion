@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The secrets broker's refusal line (`broker: answer refused`) for its OAuth routes now names the
+  refusal's hint, the sentence the caller's `error_description` ends with, as `hint`. The OAuth
+  library answers `invalid_request` to every malformed device-login or token request and to every
+  token exchange the broker refuses on policy, so the line's code alone could not say which of
+  dozens of causes a refused caller met.
+time: 2026-12-18T21:15:00Z
+custom:
+  Issue: INFRA-81

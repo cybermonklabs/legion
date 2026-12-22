@@ -4,13 +4,18 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // ClaimRow leases row id for leaseFor from now, if a lane may still run it at now: it is in the
@@ -45,8 +50,7 @@ func (s *Postgres) ClaimRow(ctx context.Context, tx pgx.Tx, id int64, now time.T
 	if err != nil {
 		return OutboxRow{}, false, err
 	}
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext('legion.outbox.lifecycle:' || issue)) from outbox
-		where id = $1 and kind = any($2::text[])`, id, lifecycleKindNames); err != nil {
+	if err := pg.TakeLockEach(ctx, tx, pg.KeyOutboxLifecycle, id, lifecycleKindNames); err != nil {
 		return OutboxRow{}, false, fmt.Errorf("claim outbox row %d: %w", id, err)
 	}
 	// A catch-up's claim takes an advisory lock of its own, keyed by its issue, which DropCatchUps
@@ -56,7 +60,7 @@ func (s *Postgres) ClaimRow(ctx context.Context, tx pgx.Tx, id int64, now time.T
 	// takes it, and the drop's delete, a statement of its own, sees the claim, or it waits for the
 	// drop and finds the row gone when the drop deleted it. A row of another kind, a notice that is
 	// no catch-up, and a row finished and gone each select nothing and lock nothing.
-	if _, err := tx.Exec(ctx, string(claimCatchUpLockSQL), id, string(OutboxKindNotice)); err != nil {
+	if err := pg.TakeLockEach(ctx, tx, pg.KeyOutboxCatchUp, id, string(OutboxKindNotice)); err != nil {
 		return OutboxRow{}, false, fmt.Errorf("claim outbox row %d: %w", id, err)
 	}
 	row, err := scanOutbox(tx.QueryRow(ctx, string(claimRowSQL), outboxDueArgs(now, id, token, now.Add(leaseFor))...))
@@ -218,6 +222,97 @@ func (s *Postgres) RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseTo
 		return fmt.Errorf("retry outbox row %d: %w", id, err)
 	}
 	return nil
+}
+
+// StartFailure reads only an actual failed attempt of this exact owed start.
+func (s *Postgres) StartFailure(ctx context.Context, tx pgx.Tx, project, issue string, generation, owedEffect int64) (string, bool, error) {
+	var text string
+	err := tx.QueryRow(ctx, `select last_error from core_start_errors
+		where project = $1 and issue = $2 and generation = $3 and owed_effect = $4`,
+		project, issue, generation, owedEffect).Scan(&text)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("read start failure for %s effect %d: %w", issue, owedEffect, err)
+	}
+	return text, true, nil
+}
+
+// ClearStartFailure forgets an episode's failure after the composed table ends it.
+func (s *Postgres) ClearStartFailure(ctx context.Context, tx pgx.Tx, project, issue string, generation, owedEffect int64) error {
+	_, err := tx.Exec(ctx, `delete from core_start_errors
+		where project = $1 and issue = $2 and generation = $3 and owed_effect = $4`,
+		project, issue, generation, owedEffect)
+	return err
+}
+
+// RecordRefusedStart records why the engine queued no start of an owed step (the workflow's
+// refuseLostStart: the deployment no longer defines its role or model), against that step's owed
+// effect at the obligation's generation, as the start error StartFailure reads and the obligation's
+// end clears. It answers whether it wrote the row: a refusal already recorded for that owed start
+// writes nothing, so its caller tells the controller once.
+func (s *Postgres) RecordRefusedStart(ctx context.Context, tx pgx.Tx, project, issue string, generation uint64, owedEffect int64, why string) (bool, error) {
+	if project == "" || issue == "" || generation == 0 || generation > maxInt64 || owedEffect <= 0 {
+		return false, fmt.Errorf("record a refused start: incomplete obligation identity")
+	}
+	tag, err := tx.Exec(ctx, `insert into core_start_errors(project,issue,generation,owed_effect,last_error)
+		values ($1,$2,$3,$4,$5) on conflict (project,issue,generation,owed_effect) do nothing`,
+		project, issue, int64(generation), owedEffect, storetext.FarSideError(redact.TokenRunsShown(why, "[redacted]")))
+	if err != nil {
+		return false, fmt.Errorf("record the refused start of %s effect %d: %w", issue, owedEffect, err)
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
+// RecordLiveStartFailure records a real start failure only while both the claim's persisted start
+// and the composed table still name the exact episode. The project lock precedes the claim and
+// projection locks, matching the composed runner's ordering.
+func (s *Postgres) RecordLiveStartFailure(ctx context.Context, tx pgx.Tx, token claim.Token, identity supervise.StartObligation, launchGeneration uint64, lastErr string) (bool, error) {
+	if !identity.Valid() || launchGeneration == 0 || launchGeneration > maxInt64 {
+		return false, fmt.Errorf("record start failure: incomplete obligation or launch identity")
+	}
+	var locked int
+	if err := tx.QueryRow(ctx, `select 1 from core_obligation_tables where core='workflow' and project=$1 for update`,
+		identity.Project).Scan(&locked); err != nil {
+		return false, fmt.Errorf("lock obligation table of %s: %w", identity.Project, err)
+	}
+	var encoded []byte
+	var state string
+	var hasProcess bool
+	var storedGeneration int64
+	err := tx.QueryRow(ctx, `select start_obligation, state, locator is not null, generation from claims where token=$1 for update`,
+		string(token)).Scan(&encoded, &state, &hasProcess, &storedGeneration)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("lock start claim %s: %w", token, err)
+	}
+	var stored supervise.StartObligation
+	if err := json.Unmarshal(encoded, &stored); err != nil {
+		return false, fmt.Errorf("decode start obligation of %s: %w", token, err)
+	}
+	if stored != identity || state != string(supervise.StateLaunching) || hasProcess || storedGeneration != int64(launchGeneration) {
+		return false, nil
+	}
+	err = tx.QueryRow(ctx, `select 1 from core_live_obligations
+		where core='workflow' and project=$1 and issue=$2 and generation=$3
+		and kind=$4 and subject=$5 and episode=$6 for update`,
+		identity.Project, identity.Issue, int64(identity.Generation), identity.Kind, identity.Subject, identity.Episode).Scan(&locked)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("lock live start obligation: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `insert into core_start_errors(project,issue,generation,owed_effect,last_error)
+		values ($1,$2,$3,$4,$5) on conflict (project,issue,generation,owed_effect) do update
+		set last_error=excluded.last_error, updated_at=clock_timestamp()`,
+		identity.Project, identity.Issue, int64(identity.Generation), identity.Episode, storetext.FarSideError(redact.TokenRunsShown(lastErr, "[redacted]"))); err != nil {
+		return false, fmt.Errorf("record start failure of %s: %w", identity.Issue, err)
+	}
+	return true, nil
 }
 
 func leaseToken() (string, error) {

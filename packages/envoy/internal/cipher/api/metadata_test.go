@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/api"
-	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -80,10 +79,10 @@ func TestTheMetadataDocumentNamesTheBrokersOwnEndpoints(t *testing.T) {
 	if !slices.Contains(document.DPoPSigningAlgValuesSupported, "ES256") {
 		t.Errorf("dpop_signing_alg_values_supported = %v, want the algorithms a DPoP proof may be signed with, ES256 among them: every token this broker issues is bound to one", document.DPoPSigningAlgValuesSupported)
 	}
-	// The rig's exchange is told about a cluster and GitHub and about no Google issuer, so it
-	// names those two kinds and the access token a dev box session presents, and no other.
+	// Registered-session subjects use retained evidence, independently of external issuers.
 	wantSubjects := []string{
 		oauthwire.SubjectTokenTypeGitHub, oauthwire.SubjectTokenTypeKubernetes, oauthwire.SubjectTokenTypeAccessToken,
+		oauthwire.SubjectTokenTypeRegisteredSession,
 	}
 	slices.Sort(wantSubjects)
 	if !slices.Equal(document.SubjectTokenTypesSupported, wantSubjects) {
@@ -116,7 +115,7 @@ func TestTheMetadataDocumentIsJSONForAnyCaller(t *testing.T) {
 func withoutTheDeviceGrant(t *testing.T) func(*api.Deps) {
 	return func(d *api.Deps) {
 		store := oauthstore.New(d.MachineLogin.Store.Pool)
-		store.Reused = enroll.RevokeReusedCredential
+		store.Reused = d.Enroll.RevokeReusedCredential
 		secret, err := store.Secret(context.Background())
 		if err != nil {
 			t.Fatalf("Secret: %v", err)

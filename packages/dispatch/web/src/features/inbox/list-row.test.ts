@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 
 import type { MyReplyRow } from "../../api/types";
 import { agentRow, replyRow } from "../threads/replies-fixture";
+import { answerEntry, answeredAsk, dismissedAskThread } from "./done-fixture";
 import { type InboxListRow, rowId, rowType } from "./list-row";
 
 function threadRow(thread: MyReplyRow): InboxListRow {
@@ -49,3 +50,21 @@ test.each([
 ] as const)("the row of %s is addressed %p", (_name, thread, id) => {
   expect(rowId(threadRow(thread))).toBe(id);
 });
+
+// Done combines an answer record with its dismissed thread. The answer history's ask_kind
+// cannot distinguish a typed decision block, so the thread's starter type stays authoritative.
+test.each(["question", "decision", "approval"] as const)(
+  "Done keeps an answered %s thread's type and dismissal identity",
+  (type) => {
+    const id = `answered-${type}`;
+    const row: InboxListRow = {
+      answered: answeredAsk(
+        [answerEntry({ ask_id: id })],
+        dismissedAskThread(id, "2026-10-08T06:00:00Z", { ask_type: type })
+      ),
+      kind: "answered",
+    };
+    expect(rowType(row)).toBe(type);
+    expect(rowId(row)).toBe(`reply:${id}`);
+  }
+);

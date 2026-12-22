@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
@@ -89,8 +90,9 @@ func TestApplyFactReadsBeforeItsTransaction(t *testing.T) {
 	t.Run("the fact lock", func(t *testing.T) {
 		t.Parallel()
 		raw := migratedPool(t)
+		pool := store.NewPool(raw)
 		lock := func(ctx context.Context) (bool, error) { return tryFactLock(ctx, raw) }
-		handler := applyProbing(t, raw, "lock-in-read", lock, false)
+		handler := applyProbing(t, pool, "lock-in-read", lock, false)
 		if len(handler.read) != 1 {
 			t.Fatalf("ApplyFact ran ReadFact %d times, want once, before the fact's transaction", len(handler.read))
 		}
@@ -98,7 +100,7 @@ func TestApplyFactReadsBeforeItsTransaction(t *testing.T) {
 			t.Fatalf("inside ReadFact another connection got the fact lock %t (%v), want true: the read ran under the fact lock", got.got, got.err)
 		}
 		t.Run("control: the same probe inside the transaction", func(t *testing.T) {
-			handler := applyProbing(t, raw, "lock-in-apply", lock, true)
+			handler := applyProbing(t, pool, "lock-in-apply", lock, true)
 			if len(handler.applied) != 1 || handler.applied[0].err != nil || handler.applied[0].got {
 				t.Fatalf("inside the fact's transaction the probe got %+v, want one run that did not get the fact lock", handler.applied)
 			}
@@ -135,7 +137,7 @@ func TestApplyFactReadsBeforeItsTransaction(t *testing.T) {
 		t.Parallel()
 		pool := store.NewPool(migratedPool(t))
 		handler := &probeHandler{probe: func(context.Context) (bool, error) { return true, nil }}
-		if err := store.Transact(ctx, pool, func(ctx context.Context, _ pgx.Tx) error {
+		if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, func(ctx context.Context, _ pgx.Tx) error {
 			_, err := ApplyFact(ctx, pool, "test", "joined", DispatchConsumerPosition{AckFloorStream: 1}, handler)
 			return err
 		}); err != nil {

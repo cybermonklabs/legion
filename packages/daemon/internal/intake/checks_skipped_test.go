@@ -13,13 +13,14 @@ import (
 )
 
 // checksFixtureSettlement is the settlement a fixture of packages/contracts/fixtures/checks-settlement
-// says Envoy's listener publishes: each check's run with the word GitHub gave it, and the names
-// each group of the settlement holds.
+// says Envoy's listener publishes: each check's run with the word GitHub gave it and the App that
+// posted it, and the names each group of the settlement holds.
 type checksFixtureSettlement struct {
 	CheckRuns []struct {
 		Name       fixtureName     `json:"name"`
 		ID         int64           `json:"id"`
 		Conclusion json.RawMessage `json:"conclusion"`
+		AppID      json.RawMessage `json:"app_id"`
 	} `json:"check_runs"`
 	Failed    []fixtureName `json:"failed"`
 	Cancelled []fixtureName `json:"cancelled"`
@@ -269,6 +270,88 @@ func TestDecodeChecksReadsTheSkippedGroupAndEachConclusionWord(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The listener names the App that posted each check run (check_runs[].app_id), and the daemon
+// keeps it on its run, display only. On the shared fixtures, as the listener's own tests publish
+// them: on the head of this repository every run is GitHub Actions' (15368) but CodeQL's, which is
+// CodeQL's own App (57789); on the fixture of the listener's rules the tester's run is the verdict
+// App's (271000). An App id is a whole number above 0: anything else, which no listener writes, is
+// dropped from its run and named in the unread list the consumer logs, and costs the settlement
+// nothing else. An absent or null App, as a listener of an earlier release sends, is no App and
+// nothing unread.
+func TestDecodeChecksReadsEachRunsApp(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		file string
+		apps map[string]int64
+	}{
+		{"held-back-suites-skip.json", map[string]int64{"CodeQL": 57789, "ci-ok": 15368, "pr-title": 15368, "worker-image / build": 15368}},
+		{"listener-rules.json", map[string]int64{"tester": 271000, "lint": 15368, "advice": 15368}},
+	} {
+		t.Run(tc.file, func(t *testing.T) {
+			settlement := fixtureSettlement(t, tc.file)
+			entries := make([]map[string]any, 0, len(settlement.CheckRuns))
+			for _, run := range settlement.CheckRuns {
+				// The entry as the fixture writes it, its App byte for byte, as the listener does.
+				entries = append(entries, map[string]any{"name": string(run.Name), "id": run.ID, "conclusion": run.Conclusion, "app_id": run.AppID})
+			}
+			payload := settlementPayload(nil, fixtureNames(settlement.Failed), fixtureNames(settlement.Cancelled))
+			payload["check_runs"], payload["skipped"] = entries, checkGroup(fixtureNames(settlement.Skipped))
+			decoded := decodeSettlement(t, payload)
+			checks := settledChecks(t, decoded)
+			if len(decoded.Unread) != 0 || len(checks.CheckRuns) != len(entries) {
+				t.Fatalf("the fixture's settlement decoded %d runs and reported %q; want its %d runs and nothing unread", len(checks.CheckRuns), decoded.Unread, len(entries))
+			}
+			for name, app := range tc.apps {
+				if got := runNamed(t, checks.CheckRuns, name); got.AppID != app {
+					t.Fatalf("the run of %s decoded to %+v, want the App %d", name, got, app)
+				}
+			}
+			for _, run := range checks.CheckRuns {
+				if run.AppID <= 0 {
+					t.Fatalf("the run of %s decoded to %+v, want the App the fixture names for it", run.Name, run)
+				}
+			}
+		})
+	}
+
+	t.Run("an App beside what is no App", func(t *testing.T) {
+		entries := []map[string]any{
+			{"name": "actions", "id": 1, "app_id": 15368},
+			{"name": "absent", "id": 2},
+			{"name": "nulled", "id": 3, "app_id": nil},
+		}
+		want := []record.AttemptRun{{Name: "actions", ID: 1, AppID: 15368}, {Name: "absent", ID: 2}, {Name: "nulled", ID: 3}}
+		// What is no App, each dropped from its run and named in the unread list, in the order the
+		// settlement lists them.
+		dropped := []struct {
+			name string
+			app  any
+		}{
+			{"quoted", "15368"}, {"zero", 0}, {"negative", -15368}, {"fraction", 15368.5}, {"object", map[string]any{"id": 15368}},
+			{"overflowing", json.RawMessage("9223372036854775808")},
+		}
+		for i, run := range dropped {
+			id := int64(100 + i)
+			entries = append(entries, map[string]any{"name": run.name, "id": id, "app_id": run.app})
+			want = append(want, record.AttemptRun{Name: run.name, ID: id})
+		}
+		payload := settlementPayload(nil, []string{}, []string{})
+		payload["check_runs"] = entries
+		decoded := decodeSettlement(t, payload)
+		if got := settledChecks(t, decoded).CheckRuns; !reflect.DeepEqual(got, byName(want)) {
+			t.Fatalf("decoded runs %+v, want %+v: each App kept and none other", got, byName(want))
+		}
+		if len(decoded.Unread) != len(dropped) {
+			t.Fatalf("reported %q, want one line for each of the %d Apps that are none", decoded.Unread, len(dropped))
+		}
+		for i, run := range dropped {
+			if prefix := "check_runs[" + run.name + "].app_id "; !strings.HasPrefix(decoded.Unread[i], prefix) {
+				t.Fatalf("unread line %d is %q, want it to name %q", i, decoded.Unread[i], prefix)
+			}
+		}
+	})
 }
 
 // A listener of an earlier release names no word on a run and, at its oldest, no skipped group;

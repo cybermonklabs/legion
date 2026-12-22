@@ -69,7 +69,9 @@ func TestACarriedRootsNewRunWritesItsPlan(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			admission := quiet(t, 4)
-			until := fixedNow.Add(time.Hour)
+			// The hand-over row stands only once the root's linger has ended: the linger's expiry
+			// writes it (workflow's lingerExpired).
+			until := fixedNow.Add(-time.Minute)
 			parent := oldRoot
 			putIssue(t, pool, record.Issue{Key: oldRoot, Tree: oldRoot, Repo: "acme/widgets", DefaultBranch: "main",
 				GitHubRepo: "acme/widgets", Project: testProject, Title: "the root whose linger ends", Phase: phase.Done,

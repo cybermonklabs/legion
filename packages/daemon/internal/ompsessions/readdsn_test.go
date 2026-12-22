@@ -13,6 +13,7 @@ import (
 // pasted where the file's path goes is a file that does not exist, refused by why alone and still
 // errors.Is fs.ErrNotExist, and an empty file is refused as one.
 func TestReadDSNNamesNoPath(t *testing.T) {
+	t.Parallel()
 	const pasted = "postgres:madeUpDsnPassword0123456789"
 	_, err := ReadDSN(filepath.Join(t.TempDir(), pasted))
 	if want := "read the database URL file: it does not exist"; err == nil || err.Error() != want {
@@ -38,6 +39,7 @@ func TestReadDSNNamesNoPath(t *testing.T) {
 // password holding an unencoded "@", one holding an "@" and then a "?", or a "/" after digits) is
 // refused by the file alone, before any connection names that part.
 func TestReadDSNRefusesAURLWhosePasswordSpills(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct{ dsn, spilled string }{
 		"a password holding an @":             {"postgres://sessions:madeuphead0123" + "@madeuptail0123@db.invalid/sessions", "madeuptail"},
 		"a password holding an @ and then ?":  {"postgres://sessions:madeuphead0123" + "@madeuptail0123?zqtwo@db.invalid/sessions", "madeuptail"},

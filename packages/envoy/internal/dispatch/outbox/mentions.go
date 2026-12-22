@@ -1067,7 +1067,7 @@ func payloadHasMentions(payload any) bool {
 //
 // Its insert runs inside the statement gate the batches of one scan share (lanes.statement): the
 // scan's batches read and write on one tracked context, so a statement run beside another's would
-// be refused a second connection (store.ErrNestedAcquire) and fail whichever of the two asked for
+// be refused a second connection (poolguard.ErrNestedAcquire) and fail whichever of the two asked for
 // it. The gate is a no-op for a batch run by itself and for the fallback pass, neither of which
 // has lanes.
 func (c mentionComment) holdFallbackCopy(kind mentionKind, key, destination string) error {
@@ -1100,7 +1100,7 @@ func (c mentionComment) holdFallbackCopy(kind mentionKind, key, destination stri
 // The transaction runs inside the statement gate the batches of one scan share (lanes.statement):
 // it waits on the owner's lock for as long as whoever holds that lock takes, and a batch beside it
 // reading or recording meanwhile on the scan's one tracked context would be refused a second
-// connection (store.ErrNestedAcquire), which fails that batch and the scan with it - or, the other
+// connection (poolguard.ErrNestedAcquire), which fails that batch and the scan with it - or, the other
 // way round, fails this settle and backs its event off. The gate is a no-op for a batch run by
 // itself and for the fallback pass, neither of which has lanes. The receipts are published once
 // the transaction has committed, outside the gate.

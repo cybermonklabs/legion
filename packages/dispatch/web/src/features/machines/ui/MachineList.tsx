@@ -14,14 +14,14 @@ export function MachineList({ machines }: { machines: readonly MachineSummary[] 
         <li
           className={`rounded-xl border ${card} ${borderDefault}`}
           data-in-tmux={machine.inTmux}
-          data-machine={machine.host}
+          data-machine={machine.machine}
           data-sessions={machine.sessions}
           data-testid="machine-row"
-          key={machine.host}
+          key={machine.machine}
         >
-          <Link className="flex w-full flex-col px-3 py-2" to={buildMachinePath(machine.host)}>
+          <Link className="flex w-full flex-col px-3 py-2" to={buildMachinePath(machine.machine)}>
             <span className={`min-w-0 break-words font-medium ${textPrimaryOnCanvas}`}>
-              {machine.host}
+              {machine.machine}
             </span>
             <span className={`text-xs ${textMutedOnCanvas}`}>{sessionCountSentence(machine)}</span>
           </Link>

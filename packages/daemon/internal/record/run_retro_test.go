@@ -5,6 +5,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
@@ -71,9 +74,43 @@ func TestARunRetroSaysWhatTheRunHadAndWhetherItsRetroAfterTheCloseIsOpen(t *test
 	if got, want := (RunRetro{EndedBy: RetroEndReturn}).EndedHow(), "when the merger sent the work back"; got != want {
 		t.Errorf("EndedHow(RetroEndReturn) = %q, want %q", got, want)
 	}
+	if got, want := (RunRetro{EndedBy: RetroEndRestart}).EndedHow(), "when its task, stopped at its merge, started again"; got != want {
+		t.Errorf("EndedHow(RetroEndRestart) = %q, want %q", got, want)
+	}
+	if got, want := (RunRetro{EndedBy: RetroEndMergeMoved}).EndedHow(), "when a later version of the plan moved the merge away from its task"; got != want {
+		t.Errorf("EndedHow(RetroEndMergeMoved) = %q, want %q", got, want)
+	}
 	if got, want := (RunRetro{EndedBy: RetroEndNextChange}).EndedHow(), "when a next change of the issue started"; got != want {
 		t.Errorf("EndedHow(RetroEndNextChange) = %q, want %q", got, want)
 	}
+}
+
+func TestTheTaskOfARetroIsReadAtItsOwnGeneration(t *testing.T) {
+	st := migratedStore(t)
+	records := NewStore()
+	const issue = "LEGION-1"
+	const agent claim.Token = "legion-legion-legion-1-implementer"
+	place := StepPlace{Task: "a", Kind: PlaceRetro}
+	at := time.Date(2026, 11, 17, 1, 0, 0, 0, time.UTC)
+	inTx(t, st, func(tx pgx.Tx) {
+		first, err := records.StartRun(t.Context(), tx, runTask(t, tx, issue, 1, "a"), TaskPlace{Kind: PlaceRetro}, runStart(place, agent, at))
+		must(t, err)
+		end(t, tx, first.Ref)
+		if got, err := RetroTaskOf(t.Context(), tx, issue, 1); err != nil || got != "a" {
+			t.Fatalf("the task of the first retro before a second generation = %q, %v; want a", got, err)
+		}
+		_, err = records.StartRun(t.Context(), tx, runTask(t, tx, issue, 2, "a"), TaskPlace{Kind: PlaceRetro}, runStart(place, agent, at.Add(time.Hour)))
+		must(t, err)
+		for _, tc := range []struct {
+			generation uint64
+			want       string
+		}{{1, "a"}, {2, "a"}, {3, ""}} {
+			got, err := RetroTaskOf(t.Context(), tx, issue, tc.generation)
+			if err != nil || got != tc.want {
+				t.Errorf("the task of retro generation %d = %q, %v; want %q", tc.generation, got, err, tc.want)
+			}
+		}
+	})
 }
 
 // The task of a retro of no phase is taken where its issue is out of the workflow, the retro after
