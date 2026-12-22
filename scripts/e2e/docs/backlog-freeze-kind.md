@@ -120,6 +120,8 @@ GitHub's merge queue is a GraphQL stand-in in front of the first-message proof's
 It takes `enqueuePullRequest` and `dequeuePullRequest` from any caller and records each.
 It answers a pull request's `mergeQueueEntry`, `headRefOid` and `merged`, and never advances on its own, so an entry keeps its place and its head until a write or a `--queue-fault` moves it.
 The App leases, the leak check and the session database's credential are the kind proofs' stand-ins.
+The secrets broker is [`lib/kind-broker.sh`](./lib/kind-broker.md#libkind-brokersh)'s fake, started once in the cluster as `first-message-pod-kind.sh` starts it: the daemon is on `dispatch_token_broker`, the broker is its `runtime.kubernetes.agent_secrets`, and every pod trusts the run's CA and runs as the account the broker lets trade.
+Each run must make the broker write at least one registration of a pod's session, or the script fails the run, since then the run did not go through the broker.
 No secret is read.
 
 The queue is the one seam the proof reaches GitHub through (`freezeQueue`).
@@ -134,5 +136,5 @@ The directory also holds each tree's `bun install` and patch logs, the pods' log
 
 ## Needs
 
-An amd64 Linux host with `docker`, `git`, `tar`, `bun`, `patch`, `kubectl`, `curl`, `jq`, `zstd` and a tar that supports `--zstd`.
+An amd64 Linux host with `docker`, `git`, `tar`, `bun`, `patch`, `kubectl`, `curl`, `jq`, `openssl`, `zstd` and a tar that supports `--zstd`.
 On a GitHub-hosted runner the row takes 240 minutes at most: the `head-worker-image` job builds the head's image first, then kind, the two trees and the three runs.

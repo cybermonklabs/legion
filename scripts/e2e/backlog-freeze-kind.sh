@@ -38,11 +38,14 @@
 # by digest, or LEGION_E2E_IMAGE (<image>@sha256:<64 hex>). worker-image.yaml publishes the tag for
 # a branch's head; e2e.yaml's head-worker-image job builds it before a dispatch of this row.
 #
-# Needs an amd64 Linux host with docker, git, tar, bun, patch, kubectl, curl, jq, zstd and a tar
-# that supports --zstd. BACKLOG_FREEZE_KIND_EVIDENCE_DIR (default a fresh directory, kept and
-# printed) holds a directory of each run's name, each a live_rig_proof evidence directory with the
-# driver's backlog-freeze-verdict.txt, its readings and the daemon's log; on a failure the cluster
-# state is in cluster-at-failure.txt.
+# Needs an amd64 Linux host with docker, git, tar, bun, patch, kubectl, curl, jq, openssl, zstd and
+# a tar that supports --zstd. The daemon is on dispatch_token_broker, and its
+# runtime.kubernetes.agent_secrets is lib/kind-broker.sh's fake broker in the cluster, as
+# first-message-pod-kind.sh's is: each role's session registers there for its pod, and each run
+# must write at least one registration. BACKLOG_FREEZE_KIND_EVIDENCE_DIR (default a fresh
+# directory, kept and printed) holds a directory of each run's name, each a live_rig_proof evidence
+# directory with the driver's backlog-freeze-verdict.txt, its readings and the daemon's log, and
+# the broker's log; on a failure the cluster state is in cluster-at-failure.txt.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 
@@ -58,6 +61,8 @@ refuse() {
 }
 # shellcheck source-path=SCRIPTDIR source=lib/kind-sandbox.sh
 . "$root/scripts/e2e/lib/kind-sandbox.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/kind-broker.sh
+. "$root/scripts/e2e/lib/kind-broker.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/run-verdict.sh
 . "$root/scripts/e2e/lib/run-verdict.sh"
 
@@ -116,6 +121,7 @@ cleanup() {
       kind_k -n legion logs --all-containers --prefix --tail=-1 -l legion.dev/project \
         >"$evidence/pod-logs.txt" 2>&1 || echo "could not read all pod logs" >&2
     fi
+    kind_broker_logs "$evidence/fake-broker.log"
     kind_sandbox_teardown "$(run_status "$status")" "$evidence" || status=1
   fi
   if docker inspect "$pg" >/dev/null 2>&1; then
@@ -138,7 +144,7 @@ cleanup() {
 trap cleanup EXIT
 
 check=prerequisites
-for tool in docker git tar bun patch kubectl curl jq; do
+for tool in docker git tar bun patch kubectl curl jq openssl; do
   command -v "$tool" >/dev/null || fail "$tool is not on PATH"
 done
 sha=$(git -C "$root" rev-parse --verify "$candidate^{commit}" 2>/dev/null) ||
@@ -189,6 +195,7 @@ kind_sandbox_install_agent_sandbox "$work"
 kind_sandbox_install_gvisor "$work"
 kind_sandbox_load_image "$image"
 kind_sandbox_internal_kubeconfig "$work/kubeconfig-internal"
+kind_broker_start "$root" "$work" "$image"
 docker run -d --init --name "$pg" --network kind --cpus 2 --memory 2g -e POSTGRES_PASSWORD=pw \
   ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037 \
   postgres -c max_connections=400 >/dev/null
@@ -220,6 +227,7 @@ run_driver() {
     -e LEGION_TEST_PG_DSN='postgres://postgres:pw@127.0.0.1:5432/postgres?sslmode=disable' \
     -e LEGION_E2E_STREAM_HOST="$host" -e LEGION_E2E_IMAGE="$image" \
     -e LEGION_E2E_KUBECONFIG="$work/kubeconfig-internal" -e LEGION_E2E_KUBE_CONTEXT="kind-$kind_cluster" \
+    -e LEGION_E2E_BROKER_URL="$kind_broker_url" -e LEGION_E2E_BROKER_TOKEN_FILE="$kind_broker_token_file" -e SSL_CERT_DIR="$kind_broker_ca_dir" \
     -e LEGION_E2E_RACE="${LEGION_E2E_RACE:-}" -e GOFLAGS="${GOFLAGS:-}" -e CGO_ENABLED=1 \
     --entrypoint /bin/bash "$image" -c \
     'set -euo pipefail; root=$1; export LEGION_E2E_REPO_ROOT=$root; . "$root/scripts/e2e/lib/live-rig.sh"; live_rig_proof "$2" "$3" "^TestBacklogFreezeInIssuePod\$" "$4" "$5" standin' \
@@ -237,6 +245,7 @@ verdict_of() {
 verdicts=()
 for run in "${runs[@]}"; do
   check=$run
+  registered=$(kind_broker_registrations)
   case "$run" in
     control)
       run_driver control control '' fail || fail "the control run did not run its test; see $evidence/control"
@@ -275,6 +284,11 @@ for run in "${runs[@]}"; do
       esac
       ;;
   esac
+  # The run went through the broker: the daemon registered at least one role's session there.
+  now_registered=$(kind_broker_registrations)
+  [ "${now_registered:-0}" -gt "${registered:-0}" ] ||
+    fail "the broker wrote no registration of a pod's session during the $run run ($registered before it, ${now_registered:-0} after); its log is $evidence/fake-broker.log"
+  note "the broker wrote $((now_registered - registered)) registrations of pods' sessions during the $run run"
   verdicts+=("$line")
 done
 check=verdicts
