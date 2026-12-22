@@ -137,7 +137,7 @@ Each round tests a large pull request whole again; one failure holds all the wor
 It can also conflict with the default branch.
 Many small pull requests each cost a workspace, an admission wait, review, CI, a queue wait and a deploy.
 They can conflict with each other, and dependent slices run in sequence.
-A child may wait on a sibling's merge in the same repository: link it to that sibling before you release it, and Legion holds it until the sibling is `done`.
+A child can wait on a sibling's code by linking to that sibling before you release the child (see [Admission and the `legion` label](#admission-and-the-legion-label)).
 Give the link with `--blocked-by <sibling>` on the `dispatch issue` that files the child, or with `dispatch issue blocker add` for a child that exists.
 
 **Each child gets an architect of its own.** When the daemon starts a child's first phase, it also
@@ -216,8 +216,10 @@ The merge still needs evidence for that head.
 A conflicting head moves no phase (below).
 Red CI sends no work back: the review round and CI are separate rules.
 The round reads no check conclusion because the reviewer reads the code commit's checks before approval ([review signalling](#review-signalling)).
-An approved head reported `blocked` stays in `reviewing` while a check or commit status runs, mergeability is unknown, or a review request remains open.
-Once the head is mergeable, its own checks have concluded, nothing runs and no review is requested, approval ends the round even if GitHub still reports `blocked`.
+An approved head reported `blocked` stays in `reviewing` while an ordinary check or commit status is running, mergeability is unknown, or a review request remains open.
+The round leaves out check runs that Dispatch writes, such as `Dispatch verification`, `merge-window` and `merge-bot`, because they can depend on the round ending.
+A pending commit status still holds the round even with the same name: Dispatch writes these checks as check runs, not commit statuses.
+Once the head is mergeable, its checks have settled, none of the checks the round waits for is running, and no review is requested, approval ends the round even if GitHub still reports `blocked`.
 That state can reflect a rule about the reader or another pull request's checks on the same commit, rather than a rule holding this merge.
 The merger then attempts the merge and brings GitHub's refusal, if any, to the architect.
 A red-check message names each check and its conclusion to the owning architect and the current phase's worker.
@@ -415,13 +417,47 @@ The daemon sees a blocker in the same project close as a live event.
 It sees a blocker in another project close only at its periodic turn's re-read:
 the first turn comes about a minute after the daemon starts,
 then one every `controller_wake_interval_seconds`, an hour by default.
+
+By default, a `blocked_by` link holds an issue until its blocker is `done`.
+Enable `blocker_merge_ends_wait` only after the project records the removal of its deploy-only start holds.
+With the setting on, the daemon can also end the wait when a controller read confirms the blocker's merges.
+The turn uses the newest Dispatch reading of the blocker's status and links even if a later GitHub read fails.
+It reads blockers it has never checked first, then those it checked least recently.
+Each merge must come from a branch of the repository it merges into, not from a fork, and land on that repository's default branch.
+The daemon counts only merges since the blocker last left `done`, or since the blocker was created if it never reopened.
+If the daemon cannot read a pull request linked on the blocker, merges do not end the wait.
+
+- For a blocker with a plan, the merges must land in the blocker's own repository.
+  The plan in force must list every task's dependencies and at least one task that merges.
+  Each task that merges needs a qualifying pull request on its merge step.
+  The daemon sends that pull request to Dispatch when the merge run ends.
+  A merge cannot end the wait while the run is still open, even if GitHub already shows the merge.
+  If several merge steps for a task name a pull request, only the latest of those steps counts.
+  No pull request from that source branch in the blocker's repository can remain open.
+
+- A blocker that Legion runs without a plan still holds the wait until `done`.
+  This includes a next change without its own plan: merges from the previous generation do not count for it.
+
+- If the blocker has no plan and Legion does not run it, at least one pull request must meet the merge conditions.
+  Dispatch must attribute or link the merged pull request to the blocker.
+  No pull request attributed or linked to the blocker can remain open, including one from a fork.
+
+With the setting on, a started issue keeps its slot after a reopen if the blocker met the merge conditions since the link was made.
+This applies even if the merges, the move to `done`, and the reopen all occurred between controller reads.
+The daemon checks the plan that was in force when the merge conditions held.
+If the blocker reopens without meeting the merge conditions, a read that confirms this restores the wait.
+If the reads keep failing, the wait returns after two controller wake intervals from the first admission pass that saw the blocker open with an incomplete read.
+A turn that skips the blocker for lack of time does not start that interval or replace its previous read.
+The dependent gives back its slot under the usual started-issue rule.
+After a reopen, an issue that has not started waits for the blocker to reach `done` again or for the controller to confirm new merges.
+
 Three started issues keep their slot although a wait
 names them: a root in `awaiting_person`; a root at `admitted` whose design gate has never
 opened, whose architect is writing the design; and a root that arrived from another tree
 carrying the row it held there, which the line starts whatever its links say.
 Such a wait is a wait by design, in any project, when nothing in the issue's own tree moves it:
-a `blocked_by` link to an issue that is not `done`, in another project or in this one, run by a
-Legion tree or by none, or an open child the daemon has released into the tree and runs.
+an unfinished `blocked_by` dependency in any project, or an open child the daemon has released
+into the tree and runs.
 A wait on an open child the architect filed and has not released is not one, because releasing
 that child is the tree's own work.
 A parent whose phases started and that an open child holds is different: its phase stops, and it
@@ -1344,11 +1380,17 @@ The conversation stays in the session database. A role-topic message, direct Env
 Dispatch-routed human comment or answer reaches the live session, or resumes that same session
 after release. No controller resume is needed, including for a done issue or a lingering tree.
 A message changes no check, look identifier, next-look time, bound or verdict and opens no look.
-At the named time, the same session takes the next look. A time less than 60 seconds ahead becomes
-60 seconds ahead, and a time at or after the
-check's own bound starts no look of its own, because the look at that bound already stands.
+At the named time, Legion sends the next look to the role the check records.
+It starts that role if needed. It sends no look to another role.
+If a closed tree or a pod that needs operator action prevents the start, Legion tells the controller once for that check.
+At each ordinary retry time, Legion checks whether the same condition still holds without opening a look.
+When it clears, the next retry opens a look. The start can use the usual wait for automatic pod replacement.
+The check still tries its last look at its bound.
+A time less than 60 seconds ahead becomes 60 seconds ahead.
+A time at or after the check's own bound starts no look of its own, because the look at that bound already stands.
 Nothing else starts a look of an open check: no deploy run, no Dispatch `issue.deployed`, no Dispatch build and
 no daemon boot, and the daemon reads no deployment's production workflows at all.
+A boot can reissue the current look if its only saved task cannot reach the role that reports it.
 A look is bounded at two hours, and a look nobody reported — its two hours or a hold the
 operator or the controller put on the agent — starts the next look two hours later. An agent
 whose claim fails, in a look or after it ended, backs the check off: the next look comes two

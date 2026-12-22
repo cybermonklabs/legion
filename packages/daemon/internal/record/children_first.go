@@ -80,9 +80,10 @@ func StartedParents(issues []Issue, owed map[string]OwedStart) []string {
 // (passChain).
 //
 // The pass batches the mirror's child rows, the daemon's record of each child, the current plan
-// versions of candidates and waiting parents, and the inputs to each candidate's first plan. Only a
-// candidate whose first step can keep an earlier plan needs per-issue reads of its stored plans and
-// work (firstPlanVersions). The pass runs under the intake fact lock.
+// versions of candidates and waiting parents, and the inputs to each candidate's first plan. With
+// merge-ended waits on, it reads the children's linked blockers in one more query (judgeChildren).
+// Only a candidate whose first step can keep an earlier plan needs per-issue reads of its stored
+// plans and work (firstPlanVersions). The pass runs under the intake fact lock.
 func readChildWaits(ctx context.Context, tx pgx.Tx, store Store, project string, facts *LineFacts,
 	pass *passChain,
 ) error {
@@ -390,7 +391,7 @@ func ClosedMemberTodo(recorded Issue, status string, seq int64) bool {
 // The chain is the pass's one chain (passChain): its own records and the records of the issues
 // over them that the pass leaves out (LineFacts.Parents), so that the cycle's own walk of the
 // parent chain crosses an ancestor already done, read here exactly as the line reads it.
-func childWaits(pass *passChain, children map[string][]DispatchIssueRow, records map[string]Issue) map[string]ChildWait {
+func childWaits(pass *passChain, children map[string][]DispatchIssueRow, records map[string]Issue, blockers map[string]DispatchIssueRow) map[string]ChildWait {
 	own := pass.own()
 	waits := make(map[string]ChildWait, len(children))
 	for key, rows := range children {
@@ -411,7 +412,7 @@ func childWaits(pass *passChain, children map[string][]DispatchIssueRow, records
 			}
 			var cycle string
 			if len(row.Blockers) > 0 {
-				cycle = cycleAncestor(row, parent, pass.chain())
+				cycle = cycleAncestor(row, parent, pass.chain(), blockers)
 			}
 			open = append(open, OpenChild{Key: row.Key, Status: row.Status, Released: child != nil && InWorkflow(*child), Cycle: cycle})
 		}
@@ -427,15 +428,17 @@ func childWaits(pass *passChain, children map[string][]DispatchIssueRow, records
 // and is not finished, and "" when no link does. Such a link is a cycle: the child waits for an
 // issue that is waiting for the child, and neither can ever start.
 //
-// A link to an ancestor already done holds nothing — a blocker is a wait until that issue is
-// done (blockers.Unfinished), and this one is — so it is no cycle and is not named: the child
-// waits for nothing and its parent waits only for the child. The ancestor's own record is what
-// says so, which this walk has in hand.
+// The chain's record can close the ancestor before its Dispatch echo. With merge-ended waits
+// on, the mirror can also show the ancestor done or merged, or the child's generation can have
+// accepted the ancestor already. None of those links holds the child.
 //
 // The daemon names a cycle and does nothing else. Taking the link off is a decision about what
 // the work depends on, which is a person's to make, and the alternative — the daemon dropping a
 // Dispatch link of its own accord — would lose a fact nobody asked it to lose.
-func cycleAncestor(child DispatchIssueRow, parent Issue, byKey map[string]Issue) string {
+func cycleAncestor(child DispatchIssueRow, parent Issue, byKey map[string]Issue, blockers map[string]DispatchIssueRow) string {
+	if len(child.Blockers) == 0 {
+		return ""
+	}
 	above := map[string]bool{}
 	if parent.Status != DoneStatus {
 		above[parent.Key] = true
@@ -446,9 +449,14 @@ func cycleAncestor(child DispatchIssueRow, parent Issue, byKey map[string]Issue)
 		}
 	}
 	for _, blocker := range child.Blockers {
-		if above[blocker] {
-			return blocker
+		if !above[blocker] || child.Accepted[blocker] != "" {
+			continue
 		}
+		row := blockers[blocker]
+		if row.Status == DoneStatus || row.Merge != nil && row.Merge.MergedAt(row.Merge.ReadAt) {
+			continue
+		}
+		return blocker
 	}
 	return ""
 }
@@ -464,14 +472,20 @@ func ChildWaitsOf(facts LineFacts) map[string]ChildWait {
 	return facts.childrenFirst
 }
 
-// judgeChildren reads the daemon's records of the listed children in one query for childWaits.
+// judgeChildren reads the daemon's records of the listed children in one query for childWaits,
+// and, with merge-ended waits on, their linked blockers in one more.
 func judgeChildren(ctx context.Context, tx pgx.Tx, store Store, project string, pass *passChain,
 	children map[string][]DispatchIssueRow,
 ) (map[string]ChildWait, error) {
 	keys := make([]string, 0, len(children))
+	var linked []string
+	readMerges := store.BlockerMergesEnabled()
 	for _, rows := range children {
 		for _, row := range rows {
 			keys = append(keys, row.Key)
+			if readMerges && len(row.Blockers) != 0 {
+				linked = append(linked, row.Key)
+			}
 		}
 	}
 	if len(keys) == 0 {
@@ -487,7 +501,19 @@ func judgeChildren(ctx context.Context, tx pgx.Tx, store Store, project string, 
 	if err != nil {
 		return nil, err
 	}
-	return childWaits(pass, children, byKey(rows)), nil
+	var blockers map[string]DispatchIssueRow
+	if len(linked) != 0 {
+		slices.Sort(linked)
+		mirrored, err := store.DispatchIssuesOf(ctx, tx, slices.Compact(linked))
+		if err != nil {
+			return nil, err
+		}
+		blockers = make(map[string]DispatchIssueRow, len(mirrored))
+		for _, row := range mirrored {
+			blockers[row.Key] = row
+		}
+	}
+	return childWaits(pass, children, byKey(rows), blockers), nil
 }
 
 // ChildWaitRows is the children-first waits as the rows the state's `blocked` and a tick

@@ -93,9 +93,9 @@ func TestAdmissionActivatesASavedTerminalChildWaitOnce(t *testing.T) {
 
 				spMirror(t, pool, child, "todo", parent, 1)
 				inTx(t, pool, func(tx pgx.Tx) {
-					keys, parents, err := blockers.WaitedOn(t.Context(), tx, record.NewStore(), testProject, nil, fixedNow)
-					if err != nil || !slices.Contains(keys, child) || !slices.Contains(parents, parent) {
-						t.Fatalf("tick rereads keys %v and children of %v (%v), want %s and children of %s", keys, parents, err, child, parent)
+					reads, err := blockers.WaitedOn(t.Context(), tx, record.NewStore(), testProject, nil, fixedNow, false)
+					if err != nil || !slices.Contains(reads.IssueKeys, child) || !slices.Contains(reads.ParentKeys, parent) {
+						t.Fatalf("tick rereads keys %v and children of %v (%v), want %s and children of %s", reads.IssueKeys, reads.ParentKeys, err, child, parent)
 					}
 				})
 				spPass(t, pool, a)

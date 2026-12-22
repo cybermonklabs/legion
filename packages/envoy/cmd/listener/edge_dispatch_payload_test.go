@@ -290,7 +290,8 @@ func TestEdgeFrameVerdictPassesADispatchFrameOnlyOfAListedProject(t *testing.T) 
 // re-send built before #4683, when loadCommentCreatedEvent read the events row's own project,
 // which a document's event leaves empty - are withheld, as frames the edge cannot place in a
 // project; the same mention with the document's project on its event, as the API sends it since
-// #4683, is judged by that project. A listener that is no edge one hands every such frame on.
+// #4683, is judged by that project. A listener that is no edge one holds such a frame only by the
+// private rule (privateFrameProjects).
 func TestEdgeFrameVerdictPassesAPersonsMessageInTheSessionsOwnConversation(t *testing.T) {
 	t.Parallel()
 	own := contracts.LegacyAgentSubject(payloadSession)

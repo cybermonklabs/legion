@@ -206,8 +206,9 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	case workflow.EventBackward:
 		// The architect's move is fenced on the run of accepting its route read (State.OpenStep): the
 		// open run of that run's task at the issue's generation, as the record holds it now. An ended
-		// acceptance leaves no entry, so only the request still names its task (the engine's
-		// requestRefusal reads the same run).
+		// acceptance leaves no run to read, so there the move's own task is read: an open run of another
+		// task is no run of the move. This fence is the only check of the run a move names: the
+		// engine's requestRefusal reads no run for a move back (intake.BackwardMove is no EnteredRequest).
 		if e.Backward.Role == workflow.Architect {
 			task := e.Backward.Run.Task
 			if e.Backward.Task != "" && e.Backward.Run == (workflow.StepEntry{}) {

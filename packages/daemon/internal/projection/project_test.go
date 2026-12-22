@@ -266,6 +266,10 @@ func (s projectionStore) DispatchChildren(_ context.Context, _ pgx.Tx, parents [
 	return children, nil
 }
 
+// BlockerMergesEnabled is false, as for a project that keeps merge-ended waits off: the line and
+// the children-first judgement then read the mirror's status alone.
+func (projectionStore) BlockerMergesEnabled() bool { return false }
+
 // IssuesOf is the record of each of keys this store holds, as the real store reads them by
 // primary key: the children-first judgement reads the record of every child it judges, which
 // may be a member that has left the workflow and so is not among the live issues.

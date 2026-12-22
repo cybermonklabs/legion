@@ -487,7 +487,7 @@ type plan struct {
 	recordStartFailure   func(context.Context, claim.Token, supervise.StartObligation, uint64, string) (bool, error)
 	waitHolds            func(context.Context, supervise.Claim, supervise.Delivery) (bool, error)
 	waitTaskCurrent      func(context.Context, supervise.Claim, string) (bool, error)
-	lookHolds            func(ctx context.Context, issue string, look supervise.CheckLook, lookID string) (bool, error)
+	lookHolds            func(ctx context.Context, issue string, role claim.Role, look supervise.CheckLook, lookID string) (bool, error)
 	retroWakeHolds       func(ctx context.Context, issue string) (bool, error)
 	retroAfterCloseHolds func(ctx context.Context, issue string, run supervise.RetroRun) (bool, error)
 	rootHears            func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error)
@@ -513,10 +513,11 @@ type plan struct {
 	// one holder. Nil under tmux, and for a replaced runtime, where no launcher reports.
 	volumeReports *volumeTrimReports
 	// launchRounds is how the Kubernetes runtime's launches read the update round over a pod
-	// they would keep (launchRounds, prepareSandbox, sandbox.Options.RoundPodEnds): a pointer, so
-	// the runtime built inside openSupervision and the boot that fills it once the supervision is
-	// open hold the one holder. Nil under tmux, whose panes run in no pod, and for a replaced
-	// runtime, which is handed no such reading.
+	// they would keep, and whether a stop of a project's pause covers a pod they would end, and
+	// record a keep of such a pod (launchRounds, prepareSandbox, sandbox.Options.RoundPodEnds,
+	// PauseStopCovers, PauseStopKept): a pointer, so the runtime built inside openSupervision and
+	// the boot that fills it once the supervision is open hold the one holder. Nil under tmux,
+	// whose panes run in no pod, and for a replaced runtime, which is handed no such reading.
 	launchRounds *launchRounds
 	// launchMarks is how the Kubernetes runtime's launches tell the workflow of a gateway-class
 	// mark they could not write (launchMarks, prepareSandbox, sandbox.Options.LaunchMarkRefused):

@@ -131,14 +131,28 @@ theorem applyBackward_tasks (s : State) (t : Core.Time) (ti : Nat) (target : Int
 theorem applyBackward_ends (s : State) (t : Core.Time) (ti : Nat) (target : Int64) (b : Backward) (hne : target ≠ 0) :
     ∃ f ∈ (applyBackward { s, effects := [], «at» := t } ti target b).effects, f.kind = EffectEndStep ∧
       f.step.result = ResultFailed ∧ f.step.returnedTo ≠ 0 ∧ f.step.task = (s.tasks.getD ti default).id := by
-  unfold applyBackward
-  dsimp only
-  repeat' split
-  all_goals
-    try simp only [emit_eq]
-    first
-    | exact ends_in_append _ _ _ _ _ _ _ _ (endingOf_task _ _ _ _ _) hne
-    | exact ends_in _ _ _ _ _ _ _ (endingOf_task _ _ _ _ _) hne
+  let task := s.tasks.getD ti default
+  let stands := actStanding task
+  let here := (stepAt task task.«at»).1
+  let ending := endingOf s task stands (rowAt s.rows task.id task.«at» here.role) (backwardEntry s task b.role).1
+  let toPhase := (stepAt task target).1.phase
+  let ended := { ending.1 with summary := "", verdict := "", why := backwardNoticeWords toPhase here.role b.reason }
+  let initial : Stepping := { s := { s with movedAt := t }, effects := [], «at» := t }
+  let carry : StepRecord := { (default : StepRecord) with task := task.id, place := task.«at», role := here.role }
+  let prepared := if stands == Retro || stands == Merging then
+    (emit initial { (default : Effect) with kind := EffectCarryDefects, step := carry }).2 else initial
+  let moved := moveBack prepared ti target b.reason ended ending.2
+  let post : Message := { to := "", role := b.role, body := backwardMoveReason stands toPhase b.role b.reason }
+  let effect : Effect := { (default : Effect) with kind := EffectPost, message := post }
+  have hid : ending.2.task = task.id := endingOf_task _ _ _ _ _
+  change ∃ f ∈ (if (moved.s.tasks.getD ti default).state == TaskAwaitingChildren then moved
+      else (emit moved effect).2).effects,
+    f.kind = EffectEndStep ∧ f.step.result = ResultFailed ∧ f.step.returnedTo ≠ 0 ∧ f.step.task = task.id
+  split
+  · exact ends_in prepared ti target b.reason ended ending.2 task.id hid hne
+  · rw [emit_eq]
+    exact ends_in_append prepared ti target b.reason ended ending.2
+      [{ effect with id := moved.s.lastEffect + 1 }] task.id hid hne
 
 /-! ## G1: no S6 event changes a task whose work is on main -/
 
@@ -565,7 +579,7 @@ owe it, the end reaches no bound (`lostAtBound`; `LostWorkerStopped` states the 
 def LostWorkerOwed (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (t : Core.Time) (w : WorkerLost) (run : Run), lostRun s w = some run → s.lingers = false →
     s.outOfWorkflow = false → w.claim ≠ "" → run.entry ≠ 0 →
-    (entryRun s.runs run.task run.place w.role).1.entry = run.entry → runsFreeAt s.tasks run.task run.place = true →
+    (entryRun s.runs run.task run.place w.role).1.entry = run.entry → freeTaskAt s.tasks run.task run.place = true →
     (stepAt (s.tasks.getD (taskIndex s.tasks run.task).1 default) run.place).2 = true →
     (stepAt (s.tasks.getD (taskIndex s.tasks run.task).1 default) run.place).1.role = w.role →
     (owes s.owed w.claim run = true ∨ lostAtBound s t w run = false) →
@@ -580,7 +594,7 @@ point. -/
 def LostWorkerStopped (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (t : Core.Time) (w : WorkerLost) (run : Run), lostRun s w = some run → s.lingers = false →
     s.outOfWorkflow = false → w.claim ≠ "" → run.entry ≠ 0 →
-    (entryRun s.runs run.task run.place w.role).1.entry = run.entry → runsFreeAt s.tasks run.task run.place = true →
+    (entryRun s.runs run.task run.place w.role).1.entry = run.entry → freeTaskAt s.tasks run.task run.place = true →
     (stepAt (s.tasks.getD (taskIndex s.tasks run.task).1 default) run.place).2 = true →
     (stepAt (s.tasks.getD (taskIndex s.tasks run.task).1 default) run.place).1.role = w.role →
     owes s.owed w.claim run = false → lostAtBound s t w run = true →
@@ -600,7 +614,7 @@ theorem lost_worker_owed : LostWorkerOwed step := by
       · rw [hown] at h; exact absurd h (by decide)
       · exact h
     have hcond : (run.entry == 0 || (entryRun s.runs run.task run.place w.role).1.entry != run.entry ||
-        !runsFreeAt s.tasks run.task run.place || owes s.owed w.claim run ||
+        !freeTaskAt s.tasks run.task run.place || owes s.owed w.claim run ||
         !(stepAt (s.tasks.getD (taskIndex s.tasks run.task).1 default) run.place).2 ||
         (stepAt (s.tasks.getD (taskIndex s.tasks run.task).1 default) run.place).1.role != w.role) = false := by
       simp only [List.getD_eq_getElem?_getD] at hok hrole
@@ -641,7 +655,7 @@ theorem lost_worker_stopped : LostWorkerStopped step := by
   show (workerLost s t w).1.owed = s.owed ∧ (∃ f, (workerLost s t w).2 = [f] ∧ _) ∧
     ∃ n, (workerLost s t w).1.lostWorkers = _
   have hcond : (run.entry == 0 || (entryRun s.runs run.task run.place w.role).1.entry != run.entry ||
-      !runsFreeAt s.tasks run.task run.place || owes s.owed w.claim run ||
+      !freeTaskAt s.tasks run.task run.place || owes s.owed w.claim run ||
       !(stepAt (s.tasks.getD (taskIndex s.tasks run.task).1 default) run.place).2 ||
       (stepAt (s.tasks.getD (taskIndex s.tasks run.task).1 default) run.place).1.role != w.role) = false := by
     simp only [List.getD_eq_getElem?_getD] at hok hrole
