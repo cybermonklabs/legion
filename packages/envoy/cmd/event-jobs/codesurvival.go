@@ -186,6 +186,10 @@ func runCodeSurvival(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	reserve, err := githubReserveSetting()
+	if err != nil {
+		return err
+	}
 	home, err := os.MkdirTemp(workDir, "code-survival-home-")
 	if err != nil {
 		return err
@@ -197,7 +201,7 @@ func runCodeSurvival(ctx context.Context) error {
 	}
 	job := codeSurvivalJob{
 		store:   store,
-		github:  newTokenGitHubClient(envOr("GITHUB_API_URL", "https://api.github.com"), token, nil),
+		github:  newTokenGitHubClient(envOr("GITHUB_API_URL", "https://api.github.com"), token, reserve, nil),
 		gitBase: envOr("CODE_SURVIVAL_GIT_BASE", "https://github.com"),
 		git:     "git",
 		gitEnv:  gitEnvironment(home, current),
