@@ -19,7 +19,7 @@ type severableShape struct {
 	socket net.Conn
 }
 
-// embeddingShape is the shape of testnats' deadlineConn: an embedded net.Conn beside other fields.
+// embeddingShape embeds a net.Conn beside other fields.
 type embeddingShape struct {
 	net.Conn
 	writes int
