@@ -57,8 +57,17 @@ func wfEventKind(e daemon.WorkflowEvent) string {
 
 // wfCompare applies evs from start to step and to lean under l, and answers the first event after
 // which their encodings differ, or nil. answered, where not nil, is given each event both agree on with
-// Go's answer.
+// Go's answer. The whole comparison runs as one leanlink.Batch: a hand-off to the Lean thread per
+// event made the fixed-seed tests wait on the scheduler for most of their time under load.
 func wfCompare(lean leanlink.Module, step wfStepFunc, l daemon.Limits, start daemon.WorkflowState,
+	evs []daemon.WorkflowEvent,
+	answered func(before daemon.WorkflowState, e daemon.WorkflowEvent, after daemon.WorkflowState, effects []daemon.WorkflowEffect),
+) (d *wfDisagreement, err error) {
+	leanlink.Batch(lean.Name+" comparison", func() { d, err = wfCompareInPlace(lean, step, l, start, evs, answered) })
+	return d, err
+}
+
+func wfCompareInPlace(lean leanlink.Module, step wfStepFunc, l daemon.Limits, start daemon.WorkflowState,
 	evs []daemon.WorkflowEvent,
 	answered func(before daemon.WorkflowState, e daemon.WorkflowEvent, after daemon.WorkflowState, effects []daemon.WorkflowEffect),
 ) (*wfDisagreement, error) {
