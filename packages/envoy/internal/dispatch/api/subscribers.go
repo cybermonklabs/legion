@@ -695,7 +695,9 @@ func (s *server) unsubscribeSession(
 }
 
 // writeEnvoyError answers a listener failure: the listener's refilling answer as 503
-// ENVOY_REFILLING (writeEnvoyRefilling), any other ErrUnavailable as 503 ENVOY_UNAVAILABLE.
+// ENVOY_REFILLING (writeEnvoyRefilling), any other ErrUnavailable as 503 ENVOY_UNAVAILABLE, whose
+// message names the call's window where that window ended the call (envoy.EndedWindow) and
+// otherwise carries none of the error's text.
 func (s *server) writeEnvoyError(w http.ResponseWriter, r *http.Request, err error) {
 	var refilling *envoy.RefillingError
 	if errors.As(err, &refilling) {
@@ -704,7 +706,11 @@ func (s *server) writeEnvoyError(w http.ResponseWriter, r *http.Request, err err
 	}
 	if errors.Is(err, envoy.ErrUnavailable) {
 		slog.Warn("dispatch: the Envoy listener did not answer", apirefusal.LogFields(err)...)
-		writeError(w, r, apicode.EnvoyUnavailable, "the Envoy listener did not answer")
+		message := "the Envoy listener did not answer"
+		if window, ended := envoy.EndedWindow(err); ended {
+			message += " within its call's window, " + window
+		}
+		writeError(w, r, apicode.EnvoyUnavailable, message)
 		return
 	}
 	s.writeHandlerError(w, r, err)

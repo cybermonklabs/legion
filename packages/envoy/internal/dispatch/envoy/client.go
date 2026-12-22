@@ -399,6 +399,32 @@ func (e callWindowError) Error() string {
 
 func (e callWindowError) Unwrap() []error { return []error{e.err, ErrCallWindow} }
 
+// EndedWindow is the window err's call ended at, its duration or the end WithCallDeadline set,
+// where err is a call its window ended (ErrCallWindow), as the client answers it or as a
+// transport worded it (windowNamed). It is Dispatch's own bound, so a refusal may name it, where
+// the call's error may carry the listener's text.
+func EndedWindow(err error) (string, bool) {
+	var named windowNamed
+	if errors.As(err, &named) {
+		return named.window, true
+	}
+	var ended callWindowError
+	if errors.As(err, &ended) {
+		return ended.window, true
+	}
+	return "", false
+}
+
+// windowNamed is a call's failure as do's transport worded it, where the call's window ended the
+// call (callWindowError): a transport keeps its cause's words and not its chain, so this keeps the
+// window beside them for EndedWindow. Its words and its chain are the transport's own.
+type windowNamed struct {
+	error
+	window string
+}
+
+func (e windowNamed) Unwrap() error { return e.error }
+
 // Timeout is true: the window is a timeout, as http.Client.Timeout's end was (net.Error).
 func (e callWindowError) Timeout() bool { return true }
 
@@ -643,7 +669,11 @@ func (c *Client) do(ctx context.Context, route string, identityAlone bool, build
 		}
 		response, err := c.roundTrip(request)
 		if err != nil {
-			return nil, transport(c.transportCause(err))
+			cause := c.transportCause(err)
+			if ended, ok := cause.(callWindowError); ok {
+				return nil, windowNamed{error: transport(cause), window: ended.window}
+			}
+			return nil, transport(cause)
 		}
 		return response, nil
 	}
