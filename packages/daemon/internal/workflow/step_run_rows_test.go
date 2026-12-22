@@ -452,9 +452,15 @@ func TestTheStepRunMigrationDrivesEachRunningStepOn(t *testing.T) {
 			if len(starts) != 1 || starts[0].Entry != 7 || !starts[0].ResendEntry || startClaim(t, issue.key, starts[0]) != token {
 				t.Fatalf("the retry queued %+v, want one resend of backfilled entry 7 on %s", starts, token)
 			}
-			if retried := runRows(t, pool, issue.key); !slices.Equal(retried, before) {
-				t.Fatalf("the retry of %s left the runs\n%+v\nwant them as they stood\n%+v\nthe retry relaunches its tester on the run its step holds",
-					issue.key, retried, before)
+			want := slices.Clone(before)
+			at := slices.IndexFunc(want, func(row runRow) bool { return row.runKey() == ran })
+			if at < 0 {
+				t.Fatalf("no backfilled run %s of %s before the retry", ran, issue.key)
+			}
+			want[at].given = "Test the widget. Reason: the operator retried this phase's worker."
+			if retried := runRows(t, pool, issue.key); !slices.Equal(retried, want) {
+				t.Fatalf("the retry of %s left the runs\n%+v\nwant the same runs with only the retry's task updated\n%+v",
+					issue.key, retried, want)
 			}
 		}
 		move(t, pool, engine, issue.key, issue.complete, record.TaskPlace{}, record.PhaseRow{})
