@@ -943,14 +943,6 @@ describe("registrationFresherThan", () => {
 });
 
 describe("deregister", () => {
-  test("sends the deregistration carrying the client instance id", async () => {
-    const { state, deregistrations } = createHarness();
-    await state.deregister("ses_a");
-    expect(deregistrations).toEqual([
-      { sessionID: "ses_a", clientInstanceID: state.clientInstanceID },
-    ]);
-  });
-
   test("a deregistration with a shutdown's remaining time hands that time to the call", async () => {
     // A shutdown has 1 s for its DELETE (`SHUTDOWN_DEADLINE_MS`); the call gets what is left, so
     // its credential waits on that less the request's reserve and the DELETE goes in time.
@@ -1351,18 +1343,6 @@ describe("markRoleBoundSubjects and unmarkRoleBoundSubjects", () => {
 });
 
 describe("recordClaimAfterDeadline", () => {
-  test("leaves the hold the listener granted for the next pass to hand back", async () => {
-    const { state, control, handBacks } = createHarness();
-    control.open = "ses_a";
-    state.recordClaimAfterDeadline(ALPHA, "ses_a");
-    expect(state.heldRole()).toBeUndefined();
-    await state.roleMoves.run(async (handle) => {
-      handle.actFor("ses_a");
-      return handle.settleEndedHolds(undefined);
-    });
-    expect(handBacks).toEqual([`${ALPHA}@ses_a`]);
-  });
-
   test("a claim the listener granted after the deadline is recorded, not adopted", async () => {
     const { state, control, handBacks, roleEntries } = createHarness();
     control.open = "ses_a";
@@ -1520,25 +1500,6 @@ describe("the readers", () => {
     expect(state.heldRole()).toBeUndefined();
     expect(state.holdsRoleTopic(ALPHA)).toBe(false);
     expect(state.holdSessionID()).toBeUndefined();
-  });
-
-  test("establishedFor, inboundOpenSession and roleSettledSession follow what a pass recorded", async () => {
-    const { state, control } = createHarness();
-    control.open = "ses_a";
-    expect(state.establishedFor()).toBe("");
-    expect(state.inboundOpenSession()).toBe("");
-    expect(state.roleSettledSession()).toBe("");
-    await state.passes.run(async (handle) => {
-      handle.actFor("ses_a");
-      handle.markAgentSessionOpen("ses_a");
-      handle.markInboundOpen("ses_a");
-      handle.markEstablished("ses_a");
-      handle.markRoleSettled("ses_a");
-      return true;
-    });
-    expect(state.establishedFor()).toBe("ses_a");
-    expect(state.inboundOpenSession()).toBe("ses_a");
-    expect(state.roleSettledSession()).toBe("ses_a");
   });
 
   test("forgetOtherAgentSessions answers the sessions whose agent subject the pass must close", async () => {

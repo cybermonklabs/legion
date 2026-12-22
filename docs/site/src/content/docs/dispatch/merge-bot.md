@@ -118,7 +118,12 @@ each check main's ruleset requires, `ci-ok` first, at a stacked layer as at any 
 repository adds a check of its own. While stage or land mode is active, the window uses the same
 head-check list and requires strict success, so neutral and skipped runs do not count. Off and
 print modes leave the window's policy unchanged. Both exclude the window's check, by either name,
-`merge-window` or `Legion merge order`, and the bot's `merge-bot` check.
+`merge-window` or `Legion merge order`, and the bot's `merge-bot` check. For each required check,
+every App named by the rules (`integration_id` in `/rules/branches/{branch}`) must report a passing
+run. A same-name commit status or a run from any other App does not count. The CI record and the
+window keep the newest run of each name per App, so a newer run from another App cannot hide it.
+When no rule pins the check, every producer must succeed: the newest run from each App and each
+commit status.
 
 The window's approval rule, which the bot shares, holds the pull_request rules of main's ruleset:
 no writer's request for changes standing, as many standing approvals as
@@ -174,9 +179,10 @@ check that names no branch keeps no pull request out where its answer at the hea
 and either CI proves no part of it or the CI read of it at the head is the case `absent`. This is
 the owner's interim of INFRA-7964, until checks name their branches. A fail at the head, a pass
 and a fail at one commit, a read that failed, a CI run that has not finished, a run the window's
-snapshot cannot decide, and a head at which Dispatch read no run of the check still keep the pull
-request out. The interim ends for an issue once any of its checks names branches. The results
-routes still answer such a check.
+snapshot cannot decide, a head at which Dispatch read no run of the check, a head that is not the
+pull request's stored open head, and a check whose `ci_repo` Dispatch cannot read as `owner/repo`
+still keep the pull request out. The interim ends for an issue once any of its checks names
+branches. The results routes still answer such a check.
 
 In stage and land mode the issue's design gate is a readiness fact as well, until main's ruleset
 requires `Legion verification`: that check carries the gate once it is required, and the bot then
@@ -210,13 +216,28 @@ Three cases fail closed, since the snapshot cannot stand in for GitHub's check r
 status named like the check, because the snapshot merges a status with the check runs of its name;
 a head commit that also heads a pull request of the issue in another repository, of which the
 snapshot holds no view; and a snapshot read at another head. Each leaves the pull request out with
-`issue_results_not_passed`, unless the ordinary read below decides the check.
+`issue_results_not_passed`.
 
-The gate uses the bot's issue assignment for both reads in the judged repository, even when no check names branches.
-Where a check names branches, the bot also reads without naming a commit and reads check runs from GitHub.
-If that read places the pull request on a check that CI proves, its GitHub answer decides the check, not the snapshot.
-An unread claim does not remove a possible open part from check placement, whether its earlier claim or the broader attribution proposed it. Only a current claim of another issue removes it. The ordinary results routes do not use the bot's issue assignment.
-A fork's claim decides the fork's own issue, rank and readiness. A fork's branch never matches a branch of the repository it targets, and an unlinked fork is no pull request of another pull request's checks.
+The bot requires at a pull request only the checks that apply to it. It takes the pull request's
+branch from the issue's stored pull request heads, with no read of GitHub: a check that names
+branches applies to the pull requests on them, and one that names none to the pull requests on
+branches no check names. A pull request Dispatch holds no head of is left out as its results not
+read, and a head that is not the pull request's stored open head fails every check that applies to it, and the interim waives none of them.
+A check whose `ci_repo` Dispatch cannot read as `owner/repo` applies to every pull request,
+whatever branches it names, and none of its results stands, so it keeps every pull request of its
+issue out with `issue_results_not_passed` until its `ci_repo` is fixed; the interim waives none of
+it.
+Where the answer names such a head, or a check whose `ci_repo` Dispatch cannot read, the bot logs
+`dispatch: merge bot: the issue's results fail checks no result can pass` with `stored_head` and
+`asked_head`, or `unreadable_ci_repo` as the check's id and its value, since the group's record
+keeps reason codes alone.
+The gate uses the bot's issue assignment in the judged repository, even when no check names branches: its read at the head and its read of the pull request's stored head both take that repository's open heads from the issue's explicit claims.
+An unread claim does not remove a possible open pull request from those heads, whether its earlier claim or the broader attribution proposed it. Only a current claim of another issue removes it. The ordinary results routes do not use the bot's issue assignment.
+A fork's claim decides the fork's own issue, rank and readiness, and an unlinked fork is no pull request of another pull request's checks.
+For branch applicability, the results route, the check-state settler and the gate use the claim's record first, then the merge window's record if there is no claim record.
+If neither supplies a fact, the stored branch stays eligible.
+All three treat a pull request they know comes from a fork as having no branch.
+The routes, `?at=` included, read check runs from GitHub.
 
 Each step that read results for the window's judgements logs
 `dispatch: merge bot: read the issues' results` with `repo`, `reads`, `failed`, `ci_reads`, `ci_heads` and
@@ -225,8 +246,8 @@ judgement and whose design gate, where the bot reads one, reads open. It counts 
 when a staging run ends nor the landing's read again before each merge. `ci_heads` is the number
 of heads that a read listing check runs would have listed for the counted reads, each head once a
 read; `ci_reads` is the number of counted reads with at least one such head. A read that failed
-after its read at the head, in the ordinary read or in the read of the owner's acceptance, counts
-its heads, since a listing read had listed them by then. One that failed within the read at the
+after its read at the head, in the read of the stored heads or in the read of the owner's acceptance,
+counts its heads, since a listing read had listed them by then. One that failed within the read at the
 head counts none, since a listing read fails there before it lists.
 
 ## Mergeability freshness
@@ -743,6 +764,93 @@ acceptance run appends none either: `GET /api/v2/workflow-changes?day=YYYY-MM-DD
 write of that UTC day, its node, `plan` or `acceptance`, its issue and the time Dispatch stamped
 it with, for the issues the caller may see, oldest first. These routes write nothing.
 
+## Clean groups for a train run by hand
+
+`merge-groups` (`packages/envoy/cmd/merge-groups`) checks which approved pull requests can land
+together without resolving merge conflicts. It calls
+[cleangroups.Plan](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/cleangroups/plan.go)
+against a local clone, writes round 1's chain of squash commits into the clone and pushes nothing.
+From `packages/envoy`:
+
+```sh
+gh pr list -R cybermonklabs/legion --json number,headRefOid --limit 3000 > open.json
+go run ./cmd/merge-groups --repo <clone> --base <commit> [--main <commit>] \
+  --candidates candidates.json --open open.json > plan.json
+```
+
+`candidates.json` lists the ready pull requests as
+`{"number", "head", "rank", "required", "after", "hold", "base_branch", "head_branch"}`. Only
+`number` and `head` must be present. Set `"required": true` or pass `--first 42,57` to reserve
+places in round 1. Each `--first` number must be in `candidates.json`.
+`--base` is the commit the rounds land on. `--main` defaults to `--base`; give the default
+branch's tip explicitly when `--base` is a synthetic chain. The chain must contain `--main`;
+if the default branch has moved beyond it, build a new chain from that tip.
+Each candidate's head must be in the clone. The plan goes to standard output as JSON,
+and a summary to standard error.
+If a candidate's head differs between the candidate and open lists, refresh both lists and
+check approvals again at the new head before you retry.
+
+- The planner chooses the largest conflict-free set that includes every member's prerequisites
+  and all available required candidates. Lower rank wins ties, then lower pull request number.
+  It searches each connected part with a budget of 1,048,576 nodes. If a part exhausts that budget,
+  the planner keeps the largest set it found, at least as large as the greedy starting set.
+  It marks that part and round as approximate rather than claiming it proved the largest set.
+  The path filter skips pairs without a shared file or file/directory overlap. Those pairs can
+  still conflict if Git infers a directory rename.
+- Round 1 is checked as a chain of real merges. Dependencies land first, then migration stamps,
+  then required candidates and their prerequisites, then rank and pull request number. The plan
+  fails if the required members conflict with one another. A required candidate that cannot
+  ride keeps its own status and appears in round 1's `unmet_required` list.
+  The planner moves optional conflicts out and retries eligible leftovers in rank order.
+  Two members with a pair edge can ride together if they merge cleanly in the chain.
+  Only round 1 is verified. For round 2, moved candidates and their remaining prerequisites
+  are reserved in rank order wherever they fit.
+- `--migrations` sets the file pattern used for migration ordering. When dependencies force an
+  older stamp to land after a newer one in the same directory, or the base already has a newer
+  stamp, the plan lists the stamp to renumber.
+- An owner may need to merge the base, update from a lower layer's branch, or merge round 1's
+  chain head. For conflicts with the chain, `members` lists confirmed pair conflicts when
+  available. Otherwise, it lists members that changed the conflicting files or their directory.
+- For `fork-points`, `merge-main` means merge the default branch. With `merge-base-branch`,
+  merge the lower branch identified in `members`, which may be below the candidate's base branch.
+
+While round 1 runs in continuous integration, round 2's owners merge its chain head and obtain
+approval at the new heads. Refresh the open pull request list and write only the candidates
+approved at their current heads to `round-2-candidates.json`. Use the default branch's tip for
+`--main` and the first chain's head for `--base`. Pass the pull requests squashed into that base
+with `--landed`. The original head identifies a stacked layer, and the squash commit tells the
+planner when that layer entered the chain. Both commits must exist in the clone.
+
+```sh
+jq '[.chain.links[] | {number, head, head_branch, commit}]' plan.json > landed.json
+gh pr list -R cybermonklabs/legion --json number,headRefOid --limit 3000 > round-2-open.json
+go run ./cmd/merge-groups --repo <clone> --main <default-branch-tip> \
+  --base "$(jq -r .chain.head plan.json)" --landed landed.json \
+  --candidates round-2-candidates.json --open round-2-open.json > round-2-plan.json
+```
+
+If the base contains several planned chains, include their links in landing order.
+The planner never reapplies a landed lower layer. It checks for its recorded squash in the
+candidate's shared fork with the chain or default branch, even if a later commit reverted it.
+It leaves the candidate out in these cases:
+
+- The candidate's shared fork does not contain the squash of a landed lower layer,
+  or it has a landed lower layer but no single shared fork at or after its fork from `--main`.
+  With `base-conflict` and `merge-base`, merge the current `--base` into the candidate's branch.
+  `members` names the landed lower layer.
+- An active lower layer anywhere in the stack is itself on a landed pull request. With
+  `base-conflict` and `merge-base`, `members` names that active layer. Once it lands, merge
+  the current `--base` into the candidate's branch. Merging the lower branch does not bring in
+  its squash.
+- The candidate forked from an older revision of an active lower layer listed in `members`,
+  and the base is a synthetic chain, the lower is itself stacked, or the old revision has no
+  single merge base with `--main`. With `base-conflict` and `merge-base-branch`, merge that
+  lower layer's current branch into the candidate's branch. Only on a first run
+  (`--base` equals `--main`) can the planner use the old revision's own merge base, and only
+  if the lower is based on the default branch and the old revision has one merge base with it.
+
+After updating the branch, obtain approval at the new head before planning again.
+
 ## Operator checks
 
 `merge-bot-check --help` lists its subcommands. Each subcommand's `--help` describes its
@@ -756,6 +864,8 @@ retains the collected evidence, including an unsuccessful check.
   `Dispatch verification`, or zero approving reviews with `Dispatch verification`.
   With zero approving reviews, both the ruleset and the rules GitHub applies to `main`
   must require the check from App 5341305.
+  The `pull_request` rule must require code-owner review in either case.
+  `require_code_owner_review: false` fails; a missing setting gives UNKNOWN.
   The check also requires that only the repository Admin role can bypass the ruleset, through a
   pull request. It checks for linear history and squash-only merges, no strict up-to-date policy,
   no `merge_queue` or `workflows` rule, and no required status checks from classic branch

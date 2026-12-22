@@ -617,6 +617,29 @@ func MainGiveUpAt() (time.Time, bool) {
 	return lessMargin(flagDeadline())
 }
 
+// MainDeadline is the test binary's deadline as a TestMain counts it: when go test's alarm rings
+// (flagDeadline), or the end of bazel/sh/deadline.sh's budget where that comes first
+// (shared.ByOuterDeadline), and false when there is neither. Code that runs after m.Run, which turns
+// testing's alarm off once the tests have run, has no use for MainGiveUpAt's margin and may wait up
+// to it. The budget's end is LEGION_DEADLINE_END, which deadline.sh exports for a target given a
+// deadline, its lead before the TERM it sends the target (5 s, or less for a deadline under 6 s,
+// whose budget it floors at 1 s; the end is rounded down to the second), and a runner that starts
+// the binary late, such as the services a service test starts first, does not move it. It parses
+// the command line as MainGiveUpAt does.
+func MainDeadline() (time.Time, bool) {
+	if !flag.Parsed() {
+		flag.Parse()
+	}
+	return shared.ByOuterDeadline(flagDeadline())
+}
+
+// DeadlineGivingUpAt is the deadline a stand-in for a test reports, through its Deadline method,
+// for GiveUpAt to answer end, and so for every wait that gives up there (each but Eventually,
+// which keeps its own limit): end plus the margin GiveUpAt takes off.
+func DeadlineGivingUpAt(end time.Time) time.Time {
+	return end.Add(margin)
+}
+
 // lessMargin is deadline less margin, and false when there is no deadline.
 func lessMargin(deadline time.Time, bounded bool) (time.Time, bool) {
 	if !bounded {

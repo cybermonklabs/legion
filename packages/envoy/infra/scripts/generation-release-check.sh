@@ -20,12 +20,12 @@
 # every GitHub token, gives gh an empty configuration directory and reads git with no
 # configuration. It reaches Cloud Storage with the Job's Application Default Credentials (Workload
 # Identity), which gcloud and envoy-infra both use. It needs git, gh, curl, jq, sha256sum, tar,
-# gcloud and cmp.
+# gcloud and cmp, and python3 when an attestation has only a bundle_url.
 #
 # `gh attestation verify` fetches attestations only with a token, so the script fetches the
-# archive's attestation bundles from GitHub's public attestations endpoint with curl and verifies
-# the archive against them with --bundle, under the signer README.md ("Install") pins and the tag's
-# commit.
+# archive's attestations from GitHub's public endpoint with curl. It uses each inline bundle or
+# downloads and decodes its raw Snappy bundle_url, with no token, then verifies the archive with
+# --bundle, under the signer README.md ("Install") pins and the tag's commit.
 #
 # Negative controls, each of which fails the check:
 # - an archive whose SHA-256 is not the one its SHA256SUMS line gives fails before anything
@@ -199,8 +199,91 @@ if ! curl -fsS --proto '=https' -H 'Accept: application/vnd.github+json' -H 'X-G
 	fail "could not fetch the attestations of sha256:$digest"
 fi
 bundles="$scratch/bundles.jsonl"
-jq -c '.attestations[] | .bundle | select(. != null)' "$scratch/attestations.json" >"$bundles" ||
+jq -c '.attestations | if type == "array" then .[] else error("expected attestations array") end' \
+	"$scratch/attestations.json" >"$scratch/attestations.jsonl" ||
 	fail "the attestations endpoint answered no attestations list for sha256:$digest"
+snappy_decoder='
+import sys
+
+limit = 16 * 1024 * 1024
+data = sys.stdin.buffer.read(limit + 1)
+pos = 0
+
+def take(size):
+    global pos
+    if size > len(data) - pos:
+        raise ValueError("truncated input")
+    chunk = data[pos:pos + size]
+    pos += size
+    return chunk
+
+try:
+    if len(data) > limit:
+        raise ValueError("compressed input exceeds 16 MiB")
+    expected = 0
+    for shift in range(0, 35, 7):
+        byte = take(1)[0]
+        expected |= (byte & 127) << shift
+        if byte < 128:
+            break
+    else:
+        raise ValueError("invalid length varint")
+    if expected > limit:
+        raise ValueError("declared length exceeds 16 MiB")
+    output = bytearray()
+    while pos < len(data):
+        tag = take(1)[0]
+        kind = tag & 3
+        if kind == 0:
+            length = tag >> 2
+            if length < 60:
+                length += 1
+            else:
+                length = int.from_bytes(take(length - 59), "little") + 1
+        elif kind == 1:
+            length = 4 + ((tag >> 2) & 7)
+            offset = ((tag & 224) << 3) | take(1)[0]
+        else:
+            length = 1 + (tag >> 2)
+            offset = int.from_bytes(take(2 if kind == 2 else 4), "little")
+        if length > expected - len(output):
+            raise ValueError("decoded length exceeds declared length")
+        if kind == 0:
+            output.extend(take(length))
+        else:
+            if offset == 0 or offset > len(output):
+                raise ValueError("copy offset is zero or past output")
+            start = len(output) - offset
+            for i in range(length):
+                output.append(output[start + i])
+    if len(output) != expected:
+        raise ValueError("decoded length differs from declared length")
+    sys.stdout.buffer.write(output)
+except ValueError as error:
+    sys.exit("raw Snappy: " + str(error))
+'
+: >"$bundles"
+while IFS= read -r attestation; do
+	bundle=$(jq -c '.bundle | select(. != null)' <<<"$attestation") ||
+		fail "could not read an attestation bundle for sha256:$digest"
+	if [ -n "$bundle" ]; then
+		printf '%s\n' "$bundle" >>"$bundles" || fail "could not save an inline attestation bundle"
+		continue
+	fi
+	bundle_url=$(jq -r '.bundle_url | select(type == "string" and length > 0)' <<<"$attestation") ||
+		fail "could not read an attestation bundle_url for sha256:$digest"
+	[ -n "$bundle_url" ] || continue
+	command -v python3 >/dev/null || refuse "python3 is not on PATH (required for bundle_url)"
+	if ! curl -fsSL --proto '=https' --proto-redir '=https' --max-filesize 16777216 "$bundle_url" 2>"$scratch/bundle-curl.stderr" |
+		python3 -I -c "$snappy_decoder" >"$scratch/bundle.json" 2>"$scratch/snappy.stderr"; then
+		show_file "bundle_url curl stderr" "$scratch/bundle-curl.stderr"
+		show_file "raw Snappy decoder stderr" "$scratch/snappy.stderr"
+		fail "could not fetch or decode an attestation bundle_url within 16 MiB for sha256:$digest"
+	fi
+	jq -c -e -s 'if length == 1 and (.[0] | type == "object") then .[0] else error("expected one JSON object") end' \
+		"$scratch/bundle.json" >>"$bundles" ||
+		fail "the decoded attestation bundle is not one JSON object for sha256:$digest"
+done <"$scratch/attestations.jsonl"
 bundle_count=$(jq -s length "$bundles")
 [ "$bundle_count" -ge 1 ] || fail "no attestation bundle for sha256:$digest"
 say "attestation bundles for sha256:$digest: $bundle_count"
