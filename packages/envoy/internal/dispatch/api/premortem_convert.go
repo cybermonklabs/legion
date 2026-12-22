@@ -37,6 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // PremortemConverter is the actor `envoy-dispatch premortem-convert` writes as: the server's own
@@ -455,8 +456,9 @@ type premortemSource struct {
 	markdown            string
 }
 
-// readPremortemSource reads the newest version of the document slug of the issue key. A document
-// an earlier build's delete marked is refused
+// readPremortemSource reads the newest version of the document slug of the issue key, its text
+// through the version text accessor (versions.TextOf), which answers null for a file version. A
+// document an earlier build's delete marked is refused
 // (artifactDeletedError), wrapped in a PremortemDocumentError, before its text is read for
 // anything. No route of this build writes or clears the mark, so the mark read is the one that
 // stands as the conversion runs.
@@ -471,7 +473,7 @@ func readPremortemSource(ctx context.Context, tx pgx.Tx, key, slug string) (prem
 	err := tx.QueryRow(ctx, `
 		select a.id::text, a.kind, a.is_primary, a.slug, a.name, ad.deleted_at, ad.deleted_by,
 		       exists (select 1 from artifact_retirements r where r.artifact_id = a.id),
-		       v.number, v.markdown
+		       v.number, `+versions.TextOf("v")+`
 		from artifacts a join artifact_versions v on v.artifact_id = a.id
 		left join artifact_deletions ad on ad.artifact_id = a.id
 		where a.ref_key = $1 and a.issue_key = $2

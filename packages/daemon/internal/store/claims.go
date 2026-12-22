@@ -57,10 +57,11 @@ var _ supervise.Store = (*Store)(nil)
 // alone. The column keeps the name of the news it was first written for, and only a delivery with
 // a copy holds a credit for the mark to make final (settleDesignNews).
 //
-// Where a task of a next change written before the generation's start at the branch ran starts
-// the working copy, and what that start answered (supervise.Delivery.StartAt), is the delivery's
-// start_at, null for every other task: a restart between the queue and the send still starts the
-// working copy first, and one after the start neither moves it again nor loses what moved.
+// Where the role of a task of a next change on the issue's own branch starts its working copy
+// (supervise.Delivery.StartAt) is the delivery's start_at, null for every other task: a restart
+// between the queue and the send still names the start. A row an earlier release wrote, which
+// also holds what its start answered and whether a refusal was told, reads back with the start
+// alone.
 //
 // The claim's launch profile (supervise.Claim.LaunchProfile) is the role_profile of the claim's
 // latest claim_launches row, the one of the highest generation that holds a row, and "" where that
@@ -105,8 +106,7 @@ const claimColumns = `select c.token, c.project, c.tree, c.issue, c.role, c.gene
 	d.carried_news, coalesce(d.carried_ran, false), coalesce(d.news_only, false), d.round_named, d.start_at, coalesce(d.look_id, ''), coalesce(d.agent, ''),
 	coalesce(d.plan_task, ''), coalesce(d.branch, ''), coalesce(d.role, ''), coalesce(d.wait_id, ''),
 	coalesce(d.phase_assignment_id, ''), coalesce(d.phase_assignment_entry, 0), coalesce(d.phase_assignment_revision, 0), c.wake_place,
-	c.answered_model, c.start_obligation, d.shim_record,
-	coalesce(case when d.adoption_ref->>'delivery' = d.delivery_id then d.adoption_ref->>'ref' end, '')`
+	c.answered_model, c.start_obligation, d.shim_record`
 
 const claimSelect = claimColumns + `
 	from claims c left join pending_task_deliveries d on d.claim_token = c.token`
@@ -333,11 +333,8 @@ func (s *Store) ClaimStep(ctx context.Context, token claim.Token) (supervise.Ste
 // ClaimActivity is the activity report the store holds for launch generation of token's claim
 // (PutClaimActivity's columns, the phase reminder aside), and whether it holds one: what a
 // machine reads of the process it is letting go, which its own claim carries only as the machine
-// read it at boot (supervise.Deps.ClaimActivity, the machine's recordEnd), and what the adoption
-// hold reads of every claim that may hold a working copy (internal/daemon's claimBackgroundWork),
-// whose notice counts from the stretch's start (ActivityReport.BackgroundSince). It is read
-// before the launch's own write, which clears the five columns as it moves the generation
-// (putClaim).
+// read it at boot (supervise.Deps.ClaimActivity, the machine's recordEnd). It is read before the
+// launch's own write, which clears the five columns as it moves the generation (putClaim).
 //
 // Only a report of that launch is answered. The columns hold the report of the launch the row
 // records and of no other — a report is written onto the launch it was authenticated for alone
@@ -1533,11 +1530,10 @@ func putDelivery(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.
 		send_failures, last_send_failure_at, last_send_error, kept_decisions,
 		provider_error_retries, provider_error_note, resume, design_news, carried_news, carried_ran,
 		news_only, round_named, start_at, retro_run, look_id, agent, news_mark, carried_mark, plan_task, branch, role, wait_id,
-		phase_assignment_id, phase_assignment_entry, phase_assignment_revision, shim_record, adoption_ref)
+		phase_assignment_id, phase_assignment_entry, phase_assignment_revision, shim_record)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18,
 		coalesce($19::jsonb, '{}'::jsonb), $20, $21, $22::jsonb, $23::jsonb, $24::jsonb, $25, $26, $27, $28::jsonb, $29, nullif($30::text, ''),
-		$31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41::jsonb,
-		case when $42::text <> '' then jsonb_build_object('delivery', $2::text, 'ref', $42::text) end)
+		$31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41::jsonb)
 		on conflict (claim_token) do update set delivery_id = excluded.delivery_id,
 		task = excluded.task, phase = excluded.phase, generation = excluded.generation,
 		entry = excluded.entry, check_look = excluded.check_look,
@@ -1555,14 +1551,14 @@ func putDelivery(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.
 		news_mark = excluded.news_mark, carried_mark = excluded.carried_mark, plan_task = excluded.plan_task,
 		branch = excluded.branch, role = excluded.role, wait_id = excluded.wait_id, phase_assignment_id = excluded.phase_assignment_id,
 		phase_assignment_entry = excluded.phase_assignment_entry, phase_assignment_revision = excluded.phase_assignment_revision,
-		shim_record = excluded.shim_record, adoption_ref = excluded.adoption_ref`,
+		shim_record = excluded.shim_record`,
 		string(token), d.ID, d.Task, string(d.Phase), int64(d.Generation), d.Entry,
 		d.CheckLook.Look, instant(d.CheckLook.OpenedAt), d.QueuedAt, instant(d.DeliveredAt), d.MarkedBy,
 		instant(d.ConfirmedAt), d.Interrupted, d.Prompted, d.OutOfMemory,
 		d.SendFailures, instant(d.LastSendFailureAt), d.LastSendError, kept,
 		d.ProviderErrorRetries, d.ProviderErrorNote, resume, news, carried, d.Ran, d.NewsOnly, d.RoundNamed,
 		startAt, int64(d.RetroRun), d.LookID, string(d.Agent), newsMark, carriedMark, d.PlanTask, d.Branch, string(d.Role), d.WaitID,
-		assignmentID, d.PhaseAssignmentEntry, assignmentRevision, shimRecord, d.Ref,
+		assignmentID, d.PhaseAssignmentEntry, assignmentRevision, shimRecord,
 	)
 	if err != nil {
 		return fmt.Errorf("put delivery %s on %s: %w", d.ID, token, err)
@@ -1753,7 +1749,6 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		completedGeneration                                  int64
 		workRevision, completionRevision, assignmentRevision int64
 		shimRecord                                           []byte
-		adoptionRef                                          string
 		completedPhase                                       string
 		deliveryCheckLook                                    *int
 		deliveryCheckOpened                                  *time.Time
@@ -1842,7 +1837,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		&queuedAt, &delivered, &markedBy, &confirmed, &interrupted, &prompted, &outOfMemory,
 		&sendFailures, &lastSendFailure, &lastSendError, &kept, &retries, &note, &resume, &news, &carried, &ran,
 		&newsOnly, &roundNamed, &startAt, &lookID, &deliveryAgent, &planTask, &branch, &deliveryRole, &waitID,
-		&assignmentID, &assignmentEntry, &assignmentRevision, &wakePlace, &answeredModel, &startObligation, &shimRecord, &adoptionRef)
+		&assignmentID, &assignmentEntry, &assignmentRevision, &wakePlace, &answeredModel, &startObligation, &shimRecord)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return supervise.Claim{}, err
 	}
@@ -2053,7 +2048,6 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 			// read of its text reads as the plan's one task (workflow.SentTask).
 			PlanTask: planTask,
 			Branch:   branch,
-			Ref:      adoptionRef,
 			WaitID:   waitID,
 		}
 		if !c.Pending.PhaseAssignment {

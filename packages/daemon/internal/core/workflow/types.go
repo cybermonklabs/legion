@@ -215,8 +215,10 @@ type Task struct {
 	// (takeMerge) and the one whose close's holds that move tells (EffectTellCloseHolds).
 	PullRepo   string
 	PullNumber int64
-	// PullRequestWork says that the task's work is the existing pull request named by PullRepo
-	// and PullNumber. Its PassedHead is that pull request's head, not an implementation pass.
+	// Forward is the loader's answer to whether only merges of main lead between two heads
+	// of the task's pull request. From is empty if no read has answered.
+	Forward Forward
+	// An existing pull request supplies its own PassedHead, not an implementation pass.
 	PullRequestWork bool
 }
 
@@ -607,6 +609,7 @@ type Effect struct {
 	AgentWait AgentWaitIdentity
 
 	Message Message
+	Forward ReadForward
 }
 
 // The results a move ends a run with, and the end of a run no move named.

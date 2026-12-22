@@ -131,14 +131,34 @@ theorem applyBackward_tasks (s : State) (t : Core.Time) (ti : Nat) (target : Int
 theorem applyBackward_ends (s : State) (t : Core.Time) (ti : Nat) (target : Int64) (b : Backward) (hne : target ≠ 0) :
     ∃ f ∈ (applyBackward { s, effects := [], «at» := t } ti target b).effects, f.kind = EffectEndStep ∧
       f.step.result = ResultFailed ∧ f.step.returnedTo ≠ 0 ∧ f.step.task = (s.tasks.getD ti default).id := by
-  unfold applyBackward
-  dsimp only
-  repeat' split
-  all_goals
-    try simp only [emit_eq]
-    first
-    | exact ends_in_append _ _ _ _ _ _ _ _ (endingOf_task _ _ _ _ _) hne
-    | exact ends_in _ _ _ _ _ _ _ (endingOf_task _ _ _ _ _) hne
+  let task := s.tasks.getD ti default
+  let stands := actStanding task
+  let role := (stepAt task task.«at»).1.role
+  let row := rowAt s.rows task.id task.«at» role
+  let entry := (backwardEntry s task b.role).1
+  let ending := endingOf s task stands row entry
+  let toPhase := (stepAt task target).1.phase
+  let ended := { ending.1 with summary := "", verdict := "", why := backwardNoticeWords toPhase role b.reason }
+  let start : Stepping := { s := { s with movedAt := t }, effects := [], «at» := t }
+  let carried := if stands == Retro || stands == Merging then
+    (emit start { (default : Effect) with
+      kind := EffectCarryDefects, step := { (default : StepRecord) with task := task.id, place := task.«at», role } }).2
+    else start
+  let moved := moveBack carried ti target b.reason ended ending.2
+  have hEnds : ∃ f ∈ moved.effects, f.kind = EffectEndStep ∧
+      f.step.result = ResultFailed ∧ f.step.returnedTo ≠ 0 ∧ f.step.task = task.id :=
+    ends_in carried ti target b.reason ended ending.2 task.id (endingOf_task s task stands row entry) hne
+  let post : Effect := { (default : Effect) with
+    kind := EffectPost
+    message := { to := "", role := b.role, body := backwardMoveReason stands toPhase b.role b.reason } }
+  change ∃ f ∈ (if (moved.s.tasks.getD ti default).state == TaskAwaitingChildren then moved
+    else (emit moved post).2).effects, f.kind = EffectEndStep ∧
+      f.step.result = ResultFailed ∧ f.step.returnedTo ≠ 0 ∧ f.step.task = task.id
+  split
+  · exact hEnds
+  · rw [emit_eq]
+    obtain ⟨f, hf, h⟩ := hEnds
+    exact ⟨f, List.mem_append_left _ hf, h⟩
 
 /-! ## G1: no S6 event changes a task whose work is on main -/
 

@@ -268,7 +268,7 @@ func nameStartBranch(ctx context.Context, tx pgx.Tx, store record.Store, key str
 		if task.Branch == "" {
 			return fmt.Errorf("the start of task %s of %s has no bound pull request branch", task.Task, key)
 		}
-		start.Branch, start.Ref = record.PullRequestCopyBranch(key, task.Task), task.Branch
+		start.Branch = record.PullRequestCopyBranch(key, task.Task)
 		return nil
 	}
 	if branch := task.BranchOf(key); branch != own {

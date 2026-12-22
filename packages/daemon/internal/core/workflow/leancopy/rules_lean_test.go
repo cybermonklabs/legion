@@ -851,6 +851,75 @@ func TestLean_MergedGate_revoke_skips_merged(t *testing.T) {
 	mergedGate.Check(t, "Workflow.MergedGate.revoke_skips_merged")
 }
 
+var mergesOfMain = leanlink.NewTheorems("../../lean", "Cores.Workflow.MergesOfMain",
+	"Workflow.MergesOfMain.carriedTo_iff",
+	"Workflow.MergesOfMain.gate_reads_rule",
+	"Workflow.MergesOfMain.gate_carries",
+	"Workflow.MergesOfMain.moved_gate_shut",
+	"Workflow.MergesOfMain.moved_returns",
+	"Workflow.MergesOfMain.passed_carried_done",
+	"Workflow.MergesOfMain.passed_moved_returns",
+	"Workflow.MergesOfMain.passed_unanswered_asks",
+	"Workflow.MergesOfMain.review_carried_moves",
+	"Workflow.MergesOfMain.review_moved_rejoins",
+	"Workflow.MergesOfMain.review_unanswered_asks")
+
+func TestLean_MergesOfMain_carriedTo_iff(t *testing.T) {
+	mergesOfMain.Check(t, "Workflow.MergesOfMain.carriedTo_iff")
+}
+
+func TestLean_MergesOfMain_gate_reads_rule(t *testing.T) {
+	mergesOfMain.Check(t, "Workflow.MergesOfMain.gate_reads_rule")
+}
+
+func TestLean_MergesOfMain_gate_carries(t *testing.T) {
+	mergesOfMain.Check(t, "Workflow.MergesOfMain.gate_carries")
+}
+
+func TestLean_MergesOfMain_moved_gate_shut(t *testing.T) {
+	mergesOfMain.Check(t, "Workflow.MergesOfMain.moved_gate_shut")
+}
+
+func TestLean_MergesOfMain_moved_returns(t *testing.T) {
+	mergesOfMain.Check(t, "Workflow.MergesOfMain.moved_returns")
+}
+
+func TestLean_MergesOfMain_passed_carried_done(t *testing.T) {
+	mergesOfMain.Check(t, "Workflow.MergesOfMain.passed_carried_done")
+}
+
+func TestLean_MergesOfMain_passed_moved_returns(t *testing.T) {
+	mergesOfMain.Check(t, "Workflow.MergesOfMain.passed_moved_returns")
+}
+
+func TestLean_MergesOfMain_passed_unanswered_asks(t *testing.T) {
+	mergesOfMain.Check(t, "Workflow.MergesOfMain.passed_unanswered_asks")
+}
+
+func TestLean_MergesOfMain_review_carried_moves(t *testing.T) {
+	mergesOfMain.Check(t, "Workflow.MergesOfMain.review_carried_moves")
+}
+
+func TestLean_MergesOfMain_review_moved_rejoins(t *testing.T) {
+	mergesOfMain.Check(t, "Workflow.MergesOfMain.review_moved_rejoins")
+}
+
+func TestLean_MergesOfMain_review_unanswered_asks(t *testing.T) {
+	mergesOfMain.Check(t, "Workflow.MergesOfMain.review_unanswered_asks")
+}
+
+var faultsMergeOfMainWaits = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.MergeOfMainWaits",
+	"Workflow.Faults.MergeOfMainWaits.control",
+	"Workflow.Faults.MergeOfMainWaits.refutes")
+
+func TestLean_Faults_MergeOfMainWaits_control(t *testing.T) {
+	faultsMergeOfMainWaits.Check(t, "Workflow.Faults.MergeOfMainWaits.control")
+}
+
+func TestLean_Faults_MergeOfMainWaits_refutes(t *testing.T) {
+	faultsMergeOfMainWaits.Check(t, "Workflow.Faults.MergeOfMainWaits.refutes")
+}
+
 var witnessesMergedGate = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.MergedGate",
 	"Workflow.Witnesses.MergedGate.merged_lacking_moves",
 	"Workflow.Witnesses.MergedGate.merged_holding_moves",
@@ -2844,6 +2913,112 @@ func TestLean_UnmergedHeads_Witness_held_merged_carried(t *testing.T) {
 
 func TestLean_UnmergedHeads_Witness_controls(t *testing.T) {
 	unmergedHeads.Check(t, "Workflow.UnmergedHeads.Witness.controls")
+}
+
+var signOffJoined = leanlink.NewTheorems("../../lean", "Cores.Workflow.SignOffJoined",
+	"Workflow.SignOffJoined.passHead_signOff",
+	"Workflow.SignOffJoined.passHead_named",
+	"Workflow.SignOffJoined.passHead_implements",
+	"Workflow.SignOffJoined.passHead_other",
+	"Workflow.SignOffJoined.pass_records_passHead",
+	"Workflow.SignOffJoined.signOff_records",
+	"Workflow.SignOffJoined.sign_off_moves",
+	"Workflow.SignOffJoined.record_before_implements")
+
+func TestLean_SignOffJoined_passHead_signOff(t *testing.T) {
+	signOffJoined.Check(t, "Workflow.SignOffJoined.passHead_signOff")
+}
+
+func TestLean_SignOffJoined_passHead_named(t *testing.T) {
+	signOffJoined.Check(t, "Workflow.SignOffJoined.passHead_named")
+}
+
+func TestLean_SignOffJoined_passHead_implements(t *testing.T) {
+	signOffJoined.Check(t, "Workflow.SignOffJoined.passHead_implements")
+}
+
+func TestLean_SignOffJoined_passHead_other(t *testing.T) {
+	signOffJoined.Check(t, "Workflow.SignOffJoined.passHead_other")
+}
+
+func TestLean_SignOffJoined_pass_records_passHead(t *testing.T) {
+	signOffJoined.Check(t, "Workflow.SignOffJoined.pass_records_passHead")
+}
+
+func TestLean_SignOffJoined_signOff_records(t *testing.T) {
+	signOffJoined.Check(t, "Workflow.SignOffJoined.signOff_records")
+}
+
+func TestLean_SignOffJoined_sign_off_moves(t *testing.T) {
+	signOffJoined.Check(t, "Workflow.SignOffJoined.sign_off_moves")
+}
+
+func TestLean_SignOffJoined_record_before_implements(t *testing.T) {
+	signOffJoined.Check(t, "Workflow.SignOffJoined.record_before_implements")
+}
+
+var faultsSignOffRefused = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.SignOffRefused",
+	"Workflow.Faults.SignOffRefused.copy_planner_line",
+	"Workflow.Faults.SignOffRefused.copy_acceptance_alone",
+	"Workflow.Faults.SignOffRefused.plant_planner_line",
+	"Workflow.Faults.SignOffRefused.plant_acceptance_alone",
+	"Workflow.Faults.SignOffRefused.refutes",
+	"Workflow.Faults.SignOffRefused.refutes_alone",
+	"Workflow.Faults.SignOffRefused.control")
+
+func TestLean_Faults_SignOffRefused_copy_planner_line(t *testing.T) {
+	faultsSignOffRefused.Check(t, "Workflow.Faults.SignOffRefused.copy_planner_line")
+}
+
+func TestLean_Faults_SignOffRefused_copy_acceptance_alone(t *testing.T) {
+	faultsSignOffRefused.Check(t, "Workflow.Faults.SignOffRefused.copy_acceptance_alone")
+}
+
+func TestLean_Faults_SignOffRefused_plant_planner_line(t *testing.T) {
+	faultsSignOffRefused.Check(t, "Workflow.Faults.SignOffRefused.plant_planner_line")
+}
+
+func TestLean_Faults_SignOffRefused_plant_acceptance_alone(t *testing.T) {
+	faultsSignOffRefused.Check(t, "Workflow.Faults.SignOffRefused.plant_acceptance_alone")
+}
+
+func TestLean_Faults_SignOffRefused_refutes(t *testing.T) {
+	faultsSignOffRefused.Check(t, "Workflow.Faults.SignOffRefused.refutes")
+}
+
+func TestLean_Faults_SignOffRefused_refutes_alone(t *testing.T) {
+	faultsSignOffRefused.Check(t, "Workflow.Faults.SignOffRefused.refutes_alone")
+}
+
+func TestLean_Faults_SignOffRefused_control(t *testing.T) {
+	faultsSignOffRefused.Check(t, "Workflow.Faults.SignOffRefused.control")
+}
+
+var faultsSignOffJoinedReplaces = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.SignOffJoinedReplaces",
+	"Workflow.Faults.SignOffJoinedReplaces.copy_forward",
+	"Workflow.Faults.SignOffJoinedReplaces.plant_forward",
+	"Workflow.Faults.SignOffJoinedReplaces.copy_approved_over_pull",
+	"Workflow.Faults.SignOffJoinedReplaces.refutes",
+	"Workflow.Faults.SignOffJoinedReplaces.control")
+
+func TestLean_Faults_SignOffJoinedReplaces_copy_forward(t *testing.T) {
+	faultsSignOffJoinedReplaces.Check(t, "Workflow.Faults.SignOffJoinedReplaces.copy_forward")
+}
+
+func TestLean_Faults_SignOffJoinedReplaces_plant_forward(t *testing.T) {
+	faultsSignOffJoinedReplaces.Check(t, "Workflow.Faults.SignOffJoinedReplaces.plant_forward")
+}
+
+func TestLean_Faults_SignOffJoinedReplaces_copy_approved_over_pull(t *testing.T) {
+	faultsSignOffJoinedReplaces.Check(t, "Workflow.Faults.SignOffJoinedReplaces.copy_approved_over_pull")
+}
+
+func TestLean_Faults_SignOffJoinedReplaces_refutes(t *testing.T) {
+	faultsSignOffJoinedReplaces.Check(t, "Workflow.Faults.SignOffJoinedReplaces.refutes")
+}
+
+func TestLean_Faults_SignOffJoinedReplaces_control(t *testing.T) {
+	faultsSignOffJoinedReplaces.Check(t, "Workflow.Faults.SignOffJoinedReplaces.control")
 }
 
 var settleRepeat = leanlink.NewTheorems("../../lean", "Cores.Workflow.SettleRepeat",

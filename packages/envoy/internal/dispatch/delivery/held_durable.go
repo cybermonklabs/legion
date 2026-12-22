@@ -312,7 +312,8 @@ type heldDurable struct {
 	// its loss deadline (duty.HoldOptions.Clock, duty.Hold.Deadline), every reading of whether it
 	// still holds the hold (holds, intakeDelivery.holdCovers, retryHeld), the budget its handlers are
 	// given when the hold is lost or the durable is found elsewhere (stopDeliveringWithin), the
-	// take-over's bound and its waits between tries (finishTakeOver, keepDurable, retryHeld), and the
+	// take-over's bound, the step it runs before it changes the durable and its waits between tries
+	// (finishTakeOver, runBeforeTakeOver, keepDurable, retryHeld), and the
 	// flushes that confirm its hand-backs, the waits between them and their bounds
 	// (finalizeHandBacks, watchLoss, lostWith, flushHandBacks). clock.Real, which newHeldDurable gives
 	// it, and a test's clocktest.Fake, set before Run. Whether another process may take the hold is
@@ -566,10 +567,12 @@ const holdChangedSinceRead = "dispatch delivery: the NATS consumer's hold change
 // replaced it with the token read earlier would create the durable after the stream's last
 // message, and the messages from the start on would never be delivered; this take takes nothing
 // instead, and the next try reads the start. The read and the take are bounded together by
-// intakeHoldRenew on the hold's clock (holdClock), the clock the try runs on.
+// intakeHoldRenew on the hold's clock (holdClock), the clock the try runs on, or by a test
+// process's deadline in its place (intakeTuning.takeDeadline). A read that fails is logged at
+// ERROR and tried again at the next poll.
 func (d *heldDurable) takeHold(ctx context.Context) (left time.Duration) {
 	holdName := intakeHoldName(d.name)
-	bounded, cancel := d.holdClock.WithTimeout(ctx, intakeHoldRenew)
+	bounded, cancel := d.tuning.takeDeadline.WithTimeout(d.holdClock, ctx, intakeHoldRenew)
 	defer cancel()
 	token, left, err := duty.HoldToken(bounded, d.leases, holdName)
 	switch {

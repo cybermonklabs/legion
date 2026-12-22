@@ -168,7 +168,7 @@ func TestAnExistingPullRequestIsReadBeforeItsFirstStep(t *testing.T) {
 				t.Fatalf("required attesters = %+v, want the task's first step", got)
 			}
 			start := starts[0]
-			if start.Branch != "legion/LEGION-208.a" || start.Ref != "deps/widgets" ||
+			if start.Branch != "legion/LEGION-208.a" ||
 				!strings.Contains(start.Task, "Working copy: branch deps/widgets, directory /copies/LEGION-208.a.") ||
 				!strings.Contains(start.Task, "Existing pull request work.") || !strings.Contains(start.Task, "Pull request: "+opened.String()) {
 				t.Fatalf("reviewer's start does not name the imported pull request and its copy: %+v", start)
@@ -231,7 +231,7 @@ func TestAnExistingPullRequestCanRunOnlyOwnerAcceptanceAndMerge(t *testing.T) {
 		if start.RetroRun == 0 {
 			continue
 		}
-		if start.Branch != "legion/LEGION-208.a" || start.Ref != "deps/widgets" {
+		if start.Branch != "legion/LEGION-208.a" || !strings.Contains(start.Task, "Working copy: branch deps/widgets") {
 			t.Fatalf("the owner's retro names the wrong copy: %+v", start)
 		}
 		return
