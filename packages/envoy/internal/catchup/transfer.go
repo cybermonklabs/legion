@@ -321,10 +321,10 @@ func (s *Service) notificationsIdentity(ctx context.Context, conn *bus.Client) (
 // activationRecorded reports whether a head of session sid holds the activation of transfer
 // transferID: a head key of the session (sessionHeads) whose registration descriptor's transfer
 // member names it, once that value has landed. Only such a head waits for its landing: a landing
-// wait can sync, a write of the bucket, and a registration that looks again after reading G commits
-// conditional on G, so a wait for a head of another transfer would refuse that commit at every
-// attempt. A head that carries lost proves no activation, and a head that names the transfer and
-// that a later value replaced while it was read is read again.
+// wait can sync, a write of the bucket, and a registration looks again between its read of the slot
+// record and its batch, where a wait for a head of another transfer would add a write for nothing.
+// A head that carries lost proves no activation, and a head that names the transfer and that a later
+// value replaced while it was read is read again.
 func (s *Service) activationRecorded(ctx context.Context, conn *bus.Client, sid, transferID string) (bool, error) {
 	for {
 		last, err := s.bucketLast(ctx, conn)

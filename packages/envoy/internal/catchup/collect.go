@@ -75,18 +75,6 @@ func (s *Service) runCollection(ctx context.Context) error {
 	return s.collector().run(ctx)
 }
 
-// collectContext collects the context whose head the caller read as h in a pass of that context
-// alone, every read and write on conn: the pinned connection of the registration attempt whose
-// admission count runs it, so that attempt spans one connection. It dates a retirement as every pass
-// does, and answers why a step left the context, a landing wait that passed landing_wait among them.
-func (s *Service) collectContext(ctx context.Context, conn *bus.Client, h head) error {
-	p, err := s.collector().scanContext(ctx, conn, func() (*bus.Client, error) { return conn, nil }, h.sid, h.cid)
-	if err != nil {
-		return err
-	}
-	return p.steps(ctx)
-}
-
 // run starts a pass at once, and each next one every after the start of the pass before, by the
 // service's clock, or at once when that pass ran past its hour mark (markedPass). A pass falling
 // due while the replica serves nothing or its hub check refuses (mayWork) does not start, and the
@@ -283,9 +271,9 @@ func (c collector) scan(ctx context.Context) (*collectionPass, error) {
 		if _, slot := parseRateSlotKey(key); slot {
 			continue
 		}
-		// A session's read-fence key names no head; deleteReadFence removes it with the session's
-		// last head.
-		if token, _, _ := strings.Cut(key, "."); token == native.ContextReadFenceKeyToken {
+		// A session's read-fence key and slot record name no head; deleteSessionKeys removes them
+		// with the session's last head.
+		if token, _, _ := strings.Cut(key, "."); token == native.ContextReadFenceKeyToken || token == native.ContextSlotKeyToken {
 			continue
 		}
 		h, ckey, ok := headKeyOf(msg.Subject)
@@ -982,7 +970,7 @@ func (p *collectionPass) record(ctx context.Context, conn *bus.Client, h head, k
 	if h.value != nil {
 		value := h.kept()
 		value.Collect = collect
-		recorded.revision, err = p.c.s.writeHead(ctx, conn, h, value, writeSettling, nil)
+		recorded.revision, err = p.c.s.writeHead(ctx, conn, h, value, writeSettling)
 		recorded.value = &value
 	} else {
 		creation := listenerwire.CatchupContextCreation{Create: true, Collect: collect}
@@ -1100,8 +1088,8 @@ func (p *collectionPass) sourcedThrough(ctx context.Context, revision uint64) (u
 // write of any other key between those reads and the marker refuses nothing. A key that holds a
 // value or a moved head keeps the head key for a later pass. A refused marker starts again from new
 // reads, never from the earlier ones; an unacknowledged one is resolved by reading the head key.
-// Once the head key holds a marker, the session's read-fence key goes where no other head of the
-// session holds a value (deleteReadFence).
+// Once the head key holds a marker, the session's read-fence key and slot record go where no other
+// head of the session holds a value (deleteSessionKeys).
 func (p *collectionPass) removeHead(ctx context.Context, a *collection) error {
 	s := p.c.s
 	a.state = collectionDone
@@ -1135,7 +1123,7 @@ func (p *collectionPass) removeHead(ctx context.Context, a *collection) error {
 		switch {
 		case err == nil:
 			s.logger.Info("catch-up collected a context's head key", "session", a.sid, "context", a.cid)
-			return p.deleteReadFence(ctx, conn, a.sid)
+			return p.deleteSessionKeys(ctx, conn, a.sid)
 		case errors.Is(err, bus.ErrWrongLastSequence):
 			continue
 		case !errors.Is(err, bus.ErrUnacknowledged):
@@ -1146,20 +1134,24 @@ func (p *collectionPass) removeHead(ctx context.Context, a *collection) error {
 		case err != nil:
 			return err
 		case h.marker:
-			return p.deleteReadFence(ctx, conn, a.sid)
+			return p.deleteSessionKeys(ctx, conn, a.sid)
 		case h.revision != a.recorded.revision:
 			return nil
 		}
 	}
 }
 
-// deleteReadFence deletes session sid's read-fence key (native.ContextReadFenceKey) once the
-// session holds no head: it lists the session's head keys at the leader and reads each one's last
-// message, and only while none holds a value or a creation record does it read the fence key and
-// delete it, conditional on its revision (deleteKey). A listed head key whose read answers "no
-// message" keeps the fence key, since the read proves no absence.
-func (p *collectionPass) deleteReadFence(ctx context.Context, conn *bus.Client, sid string) error {
-	key, err := native.ContextReadFenceKey(sid)
+// deleteSessionKeys deletes session sid's read-fence key (native.ContextReadFenceKey) and slot
+// record (native.ContextSlotKey) once the session holds no head: it lists the session's head keys
+// at the leader and reads each one's last message, and only while none holds a value or a creation
+// record does it read each of the two keys and delete it, conditional on its revision (deleteKey).
+// A listed head key whose read answers "no message" keeps both, since the read proves no absence.
+func (p *collectionPass) deleteSessionKeys(ctx context.Context, conn *bus.Client, sid string) error {
+	fence, err := native.ContextReadFenceKey(sid)
+	if err != nil {
+		return err
+	}
+	slot, err := native.ContextSlotKey(sid)
 	if err != nil {
 		return err
 	}
@@ -1179,18 +1171,22 @@ func (p *collectionPass) deleteReadFence(ctx context.Context, conn *bus.Client, 
 			return nil
 		}
 	}
-	subject := keyPrefix() + key
-	msg, err := conn.LastBySubject(ctx, contextRecordsStream, subject)
-	switch {
-	case errors.Is(err, bus.ErrNoMessage):
-		return nil
-	case err != nil:
-		return fmt.Errorf("read the read-fence key %s: %w", key, err)
-	case markerMessage(msg):
-		return nil
+	for _, key := range []string{fence, slot} {
+		subject := keyPrefix() + key
+		msg, err := conn.LastBySubject(ctx, contextRecordsStream, subject)
+		switch {
+		case errors.Is(err, bus.ErrNoMessage):
+			continue
+		case err != nil:
+			return fmt.Errorf("read the key %s: %w", key, err)
+		case markerMessage(msg):
+			continue
+		}
+		if _, err := p.deleteKey(ctx, conn, collectedKey{key: key, subject: subject, revision: msg.Sequence}); err != nil {
+			return err
+		}
 	}
-	_, err = p.deleteKey(ctx, conn, collectedKey{key: key, subject: subject, revision: msg.Sequence})
-	return err
+	return nil
 }
 
 // emptyPrefix reads at the leader of the bucket's stream every key under the context's <ckey>

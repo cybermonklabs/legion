@@ -88,9 +88,12 @@ func writerHold(t *testing.T, r *rig, c *contextClient, mark listenerwire.Catchu
 		for ; next < msg.Sequence; next++ {
 			storeBelowHead(t, r, &natsgo.Msg{Subject: holdFiller}, next)
 		}
+		// A stored message keeps the headers of the write that stored it: its conditions, its
+		// publication id and, for a slot record's batch, the batch's, none of which its store
+		// again repeats.
 		header := natsgo.Header{}
 		for name, values := range msg.Header {
-			if !strings.HasPrefix(name, "Nats-Expected") && name != jetstream.MsgIDHeader {
+			if !strings.HasPrefix(name, "Nats-Expected") && !strings.HasPrefix(name, "Nats-Batch-") && name != jetstream.MsgIDHeader {
 				header[name] = values
 			}
 		}

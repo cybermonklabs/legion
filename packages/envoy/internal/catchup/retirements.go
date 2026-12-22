@@ -140,7 +140,7 @@ func (s *Service) ownerRetirement(ctx context.Context, request listenerwire.Catc
 			return err
 		}
 		s.hooks.recordWrites(ctx, subject)
-		revision, err := s.writeHead(ctx, conn, h, value, writeSettling, nil)
+		revision, err := s.writeHead(ctx, conn, h, value, writeSettling)
 		if errors.Is(err, errHeadMoved) || errors.Is(err, bus.ErrUnacknowledged) {
 			continue
 		}

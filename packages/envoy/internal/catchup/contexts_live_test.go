@@ -751,10 +751,11 @@ func Test256TopicsRegisterAnd257AnswerTooManyTopicsWithNoWrite(t *testing.T) {
 
 // Registrations racing for a session's last slot, held at their writes until all have read the
 // session's records, take exactly the configured cap: one is admitted and the others are refused
-// too_many_contexts, through two replicas. Each round fills the cap less one, then races three
-// acknowledged registrations of new contexts; a racer whose commit another's write refused meets
-// its own creation record, whose challenge it acknowledges again before its refusal. Rounds go on
-// until one has run its racers on both replicas.
+// too_many_contexts, through two replicas, and the replicas' count of such refusals rises by one for
+// each. Each round fills the cap less one, then races three acknowledged registrations of new
+// contexts; a racer whose commit another's write refused meets its own creation record, whose
+// challenge it acknowledges again before its refusal. Rounds go on until one has run its racers on
+// both replicas.
 func TestRacingRegistrationsOnTwoReplicasTakeExactlyTheCap(t *testing.T) {
 	const rounds = 8
 	const racers = 3
@@ -764,8 +765,8 @@ func TestRacingRegistrationsOnTwoReplicasTakeExactlyTheCap(t *testing.T) {
 	}
 	r := newRig(t, rigConfig{sessions: sessions})
 	race := &barrier{}
-	r.start("a", 0, replicaConfig{hooks: catchup.Hooks{RecordWriting: race.hook("a")}})
-	r.start("b", 1, replicaConfig{hooks: catchup.Hooks{RecordWriting: race.hook("b")}})
+	a := r.start("a", 0, replicaConfig{hooks: catchup.Hooks{RecordWriting: race.hook("a")}})
+	b := r.start("b", 1, replicaConfig{hooks: catchup.Hooks{RecordWriting: race.hook("b")}})
 	bothReplicas := false
 	for round := 0; round < rounds && !bothReplicas; round++ {
 		sid := sessions[round]
@@ -785,6 +786,7 @@ func TestRacingRegistrationsOnTwoReplicasTakeExactlyTheCap(t *testing.T) {
 			challenge := challenged(t, "a racer's registration", c.registerWith(request))
 			requests = append(requests, acknowledging(request, challenge.Challenge))
 		}
+		refusals := capRefusalsOf(t, a, b)
 		race.arm(subjects)
 		var answers []<-chan asked[registrationReply]
 		for i, c := range contexts {
@@ -816,6 +818,9 @@ func TestRacingRegistrationsOnTwoReplicasTakeExactlyTheCap(t *testing.T) {
 		if admittedRacers != 1 || refusedRacers != racers-1 || registered != catchuptest.ContextCap {
 			t.Fatalf("round %d: %d racers admitted and %d refused too_many_contexts, %d contexts registered; want 1, %d and the cap %d",
 				round, admittedRacers, refusedRacers, registered, racers-1, catchuptest.ContextCap)
+		}
+		if got := capRefusalsOf(t, a, b) - refusals; got != int64(refusedRacers) {
+			t.Errorf("round %d: %s rose by %d, want %d, one for each refused racer", round, contextCapRefusals, got, refusedRacers)
 		}
 		bothReplicas = race.bothReplicas()
 	}
@@ -2130,54 +2135,11 @@ func TestAFoundChangeAnswersItsOwnRecordAndNoRepeatOfIt(t *testing.T) {
 	}
 }
 
-// Admission's count leaves a young retirement whose record is gone. A context registered with no
-// topic is retired, its authority part deleted, so its head key alone is left to judge, and the
-// retirement's record is deleted at once. A registration at the cap runs the count, whose collection
-// of the retired context finds no record, a head key whose own last message is young, and
-// ENVOY_NOTIFICATIONS's first sequence not above 1, so it keeps the head. With the clock moved 73
-// hours, the head key's own last message is more than 72 hours old, and the next count deletes it.
-func TestAdmissionsCountLeavesAYoungRetirementWhoseRecordIsGone(t *testing.T) {
-	r := newRig(t, rigConfig{})
-	clock := &collectionClock{}
-	r.start("a", 0, replicaConfig{now: clock.now})
-	retired := r.contextOf(1, rigSession, 0)
-	retired.registered()
-	for index := 1; index < catchuptest.ContextCap; index++ {
-		r.contextOf(1, rigSession, index).registered()
-	}
-	retired.retired()
-	retirement := landedHead(t, r, retired)
-	kv, err := r.js.KeyValue(testnats.Context(t), native.ContextRecordsBucket)
-	if err != nil {
-		t.Fatal(err)
-	}
-	authority, err := native.ContextAuthorityKey(retired.sid, retired.ctx, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := kv.Delete(testnats.Context(t), authority); err != nil {
-		t.Fatal(err)
-	}
-	stream, err := r.js.Stream(testnats.Context(t), bus.Stream)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := stream.DeleteMsg(testnats.Context(t), r.writer.Landed(retired.sid, retired.ctx, retirement.Revision)); err != nil {
-		t.Fatal(err)
-	}
-	syncNow(t, r)
-	r.contextOf(1, rigSession, catchuptest.ContextCap).registered()
-	if h := r.writer.Head(retired.sid, retired.ctx); h.Marker || h.Value == nil || h.Value.Status != listenerwire.CatchupStatusRetired {
-		t.Fatalf("the count at the cap collected the young retirement whose record is gone: %+v", h)
-	}
-	clock.advance(73 * time.Hour)
-	r.contextOf(1, rigSession, 1).registered(betaTopic)
-	headMarked(t, r, retired.ctx)
-}
-
 // A first registration paused after its creation record lands and before its commit holds no
-// registration: its context answers the unknown challenge at the tail check, and admission's count
-// leaves it out, so a registration that takes the cap's last slot beside it is admitted.
+// registration: its context answers the unknown challenge at the tail check, and the slot record
+// does not list it, so a registration that takes the cap's last slot beside it is admitted. Once
+// released, its batch meets the slot record that registration moved and it is refused
+// too_many_contexts, and the slot record lists the registered contexts alone.
 func TestAFirstRegistrationPausedBeforeItsCommitIsNeitherRegisteredNorCounted(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	var paused atomic.Value
@@ -2197,14 +2159,18 @@ func TestAFirstRegistrationPausedBeforeItsCommitIsNeitherRegisteredNorCounted(t 
 		case <-ctx.Done():
 		}
 	}}})
+	var registered []*contextClient
 	for i := range catchuptest.ContextCap - 1 {
-		r.contextOf(1, rigSession, i).registered(alphaTopic)
+		c := r.contextOf(1, rigSession, i)
+		c.registered(alphaTopic)
+		registered = append(registered, c)
 	}
 	p := r.contextOf(1, rigSession, catchuptest.ContextCap-1)
 	paused.Store(p.contextSubject())
 	request := p.registerRequest(alphaTopic)
 	challenge := challenged(t, "the paused context's first registration", p.registerWith(request))
-	answer := askContextAsync[listenerwire.CatchupRegisterResult](p, listenerwire.CatchupVerbRegister, encode(t, acknowledging(request, challenge.Challenge)))
+	sent := acknowledging(request, challenge.Challenge)
+	answer := askContextAsync[listenerwire.CatchupRegisterResult](p, listenerwire.CatchupVerbRegister, encode(t, sent))
 	testwait.Receive(t, "the paused registration to reach its commit", held)
 	creation := r.writer.Head(p.sid, p.ctx)
 	if creation.Creation == nil {
@@ -2217,7 +2183,10 @@ func TestAFirstRegistrationPausedBeforeItsCommitIsNeitherRegisteredNorCounted(t 
 	beside, _ := last.admit(last.registerRequest(alphaTopic))
 	close(release)
 	admitted(t, "the registration of the cap's last slot beside the paused context", beside)
-	testwait.Receive(t, "the paused registration's answer", answer)
+	if admittedOrCapped(t, "the paused registration", p, sent, testwait.Receive(t, "the paused registration's answer", answer)) {
+		t.Errorf("the paused registration took a slot past the cap")
+	}
+	listsExactly(t, r, "the registrations beside the paused one", rigSession, append(registered, last)...)
 }
 
 // With no partition owner writing, as in an outage of every owner, and ENVOY_NOTIFICATIONS'
@@ -2257,6 +2226,7 @@ func TestARegisteredContextWhoseSourcedHeadsExpiredStaysRegisteredAndCounted(t *
 			t.Errorf("the tail check of %s, whose sourced heads expired, answered %s, want the context registered", c.ctx, raw)
 		}
 	}
+	listsExactly(t, r, "the contexts whose sourced heads expired", rigSession, contexts...)
 	past := r.contextOf(1, rigSession, catchuptest.ContextCap)
 	if answer, _ := past.admit(past.registerRequest(alphaTopic)); answer.Refusal == nil || answer.Refusal.Refused != native.ContextRefusalTooManyContexts {
 		raw, _ := json.Marshal(answer)

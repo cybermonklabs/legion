@@ -2,9 +2,10 @@ kind: Added
 body: |
   The catch-up service collects envoy_context_records on every replica, every hour from an hour
   after its start, and pulls the partition owners' retirement requests from catchup-retirements. A store
-  of a context's text or part and the collector's deletion of the context's head key are each one
-  append conditional on the bucket stream's last sequence, so neither leaves a key that no head
-  names. A change stores again each text it touches, an unfollowed one included. A write whose
+  of a context's text or part expects the context's head key at the revision its step read, and the
+  collector deletes a head key only while it holds the collection record, conditional on that
+  record's revision, once it finds no other key of the context holding a value, so neither leaves a
+  key that no head names. A change stores again each text it touches, an unfollowed one included. A write whose
   acknowledgement is lost is read back within its operation, and a registration that another
   replica confirmed first answers with the watermark pair it captured.
 time: 2026-12-14T03:30:00Z

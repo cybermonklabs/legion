@@ -109,6 +109,12 @@ func landingUnavailable(t *testing.T, what string, result asked[changeReply]) {
 	}
 }
 
+// No head write lands over a value ENVOY_NOTIFICATIONS has not taken (case 11): with the head
+// source paused, a follow commits and waits for its record, and an unfollow and a registration of
+// another accepted set, its slot record and head in one batch, each wait in step 2 for that head to
+// land, writing nothing. Each answers unavailable with its retry once landing_wait has passed, and
+// each wait counts under step2. Once the source resumes, each retry commits its change once, in
+// order.
 func TestLandingWaitKeepsBothChangesUntilTheSourceResumes(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	a := r.start("a", 0, unlandedReplicaConfig())
@@ -119,6 +125,7 @@ func TestLandingWaitKeepsBothChangesUntilTheSourceResumes(t *testing.T) {
 	seconds := landingSample(t, a.service, landingSecondsSeries+"_sum")
 	observations := counter(t, a.service, landingSecondsSeries+"_count")
 	first, second := newChangeID(), newChangeID()
+	again := c.registerRequest("notifications.github.acme.landing.issue.2")
 	follow := listenerwire.CatchupFollowRequest{RequestID: newRequestID(), Change: first, Topics: []string{"notifications.github.acme.landing.issue.1"}}
 	firstAnswer := askContextAsync[native.ContextCommitAnswer](c, listenerwire.CatchupVerbFollow, encode(t, follow))
 	committed := testwait.Until(t, "the follow's head write while its source is paused", func() (catchuptest.StoredHead, bool) {
@@ -129,22 +136,29 @@ func TestLandingWaitKeepsBothChangesUntilTheSourceResumes(t *testing.T) {
 	secondAnswer := askContextAsync[native.ContextCommitAnswer](c, listenerwire.CatchupVerbUnfollow, encode(t, unfollow))
 	landingUnavailable(t, "the committed follow awaiting its source", testwait.Receive(t, "the follow's unavailable answer", firstAnswer))
 	landingUnavailable(t, "the unwritten second change", testwait.Receive(t, "the second change's unavailable answer", secondAnswer))
+	registration := testwait.Receive(t, "the registration's unavailable answer", askContextAsync[listenerwire.CatchupRegisterResult](c, listenerwire.CatchupVerbRegister, encode(t, again)))
+	if registration.err != nil {
+		t.Fatalf("the registration while the head is unlanded: %v", registration.err)
+	}
+	if refused := registration.answer.Refusal; registration.answer.Result != nil || refused == nil || refused.Refused != native.ContextRefusalUnavailable || refused.RetryAfterMs != 1000 {
+		t.Fatalf("the registration while the head is unlanded = %+v, want unavailable with a 1000 ms retry", registration.answer)
+	}
 	if h := r.writer.Head(c.sid, c.ctx); h.Revision != committed.Revision || h.Value.Change.ID != first {
-		t.Fatalf("the second change overwrote an unlanded head: %+v, want revision %d", h, committed.Revision)
+		t.Fatalf("a later change overwrote an unlanded head: %+v, want revision %d", h, committed.Revision)
 	}
 	for _, record := range r.writer.Records(c.sid, c.ctx) {
-		if record.Value != nil && (record.Value.Change.ID == first || record.Value.Change.ID == second) {
+		if record.Value != nil && (record.Value.Change.ID == first || record.Value.Change.ID == second || record.Value.Change.ID == again.Change) {
 			t.Fatalf("a paused source landed a pending change: %+v", record)
 		}
 	}
-	if got := landingWaitsOf(t, a, "step2") - waits; got < 2 {
-		t.Fatalf("landing waits increased by %d, want both blocked waits counted", got)
+	if got := landingWaitsOf(t, a, "step2") - waits; got < 3 {
+		t.Fatalf("landing waits increased by %d, want the three blocked waits counted", got)
 	}
-	if got := counter(t, a.service, landingSecondsSeries+"_count") - observations; got < 2 {
-		t.Fatalf("landing duration observations increased by %d, want both waits", got)
+	if got := counter(t, a.service, landingSecondsSeries+"_count") - observations; got < 3 {
+		t.Fatalf("landing duration observations increased by %d, want the three waits", got)
 	}
-	if got := landingSample(t, a.service, landingSecondsSeries+"_sum") - seconds; got < 2*unlandedLandingWait.Seconds() {
-		t.Fatalf("landing duration increased by %g seconds, want at least %g", got, 2*unlandedLandingWait.Seconds())
+	if got := landingSample(t, a.service, landingSecondsSeries+"_sum") - seconds; got < 3*unlandedLandingWait.Seconds() {
+		t.Fatalf("landing duration increased by %g seconds, want at least %g", got, 3*unlandedLandingWait.Seconds())
 	}
 	if got, n := landingSample(t, a.service, landingSecondsSeries+"_sum")-seconds, counter(t, a.service, landingSecondsSeries+"_count")-observations; got > float64(n)*(unlandedLandingWait+time.Second).Seconds() {
 		t.Fatalf("landing duration increased by %g seconds over %d waits, want each wait to end once landing_wait %s has passed", got, n, unlandedLandingWait)
@@ -160,14 +174,17 @@ func TestLandingWaitKeepsBothChangesUntilTheSourceResumes(t *testing.T) {
 	if secondCut <= cut {
 		t.Fatalf("second cut %d is not after first cut %d", secondCut, cut)
 	}
+	if registered := c.registerWith(retryOf(again)); registered.Result == nil {
+		t.Fatalf("the registration's retry once the source resumed was answered %+v, want its commit", registered)
+	}
 	counts := map[string]int{}
 	for _, record := range r.writer.Records(c.sid, c.ctx) {
 		if record.Value != nil {
 			counts[record.Value.Change.ID]++
 		}
 	}
-	if counts[first] != 1 || counts[second] != 1 || len(r.writer.Head(c.sid, c.ctx).Value.Follows) != 0 {
-		t.Fatalf("resumed changes = %v, want each once and the unfollow in force", counts)
+	if counts[first] != 1 || counts[second] != 1 || r.writer.Head(c.sid, c.ctx).Value.Registration.ID != again.Change {
+		t.Fatalf("resumed changes = %v, want each once and the registration in force", counts)
 	}
 }
 

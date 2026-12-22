@@ -500,7 +500,7 @@ func (s *Service) confirmAt(ctx context.Context, conn *bus.Client, h head, pair 
 	value := h.kept()
 	value.Registration.ContextRetirementPair = &pair
 	value.Registration.Witness = &listenerwire.CatchupHeadWitness{Identity: value.Registration.Identity, ContextRetirementPair: pair}
-	revision, err := s.writeHead(ctx, conn, h, value, writeSettling, nil)
+	revision, err := s.writeHead(ctx, conn, h, value, writeSettling)
 	if err != nil {
 		return head{}, err
 	}
@@ -519,7 +519,7 @@ func (s *Service) writeWitness(ctx context.Context, conn *bus.Client, h head, pa
 	}
 	value := h.kept()
 	value.Registration.Witness = &listenerwire.CatchupHeadWitness{Identity: value.Registration.Identity, ContextRetirementPair: pair}
-	revision, err := s.writeHead(ctx, conn, h, value, writeSettling, nil)
+	revision, err := s.writeHead(ctx, conn, h, value, writeSettling)
 	if err != nil {
 		return head{}, err
 	}
@@ -527,13 +527,11 @@ func (s *Service) writeWitness(ctx context.Context, conn *bus.Client, h head, pa
 	return h, nil
 }
 
-// writeHead writes value to h's key, conditional on h's revision, as class: one of the bus's key
-// updates, or the registration's append that is also conditional on the bucket stream's last
-// sequence, where streamLast is not nil. A write that came first is errHeadMoved; a write whose
-// answer does not come within recordAttemptWait is bus.ErrUnacknowledged, which the caller resolves
-// by reading the key again, finding its change where it landed. An ordinary write the full bucket
-// refuses is refused unavailable (fullBucket).
-func (s *Service) writeHead(ctx context.Context, conn *bus.Client, h head, value listenerwire.CatchupContextHead, class writeClass, streamLast *uint64) (uint64, error) {
+// writeHead writes value to h's key, conditional on h's revision, as class. A write that came first
+// is errHeadMoved; a write whose answer does not come within recordAttemptWait is
+// bus.ErrUnacknowledged, which the caller resolves by reading the key again, finding its change
+// where it landed. An ordinary write the full bucket refuses is refused unavailable (fullBucket).
+func (s *Service) writeHead(ctx context.Context, conn *bus.Client, h head, value listenerwire.CatchupContextHead, class writeClass) (uint64, error) {
 	body, err := listenerwire.EncodeCatchup(value)
 	if err != nil {
 		return 0, fmt.Errorf("encode the head of %s.%s: %w", h.sid, h.cid, err)
@@ -545,12 +543,7 @@ func (s *Service) writeHead(ctx context.Context, conn *bus.Client, h head, value
 	s.hooks.bucketWrites(ctx, keyPrefix()+key)
 	attempt, cancel := context.WithTimeout(ctx, recordAttemptWait)
 	defer cancel()
-	var revision uint64
-	if streamLast != nil {
-		revision, err = conn.UpdateKeyAtStreamSequence(attempt, native.ContextRecordsBucket, key, body, h.revision, *streamLast)
-	} else {
-		revision, err = conn.UpdateKey(attempt, native.ContextRecordsBucket, key, body, h.revision)
-	}
+	revision, err := conn.UpdateKey(attempt, native.ContextRecordsBucket, key, body, h.revision)
 	if errors.Is(err, bus.ErrWrongLastSequence) {
 		return 0, errHeadMoved
 	}

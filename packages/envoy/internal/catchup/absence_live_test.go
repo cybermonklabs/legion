@@ -300,6 +300,10 @@ func TestAnOwnerRetirementWhoseHeadReadsNoMessageOrALowerRevisionIsRetried(t *te
 	}
 }
 
+// An unconfirmed registration whose landing reads no record of its own is confirmed at the
+// resolver's pair: a registration committed before its replica was lost, every read of whose head
+// subject's records answers no message, is confirmed by its owner's retirement, a reader that does
+// not classify, at its own record and not at the sync its landing wait put, before it is retired.
 func TestAnUnconfirmedRegistrationWhoseLandingReadsNoRecordIsConfirmedAtTheResolversPair(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	u := r.contextOf(1, rigSession, 0)
@@ -313,20 +317,23 @@ func TestAnUnconfirmedRegistrationWhoseLandingReadsNoRecordIsConfirmedAtTheResol
 	missed, _ := missPinnedReads(t, a, func(read bus.StreamRead) bool {
 		return read.Stream == bus.Stream && (read.Subject == subject && read.Seq == 0 || read.Subject == "" && slices.Contains(records, read.Seq))
 	})
-	r.contextOf(1, rigSession, 1).registered(alphaTopic)
+	u.testOwnerRetirement(cut)
+	h := testwait.Until(t, "the owner's retirement of the unconfirmed registration", func() (catchuptest.StoredHead, bool) {
+		h := r.writer.Head(u.sid, u.ctx)
+		return h, h.Value != nil && h.Value.Status == listenerwire.CatchupStatusRetired
+	})
 	if missed.Load() == 0 {
 		t.Fatal("no read of the unconfirmed registration's records answered no message")
 	}
-	h := r.writer.Head(u.sid, u.ctx)
 	stream := r.writer.RegistrationStream()
-	if h.Value == nil || h.Value.Registration.ContextRetirementPair == nil {
-		t.Fatalf("admission's count left the registration unconfirmed: %+v", h)
+	if h.Value.Registration.ContextRetirementPair == nil {
+		t.Fatalf("the owner's retirement left the registration unconfirmed: %+v", h)
 	}
 	if got := h.Value.Registration.Seq; got != cut || h.Value.Registration.Stream != stream {
-		t.Fatalf("admission's count confirmed the registration at %d of %s, want its own record at %d of %s", got, h.Value.Registration.Stream, cut, stream)
+		t.Fatalf("the owner's retirement confirmed the registration at %d of %s, want its own record at %d of %s", got, h.Value.Registration.Stream, cut, stream)
 	}
 	if w := h.Value.Registration.Witness; w == nil || w.Seq != cut || w.Stream != stream {
-		t.Fatalf("admission's count confirmed the witness %+v, want the registration's own record at %d of %s", w, cut, stream)
+		t.Fatalf("the owner's retirement confirmed the witness %+v, want the registration's own record at %d of %s", w, cut, stream)
 	}
 }
 
@@ -429,45 +436,6 @@ func TestALandingWhoseRecoveryChainChangesAcrossItsRecordReadIsUnavailable(t *te
 	if err != nil || stale || landed != seq {
 		t.Fatalf("the landing under an unchanged chain answered %d, stale %v, %v; want the record at %d", landed, stale, err, seq)
 	}
-}
-
-func TestAdmissionsCountKeepsAYoungRetirementWhoseRecordAnswersNoMessage(t *testing.T) {
-	const apart = 8 * time.Second
-	r := newRig(t, rigConfig{})
-	clock := &collectionClock{}
-	a := r.start("a", 0, replicaConfig{now: clock.now})
-	firstSequenceAboveOne(t, r)
-	retired := r.contextOf(1, rigSession, 0)
-	retired.registered()
-	untilWallClock(t, time.Now().Add(apart))
-	retired.retired()
-	retirement := landedHead(t, r, retired)
-	clock.offset.Store(int64(72*time.Hour - apart/2))
-	subject := retired.contextSubject()
-	var records []uint64
-	for _, record := range r.writer.Records(retired.sid, retired.ctx) {
-		records = append(records, record.Seq)
-	}
-	var landingMissed atomic.Int64
-	missPinnedReads(t, a, func(read bus.StreamRead) bool {
-		if read.Stream == bus.Stream && read.Subject == subject && read.Seq == 0 {
-			landingMissed.Add(1)
-		}
-		return read.Stream == bus.Stream && (read.Subject == subject || read.Subject == "" && slices.Contains(records, read.Seq))
-	})
-	sibling := r.contextOf(1, rigSession, 1)
-	answer, _ := sibling.admit(sibling.registerRequest())
-	if landingMissed.Load() == 0 {
-		t.Fatalf("the sibling's registration, answered %+v, read no newest record of the retired context's head subject: its count did not run", answer)
-	}
-	if h := r.writer.Head(retired.sid, retired.ctx); h.Revision != retirement.Revision || h.Value == nil || h.Value.Status != listenerwire.CatchupStatusRetired {
-		t.Fatalf("the count collected the young retirement whose record reads answered no message: the head is %+v, want the retirement at %d", h, retirement.Revision)
-	}
-	authority, err := native.ContextAuthorityKey(retired.sid, retired.ctx, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	collectionPresent(t, r, authority)
 }
 
 // The retirement's record really leaves ENVOY_NOTIFICATIONS, so each read of its head subject

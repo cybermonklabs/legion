@@ -223,6 +223,8 @@ type Service struct {
 	unreadable *metrics.Counter
 	// readFences counts each read fence by its cause and its outcome (readFence).
 	readFences *metrics.Counter
+	// contextCapRefusals counts the registrations refused too_many_contexts (tooManyContexts).
+	contextCapRefusals *metrics.Counter
 	// refused and deadLettered count the permanent refusals libraries reported and the dead-letter
 	// records stored, and owed is what each live context owed at its last tail check, which the
 	// oldest-owed gauge reads: the series of observed delivery (ObservedSeries).
@@ -374,6 +376,7 @@ func New(cfg Config) (*Service, error) {
 			s.readFences.Declare([2]string{"cause", string(cause)}, [2]string{"outcome", outcome})
 		}
 	}
+	s.contextCapRefusals = s.registry.NewCounter(ContextCapRefusalsSeries, "Registrations refused too_many_contexts: the session's slot record held no slot for the context.")
 	s.registry.NewGaugeFunc(OldestOwedSeries, "Age in seconds, by catch-up's clock, of the oldest data item a live context still owes: the largest over the contexts this replica's tail checks read in the last heartbeat period, 0 when none of them owes one.", func() int64 {
 		return s.owed.oldest(s.now())
 	})

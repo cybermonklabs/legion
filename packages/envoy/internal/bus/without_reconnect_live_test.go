@@ -31,10 +31,6 @@ func TestAClientWithoutReconnectEndsEveryCallOnceItsConnectionDrops(t *testing.T
 			_, err := c.UpdateKey(ctx, bucket, "key", []byte("next"), 1)
 			return err
 		}},
-		{"UpdateKeyAtStreamSequence", func(ctx context.Context, c *Client) error {
-			_, err := c.UpdateKeyAtStreamSequence(ctx, bucket, "key", []byte("next"), 1, 1)
-			return err
-		}},
 		{"LastBySubject", func(ctx context.Context, c *Client) error {
 			_, err := c.LastBySubject(ctx, stream, subject)
 			return err
@@ -47,16 +43,8 @@ func TestAClientWithoutReconnectEndsEveryCallOnceItsConnectionDrops(t *testing.T
 			_, err := c.StreamStatus(ctx, stream, "")
 			return err
 		}},
-		{"CreateKeyAtStreamSequence", func(ctx context.Context, c *Client) error {
-			_, err := c.CreateKeyAtStreamSequence(ctx, bucket, "key.new", []byte("next"), 1)
-			return err
-		}},
 		{"PublishIfLastSubjectSequence", func(ctx context.Context, c *Client) error {
 			_, err := c.PublishIfLastSubjectSequence(ctx, stream, SubjectWrite{Subject: subject, Data: []byte("next")}, "", 1)
-			return err
-		}},
-		{"PublishIfLastSubjectAndStreamSequence", func(ctx context.Context, c *Client) error {
-			_, err := c.PublishIfLastSubjectAndStreamSequence(ctx, stream, SubjectWrite{Subject: subject, Data: []byte("next")}, 1, 1)
 			return err
 		}},
 		{"StoreMessage", func(ctx context.Context, c *Client) error {

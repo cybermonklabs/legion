@@ -1149,8 +1149,10 @@ func TestCollectionReclaimsAThousandFollowCyclesAndStagedRegistrations(t *testin
 		digest, _ := native.TopicDigest("notifications.test.collect.registration.124")
 		key, _ := native.ContextTopicKeySubject(c.sid, c.ctx, digest)
 		wanted[key] = true
-		// A session that holds a head keeps its read-fence key, which its contexts' challenges stored.
+		// A session that holds a head keeps its read-fence key, which its contexts' challenges stored,
+		// and its slot record.
 		wanted[fenceSubject(t, c.sid)] = true
+		wanted[slotSubject(t, c.sid)] = true
 	}
 	bucketHoldsOnly(t, r, time.Second, wanted)
 }
@@ -1303,12 +1305,11 @@ func commitStoredAt(t *testing.T, r *rig, seq uint64) time.Time {
 	return record.Time
 }
 
-// Another registration of the session confirms every unconfirmed head it counts, so it can confirm
-// a registration's head while that registration waits for its own commit's acknowledgement. The
-// first registration then finds its change already committed, and answers the pair of its own
-// commit with the triple it captured itself. Both contexts are new, so each registration is sent
-// acknowledging its context's challenge.
-func TestARegistrationWhoseHeadAnotherRegistrationConfirmedAnswersItsOwnPair(t *testing.T) {
+// A tail check of a context confirms its registered head, so it can confirm a registration's head
+// while that registration waits for its own commit's acknowledgement. The registration then finds
+// its change already committed, and answers the pair of its own commit with the triple it captured
+// itself. The context is new, so the registration is sent acknowledging its challenge.
+func TestARegistrationWhoseHeadATailCheckConfirmedAnswersItsOwnPair(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	var armed atomic.Bool
 	entered := make(chan *testnats.Withheld, 1)
@@ -1323,18 +1324,19 @@ func TestARegistrationWhoseHeadAnotherRegistrationConfirmedAnswersItsOwnPair(t *
 			close(entered)
 			return
 		}
-		entered <- a.pinned.WithholdPublishAck(catchuptest.ContextRecordsStream, status.LastSequence+1)
+		// The commit's batch stores the slot record and then the head, and the stream answers the
+		// batch once, with the sequence of its last message.
+		entered <- a.pinned.WithholdPublishAck(catchuptest.ContextRecordsStream, status.LastSequence+2)
 	}}})
-	first, second := r.contextOf(1, rigSession, 0), r.contextOf(1, rigSession, 1)
-	request := acknowledging(first.registerRequest(), challenged(t, "the first registration", first.registerWith(first.registerRequest())).Challenge)
-	secondRequest := acknowledging(second.registerRequest(), challenged(t, "the second registration", second.registerWith(second.registerRequest())).Challenge)
+	c := r.contextOf(1, rigSession, 0)
+	request := acknowledging(c.registerRequest(), challenged(t, "the registration", c.registerWith(c.registerRequest())).Challenge)
 	armed.Store(true)
-	done := collectionAsync(first, listenerwire.CatchupVerbRegister, encode(t, request))
+	done := collectionAsync(c, listenerwire.CatchupVerbRegister, encode(t, request))
 	var commitAck *testnats.Withheld
 	select {
 	case commitAck = <-entered:
 	case <-testnats.Context(t).Done():
-		t.Fatal("the first registration never reached its commit")
+		t.Fatal("the registration never reached its commit")
 	}
 	if commitAck == nil {
 		t.FailNow()
@@ -1343,23 +1345,18 @@ func TestARegistrationWhoseHeadAnotherRegistrationConfirmedAnswersItsOwnPair(t *
 	select {
 	case <-commitAck.Held():
 	case <-testnats.Context(t).Done():
-		t.Fatal("the first registration's commit was never stored")
+		t.Fatal("the registration's commit was never stored")
 	}
-	other := collectionAsync(second, listenerwire.CatchupVerbRegister, encode(t, secondRequest))
-	testwait.Until(t, "the second registration to confirm the first one's head", func() (*listenerwire.CatchupContextHead, bool) {
-		h := r.writer.Head(first.sid, first.ctx)
-		return h.Value, h.Value != nil && h.Value.Registration.ID == request.Change && h.Value.Registration.ContextRetirementPair != nil
-	})
+	registeredTail(t, "the tail check while the registration's acknowledgement is held", c.tailCheck())
+	if h := r.writer.Head(c.sid, c.ctx); h.Value == nil || h.Value.Registration.ID != request.Change || h.Value.Registration.ContextRetirementPair == nil {
+		t.Fatalf("the tail check left the head %+v, want the registration %s confirmed", h, request.Change)
+	}
 	commitAck.Release()
 	raw := collectionReply(t, done)
 	answer, err := listenerwire.DecodeCatchup[listenerwire.CatchupRegisterResult](raw)
-	h := r.writer.Head(first.sid, first.ctx)
+	h := r.writer.Head(c.sid, c.ctx)
 	if err != nil || answer.Commit.Change != request.Change || answer.Commit.RegistrationSeq != h.Value.Registration.Seq || answer.MailboxStreamID == "" {
-		t.Fatalf("the first registration = %q, %v; want the result of its own commit at %d", raw, err, h.Value.Registration.Seq)
-	}
-	raw = collectionReply(t, other)
-	if _, err := listenerwire.DecodeCatchup[listenerwire.CatchupRegisterResult](raw); err != nil {
-		t.Fatalf("the second registration = %q, %v; want its result", raw, err)
+		t.Fatalf("the registration = %q, %v; want the result of its own commit at %d", raw, err, h.Value.Registration.Seq)
 	}
 }
 
@@ -1814,6 +1811,7 @@ func TestCollectionAfterStoppedReplicasOutliveRetirementRetention(t *testing.T) 
 			head, _ := native.ContextHeadKey(c.sid, c.ctx)
 			if admission {
 				r.contextOf(1, rigSession, catchuptest.ContextCap).registered()
+				collectionPass(t, catchup.NewCollectorForTest(b.service, catchup.CollectionAgesForTest{}))
 			} else {
 				waits := landingWaitsOf(t, b, "tail_check")
 				tailUnavailable(t, "the first tail check after stopped replicas outlived retirement retention", c.tailCheck())
@@ -1918,9 +1916,9 @@ func TestCollectionHeadDeleteKeepsAKeyStoredAfterItsRevisionRead(t *testing.T) {
 }
 
 // A head key deletion whose acknowledgement is lost is resolved by reading the head key back: the
-// collector finds the marker it stored and writes nothing more but the delete of the session's
-// read-fence key, which goes with the session's last head and which the registration's challenge
-// stored.
+// collector finds the marker it stored and writes nothing more but the deletes of the session's
+// read-fence key, which the registration's challenge stored, and of its slot record, which go with
+// the session's last head.
 func TestCollectionHeadDeleteWhoseAcknowledgementIsLostIsReadBack(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	clock := &collectionClock{}
@@ -1970,8 +1968,13 @@ func TestCollectionHeadDeleteWhoseAcknowledgementIsLostIsReadBack(t *testing.T) 
 		t.Fatal(err)
 	}
 	fence := collectionDeleted(t, r, fenceKeyOf(t, c.sid), "72h")
-	if after.LastSequence != headMarker+1 || fence.Sequence != headMarker+1 {
-		t.Fatalf("the collector wrote again after its unacknowledged head deletion: last sequence %d and the read-fence key's delete at %d, want both %d", after.LastSequence, fence.Sequence, headMarker+1)
+	slotKey, err := native.ContextSlotKey(c.sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slot := collectionDeleted(t, r, slotKey, "72h")
+	if after.LastSequence != headMarker+2 || fence.Sequence != headMarker+1 || slot.Sequence != headMarker+2 {
+		t.Fatalf("the collector wrote again after its unacknowledged head deletion: last sequence %d, the read-fence key's delete at %d and the slot record's at %d, want %d, %d and %d", after.LastSequence, fence.Sequence, slot.Sequence, headMarker+2, headMarker+1, headMarker+2)
 	}
 }
 
@@ -2167,17 +2170,20 @@ func headerBlockBytes(header map[string][]string) int {
 // digits, stays within R7's 256 bytes and the expectation's line of at most 2,048 bytes, also at the
 // session-id bound of 1,905 bytes. A staged part names its head key's subject in
 // Envoy-Context-Head, and its block stays within the same bound at the session-id bound. The head
-// key's TTL deletion marker expects its own key at the collection record's revision alone, and its
-// block stays within the 256 bytes of an unsourced record, as does the block of each other value
-// catch-up stores, every number in it at 20 digits: a registration's confirmation, a follow's and a
-// retirement's head, a creation record, a staged part at this rig's session id and a fallback sync.
-// The marker's sourced record in ENVOY_NOTIFICATIONS carries no condition, since a source strips
-// every Nats-Expected- header, and its header block and stored size, also at the native session-id
-// bound and a 20-digit revision, stay within the sourced header's 4,608 bytes and the 91,250 bytes a
-// head write is charged at most.
+// a registration writes in its slot record's batch, read back at the session-id bound, carries the
+// batch's headers, and its block stays within the 512 bytes of a message in a batch, every number
+// in it at 20 digits. The head key's TTL deletion marker expects its own key at the collection
+// record's revision alone, and its block stays within the 256 bytes of an unsourced record, as does
+// the block of each other value catch-up stores, every number in it at 20 digits: a registration's
+// confirmation, a follow's and a retirement's head, a creation record, a staged part at this rig's
+// session id and a fallback sync. The marker's sourced record in ENVOY_NOTIFICATIONS carries no
+// condition, since a source strips every Nats-Expected- header, and its header block and stored
+// size, also at the native session-id bound and a 20-digit revision, stay within the sourced
+// header's 4,608 bytes and the 91,250 bytes a head write is charged at most.
 func TestTheFencedWritesStayWithinTheStoredHeaderAndChargeBounds(t *testing.T) {
 	const (
 		unsourcedHeaderMax = 256
+		batchHeaderMax     = 512
 		sourcedHeaderMax   = 4608
 		headChargeMax      = 91250
 		largestSequence    = "18446744073709551615"
@@ -2195,7 +2201,19 @@ func TestTheFencedWritesStayWithinTheStoredHeaderAndChargeBounds(t *testing.T) {
 	authority, _ := native.ContextAuthorityKey(c.sid, c.ctx, 0)
 	authorityPart := collectionPresent(t, r, authority)
 	long := r.contextClient(1, longest, "person", catchuptest.CopyProject)
-	long.registered(topic)
+	longHeadKey, _ := native.ContextHeadKey(long.sid, long.ctx)
+	// The bucket keeps one message a key, so the registration's confirmation is held until the head
+	// its slot record's batch wrote has been read back.
+	confirmation := a.pinned.Withhold(catchuptest.HeadKey(t, long.sid, long.ctx), `"stream":"`+r.writer.RegistrationStream()+`"`)
+	longRequest := long.registerRequest(topic)
+	longChallenge := challenged(t, "the registration at the session-id bound", long.registerWith(longRequest))
+	longAnswer := askContextAsync[listenerwire.CatchupRegisterResult](long, listenerwire.CatchupVerbRegister, encode(t, acknowledging(longRequest, longChallenge.Challenge)))
+	testwait.Receive(t, "the confirmation of the registration at the session-id bound", confirmation.Held())
+	batchHead := collectionPresent(t, r, longHeadKey)
+	confirmation.Release()
+	if got := testwait.Receive(t, "the registration at the session-id bound", longAnswer); got.err != nil || got.answer.Result == nil {
+		t.Fatalf("the registration at the session-id bound was answered %+v, %v; want a result", got.answer, got.err)
+	}
 	longHead, _ := native.ContextHeadKeySubject(long.sid, long.ctx)
 	digest, _ := native.TopicDigest(topic)
 	longTextKey, _ := native.ContextTopicKey(long.sid, long.ctx, digest)
@@ -2334,6 +2352,21 @@ func TestTheFencedWritesStayWithinTheStoredHeaderAndChargeBounds(t *testing.T) {
 		if atLargest > unsourcedHeaderMax {
 			t.Errorf("%s takes a header block of %d bytes with every number at 20 digits, past %d", row.name, atLargest, unsourcedHeaderMax)
 		}
+	}
+	if headerValueOf(batchHead.Header, "Nats-Batch-Id") == "" {
+		t.Errorf("the head of the registration at the session-id bound at %d carries %v, want its slot record's batch's headers", batchHead.Sequence, batchHead.Header)
+	}
+	largestBatch := map[string][]string{}
+	for name, values := range batchHead.Header {
+		largestBatch[name] = values
+		if _, err := strconv.ParseUint(headerValueOf(batchHead.Header, name), 10, 64); err == nil {
+			largestBatch[name] = []string{largestSequence}
+		}
+	}
+	batchBlock, batchAtLargest := headerBlockBytes(batchHead.Header), headerBlockBytes(largestBatch)
+	t.Logf("the head in the slot record's batch at the session-id bound: header block %d bytes (%d with every number at 20 digits), headers %v", batchBlock, batchAtLargest, batchHead.Header)
+	if batchAtLargest > batchHeaderMax {
+		t.Errorf("the head in the slot record's batch at the session-id bound takes a header block of %d bytes with every number at 20 digits, past %d", batchAtLargest, batchHeaderMax)
 	}
 
 	subject, err := native.ContextSubject(c.sid, c.ctx)
@@ -2833,9 +2866,11 @@ func reuseRevisionsFrom(t *testing.T, r *rig, from uint64, restored bool) {
 		for ; next < msg.Sequence; next++ {
 			storeBelowHead(t, r, &natsgo.Msg{Subject: holdFiller}, next)
 		}
+		// A slot record stored by a batch keeps the batch's headers, which its store again does not
+		// repeat, as writerHold's does not.
 		header := natsgo.Header{}
 		for name, values := range msg.Header {
-			if !strings.HasPrefix(name, "Nats-Expected") && name != jetstream.MsgIDHeader {
+			if !strings.HasPrefix(name, "Nats-Expected") && !strings.HasPrefix(name, "Nats-Batch-") && name != jetstream.MsgIDHeader {
 				header[name] = values
 			}
 		}
