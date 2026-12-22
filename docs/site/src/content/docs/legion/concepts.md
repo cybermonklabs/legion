@@ -903,7 +903,9 @@ once, in a `pr-merged-into-base` notice that names the pull request and the base
 waits for its checks and for a later merge out of other issues' branches that carries the change
 on: the read of its checks proves it by GitHub's comparisons, each merged pull request's final head
 holding the merge commit before it, so a squash or a rebase landing counts and a merge time proves
-nothing. Nobody writes the child's status; a person may still close it. A root's merge into such a
+nothing. Legion keeps those merges when a next change removes pull request rows. The carrier's
+merge prompts a fresh check read, even when an intermediate pull request row is gone.
+An agent's `done` does not close the child. A person may still close it. A root's merge into such a
 base closes nothing and moves no phase: the root's own architect is told the same way, and a
 person closes the root. The merge that carries the change to the default branch or to a branch that
 is not another issue's closes the open pull requests of the issue's other tasks, with `Merged in
