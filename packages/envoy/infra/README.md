@@ -2194,15 +2194,18 @@ Dispatch refuses a close over an open descendant and a create or move that would
 Reopening an issue also reopens its closed ancestors in listed projects.
 At startup, Dispatch [repairs existing trees](../../../docs/site/src/content/docs/dispatch/server/processes.md#parent-status-repair) without changing their links.
 
-List a project only after each Legion daemon that writes to it can read the rule's refusals.
+List a project only after it requires proven sessions and each Legion daemon that writes to it can read the rule's refusals and accepts an architect's `todo` for an unstarted child.
 Use a Dispatch image that reads the setting, and stop the processes with the earlier list before adding a project (see [The pods](#the-pods)).
 Pulumi preview rejects a malformed project key, including an entry with surrounding whitespace or a comma.
 Dispatch checks at startup that each listed project exists.
 An empty list renders no variable, and changing the list replaces the app's pods.
 Remove any `parentStatusRule` input and any nonempty `DISPATCH_PARENT_STATUS_RULE` value before deploying an image that reads the project list.
 
-Dispatch takes a Legion issue's status write, the removal of its `legion` label and its move out
-from under every labelled issue from every credential that may write the project, and the
+Removing a Legion issue's `legion` label needs a person or the project's proven controller in
+every project, and in a listed project a Legion child's status write and a Legion root's move to
+Backlog need the authority that [Statuses](../../../docs/site/src/content/docs/dispatch/issues-and-projects.md#statuses)
+describes. Dispatch takes a Legion issue's other status writes and its move out from under every
+labelled issue from every credential that may write the project, and the
 component renders no `DISPATCH_LEGION_STATUS_SCOPE`. An `envoy-dispatch` that no longer reads
 that variable refuses to start where it is set, either value included (`removedSettings` in
 `packages/envoy/cmd/dispatch/settings.go`), so a stack whose pod template still renders it moves
