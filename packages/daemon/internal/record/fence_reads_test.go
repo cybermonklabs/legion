@@ -221,6 +221,7 @@ var silentRefusals = []string{
 	"record Postgres.ClaimIntakeReplay",
 	"record Postgres.ClaimRow",
 	"record Postgres.ClearGeneration",
+	"record Postgres.ClearGenerationKeepingWorkStart",
 	"record Postgres.ClearTreeGeneration",
 	"record Postgres.CloseIntakeGiveUp",
 	"record Postgres.CompleteMergeSnapshot",
