@@ -189,12 +189,100 @@ func TestAnOwnMergeObservationTakesOnlyItsMergingTask(t *testing.T) {
 		}
 		held.CloseHeld = false
 		next, effects := s5Step(t, held, s5MergeFact(CauseMergeRecheck, held.PullRequest))
-		if f := s5RequireTake(t, effects, s5Key7); f.Step != s5MergeRun || !isDone(next.Tasks[0]) {
-			t.Errorf("recheck after the hold cleared took %+v and left a %s; want the take of the merge run, a done", f, next.Tasks[0].State)
+		if f := s5RequireTake(t, effects, s5Key7); f.Step != s5MergeRun || next.Tasks[0].State != TaskVerifying {
+			t.Errorf("recheck after the hold cleared took %+v and left a %s; want the take of the merge run, a verifying the issue", f, next.Tasks[0].State)
 		}
 		_, effects = s5Step(t, next, s5MergeFact(CauseMergeRecheck, next.PullRequest))
 		s5RequireNoTake(t, effects)
 	})
+
+	// s5-plan.md:58-60,66: a link or boot hold holds the issue-final take, never an early take that
+	// ends only its task.
+	t.Run("a close hold does not hold an early take", func(t *testing.T) {
+		t.Parallel()
+		s := s5MergeStanding()
+		s.CloseHeld = true
+		s.Tasks = append(s.Tasks, s5Sibling())
+		for _, cause := range []string{CauseMerge, CauseMergeRecheck} {
+			next, effects := s5Step(t, s, s5MergeFact(cause, s.PullRequest))
+			if f := s5RequireTake(t, effects, s5Key7); !slices.Equal(effectKinds(effects), []EffectKind{EffectTakeMerge}) || f.Step != s5MergeRun {
+				t.Errorf("%s: early take under a close hold emitted %+v; want only the take of the merge run", cause, effects)
+			}
+			if a, b := taskIn(t, next, "a"), taskIn(t, next, "b"); a.State != TaskDone || a.TakenMerge != s5Key7 || b.State != TaskRunning || b.At != 1 {
+				t.Errorf("%s: early take left a %s with %+v and b %s at %d; want a done with o/r#7 taken, b still running at 1",
+					cause, a.State, a.TakenMerge, b.State, b.At)
+			}
+		}
+	})
+}
+
+// The engine's handed merge entry (merge_entry) comes right after its own move wrote the task into
+// its merge, with no merger started and no merge run open there: it carries the row that move
+// selected, the zero pull request for a known absence. The core decides on that row alone, as a
+// recheck decides on the merge run's (s5-plan.md:66: "A handed entry supplies its previously selected
+// row").
+func TestAHandedMergeEntryTakesOnlyTheRowItCarries(t *testing.T) {
+	t.Parallel()
+	entered := func(change func(*State)) State {
+		return with(s5MergeStanding(), func(s *State) {
+			s.Runs, s.OpenRuns = s.Runs[:len(s.Runs)-1], nil
+			a := &s.Tasks[0]
+			// The loader knows no selection yet, and the branch ranks a merged #8.
+			a.DepartingPull = MergeEntryPull{}
+			a.PullRepo, a.PullNumber, a.PullState = "o/r", 8, PullRequestMerged
+			if change != nil {
+				change(s)
+			}
+		})
+	}
+	handed := PullRequest{Repo: "o/r", Number: 7, Task: "a", State: PullRequestMerged, Head: "h2"}
+	for _, tc := range []struct {
+		name  string
+		start State
+		row   PullRequest
+		take  bool
+		holds bool
+	}{
+		{name: "handed merged row takes, whatever the branch ranks", start: entered(nil), row: handed, take: true},
+		{name: "handed absence takes nothing", start: entered(nil), row: PullRequest{}},
+		{name: "handed open row takes nothing", start: entered(nil), row: s5PullWith(handed, func(pr *PullRequest) { pr.State = PullRequestOpen })},
+		{name: "handed stacked row takes nothing", start: entered(nil), row: s5PullWith(handed, func(pr *PullRequest) { pr.MergedIntoIssueBase = true })},
+		{name: "issue-final close hold tells the hold", start: entered(func(s *State) { s.CloseHeld = true }), row: handed, holds: true},
+		{name: "a close hold does not hold an early take", row: handed, take: true,
+			start: entered(func(s *State) { s.CloseHeld = true; s.Tasks = append(s.Tasks, s5Sibling()) })},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			next, effects := s5Step(t, tc.start, NewPullRequest(300, PullRequestEvent{Task: "a", PullRequest: tc.row, Cause: CauseMergeEntry}))
+			a := taskIn(t, next, "a")
+			switch {
+			case tc.take:
+				f := s5RequireTake(t, effects, s5Key7)
+				if !slices.Equal(effectKinds(effects), []EffectKind{EffectTakeMerge}) ||
+					f.Step != (StepRecord{Task: "a", Place: 6, Role: Merger, Claim: cMerger}) {
+					t.Errorf("handed entry emitted %+v; want only the take of o/r#7 at the merge, naming no run", effects)
+				}
+				if !isDone(a) || a.At != 6 || a.TakenMerge != s5Key7 {
+					t.Errorf("handed take left a %s at %d with taken merge %+v; want it done at 6, o/r#7 taken", a.State, a.At, a.TakenMerge)
+				}
+			case tc.holds:
+				if !slices.Equal(effectKinds(effects), []EffectKind{EffectTellCloseHolds}) || effects[0].Merge != s5Key7 {
+					t.Errorf("held handed entry emitted %+v; want only tell_close_holds of o/r#7", effects)
+				}
+			default:
+				if len(effects) != 0 || a.State != TaskRunning || a.TakenMerge != (PullRequestKey{}) {
+					t.Errorf("handed entry of %+v emitted %v and left a %s with %+v; want nothing taken, so the engine starts the merger",
+						tc.row, effectKinds(effects), a.State, a.TakenMerge)
+				}
+			}
+		})
+	}
+}
+
+// s5PullWith is pr changed by change.
+func s5PullWith(pr PullRequest, change func(*PullRequest)) PullRequest {
+	change(&pr)
+	return pr
 }
 
 // s5AtRetroForEntry is task a at its retro, its branch ranking the pull request ranked and the retro's
@@ -212,12 +300,14 @@ func TestTakeKeepsEvidenceWhenTheSelectedMergeDiffersFromBranchRanking(t *testin
 	t.Parallel()
 	for _, door := range []string{"entry", "standing"} {
 		for _, tc := range []struct {
-			name           string
-			same, stacked  bool
-			siblingRunning bool
+			name                      string
+			same, stacked             bool
+			siblingRunning, closeHeld bool
 		}{
 			{name: "ranked row is open"},
 			{name: "ranked row is open, a sibling still runs", siblingRunning: true},
+			{name: "ranked row is open, a sibling still runs, the close is held", siblingRunning: true, closeHeld: true},
+			{name: "ranked row is open, the close is held", closeHeld: true},
 			{name: "ranked row is the selected main merge", same: true},
 			{name: "selected merge is stacked", stacked: true},
 		} {
@@ -246,6 +336,7 @@ func TestTakeKeepsEvidenceWhenTheSelectedMergeDiffersFromBranchRanking(t *testin
 				if tc.siblingRunning {
 					start.Tasks = append(start.Tasks, Task{ID: "b", At: 1, State: TaskRunning, Line: []LineStep{{Phase: Testing, Role: Tester}}})
 				}
+				start.CloseHeld = tc.closeHeld
 				if a := start.Tasks[0]; a.PassedHeadOnMain || a.TakenMerge != (PullRequestKey{}) || onMain(a) != tc.same {
 					t.Fatalf("fixture must have no prior witness or ancestry and only the same-row control on main: %+v", a)
 				}
@@ -255,17 +346,27 @@ func TestTakeKeepsEvidenceWhenTheSelectedMergeDiffersFromBranchRanking(t *testin
 					a.PullMergedIntoIssueBase != ranked.MergedIntoIssueBase || a.PassedHeadOnMain {
 					t.Errorf("merge rewrote branch ranking or ancestry: a = %+v, ranked row = %+v", a, ranked)
 				}
-				if tc.stacked {
+				if tc.stacked || tc.closeHeld && !tc.siblingRunning {
 					s5RequireNoTake(t, effects)
 					if a.State != TaskRunning || a.At != 6 || a.TakenMerge != (PullRequestKey{}) || onMain(a) {
-						t.Errorf("stacked selection left a %s at %d with taken merge %+v and onMain=%t; want it at its merge without on-main evidence",
+						t.Errorf("held or stacked selection left a %s at %d with taken merge %+v and onMain=%t; want it at its merge without on-main evidence",
 							a.State, a.At, a.TakenMerge, onMain(a))
+					}
+					if hold := slices.IndexFunc(effects, func(f Effect) bool { return f.Kind == EffectTellCloseHolds }); tc.closeHeld != (hold >= 0) ||
+						hold >= 0 && effects[hold].Merge != s5Key7 {
+						t.Errorf("held take told %+v; want the hold of o/r#7 told only where the issue-final close is held", effects)
 					}
 					return
 				}
 				s5RequireTake(t, effects, s5Key7)
-				if !isDone(a) || a.At != 6 || !onMain(a) {
-					t.Errorf("take left a %s at %d with onMain=%t; want it done at its merge 6 and on main", a.State, a.At, onMain(a))
+				// Commit 3: the take of the issue's last unfinished task enters verifying; an earlier one
+				// ends only its task.
+				want := TaskVerifying
+				if tc.siblingRunning {
+					want = TaskDone
+				}
+				if a.State != want || a.At != 6 || !onMain(a) {
+					t.Errorf("take left a %s at %d with onMain=%t; want it %s at its merge 6 and on main", a.State, a.At, onMain(a), want)
 				}
 				// The same-row control stays on main through its branch row without the witness.
 				if !tc.same && a.TakenMerge != s5Key7 {
