@@ -218,9 +218,16 @@ func TestAClaimWriteRefusedStillQueuesItsAlert(t *testing.T) {
 			if tc.architect != "" {
 				topics = append(topics, architectTopic(t, tc.architect))
 			}
-			if _, alerts := topic.state(); len(delivered) != len(topics) || len(alerts) != 1 || outboxRows(t, pool) != 1 {
-				t.Fatalf("delivered %+v and alerted %v with %d rows left, want one publish on each of %v, one alert and one pending issue post",
-					delivered, alerts, outboxRows(t, pool), topics)
+			if _, alerts := topic.state(); len(delivered) != len(topics) || len(alerts) != 1 {
+				t.Fatalf("delivered %+v and alerted %v, want one publish on each of %v and one alert", delivered, alerts, topics)
+			}
+			for _, kind := range []record.OutboxKind{record.OutboxKindNotice, record.OutboxKindControllerNotice} {
+				if left := refusedWriteNotices(t, pool, kind); left != 0 {
+					t.Fatalf("after delivery, %d %s rows for the claim refusal remain, want none", left, kind)
+				}
+			}
+			if posts := outboxRowsOfKindAnywhere(t, pool, record.OutboxKindDispatchMessage); posts != 1 {
+				t.Fatalf("claim write refusal queued %d issue posts, want one", posts)
 			}
 			lines := alertLines(t, &logged)
 			if len(lines) != 1 || lines[0]["kind"] != string(record.ClaimWriteRefusedNotice) || lines[0]["issue"] != tc.issue ||

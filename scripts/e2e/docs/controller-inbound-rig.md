@@ -48,5 +48,6 @@ Use a new `CONTROLLER_INBOUND_EVIDENCE_DIR` for each run. A control keeps `mutat
 ## Escalation to a parent architect
 
 Run `bash scripts/e2e/controller-inbound-rig.sh s9` under the same requirements.
-The daemon applies a child architect's escalation of a held issue. The parent architect's transcript must show the escalation starting a turn.
+The daemon applies a child architect's escalation of a held issue.
+The parent architect's transcript must show the escalation starting a turn.
 The controller must answer a separate message before and after the escalation but must not receive the held notice.
