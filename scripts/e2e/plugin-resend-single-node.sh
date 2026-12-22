@@ -451,7 +451,9 @@ begin setup
 (umask 077 && random_hex 24 >"$work/envoy-token" && printf 'Authorization: Bearer %s\n' "$(cat "$work/envoy-token")" >"$work/envoy-auth-header" &&
   random_hex 24 >"$work/dispatch-token" && printf 'X-Dispatch-User: person\n' >"$work/dispatch-human-header" &&
   random_hex 24 >"$work/operator-token" && random_hex 24 >"$work/postgres-password")
-realbin=$(real_bin_path "$work/realbin" gh jj tmux bun git npm yq)
+realbin=$(real_bin_path "$work/realbin" gh jj tmux bun npm node yq jq)
+# git is no mise tool here: the system's own, the program itself.
+[ -x /usr/bin/git ] && ln -sf /usr/bin/git "$realbin/git" || fail "no /usr/bin/git"
 omp_bin=$(realpath -e "$(mise where "$(<"$b0_tree/.omp-pin")")/bin/omp") || fail "mise has no Oh My Pi $(<"$b0_tree/.omp-pin")"
 svc=$work/svc
 mkdir -p "$svc"
