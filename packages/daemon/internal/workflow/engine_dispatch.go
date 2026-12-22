@@ -404,7 +404,8 @@ func (e *Engine) closeWaitDoor(ctx context.Context, tx pgx.Tx, issue record.Issu
 		if fact.PersonsOwnStatus() && (requester == "" || sameCloseRequester(requester, fact.DispatchUser())) {
 			return false, nil
 		}
-	} else if controller || fact.PersonsOwnStatus() || fact.StatusSession() == "" {
+	} else if controller || fact.PersonsOwnStatus() || fact.StatusSession() == "" ||
+		(fact.Status == "backlog" && managingArchitectChildWrite(issue, fact)) {
 		return false, nil
 	}
 	if !waits {
@@ -440,14 +441,21 @@ func controllerStatusWrite(fact intake.DispatchIssue) bool {
 	return fact.Requester == claim.RoleController
 }
 
+// Dispatch marks a managing architect's child status write. This path gives the
+// architect no authority over a root or over a write that Dispatch did not mark.
+func managingArchitectChildWrite(issue record.Issue, fact intake.DispatchIssue) bool {
+	return !fact.DaemonActor && !claim.IsTreeRoot(issue.Key, issue.Tree) && fact.ArchitectStatus()
+}
+
 // A verification park must not discard the evidence for the merged run.
 func (e *Engine) verificationPark(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {
 	if issue.Phase != phase.Verifying {
 		return false, nil
 	}
 	controller := controllerStatusWrite(fact)
+	architect := managingArchitectChildWrite(issue, fact)
 	switch {
-	case controller && (fact.Status == "backlog" || fact.Status == "icebox"):
+	case (controller && (fact.Status == "backlog" || fact.Status == "icebox")) || (architect && fact.Status == "backlog"):
 		if err := e.store.DropStatusWrites(ctx, tx, issue.Key); err != nil {
 			return false, err
 		}
@@ -462,7 +470,7 @@ func (e *Engine) verificationPark(ctx context.Context, tx pgx.Tx, issue record.I
 			return true, err
 		}
 		return true, e.closeTreeIfDue(ctx, tx, issue)
-	case record.VerificationParked(issue) && fact.Status == "todo" && (controller || fact.StatusSession() == ""):
+	case record.VerificationParked(issue) && fact.Status == "todo" && (controller || architect || fact.StatusSession() == ""):
 		if _, err := e.observeVerifyingStatus(ctx, tx, issue, fact); err != nil {
 			return false, err
 		}

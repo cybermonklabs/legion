@@ -1217,8 +1217,8 @@ func TestAnIssueWithNoEvidenceWaitsUnread(t *testing.T) {
 	})
 }
 
-// A managing architect cannot park a child, so its row is the controller's backlog and then the
-// architect's todo, whose request waits as the architect's.
+// The controller parks the child in this case. The architect's later todo is recorded
+// as the architect's request, not the controller's.
 func TestOnlyAPersonCanConfirmNeverMergedWork(t *testing.T) {
 	t.Parallel()
 	for _, partial := range []bool{false, true} {

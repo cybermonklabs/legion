@@ -112,10 +112,18 @@ func TestTheOwningArchitectCannotCloseAChildWithAPersonsOpenRequest(t *testing.T
 	}
 }
 
-func TestTheControllerCanParkAndResumeAVerifyingChild(t *testing.T) {
+func TestAuthorizedParkAndResumePreservesAChildsVerification(t *testing.T) {
 	t.Parallel()
-	for _, status := range []string{"backlog", "icebox"} {
-		t.Run(status, func(t *testing.T) {
+	for _, tc := range []struct {
+		name, status                     string
+		architectParks, architectResumes bool
+	}{
+		{name: "controller parks at backlog", status: "backlog"},
+		{name: "controller parks at icebox", status: "icebox"},
+		{name: "marked architect parks", status: "backlog", architectParks: true},
+		{name: "marked architect resumes", status: "backlog", architectResumes: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newWaitRig(t, "")
 			rig.seedRoot(phase.Implementing, "in_progress")
@@ -123,21 +131,29 @@ func TestTheControllerCanParkAndResumeAVerifyingChild(t *testing.T) {
 			rig.mergeChild()
 			rig.read(waitChild, answerOf(waitChild, nil, noResult("c-child", waitChildMerge)))
 			entry := rig.stored(waitChild)
-			write := func(status string, seq int64) {
+			write := func(status string, seq int64, architect bool) {
+				session, requester := "ses-controller", claim.RoleController
+				if architect {
+					session, requester = "ses-managing-architect", ""
+				}
 				rig.fact(intake.DispatchIssue{Key: waitChild, Seq: seq, Type: "issue.updated", Status: status, Title: waitChild,
-					Parent: waitRoot, Rank: "V", ActorSession: "ses-controller", Requester: claim.RoleController, StatusRights: true, StatusChanged: true})
+					Parent: waitRoot, Rank: "V", ActorSession: session, Requester: requester, StatusRights: true, StatusChanged: true})
 			}
-			write(status, 2)
-			rig.stands(waitChild, phase.Verifying, status)
+			write(tc.status, 2, tc.architectParks)
+			rig.stands(waitChild, phase.Verifying, tc.status)
 			rig.read(waitChild, answerOf(waitChild, nil, passing("c-child", waitChildMerge)))
-			rig.stands(waitChild, phase.Verifying, status)
+			rig.stands(waitChild, phase.Verifying, tc.status)
 			notClosedByItself(t, rig, waitChild)
 			parked := rig.stored(waitChild)
 			if len(parked.Checks) != 1 || parked.Checks[0].ID != "c-child" || !parked.Entered.Equal(entry.Entered) {
 				t.Fatalf("parked verification = %+v, want its original entry and c-child", parked)
 			}
-			write("todo", 3)
+			rig.ranOut(waitChild, string(record.OutboxKindCloseRead))
+			write("todo", 3, tc.architectResumes)
 			rig.stands(waitChild, phase.Verifying, "testing")
+			if got := rig.rows(waitChild, string(record.OutboxKindCloseRead)); got != 1 {
+				t.Fatalf("the resume queued %d close reads for %s, want one", got, waitChild)
+			}
 			if got := rig.issue(waitChild); got.Generation != waitGeneration || got.NextChange != 0 {
 				t.Fatalf("the resumed child has generation %d and change %d, want its original verifying generation", got.Generation, got.NextChange)
 			}
@@ -151,12 +167,13 @@ func TestAWaitingParentSetsBackSessionWritesButTakesAControllerResume(t *testing
 	t.Parallel()
 	for _, tc := range []struct {
 		name, status, session string
-		park, person          bool
+		park, person, marked  bool
 	}{
 		{name: "controller resumes", status: "todo", park: true},
 		{name: "session writes a phase status", status: "in_progress", session: "session-architect"},
 		{name: "session tries to close", status: "done", session: "session-architect"},
 		{name: "session tries to park", status: "backlog", session: "session-architect"},
+		{name: "even a marked architect cannot park a root", status: "backlog", session: "session-architect", marked: true},
 		{name: "a person parks it", status: "backlog", person: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -193,7 +210,7 @@ func TestAWaitingParentSetsBackSessionWritesButTakesAControllerResume(t *testing
 				kind = "issue.closed"
 			}
 			written := intake.DispatchIssue{Key: waitRoot, Seq: seq, Type: kind, Status: tc.status, Title: waitRoot,
-				Rank: "U", StatusChanged: true, ActorSession: tc.session, StatusMoveSeq: seq}
+				Rank: "U", StatusChanged: true, ActorSession: tc.session, StatusMoveSeq: seq, StatusRights: tc.marked}
 			if tc.park {
 				written.ActorSession, written.Requester, written.StatusRights = "ses-controller", claim.RoleController, true
 			} else if tc.person {
