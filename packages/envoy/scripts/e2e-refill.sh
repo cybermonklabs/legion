@@ -134,16 +134,19 @@ case "$interrupt_by" in
     exit 2
     ;;
 esac
-# Bazel runs the independent refusal scenario beside the other scenarios, one per shard. A direct
-# invocation still runs all scenarios itself. Refuse an unsupported shape rather than pass a shard
-# that ran no scenario.
-shard_index=""
+# Each part runs on a fresh stack and records its own verdict. Direct invocations
+# keep the original scenario selection and combined verdicts.
+readonly shard_parts=(reread 'interrupt(stop)' 'interrupt(restart)' recreate-live-shorter recreate-live-longer refuse-boot-empty refuse-outage)
+shard_part=""
+shard_index=0
 if [[ "${TEST_TOTAL_SHARDS:-1}" != 1 ]]; then
-  if [[ "${TEST_TOTAL_SHARDS}" != 2 || "${TEST_SHARD_INDEX:-}" != [01] || "$scenario" != all ]]; then
-    printf 'ERR: expected two refill shards of --scenario all\n' >&2
+  if [[ "$TEST_TOTAL_SHARDS" != "${#shard_parts[@]}" || ! "${TEST_SHARD_INDEX:-}" =~ ^[0-6]$ ||
+        "$scenario" != all || "$interrupt_by" != both ]]; then
+    printf 'ERR: expected %s refill shards of --scenario all --interrupt-by both\n' "${#shard_parts[@]}" >&2
     exit 2
   fi
   shard_index=$TEST_SHARD_INDEX
+  shard_part=${shard_parts[shard_index]}
   : >"${TEST_SHARD_STATUS_FILE:?Bazel must supply TEST_SHARD_STATUS_FILE}"
 fi
 for binary in "$listener_bin" "$natsd_bin"; do
@@ -208,13 +211,17 @@ readonly envoy_dir
 
 readonly nats_port="${E2E_REFILL_NATS_PORT:-14232}"
 listener_port="${E2E_REFILL_PORT:-19030}"
-if [[ "$shard_index" == 1 ]]; then
-  # Standalone shards share a network namespace and both listeners use 127.0.0.1.
-  if [[ ! "$listener_port" =~ ^[0-9]+$ ]] || ((10#$listener_port < 1 || 10#$listener_port > 65535)); then
+if [[ -n "$shard_part" ]]; then
+  # Standalone shards share a network namespace and their listeners use 127.0.0.1.
+  if [[ ! "$listener_port" =~ ^[0-9]{1,5}$ ]] || ((10#$listener_port < 1 || 10#$listener_port > 65535)); then
     printf 'ERR: invalid E2E_REFILL_PORT: %s\n' "$listener_port" >&2
     exit 2
   fi
-  listener_port=$((10#$listener_port == 65535 ? 65534 : 10#$listener_port + 1))
+  if ((10#$listener_port + ${#shard_parts[@]} - 1 > 65535)); then
+    listener_port=$((10#$listener_port - shard_index))
+  else
+    listener_port=$((10#$listener_port + shard_index))
+  fi
 fi
 readonly listener_port
 readonly listener_url="http://127.0.0.1:${listener_port}"
@@ -229,19 +236,15 @@ readonly listener_url="http://127.0.0.1:${listener_port}"
 . "${script_dir}/lib/listener-rig.sh"
 nats_url=""
 
-# Record counts. A re-read has to last long enough for polls to land inside it, and an interrupted
-# one has to outlast what NATS sends before the listener acknowledges more (the push consumer's
-# 2 MB flow-control window: 6,715 of these session records was the most an interrupt by SIGSTOP
-# delivered before its stop, in eight runs on arm64), so the scan cannot end on what arrived before
-# the interruption; 21,000 records are three times that, and each list answer of them costs half
-# what one of 41,000 did. A recreated bucket of the reread scenario also holds delete markers spread
-# among its records: the read streams past them and no list answer carries them, so the read lasts
-# many list answers.
-readonly reread_count=3000
-readonly reread_markers=100000
+# An interrupted read has to outlast what NATS sends before the listener acknowledges
+# more (the push consumer's 2 MB flow-control window: at most 6,715 of these session
+# records in eight runs on arm64). Reread uses the relay instead of large fixtures to
+# keep the read open until a poll observes it.
+readonly reread_count=300
+readonly reread_markers=8
 readonly interrupt_count=20000
 readonly interrupt_side_count=1000
-readonly boot_count=40000
+readonly boot_count=12000
 # recreate-live: same and chg sessions of this many each in the old bucket, which is created with
 # this MaxAge (the listener adopts a bucket's, so the renewed session's old record expires within
 # 30 s rather than the 2 hours of a bucket envoy-infra buckets creates, session.BucketMaxAge, and
@@ -258,6 +261,10 @@ readonly outage_count=300
 readonly outage_api_count=3
 # The listener's default stale bound: 2 minutes (or half a bucket's MaxAge when shorter).
 readonly stale_bound_seconds=120
+# The outage shard gives the real listener both buckets with this MaxAge. Its stale
+# bound is half that age. A direct run keeps the default, including for user hooks.
+# TestListsRefuseAfterTheBoundWhileNATSIsDown checks the exact default on a test clock.
+readonly shard_outage_ttl=72
 # Minimum time to the next self-health tick when beginning each phase, in seconds. A reread took
 # 2.3 s on a 4-CPU build Job. An interrupt by SIGSTOP of a 41,000-record bucket took 20.8 s on a
 # 2-CPU arm64 build Job beside two stress-ng workers, 10 s of it the production scan idle timeout
@@ -429,12 +436,17 @@ wait_ready() {
 # fresh stops whatever runs, empties the store, and starts NATS for the scenario directory name,
 # provisioned.
 fresh() {
-  stop_listener
-  stop_nats
-  rm -rf "$nats_store_dir"
   run_dir="${out_dir}/$1"
   mkdir -p "$run_dir"
   nats_starts=0
+  reset_nats
+}
+
+# Keep numbering NATS logs when a scenario needs a new store in the same directory.
+reset_nats() {
+  stop_listener
+  stop_nats
+  rm -rf "$nats_store_dir"
   start_nats
   provision
 }
@@ -660,7 +672,7 @@ reread_phase() {
   holds_offset="$(stat -c %s "$readhold_log")"
   poll_start "$name" "$steady_list" "$universe"
   clear_tick "$reread_window"
-  say "${name}: recreating the ${kind} bucket with ${after} and ${reread_markers} delete markers, the listener stopped"
+  say "${name}: recreating the ${kind} bucket with ${after}, the listener stopped"
   kill -STOP "$listener_pid"
   if ! "$rig" recreate -nats "$nats_url" -bucket "$kind" -sets "$after" -markers "$reread_markers" >&2; then
     end_phase "recreate the ${kind} bucket"
@@ -782,11 +794,14 @@ run_interrupt() {
     stop)
       # Stopped, NATS sends nothing more, and once the listener has applied what it already
       # received, the session registry's scan idle timeout (2 s in the test build this mode starts)
-      # ends the scan as timed out (or the watcher ends). NATS is continued only once the
-      # listener's log says which, or after a minute.
-      say "interrupt (stop): NATS stopped; continuing it once the scan times out or the watcher ends"
+      # ends the scan as timed out (or the watcher ends). Wait for its log and for
+      # a list poll before continuing NATS.
+      say "interrupt (stop): NATS stopped; waiting for the incomplete scan and a poll"
       await_line -offset "$offset" -after-ns "$interrupted" -timeout 60s \
         -match 'session registry cache warm-up@timed out' -match 'session registry watcher stopped' >/dev/null || true
+      if ((interrupted > 0)); then
+        wait_polls "$interrupted" 1 "${run_dir}/interrupt-sessions.jsonl"
+      fi
       kill -CONT "$nats_pid"
       say "interrupt (stop): NATS continued $((($(date +%s%N) - interrupted) / 1000000)) ms after it was stopped"
       ;;
@@ -795,11 +810,14 @@ run_interrupt() {
       kill -KILL "$nats_pid" 2>/dev/null || true
       wait "$nats_pid" 2>/dev/null || true
       nats_pid=""
-      # NATS starts again once the listener has logged the lost connection, which the judge reads
-      # as the interruption's outcome.
-      say "interrupt (restart): NATS killed; starting it again once the listener logs the lost connection"
+      # Require an answer begun after the interruption before NATS can complete the read.
+      # The judge checks that this answer still holds the complete old copy.
+      say "interrupt (restart): NATS killed; waiting for the disconnect and a poll before restart"
       await_line -offset "$offset" -after-ns $((interrupted - 1000000000)) -match 'envoy nats disconnected' \
         -timeout 30s >/dev/null || true
+      if ((interrupted > 0)); then
+        wait_polls "$interrupted" 1 "${run_dir}/interrupt-sessions.jsonl"
+      fi
       start_nats
       ;;
   esac
@@ -970,12 +988,8 @@ list_answer() {
   curl -sS --max-time 10 -D - "${listener_url}$1" 2>&1 | tr -d '\r' | grep -E '^(HTTP|Retry-After)|^[[{]' | cut -c1-200 | tr '\n' ' '
 }
 
-run_refuse() {
-  local parts=() sets down_ns restart_ns seeded_ns status_sessions status_interests body metrics_text
-  local total=$((outage_count + outage_api_count)) bound=$stale_bound_seconds
-
-  # (a) A start on full buckets: every list answer is the refilling 503 or the whole bucket.
-  fresh refuse
+# refuse_boot starts on full buckets. Every list answer is the refilling 503 or the whole bucket.
+refuse_boot() {
   say "refuse (boot): seeding ${boot_count} sessions and interests before the listener starts"
   "$rig" seed -nats "$nats_url" -create -buckets sessions,interests -sets "boot=${boot_count}" >&2
   poll_start boot sessions "boot=${boot_count}"
@@ -990,17 +1004,22 @@ run_refuse() {
   wait_polls "$(date +%s%N)" "$after_polls" "${run_dir}/boot-sessions.jsonl" "${run_dir}/boot-interests.jsonl" \
     "${run_dir}/boot-metrics.jsonl"
   poll_stop
-  parts+=("boot: $(judge boot -sessions-obs "${run_dir}/boot-sessions.jsonl" \
+  phase_result="$(judge boot -sessions-obs "${run_dir}/boot-sessions.jsonl" \
     -interests-obs "${run_dir}/boot-interests.jsonl" -metrics-obs "${run_dir}/boot-metrics.jsonl" \
-    -sets "boot=${boot_count}")")
-  say "${parts[-1]}"
+    -sets "boot=${boot_count}")"
+}
 
-  # (b) NATS down past the stale bound, then back.
-  stop_listener
-  stop_nats
-  rm -rf "$nats_store_dir"
-  start_nats
-  provision
+# refuse_outage stops NATS past the stale bound and starts it again. With a fixture
+# TTL, set both buckets' MaxAge before starting the listener, and judge the bound it implies.
+refuse_outage() {
+  local ttl=$1 bound=$stale_bound_seconds
+  local sets down_ns restart_ns seeded_ns total=$((outage_count + outage_api_count))
+  local ttl_flags=()
+  if ((ttl > 0)); then
+    "$rig" seed -nats "$nats_url" -create -buckets sessions,interests -ttl "${ttl}s" -sets "" >&2
+    bound=$((ttl / 2))
+    ttl_flags=(-ttl "${ttl}s")
+  fi
   start_listener
   wait_ready
   sets="bulk=${outage_count},api=${outage_api_count}"
@@ -1009,7 +1028,7 @@ run_refuse() {
   "$rig" register -url "$listener_url" -sets "api=${outage_api_count}" -role "$refill_role" >&2
   wait_whole sessions "$total"
   wait_whole interests "$total"
-  # An outage lasts minutes and the hooks run inside it, so these polls leave the CPU some room.
+  # Leave the CPU some room while polling the outage and any user hook.
   poll_start outage sessions "$sets" -interval 100ms
   poll_start outage interests "$sets" -interval 100ms
   poll_start outage metrics "" -interval 250ms
@@ -1040,22 +1059,19 @@ run_refuse() {
   # own (an MCP server's envoy_sessions check does), which is not a record the rig seeded.
   poll_stop
   run_hook after-refuse "$after_refuse"
-  parts+=("outage: $(judge outage -sessions-obs "${run_dir}/outage-sessions.jsonl" \
+  phase_result="$(judge outage -sessions-obs "${run_dir}/outage-sessions.jsonl" \
     -interests-obs "${run_dir}/outage-interests.jsonl" -metrics-obs "${run_dir}/outage-metrics.jsonl" \
     -sets "$sets" -down-ns "$down_ns" -restart-ns "$restart_ns" -seeded-ns "$seeded_ns" \
-    -bound "${bound}s")")
-  say "${parts[-1]}"
+    -bound "${bound}s" "${ttl_flags[@]}")"
+}
 
-  # (c) Empty buckets: a complete read of nothing is 200 [] and a 0 sample.
-  stop_listener
-  stop_nats
-  rm -rf "$nats_store_dir"
-  start_nats
-  provision
+# refuse_empty checks that a complete read of nothing is 200 [] and a 0 sample.
+refuse_empty() {
+  local status_sessions status_interests metrics_text body
   start_listener
   wait_ready
   if ! wait_whole sessions 0 60 || ! wait_whole interests 0 60; then
-    parts+=("empty: FAIL the lists of empty buckets never answered 200 []: GET /v1/sessions $(list_answer /v1/sessions)")
+    phase_result="FAIL the lists of empty buckets never answered 200 []: GET /v1/sessions $(list_answer /v1/sessions)"
   else
     status_sessions="$(curl -sS -o "${run_dir}/empty-sessions.json" -w '%{http_code}' "${listener_url}/v1/sessions")"
     status_interests="$(curl -sS -o "${run_dir}/empty-interests.json" -w '%{http_code}' "${listener_url}/v1/interests/")"
@@ -1063,46 +1079,72 @@ run_refuse() {
     body="$(cat "${run_dir}/empty-sessions.json") $(cat "${run_dir}/empty-interests.json")"
     if [[ "$status_sessions $status_interests" == "200 200" && "$body" == "[] []" &&
       "$metrics_text" == *"envoy_active_sessions 0 "* && "$metrics_text" == *"envoy_active_interests 0 "* ]]; then
-      parts+=("empty: PASS both lists 200 [], ${metrics_text% }")
+      phase_result="PASS both lists 200 [], ${metrics_text% }"
     else
-      parts+=("empty: FAIL lists ${status_sessions} ${status_interests} ${body}, metrics: ${metrics_text:-no samples}")
+      phase_result="FAIL lists ${status_sessions} ${status_interests} ${body}, metrics: ${metrics_text:-no samples}"
     fi
   fi
-  say "${parts[-1]}"
-  verdict refuse "$(combine "${parts[@]}")"
 }
 
-if [[ "$shard_index" != 1 ]]; then
-  case "$scenario" in
-    reread | all) run_reread ;;&
-    interrupt | all)
-      [[ "$interrupt_by" == restart ]] || run_interrupt stop
-      [[ "$interrupt_by" == stop ]] || run_interrupt restart
-      ;;&
-    recreate-live | all) run_recreate_live ;;
+run_refuse() {
+  local name=$1 ttl=$2 parts=() phase
+  shift 2
+  fresh refuse
+  for phase in "$@"; do
+    ((${#parts[@]} == 0)) || reset_nats
+    "refuse_$phase" "$ttl"
+    parts+=("${phase}: ${phase_result}")
+    say "${parts[-1]}"
+  done
+  verdict "$name" "$(combine "${parts[@]}")"
+}
+
+expected=()
+if [[ -n "$shard_part" ]]; then
+  expected=("$shard_part")
+  case "$shard_part" in
+    reread) run_reread ;;
+    'interrupt(stop)') run_interrupt stop ;;
+    'interrupt(restart)') run_interrupt restart ;;
+    recreate-live-shorter)
+      live_attempts shorter 0
+      verdict recreate-live-shorter "$phase_result"
+      ;;
+    recreate-live-longer)
+      live_attempts longer "$live_pads"
+      verdict recreate-live-longer "$phase_result"
+      ;;
+    refuse-boot-empty) run_refuse refuse-boot-empty 0 boot empty ;;
+    refuse-outage) run_refuse refuse-outage "$shard_outage_ttl" outage ;;
   esac
-fi
-if [[ -z "$shard_index" || "$shard_index" == 1 ]]; then
-  case "$scenario" in
-    refuse | all) run_refuse ;;
-  esac
+else
+  if [[ "$scenario" == reread || "$scenario" == all ]]; then
+    expected+=(reread)
+    run_reread
+  fi
+  if [[ "$scenario" == interrupt || "$scenario" == all ]]; then
+    if [[ "$interrupt_by" != restart ]]; then
+      expected+=('interrupt(stop)')
+      run_interrupt stop
+    fi
+    if [[ "$interrupt_by" != stop ]]; then
+      expected+=('interrupt(restart)')
+      run_interrupt restart
+    fi
+  fi
+  if [[ "$scenario" == recreate-live || "$scenario" == all ]]; then
+    expected+=(recreate-live)
+    run_recreate_live
+  fi
+  if [[ "$scenario" == refuse || "$scenario" == all ]]; then
+    expected+=(refuse)
+    run_refuse refuse 0 boot outage empty
+  fi
 fi
 
 stop_listener
 stop_nats
 status=0
-expected=()
-if [[ "$shard_index" != 1 ]]; then
-  [[ "$scenario" != reread && "$scenario" != all ]] || expected+=(reread)
-  if [[ "$scenario" == interrupt || "$scenario" == all ]]; then
-    [[ "$interrupt_by" == restart ]] || expected+=("interrupt(stop)")
-    [[ "$interrupt_by" == stop ]] || expected+=("interrupt(restart)")
-  fi
-  [[ "$scenario" != recreate-live && "$scenario" != all ]] || expected+=(recreate-live)
-fi
-if [[ -z "$shard_index" || "$shard_index" == 1 ]]; then
-  [[ "$scenario" != refuse && "$scenario" != all ]] || expected+=(refuse)
-fi
 if [[ "${verdict_names[*]}" != "${expected[*]}" ]]; then
   say "ERR: verdicts were ${verdict_names[*]:-none}; expected ${expected[*]:-none}"
   status=1

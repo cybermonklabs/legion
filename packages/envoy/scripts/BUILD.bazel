@@ -269,19 +269,19 @@ harness_test(
     tags = ["x86_64"],
 )
 
-# Job test-x86_64: the verdict test for legacy-subjects-gate.sh (fakes kubectl, curl and nats; no
-# cluster or bus): harness.sh runs each group that --groups prints, over two shards. A case reads
-# the hub's authorization callout golden of infra/core.
+# Job test-x86_64: one shard per gate group. The test runs without a cluster or bus.
 harness_test(
     name = "legacy_subjects_gate_test",
     src = "legacy-subjects-gate.test.sh",
     data = [
-        ":files",
-        "//packages/envoy/infra/core:all_files",
-    ],
+        "legacy-subjects-gate.sh",
+        "legacy-subjects-purge.sh",
+        "lib/legacy-subjects-purge-nats.sh",
+        "//packages/envoy/infra/core:testdata/authorization-callout.golden",
+    ] + glob(["lib/legacy-subjects-gate-*.*"]),
     deadline = 900,
     parts = "--groups",
-    shard_count = 2,
+    shard_count = 4,
     tags = ["x86_64"],
 )
 
@@ -488,8 +488,8 @@ static_binaries(
 # Job test-arm64: e2e-refill.sh, every scenario of the proof, in the sandbox, on the binaries of
 # :e2e_refill_binaries (--binaries): it builds nothing. It sources lib/nats-host.sh, which claims
 # the NATS server's loopback address with that loopbackhost, and lib/listener-rig.sh, which starts
-# and stops NATS and the listener in the network namespace of the test's own sandbox. Two shards
-# run the refusal scenario beside the other scenarios; their listener ports differ. Every other
+# and stops NATS and the listener in the network namespace of the test's own sandbox. Each shard
+# runs an independent part on a different listener port. Every other
 # program it runs (curl, flock, jq, setsid and the shell's utilities) is a host program whose bytes
 # LEGION_RUNNER_TOOLS holds, in every test's key under --config=ci. Its evidence directory is in
 # each shard's undeclared outputs (TEST_UNDECLARED_OUTPUTS_DIR).
@@ -507,7 +507,7 @@ harness_test(
         ":e2e_refill_binaries",
     ],
     deadline = 3600,
-    shard_count = 2,
+    shard_count = 7,
     # Linux only: the script needs setsid and flock, and on Linux each shard's NATS has its own
     # loopback address.
     target_compatible_with = ["@platforms//os:linux"],
