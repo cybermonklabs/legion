@@ -134,6 +134,8 @@ const (
 	needsItself
 	unattested
 	attestsNotNeeded
+	unresolvedAttests
+	outsideIssueAttests
 	causes // how many kinds there are
 )
 
@@ -173,6 +175,8 @@ var causeWords = [causes]string{
 	needsItself:            "sets of tasks that need each other",
 	unattested:             "tasks with a step of the type implementation that no step attests",
 	attestsNotNeeded:       "attests entries that name a task their task does not need",
+	unresolvedAttests:      "attests entries that name no task of this plan",
+	outsideIssueAttests:    "attests entries that name another issue",
 }
 
 // reasons is the reasons of one refusal of a plan, as Supported and Validate find them: of each
@@ -317,12 +321,12 @@ func Validate(p Plan, d Deployment) []Refusal {
 			})
 		}
 		for _, word := range task.AttestsUnresolved {
-			found.add(unresolvedNeed, task.ID, func() string {
+			found.add(unresolvedAttests, task.ID, func() string {
 				return fmt.Sprintf("task %s attests %s, which names no task of this plan.", task.ID, quoted(word))
 			})
 		}
 		for _, word := range task.AttestsOutsideIssue {
-			found.add(outsideIssueNeed, task.ID, func() string {
+			found.add(outsideIssueAttests, task.ID, func() string {
 				return fmt.Sprintf("task %s attests %s, which names another issue, %s: "+
 					"a task attests only a task of this plan.", task.ID, quoted(word), quoted(issueOf(word)))
 			})
