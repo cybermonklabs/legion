@@ -946,8 +946,14 @@ def gateSnapshotOf (s : State) (t : Task) (inputs : List Input) : Task :=
   let stands := ownHeadCovered t && t.readComparedKnown && t.readCompared == inputs
   let needed := inputs.filter fun «in» => "attestation:".toList.isPrefixOf «in».key.toList &&
     (!stands || headOf t.joinedInputs «in».key != «in».head && t.joinedHead != «in».head)
-  { t with gateSnapshot := { present := true, head := t.joinedHead, generation := s.generation,
-    compared := inputs, needed := needed } }
+  let snapshot : GateSnapshot := {
+    present := true
+    head := t.joinedHead
+    generation := s.generation
+    compared := inputs
+    needed := needed
+  }
+  { t with gateSnapshot := snapshot }
 
 def gateSnapshot (s : State) (t : Task) : Task := Id.run do
   let (inputs, ready) := readInputs s t

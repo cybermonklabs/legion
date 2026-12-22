@@ -356,8 +356,8 @@ def capturedGateTask (t : Task) (head : String) (snapshot : GateSnapshot) : Task
   { t with joinedHead := head, gateSnapshot := snapshot }
 
 def joinedTask (t : Task) (head : String) (inputs : List Input) (blocked : Bool) : Task :=
-  { t with wait := "", joinedHead := head, joinedInputs := inputs, joinBlocked := blocked,
-    gateSnapshot := if t.gateSnapshot.present then { t.gateSnapshot with head := head } else t.gateSnapshot }
+  let snapshot := if t.gateSnapshot.present then { t.gateSnapshot with head := head } else t.gateSnapshot
+  { t with wait := "", joinedHead := head, joinedInputs := inputs, joinBlocked := blocked, gateSnapshot := snapshot }
 
 theorem joinedTask_eq (t : Task) (head : String) (inputs : List Input) (blocked : Bool) :
     joinedTask t head inputs blocked =
