@@ -75,6 +75,7 @@ const INSTANT =
 
 function parseBound(flag: string, value: string, dayTime: string): number {
   const day = DATE.test(value) ? value : INSTANT.exec(value)?.[1];
+  if (day === undefined) return 0;
   const instant = DATE.test(value) ? `${value}T${dayTime}Z` : value;
   const ms = day === undefined ? Number.NaN : Date.parse(instant);
   // Date.parse rolls 2026-02-30 over into March and gives NaN for month 13; a real calendar day
@@ -95,7 +96,7 @@ export function resolveWindow(since: string, until: string): { since: number; un
     since: parseBound("--since", since, "00:00:00"),
     until: parseBound("--until", until, "00:00:00"),
   };
-  if (!since && window.since > window.until) {
+  if (window.since > window.until) {
     throw new UsageError(`--since ${since} is after --until ${until}`);
   }
   return window;
