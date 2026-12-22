@@ -100,10 +100,6 @@ theorem AddsOwes.rememberRunningAgent {a x : Stepping} {t : Task} {step : LineSt
     (h : AddsOwes a x) : AddsOwes a (rememberRunningAgent x t step claim) :=
   AddsOwes.keeps (keeps_rememberRunningAgent x t step claim) h
 
-theorem AddsOwes.rememberHeldRetroAgent {a x : Stepping} {task : String} (h : AddsOwes a x) :
-    AddsOwes a (rememberHeldRetroAgent x task) :=
-  AddsOwes.keeps (keeps_rememberHeldRetroAgent x task) h
-
 theorem AddsOwes.mootOwed {a x : Stepping} {m : Owed → Bool} {by_ : Core.Withdrawal} (hby : by_ ≠ Core.RunEnd)
     (h : AddsOwes a x) : AddsOwes a (mootOwed x m by_) := by
   refine h.trans ⟨_, by rw [mootOwed_eq], fun f hf => ?_, fun o ho => ?_⟩
@@ -394,11 +390,6 @@ elab "adds_step" : tactic => withMainContext do
 
 /-! ## The functions a `Settle` calls -/
 
-theorem AddsOwes.holdRetro {a x : Stepping} {ti : Nat} {t : Task} {hold : RetroHold} {n : Notice}
-    (h : AddsOwes a x) : AddsOwes a (holdRetro x ti t hold n) := by
-  ok_unfold [Workflow.holdRetro]
-  repeat' adds_step
-
 theorem AddsOwes.awaitChildren {a x : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
     {reason : String} {kids : List OpenChild}
     (h : AddsOwes a x) : AddsOwes a (awaitChildren x ti t mb c n reason kids) := by
@@ -550,11 +541,6 @@ theorem AddsOwes.settleAttestations {a x : Stepping} (h : AddsOwes a x) : AddsOw
   SettleRepeat.settle_inv_of (AddsOwes a) (fun _ hx => AddsOwes.settlePass hx)
     (fun _ hx => AddsOwes.settleSignOffs hx) x h
 
-/-- The release pass of a `Settle` emits no run-end effect and owes a task only by an owe. -/
-theorem AddsOwes.releaseHeldRetro {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (releaseHeldRetro x) := by
-  ok_unfold [Workflow.releaseHeldRetro]
-  repeat' adds_step
-
 /-- The join pass of a `Settle` emits no run-end effect and owes no task. -/
 theorem AddsOwes.joinCarried {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (joinCarried x) := by
   ok_unfold [Workflow.joinCarried]
@@ -685,8 +671,8 @@ theorem settle_run_end_owes : SettleRunEndOwes step := by
   generalize settleAttestations (releaseVerifying { s := s, effects := [], «at» := e.«at» }) = sa at hA hg ho ⊢
   have hR := endOverRuns_pass sa none
   generalize endOverRuns sa none = mid at hR hg ho ⊢
-  have hF := AddsOwes.returnLacking (AddsOwes.joinCarried (AddsOwes.releaseHeldRetro (AddsOwes.refl mid)))
-  generalize returnLacking (joinCarried (releaseHeldRetro mid)) = fin at hF hg ho ⊢
+  have hF := AddsOwes.returnLacking (AddsOwes.joinCarried (AddsOwes.refl mid))
+  generalize returnLacking (joinCarried mid) = fin at hF hg ho ⊢
   obtain ⟨l0, e0, n0, -⟩ := hA
   obtain ⟨m, em, -, -, mc⟩ := hR
   obtain ⟨l2, e2, n2, o2⟩ := hF
@@ -727,8 +713,6 @@ theorem settle_run_end_coverage :
 #guard_msgs in #print axioms AddsOwes.settleAttestations
 /-- info: 'Workflow.AddsOwes.settleSignOffs' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms AddsOwes.settleSignOffs
-/-- info: 'Workflow.AddsOwes.releaseHeldRetro' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms AddsOwes.releaseHeldRetro
 /-- info: 'Workflow.AddsOwes.joinCarried' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms AddsOwes.joinCarried
 /-- info: 'Workflow.settle_run_end_owes' depends on axioms: [propext, Classical.choice, Quot.sound] -/

@@ -403,11 +403,6 @@ theorem AccIn.rememberRunningAgent {x : Stepping} {t : Task} {step : LineStep} {
   acc_unfold [Workflow.rememberRunningAgent]
   repeat' acc_step
 
-theorem AccIn.rememberHeldRetroAgent {x : Stepping} {task : String} (h : AccIn s x) :
-    AccIn s (rememberHeldRetroAgent x task) := by
-  acc_unfold [Workflow.rememberHeldRetroAgent]
-  repeat' acc_step
-
 theorem AccIn.removeAgentWait {x : Stepping} {i : Nat} (h : AccIn s x) : AccIn s (removeAgentWait x i) := h
 
 theorem AccIn.mootAgentWait {x : Stepping} {i : Nat} {by_ : Core.Withdrawal} (h : AccIn s x) :
@@ -473,11 +468,6 @@ theorem AccIn.tellPullRequestAtAnotherHead {x : Stepping} {t : Task} {c : String
 theorem AccIn.tellStuckMergeState {x : Stepping} {t : Task} {row : Row} {r : Round} (h : AccIn s x) :
     AccIn s (tellStuckMergeState x t row r) := by
   acc_unfold [Workflow.tellStuckMergeState]
-  repeat' acc_step
-
-theorem AccIn.holdRetro {x : Stepping} {ti : Nat} {t : Task} {hold : RetroHold} {n : Notice} (h : AccIn s x) :
-    AccIn s (holdRetro x ti t hold n) := by
-  acc_unfold [Workflow.holdRetro]
   repeat' acc_step
 
 theorem AccIn.awaitChildren {x : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
@@ -656,10 +646,6 @@ theorem AccIn.returnWork {x : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {r
     {n : Notice} {w : StepRecord} (h : AccIn s x) : AccIn s (returnWork x ti rt c reason n w) := by
   have hr : AccIn s (Workflow.returnAttested x ti c).2 := AccIn.returnAttested h
   acc_unfold [Workflow.returnWork]
-  repeat' acc_step
-
-theorem AccIn.releaseHeldRetro {x : Stepping} (h : AccIn s x) : AccIn s (releaseHeldRetro x) := by
-  acc_unfold [Workflow.releaseHeldRetro]
   repeat' acc_step
 
 theorem AccIn.tellLateReview {x : Stepping} {ti : Nat} {entry : Int64} {c : Handoff} {row : Row} (h : AccIn s x) :
@@ -941,7 +927,7 @@ theorem accOut_settle (t : Core.Time) (hN : (s.tasks.map (·.id)).Nodup) : AccOu
   unfold settle
   have hA : AccIn s (Workflow.settleAttestations { s, effects := [], «at» := t }) :=
     AccIn.settleAttestations acc_nil hN rfl
-  exact accOut_of (AccIn.returnLacking (AccIn.joinCarried (AccIn.releaseHeldRetro (AccIn.endOverRuns hA))))
+  exact accOut_of (AccIn.returnLacking (AccIn.joinCarried (AccIn.endOverRuns hA)))
 
 /-- A move back: its refusal, or the move's entry at the earlier place, with its carry and post. -/
 theorem accOut_backward (t : Core.Time) (b : Backward) : AccOut s (backward s t b) := by

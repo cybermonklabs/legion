@@ -152,7 +152,7 @@ theorem no_move_all {reaches : Notice → Prop} {s : State}
   | notice _ hn _ => exact fun hm => by cases hn <;> exact (h _ hm).1 ‹Idle _›
   | mergeQueued hq => exact fun hm => (h _ hm).1 hq.1
   | needsWait hu => exact fun hm => (h _ hm).1 hu.idle
-  | startReady _ hu => exact fun hm => (h _ hm).1 hu.idle
+  | startReady hu => exact fun hm => (h _ hm).1 hu.idle
   | heldByVerifying hw hv => exact fun hm => (h _ hm).2.2.2.2 ⟨hw, hv⟩
 
 /-- A task idle at a step that is neither an acceptance, an implementation nor a merge, at a place above 0, has no next
@@ -186,7 +186,7 @@ theorem idle_other_no_move {reaches : Notice → Prop} {s : State} {t : Task} (h
     | pullRequestClosed _ hp => exact hM hp
   | mergeQueued hq => exact hM hq.2.1
   | needsWait hu => exact h0 hu.2.2
-  | startReady _ hu => exact h0 hu.2.2
+  | startReady hu => exact h0 hu.2.2
   | heldByVerifying hw' => rw [hw] at hw'; exact absurd hw' (by decide +kernel)
 
 /-- A task idle at its merge has no next move where no start is owed to it, its run's report is not owed, and its own
@@ -224,7 +224,7 @@ theorem idle_merge_no_move {reaches : Notice → Prop} {s : State} {t : Task} (h
     | pullRequestClosed _ _ hc => exact hCl hc
   | mergeQueued hq => exact hOp hq.2.2
   | needsWait hu => exact h0 hu.2.2
-  | startReady _ hu => exact h0 hu.2.2
+  | startReady hu => exact h0 hu.2.2
   | heldByVerifying hw' => rw [hw] at hw'; exact absurd hw' (by decide +kernel)
 
 /-- A task that is neither idle, waiting for its agent nor for a join, whose read is not due, that waits for no other
@@ -827,7 +827,7 @@ theorem readmit_start_stalls :
     InvL readmitted ∧ Kept readmitted ∧ FactActsL step 300 [] [] readmitted [] [] ∧ Writes.ReadmitStalls readmitted ∧
     ∀ reaches, ¬ Progressing reaches (factOf step readmitted [] 300 [] []) := by
   obtain ⟨hS, -, -, hR⟩ := readmit_stalls
-  refine ⟨⟨contractL_of (by contract_dec (fun _ => 0)), by unfold LingerLoadClosed; decide +kernel,
+  refine ⟨⟨contractL_of (by contract_dec (fun _ => 0)),
       fun _ => ⟨by decide +kernel, fun h => absurd hR h⟩⟩,
     kept_empty rfl, ⟨rfl, by decide +kernel, rfl, by decide +kernel, rfl, trivial⟩, hR, fun reaches hp => ?_⟩
   exact hS.stuck reaches (hp hS.wants carriedTask ⟨hS.mem, hS.unfinished⟩)

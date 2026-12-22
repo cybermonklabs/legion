@@ -83,7 +83,7 @@ theorem doneTask_keeps {P : List (String × Int64)} {st : Stepping} (h : Keeps P
   have hTm : st.s.tasks.getD i default ∈ st.s.tasks := getD_mem hi
   refine putTask_keeps h hi _ rfl rfl rfl ?_ ?_ ?_ (fun x hx _ => hx) (Or.inr fun _ => carried_doneTask _ _ rfl rfl)
   · intro hI
-    exact ⟨by dsimp only; decide, by dsimp only; decide, by dsimp only; decide⟩
+    constructor <;> dsimp only <;> decide
   · intro hs
     exact absurd hs (by dsimp only; decide)
   · intro hI o ho hid
@@ -261,7 +261,7 @@ theorem waitAttestation_keeps {P : List (String × Int64)} {st : Stepping} (h : 
     refine putTask_keeps h2 (by rw [hmt]; exact hi) _ (by rw [hmt, hT]) (by rw [hmt, hT]) (by rw [hmt, hT]) ?_ ?_ ?_
       ?_ ?_
     · intro _
-      refine ⟨?_, ?_, ?_⟩ <;> (dsimp only; rw [hrun]; decide)
+      constructor <;> dsimp only <;> rw [hrun] <;> decide
     · intro hs
       dsimp only at hs
       rw [hrun] at hs
@@ -391,7 +391,7 @@ theorem passAttested_keeps {P : List (String × Int64)} {st : Stepping} (h : Kee
         refine putTask_keeps (hKM _ hQ) hiM { t with wait := "" } (by rw [hMt]) (by rw [hMt]) (by rw [hMt]) ?_ ?_
           ?_ (fun x hx _ => hx) (Or.inl ?_)
         · intro hI
-          have hn := (invAt_iff.mp hI).1.noHolds.2.2.2.2 _ (getD_mem hiM)
+          have hn := (invAt_iff.mp hI).1.noHolds.2.2 _ (getD_mem hiM)
           rw [hMt] at hn
           exact hn
         · intro hs
@@ -409,7 +409,7 @@ theorem passAttested_keeps {P : List (String × Int64)} {st : Stepping} (h : Kee
       refine putTask_keeps hQ hi { t with wait := "" } (by rw [hT0]; exact hid) (by rw [hT0]; exact hline)
         (by rw [hT0]; exact hneeds) ?_ ?_ ?_ (fun x hx _ => hx) (Or.inl ?_)
       · intro hI
-        have hn := (invAt_iff.mp hI).1.noHolds.2.2.2.2 _ hTm
+        have hn := (invAt_iff.mp hI).1.noHolds.2.2 _ hTm
         dsimp only
         rw [hst]
         exact hn

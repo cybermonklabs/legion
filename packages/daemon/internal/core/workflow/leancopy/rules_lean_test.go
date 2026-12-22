@@ -1315,7 +1315,6 @@ func TestLean_Proofs_no_inputs_runs_its_step_again(t *testing.T) {
 var r3WorkflowPullRequestRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.PullRequestRules",
 	"Workflow.PullRequestRules.covers_held_pass",
 	"Workflow.PullRequestRules.covers_held_pass_moves",
-	"Workflow.PullRequestRules.covers_lingers",
 	"Workflow.PullRequestRules.covers_missing",
 	"Workflow.PullRequestRules.covers_merged_other_head",
 	"Workflow.PullRequestRules.covers_closed_after_hold",
@@ -1335,10 +1334,6 @@ func TestLean_PullRequestRules_covers_held_pass(t *testing.T) {
 
 func TestLean_PullRequestRules_covers_held_pass_moves(t *testing.T) {
 	r3WorkflowPullRequestRules.Check(t, "Workflow.PullRequestRules.covers_held_pass_moves")
-}
-
-func TestLean_PullRequestRules_covers_lingers(t *testing.T) {
-	r3WorkflowPullRequestRules.Check(t, "Workflow.PullRequestRules.covers_lingers")
 }
 
 func TestLean_PullRequestRules_covers_missing(t *testing.T) {
@@ -1657,9 +1652,7 @@ var r3cWorkflowSettleDetermined = leanlink.NewTheorems("../../lean", "Cores.Work
 	"Workflow.SettleDetermined.free_implementer",
 	"Workflow.SettleDetermined.free_issue",
 	"Workflow.SettleDetermined.free_lastEffect",
-	"Workflow.SettleDetermined.free_lingers",
 	"Workflow.SettleDetermined.free_linked",
-	"Workflow.SettleDetermined.free_mergeCannotLand",
 	"Workflow.SettleDetermined.free_mergerOwed",
 	"Workflow.SettleDetermined.free_openChildren",
 	"Workflow.SettleDetermined.free_openRuns",
@@ -1752,16 +1745,8 @@ func TestLean_SettleDetermined_free_lastEffect(t *testing.T) {
 	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.free_lastEffect")
 }
 
-func TestLean_SettleDetermined_free_lingers(t *testing.T) {
-	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.free_lingers")
-}
-
 func TestLean_SettleDetermined_free_linked(t *testing.T) {
 	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.free_linked")
-}
-
-func TestLean_SettleDetermined_free_mergeCannotLand(t *testing.T) {
-	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.free_mergeCannotLand")
 }
 
 func TestLean_SettleDetermined_free_mergerOwed(t *testing.T) {
@@ -2085,7 +2070,7 @@ func TestLean_SignOffRules_signOffOne_held(t *testing.T) {
 var s4SignOffCases = leanlink.NewTheorems("../../lean", "Cores.Workflow.SignOffCases",
 	"Workflow.SignOffCases.moves_on", "Workflow.SignOffCases.beneath_refuses",
 	"Workflow.SignOffCases.open_child_refuses", "Workflow.SignOffCases.repeat_changes_nothing",
-	"Workflow.SignOffCases.unsigned_stays", "Workflow.SignOffCases.lingering_stays",
+	"Workflow.SignOffCases.unsigned_stays",
 	"Workflow.SignOffCases.last_step_done", "Workflow.SignOffCases.held_stays",
 	"Workflow.SignOffCases.acceptance_first_moves", "Workflow.SignOffCases.join_waiting_refused",
 	"Workflow.SignOffCases.attesting_held",
@@ -2109,10 +2094,6 @@ func TestLean_SignOffCases_repeat_changes_nothing(t *testing.T) {
 
 func TestLean_SignOffCases_unsigned_stays(t *testing.T) {
 	s4SignOffCases.Check(t, "Workflow.SignOffCases.unsigned_stays")
-}
-
-func TestLean_SignOffCases_lingering_stays(t *testing.T) {
-	s4SignOffCases.Check(t, "Workflow.SignOffCases.lingering_stays")
 }
 
 func TestLean_SignOffCases_last_step_done(t *testing.T) {
@@ -2295,7 +2276,7 @@ var s4SignOffEventCases = leanlink.NewTheorems("../../lean", "Cores.Workflow.Sig
 	"Workflow.SignOffEventCases.waiting_refused", "Workflow.SignOffEventCases.two_at_acceptance",
 	"Workflow.SignOffEventCases.one_of_two", "Workflow.SignOffEventCases.before_reviewer",
 	"Workflow.SignOffEventCases.no_plan_refused", "Workflow.SignOffEventCases.first_step_moves",
-	"Workflow.SignOffEventCases.lingering_writes_row", "Workflow.SignOffEventCases.attesting_writes_row",
+	"Workflow.SignOffEventCases.attesting_writes_row",
 	"Workflow.SignOffEventCases.attesting_settle_silent")
 
 func TestLean_SignOffEventCases_moves_to_retro(t *testing.T) {
@@ -2352,10 +2333,6 @@ func TestLean_SignOffEventCases_no_plan_refused(t *testing.T) {
 
 func TestLean_SignOffEventCases_first_step_moves(t *testing.T) {
 	s4SignOffEventCases.Check(t, "Workflow.SignOffEventCases.first_step_moves")
-}
-
-func TestLean_SignOffEventCases_lingering_writes_row(t *testing.T) {
-	s4SignOffEventCases.Check(t, "Workflow.SignOffEventCases.lingering_writes_row")
 }
 
 func TestLean_SignOffEventCases_attesting_writes_row(t *testing.T) {

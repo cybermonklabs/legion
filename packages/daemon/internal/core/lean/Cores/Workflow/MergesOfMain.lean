@@ -90,7 +90,7 @@ theorem waitsAtMergeGate_wait {t : Task} (h : waitsAtMergeGate t = true) : t.wai
 passed or waiting at its merge's gate, the read of whose joined head stands, and whose pull request a commit that is no
 merge of main moved off that head, is returned by the settle's last pass where it implements and rejoined where it
 implements nothing. -/
-theorem moved_returns (s : State) (t : Task) (ha : s.attests = true) (hl : s.lingers = false) (hm : onMain t = false)
+theorem moved_returns (s : State) (t : Task) (ha : s.attests = true) (hm : onMain t = false)
     (hw : t.state = TaskPassed ∨ t.state = TaskRunning ∧ waitsAtMergeGate t = true)
     (hr : readStands s t = true) (hmv : movedFrom t t.joinedHead = true) :
     (implements t = true → returnsLacking s t = true) ∧ (implements t = false → rejoinsUnread s t = true) := by
@@ -109,9 +109,9 @@ theorem moved_returns (s : State) (t : Task) (ha : s.attests = true) (hl : s.lin
       simp [h1, h3, h4]
   refine ⟨fun hi => ?_, fun hi => ?_⟩
   · unfold returnsLacking
-    simp [ha, hl, hm, hst, hi, hp]
+    simp [ha, hm, hst, hi, hp]
   · unfold rejoinsUnread
-    simp [ha, hl, hm, hst, hi, hp]
+    simp [ha, hm, hst, hi, hp]
 
 /-! ## At the gate: a passed task whose pull request moved after its pass -/
 

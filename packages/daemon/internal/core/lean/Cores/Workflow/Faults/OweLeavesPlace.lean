@@ -162,8 +162,6 @@ def reportWith (rule7a place9a : Bool) (runs : State → Phase → String → Bo
   let current := reported == stands && (place9a || stands != StepPhase || runs s StepPhase r.role)
   if !current && !leftItsPhase s t row entry r then
     return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (notCurrentPhaseWords r.role stands s.issue)
-  if s.lingers then
-    return refuseSpent st r "TREE_LINGERING" (lingeringWords s.tree r.role reported s.issue)
   if r.returnTo > 0 then
     let mut site := stepOfRole t r.role
     if current then

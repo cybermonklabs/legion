@@ -87,7 +87,18 @@ func (g *codecGen) state() workflow.State {
 		Entries: codecList(g, func(g *codecGen) workflow.RoleEntry {
 			return workflow.RoleEntry{Role: g.text(), Entry: g.num()}
 		}), AgentWaiters: codecList(g, (*codecGen).agentWaiter), RunningAgentsKnown: g.flag(),
-		RunningAgents: codecList(g, (*codecGen).agentOccupant), AwaitingPerson: g.flag(), OwnState: g.text()}
+		RunningAgents: codecList(g, (*codecGen).agentOccupant),
+		OpenRuns: codecList(g, func(g *codecGen) workflow.OpenRun {
+			return workflow.OpenRun{Generation: g.num(), Task: g.text(), Place: g.num(),
+				Role: g.text(), Claim: g.text(), Entry: g.num(), RetroOpen: g.flag()}
+		}),
+		TreeWaits: g.flag(),
+		OpenStep:  workflow.StepEntry{Task: g.text(), Kind: g.text(), Place: g.num(), Starts: g.num()},
+		LostWorkers: codecList(g, func(g *codecGen) workflow.LostWorker {
+			return workflow.LostWorker{Claim: g.text(), Task: g.text(), Place: g.num(), Entry: g.num(),
+				At: core.Time(g.num()), N: g.num()}
+		}),
+		AwaitingPerson: g.flag(), OwnState: g.text()}
 }
 
 func (g *codecGen) mergerReceipt() workflow.MergerReceipt {
@@ -181,7 +192,7 @@ func (g *codecGen) lineStep() workflow.LineStep {
 func (g *codecGen) run() workflow.Run {
 	return workflow.Run{Task: g.text(), Place: g.num(), Role: g.text(), Claim: g.text(), Entry: g.num(),
 		MovedBack: g.flag(), Given: g.flag(), Reviewed: g.text(), Phase: workflow.Phase(g.text()), ReviewType: g.flag(),
-		BeforeWait: g.flag(), Ended: g.flag()}
+		BeforeWait: g.flag(), Ended: g.flag(), From: workflow.Phase(g.text())}
 }
 
 func (g *codecGen) row() workflow.Row {

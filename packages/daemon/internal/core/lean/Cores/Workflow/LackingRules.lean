@@ -318,14 +318,14 @@ theorem returnLacking_spec (st : Stepping) (hc : Contract st.s) :
   rw [returnLacking_eq]
   split
   · rename_i hg
-    simp only [Bool.or_eq_true, Bool.not_eq_true'] at hg
+    simp only [Bool.not_eq_true'] at hg
     refine ⟨rfl, fun j hj => ⟨fun hr _ => ?_, fun hu _ => ?_, fun _ _ => rfl⟩, fun _ => Nat.le_refl _⟩
     · exfalso
       unfold returnsLacking at hr
-      rcases hg with hg | hg <;> simp [hg] at hr
+      simp [hg] at hr
     · exfalso
       unfold rejoinsUnread at hu
-      rcases hg with hg | hg <;> simp [hg] at hu
+      simp [hg] at hu
   · refine hfin _ (SettleFrame.forIn_pos st.s.tasks st _ P ⟨hc, rfl, fun j _ => ⟨fun h => absurd h (Nat.not_lt_zero _),
       fun h => absurd h (Nat.not_lt_zero _), fun _ => rfl⟩, fun _ => Nat.le_refl _⟩ ?_)
     intro n hn x hx
