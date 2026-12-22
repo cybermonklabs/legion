@@ -229,12 +229,14 @@ func TestAStatusOlderThanARecordedGapIsAnIncompleteRead(t *testing.T) {
 
 // A status marker is an incomplete read of its context (plan D5): a marker of ci/legacy stores the
 // context body_omitted with no status, and Touched("ci/legacy") names the marker's gap; a held
-// success of a context is kept under a later marker and still touched; another context is untouched;
-// an answer with no status of the context leaves the mark, and a later delivery, or an answer begun
-// after the marker that holds the context's status, clears it. GitHub's GraphQL read of one context
-// gives no status id: such an answer at the held status's created_at, begun at the marker, is the
-// newer read and keeps the held id (plan §5). Mutants: the marker dropped (the context reads whole;
-// fails); an answer with no id ordered by id (the held success stays; fails).
+// success of a context is kept in the record under a later marker, for the repair to compare with,
+// but Read serves no status of it while the marker's gap stands (Verification v19 c-one-writer (5)),
+// nor after an answer with no status of the context or a failed answer; another context is
+// untouched; a later delivery, or an answer begun after the marker that holds the context's status,
+// clears the mark. GitHub's GraphQL read of one context gives no status id: such an answer at the
+// held status's created_at, begun at the marker, is the newer read and keeps the held id (plan §5).
+// Mutants: the marker dropped (the context reads whole; fails); an answer with no id ordered by id
+// (the held success stays; fails); the held status served under its marker (fails).
 func TestAStatusMarkerIsAnIncompleteReadOfItsContext(t *testing.T) {
 	t.Parallel()
 	pool, _ := testPool(t)
@@ -269,10 +271,27 @@ func TestAStatusMarkerIsAnIncompleteReadOfItsContext(t *testing.T) {
 		t.Errorf("the context after the answer holds %+v, want %+v", got, legacy.served())
 	}
 
-	applyEach(t, pool, statusMarker(t, sha, "ci/legacy", seq.take()))
+	heldMarker := seq.take()
+	applyEach(t, pool, statusMarker(t, sha, "ci/legacy", heldMarker))
 	head = readHead(t, pool, testRepo, sha)
-	if _, ok := head.Touched("ci/legacy"); !ok || !reflect.DeepEqual(statusesOf(head, "ci/legacy"), []cievidence.Status{legacy.served()}) {
-		t.Fatalf("a marker of a held context = statuses %+v, touched %t; want the held success kept and touched",
+	if _, ok := head.Touched("ci/legacy"); !ok || len(statusesOf(head, "ci/legacy")) != 0 {
+		t.Fatalf("a marker of a held context = statuses %+v, touched %t; want no status served and touched",
+			statusesOf(head, "ci/legacy"), ok)
+	}
+	applyEach(t, pool, statusAnswer(t, sha, "ci/legacy", nil, heldMarker, stamp(45), seq.take()))
+	head = readHead(t, pool, testRepo, sha)
+	if _, ok := head.Touched("ci/legacy"); !ok || len(statusesOf(head, "ci/legacy")) != 0 {
+		t.Fatalf("an answer with no status of a held context = statuses %+v, touched %t; want no status served and touched",
+			statusesOf(head, "ci/legacy"), ok)
+	}
+	applyEach(t, pool, repairOf(t, contracts.RepairInput{
+		Kind: contracts.GithubStatusKind, Repo: testRepo, ObjectName: "ci/legacy", Need: "5", HeadSHA: sha,
+		Reason: contracts.RepairBodyOmitted, Boundary: heldMarker, BoundaryEpoch: testEpoch, ReadAt: stamp(46), Status: 502,
+		Phase: contracts.RepairPhaseObject,
+	}, seq.take()))
+	head = readHead(t, pool, testRepo, sha)
+	if _, ok := head.Touched("ci/legacy"); !ok || len(statusesOf(head, "ci/legacy")) != 0 {
+		t.Fatalf("a failed answer of a held context = statuses %+v, touched %t; want no status served and touched",
 			statusesOf(head, "ci/legacy"), ok)
 	}
 	newer := testStatus{sha, "ci/legacy", "failure", 32, stamp(50), accountB}
