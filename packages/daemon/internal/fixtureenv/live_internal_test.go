@@ -2,6 +2,8 @@ package fixtureenv
 
 import (
 	"os"
+	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -44,6 +46,38 @@ func TestLiveGivesALiveProofTheProcesssOwnEnvironmentForItsRunAlone(t *testing.T
 	for name := range own {
 		if _, set := os.LookupEnv(name); set {
 			t.Errorf("the process holds %s after the live proof, which Guard took out", name)
+		}
+	}
+}
+
+func TestRealToolsPreservesTheDeclaredGitLauncher(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("realTools only discovers executables on Linux")
+	}
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	loader, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FIXTUREENV_TEST_LOADER", loader)
+	bin := t.TempDir()
+	git := filepath.Join(bin, "git")
+	// The launcher exposes a different executable to discovery, as musl's Git launcher does.
+	if err := os.WriteFile(git, []byte("#!/bin/sh\nprintf '%s\\n' \"$FIXTUREENV_TEST_LOADER\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ declared, want string }{
+		{"", loader},
+		{git, git},
+	} {
+		t.Setenv("LEGION_TEST_GIT", tc.declared)
+		dir, err := realTools(bin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := os.Readlink(filepath.Join(dir, "git"))
+		if err != nil || got != tc.want {
+			t.Fatalf("realTools with LEGION_TEST_GIT=%q links Git to %q (%v), want %q", tc.declared, got, err, tc.want)
 		}
 	}
 }
