@@ -3,11 +3,9 @@ import Cores.Workflow.SettleRules
 /-!
 # What the passes of a `Settle` keep, and the join of the carried joins
 
-No pass of a `Settle` writes the event's time, `OpenRuns`, `Generation`, `Lingers`, `MergeCannotLand`,
-`OutOfWorkflow` or `TreeWaits` (`Kept`). `Kept.settleAttestations` (through each pass, `Kept.settlePass`) and
-`Kept.releaseHeldRetro` prove it of the
-attestation settle and of the release, so the run end reads the input's `OpenRuns` and the release writes the event's
-time; the proofs follow `Al` of Proofs.lean, one lemma per function, chosen by the head of the term (`kept_step`).
+The attestation settle and retro release keep the event's time and the settings the later passes read. A joined
+entry can retire an open run before the run-end pass, but the effect log must already name its end or record a
+stopped end for it. `Kept` tracks that distinction.
 
 `JoinedAgain` states doc.go's fourth pass (lines 693-695) and `joinedAgain_joinCarried` proves the copy's
 `joinCarried` meets it.
@@ -19,17 +17,45 @@ open Workflow
 
 set_option linter.unusedSimpArgs false
 
-/-- `st` keeps `a`'s time, open runs, Generation, Lingers, MergeCannotLand, OutOfWorkflow and TreeWaits. -/
+def matchesOpenRunEnd (r : OpenRun) (e : Effect) : Bool :=
+  e.kind == EffectEndStep && (e.step.generation != 0 || e.step.result == ResultStopped) &&
+    e.step.generation == r.generation && e.step.claim == r.claim && namesRun e.step r
+
+def AccountsOpenRuns (a st : Stepping) : Prop :=
+  st.s.openRuns.Sublist a.s.openRuns ∧
+    ∀ r ∈ a.s.openRuns, r ∉ st.s.openRuns → ∃ e ∈ st.effects, matchesOpenRunEnd r e = true
+
+instance (a st : Stepping) : Decidable (AccountsOpenRuns a st) := by
+  unfold AccountsOpenRuns
+  infer_instance
+
 def Kept (a st : Stepping) : Prop :=
-  st.«at» = a.«at» ∧ st.s.openRuns = a.s.openRuns ∧ st.s.generation = a.s.generation ∧ st.s.lingers = a.s.lingers ∧
+  st.«at» = a.«at» ∧ AccountsOpenRuns a st ∧ st.s.generation = a.s.generation ∧ st.s.lingers = a.s.lingers ∧
     st.s.mergeCannotLand = a.s.mergeCannotLand ∧ st.s.outOfWorkflow = a.s.outOfWorkflow ∧
     st.s.treeWaits = a.s.treeWaits
 
-theorem Kept.refl (a : Stepping) : Kept a a := ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+private theorem matchesOpenRunEnd_kind {r : OpenRun} {e : Effect} (h : matchesOpenRunEnd r e = true) :
+    e.kind = EffectEndStep := by
+  simp only [matchesOpenRunEnd, Bool.and_eq_true, beq_iff_eq, and_assoc] at h
+  exact h.1
 
-theorem Kept.trans {a b c : Stepping} (h1 : Kept a b) (h2 : Kept b c) : Kept a c :=
-  ⟨h2.1.trans h1.1, h2.2.1.trans h1.2.1, h2.2.2.1.trans h1.2.2.1, h2.2.2.2.1.trans h1.2.2.2.1,
+theorem Kept.refl (a : Stepping) : Kept a a :=
+  ⟨rfl, ⟨List.Sublist.refl _, fun _ hr hno => (hno hr).elim⟩, rfl, rfl, rfl, rfl, rfl⟩
+
+theorem Kept.trans {a b c : Stepping} (h1 : Kept a b) (h2 : Kept b c)
+    (hends : ∀ e ∈ b.effects, e.kind = EffectEndStep →
+      ∃ f ∈ c.effects, f.kind = EffectEndStep ∧ f.step = e.step) : Kept a c := by
+  refine ⟨h2.1.trans h1.1, ⟨h2.2.1.1.trans h1.2.1.1, ?_⟩, h2.2.2.1.trans h1.2.2.1, h2.2.2.2.1.trans h1.2.2.2.1,
     h2.2.2.2.2.1.trans h1.2.2.2.2.1, h2.2.2.2.2.2.1.trans h1.2.2.2.2.2.1, h2.2.2.2.2.2.2.trans h1.2.2.2.2.2.2⟩
+  intro r hr hgone
+  by_cases hb : r ∈ b.s.openRuns
+  · exact h2.2.1.2 r hb hgone
+  · obtain ⟨e, he, hm⟩ := h1.2.1.2 r hr hb
+    obtain ⟨f, hf, hk, hs⟩ := hends e he (matchesOpenRunEnd_kind hm)
+    have heK := matchesOpenRunEnd_kind hm
+    refine ⟨f, hf, ?_⟩
+    unfold matchesOpenRunEnd at hm ⊢
+    simpa only [hk, hs, heK] using hm
 
 def KeptP (a : Stepping) (p : Bool × Stepping) : Prop := Kept a p.2
 
@@ -49,7 +75,14 @@ def OptKeptStep (a : Stepping) {β : Type} : ForInStep (Option (Bool × Stepping
 
 variable {a : Stepping}
 
-theorem kept_emit {st : Stepping} {f : Effect} (h : Kept a st) : Kept a (emit st f).2 := h
+private theorem kept_append {st : Stepping} {es : List Effect} (h : Kept a st) :
+    Kept a { st with effects := st.effects ++ es } := by
+  refine ⟨h.1, ⟨h.2.1.1, ?_⟩, h.2.2⟩
+  intro r hr hgone
+  obtain ⟨e, he, hm⟩ := h.2.1.2 r hr hgone
+  exact ⟨e, List.mem_append_left _ he, hm⟩
+
+theorem kept_emit {st : Stepping} {f : Effect} (h : Kept a st) : Kept a (emit st f).2 := kept_append h
 
 theorem kept_ite {x y : Stepping} {c : Prop} [Decidable c] (hx : Kept a x) (hy : Kept a y) :
     Kept a (if c then x else y) := by
@@ -64,13 +97,13 @@ theorem kept_update {x : Stepping} {issue tree owner : String} {mergerOwed : Boo
     {ownArchitect : String} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
     {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot}
     {linked : List PullRequest} {closeHeld : Bool} {entries : List RoleEntry} {agentWaiters : List AgentWaiter}
-    {runningAgentsKnown : Bool} {runningAgents : List AgentOccupant} {effects : List Effect}
+    {runningAgentsKnown : Bool} {runningAgents : List AgentOccupant}
     {g : Option GroupTake} {cy : List GroupReport} (h : Kept a x) :
     Kept a ⟨⟨issue, tree, x.s.generation, owner, x.s.lingers, mergerOwed, receipts, attests, evidence, told,
       pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, planRoles, x.s.outOfWorkflow,
       ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld, entries,
       agentWaiters, runningAgentsKnown, runningAgents, x.s.openRuns, x.s.treeWaits, x.s.mergeCannotLand⟩,
-      effects, x.«at», g, cy⟩ :=
+      x.effects, x.«at», g, cy⟩ :=
   h
 
 theorem kept_bind {m : Id Stepping} {k : Stepping → Id Stepping} (hm : Kept a m) (hk : ∀ y, Kept a y → Kept a (k y)) :
@@ -292,11 +325,11 @@ theorem Kept.tellEnded {st : Stepping} {n : Notice} (h : Kept a st) : Kept a (te
   · exact h
 
 theorem Kept.owe {st : Stepping} {k : EffectKind} {o : Owe} (h : Kept a st) : Kept a (owe st k o) := by
-  rw [owe_eq]; exact h
+  rw [owe_eq]; exact kept_append h
 
 theorem Kept.mootOwed {st : Stepping} {m : Owed → Bool} {by_ : Core.Withdrawal} (h : Kept a st) :
     Kept a (mootOwed st m by_) := by
-  rw [mootOwed_eq]; exact h
+  rw [mootOwed_eq]; exact kept_append h
 
 theorem Kept.leftFrom {st : Stepping} {t : Task} {d : Int64} (h : Kept a st) : Kept a (leftFrom st t d) := by
   unfold Workflow.leftFrom
@@ -322,7 +355,7 @@ theorem Kept.rememberHeldRetroAgent {st : Stepping} {task : String} (h : Kept a 
 theorem Kept.mootAgentTask {st : Stepping} {task : String} {by_ : Core.Withdrawal} (h : Kept a st) :
     Kept a (mootAgentTask st task by_) := by
   obtain ⟨ws, L, m, hr⟩ := mootAgentTask_eq st task by_
-  rw [hr]; exact h
+  rw [hr]; exact kept_append h
 
 theorem Kept.removeAgentWait {st : Stepping} {i : Nat} (h : Kept a st) : Kept a (removeAgentWait st i) := h
 
@@ -443,10 +476,79 @@ theorem Kept.enterMembers {t : Task} {mb : Bool} {c : Handoff} {reason : String}
     simp only [Workflow.enterMembers]
     exact Kept.enterMembers (Kept.enterMember h)
 
+private theorem endUnnamedGroupRun_accounts (n : Nat) (st : Stepping) (r : OpenRun) :
+    (∃ suffix, (endUnnamedGroupRun n st r).effects = st.effects ++ suffix) ∧
+      ∃ e ∈ (endUnnamedGroupRun n st r).effects, matchesOpenRunEnd r e = true := by
+  unfold endUnnamedGroupRun
+  split
+  · rename_i h
+    obtain ⟨e, he, hn⟩ := List.any_eq_true.mp h
+    exact ⟨⟨[], (List.append_nil _).symm⟩, e, List.mem_of_mem_take he, hn⟩
+  · let q := if r.entry > 0 then
+        mootOwed st (fun o => o.task == r.task && o.role == r.role && o.entry == r.entry) Core.RunEnd
+      else st
+    let f : Effect := { (default : Effect) with
+      kind := EffectEndStep, step := { (default : StepRecord) with
+        task := r.task, place := r.place, role := r.role, claim := r.claim, entry := r.entry,
+        result := ResultStopped, generation := r.generation }, id := q.s.lastEffect + 1 }
+    have hlog : (endRunStopped st r).effects = q.effects ++ [f] := rfl
+    have hq : ∃ extra, q.effects = st.effects ++ extra := by
+      unfold q
+      split
+      · rw [mootOwed_eq]
+        exact ⟨_, rfl⟩
+      · exact ⟨[], (List.append_nil _).symm⟩
+    have hf : matchesOpenRunEnd r f = true := by simp [matchesOpenRunEnd, namesRun, f]
+    obtain ⟨extra, hq⟩ := hq
+    refine ⟨⟨extra ++ [f], by rw [hlog, hq, List.append_assoc]⟩, f, ?_, hf⟩
+    rw [hlog]
+    exact List.mem_append_right _ List.mem_cons_self
+
+private theorem endGroupEntryRuns_accounts (st : Stepping) (t : Task) (last : Int64) :
+    AccountsOpenRuns st (endGroupEntryRuns st t last) := by
+  have walk (n : Nat) (rs : List OpenRun) (x : Stepping) :
+      (∃ suffix, (rs.foldl (endUnnamedGroupRun n) x).effects = x.effects ++ suffix) ∧
+        ∀ r ∈ rs, ∃ e ∈ (rs.foldl (endUnnamedGroupRun n) x).effects, matchesOpenRunEnd r e = true := by
+    induction rs generalizing x with
+    | nil => exact ⟨⟨[], (List.append_nil _).symm⟩, fun _ hr => (List.not_mem_nil hr).elim⟩
+    | cons r rs ih =>
+      obtain ⟨⟨pre, hp⟩, e, he, hn⟩ := endUnnamedGroupRun_accounts n x r
+      obtain ⟨⟨post, hq⟩, ha⟩ := ih (endUnnamedGroupRun n x r)
+      simp only [List.foldl_cons]
+      refine ⟨⟨pre ++ post, by rw [hq, hp, List.append_assoc]⟩, ?_⟩
+      intro u hu
+      rcases List.mem_cons.mp hu with rfl | hu
+      · refine ⟨e, ?_, hn⟩
+        rw [hq]
+        exact List.mem_append_left _ he
+      · exact ha u hu
+  unfold AccountsOpenRuns endGroupEntryRuns
+  dsimp only
+  refine ⟨List.filter_sublist, ?_⟩
+  intro r hr hgone
+  let over := fun r : OpenRun =>
+    r.task == t.id && r.generation == st.s.generation && groupStart t <= r.place && r.place <= last
+  change r ∉ st.s.openRuns.filter (fun r => !over r) at hgone
+  have hselected : r ∈ st.s.openRuns.filter over := by
+    refine List.mem_filter.mpr ⟨hr, ?_⟩
+    cases ho : over r with
+    | true => rfl
+    | false => exact False.elim (hgone (List.mem_filter.mpr ⟨hr, by simp [ho]⟩))
+  exact (walk st.effects.length _ st).2 r hselected
+
+private theorem Kept.retireEntryRuns {st : Stepping} {t : Task} {last : Int64} (h : Kept a st) :
+    Kept a (endGroupEntryRuns st t last) := by
+  have hf := Rows.endGroupEntryRuns_frame st t last
+  have hstep := hf.stepping
+  have hlocal : Kept st (endGroupEntryRuns st t last) := by
+    refine ⟨?_, endGroupEntryRuns_accounts st t last, ?_, ?_, ?_, ?_, ?_⟩ <;> rw [hstep]
+  obtain ⟨suffix, hs⟩ := hf.append
+  exact h.trans hlocal (fun e he hk => ⟨e, by rw [hs]; exact List.mem_append_left suffix he, hk, rfl⟩)
+
 theorem Kept.enterGroup {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
     (h : Kept a st) : Kept a (enterGroup st t mb c reason n) := by
   unfold Workflow.enterGroup
-  exact Kept.enterMembers (Kept.mootAgentTask (kept_update h))
+  exact Kept.enterMembers (Kept.mootAgentTask (kept_update (Kept.retireEntryRuns h)))
 
 theorem Kept.enter {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
     (h : Kept a st) : Kept a (enter st t mb c reason n) := by
