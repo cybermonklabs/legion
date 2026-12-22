@@ -10,13 +10,38 @@ import (
 	"github.com/sjawhar/envoy/testexec"
 )
 
-func TestFindQuintRefusesVersionNotPinnedInYAML(t *testing.T) {
-	// Not parallel: it replaces PATH and QUINT_VERSION for the whole process (t.Setenv below).
-	root, err := repoRoot()
+func TestFindQuintReadsDeclaredRows(t *testing.T) {
+	dir := t.TempDir()
+	row := filepath.Join(dir, "quint-row")
+	evaluator := filepath.Join(dir, "evaluator-row")
+	binary := filepath.Join(dir, "quint")
+	writeProgram(t, binary, "#!/bin/sh\nprintf '9.8.7\\n'\n")
+	home := t.TempDir()
+	writeProgram(t, filepath.Join(home, "rust-evaluator-v6.5.4", "quint_evaluator"), "#!/bin/sh\nexit 0\n")
+	for _, input := range []struct{ path, text string }{
+		{row, "quint 9.8.7 digest\n"},
+		{evaluator, "quint-evaluator 6.5.4 digest\n"},
+	} {
+		if err := testexec.WriteFile(input.path, []byte(input.text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", dir)
+	t.Setenv("QUINT_HOME", home)
+	t.Setenv("QUINT_ROW", row)
+	t.Setenv("QUINT_EVALUATOR_ROW", evaluator)
+	got, err := findQuint(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
-	pinned, _, err := readQuintPins(filepath.Join(root, pinsPath))
+	if got.version != "9.8.7" || got.evaluator != "6.5.4" {
+		t.Fatalf("got pins %s and %s, want the declared rows", got.version, got.evaluator)
+	}
+}
+
+func TestFindQuintRefusesVersionNotPinnedInTheDeclaredRow(t *testing.T) {
+	// Not parallel: it replaces PATH and QUINT_VERSION for the whole process (t.Setenv below).
+	pinned, _, err := readQuintPins()
 	if err != nil {
 		t.Fatal(err)
 	}
