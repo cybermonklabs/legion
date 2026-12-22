@@ -49,7 +49,7 @@ func TestNativeReceiptGraphQLUsesSharedPricing(t *testing.T) {
 			counter := githubrate.NewCounter()
 			counter.Register("invented-token", "101")
 			counter.SetReceiptStream(stream)
-			SetTransport(counter.Transport(nil))
+			SetTransport(counter.Transport(base, nil))
 			t.Cleanup(func() { SetTransport(nil) })
 			var data any
 			err := (Client{Token: "invented-token", API: GraphQLEndpoint(base)}).GraphQL(t.Context(), "query { rateLimit { cost } }", nil, &data)
