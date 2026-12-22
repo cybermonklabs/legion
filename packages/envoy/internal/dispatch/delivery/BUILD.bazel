@@ -138,6 +138,7 @@ go_test(
         "callers_loss_recovery_test.go",
         "change_outbox_test.go",
         "changes_test.go",
+        "check_constraints_test.go",
         "ci_merged_heads_test.go",
         "ci_record_marks_test.go",
         "ci_results_test.go",
