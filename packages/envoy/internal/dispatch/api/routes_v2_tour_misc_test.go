@@ -241,6 +241,24 @@ func miscTourSteps() []tourStep {
 			Missing: []tourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.GoingRunNotFound}},
 		},
 		{
+			Method: http.MethodPut, Pattern: "/going-runs/{id}/plan-review", Status: http.StatusForbidden,
+			Name: "a personal token cannot approve a plan",
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				return tourRequest{
+					Path: map[string]string{"id": tour.goingRun(t)},
+					Body: goingReviewInput{Decision: "approve", Plan: 1, Version: "tour"},
+					As:   tourBearer(tour.personToken),
+				}
+			},
+		},
+		{
+			Method: http.MethodPut, Pattern: "/going-runs/{id}/reversal", Status: http.StatusForbidden,
+			Name: "a personal token cannot undo a run",
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				return tourRequest{Path: map[string]string{"id": tour.goingRun(t)}, As: tourBearer(tour.personToken)}
+			},
+		},
+		{
 			Method: http.MethodGet, Pattern: "/going-runs/{id}/events", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				request := tourRequest{Path: map[string]string{"id": tour.goingRun(t)}, As: tourBearer(tour.personToken)}

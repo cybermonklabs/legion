@@ -778,6 +778,7 @@ type server struct {
 	deps           Deps
 	goingRunEvents *GoingRunEventSignal
 	agentReads     http.Handler
+	goingWrites    http.Handler
 	goingReaders   goingRunReaders
 	// searchItemsFilled holds that the search items fill has finished, once a search has read it
 	// so (searchItemsReady): a finished fill stays finished, so no later search reads it again.
@@ -1303,11 +1304,16 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	s.referenceReads = referenceReadsMux(s, routes)
 	agentReads := http.NewServeMux()
 	s.agentReads = agentReads
+	goingWrites := http.NewServeMux()
+	s.goingWrites = goingWrites
 	for _, route := range routes {
 		handler := s.routeHandler(route)
 		mux.HandleFunc(route.Method+" "+route.Pattern, handler)
 		if route.Method == http.MethodGet && goingAgentReadRoute(route.Pattern) {
 			agentReads.HandleFunc(route.Method+" "+route.Pattern, handler)
+		}
+		if goingWriteRoute(route.Method, route.Pattern) {
+			goingWrites.HandleFunc(route.Method+" "+route.Pattern, handler)
 		}
 	}
 	if websocket, ok := deps.Docs.(documentSocket); ok {

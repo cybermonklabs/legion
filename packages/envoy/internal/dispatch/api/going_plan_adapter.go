@@ -92,7 +92,8 @@ func goingPlanCallAnswer(plan *goingplan.Plan) agentwire.PlanAnswer {
 
 type goingRunWithPlan struct {
 	goingrun.Run
-	Plan *goingplan.Plan `json:"plan,omitempty"`
+	Plan     *goingplan.Plan `json:"plan,omitempty"`
+	Undoable bool            `json:"undoable"`
 }
 
 func (s *server) getGoingPlan(w http.ResponseWriter, r *http.Request) {
@@ -142,5 +143,13 @@ func (s *server) readGoingRunWithPlan(w http.ResponseWriter, r *http.Request, id
 			return goingRunWithPlan{}, false
 		}
 	}
-	return goingRunWithPlan{Run: run, Plan: plan}, true
+	undoable := false
+	if plan != nil && goingrun.Ended(run.State) {
+		undoable, err = goingplan.UndoOf(ctx, pool, id)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return goingRunWithPlan{}, false
+		}
+	}
+	return goingRunWithPlan{Run: run, Plan: plan, Undoable: undoable}, true
 }

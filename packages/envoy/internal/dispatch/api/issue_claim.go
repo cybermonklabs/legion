@@ -608,6 +608,10 @@ func (s *server) claimWrite(
 		return claimApplied{}, err
 	}
 	defer tx.Rollback(ctx)
+	mutation := goingMutation(ctx)
+	if err := mutation.prepareIssueWrite(ctx, tx); err != nil {
+		return claimApplied{}, err
+	}
 	// The issue's owner lock, then the re-read in a statement of its own, so it sees whatever the
 	// lock's previous holder committed (store.LockOwner); an issue with no row fails the re-read.
 	if err := store.LockOwner(ctx, tx, store.IssueOwner(key)); err != nil {
@@ -615,6 +619,9 @@ func (s *server) claimWrite(
 	}
 	before, err := s.loadIssue(ctx, tx, key)
 	if err != nil {
+		return claimApplied{}, err
+	}
+	if err := mutation.checkIssue(before); err != nil {
 		return claimApplied{}, err
 	}
 	change, err := decide(before)
@@ -675,6 +682,9 @@ func (s *server) claimWrite(
 			return claimApplied{}, err
 		}
 		applied = claimApplied{issue: after, legionManagedStatus: managed, event: *appended}
+	}
+	if err := mutation.keepIssue(ctx, tx, "claim", before, applied.issue, http.StatusOK); err != nil {
+		return claimApplied{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return claimApplied{}, err
