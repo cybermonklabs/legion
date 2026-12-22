@@ -2213,6 +2213,12 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
   test("every start's settings can be read, but for the words named here", () => {
     const exceptions: { why: string; refused: string[] }[] = [
       {
+        why: "The Go Job forms TESTNATS_SERVER_<release> from a validated numeric release. Its value is the path to the digest-checked server executable, not a credential.",
+        refused: [
+          `scripts/e2e/lib/daemon-go-job-run.sh:223: "TESTNATS_SERVER_\${release//./_}=$scratch/bin/nats-server": a declaration whose name this reader cannot read, of a tainted value`,
+        ],
+      },
+      {
         why: "process-tree.sh:822-839 assigns local batch fixed single-quoted shell text. The sh -c at :908 takes procs_naming as argv[0], then -e patterns and environment-file paths as positional inputs, not shell source. NAMING_SNAP holds the fixed local snap awk program (:844-852), or the literal BEGIN { exit } (:859), and NAMING_MOVED holds the fixed local moved awk program (:853-854). No caller text is interpolated into shell or awk source; these settings hold programs, not credentials.",
         refused: [
           'scripts/e2e/lib/process-tree.sh:908: sh "$batch": a command string that is not literal text, which this reader does not read',
