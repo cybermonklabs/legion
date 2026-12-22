@@ -977,46 +977,61 @@ func TestOneIssuesFailedHandBackHoldsBackNeitherAnotherIssuesNorTheBoot(t *testi
 }
 
 // A start the engine refused because the deployment no longer defined the step's role starts once
-// the owner's version of the plan defines that role (design row 2). LEGION-208 runs the owner's
-// `implementer checker`, taken under a deployment that defined the checker; under one that does
-// not, the implementer's completion moves task a to step 2 and refuses the checker's start. The
-// owner's version that runs step 2 as the tester instead is refused, as is every change of a
-// running task beyond its text: its step's role is named in the start the core owes. The owner's
-// version that keeps task a as it was and defines checker as a role of the plan is taken, though
-// task a runs, since no agent works the step whose start was refused; it starts the checker once,
-// on the refused start's own obligation.
+// a version of the owner's plan gives the step a role it can start (design row 2). LEGION-208 runs
+// the owner's `implementer checker`, taken under a deployment that defined the checker; under one
+// that does not, the implementer's completion moves task a to step 2 and refuses the checker's
+// start. A later version is taken while task a runs, as any change of a running task is, and the
+// start the core owes for step 2 starts once, on the refused start's own obligation, as the step
+// now stands: the owner's version that runs step 2 as the tester starts the tester and no checker,
+// and the owner's version that keeps task a as it was and defines checker as a role of the plan
+// starts the checker. No agent worked the step whose start was refused, so no attempt of it is
+// left on the role the start named.
 //
-// The fault it catches is that version refused while task a runs (compareVersion's
-// plan.RunningChange, which reads the new role definition as a change of the running task), or
-// taken and starting nothing (afterVersion without the hand-back of refused starts).
-func TestARefusedStartOfALostRoleStartsOnceAVersionDefinesTheRole(t *testing.T) {
+// The faults it catches: that version refused while task a runs (compareVersion refusing a change
+// of a running task's steps or roles, under which neither version is taken), taken and starting
+// nothing (afterVersion without the hand-back of refused starts), or a hand-back that starts the
+// role the refused start named in place of the role the step has now (its control: HandBack
+// starting the owed role, under which the checker starts on the tester's step).
+func TestARefusedStartOfALostRoleStartsOnceAVersionGivesTheStepARole(t *testing.T) {
 	t.Parallel()
-	pool := migratedPool(t)
-	engine := lostChecker()
-	root := stepRoot(t, pool, phase.Admitted)
 	checked := givenTask(t, "Build the widget, then check it.", "implementer", "checker")
-	mustTake(t, "version 1", applyFacts(t, pool, deploymentEngine())(planID(root.Key, root.Generation, 1),
-		ownersPlan(t, root.Key, root.Generation, 1, checked)))
-	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
-	stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "built", "impl-1")
-	assertStartRefused(t, pool, engine, root.Key, "checker", 2, checkerRefused)
-	refused := *coreObligationControllerNotices(t, pool, root.Key)[0].Obligation
-	apply := applyFacts(t, pool, engine)
-
-	renamed := apply(planID(root.Key, root.Generation, 2), ownersPlan(t, root.Key, root.Generation, 2,
-		givenTask(t, "Build the widget, then check it.", "implementer", "tester")))
-	if renamed.Refusal == nil || renamed.Refusal.Code != "PLAN_REFUSED" {
-		t.Fatalf("the version that runs step 2 of the running task a as the tester = %+v, want PLAN_REFUSED", renamed.Refusal)
+	refusedAtChecker := func(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue, record.ObligationRef) {
+		t.Helper()
+		pool := migratedPool(t)
+		engine := lostChecker()
+		root := stepRoot(t, pool, phase.Admitted)
+		mustTake(t, "version 1", applyFacts(t, pool, deploymentEngine())(planID(root.Key, root.Generation, 1),
+			ownersPlan(t, root.Key, root.Generation, 1, checked)))
+		move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+		stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "built", "impl-1")
+		assertStartRefused(t, pool, engine, root.Key, "checker", 2, checkerRefused)
+		return pool, engine, root, *coreObligationControllerNotices(t, pool, root.Key)[0].Obligation
 	}
-	if starts := append(roleStartsOf(t, pool, root.Key, "checker"), roleStartsOf(t, pool, root.Key, claim.RoleTester)...); len(starts) != 0 {
-		t.Fatalf("the refused version started %+v, want nothing", starts)
-	}
+	t.Run("a version that runs step 2 as the tester starts the tester", func(t *testing.T) {
+		t.Parallel()
+		pool, engine, root, refused := refusedAtChecker(t)
 
-	defined := ownersPlan(t, root.Key, root.Generation, 3, checked)
-	defined.Plan.Roles = []plan.PlanRole{{Name: "checker", Type: plan.TypeTesting, Prompt: "# Checker\n\nCheck the change."}}
-	mustTake(t, "the version that defines the checker", apply(planID(root.Key, root.Generation, 3), defined))
+		mustTake(t, "the version that runs step 2 as the tester", applyFacts(t, pool, engine)(planID(root.Key, root.Generation, 2),
+			ownersPlan(t, root.Key, root.Generation, 2, givenTask(t, "Build the widget, then check it.", "implementer", "tester"))))
 
-	assertRefusedStartHandedBack(t, pool, engine, root.Key, refused, root.Generation)
+		if starts := roleStartsOf(t, pool, root.Key, "checker"); len(starts) != 0 {
+			t.Fatalf("the version that runs step 2 as the tester started the checker %+v, want none: the step is the tester's now", starts)
+		}
+		if starts := roleStartsOf(t, pool, root.Key, claim.RoleTester); len(starts) != 1 || starts[0].PlanTask != "a" || starts[0].OwedEffect != refused.Episode {
+			t.Fatalf("the tester's starts of %s = %+v, want one, of task a, on the refused start's obligation %+v", root.Key, starts, refused)
+		}
+		assertTask(t, tasksOf(t, pool, engine, root.Key), "a", record.TaskRunning, stepPlace(2))
+	})
+	t.Run("a version that defines the checker starts the checker", func(t *testing.T) {
+		t.Parallel()
+		pool, engine, root, refused := refusedAtChecker(t)
+
+		defined := ownersPlan(t, root.Key, root.Generation, 2, checked)
+		defined.Plan.Roles = []plan.PlanRole{{Name: "checker", Type: plan.TypeTesting, Prompt: "# Checker\n\nCheck the change."}}
+		mustTake(t, "the version that defines the checker", applyFacts(t, pool, engine)(planID(root.Key, root.Generation, 2), defined))
+
+		assertRefusedStartHandedBack(t, pool, engine, root.Key, refused, root.Generation)
+	})
 }
 
 // A boot under a deployment that still does not define the role of a step whose start the engine

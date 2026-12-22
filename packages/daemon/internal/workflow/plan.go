@@ -34,7 +34,8 @@ func PlanID(issue string, generation uint64) string {
 // neither. It holds each task of the plan, with its steps in order, each a role or `role:key`
 // (plan.Step.String), and the tasks it needs, each by the id register_plan resolved
 // (record.PlanTask.Needs), [] where it needs none: the one record of the needs that Dispatch
-// serves, which refuses a need naming a task the node does not hold. The node is written at the
+// serves, which refuses a need naming a task the node does not hold. A task a later version
+// revised names the run place of each step (stepPlaces). The node is written at the
 // start of work and again, whole, at each later version Legion takes. Both read every task's walk
 // with its plan rows. A run with no plan rows has the default task of record.TodaysSteps.
 func planNode(issue record.Issue, walks []Walk, stored *record.StoredPlan) record.PlanRecord {
@@ -54,7 +55,7 @@ func planNode(issue record.Issue, walks []Walk, stored *record.StoredPlan) recor
 	node.Tasks = make([]record.PlanRecordTask, len(walks))
 	for i, w := range walks {
 		needs := append([]string{}, w.Needs...)
-		node.Tasks[i] = record.PlanRecordTask{ID: w.Task, Steps: plan.Words(record.NamedSteps(w.Steps)), Needs: &needs}
+		node.Tasks[i] = record.PlanRecordTask{ID: w.Task, Steps: plan.Words(record.NamedSteps(w.Steps)), Needs: &needs, StepPlaces: stepPlaces(w.Steps)}
 		if attesterLists != nil {
 			attesterLists[i] = attestersByTask[w.Task]
 			if attesterLists[i] == nil {
@@ -64,6 +65,22 @@ func planNode(issue record.Issue, walks []Walk, stored *record.StoredPlan) recor
 		}
 	}
 	return node
+}
+
+// stepPlaces is the run place of each of steps in order (record.PlanStep.RunPlace), which Dispatch
+// reads a step's attempts by, and nil where each is its position, as for every step no later
+// version moved, so a node of such a task writes no list and reads as before.
+func stepPlaces(steps []record.PlanStep) []int {
+	places := make([]int, len(steps))
+	moved := false
+	for i, step := range steps {
+		places[i] = step.RunPlace()
+		moved = moved || places[i] != step.Position
+	}
+	if !moved {
+		return nil
+	}
+	return places
 }
 
 func (e *Engine) passOverPlans(ctx context.Context, tx pgx.Tx, issue string, passed []record.PlanVersion) error {

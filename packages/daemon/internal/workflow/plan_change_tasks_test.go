@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -417,20 +418,22 @@ func TestAVersionThatMovesTheMergeAwayFromARunningTaskIsRefused(t *testing.T) {
 	})
 }
 
-func TestAVersionThatMovesTheBaseOfAStartedTaskIsRefused(t *testing.T) {
+func TestAVersionThatMovesTheBaseOfAHeldTaskIsTaken(t *testing.T) {
 	t.Parallel()
 	t.Run(string(record.TaskHeld), func(t *testing.T) { planBaseChange(t, record.TaskHeld) })
 }
 
-func TestAVersionMovesTheBaseOfAWaitingTaskAndNotOfAStartedOne(t *testing.T) {
+func TestAVersionMovesTheBaseOfAWaitingOrRunningTask(t *testing.T) {
 	t.Parallel()
 	planBaseChange(t, record.TaskWaiting)
 	planBaseChange(t, record.TaskRunning)
 }
 
-// Removing the only task that needs c makes c the merging task. Its base
-// moves from its join branch to main, even though its own block is unchanged. c's own tester
-// attests its work, so removing d, whose tester attested it too, leaves it attested.
+// Removing the only task that needs c makes c the merging task. Its base in the plan moves from
+// its join branch to main, even though its own block is unchanged, and the version is taken in
+// every state of c: a started c, running or held, goes on in its state at its step on the branch it
+// was given, since a later version changes a started task without stopping its attempt. c's own
+// tester attests its work, so removing d, whose tester attested it too, leaves it attested.
 func planBaseChange(t *testing.T, state record.TaskState) {
 	t.Helper()
 	pool := migratedPool(t)
@@ -445,31 +448,30 @@ func planBaseChange(t *testing.T, state record.TaskState) {
 		planTask{id: "b", steps: []string{"tester:b"}, agents: []claim.Agent{"test-b"}, state: record.TaskDone, place: stepPlace(1)},
 		planTask{id: "c", steps: []string{"implementer:c", "tester:c"}, agents: []claim.Agent{"impl-c", "impl-c"}, needs: []string{"a", "b"}, state: state, place: place},
 		planTask{id: "d", steps: []string{"tester:d"}, agents: []claim.Agent{"test-d"}, needs: []string{"c"}, state: record.TaskWaiting})
+	var branch string
 	if state.RunningOrHeld() {
-		seedRecord(t, pool, func(tx pgx.Tx) error {
-			_, err := record.NewStore().AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, record.NewStore(), root.Key, root.Generation, "c"))
+		seedRecord(t, pool, func(tx pgx.Tx) (err error) {
+			branch, err = record.NewStore().AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, record.NewStore(), root.Key, root.Generation, "c"))
 			return err
 		})
 	}
-	result := applyFacts(t, pool, engine)("new-base", laterVersion(t, root.Key, root.Generation, 2,
+	mustTake(t, fmt.Sprintf("the new base of the %s task", state), applyFacts(t, pool, engine)("new-base", laterVersion(t, root.Key, root.Generation, 2,
 		keyed(t, "a", "", []string{"reviewer:a"}),
 		keyed(t, "b", "", []string{"tester:b"}),
-		keyed(t, "c", "", []string{"implementer:c", "tester:c"}, "a", "b")))
-	_, kept := tasksOf(t, pool, engine, root.Key)["d"]
-	if state == record.TaskWaiting {
-		mustTake(t, "new base of the waiting task", result)
-		if kept {
-			t.Error("accepted plan kept removed task d")
-		}
-		stored := planStandingOf(t, pool, engine, root.Key, root.Generation).plan
-		if base, err := stored.BaseOf(root, "c"); err != nil || base != "main" {
-			t.Errorf("base of task c = %q (error: %v), want main", base, err)
-		}
-		return
+		keyed(t, "c", "", []string{"implementer:c", "tester:c"}, "a", "b"))))
+	tasks := tasksOf(t, pool, engine, root.Key)
+	if _, kept := tasks["d"]; kept {
+		t.Error("accepted plan kept removed task d")
 	}
-	want := "task c has started on the base legion/LEGION-208.c.join, and this version would base it on main"
-	if result.Refusal == nil || !strings.Contains(result.Refusal.Message, want) || !kept {
-		t.Fatalf("the version returned refusal %+v, kept d = %t; want %q and the original plan", result.Refusal, kept, want)
+	if state.RunningOrHeld() {
+		assertTask(t, tasks, "c", state, place)
+		if got := tasks["c"].Branch; got != branch {
+			t.Errorf("task c after the version is on the branch %q, want the branch it was given, %q", got, branch)
+		}
+	}
+	stored := planStandingOf(t, pool, engine, root.Key, root.Generation).plan
+	if base, err := stored.BaseOf(root, "c"); err != nil || base != "main" {
+		t.Errorf("base of task c = %q (error: %v), want main", base, err)
 	}
 }
 

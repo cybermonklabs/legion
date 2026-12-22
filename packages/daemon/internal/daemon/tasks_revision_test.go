@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -18,7 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -503,170 +501,6 @@ func TestRegisterPlanRevisionSurvivesBacklogPauseAndTodo(t *testing.T) {
 	if !strings.Contains(resumed.text, revisedText) || resumed.place != 3 || sibling.place != 2 ||
 		r.took("a", phase.Planning) != 1 || r.took("a", phase.Implementing) != 1 {
 		t.Fatalf("todo did not resume both tasks where they paused: resumed %v", r.walkedLines())
-	}
-}
-
-func TestARunningTaskFailingANewRefusalIsRefusedWithTheFixNamed(t *testing.T) {
-	t.Parallel()
-	const changedText = "Apply the revision without restarting the current review."
-	for _, tc := range []struct {
-		name, invalid, reason string
-	}{
-		{
-			name:    "attester shares the implementation key",
-			invalid: mergingRevisionPlan("implementer:writer", "reviewer:writer"),
-			reason:  "Use a different key or leave the key empty.",
-		},
-		{
-			name:    "merging task lacks a final owner acceptance",
-			invalid: planOf("implementer:writer", "reviewer:after"),
-			reason:  "its last step must be acceptance:owner.",
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			r := newTasksRig(t, false)
-			artifact := startRevisionPlan(t, r, mergingRevisionPlan("implementer:writer", "reviewer:before"))
-			implementer, work := revisionPrompt(r, "a", phase.Implementing)
-			r.implement(implementer, work)
-			reviewer, review := revisionPrompt(r, "a", phase.Reviewing)
-			active := revisionRun(t, r, "a", claim.RoleReviewer)
-			changeText := func(markdown string) string {
-				return strings.Replace(markdown, "Make the change the issue asks for.", changedText, 1)
-			}
-			status, body := giveRevision(t, r, artifact, changeText(tc.invalid), 2)
-			var refusal api.PlanRefusal
-			if err := json.Unmarshal([]byte(body), &refusal); err != nil || status != http.StatusConflict ||
-				refusal.Code != "PLAN_REFUSED" || !slices.ContainsFunc(refusal.Reasons, func(reason api.PlanReason) bool {
-				return reason.Task == "a" && strings.Contains(reason.Reason, tc.reason)
-			}) {
-				t.Fatalf("invalid revision answered %d %s, want 409 PLAN_REFUSED naming A and %q", status, body, tc.reason)
-			}
-			var selected int
-			if err := r.st.Pool().QueryRow(t.Context(), `select max(version) from issue_plans where issue = $1 and generation = $2`,
-				r.key, active.Ref.Generation()).Scan(&selected); err != nil || selected != 1 {
-				t.Fatalf("after refusal, selected plan version = %d, %v; want unchanged version 1", selected, err)
-			}
-			assertRevisionKeepsRun(t, r, active, reviewer)
-
-			// Dispatch versions are immutable, so give the same change with the fix
-			// as the next document version.
-			takeRevision(t, r, artifact, changeText(mergingRevisionPlan("implementer:writer", "reviewer:after")), 3)
-			assertRevisionKeepsRun(t, r, active, reviewer)
-			r.requestChanges(reviewer, review)
-			implementer, work = revisionPrompt(r, "a", phase.Implementing)
-			r.implement(implementer, work)
-			next, retry := revisionPrompt(r, "a", phase.Reviewing)
-			if next.token == reviewer.token || !strings.Contains(retry.text, changedText) {
-				t.Fatalf("the next review ran on %s with task %q, want the new agent and text", next.token, retry.text)
-			}
-		})
-	}
-}
-
-func TestALaterVersionKeepsALegacyDoneTaskWithoutOwnerAcceptance(t *testing.T) {
-	t.Parallel()
-	r := newTasksRig(t, false)
-	legacy := tasksPlan{
-		order: []string{"a", "b", "z"},
-		needs: map[string][]string{"z": {"b"}},
-		steps: map[string]string{
-			"a": "implementer reviewer",
-			"b": "implementer reviewer",
-			"z": "tester acceptance:owner",
-		},
-	}
-	first := strings.Replace(r.planText(legacy), "{#a ", `{#a merges="true" `, 1)
-	artifact := r.document("plan.md", first)
-	generation := readIssue(t, r.st.Pool(), r.key).Generation
-	owner := r.worker(claim.RoleArchitect).token
-	records := record.NewStore()
-	version := record.PlanVersion{Issue: r.key, Generation: generation, Version: 1, ArtifactID: artifact,
-		Source: record.PlanSourceOwner, GivenBy: owner, GivenAt: time.Now()}
-	tasks := make([]record.PlanTask, 0, len(legacy.order))
-	var steps []record.PlanStep
-	for _, id := range legacy.order {
-		task := record.PlanTask{Issue: r.key, Generation: generation, Task: id, PlanVersion: 1,
-			BlockText: fmt.Sprintf("Write %s.txt, the work of task %s.", id, id),
-			Needs:     legacy.needs[id], State: record.TaskWaiting}
-		if id == "a" {
-			task.State, task.Place, task.Merges = record.TaskDone, record.TaskPlace{Kind: record.PlaceMerge}, true
-		}
-		tasks = append(tasks, task)
-		line, err := stepplan.ParseSteps(legacy.steps[id])
-		if err != nil {
-			t.Fatal(err)
-		}
-		for i, step := range line {
-			steps = append(steps, record.PlanStep{Issue: r.key, Generation: generation, Task: id,
-				Position: i + 1, Role: step.Role, Type: record.BuiltinDeployment.Roles[step.Role].Type, AgentKey: step.Key})
-		}
-	}
-	// A finished under the earlier release. Loading its selected rows does not ask
-	// today's registration route to take a new plan that omits owner acceptance.
-	if err := store.Transact(t.Context(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutPlan(ctx, tx, version, tasks, record.NameAgents(nil, nil, nil, steps)); err != nil {
-			return err
-		}
-		stored, err := records.Plan(ctx, tx, r.key, generation)
-		if err != nil {
-			return err
-		}
-		a, found := stored.TaskOf("a")
-		if !found {
-			return fmt.Errorf("the legacy plan did not store finished task A")
-		}
-		_, err = records.AssignTaskBranch(ctx, tx, a.ID)
-		return err
-	}); err != nil {
-		t.Fatalf("seed the legacy plan: %v", err)
-	}
-	r.openGate(phase.Implementing)
-	worker, _ := revisionPrompt(r, "b", phase.Implementing)
-	active := revisionRun(t, r, "b", claim.RoleImplementer)
-	readPlan := func() *record.StoredPlan {
-		t.Helper()
-		stored, err := store.ReadOnly(t.Context(), r.st.Pool(), "read the selected legacy plan", func(ctx context.Context, tx pgx.Tx) (*record.StoredPlan, error) {
-			return records.Plan(ctx, tx, r.key, generation)
-		})
-		if err != nil || stored == nil {
-			t.Fatalf("read the selected legacy plan: %v", err)
-		}
-		return stored
-	}
-	before := readPlan()
-	a, ok := before.TaskOf("a")
-	if !ok || a.State != record.TaskDone || !a.Merges || !slices.Equal(stepplan.Words(record.NamedSteps(before.Steps["a"])), []string{"implementer", "reviewer"}) {
-		t.Fatalf("legacy fixture must hold a done merging task without acceptance: task %+v, steps %+v", a, before.Steps["a"])
-	}
-
-	const revised = "Continue B using the revised task text."
-	second := strings.Replace(first, "Write b.txt, the work of task b.", revised, 1)
-	takeRevision(t, r, artifact, second, 2)
-	after := readPlan()
-	b, ok := after.TaskOf("b")
-	if after.Version.Version != 2 || !ok || b.BlockText != revised {
-		t.Fatalf("the revision did not select version 2 and B's new text: version %+v, task %+v", after.Version, b)
-	}
-	kept, ok := after.TaskOf("a")
-	if !ok || kept.State != record.TaskDone || kept.Place != a.Place || kept.Branch != a.Branch ||
-		kept.BlockText != a.BlockText || !kept.Merges || !slices.Equal(after.Steps["a"], before.Steps["a"]) {
-		t.Fatalf("carrying the done task changed it: before %+v, after %+v, steps %+v", a, kept, after.Steps["a"])
-	}
-	assertRevisionKeepsRun(t, r, active, worker)
-
-	// Even adding the now-required acceptance step is an edit to a done task.
-	third := strings.Replace(second, `#a merges="true" steps="implementer reviewer"`,
-		`#a merges="true" steps="implementer reviewer acceptance:owner"`, 1)
-	if third == second {
-		t.Fatal("the control did not change the done task")
-	}
-	status, body := giveRevision(t, r, artifact, third, 3)
-	var refusal api.Failure
-	if err := json.Unmarshal([]byte(body), &refusal); err != nil || status != http.StatusConflict || refusal.Code != "TASK_DONE" {
-		t.Fatalf("editing the done task answered %d %s, want 409 TASK_DONE", status, body)
-	}
-	if selected := readPlan().Version.Version; selected != 2 {
-		t.Fatalf("the refused edit selected version %d, want to keep version 2", selected)
 	}
 }
 

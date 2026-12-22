@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"context"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -268,18 +267,20 @@ func TestAFailedClaimOfThePlansOneTaskHoldsItsTaskAndNamesIt(t *testing.T) {
 }
 
 // A later version of the plan of an issue held at the release by a failed claim counts its
-// held task as one that runs: LEGION-208, of one task, `implementer tester reviewer`, held
+// held task as one that started: LEGION-208, of one task, `implementer tester reviewer`, held
 // from testing, its task at its tester's step held as the upgrade leaves the running task of an
 // issue held then (store migration 20261204000100_task_held: held, with the issue's hold reason,
 // none for a failed claim; seeded through seedAt's hold, holdFrom, over the plan the test writes
-// first). A version that changes the task's steps is refused, naming the task, and writes nothing.
-// The owner's retry then releases the hold, and the task goes on at its step, the tester started
-// again.
+// first). A version that puts a reviewer's step before the tester's and drops the last reviewer's
+// is taken, as any change of a started task's steps is: the task is of the version and stays held
+// at the tester's step, now step 3, which keeps its run place, 2, so the attempt held there stays
+// its own. The owner's retry then releases the hold, and the task goes on at the tester's step, the
+// tester started again.
 //
-// The fault it catches is a held task read as one that does not run, whose steps a version may
-// change (its control: compareVersion refusing a change of a running task alone, under which Legion
-// takes the version).
-func TestAVersionThatChangesTheTaskOfAnIssueHeldAtTheReleaseIsRefusedAsBefore(t *testing.T) {
+// The fault it catches is a held task read as one that did not start, whose steps a version
+// writes anew (its control: compareVersion's check of a started task leaving out held, under which
+// the task stays at step 2, now the new reviewer's, and the tester's step takes the run place 3).
+func TestAVersionThatChangesTheTaskOfAnIssueHeldAtTheReleaseKeepsItHeldAtItsStep(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
@@ -287,17 +288,18 @@ func TestAVersionThatChangesTheTaskOfAnIssueHeldAtTheReleaseIsRefusedAsBefore(t 
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester", "reviewer")
 	holdFrom(t, pool, root.Key, phase.Testing)
 	apply := applyFacts(t, pool, engine)
-	steps := taskOf(t, pool, engine, root.Key)
 
-	result := apply("plan:LEGION-208:1:plan-artifact:3", laterVersion(t, root.Key, root.Generation, 3,
-		givenTask(t, "Build the widget.", "implementer", "reviewer")))
+	mustTake(t, "a version that changes the steps of held task a", apply("plan:LEGION-208:1:plan-artifact:3", laterVersion(t, root.Key, root.Generation, 3,
+		givenTask(t, "Build the widget.", "implementer", "reviewer", "tester"))))
 
-	if want := runningRefusal(); !reflect.DeepEqual(result.Refusal, want) {
-		t.Fatalf("a version that changes the steps of held task a = %+v, want %+v: a held task is changed only in its text", result.Refusal, want)
+	assertHeld(t, tasksOf(t, pool, engine, root.Key), "a", stepPlace(3), "")
+	if task := taskOf(t, pool, engine, root.Key); task.PlanVersion != 3 {
+		t.Fatalf("task a after the version is of version %d, want 3", task.PlanVersion)
 	}
-	assertHeld(t, tasksOf(t, pool, engine, root.Key), "a", stepPlace(2), "")
-	if task := taskOf(t, pool, engine, root.Key); task.PlanVersion != steps.PlanVersion {
-		t.Fatalf("task a after the refused version is of version %d, want %d: the refusal writes nothing", task.PlanVersion, steps.PlanVersion)
+	revised := planStandingOf(t, pool, engine, root.Key, root.Generation).plan
+	if got, steps := stepsOfTask(revised, "a"), revised.Steps["a"]; !slices.Equal(got, []string{"implementer/implementation", "reviewer/review", "tester/testing"}) ||
+		steps[2].RunPlace() != 2 {
+		t.Fatalf("the steps of a after the version = %v (%+v), want the version's, the tester's at step 3 keeping its run place 2", got, steps)
 	}
 
 	mustTake(t, "the owner's retry", apply("retry", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision}))
@@ -305,7 +307,7 @@ func TestAVersionThatChangesTheTaskOfAnIssueHeldAtTheReleaseIsRefusedAsBefore(t 
 	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Testing || issue.Hold != nil {
 		t.Fatalf("%s after the retry stands in %s (hold %+v), want testing with no hold", root.Key, issue.Phase, issue.Hold)
 	}
-	assertRuns(t, tasksOf(t, pool, engine, root.Key), "a", stepPlace(2))
+	assertRuns(t, tasksOf(t, pool, engine, root.Key), "a", stepPlace(3))
 	if starts := startsIn(t, pool, root.Key, claim.RoleTester, phase.Testing); len(starts) != 1 || !starts[0].ResendEntry {
 		t.Fatalf("the tester's starts of %s in testing = %+v, want the retry's one", root.Key, starts)
 	}

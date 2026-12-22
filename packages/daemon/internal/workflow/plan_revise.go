@@ -32,10 +32,11 @@ type revision struct {
 // with an old one takes that step's run place, so its open attempt and its earlier runs stay its
 // own, and the next attempt of it follows the new definition. Each added step takes a place above
 // every place the task's steps hold or its runs used, in any generation. The task stands at the new
-// position of the step it stands at. Where the version removes the step the task runs, the task
-// stands at the next new step after it, and the removal is marked so the open run ends. A version
-// that removes the last step of a running task while that step runs is refused: no step is left
-// for the task to stand at.
+// position of the step it stands at. Where the version removes the step the task stands at, the
+// task stands at the next new step after it, and for a running task the removal is marked so the
+// open run ends; a held or passed task whose last step the version removes stands at its new last
+// step. A version that removes the last step of a running task while that step runs is refused:
+// no step is left for the task to stand at.
 func (e *Engine) reviseTask(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, stored *record.StoredPlan, task record.PlanTask) (revision, bool, *plan.Refusal, error) {
 	at := slices.IndexFunc(fact.Plan.Tasks, func(t plan.Task) bool { return t.ID == task.Task })
 	next := planSteps(plan.RolesOf(fact.Plan, e.cfg.Deployment), fact.Issue, fact.Generation, task.Task, plan.StepsOf(fact.Plan.Tasks[at], e.cfg.DefaultSteps))
@@ -94,6 +95,10 @@ func (e *Engine) reviseTask(ctx context.Context, tx pgx.Tx, fact intake.PlanGive
 			rev.at = record.TaskPlace{Kind: record.PlaceStep, Position: next[pair.Next].Position}
 			pending = false
 		}
+	}
+	if pending && !running && len(next) > 0 {
+		rev.at = record.TaskPlace{Kind: record.PlaceStep, Position: next[len(next)-1].Position}
+		pending = false
 	}
 	if pending {
 		return revision{}, false, &plan.Refusal{Task: task.Task, Reason: fmt.Sprintf(

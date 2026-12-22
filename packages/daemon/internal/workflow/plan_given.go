@@ -128,11 +128,11 @@ type givenVersion struct {
 	warned     []plan.Refusal
 }
 
-// retextsAlone says whether the version changes nothing of the plan in force but the text of its
-// running tasks: a plan is in force, the version changes, adds and removes no other task, and it
-// changes the text of at least one running task.
+// retextsAlone says whether the version changes nothing of the plan in force but its started tasks
+// beside their steps: a plan is in force, the version changes, adds and removes no other task,
+// revises the steps of none (revised), and changes at least one started task.
 func (g givenVersion) retextsAlone() bool {
-	return g.stored != nil && len(g.changed) == 0 && len(g.textOnly) > 0
+	return g.stored != nil && len(g.changed) == 0 && len(g.revised) == 0 && len(g.textOnly) > 0
 }
 
 // retakesDefault says whether the version is the version in force (taken) as an issue whose group
@@ -501,8 +501,7 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.Plan
 // and give the merge to a task that started on none of that. A task that waits, and a stopped
 // task that starts again, start on whatever the plan in force gives them then (startReady,
 // startAtFirstStep), so a version that moves the merge away from one of those is taken. None where
-// refused, the reasons compareVersion gives already, names that task (a change of it beyond its
-// text, plan.RunningChange), so no task is named twice.
+// refused, the reasons compareVersion gives already, names that task, so no task is named twice.
 func mergeMovedFromRunning(stored *record.StoredPlan, next plan.Plan, refused []plan.Refusal) []plan.Refusal {
 	merging, ok := stored.MergingTask()
 	if !ok || slices.ContainsFunc(refused, func(reason plan.Refusal) bool { return reason.Task == merging }) {

@@ -316,6 +316,12 @@ Unmerged work that the record still attributes to the task from an earlier run a
 A later version that removes such a task is refused with `PLAN_REFUSED` whatever the task's state,
 but done or left, with a reason that names the task and its work: removing that work needs a
 recorded disposition of it, which this release cannot take, so keep the task in the plan.
+A later version may change a task that started: its steps, needs, merge or text.
+Legion pairs the task's old and new steps by role and key.
+A paired step keeps its attempts: the attempt that runs goes on with its agent, session and role, and the next attempt of that step follows the new definition.
+A step the version adds runs when the task reaches it.
+If the version removes the step that runs, Legion ends that attempt, tells its agent once, and starts the task's next new step; a later report of the ended attempt is refused.
+Legion refuses a version that removes the last step of a running task while that step runs, since the task would have no step to stand at.
 A plan that waits for a parked child to restart or for another tree to release it is judged against the work that run would carry.
 Giving the same waiting version again as a different owner does not bypass the check.
 Set `default_steps` only once every daemon that reads the file runs a release that knows it: an

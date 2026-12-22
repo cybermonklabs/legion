@@ -81,9 +81,11 @@ func drawTasks(draw *rand.Rand) []drawnTask {
 
 // drawVersion draws a later version over tasks: a new task n is added or not, z needs every task
 // the version holds but itself, and each other task is kept as it is, given new text, given new
-// steps, or removed. A version refused for a change of a running, passed or done task shows nothing
-// of a removal, so those are mostly kept or given new text, and a waiting or stopped task, whose
-// removal only the work check refuses, is removed half the time.
+// steps, or removed. A version refused for a change of a done task shows nothing of a removal, so a
+// done task is kept. A passed task, which stands at its last step, is not given new steps: a
+// version that drops that step is refused whatever the task's work (reviseTask), which this
+// property does not judge. A waiting or stopped task, whose removal only the work check refuses, is
+// removed half the time.
 func drawVersion(t *testing.T, draw *rand.Rand, tasks []drawnTask) []plan.Task {
 	t.Helper()
 	var blocks []plan.Task
@@ -99,7 +101,7 @@ func drawVersion(t *testing.T, draw *rand.Rand, tasks []drawnTask) []plan.Task {
 			}
 		case record.TaskDone:
 			change = 0
-		default:
+		case record.TaskPassed:
 			if change == 2 {
 				change = 1
 			}
@@ -212,8 +214,8 @@ func versionOverWork(t *testing.T, draw *rand.Rand) {
 		if after := planStandingOf(t, pool, engine, root.Key, root.Generation); !reflect.DeepEqual(after, before) {
 			t.Fatalf("the refused version changed the issue or its plan:\n before %+v (issue %+v)\n after  %+v (issue %+v)", before, before.issue, after, after.issue)
 		}
-		// A task the draw gave no work is named only where it passed, by the refusal of a change of
-		// a task that stands at its place (plan.RunningTaskChanged): a running task is drawn with work.
+		// A task the draw gave no work is named only where it passed and the version removes it
+		// (removalRefusal, plan.RunningTaskChanged): a running task is drawn with work.
 		for _, reason := range result.Refusal.Reasons {
 			for _, task := range tasks {
 				if reason.Task == task.id && !task.worked() && (task.state != record.TaskPassed || reason != plan.RunningTaskChanged(task.id)) {

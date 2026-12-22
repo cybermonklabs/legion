@@ -325,16 +325,11 @@ func TestAPlanGivenIsStoredWhereItsTaskHasNotStarted(t *testing.T) {
 	})
 }
 
-// runningRefusal is the refusal of a version that removes task a while it runs, or changes its
-// steps.
-func runningRefusal() *intake.Refusal {
-	return intake.PlanRefused([]plan.Refusal{plan.RunningTaskChanged("a")})
-}
-
 // A later version can revise the future steps of a running task. A version that leaves
 // its task block as it is and changes only the prose outside the task and role blocks
 // also takes effect without interrupting the attempt.
-// Versions at or below the one in force and versions of another document are refused.
+// Versions at or below the one in force and versions of another document are refused; a give
+// again of version 2, which was taken under the same id, keeps the mark its take wrote.
 // A version given while a is stopped that leaves its block as it is
 // is taken and a stays stopped; one with other steps is taken, and starts a again at its first
 // step on the new steps: the hold is cleared, the issue stands in that step's phase, its role is
@@ -375,18 +370,29 @@ func TestALaterVersionChangesAWaitingOrStoppedTask(t *testing.T) {
 		if !reflect.DeepEqual(kept.issue, revised.issue) || kept.outbox != revised.outbox+1 {
 			t.Fatalf("version 4 moved %s or queued %d outbox rows, want no move and one row, the plan node", key, kept.outbox-revised.outbox)
 		}
+		// Version 2 kept a's tester on its run place 2 and gave the reviewer's step, which it added,
+		// a new run place above every place a's steps held, so the node names each step's place.
 		node := record.PlanRecord{ID: PlanID(key, gen), Generation: gen, Source: record.PlanSourceOwner,
 			PlanDocument: &record.PlanDocument{ArtifactID: planArtifact, Version: 4},
-			Tasks:        []record.PlanRecordTask{{ID: "a", Steps: []string{"implementer", "reviewer", "tester"}, Needs: &[]string{}}}}
+			Tasks:        []record.PlanRecordTask{{ID: "a", Steps: []string{"implementer", "reviewer", "tester"}, Needs: &[]string{}, StepPlaces: []int{1, 4, 2}}}}
 		if nodes := planWrites(t, pool, key); len(nodes) == 0 || !reflect.DeepEqual(nodes[len(nodes)-1], node) {
 			t.Fatalf("the plan nodes of %s after version 4 = %+v, want the newest %+v", key, nodes, node)
 		}
 
-		// A retry of version 2 after a newer version was selected is stale.
+		// A retry of version 2 after a newer version was selected is stale. Its id was marked when
+		// version 2 was taken, and a refusal unmarks only an id its own transaction marked, so the
+		// mark stays.
 		id := planID(key, gen, 2)
-		assertPlanRefusal(t, pool, engine, key, gen, id, apply(id, ownersPlan(t, key, gen, 2, built)),
-			&intake.Refusal{Status: 409, Code: "PLAN_VERSION_OLD",
-				Message: "the plan in force of LEGION-208 is version 4, and Legion takes only a later version: version 2 changed nothing."}, kept)
+		stale := apply(id, ownersPlan(t, key, gen, 2, built))
+		if want := (&intake.Refusal{Status: 409, Code: "PLAN_VERSION_OLD",
+			Message: "the plan in force of LEGION-208 is version 4, and Legion takes only a later version: version 2 changed nothing."}); !reflect.DeepEqual(stale.Refusal, want) ||
+			!stale.Unspent || !processed(t, pool, id) {
+			t.Fatalf("version 2 given again after version 4 = %+v (refusal %+v, processed %v), want the refusal %+v, unspent, its id still marked from its take",
+				stale, stale.Refusal, processed(t, pool, id), want)
+		}
+		if after := planStandingOf(t, pool, engine, key, gen); !reflect.DeepEqual(after, kept) {
+			t.Fatalf("the stale version 2 changed %s:\n before %+v\n after  %+v", key, kept, after)
+		}
 		other := ownersPlan(t, key, gen, 5, built)
 		other.Plan.ArtifactID = "0b6a2d4e-9f1c-4c3a-8e5d-7a6b5c4d3e2f"
 		otherID := fmt.Sprintf("plan:%s:%d:%s:%d", key, gen, other.Plan.ArtifactID, 5)
@@ -484,7 +490,10 @@ func TestALaterVersionChangesAWaitingOrStoppedTask(t *testing.T) {
 // stop_task, which the route names by the same id (issue, generation, document, version): the
 // workflow judges every PlanGiven whatever its id's mark (intake's factApplies), so it is taken,
 // rather than answered as a duplicate that took nothing. The refusal leaves the id unmarked, which
-// only a release before reads.
+// only a release before reads. Version 2 gives a other steps, which a running task takes, and adds
+// b, which needs a: while a runs as the task that merges, that moves the merge away from it, and
+// the version is refused for that alone (intake.MergeMovedFromRunningTask). Once a is stopped, the
+// same version is taken: a starts again at its first step on version 2's steps, and b waits for it.
 func TestARefusedVersionIsTakenWhenGivenAgainAfterTheStop(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -494,10 +503,12 @@ func TestARefusedVersionIsTakenWhenGivenAgainAfterTheStop(t *testing.T) {
 	key, gen := root.Key, root.Generation
 	mustTake(t, "version 1", apply(planID(key, gen, 1), ownersPlan(t, key, gen, 1, givenTask(t, "Build the widget.", "implementer", "tester", "reviewer"))))
 	move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
-	id, version2 := planID(key, gen, 2), ownersPlan(t, key, gen, 2, givenTask(t, "Build the widget.", "implementer", "reviewer"))
+	id, version2 := planID(key, gen, 2), ownersPlan(t, key, gen, 2, givenTask(t, "Build the widget.", "implementer", "reviewer"),
+		keyed(t, "b", "", []string{"tester:b"}, "a"))
 
-	if result := apply(id, version2); !reflect.DeepEqual(result.Refusal, runningRefusal()) || processed(t, pool, id) {
-		t.Fatalf("version 2 while a runs = %+v (processed %v), want the running refusal, its id unmarked", result, processed(t, pool, id))
+	mergeMoved := intake.PlanRefused([]plan.Refusal{intake.MergeMovedFromRunningTask("a", []string{"b"})})
+	if result := apply(id, version2); !reflect.DeepEqual(result.Refusal, mergeMoved) || processed(t, pool, id) {
+		t.Fatalf("version 2 while a runs = %+v (processed %v), want the refusal %+v, its id unmarked", result, processed(t, pool, id), mergeMoved)
 	}
 	if result := apply("stop", ownersStop(t, root, "a")); result.Refusal != nil {
 		t.Fatalf("the owner's stop was refused: %+v", result.Refusal)
@@ -513,6 +524,7 @@ func TestARefusedVersionIsTakenWhenGivenAgainAfterTheStop(t *testing.T) {
 	if got := stepsOfTask(after.plan, "a"); !slices.Equal(got, []string{"implementer/implementation", "reviewer/review"}) {
 		t.Fatalf("the steps of a after version 2 = %v, want version 2's", got)
 	}
+	assertTask(t, tasksOf(t, pool, engine, key), "b", record.TaskWaiting, record.TaskPlace{})
 }
 
 // seedDefaultPlan writes the plan key's run holds at generation when its owner gave none: the

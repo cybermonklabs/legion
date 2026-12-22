@@ -21,7 +21,7 @@ func checkerAndCriticDeployment() plan.Deployment {
 // deployment (Config.Deployment): the project's default steps and an owner's plan each store a
 // role the deployment defines with its own type, as they store Legion's own roles. An engine whose
 // configuration names no deployment stores Legion's own roles with theirs. A role the plan defines
-// takes the plan's type (TestAPlansRoleIsStoredWithItsTypeAndAChangedRoleIsAChangedTask).
+// takes the plan's type (TestAPlansRoleIsStoredWithItsTypeAndAChangedRoleIsTakenWhileItsTaskRuns).
 func TestAStoredStepTakesTheTypeOfItsRoleInTheDeployment(t *testing.T) {
 	t.Parallel()
 	t.Run("the project's default steps", func(t *testing.T) {

@@ -15,11 +15,11 @@ import (
 // A role the owner's plan defines is kept with the version that defines it, and a step that names
 // it is stored with the role's type, the type the plan gives it. While the task whose step names
 // the role runs, a later version that gives the role as it was is taken, since the plan in force
-// is compared with its roles, and one that changes only that role's prompt changes the task, so it
-// is refused, naming the task, and the role as it was stays; after stop_task that version is
-// taken, and the role is kept as the new version gives it. So no agent that runs gets another
-// prompt.
-func TestAPlansRoleIsStoredWithItsTypeAndAChangedRoleIsAChangedTask(t *testing.T) {
+// is compared with its roles, and so is one that changes only that role's prompt: the task goes on
+// where it stood on its stored steps with its counts, and the role is kept as the new version gives
+// it, which the role's step, not started yet, reads at its start. After stop_task a version that
+// changes the prompt again is taken too, and the role is kept as that version gives it.
+func TestAPlansRoleIsStoredWithItsTypeAndAChangedRoleIsTakenWhileItsTaskRuns(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
@@ -58,16 +58,23 @@ func TestAPlansRoleIsStoredWithItsTypeAndAChangedRoleIsAChangedTask(t *testing.T
 	if want := prober(2, "Probe."); !reflect.DeepEqual(kept.plan.Roles, want) {
 		t.Fatalf("the roles of version 2 = %+v, want %+v", kept.plan.Roles, want)
 	}
-	id := planID(key, gen, 3)
-	assertPlanRefusal(t, pool, engine, key, gen, id, apply(id, withProber(3, "Probe again.")), runningRefusal(), kept)
+	mustTake(t, "version 3, the prober's prompt changed while a runs", apply(planID(key, gen, 3), withProber(3, "Probe again.")))
+	changed := planStandingOf(t, pool, engine, key, gen)
+	if task, was := changed.task(t), kept.task(t); task.State != record.TaskRunning || task.Place != was.Place ||
+		!sameReturnCounts(task.Counts, was.Counts) || !reflect.DeepEqual(changed.plan.Steps, kept.plan.Steps) {
+		t.Fatalf("task a after version 3 = %+v, want it running at %+v on its steps with its counts", task, was.Place)
+	}
+	if want := prober(3, "Probe again."); !reflect.DeepEqual(changed.plan.Roles, want) {
+		t.Fatalf("the roles of version 3 = %+v, want %+v", changed.plan.Roles, want)
+	}
 
 	if result := apply("stop", ownersStop(t, root, "a")); result.Refusal != nil {
 		t.Fatalf("the owner's stop was refused: %+v", result.Refusal)
 	}
-	mustTake(t, "version 3 after the stop", apply(id, withProber(3, "Probe again.")))
+	mustTake(t, "version 4 after the stop", apply(planID(key, gen, 4), withProber(4, "Probe once more.")))
 	after := planStandingOf(t, pool, engine, key, gen)
-	if want := prober(3, "Probe again."); !reflect.DeepEqual(after.plan.Roles, want) {
-		t.Fatalf("the roles of version 3 = %+v, want %+v", after.plan.Roles, want)
+	if want := prober(4, "Probe once more."); !reflect.DeepEqual(after.plan.Roles, want) {
+		t.Fatalf("the roles of version 4 = %+v, want %+v", after.plan.Roles, want)
 	}
 }
 
