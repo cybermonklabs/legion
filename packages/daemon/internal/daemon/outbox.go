@@ -3368,7 +3368,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 				"task", payload.OwnerStep.Task, "place", payload.OwnerStep.Place, "starts", payload.OwnerStep.Starts)
 			return nil
 		}
-		if payload.Reason, err = withTextInForce(ctx, r.pool, r.records, row.Issue, issue.Generation, issue.Generation, payload.OwnerStep.Task, payload.Reason); err != nil {
+		if payload.Reason, err = withTextInForce(ctx, r.pool, r.records, row.Issue, issue.Generation, issue.Generation, payload.OwnerStep.Task, payload.Reason, nil); err != nil {
 			return fmt.Errorf("read the text of the task of %s's owner-step: %w", row.Issue, err)
 		}
 	}
@@ -3387,7 +3387,21 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	if err != nil {
 		return err
 	}
-	if stoppedWithTree(tree.root.Lingers(), held) {
+	lingers := tree.root.Lingers()
+	stopped := stoppedWithTree(lingers, held)
+	if lingers && !stopped && held.ProjectReleased() {
+		// A released architect may still own its role without a live session. Only a
+		// boot start, such as for an open retrospective, can make it hear this notice.
+		until, starts, err := r.bootStartComing(ctx, held)
+		if err != nil {
+			return err
+		}
+		if starts {
+			return fmt.Errorf("%w: %w", errNoticeWaits, bootStartWait("a notice of "+row.Issue, held, until))
+		}
+		stopped = true
+	}
+	if stopped {
 		if err := r.parkDecision(ctx, row.Issue, tree.root.Key, payload, key, row.ID); err != nil {
 			return err
 		}
