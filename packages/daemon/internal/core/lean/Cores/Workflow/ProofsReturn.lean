@@ -981,23 +981,26 @@ def afterFailureTells (st : Stepping) (ti : Nat) : Stepping :=
 /-- The step keeps the input writes even when its own work also failed. -/
 theorem returnAttested_step (st : Stepping) (ti : Nat) (carried : Handoff) :
     let t := st.s.tasks.getD ti default
-    let (step, ok) := stepAt t t.«at»
-    let row := rowAt st.s.rows t.id t.«at» step.role
+    let step := stepAt t t.«at»
+    let row := rowAt st.s.rows t.id t.«at» step.1.role
     returnAttested st ti carried =
-      if !ok || (failedFor st ti).length == 0 then (false, st)
+      if !step.2 then (false, st)
+      else if (failedFor st ti).length == 0 then (false, st)
       else (!ownFailure st ti,
         if aTaskVerifies st.s.tasks then holdInputs (afterFailureTells st ti) (failedExternalFor st ti)
         else returnInputs (afterFailureTells st ti) (failedExternalFor st ti)
           { (default : FailedInput) with task := t.id, place := t.«at», reviewHead := row.decision.head, reviewBody := row.decision.body } carried) := by
   unfold returnAttested afterFailureTells failedTells waitingAfterFailure failedExternalFor ownFailure failedFor
   dsimp only [Id.run, pure, bind]
-  rcases hs : stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at» with ⟨step, ok⟩
-  cases ok
-  · simp [hs]
-  · simp only [hs, Bool.not_true, Bool.false_or, Bool.false_eq_true, ↓reduceIte]
+  let t := st.s.tasks.getD ti default
+  by_cases hok : (stepAt t t.«at»).2 = true
+  · simp only [show (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).2 = true from hok,
+      Bool.not_true, Bool.false_eq_true, ↓reduceIte]
     split
     · rfl
     · split <;> rfl
+  · simp only [show (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).2 = false from
+      Bool.of_not_eq_true hok, Bool.not_false, ↓reduceIte]
 
 theorem returnAttested_of_failed (st : Stepping) (ti : Nat) (c : Handoff) (hf : failedFor st ti ≠ []) :
     let t := st.s.tasks.getD ti default
@@ -1010,11 +1013,7 @@ theorem returnAttested_of_failed (st : Stepping) (ti : Nat) (c : Handoff) (hf : 
   have hok := (failedFor_ready hf).2
   have hn : ((failedFor st ti).length == 0) = false := by simpa using hf
   have hs := returnAttested_step st ti c
-  cases he : stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at» with
-  | mk step ok =>
-    simp only [he] at hok
-    subst ok
-    simpa only [he, hn, Bool.not_true, Bool.false_or, Bool.false_eq_true, ↓reduceIte] using hs
+  simpa only [hok, hn, Bool.not_true, Bool.false_eq_true, ↓reduceIte] using hs
 
 theorem returnAttested_nonimplementing (st : Stepping) (ti : Nat) (c : Handoff)
     (hi : implements (st.s.tasks.getD ti default) = false) (hf : failedFor st ti ≠ []) :

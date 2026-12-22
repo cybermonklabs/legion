@@ -6811,8 +6811,10 @@ theorem moveOn_through {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w 
         (emit (tellEnded { forgetRunningAgent L T.id with
           s.tasks := B.s.tasks.set ti { T with state := doneState B.s T } } n) e).2
       else
-        (emit (enter { L with s.tasks := B.s.tasks.set ti { T with «at» := T.«at» + 1 } }
-          { T with «at» := T.«at» + 1 } false c "" n) e).2 := by
+        let U := { T with «at» := T.«at» + 1 }
+        let P := { L with s.tasks := B.s.tasks.set ti U }
+        (emit (if retriesListedInput P.s U (stepAt U U.«at»).1.role
+          then tellEnded (waitAttestation P ti) n else enter P U false c "" n) e).2 := by
   intro B T e L
   unfold moveOn
   simp only [Id.run_bind]

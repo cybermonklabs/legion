@@ -94,7 +94,8 @@ theorem DoneOrSame.running {x y : Task} (h : DoneOrSame x y) (hs : y.state = Tas
 theorem Waits.frame {a b c : Stepping} {j : Nat} (h1 : Waits a b) (h2 : Frame j b c)
     (hj : (c.s.tasks.getD j default).state = TaskRunning → (c.s.tasks.getD j default).wait = WaitAttestation →
       WaitPath c.effects (b.s.tasks.getD j default) (c.s.tasks.getD j default)) : Waits a c := by
-  have hp : b.effects <+: c.effects := h2.1.2.2.2
+  obtain ⟨suffix, hsuffix⟩ := h2.1.2.2.2
+  have hp : b.effects <+: c.effects := ⟨suffix, hsuffix.symm⟩
   refine ⟨h1.1.trans hp, fun i hs hw => ?_⟩
   by_cases hi : i = j
   · subst hi
@@ -261,7 +262,6 @@ theorem passAttested_through_row (st : Stepping) (j : Nat) (hj : j < st.s.tasks.
       exact absurd h (by simp)
     · rw [if_neg hna] at h ⊢
       rw [hMj, hw]
-      simp only [↓reduceIte]
       exact putTask_getD hl
   · rw [if_neg hg]
     simp only [↓reduceIte]
@@ -318,13 +318,15 @@ theorem moveOn_waits (x : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : St
       let next := { T with «at» := T.«at» + 1 }
       let pre := { st2 with s.tasks := putTask st2.s.tasks j next }
       have hpre : pre.s.tasks.getD j default = next := putTask_getD hl1
+      revert hwa
       split
       · rename_i hretry
+        intro _
         apply WaitPath.next WaitPath.same
         let mid := tellEnded (waitAttestation pre j) n
-        let rec := if w.result == "" then { w with result := ResultPassed } else w
-        let endStep := { (default : Effect) with kind := EffectEndStep, step := rec, id := mid.s.lastEffect + 1 }
-        have hout : (emit mid { (default : Effect) with kind := EffectEndStep, step := rec }).2.s.tasks.getD j default =
+        let workEnd := if w.result == "" then { w with result := ResultPassed } else w
+        let endStep := { (default : Effect) with kind := EffectEndStep, step := workEnd, id := mid.s.lastEffect + 1 }
+        have hout : (emit mid { (default : Effect) with kind := EffectEndStep, step := workEnd }).2.s.tasks.getD j default =
             { next with wait := WaitAttestation } := by
           rw [Rows.emit_tasks, Rows.tellEnded_tasks]
           unfold waitAttestation
@@ -336,18 +338,19 @@ theorem moveOn_waits (x : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : St
           exact putTask_getD hl2
         have hp := ((frame_waitAttestation pre j).same (same_tellEnded _ n)).1.2.2.2
         obtain ⟨l, hl⟩ := hp
-        have he : (emit mid { (default : Effect) with kind := EffectEndStep, step := rec }).2.effects =
+        have he : (emit mid { (default : Effect) with kind := EffectEndStep, step := workEnd }).2.effects =
             pre.effects ++ (l ++ [endStep]) := by
           rw [emit_eq]
           change mid.effects ++ [endStep] = _
           rw [hl, List.append_assoc]
-        refine ⟨hw, pre, j, hl2, ?_, ?_, ?_, ⟨l ++ [endStep], he⟩, endStep, ?_, rfl, ?_⟩
+        refine ⟨hw, pre, j, hl2, ?_, ?_, ?_, ⟨l ++ [endStep], he.symm⟩, endStep, ?_, rfl, ?_⟩
         · simpa only [ht1] using hpre
         · simpa only [ht1] using hretry
         · simpa only [ht1] using hout
         · rw [he, List.drop_left]; simp
-        · dsimp only [endStep, rec]; split <;> exact hWorked
-      · have hE := enter_wait pre next false c "" n j hti hl2 hpre
+        · dsimp only [endStep, workEnd]; split <;> exact hWorked
+      · intro hwa
+        have hE := enter_wait pre next false c "" n j hti hl2 hpre
         simp only [Rows.emit_tasks] at hwa
         rcases hE with hE | hE
         · rw [hE, hw1] at hwa
@@ -369,12 +372,12 @@ theorem rejoin_task (st : Stepping) (j : Nat) (hj : j < st.s.tasks.length) (carr
       (holdable (st.s.tasks.getD j default) = true ∧ aTaskVerifies st.s.tasks = true ∧
         (st.s.tasks.getD j default).wait ≠ WaitVerifying ∧
         (rejoinAttester st j carried).s.tasks.getD j default = { st.s.tasks.getD j default with wait := WaitVerifying }) := by
-  rcases (rejoin_frame st j carried).2 with he | ⟨hv, hp, hw, -, he⟩ | ⟨-, -, hw, he⟩
+  rcases (rejoin_frame st j carried).2 with he | ⟨hv, hp, hw, -, he⟩ | ⟨-, hw, he⟩
   · exact Or.inl (by rw [he])
   · exact Or.inr (Or.inr ⟨hp, hv, hw, he⟩)
   · exact Or.inr (Or.inl ⟨hw hj, he⟩)
 
-/-- One pass of the settle leaves each task it holds running and waiting for its attestation as it found it. -/
+/-- A surviving waiter is unchanged or advanced through a listed-retry transition with its step end. -/
 theorem waits_pass (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) : Waits st (settlePass st) := by
   unfold settlePass
   dsimp only [Id.run, pure, bind]
@@ -428,13 +431,14 @@ theorem waits_pass (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) : Waits
     all_goals refine ⟨_, rfl, ?_⟩
     all_goals first
       | with_reducible exact ⟨hx.1.skip, hx.2⟩
-      | with_reducible exact hrej _ ((hW.2 n).rejoinSource (Or.inl hw))
-      | exact ⟨move_step hx.1 hS hxl hxN hr hw _ _ _ (endingOf_task _ _ _ _ _),
-          hx.2.frame (moveOn_frame x n _ _ _ hxl hxN).1
-            (moveOn_waits x n _ _ _ hxl hxN hxw hxs (endingOf_task _ _ _ _ _))⟩
+      | exact hrej false ((hW.2 n).rejoinSource (Or.inl hw))
+      | exact hrej true ((hW.2 n).rejoinSource (Or.inl hw))
+      | (refine ⟨move_step hx.1 hS hxl hxN hr hw _ _ _ (endingOf_task _ _ _ _ _), ?_⟩
+         refine hx.2.frame (moveOn_frame x n _ _ _ hxl hxN).1 (moveOn_waits x n _ _ _ hxl hxN hxw hxs ?_)
+         rw [hxn]
+         exact endingOf_task _ _ _ _ _)
 
-/-- The settle, its pass repeated until a pass changes nothing, leaves each task it holds running and waiting for its
-attestation as its input held it. -/
+/-- Across repeated passes, each surviving waiter has a path of witnessed listed retries from its source. -/
 theorem waits_settle (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) : Waits st (settleAttestations st) :=
   SettleRepeat.settle_rel (fun x => (x.s.tasks.map (·.id)).Nodup)
     (fun x hx => by rw [(settled_pass x hx).2.2.1]; exact hx) Waits Waits.refl
@@ -448,11 +452,13 @@ private def laterListedFailure (verdict : String) : Stepping :=
   let t : Task := { (default : Task) with
     id := "t", line := [impl, testA, testB], «at» := 2, state := TaskRunning, wait := WaitAttestation,
     needs := ["a"], attestationTargets := some ["a"], passedHead := "t1", joinAttempt := 1 }
-  { (default : Stepping) with s := { (default : State) with
-    attests := true, tasks := [input, t],
-    rows := [{ (default : Row) with task := "t", place := 2, role := "test-a", completed := 1 }],
-    evidence := [{ (default : Attestation) with
-      task := "a", attester := "t", position := 3, attempt := 1, sourceHead := "a1", verdict }] } }
+  ⟨{ (default : State) with
+      attests := true, tasks := [input, t],
+      rows := [{ (default : Row) with task := "t", place := 2, role := "test-a", completed := 1 }],
+      runs := [{ (default : Run) with task := "t", place := 3, role := "test-b", entry := 3, given := true }],
+      evidence := [{ (default : Attestation) with
+        task := "a", attester := "t", position := 3, entry := 3, attempt := 1, sourceHead := "a1", verdict }] },
+    [], 300⟩
 
 example :
     let out := (settlePass (laterListedFailure VerdictFail)).s.tasks.getD 1 default

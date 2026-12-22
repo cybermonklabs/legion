@@ -836,19 +836,24 @@ state `s`. The task first leaves its place (`Leaves`: each start still owed to i
 LEGION's decision of 2026-12-19 04:37:14Z, #10082 design row 3). Past the last place the task is done, or passed where
 `s` attests and its line holds no merge (doc.go 558-559, `doneState`); it leaves the running agents (`leftAgents`,
 doc.go:114-118); `ended` is told and the run's end emitted, numbered one after another from the last effect id the
-leaving leaves (doc.go:16-18); nothing else changes (`EntryOutput`). Else it stands at the next place, which is entered
-(`Entry`) from the stepping the leaving leaves. -/
+leaving leaves (doc.go:16-18); nothing else changes (`EntryOutput`). At a next place, the listed retry guard
+chooses an attestation wait before the step ends; otherwise the move enters the next step. -/
 def MovesFrom (s : State) (B : Stepping) (i : Nat) (c : Handoff) (ended : Notice) (w : StepRecord) (s' : State)
     (effs : List Effect) : Prop :=
   let T := B.s.tasks.getD i default
   let L := Leaves B T.id T.«at»
   let tail := [endStepOf (workedEnd w)]
+  let U := { T with «at» := T.«at» + 1 }
+  let P := { L with s.tasks := B.s.tasks.set i U }
+  let R := tellEnded (waitAttestation P i) ended
+  let retry := retriesListedInput P.s U (stepAt U U.«at»).1.role
   (T.«at» + 1 > Int64.ofNat T.line.length →
     EntryOutput { L.s with tasks := B.s.tasks.set i { T with state := doneState s T } }
       (afterTold ended L.s.lastEffect) (leftAgents L.s T.id) (L.effects ++ toldAt ended (L.s.lastEffect + 1)) tail
       s' effs) ∧
   (¬ T.«at» + 1 > Int64.ofNat T.line.length →
-    Entry L i { T with «at» := T.«at» + 1 } false c "" ended tail s' effs)
+    (retry = true ∧ EntryOutput R.s R.s.lastEffect R.s.runningAgents R.effects tail s' effs) ∨
+    (retry = false ∧ Entry L i U false c "" ended tail s' effs))
 
 theorem movesFrom_congr {s : State} {B : Stepping} {k : Nat} {c : Handoff} {e : Notice} {w : StepRecord}
     {s1 s2 : State} {e1 e2 : List Effect} (h : MovesFrom s B k c e w s1 e1) (hs : s1 = s2) (he : e1 = e2) :
@@ -888,13 +893,20 @@ theorem moveOn_moves (x : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : St
       false c "" n
     simp only [Leaves_tasks] at he
     refine ⟨fun h => absurd h hd, fun _ => ?_⟩
-    generalize enter { Leaves B (B.s.tasks.getD j default).id (B.s.tasks.getD j default).«at» with
-      s.tasks := B.s.tasks.set j { B.s.tasks.getD j default with
-      «at» := (B.s.tasks.getD j default).«at» + 1 } } { B.s.tasks.getD j default with
-      «at» := (B.s.tasks.getD j default).«at» + 1 } false c "" n = E at he ⊢
-    have hx := enters_extend [endStepOf (workedEnd w)] he
-    rw [emit_eq]
-    exact hx
+    split
+    · rename_i ht
+      refine Or.inl ⟨ht, ?_⟩
+      simp only [emit_eq]
+      exact ⟨rfl, rfl⟩
+    · rename_i hf
+      refine Or.inr ⟨Bool.of_not_eq_true hf, ?_⟩
+      generalize enter { Leaves B (B.s.tasks.getD j default).id (B.s.tasks.getD j default).«at» with
+        s.tasks := B.s.tasks.set j { B.s.tasks.getD j default with
+        «at» := (B.s.tasks.getD j default).«at» + 1 } } { B.s.tasks.getD j default with
+        «at» := (B.s.tasks.getD j default).«at» + 1 } false c "" n = E at he ⊢
+      have hx := enters_extend [endStepOf (workedEnd w)] he
+      rw [emit_eq]
+      exact hx
 
 /-! ## The rounds that make tasks done -/
 
@@ -3135,7 +3147,20 @@ theorem movesFrom_task {s : State} {B : Stepping} {k : Nat} {c : Handoff} {e : N
   · rw [(h.1 hl).1]
     dsimp only
     rw [getD_set_self hk]
-  · exact entry_task_at (h.2 hl) hk
+  · rcases h.2 hl with ⟨-, hr⟩ | ⟨-, he⟩
+    · rw [hr.1]
+      change ((tellEnded (waitAttestation
+        { Leaves B T.id T.«at» with s.tasks := B.s.tasks.set k { T with «at» := T.«at» + 1, wait := "" } } k) e).s.tasks.getD
+          k default).«at» = T.«at» + 1
+      rw [Rows.tellEnded_tasks]
+      unfold waitAttestation
+      have hn : (B.s.tasks.set k { T with «at» := T.«at» + 1, wait := "" }).getD k default =
+          { T with «at» := T.«at» + 1, wait := "" } := getD_set_self hk
+      rw [hn]
+      simp only [show (("" : String) != WaitAttestation) = true from by decide, ↓reduceIte,
+        Rows.forgetRunningAgent_tasks, Rows.mootOwed_tasks, putTask]
+      rw [List.set_set, getD_set_self hk]
+    · exact entry_task_at he hk
 
 /-- Past the last place a move leaves the task passed or done (doc.go line 551). -/
 theorem movesFrom_last_state {s : State} {B : Stepping} {k : Nat} {c : Handoff} {e : Notice} {w : StepRecord}

@@ -525,6 +525,52 @@ def waitCount (ts : List Task) : Nat := ts.countP waiting
 
 theorem waitCount_le_length (ts : List Task) : waitCount ts ≤ ts.length := List.countP_le_length
 
+/-- A waiter can still take the move branch in this settle only while it has no listed retry at its
+current step. The retry branch either keeps it waiting or rejoins it; neither branch moves on. -/
+def moveWaiting (s : State) (t : Task) : Bool :=
+  waiting t && (stepAt t t.«at»).2 && !retriesListedInput s t (stepAt t t.«at»).1.role
+
+def moveWaitCount (s : State) : Nat := s.tasks.countP (moveWaiting s)
+
+theorem moveWaitCount_le_length (s : State) : moveWaitCount s ≤ s.tasks.length := List.countP_le_length
+
+/-- The count comparison uses two predicates: the settle can change what a row's guard reads. -/
+theorem countP_compare_at {α : Type} [Inhabited α] (p q : α → Bool)
+    (hp : p default = false) (hq : q default = false) :
+    ∀ (a b : List α), a.length = b.length →
+      (∀ j, q (b.getD j default) = true → p (a.getD j default) = true) →
+      b.countP q ≤ a.countP p ∧
+        ((∃ k, p (a.getD k default) = true ∧ q (b.getD k default) = false) →
+          b.countP q < a.countP p)
+  | [], [], _, _ => by
+    refine ⟨Nat.le_refl _, ?_⟩
+    rintro ⟨k, h, _⟩
+    simp [hp] at h
+  | [], _ :: _, h, _ => absurd h (by simp)
+  | _ :: _, [], h, _ => absurd h (by simp)
+  | x :: a, y :: b, hlen, h => by
+    obtain ⟨hl, hs⟩ := countP_compare_at p q hp hq a b (by simpa using hlen)
+      (fun j hj => h (j + 1) (by simpa using hj))
+    have hzero : q y = true → p x = true := fun hy => h 0 (by simpa using hy)
+    cases hpy : p x <;> cases hqy : q y
+    · simp only [List.countP_cons, hpy, hqy, Bool.false_eq_true, ↓reduceIte]
+      refine ⟨hl, ?_⟩
+      rintro ⟨k, hk, hk'⟩
+      cases k with
+      | zero => simp [hpy] at hk
+      | succ k => exact hs ⟨k, hk, hk'⟩
+    · exact absurd (hzero hqy) (by simp [hpy])
+    · simp only [List.countP_cons, hpy, hqy, Bool.false_eq_true, ↓reduceIte]
+      exact ⟨by omega, fun _ => by omega⟩
+    · simp only [List.countP_cons, hpy, hqy, ↓reduceIte]
+      refine ⟨by omega, ?_⟩
+      rintro ⟨k, hk, hk'⟩
+      cases k with
+      | zero => simp [hqy] at hk'
+      | succ k =>
+        have := hs ⟨k, hk, hk'⟩
+        omega
+
 /-- Where each task of `b` that waits is `a`'s at its index, `b` holds no more waiting tasks than `a`, and fewer where
 some task of `a` that waits does not wait in `b`. -/
 theorem waitCount_lt : ∀ (a b : List Task), a.length = b.length →
