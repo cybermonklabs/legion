@@ -194,46 +194,58 @@ func (s afterEpochStreamRead) Stream(ctx context.Context, name string) (jetstrea
 	return stream, err
 }
 
-func TestAFreshBootAppliesARetainedEventBeforeTheMigratedPosition(t *testing.T) {
+func TestAFreshBootAppliesFromTheEarlierRecoveryPosition(t *testing.T) {
 	t.Parallel()
-	ctx := t.Context()
-	pool := migratedPool(t)
-	createWrites(t, pool)
-	cutover(t, pool, consumernames.CutoverDone)
-	js, stream, _ := freshJetStream(t)
-	spec := freshSpec(t, &lockedBuffer{}, js)
-	logical := githubConsumerName(spec.Project)
-	var events []*jetstream.PubAck
-	for number := 1; number <= 4; number++ {
-		events = append(events, publish(t, js, fmt.Sprintf("notifications.github.sjawhar.legion.pr.%d", number),
-			pullRequestOpenedEnvelope(t, number)))
-	}
-	gone := consumernames.FreshName(logical)
-	putRecord(t, pool, logical, consumernames.Record{Current: gone, Start: events[0].Sequence,
-		LastFloor: &consumernames.Floor{Floor: events[0].Sequence, Name: gone, StreamID: sentinelStreamID}})
-	// The older daemon had acknowledged pr-1 and applied pr-3, but had not applied pr-2.
-	if _, err := pool.Exec(ctx, `insert into processed_events (source, event_id) values ('github', 'pr-opened-1'), ('github', 'pr-opened-3')`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pool.Exec(ctx, `insert into intake_epochs (consumer, epoch, start_seq, checkpoint_seq, checkpoint_time, opened_at)
-		values ($1, 1, 0, $2, now(), now())`, logical, int64(events[2].Sequence)); err != nil {
-		t.Fatal(err)
-	}
-	consumers := openIntake(t, js, pool, spec)
-	defer consumers.Close()
-	handler := handlerFunc(func(ctx context.Context, tx pgx.Tx, fact Fact) (Result, error) {
-		opened := fact.(PullRequestOpened)
-		_, err := tx.Exec(ctx, `insert into intake_test_writes (handler) values ($1)`, fmt.Sprintf("pr-%d", opened.Number))
-		return Result{}, err
-	})
-	defer runConsumers(t, consumers, handler)()
-	selected := selectionOf(t, pool, logical)
-	assertAcknowledgedThrough(t, stream, selected.Current, events[3])
-	if applied := writeHandlers(t, pool); !slices.Equal(applied, []string{"pr-2", "pr-4"}) {
-		t.Errorf("recovered durable applied %v, want [pr-2 pr-4]", applied)
-	}
-	if selected.Start != events[1].Sequence {
-		t.Errorf("recovered durable reserved stream sequence %d, want %d", selected.Start, events[1].Sequence)
+	for _, tc := range []struct {
+		name            string
+		floor, migrated int
+	}{
+		{"acknowledgement floor is earlier", 1, 3},
+		{"migrated position is earlier", 3, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			pool := migratedPool(t)
+			createWrites(t, pool)
+			cutover(t, pool, consumernames.CutoverDone)
+			js, stream, _ := freshJetStream(t)
+			spec := freshSpec(t, &lockedBuffer{}, js)
+			logical := githubConsumerName(spec.Project)
+			var events [4]*jetstream.PubAck
+			for i := range events {
+				number := i + 1
+				events[i] = publish(t, js, fmt.Sprintf("notifications.github.sjawhar.legion.pr.%d", number),
+					pullRequestOpenedEnvelope(t, number))
+			}
+			gone := consumernames.FreshName(logical)
+			putRecord(t, pool, logical, consumernames.Record{Current: gone, Start: events[0].Sequence,
+				LastFloor: &consumernames.Floor{Floor: events[tc.floor-1].Sequence, Name: gone, StreamID: sentinelStreamID}})
+			// pr-1 and pr-3 were applied. Starting at either larger bound would omit pr-2.
+			if _, err := pool.Exec(ctx, `insert into processed_events (source, event_id) values ('github', 'pr-opened-1'), ('github', 'pr-opened-3')`); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := pool.Exec(ctx, `insert into intake_epochs (consumer, epoch, start_seq, checkpoint_seq, checkpoint_time, opened_at)
+				values ($1, 1, 0, $2, now(), now())`, logical, int64(events[tc.migrated-1].Sequence)); err != nil {
+				t.Fatal(err)
+			}
+			consumers := openIntake(t, js, pool, spec)
+			defer consumers.Close()
+			handler := handlerFunc(func(ctx context.Context, tx pgx.Tx, fact Fact) (Result, error) {
+				opened := fact.(PullRequestOpened)
+				_, err := tx.Exec(ctx, `insert into intake_test_writes (handler) values ($1)`, fmt.Sprintf("pr-%d", opened.Number))
+				return Result{}, err
+			})
+			defer runConsumers(t, consumers, handler)()
+			selected := selectionOf(t, pool, logical)
+			assertAcknowledgedThrough(t, stream, selected.Current, events[3])
+			if applied := writeHandlers(t, pool); !slices.Equal(applied, []string{"pr-2", "pr-4"}) {
+				t.Errorf("recovered durable applied %v, want [pr-2 pr-4]", applied)
+			}
+			if selected.Start != events[1].Sequence {
+				t.Errorf("recovered durable reserved stream sequence %d, want %d", selected.Start, events[1].Sequence)
+			}
+		})
 	}
 }
 
@@ -261,11 +273,17 @@ func TestAFreshBootRecordsLossWhileAConsumerOfAMigratedEpochIsMissing(t *testing
 	consumers := openIntake(t, js, pool, spec)
 	t.Cleanup(consumers.Close)
 	epoch, found, err := consumers.latestEpoch(ctx, logical)
+	selected := selectionOf(t, pool, logical)
+	info := heldInfo(t, stream, selected.Current)
+	// JetStream can deliver only retained messages even if the proven start is earlier.
+	if info == nil || selected.Start != lost.Sequence || info.Config.OptStartSeq != selected.Start {
+		t.Errorf("selected start %d, consumer %+v; want both to reserve sequence %d", selected.Start, info, lost.Sequence)
+	}
 	if err != nil || !found || epoch.Gap == nil || epoch.Gap.Reason != record.IntakeGapRetention ||
-		epoch.Gap.From != lost.Sequence || epoch.Gap.To != lost.Sequence || epoch.StartSeq != keep.Sequence ||
+		epoch.Gap.From != lost.Sequence || epoch.Gap.To != lost.Sequence || epoch.StartSeq != lost.Sequence ||
 		epoch.CheckpointDispatchID != 0 {
 		t.Fatalf("epoch after replacing a migrated consumer = %+v, found %v, %v; want the gap at %d, start %d and no cursor",
-			epoch, found, err, lost.Sequence, keep.Sequence)
+			epoch, found, err, lost.Sequence, lost.Sequence)
 	}
 }
 
