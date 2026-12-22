@@ -387,6 +387,11 @@ theorem Rf.queueAttestationRead {st : Stepping} {s' : State} {t : Task} (h : Rf 
   ok_unfold [Workflow.queueAttestationRead]
   repeat' rf_step
 
+theorem Rf.readForward {st : Stepping} {t : Task} {head : String} (h : Rf X G st) :
+    Rf X G (readForward st t head) := by
+  ok_unfold [Workflow.readForward]
+  repeat' rf_step
+
 theorem Rf.keepAttestations {st : Stepping} {ti : Nat} {r : Report} {kept : List Attestation} (h : Rf X G st) :
     Rf X G (keepAttestations st ti r kept) := by
   ok_unfold [Workflow.keepAttestations]
@@ -622,7 +627,9 @@ theorem Rf.returnLacking {st : Stepping} (h : Rf X G st) : Rf X G (returnLacking
         exact Rf.returnInput hy
     · split
       · exact Rf.rejoinAttester hy
-      · exact hy
+      · split
+        · exact Rf.readForward hy
+        · exact hy
 
 /-! ## Every event -/
 

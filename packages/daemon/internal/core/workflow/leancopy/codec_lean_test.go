@@ -175,7 +175,15 @@ func (g *codecGen) task() workflow.Task {
 		JoinAttempt: g.num(), Wait: g.text(), JoinBlocked: g.flag(), PullState: g.text(), PullHead: g.text(),
 		PullMergeForward: g.mergeForward(), PullMergedIntoIssueBase: g.flag(), AgentHeldByChildren: g.flag(),
 		RetroHeldMovedBack: g.flag(), PassedHeadOnMain: g.flag(), ReadCompared: codecList(g, (*codecGen).input),
-		ReadComparedKnown: g.flag()}
+		ReadComparedKnown: g.flag(), Forward: g.forward()}
+}
+
+func (g *codecGen) forward() workflow.Forward {
+	return workflow.Forward{From: g.text(), To: g.text(), Carries: g.flag()}
+}
+
+func (g *codecGen) readForward() workflow.ReadForward {
+	return workflow.ReadForward{Task: g.text(), From: g.text(), To: g.text()}
 }
 
 func (g *codecGen) input() workflow.Input {
@@ -280,7 +288,7 @@ func (g *codecGen) effect() workflow.Effect {
 		Close: core.Close{Kind: g.text(), Subject: g.text(), Episode: g.num(), Outcome: core.Outcome(g.text())},
 		Moot:  core.Moot{Kind: g.text(), Subject: g.text(), Episode: g.num(), By: core.Withdrawal(g.text())},
 		Step:  g.stepRecord(), Read: g.pullRequestKey(), Merge: g.pullRequestKey(), Tell: g.tell(), Late: g.lateReview(),
-		Inputs: g.readInputs(), Join: g.join(), AgentWait: g.agentWaitIdentity(), Message: g.message()}
+		Inputs: g.readInputs(), Join: g.join(), AgentWait: g.agentWaitIdentity(), Message: g.message(), Forward: g.readForward()}
 }
 
 func (g *codecGen) stepRecord() workflow.StepRecord {
@@ -324,7 +332,7 @@ func (g *codecGen) owe() workflow.Owe {
 
 func (g *codecGen) failedInput() workflow.FailedInput {
 	return workflow.FailedInput{Task: g.text(), Place: g.num(), Input: g.text(), Head: g.text(),
-		ReviewHead: g.text(), ReviewBody: g.text(), Lacking: codecList(g, (*codecGen).input), Unread: g.flag()}
+		ReviewHead: g.text(), ReviewBody: g.text(), Lacking: codecList(g, (*codecGen).input), Unread: g.flag(), Moved: g.text()}
 }
 
 func (g *codecGen) handoff() workflow.Handoff {
@@ -446,6 +454,10 @@ func TestCodecAgreesWithLean(t *testing.T) {
 			leancopy.GetAgentWaiter, leancopy.MarkAgentWaiter)},
 		{"AgentWaitIdentity", codecRoundTrip(leancopy.KindAgentWaitIdentity, (*codecGen).agentWaitIdentity, leancopy.PutAgentWaitIdentity,
 			leancopy.GetAgentWaitIdentity, leancopy.MarkAgentWaitIdentity)},
+		{"Forward", codecRoundTrip(leancopy.KindForward, (*codecGen).forward, leancopy.PutForward,
+			leancopy.GetForward, leancopy.MarkForward)},
+		{"ReadForward", codecRoundTrip(leancopy.KindReadForward, (*codecGen).readForward, leancopy.PutReadForward,
+			leancopy.GetReadForward, leancopy.MarkReadForward)},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()

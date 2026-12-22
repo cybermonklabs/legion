@@ -1,6 +1,6 @@
 {
   "id": "step-workflow",
-  "protocol": "the workflow core's application of a phase worker's report: the next task owed, the current entry's task for a stale entry, or nothing for an applied retry (internal/core/workflow)",
+  "protocol": "the workflow core's application of a phase worker's report: the next task owed, the current entry's task for a stale entry, or nothing for an applied retry (internal/core/workflow); agreement is claimed for states with distinct task IDs",
   "owner": "INFRA-6532",
   "limit": "5m",
   "code": ["packages/daemon/internal/core/workflow/", "packages/daemon/internal/core/core.go"],
@@ -1072,6 +1072,61 @@
       "test": "TestLean_MergedGate_revoke_skips_merged"
     },
     {
+      "name": "Workflow.MergesOfMain.carriedTo_iff",
+      "module": "Cores.Workflow.MergesOfMain",
+      "test": "TestLean_MergesOfMain_carriedTo_iff"
+    },
+    {
+      "name": "Workflow.MergesOfMain.gate_reads_rule",
+      "module": "Cores.Workflow.MergesOfMain",
+      "test": "TestLean_MergesOfMain_gate_reads_rule"
+    },
+    {
+      "name": "Workflow.MergesOfMain.gate_carries",
+      "module": "Cores.Workflow.MergesOfMain",
+      "test": "TestLean_MergesOfMain_gate_carries"
+    },
+    {
+      "name": "Workflow.MergesOfMain.moved_gate_shut",
+      "module": "Cores.Workflow.MergesOfMain",
+      "test": "TestLean_MergesOfMain_moved_gate_shut"
+    },
+    {
+      "name": "Workflow.MergesOfMain.moved_returns",
+      "module": "Cores.Workflow.MergesOfMain",
+      "test": "TestLean_MergesOfMain_moved_returns"
+    },
+    {
+      "name": "Workflow.MergesOfMain.passed_carried_done",
+      "module": "Cores.Workflow.MergesOfMain",
+      "test": "TestLean_MergesOfMain_passed_carried_done"
+    },
+    {
+      "name": "Workflow.MergesOfMain.passed_moved_returns",
+      "module": "Cores.Workflow.MergesOfMain",
+      "test": "TestLean_MergesOfMain_passed_moved_returns"
+    },
+    {
+      "name": "Workflow.MergesOfMain.passed_unanswered_asks",
+      "module": "Cores.Workflow.MergesOfMain",
+      "test": "TestLean_MergesOfMain_passed_unanswered_asks"
+    },
+    {
+      "name": "Workflow.MergesOfMain.review_carried_moves",
+      "module": "Cores.Workflow.MergesOfMain",
+      "test": "TestLean_MergesOfMain_review_carried_moves"
+    },
+    {
+      "name": "Workflow.MergesOfMain.review_moved_rejoins",
+      "module": "Cores.Workflow.MergesOfMain",
+      "test": "TestLean_MergesOfMain_review_moved_rejoins"
+    },
+    {
+      "name": "Workflow.MergesOfMain.review_unanswered_asks",
+      "module": "Cores.Workflow.MergesOfMain",
+      "test": "TestLean_MergesOfMain_review_unanswered_asks"
+    },
+    {
       "name": "Workflow.Witnesses.MergedGate.merged_lacking_moves",
       "module": "Cores.Workflow.Witnesses.MergedGate",
       "test": "TestLean_Witnesses_MergedGate_merged_lacking_moves"
@@ -1780,6 +1835,16 @@
       "name": "Workflow.failedInput_get_put",
       "module": "Cores.Workflow.Codec",
       "test": "TestLean_failedInput_get_put"
+    },
+    {
+      "name": "Workflow.forward_get_put",
+      "module": "Cores.Workflow.Codec",
+      "test": "TestLean_forward_get_put"
+    },
+    {
+      "name": "Workflow.readForward_get_put",
+      "module": "Cores.Workflow.Codec",
+      "test": "TestLean_readForward_get_put"
     },
     {
       "name": "Workflow.open_once",
@@ -7752,9 +7817,9 @@
       "test": "TestLean_Progress_Close_Cx_factKeepsProgress_false"
     },
     {
-      "name": "Workflow.Progress.Close.Cx.pullMoved_answer_refused",
+      "name": "Workflow.Progress.Close.Cx.pullMoved_answer_taken",
       "module": "Cores.Workflow.ProgressCloseCx",
-      "test": "TestLean_Progress_Close_Cx_pullMoved_answer_refused"
+      "test": "TestLean_Progress_Close_Cx_pullMoved_answer_taken"
     },
     {
       "name": "Workflow.Progress.Close.Cx.cx_finishedAttesterOnMain",
@@ -12217,6 +12282,16 @@
       "test": "TestLean_Faults_LackingNamesNothing_refutes",
       "valid": "Workflow.Faults.LackingNamesNothing.control",
       "valid_test": "TestLean_Faults_LackingNamesNothing_control"
+    },
+    {
+      "id": "merge-of-main-waits",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.MergeOfMainWaits",
+      "refutes": "Workflow.MergesOfMain.gate_carries",
+      "witness": "Workflow.Faults.MergeOfMainWaits.refutes",
+      "test": "TestLean_Faults_MergeOfMainWaits_refutes",
+      "valid": "Workflow.Faults.MergeOfMainWaits.control",
+      "valid_test": "TestLean_Faults_MergeOfMainWaits_control"
     },
     {
       "id": "merged-gate-reads",
