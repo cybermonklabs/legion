@@ -302,6 +302,7 @@ import {
   replaySnapshot,
 } from "../src/missed-messages";
 import { opensAsk } from "../src/opens-ask";
+import { registrationProofStore } from "../src/registration-proof";
 import {
   createRegistrationState,
   type DialLimit,
@@ -1158,6 +1159,14 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   let stopInboundKeeper = (): void => {};
   let sessionDirectory = "";
   let sessionID = "";
+  const registrationProof = registrationProofStore();
+  const clearRegistrationProof = (id: string): void => {
+    try {
+      registrationProof.clear(id);
+    } catch {
+      logger.warn("envoy: could not remove the session's registration proof file");
+    }
+  };
   // The key this instance last published its session under, so a switch that changes the id or
   // the transcript path leaves no entry behind for a subagent to resolve (`src/envoy-session.ts`).
   let recordedSessionKey: string | undefined;
@@ -5776,6 +5785,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     settleMs: number = REGISTRATION_SETTLE_MS,
     endsAt?: number
   ): Promise<void> => {
+    clearRegistrationProof(id);
     if (id === "" || active === undefined) return;
     const registering = registrationsInFlight.get(id);
     if (registering !== undefined) {
@@ -5884,6 +5894,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     // none, and starts the reading the registration after this one carries.
     const place = tmuxPlaces.place();
     const registeringFor = sessionID;
+    const takeProof = registrationProof.begin(registeringFor);
     const asking =
       relay?.sessionID === registeringFor && relay.subscription !== undefined ? relay : undefined;
     const role = registrationState.heldRole();
@@ -5930,6 +5941,19 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       // such a failure comes at or after the bound's end, and an accepted registration inside
       // the bound ends the hold with nothing said.
       answered: (result) => {
+        if (
+          !shuttingDown &&
+          registeringFor === sessionID &&
+          registeringFor === activeSessionContext?.sessionManager.getSessionId() &&
+          result.session_id === registeringFor
+        ) {
+          try {
+            takeProof(result.registrationProof, result.registrationProofRevision);
+          } catch {
+            clearRegistrationProof(registeringFor);
+            logger.warn("envoy: could not update the session's registration proof file");
+          }
+        }
         if (asking !== undefined) takeDeliveryAnswer(registeringFor, asking, result);
       },
       // An edge listener refused these topics for the projects of the session's token: they stop
@@ -7432,6 +7456,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     unsubscribeRuntime?.();
     unsubscribeRuntime = undefined;
     shuttingDown = true;
+    clearRegistrationProof(sessionID);
     settleAgentStreamTurn();
     // A reading still away answers nobody from here on: the DELETE below is what the session
     // leaves behind, and a place written after it would be a registration the heartbeat has

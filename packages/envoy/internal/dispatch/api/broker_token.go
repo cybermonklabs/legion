@@ -249,19 +249,16 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 		}
 		return model.Actor{}, false, refusal
 	}
-	// A session that moved into a Sandbox is that Sandbox's: the session watch recorded its id
-	// there, and the secrets broker attests the Sandbox (ciphertoken.Caller.SandboxUID) only on a
-	// token of a pod of it, traded under that id. Any other pod's token under the id, another pod
-	// of the same person included, is not that session's credential.
-	if caller.PersonPod && caller.SandboxUID == "" && caller.Session != "" {
-		moved, err := s.sessionMoved(r.Context(), caller.Session)
+	// The watch records the current Sandbox. A person's pod token for a moved session
+	// must be attested to that Sandbox, even if the broker issued it before a later move.
+	if caller.PersonPod && caller.Session != "" {
+		sandbox, err := s.currentSessionSandbox(r.Context(), caller.Session)
 		if err != nil {
-			return model.Actor{}, false, fmt.Errorf("read whether the session moved: %w", err)
+			return model.Actor{}, false, fmt.Errorf("read the session's current Sandbox assignment: %w", err)
 		}
-		if moved {
+		if sandbox != "" && caller.SandboxUID != sandbox {
 			return model.Actor{}, false, errorf(apicode.BrokerTokenNotASession,
-				"this pod's token names a session that moved into a Sandbox, and the secrets broker attested no Sandbox of "+
-					"that session for it: it is not that session's credential")
+				"the secrets broker did not attest this pod's token to the session's current Sandbox")
 		}
 	}
 	// A token the broker scoped to its person holds the person scope: that token is the person's

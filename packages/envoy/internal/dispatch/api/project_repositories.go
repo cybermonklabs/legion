@@ -59,12 +59,12 @@ var projectRepositoriesRoutes = []string{projectRepositoriesRoute}
 
 // serviceSubjectLists are the lists of verified service-account tokens this server admits, a row
 // for each list setting: DISPATCH_PROJECT_REPOSITORY_READERS at projectRepositoriesRoutes, and
-// DISPATCH_SESSION_MOVE_CONSUMERS at sessionMoveConsumeRoutes. Another list setting is a row of its
+// DISPATCH_SESSION_MOVE_CONSUMERS at sessionMoveWatchRoutes. Another list setting is a row of its
 // own, its entries read by cmd/dispatch's serviceSubjects.
 func (s *server) serviceSubjectLists() [2]serviceSubjectList {
 	return [2]serviceSubjectList{
 		{entries: s.deps.ProjectRepositoryReaders, routes: projectRepositoriesRoutes},
-		{entries: s.deps.SessionMoveConsumers, routes: sessionMoveConsumeRoutes},
+		{entries: s.deps.SessionMoveConsumers, routes: sessionMoveWatchRoutes},
 	}
 }
 

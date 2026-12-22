@@ -145,6 +145,9 @@ type KnownSession struct {
 	// credential the session last registered with, empty for a credential with no proof key.
 	// Only a registration can replace it.
 	KeyThumbprint string `json:"key_thumbprint,omitempty"`
+	// ProofHash is the lowercase hex SHA-256 of the last registration's proof.
+	// Only a registration can replace it.
+	ProofHash string `json:"proof_hash,omitempty"`
 }
 
 // knownSessionKeys are KnownSession's JSON keys; any other key of a stored record is kept beside
@@ -1078,7 +1081,8 @@ func (s *KnownSessions) writeWithin(ctx context.Context, record KnownSession, th
 	// throttle below.
 	held, unknown, holds := s.cachedKeeping(record.SessionID)
 	if admission == nil && holds {
-		record.Principal, record.PrincipalRecorded, record.KeyThumbprint = held.Principal, held.PrincipalRecorded, held.KeyThumbprint
+		record.Principal, record.PrincipalRecorded, record.KeyThumbprint, record.ProofHash =
+			held.Principal, held.PrincipalRecorded, held.KeyThumbprint, held.ProofHash
 	}
 	record.LastSeen = now.UnixMilli()
 	buf, err := store.EncodeKeeping(record, unknown)
@@ -1128,7 +1132,7 @@ func (s *KnownSessions) writeWithin(ctx context.Context, record KnownSession, th
 			}
 			return fmt.Errorf("session: keep the principal of the known-session record of %s: %w", record.SessionID, err)
 		}
-		record.Principal, record.PrincipalRecorded, record.KeyThumbprint = leaderPrincipal(stored)
+		record.Principal, record.PrincipalRecorded, record.KeyThumbprint, record.ProofHash = leaderPrincipal(stored)
 		if buf, err = store.EncodeKeeping(record, unknown); err != nil {
 			return err
 		}

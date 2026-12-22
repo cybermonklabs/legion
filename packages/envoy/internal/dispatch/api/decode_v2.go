@@ -997,6 +997,9 @@ func (d *v2Decoder) readBody(r *http.Request) (*http.Request, error) {
 		decoded = &copied
 	}
 	body := d.route.Body
+	if body.Sensitive {
+		return r, nil
+	}
 	switch body.Kind {
 	case bodyJSON, bodyStateUnion, bodyKindUnion:
 		if err := d.readJSON(r, decoded); err != nil {

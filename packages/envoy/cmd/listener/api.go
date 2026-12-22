@@ -2,6 +2,10 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -2522,9 +2526,14 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 			info.Roles = scope.roles(info.Roles)
 			info.Topics = scope.topics(sessionID, info.Topics)
 			if state == session.Live && d.dispatchPrincipal != "" && verifiedPrincipal(r) == d.dispatchPrincipal {
-				// The cache may still name the old key after another listener accepted a takeover.
-				if known, found, err := d.known.Read(ctx, sessionID); err == nil && found && known.PrincipalRecorded {
-					info.KeyThumbprint = known.KeyThumbprint
+				// The cached session entry may still be live after a different listener
+				// deleted it. The known-session record survives that delete.
+				confirmed, err := bucketSessionEntry(ctx, d.clk(), d.sessions, sessionID, sendRequestBound(roleHolderReadTimeout))
+				if err == nil && d.sessions.EntryState(confirmed) == session.Live {
+					if known, found, err := d.known.Read(ctx, sessionID); err == nil && found && known.PrincipalRecorded {
+						info.KeyThumbprint = known.KeyThumbprint
+						info.ProofHash = known.ProofHash
+					}
 				}
 			}
 			switch {
@@ -4571,6 +4580,14 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		if _, ok := brokerCaller(r); ok {
 			keyThumbprint = ciphertoken.PresentedThumbprint(r)
 		}
+		var proof, proofHash string
+		if keyThumbprint != "" {
+			var nonce [32]byte
+			rand.Read(nonce[:])
+			proof = base64.RawURLEncoding.EncodeToString(nonce[:])
+			sum := sha256.Sum256([]byte(proof))
+			proofHash = hex.EncodeToString(sum[:])
+		}
 		admission, err := d.known.AdmitRegistration(ctx, body.SessionID, principal,
 			sentSeries(d.checkCounters.FullRegistrationWrites, "bucket", "known_sessions"),
 			func() { d.checkCounters.Registrations.Inc([2]string{"path", "full"}) })
@@ -4672,6 +4689,12 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 				slog.String("error", err.Error()))
 			writeStoreError(ctx, w, err, http.StatusServiceUnavailable)
 		}
+		record := func(row store.Interest) session.KnownSession {
+			return session.KnownSession{
+				SessionID: body.SessionID, Title: body.Title, Capabilities: body.Capabilities,
+				Topics: row.Topics, Principal: principal, KeyThumbprint: keyThumbprint, ProofHash: proofHash,
+			}
+		}
 		// The unchanged path is tried first. A registration it does not take, and one whose
 		// record the known-session bucket's leader no longer holds at the admission's revision
 		// once it has written its entry, takes the full path below in the same request, once, on
@@ -4694,6 +4717,12 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 				d.afterRegistrationUnlock(body.SessionID)
 			}
 			answer, _ := registrationAnswer(ctx, body, requested, hold, released, registered)
+			if proof != "" {
+				// The session entry and consumer may be unchanged, but every broker
+				// registration replaces its proof at the admission's revision.
+				accepted = answerRegistration(w, r, d, budgetEnds, admission, record(registered.row), answer, proof, &body, logger, true)
+				return
+			}
 			fenceCtx, cancelFence := clock.WithShownTimeout(d.clk(), r.Context(), knownRecordWriteBound())
 			holds := d.known.LeaderHoldsAdmission(fenceCtx, body.SessionID, admission)
 			cancelFence()
@@ -4738,10 +4767,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		// record first, fenced on the admission above, and the registration's "listener subscribe"
 		// line just before its 200; its comment states the rule every answer of this route keeps,
 		// and why every 200 but the unchanged path's is answered there and no refusal is.
-		stored := answerRegistration(w, r, d, budgetEnds, admission, session.KnownSession{
-			SessionID: body.SessionID, Title: body.Title, Capabilities: body.Capabilities,
-			Topics: registered.row.Topics, Principal: principal, KeyThumbprint: keyThumbprint,
-		}, answer, &body, logger)
+		stored := answerRegistration(w, r, d, budgetEnds, admission, record(registered.row), answer, proof, &body, logger, false)
 		accepted = stored
 		if stored && registered.entryRevision != 0 && registered.entry.SessionID == body.SessionID && registered.repairSettled {
 			d.keepRegistration(body, projects, principal, machineID, generation, registered, uncaptured)
@@ -4891,7 +4917,7 @@ func knownRecordUnsettled(err error) bool {
 // It reports whether the record was written, which the listener needs before it keeps the
 // registration for its unchanged path: false for every answer but a 200 of a record that landed,
 // the two exceptions' 200s included.
-func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps, budgetEnds time.Time, admission session.Admission, record session.KnownSession, answer listenerwire.SubscribeResponse, body *listenerwire.SubscribeRequest, logger *logging.Logger) bool {
+func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps, budgetEnds time.Time, admission session.Admission, record session.KnownSession, answer listenerwire.SubscribeResponse, proof string, body *listenerwire.SubscribeRequest, logger *logging.Logger, unchanged bool) bool {
 	ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), knownRecordWriteBound())
 	defer cancel()
 	err := d.known.RecordRegistrationWithin(ctx, admission, record, sentSeries(d.checkCounters.FullRegistrationWrites, "bucket", "known_sessions"))
@@ -4923,6 +4949,12 @@ func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 	}
 	switch {
 	case err == nil:
+		if d.known != nil {
+			answer.RegistrationProof = proof
+			if proof != "" {
+				answer.RegistrationProofRevision = new(admission.Revision())
+			}
+		}
 	case errors.Is(err, session.ErrKnownSessionsUnavailable):
 		answer.Warnings = append(answer.Warnings, knownBucketNotOpenWarning)
 		warnKnownBucketNotOpen(logger, d.clk().Now(), record.SessionID)
@@ -4941,7 +4973,10 @@ func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 		writeStoreError(answered, w, err, http.StatusServiceUnavailable)
 		return false
 	}
-	logRegistration(logger, *body, false)
+	if answer.RegistrationProof != "" {
+		w.Header().Set("Cache-Control", "no-store")
+	}
+	logRegistration(logger, *body, unchanged)
 	logger.Info("listener registration accepted", slog.String("outcome", "accepted"), slog.Int("status", http.StatusOK))
 	writeJSON(w, http.StatusOK, answer)
 	return err == nil && d.known != nil

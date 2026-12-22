@@ -597,6 +597,8 @@ type SessionInfo struct {
 	// KeyThumbprint names the proof key the live session last registered with. Only Dispatch
 	// can read it, and only in the full GET /v1/registry/<id> response.
 	KeyThumbprint string `json:"key_thumbprint,omitempty"`
+	// ProofHash is the SHA-256 of that registration's proof, visible only to Dispatch.
+	ProofHash string `json:"proof_hash,omitempty"`
 }
 
 // StoppedSessionInfo is what GET /v1/registry/<session_id>?include=unresponsive,stopped answers
@@ -790,6 +792,10 @@ type SubscribeResponse struct {
 	// Delivery is the session's delivery, present whenever the registration carried a delivery
 	// object.
 	Delivery *DeliveryAnswer `json:"delivery,omitempty"`
+	// RegistrationProof is returned only to the broker-authenticated session that registered.
+	RegistrationProof string `json:"registration_proof,omitempty"`
+	// RegistrationProofRevision orders overlapping registration replies from the same bucket.
+	RegistrationProofRevision *uint64 `json:"registration_proof_revision,string,omitempty"`
 }
 
 // DeliveryAnswer is the delivery field of a registration's answer. Every registration the

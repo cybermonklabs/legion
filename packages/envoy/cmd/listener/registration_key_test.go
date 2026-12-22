@@ -1,6 +1,9 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -25,7 +28,7 @@ func newRegistrationKeyRig(t *testing.T) *brokerRig {
 	return rig
 }
 
-func registerWithKey(t *testing.T, rig *brokerRig, caller *ciphertokentest.Caller, token string) {
+func registerWithKey(t *testing.T, rig *brokerRig, caller *ciphertokentest.Caller, token string) *httptest.ResponseRecorder {
 	t.Helper()
 	rig.broker.Says(token, sessionAnswer(registrationKeySession, "ada@example.com", caller.JKT()))
 	req := brokerTokenRequest(t, caller, http.MethodPost, "/v1/interests/subscribe", token,
@@ -33,6 +36,7 @@ func registerWithKey(t *testing.T, rig *brokerRig, caller *ciphertokentest.Calle
 	answer := httptest.NewRecorder()
 	rig.handler.ServeHTTP(answer, req)
 	requireStatus(t, answer, http.StatusOK, "register the broker session")
+	return answer
 }
 
 func registrationKeyFields(t *testing.T, data []byte) map[string]json.RawMessage {
@@ -192,6 +196,110 @@ func TestLiveRegistryKeyIsVisibleOnlyToDispatch(t *testing.T) {
 			}
 			if err := json.Unmarshal(raw, &key); err != nil || key != row.want {
 				t.Errorf("key_thumbprint = %s, want %q (decode error: %v)", raw, row.want, err)
+			}
+		})
+	}
+}
+
+func TestBrokerRegistrationRotatesProofAndStoresOnlyItsHash(t *testing.T) {
+	rig := newRegistrationKeyRig(t)
+	const token = "registration-proof-token"
+	register := func() (proof, hash string) {
+		t.Helper()
+		answer := registerWithKey(t, rig, rig.caller, token)
+		if err := json.Unmarshal(registrationKeyFields(t, answer.Body.Bytes())["registration_proof"], &proof); err != nil {
+			t.Fatal("registration did not return its proof")
+		}
+		if decoded, err := base64.RawURLEncoding.DecodeString(proof); err != nil || len(decoded) != 32 {
+			t.Fatal("registration proof must be 32 bytes encoded as unpadded base64url")
+		}
+		sum := sha256.Sum256([]byte(proof))
+		hash = hex.EncodeToString(sum[:])
+		return
+	}
+	checkStored := func(proof, hash string) {
+		t.Helper()
+		record, found := rig.deps.known.Get(registrationKeySession)
+		if !found {
+			t.Fatal("registration wrote no known-session record")
+		}
+		data, err := json.Marshal(record)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(data), proof) || string(registrationKeyFields(t, data)["proof_hash"]) != `"`+hash+`"` {
+			t.Fatal("known-session record did not store only the SHA-256 hash of the proof")
+		}
+	}
+	first, firstHash := register()
+	checkStored(first, firstHash)
+	second, secondHash := register() // Same credentials and interests, still a new registration.
+	if first == second {
+		t.Fatal("identical registrations returned the same proof")
+	}
+	checkStored(second, secondHash)
+	answer := rig.send(t, token, "/v1/interests/unsubscribe",
+		`{"session_id":"`+registrationKeySession+`","topics":["`+registrationKeyTopic+`"]}`)
+	requireStatus(t, answer, http.StatusOK, "change interests without registering")
+	if _, present := registrationKeyFields(t, answer.Body.Bytes())["registration_proof"]; present {
+		t.Fatal("an interest change returned a registration proof")
+	}
+	checkStored(second, secondHash)
+}
+
+func TestRegistryProofHashUsesLeaderAndIsVisibleOnlyToDispatch(t *testing.T) {
+	rig := newRegistrationKeyRig(t)
+	const token = "registry-proof-token"
+	register := func() [sha256.Size]byte {
+		t.Helper()
+		answer := registerWithKey(t, rig, rig.caller, token)
+		var proof string
+		if err := json.Unmarshal(registrationKeyFields(t, answer.Body.Bytes())["registration_proof"], &proof); err != nil {
+			t.Fatal("registration did not return its proof")
+		}
+		return sha256.Sum256([]byte(proof))
+	}
+	first := register()
+	reader := openKnownSessionsOn(t, rig.deps.client.Conn, time.Now)
+	reader.StopWatch()
+	second := register()
+	cached, found := reader.Get(registrationKeySession)
+	if !found || first == second {
+		t.Fatal("two-view test requires a cached original and a different leader hash")
+	}
+	data, err := json.Marshal(cached)
+	if err != nil || string(registrationKeyFields(t, data)["proof_hash"]) != `"`+hex.EncodeToString(first[:])+`"` {
+		t.Fatal("the reader's stopped cache does not hold the first hash")
+	}
+	deps := *rig.deps
+	deps.known = reader
+	routes := http.NewServeMux()
+	registerV1Routes(routes, &deps, "test-machine", listenerRigLogger(t, "registry"))
+	dispatch, tokenFile := dispatchsListener(t, &deps, routes)
+	accountToken, err := os.ReadFile(tokenFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := "/v1/registry/" + registrationKeySession
+	request := httptest.NewRequest(http.MethodGet, path, nil)
+	request.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(accountToken)))
+	for _, row := range []struct {
+		name    string
+		handler http.Handler
+		request *http.Request
+		want    string
+	}{
+		{"Dispatch", dispatch, request, `"` + hex.EncodeToString(second[:]) + `"`},
+		{"another principal", rig.handler, brokerTokenRequest(t, rig.caller, http.MethodGet, path, token, ""), ""},
+		{"no credential", rig.handler, httptest.NewRequest(http.MethodGet, listenerBrokerOrigin+path, nil), ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			answer := httptest.NewRecorder()
+			row.handler.ServeHTTP(answer, row.request)
+			requireStatus(t, answer, http.StatusOK, "read the live registry")
+			fields := registrationKeyFields(t, answer.Body.Bytes())
+			if string(fields["proof_hash"]) != row.want || fields["registration_proof"] != nil {
+				t.Fatal("registry did not restrict the current hash to Dispatch or exposed the proof")
 			}
 		})
 	}

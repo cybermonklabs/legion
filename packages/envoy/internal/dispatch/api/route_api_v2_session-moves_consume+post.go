@@ -9,13 +9,13 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/session-moves/consume", Auth: authAny, Versions: onlyV2,
-		Description: "Consume the session move reserved for a Sandbox uid, once: the answer names the session id the session " +
-			"watch records on that Sandbox and the person whose box session reserved it, whom the Sandbox's owner must be. " +
+		Description: "Consume a live session move reservation for a Sandbox uid and return the session id and its owner, " +
+			"which the session watch records on that Sandbox. A retry for the same uid returns its assignment without changing it. " +
 			"Only a verified service-account token whose subject and issuer an entry of DISPATCH_SESSION_MOVE_CONSUMERS names " +
 			"(the session watch) consumes one; while the setting lists any entry, an unlisted service-account token is " +
 			"401 UNAUTHORIZED here as on every route, and every other caller with a credential, any broker token among them, " +
-			"is 403 SESSION_MOVE_CONSUMER_REQUIRED before anything is read. A uid that no unexpired, unconsumed reservation " +
-			"names, a second consume of it among them, is 404 SESSION_MOVE_NOT_FOUND.",
+			"is 403 SESSION_MOVE_CONSUMER_REQUIRED before anything is read. An absent reservation or one that expired without " +
+			"being consumed is 404 SESSION_MOVE_NOT_FOUND.",
 		Handler: s.consumeSessionMove, Resource: "consume", Kind: kindCollection,
 		Body:  requestBody{Kind: bodyJSON, Type: sessionMoveInput{}},
 		Shape: routeShape{Status: http.StatusOK, Response: sessionMoveConsumed{}},

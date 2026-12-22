@@ -2,6 +2,8 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -78,6 +80,148 @@ func TestOnlyTheListedWatchOfItsOwnClusterConsumesASessionMove(t *testing.T) {
 	}
 }
 
+func moveProofHash(proof string) string {
+	sum := sha256.Sum256([]byte(proof))
+	return hex.EncodeToString(sum[:])
+}
+
+func TestSessionMoveReservationRequiresCurrentRegistrationProof(t *testing.T) {
+	t.Parallel()
+	const current = "first-sessions-current-proof"
+	for _, row := range []struct {
+		name, proof, hash string
+		want              int
+	}{
+		{"another session on the same key", "second-sessions-proof", moveProofHash(current), http.StatusForbidden},
+		{"current registration", current, moveProofHash(current), http.StatusCreated},
+		{"old proof after re-registration", current, moveProofHash("new-proof"), http.StatusForbidden},
+		{"missing proof", "", moveProofHash(current), http.StatusForbidden},
+		{"missing hash", current, "", http.StatusForbidden},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			box := newBrokerCaller(t)
+			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.Path != "/v1/registry/"+brokerTestSession {
+					http.NotFound(w, r)
+					return
+				}
+				WriteJSON(w, http.StatusOK, map[string]string{
+					"session_id": brokerTestSession, "state": "live", "key_thumbprint": box.jkt, "proof_hash": row.hash,
+				})
+			}))
+			t.Cleanup(listener.Close)
+			issuer := newServiceTokenIssuer(t)
+			rig := newBrokerTokenRigOn(t, testServerOptions{
+				envoyURL: listener.URL, oidc: issuer.verifier(t), sessionMoveConsumers: []ServiceSubject{{Subject: sessionMoveWatch}},
+			})
+			const token = "box-token-of-the-source"
+			answer := personScopedTokenAnswer(box.jkt)
+			answer.Machine = "box@project.iam.gserviceaccount.com"
+			rig.broker.Says(token, answer)
+			body := map[string]string{"sandbox_uid": "019a0000-1234-7000-8000-000000000003"}
+			if row.proof != "" {
+				body["registration_proof"] = row.proof
+			}
+			reserved := rig.serve(box.presenting(t, http.MethodPost, "/api/v2/session-moves", token, body))
+			if row.proof != "" && strings.Contains(reserved.Body.String(), row.proof) {
+				t.Fatal("response contains the registration proof")
+			}
+			if row.want == http.StatusForbidden {
+				requireRefused(t, reserved, row.want, "NOT_AUTHOR")
+			} else {
+				requireTaken(t, "the current registration reserves its move", reserved, row.want)
+			}
+		})
+	}
+}
+
+func TestSessionMoveAssignmentRequiresListedWatchAndDoesNotReassignSandbox(t *testing.T) {
+	t.Parallel()
+	issuer := newServiceTokenIssuer(t)
+	rig := newBrokerTokenRigOn(t, testServerOptions{
+		oidc: issuer.verifier(t), sessionMoveConsumers: []ServiceSubject{{Subject: sessionMoveWatch}},
+	})
+	const path = "/api/v2/session-moves/assign"
+	const sessionID = "019a0000-1234-7000-8000-000000000001"
+	const sandbox = "019a0000-1234-7000-8000-000000000003"
+	assign := func(subject, session string) *httptest.ResponseRecorder {
+		return agentRequest(t, rig.handler, http.MethodPost, path,
+			map[string]string{"sandbox_uid": sandbox, "session_id": session, "person": "alice"}, issuer.mintAs(t, subject))
+	}
+	requireTaken(t, "a listed watch records an assignment", assign(sessionMoveWatch, sessionID), http.StatusOK)
+	var firstAt, expires time.Time
+	err := rig.database.Pool.QueryRow(context.Background(), `select consumed_at, expires_at from session_moves where sandbox_uid = $1`, sandbox).Scan(&firstAt, &expires)
+	if err != nil || !firstAt.Equal(expires) {
+		t.Fatalf("assigned row must be consumed with the same expiry and consumption timestamps: %v", err)
+	}
+	requireTaken(t, "a listed watch reads the existing assignment", assign(sessionMoveWatch, sessionID), http.StatusOK)
+	var againAt time.Time
+	err = rig.database.Pool.QueryRow(context.Background(), `select consumed_at from session_moves where sandbox_uid = $1`, sandbox).Scan(&againAt)
+	if err != nil || !againAt.Equal(firstAt) {
+		t.Fatalf("repeated assignment changed the consumption time: %v", err)
+	}
+	if got := assign("system:serviceaccount:engineering:agent-session", sessionID); got.Code != http.StatusUnauthorized {
+		t.Errorf("unlisted caller status=%d, want 401", got.Code)
+	}
+	if got := assign(sessionMoveWatch, "019a0000-1234-7000-8000-000000000002"); got.Code != http.StatusConflict {
+		t.Errorf("conflicting assignment status=%d, want 409", got.Code)
+	}
+}
+
+func TestPersonPodMustBeAttestedToCurrentSessionMoveAssignment(t *testing.T) {
+	t.Parallel()
+	issuer := newServiceTokenIssuer(t)
+	rig := newBrokerTokenRigOn(t, testServerOptions{
+		oidc: issuer.verifier(t), sessionMoveConsumers: []ServiceSubject{{Subject: sessionMoveWatch}},
+	})
+	const a = "019a0000-1234-7000-8000-000000000003"
+	const b = "019a0000-1234-7000-8000-000000000004"
+	caller := newBrokerCaller(t)
+	rig.broker.Says("box", personScopedTokenAnswer(caller.jkt))
+	issue := createInteractionIssue(t, rig.handler, "TEST", "Move the session again", "A test spec")
+	ask := rig.serve(caller.presenting(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", "box",
+		map[string]string{"question": "Which Sandbox?"}))
+	requireTaken(t, "the box session opens a question", ask, http.StatusCreated)
+	path := "/api/v2/asks/" + decodeBody[model.Ask](t, ask).ID
+	seedExec(t, rig.database, "the box's move reservation", `
+		insert into session_moves (session_id, person, source_machine, sandbox_uid, expires_at)
+		values ($1, 'alice', 'box', $2::uuid, clock_timestamp() + interval '15 minutes')`, brokerTestSession, a)
+	watch := issuer.mintAs(t, sessionMoveWatch)
+	requireTaken(t, "the watch consumes the box's move", agentRequest(t, rig.handler, http.MethodPost,
+		"/api/v2/session-moves/consume", map[string]string{"sandbox_uid": a}, watch), http.StatusOK)
+	requireTaken(t, "the watch assigns the session to the next Sandbox", agentRequest(t, rig.handler, http.MethodPost,
+		"/api/v2/session-moves/assign", map[string]string{"sandbox_uid": b, "session_id": brokerTestSession, "person": "alice"}, watch), http.StatusOK)
+	for _, row := range []struct {
+		name, uid string
+		want      int
+	}{
+		{"old-sandbox", a, http.StatusUnauthorized},
+		{"current-sandbox", b, http.StatusOK},
+		{"unattested", "", http.StatusUnauthorized},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			answer := personScopedTokenAnswer(caller.jkt)
+			answer.PersonPod, answer.SandboxUID = true, row.uid
+			rig.broker.Says(row.name, answer)
+			for _, req := range []struct {
+				method, path string
+				body         any
+			}{
+				{http.MethodPatch, path, map[string]string{"question": "Which current Sandbox?"}},
+				{http.MethodGet, "/api/v1/whoami", nil},
+			} {
+				response := rig.serve(caller.presenting(t, req.method, req.path, row.name, req.body))
+				if row.want == http.StatusUnauthorized {
+					requireRefused(t, response, row.want, "BROKER_TOKEN_NOT_A_SESSION")
+				} else {
+					requireTaken(t, req.method+" "+req.path, response, row.want)
+				}
+			}
+		})
+	}
+}
+
 func TestSessionMoveReservationRequiresConfiguredConsumers(t *testing.T) {
 	t.Parallel()
 	caller := newBrokerCaller(t)
@@ -110,6 +254,7 @@ func TestASessionMoveReservationIsBoundToTheLiveRegistrationsKey(t *testing.T) {
 	const (
 		boxMachine = "box@project.iam.gserviceaccount.com"
 		sandbox    = "019a0000-1234-7000-8000-000000000003"
+		proof      = "the-boxs-registration-proof"
 	)
 	box, pod := newBrokerCaller(t), newBrokerCaller(t)
 	for _, row := range []struct {
@@ -133,6 +278,7 @@ func TestASessionMoveReservationIsBoundToTheLiveRegistrationsKey(t *testing.T) {
 				}
 				WriteJSON(w, http.StatusOK, map[string]string{
 					"session_id": brokerTestSession, "state": "live", "key_thumbprint": row.registered,
+					"proof_hash": moveProofHash(proof),
 				})
 			}))
 			t.Cleanup(listener.Close)
@@ -145,7 +291,7 @@ func TestASessionMoveReservationIsBoundToTheLiveRegistrationsKey(t *testing.T) {
 			answer.Machine = row.machine
 			rig.broker.Says(token, answer)
 			reserved := rig.serve(row.presenting.presenting(t, http.MethodPost, "/api/v2/session-moves", token,
-				map[string]string{"sandbox_uid": sandbox}))
+				map[string]string{"sandbox_uid": sandbox, "registration_proof": proof}))
 			if reserved.Code != row.want ||
 				row.want == http.StatusForbidden && !strings.Contains(reserved.Body.String(), "current Envoy registration") {
 				t.Fatalf("status=%d body=%s, want %d (a refusal naming the registration's key)", reserved.Code,
@@ -158,7 +304,7 @@ func TestASessionMoveReservationIsBoundToTheLiveRegistrationsKey(t *testing.T) {
 // A box session reserves the move of its own id onto one staged Sandbox with its own box sign-in
 // token, and the session watch consumes it once, by that Sandbox's uid, learning the id to record:
 // the moving session's own. A pod's token, a person token minted from no box, a session that is
-// not live, a second Sandbox, a second consume, an expired reservation and every caller but the
+// not live, a second Sandbox, an expired reservation and every caller but the
 // listed watch are refused, and a Sandbox uid once consumed is never reserved again, by its own
 // session or another. The pod then runs under the same id, so the asks the box session wrote stay
 // its own with nothing transferred; once the id moved, a pod of the same person whose token the
@@ -174,6 +320,7 @@ func TestASessionMoveKeepsItsOwnIDOnOneSandbox(t *testing.T) {
 		boxMachine = "box@project.iam.gserviceaccount.com"
 		reservePth = "/api/v2/session-moves"
 		consumePth = "/api/v2/session-moves/consume"
+		proof      = "the-boxs-registration-proof"
 	)
 	var sourceLive atomic.Bool
 	// registered is the key each session's current Envoy registration was made with, as the
@@ -191,7 +338,9 @@ func TestASessionMoveKeepsItsOwnIDOnOneSandbox(t *testing.T) {
 		}
 		key, _ := registered.Load(id)
 		thumbprint, _ := key.(string)
-		WriteJSON(w, http.StatusOK, map[string]string{"session_id": id, "state": state, "key_thumbprint": thumbprint})
+		WriteJSON(w, http.StatusOK, map[string]string{
+			"session_id": id, "state": state, "key_thumbprint": thumbprint, "proof_hash": moveProofHash(proof),
+		})
 	}))
 	t.Cleanup(listener.Close)
 	issuer := newServiceTokenIssuer(t)
@@ -234,7 +383,10 @@ func TestASessionMoveKeepsItsOwnIDOnOneSandbox(t *testing.T) {
 	watch := func(uid string) *httptest.ResponseRecorder {
 		return agentRequest(t, rig.handler, http.MethodPost, consumePth, map[string]string{"sandbox_uid": uid}, issuer.mintAs(t, sessionMoveWatch))
 	}
-	reserve := map[string]string{"sandbox_uid": sandbox}
+	reserveOn := func(uid string) map[string]string {
+		return map[string]string{"sandbox_uid": uid, "registration_proof": proof}
+	}
+	reserve := reserveOn(sandbox)
 
 	issue := createInteractionIssue(t, rig.handler, "TEST", "Move a session", "A test spec")
 	asked := box(http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{"question": "Which transport?"})
@@ -275,7 +427,7 @@ func TestASessionMoveKeepsItsOwnIDOnOneSandbox(t *testing.T) {
 		t.Fatalf("reservation = %+v (Cache-Control %q), want the caller's own id on its Sandbox for about 15 minutes",
 			answer, reserved.Header().Get("Cache-Control"))
 	}
-	requireRefused(t, box(http.MethodPost, reservePth, map[string]string{"sandbox_uid": secondBox}), http.StatusForbidden, "NOT_AUTHOR")
+	requireRefused(t, box(http.MethodPost, reservePth, reserveOn(secondBox)), http.StatusForbidden, "NOT_AUTHOR")
 	requireRefused(t, otherBox(http.MethodPost, reservePth, reserve), http.StatusForbidden, "NOT_AUTHOR")
 
 	requireRefused(t, box(http.MethodPost, consumePth, reserve), http.StatusForbidden, "SESSION_MOVE_CONSUMER_REQUIRED")
@@ -288,27 +440,51 @@ func TestASessionMoveKeepsItsOwnIDOnOneSandbox(t *testing.T) {
 	if got := decodeBody[sessionMoveConsumed](t, consumed); got.SessionID != sourceID || got.Person != "alice" {
 		t.Fatalf("consumed = %+v, want the box session's own id %s for alice", got, sourceID)
 	}
-	requireRefused(t, watch(sandbox), http.StatusNotFound, "SESSION_MOVE_NOT_FOUND")
+	consumedTime := func() time.Time {
+		t.Helper()
+		var at time.Time
+		if err := rig.database.Pool.QueryRow(context.Background(), `
+			select consumed_at from session_moves where sandbox_uid = $1::uuid`, sandbox).Scan(&at); err != nil {
+			t.Fatal(err)
+		}
+		return at
+	}
+	firstConsumedAt := consumedTime()
+	// A consume whose reply was lost, or a watch that restarted before it recorded the id, reads the
+	// same assignment again for the same Sandbox: the reservation was consumed once, and the answer
+	// for that Sandbox stays what it was.
+	sameAssignment := func(when string) {
+		t.Helper()
+		again := watch(sandbox)
+		requireTaken(t, "the watch reads the consumed assignment again "+when, again, http.StatusOK)
+		if got := decodeBody[sessionMoveConsumed](t, again); got.SessionID != sourceID || got.Person != "alice" {
+			t.Fatalf("the repeated consume %s answered %+v, want the same assignment of %s for alice", when, got, sourceID)
+		}
+		if got := consumedTime(); !got.Equal(firstConsumedAt) {
+			t.Fatalf("the repeated consume %s changed consumed_at from %v to %v", when, firstConsumedAt, got)
+		}
+	}
+	sameAssignment("after the first")
 	// A consumed Sandbox uid is spent: neither its own session nor another reserves it again.
 	requireRefused(t, box(http.MethodPost, reservePth, reserve), http.StatusForbidden, "NOT_AUTHOR")
 	requireRefused(t, otherBox(http.MethodPost, reservePth, reserve), http.StatusForbidden, "NOT_AUTHOR")
-	requireRefused(t, watch(sandbox), http.StatusNotFound, "SESSION_MOVE_NOT_FOUND")
+	sameAssignment("after the refused reservations")
 
 	// A consumed reservation may be followed by the next move; an expired one is not consumable,
 	// and the uid the first move spent stays spent after the session moves on.
-	requireTaken(t, "a new move after the consumed one", box(http.MethodPost, reservePth, map[string]string{"sandbox_uid": thirdBox}), http.StatusCreated)
+	requireTaken(t, "a new move after the consumed one", box(http.MethodPost, reservePth, reserveOn(thirdBox)), http.StatusCreated)
 	requireRefused(t, otherBox(http.MethodPost, reservePth, reserve), http.StatusForbidden, "NOT_AUTHOR")
 	if _, err := rig.database.Pool.Exec(context.Background(), `update session_moves set expires_at = clock_timestamp() - interval '1 second' where session_id = $1 and consumed_at is null`, sourceID); err != nil {
 		t.Fatal(err)
 	}
 	requireRefused(t, watch(thirdBox), http.StatusNotFound, "SESSION_MOVE_NOT_FOUND")
-	requireRefused(t, watch(sandbox), http.StatusNotFound, "SESSION_MOVE_NOT_FOUND")
+	sameAssignment("after the session's next move")
 
 	// The pod took over the id's registration: the box's own token, bound to the box's key, no
 	// longer reserves a move of it, though the reservation of the third Sandbox above, made on the
 	// same token before the takeover, was taken.
 	registered.Store(sourceID, podKey.jkt)
-	if response := box(http.MethodPost, reservePth, map[string]string{"sandbox_uid": "019a0000-1234-7000-8000-000000000007"}); response.Code != http.StatusForbidden ||
+	if response := box(http.MethodPost, reservePth, reserveOn("019a0000-1234-7000-8000-000000000007")); response.Code != http.StatusForbidden ||
 		!strings.Contains(response.Body.String(), "current Envoy registration") {
 		t.Errorf("the box's old token after the takeover reserved a move: %d %s, want 403 naming the registration's key", response.Code, response.Body.String())
 	}

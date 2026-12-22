@@ -333,7 +333,10 @@ func servedOpenAPIOperations(t *testing.T, body []byte) map[string]map[string]se
 
 func declaredOpenAPIParameters(t *testing.T, row apiRoute) []string {
 	t.Helper()
-	parameters := []string{"query:session"}
+	var parameters []string
+	if !row.NoSession {
+		parameters = append(parameters, "query:session")
+	}
 	for segment := range strings.SplitSeq(row.Pattern, "/") {
 		if name := strings.Trim(segment, "{}"); name != segment {
 			parameters = append(parameters, "path:"+name)

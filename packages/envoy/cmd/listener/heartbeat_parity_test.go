@@ -21,13 +21,15 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// TestAnUnchangedHeartbeatAnswersWhatTheFullRegistrationAnswered compares, byte for byte, the
+// TestAnUnchangedHeartbeatAnswersWhatTheFullRegistrationAnswered compares the
 // answer of a heartbeat that takes the unchanged path, by registerBody's two oracles, with the
 // answer a full registration of the same body gives at the same moment, inside
 // store.InterestRefreshAge of the row's last write: that full registration is made on a second
 // listener of the same server, which keeps nothing of the session, holds no durable binding and so
 // runs the full path, as its own two oracles show, and it comes after the heartbeat, so its writes
-// move nothing the heartbeat's decision reads. Each answer has gap false. The rows: a private topic,
+// move nothing the heartbeat's decision reads. Each answer has gap false. The edge row
+// also checks that the only changing fields are the successive registration proofs and their
+// revisions. The rows: a private topic,
 // a topic no stream subject captures, a topic in the old form of its name, a GitHub repository no
 // event of which the stream holds, whose warning the answering listener's cache keeps, a stored
 // topic of another project an edge listener drops, a topic the consumer filter leaves out, and a
@@ -216,6 +218,28 @@ func parityRowEdgeDropped(t *testing.T) {
 	awaitPulled(t, edge.consumers, []string{s.id})
 	unchanged, _ := edgeRegistration(t, edge, met, wire, s, token, "the heartbeat that finds the session kept", wantUnchangedPath)
 	full, _ := edgeRegistration(t, second, secondMet, wire, s, second.personToken(s.id, "PRIV"), "a second edge listener's full registration of the same body", wantFullPath)
+	var previous listenerwire.SubscribeResponse
+	for _, answer := range []*subscribeAnswer{&unchanged, &full} {
+		var reply listenerwire.SubscribeResponse
+		if err := json.Unmarshal([]byte(answer.raw), &reply); err != nil {
+			t.Fatal("could not decode a registration answer")
+		}
+		if reply.RegistrationProof == "" || reply.RegistrationProofRevision == nil ||
+			previous.RegistrationProof == reply.RegistrationProof ||
+			previous.RegistrationProofRevision != nil && *reply.RegistrationProofRevision <= *previous.RegistrationProofRevision {
+			t.Fatal("each successful registration must return a new proof with a later revision")
+		}
+		previous = reply
+		// Compare every other field, and keep the proofs out of mismatch output.
+		fields := registrationKeyFields(t, []byte(answer.raw))
+		delete(fields, "registration_proof")
+		delete(fields, "registration_proof_revision")
+		body, err := json.Marshal(fields)
+		if err != nil {
+			t.Fatal("could not encode a proofless registration answer")
+		}
+		answer.raw = string(body)
+	}
 	requireSameAnswer(t, unchanged, full)
 }
 

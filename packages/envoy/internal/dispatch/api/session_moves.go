@@ -9,10 +9,14 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -30,24 +34,38 @@ import (
 // sight of the staged Sandbox, within its sweep, long before this.
 const sessionMoveLife = 15 * time.Minute
 
-// sessionMoveConsumeRoute is the consume route's one mount, by the name routeName gives a request's
-// route: the only route a listed consumer's service-account token is accepted on.
-const sessionMoveConsumeRoute = http.MethodPost + " /api/v2/session-moves/consume"
+var sessionMoveWatchRoutes = []string{
+	http.MethodPost + " /api/v2/session-moves/consume",
+	http.MethodPost + " /api/v2/session-moves/assign",
+}
 
-var sessionMoveConsumeRoutes = []string{sessionMoveConsumeRoute}
-
-// sessionMoved reports whether a move of session was consumed: the session watch recorded its id
-// on a Sandbox, so the id is that Sandbox's from then on, and a person's pod acts as it only with
-// the secrets broker's attestation of the Sandbox (brokerTokenActor).
-func (s *server) sessionMoved(ctx context.Context, session string) (bool, error) {
-	var moved bool
-	err := s.deps.Store.Pool.QueryRow(ctx,
-		`select exists (select 1 from session_moves where session_id = $1 and consumed_at is not null)`, session).Scan(&moved)
-	return moved, err
+// currentSessionSandbox is the latest assignment the session watch recorded for this id.
+// An empty uid means the session has never been assigned to a Sandbox.
+func (s *server) currentSessionSandbox(ctx context.Context, session string) (string, error) {
+	var sandbox string
+	err := s.deps.Store.Pool.QueryRow(ctx, `
+        select sandbox_uid::text from session_moves
+        where session_id = $1 and consumed_at is not null
+        order by consumed_at desc, sandbox_uid desc limit 1`, session).Scan(&sandbox)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return sandbox, err
 }
 
 type sessionMoveInput struct {
 	SandboxUID string `json:"sandbox_uid" required:"true" description:"The uid of the Sandbox the move staged for this session."`
+}
+
+type sessionMoveReserveInput struct {
+	sessionMoveInput
+	RegistrationProof string `json:"registration_proof" required:"true" description:"The proof returned to this session by its current Envoy registration. Send it in the request body only."`
+}
+
+type sessionMoveAssignInput struct {
+	sessionMoveInput
+	SessionID string `json:"session_id" required:"true" description:"The session id the watch assigns to the Sandbox."`
+	Person    string `json:"person" required:"true" description:"The person who owns the session and the Sandbox."`
 }
 
 type sessionMoveAnswer struct {
@@ -57,13 +75,14 @@ type sessionMoveAnswer struct {
 }
 
 type sessionMoveConsumed struct {
-	SessionID string `json:"session_id" description:"The session id the reservation names, which the watch records on the Sandbox."`
-	Person    string `json:"person" description:"The person whose box session made the reservation; the Sandbox's owner must be that person."`
+	SessionID string `json:"session_id" description:"The session id assigned to the Sandbox."`
+	Person    string `json:"person" description:"The person who owns the assigned session."`
 }
 
 var (
 	sessionMoveConsumerRefusal = apicode.Refusal{Condition: apicode.CallerConsumesNoSessionMoves, Code: apicode.SessionMoveConsumerRequired}
 	sessionMoveUnheldRefusal   = apicode.Refusal{Condition: apicode.SessionMoveUnheld, Code: apicode.SessionMoveNotFound}
+	sessionMoveAssignedRefusal = apicode.Refusal{Condition: apicode.SessionMoveSandboxHeld, Code: apicode.AlreadyActioned}
 )
 
 // boxSessionPerson is the person a request's caller acts for where the caller is a session on its
@@ -100,9 +119,16 @@ func (s *server) createSessionMove(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.NotAuthor, "session move reservations are disabled until a consumer is configured")
 		return
 	}
-	var input sessionMoveInput
-	if err := decodeJSON(r, &input); err != nil {
-		s.writeHandlerError(w, r, err)
+	var input sessionMoveReserveInput
+	// This body carries a secret. Do not log even unknown member names, or return a
+	// decode error that could include a value from the request.
+	if _, err := readJSONBodyAllowingNUL(r, &input, maxJSONRequestBytes, errJSONTooLarge); err != nil {
+		var refusal *apiError
+		if errors.As(err, &refusal) && (refusal.code == apicode.JSONContentType || refusal.code == apicode.RequestTooLarge) {
+			s.writeHandlerError(w, r, refusal)
+		} else {
+			writeError(w, r, apicode.InvalidJSON, "invalid session move reservation body")
+		}
 		return
 	}
 	sandbox, err := uuid.Parse(input.SandboxUID)
@@ -130,6 +156,13 @@ func (s *server) createSessionMove(w http.ResponseWriter, r *http.Request) {
 	if presented := ciphertoken.PresentedThumbprint(r); presented == "" || session.KeyThumbprint != presented {
 		writeError(w, r, apicode.NotAuthor, "this request's credential is not bound to the key the session's current Envoy "+
 			"registration was made with, so it is not the live session")
+		return
+	}
+	hash := sha256.Sum256([]byte(input.RegistrationProof))
+	var encoded [sha256.Size * 2]byte
+	hex.Encode(encoded[:], hash[:])
+	if input.RegistrationProof == "" || subtle.ConstantTimeCompare(encoded[:], []byte(session.ProofHash)) != 1 {
+		writeError(w, r, apicode.NotAuthor, "this request does not prove the session's current Envoy registration")
 		return
 	}
 	var answer sessionMoveAnswer
@@ -171,9 +204,8 @@ func (s *server) createSessionMove(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusCreated, answer)
 }
 
-// consumesSessionMoves is the consume route's caller rule: a verified service-account token, as
-// serviceTokenActor resolves it, whose subject and issuer an entry of consumers names. Every other
-// caller is refused, a session's broker token of any kind among them.
+// consumesSessionMoves admits only a verified service-account token whose subject and issuer
+// an entry of consumers names. A session's broker token is not a consumer.
 func consumesSessionMoves(caller model.Actor, consumers []ServiceSubject) bool {
 	if caller.Service == nil || caller.Owner != nil || caller.Credential == nil || !caller.Credential.ServiceAccount {
 		return false
@@ -182,21 +214,13 @@ func consumesSessionMoves(caller model.Actor, consumers []ServiceSubject) bool {
 }
 
 // consumeSessionMove answers POST /api/v2/session-moves/consume for the session watch: the
-// reservation naming the Sandbox uid, if it is live and unconsumed, is consumed in the same
-// statement that reads it, so a second consume of the uid, and any Sandbox of another uid, gets
-// 404 SESSION_MOVE_NOT_FOUND.
+// first consume of a live reservation records the assignment. A retry reads that assignment
+// without changing its timestamp; an absent or expired, unconsumed reservation is still 404.
 func (s *server) consumeSessionMove(w http.ResponseWriter, r *http.Request) {
+	if !s.requireSessionMoveWatch(w, r) {
+		return
+	}
 	ctx := r.Context()
-	caller, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
-		return
-	}
-	if !consumesSessionMoves(caller, s.deps.SessionMoveConsumers) {
-		writeError(w, r, apicode.SessionMoveConsumerRequired, "only a verified service-account token whose subject and issuer "+
-			"an entry of DISPATCH_SESSION_MOVE_CONSUMERS names consumes a session move")
-		return
-	}
 	var input sessionMoveInput
 	if err := decodeJSON(r, &input); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -212,9 +236,15 @@ func (s *server) consumeSessionMove(w http.ResponseWriter, r *http.Request) {
         update session_moves set consumed_at = clock_timestamp()
         where sandbox_uid = $1::uuid and consumed_at is null and expires_at > clock_timestamp()
         returning session_id, person`, sandbox.String()).Scan(&consumed.SessionID, &consumed.Person)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = s.deps.Store.Pool.QueryRow(ctx, `
+            select session_id, person from session_moves
+            where sandbox_uid = $1::uuid and consumed_at is not null`, sandbox.String()).
+			Scan(&consumed.SessionID, &consumed.Person)
+	}
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
-		writeError(w, r, apicode.SessionMoveNotFound, "no live, unconsumed session move names this Sandbox")
+		writeError(w, r, apicode.SessionMoveNotFound, "no live reservation or assignment names this Sandbox")
 		return
 	case err != nil:
 		s.writeHandlerError(w, r, fmt.Errorf("consume the session move: %w", err))
@@ -222,4 +252,63 @@ func (s *server) consumeSessionMove(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	WriteJSON(w, http.StatusOK, consumed)
+}
+
+func (s *server) requireSessionMoveWatch(w http.ResponseWriter, r *http.Request) bool {
+	caller, _, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
+		return false
+	}
+	if !consumesSessionMoves(caller, s.deps.SessionMoveConsumers) {
+		writeError(w, r, apicode.SessionMoveConsumerRequired, "only a verified service-account token listed in "+
+			"DISPATCH_SESSION_MOVE_CONSUMERS can record or read a session move assignment")
+		return false
+	}
+	return true
+}
+
+func (s *server) assignSessionMove(w http.ResponseWriter, r *http.Request) {
+	if !s.requireSessionMoveWatch(w, r) {
+		return
+	}
+	var input sessionMoveAssignInput
+	if err := decodeJSON(r, &input); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	sandbox, err := uuid.Parse(input.SandboxUID)
+	if err != nil || sandbox == uuid.Nil || sandbox.String() != input.SandboxUID {
+		writeError(w, r, apicode.InvalidAsk, "a session move assignment names the Sandbox by its uid, a lowercase UUID")
+		return
+	}
+	input.SessionID = strings.TrimSpace(input.SessionID)
+	input.Person = model.CanonicalLogin(input.Person)
+	if input.SessionID == "" || input.Person == "" {
+		writeError(w, r, apicode.InvalidAsk, "a session move assignment requires session_id and person")
+		return
+	}
+	ctx := r.Context()
+	var assignment sessionMoveConsumed
+	err = s.deps.Store.Pool.QueryRow(ctx, `
+        insert into session_moves (sandbox_uid, session_id, person, source_machine, expires_at, consumed_at)
+        values ($1::uuid, $2, $3, 'watch', statement_timestamp(), statement_timestamp())
+        on conflict (sandbox_uid) do nothing
+        returning session_id, person`, sandbox, input.SessionID, input.Person).Scan(&assignment.SessionID, &assignment.Person)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = s.deps.Store.Pool.QueryRow(ctx, `
+            select session_id, person from session_moves
+            where sandbox_uid = $1::uuid and session_id = $2 and consumed_at is not null`, sandbox, input.SessionID).
+			Scan(&assignment.SessionID, &assignment.Person)
+	}
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		writeError(w, r, apicode.AlreadyActioned, "this Sandbox already has a reservation or assignment; it cannot be assigned here")
+		return
+	case err != nil:
+		s.writeHandlerError(w, r, fmt.Errorf("assign the session to a Sandbox: %w", err))
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	WriteJSON(w, http.StatusOK, assignment)
 }

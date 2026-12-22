@@ -256,6 +256,8 @@ type Session struct {
 	// session that registered on no such key or a listener that answers none. A session move's
 	// reservation is held to it (api's createSessionMove). No answer of Dispatch's carries it.
 	KeyThumbprint string `json:"-"`
+	// ProofHash is returned only by the listener to Dispatch and never in Dispatch's JSON.
+	ProofHash string `json:"-"`
 }
 
 // normalize fills in what a listener may leave out: the id of the one session that was asked
@@ -294,6 +296,7 @@ func sessionOf(info listenerwire.SessionInfo, sessionID string) Session {
 		State:        string(info.State),
 		// The listener answers it to Dispatch's own principal alone (listenerwire.SessionInfo).
 		KeyThumbprint: info.KeyThumbprint,
+		ProofHash:     info.ProofHash,
 	}
 	session.normalize(sessionID)
 	return session

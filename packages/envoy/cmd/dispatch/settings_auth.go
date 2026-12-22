@@ -55,12 +55,12 @@ var _ = declareSettingGroup(settingGroup{
 				"alone, and two trusted clusters can each run a service account of one name."},
 		{Name: "DISPATCH_SESSION_MOVE_CONSUMERS", Required: "no",
 			Description: "Whitespace-separated entries, written as `DISPATCH_PROJECT_REPOSITORY_READERS` entries are, naming the " +
-				"verified service-account tokens that may consume a session move at `POST /api/v2/session-moves/consume`: " +
-				"the session watch, which records a moving box session's own id on the Sandbox its move staged. Every " +
-				"other caller with a credential is refused `403 SESSION_MOVE_CONSUMER_REQUIRED` there. With an empty list, " +
-				"Dispatch refuses both reservations and consumes. Keep the list empty until every Envoy listener that writes " +
-				"known-session records runs this build. The source session must register through an upgraded listener before " +
-				"reserving a move. A listed entry's token is accepted on the consume route alone and is `401 UNAUTHORIZED` " +
+				"verified service-account tokens that may consume or record a session move at `POST /api/v2/session-moves/consume` " +
+				"and `POST /api/v2/session-moves/assign`: the session watch, which records the session id on its current Sandbox. " +
+				"Other authenticated callers are refused `403 SESSION_MOVE_CONSUMER_REQUIRED` on those routes. With an empty " +
+				"list, Dispatch refuses reservations, consumes and assignments. Keep the list empty until every Envoy listener " +
+				"that writes known-session records runs this build. The source session must register through an upgraded listener " +
+				"before reserving a move. A listed entry's token is accepted on these two routes alone and is `401 UNAUTHORIZED` " +
 				"on every other, as `DISPATCH_PROJECT_REPOSITORY_READERS` holds its entries to its own route."},
 		{Name: "DISPATCH_AGENT_SECRETS_URL", Required: "no",
 			Description: "Base URL of the secrets broker's API, an absolute http(s) URL with no path; set, the credential-request pages are on. A user name, a password, an `@` after its host, a query or a fragment is refused, naming the setting alone."},

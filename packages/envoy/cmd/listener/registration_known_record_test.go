@@ -313,6 +313,9 @@ func TestRegistrationCompletionObservation(t *testing.T) {
 			if recorder.Code != row.status {
 				t.Fatalf("registration answered %d %s; want %d", recorder.Code, recorder.Body.String(), row.status)
 			}
+			if _, present := registrationKeyFields(t, recorder.Body.Bytes())["registration_proof"]; present {
+				t.Fatal("a refused record write returned a registration proof")
+			}
 			if row.status == http.StatusServiceUnavailable && recorder.Header().Get("Retry-After") != "1" {
 				t.Errorf("principal refusal carries Retry-After %q; want 1", recorder.Header().Get("Retry-After"))
 			}

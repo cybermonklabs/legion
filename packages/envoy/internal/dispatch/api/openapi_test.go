@@ -245,11 +245,20 @@ func TestSessionMoveOpenAPIRequiresSandboxAndHasNoSessionParameter(t *testing.T)
 	t.Parallel()
 	tree, _ := readOpenAPITreeOf(t, apiV2)
 	root := tree.(map[string]any)
-	schema := openAPIAt(root, "components", "schemas", "SessionMoveInput")
-	if required := openAPIRequiredOf(t, "SessionMoveInput", schema); !slices.Contains(required, "sandbox_uid") {
-		t.Errorf("SessionMoveInput requires %v, want sandbox_uid", required)
+	for name, fields := range map[string][]string{
+		"SessionMoveInput":        {"sandbox_uid"},
+		"SessionMoveReserveInput": {"sandbox_uid", "registration_proof"},
+		"SessionMoveAssignInput":  {"sandbox_uid", "session_id", "person"},
+	} {
+		schema := openAPIAt(root, "components", "schemas", name)
+		required := openAPIRequiredOf(t, name, schema)
+		for _, field := range fields {
+			if !slices.Contains(required, field) {
+				t.Errorf("%s requires %v, want %s", name, required, field)
+			}
+		}
 	}
-	for _, path := range []string{"/api/v2/session-moves", "/api/v2/session-moves/consume"} {
+	for _, path := range []string{"/api/v2/session-moves", "/api/v2/session-moves/consume", "/api/v2/session-moves/assign"} {
 		item := openAPIAt(root, "paths", path)
 		post := openAPIAt(item, "post")
 		if post == nil {

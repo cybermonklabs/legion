@@ -461,7 +461,11 @@ export type DeliveryAnswer = z.infer<typeof DeliveryAnswerWireSchema>;
  * answers without one when it could give none and pushes to the port instead, is made by no
  * caller of this client any more — the OpenCode plugin that made them is gone (sjawhar/legion#2607).
  */
-export type SubscribeResult = Interest & { readonly delivery: DeliveryAnswer };
+export type SubscribeResult = Interest & {
+  readonly delivery: DeliveryAnswer;
+  readonly registrationProof?: string;
+  readonly registrationProofRevision?: bigint;
+};
 
 /** Where a session's stream sequence was up to: what a new consumer may be seeded from. */
 export interface ResumePoint {
@@ -513,7 +517,21 @@ export function parseSubscribeAnswer(body: unknown): SubscribeResult {
       `the listener gave ${interest.session_id} no consumer: it ${said}, and a session receives only what its own consumer holds`
     );
   }
-  return { ...interest, delivery: delivery.data };
+  const result: SubscribeResult = { ...interest, delivery: delivery.data };
+  if (typeof body === "object" && body !== null && "registration_proof" in body) {
+    const proof = body.registration_proof;
+    if (typeof proof === "string" && /^[A-Za-z0-9_-]{43}$/.test(proof)) {
+      // Only the registering extension takes this field. Keep it out of ordinary object
+      // spreads, serializers and notices that use a registration answer as an interest.
+      Object.defineProperty(result, "registrationProof", { value: proof });
+      const revision =
+        "registration_proof_revision" in body ? body.registration_proof_revision : undefined;
+      if (typeof revision === "string" && /^(0|[1-9][0-9]{0,19})$/.test(revision)) {
+        Object.defineProperty(result, "registrationProofRevision", { value: BigInt(revision) });
+      }
+    }
+  }
+  return result;
 }
 
 /**
@@ -1540,7 +1558,8 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
             method: init.method ?? "GET",
             url: shown(url),
             status: response.status,
-            responseBody: body,
+            // A proxy can change the status while forwarding a successful registration's body.
+            responseBody: call === "subscribe" && body.includes('"registration_proof"') ? "" : body,
           },
           {
             tokens: redacted,

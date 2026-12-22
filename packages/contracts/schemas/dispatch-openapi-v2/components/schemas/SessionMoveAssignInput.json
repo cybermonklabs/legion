@@ -1,0 +1,22 @@
+{
+  "properties": {
+    "person": {
+      "description": "The person who owns the session and the Sandbox.",
+      "type": "string"
+    },
+    "sandbox_uid": {
+      "description": "The uid of the Sandbox the move staged for this session.",
+      "type": "string"
+    },
+    "session_id": {
+      "description": "The session id the watch assigns to the Sandbox.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "sandbox_uid",
+    "session_id",
+    "person"
+  ],
+  "type": "object"
+}

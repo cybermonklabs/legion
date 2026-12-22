@@ -270,6 +270,9 @@ type requestBody struct {
 	// a member the body does not declare is ignored at both paths. False for every other body,
 	// whose U+0000 the decoder refuses.
 	TextChecked bool
+	// Sensitive is a JSON body the handler decodes privately. The v2 decoder leaves it
+	// unread so its general-purpose diagnostics cannot disclose any part of it.
+	Sensitive bool
 }
 
 // routeBodyLimit is the largest body a route reads and its answer to a body one byte past it;

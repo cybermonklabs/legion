@@ -205,6 +205,10 @@ type Admission struct {
 	clearTried bool
 }
 
+// Revision is the leader revision a successful registration replaces. Successive writes
+// in the same bucket have increasing revisions, even when their replies arrive out of order.
+func (a Admission) Revision() uint64 { return a.revision }
+
 // Holds reports whether the record the admission found names the admitted principal and the
 // given proof key thumbprint: the first half of the confirmation a registration's skip of its
 // record write needs. The second is that the bucket's leader still holds the record at the
@@ -295,7 +299,7 @@ func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, princi
 		}
 		return Admission{}, fmt.Errorf("%w: read the known-session record of %s: %w", ErrPrincipalUnrecorded, sessionID, err)
 	}
-	held, recorded, keyThumbprint := leaderPrincipal(stored)
+	held, recorded, keyThumbprint, _ := leaderPrincipal(stored)
 	if !recorded || held == principal {
 		return Admission{revision: stored.Revision, holds: recorded, keyThumbprint: keyThumbprint}, nil
 	}
@@ -431,16 +435,17 @@ func (s *KnownSessions) leaderAt(ctx context.Context, watcher *kvwatch.Watcher, 
 }
 
 // leaderPrincipal reads the registration's principal, whether it was recorded, and its proof
-// key thumbprint from the leader's newest message. A missing record, a delete marker, or an
-// unreadable value names none.
-func leaderPrincipal(stored bus.LeaderEntry) (string, bool, string) {
+// key thumbprint and proof hash from the leader's newest message. A missing record, a delete
+// marker, or unreadable value names none.
+func leaderPrincipal(stored bus.LeaderEntry) (string, bool, string, string) {
 	var principal struct {
 		Principal         string `json:"principal"`
 		PrincipalRecorded bool   `json:"principal_recorded"`
 		KeyThumbprint     string `json:"key_thumbprint"`
+		ProofHash         string `json:"proof_hash"`
 	}
 	if stored.Kind != bus.LeaderPut || json.Unmarshal(stored.Value, &principal) != nil {
-		return "", false, ""
+		return "", false, "", ""
 	}
-	return principal.Principal, principal.PrincipalRecorded, principal.KeyThumbprint
+	return principal.Principal, principal.PrincipalRecorded, principal.KeyThumbprint, principal.ProofHash
 }

@@ -223,10 +223,8 @@ type Deps struct {
 	// (cmd/dispatch: DISPATCH_PROJECT_REPOSITORY_READERS; readsProjectRepositories). Empty refuses
 	// every caller.
 	ProjectRepositoryReaders []ServiceSubject
-	// SessionMoveConsumers are the verified service-account tokens that may consume a session move
-	// at POST /api/v2/session-moves/consume, each a subject bound to its issuer: the session watch
-	// (cmd/dispatch: DISPATCH_SESSION_MOVE_CONSUMERS; consumesSessionMoves). Empty refuses every
-	// caller.
+	// SessionMoveConsumers are the service accounts that may consume or record a session move
+	// assignment, each a subject bound to its issuer. Empty refuses every caller.
 	SessionMoveConsumers []ServiceSubject
 	// SearchHedgeAfter is how long a search of the present lets its meaning statement run alone
 	// before it starts its keyword statement beside it, on a second connection, under what is left
