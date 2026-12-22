@@ -12,6 +12,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -338,5 +339,55 @@ func TestARestartPublishesNoSettlementForAHeadAlreadySettled(t *testing.T) {
 	}
 	if want := "github.checks." + owner + "/" + repo + ".pr." + number + "." + finishedSHA + ".g"; len(published[0].DedupeKey) < len(want) || published[0].DedupeKey[:len(want)] != want {
 		t.Fatalf("the restart published %s, want the finished head %s", published[0].DedupeKey, finishedSHA)
+	}
+}
+
+// Dispatch's read of a head's record from the stream's leader (Writer.ReadHeadFromLeader), the read
+// that decides a stamp from a read's answer (cireconcile's takeUpHead), answers the record as the
+// bucket holds it where a copy of the bucket one write behind answers it as it stood before that
+// write: the read is the leader's stream message get, never the direct get a copy answers. The
+// record's last write ended its running run; the copy behind still holds the run in progress, on
+// which the record would wait. The control is ReadHead over the same copy, armed the same way,
+// which answers the record from before the write: so the copy does answer behind for a read that
+// goes through it, and the row can fail.
+func TestAHeadReadFromTheLeaderIsNotAnsweredByACopyBehind(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		read   func(w *Writer, owner, repo, number, sha string) (HeadRecord, error)
+		behind bool
+	}{
+		{"Writer.ReadHeadFromLeader", (*Writer).ReadHeadFromLeader, false},
+		{"control: Writer.ReadHead", (*Writer).ReadHead, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conn, cleanup := connectNATS(t)
+			defer cleanup()
+			listener := openStore(t, conn)
+			h := head{owner: "example-org", repo: "example-repo", number: "46", sha: "4646464646464646464646464646464646464646"}
+			putRecord(t, listener, h, func(st *State) {
+				st.Checks["build"] = Check{Name: "build", CheckRunID: 801, URL: "https://example-host/runs/801", Status: "in_progress", ObservedAt: "2026-11-22T01:00:00Z"}
+			})
+			w := dispatchWriter(t, conn)
+			bucket := w.store.kv()
+			running, err := bucket.WatchHandle().Get(testnats.Context(t), h.key())
+			if err != nil {
+				t.Fatalf("read the record that holds the run in progress: %v", err)
+			}
+			putRecord(t, listener, h, func(*State) {})
+			copyBehind := &staleOnceKV{KeyValue: bucket.Legacy(), key: h.key()}
+			copyBehind.arm(legacyEntry{running})
+			handle := bus.NewKeyValue(copyBehind, bucket.WatchHandle(), bucket.Streams())
+			w.store.kv = func() bus.KeyValue { return handle }
+			record, err := tc.read(w, h.owner, h.repo, h.number, h.sha)
+			if err != nil || !record.Found {
+				t.Fatalf("the read answered %+v (%v), want the head's record", record.Carriage, err)
+			}
+			if record.WaitsOnAnEnd() != tc.behind {
+				t.Fatalf("the record read waits on an end: %t, want %t (the bucket holds the run ended, the copy behind holds it in progress)", record.WaitsOnAnEnd(), tc.behind)
+			}
+			if want := map[bool]int{true: 1, false: 0}[tc.behind]; copyBehind.staleReads() != want {
+				t.Fatalf("the copy behind answered %d reads, want %d", copyBehind.staleReads(), want)
+			}
+		})
 	}
 }

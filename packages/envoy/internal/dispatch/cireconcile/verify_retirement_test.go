@@ -205,7 +205,11 @@ func TestRunningSuiteCurrentnessSendsNothingUnderALimitOrCancellation(t *testing
 				}
 				h.reconciler.Verify(ctx)
 				h.requireProofHold(request)
-				h.advanceSummaryTo(h.ciClock.Now().Add(13 * time.Minute))
+				until := h.ciClock.Now().Add(13 * time.Minute)
+				// The store can hold Dispatch's mark before the listener's watch delivers it.
+				// Wait for a summary pass on that revision before driving the verify timeouts.
+				h.noSettlement(settlements, "before the first verify timeout")
+				h.advanceSummaryTo(until)
 				h.noSettlement(settlements, "while a limit or cancellation prevents currentness evidence")
 				whole := 0
 				if afterWhole {

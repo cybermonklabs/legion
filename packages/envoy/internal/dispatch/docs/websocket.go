@@ -1042,7 +1042,8 @@ func (s *Service) onPeerUpdate(info websocket.PeerUpdateInfo, apply func() error
 // has ended, and nil while that context is live. Dispatch ends the context only to close the
 // socket: a re-check cancels it with errSchemaRevoked, and a schema switch with
 // schemaSwitchClose. The /ws/doc/{room} route runs inside the API's whileCallerResolves, which
-// cancels it with errCredentialExpired once the credential the socket was admitted with expires.
+// cancels it with errCredentialExpired once the credential the socket was admitted with expires,
+// or once a check of it has no answer within the check's bound.
 // whileCallerResolves cancels it with no cause once that credential stops resolving for any other
 // reason, such as a logout, so context.Cause returns context.Canceled, which has no CloseCode.
 // Each of these closes decides that the page writes nothing more, so an update that arrives after
