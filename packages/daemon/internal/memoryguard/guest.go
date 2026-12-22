@@ -112,7 +112,7 @@ import (
 // as role-init's is above, so there the launcher sets SessionDrain to its stop grace and a second
 // more (controllerSessionDrain, packages/daemon/internal/launcher/memoryguard.go). The launcher's
 // classifier counts every direct child of the shim as a session process, by its place in the tree,
-// the agent and the shim's other children (the secrets renewer, the working copy's adoption, the
+// the agent and the shim's other children (the secrets renewer, the jj of a workspace read, the
 // CodeGraph warm-up) alike, which costs kills left unnamed, and a wrong name only within the rule's
 // one limit (below). A session process that shows the kill before it leaves, as an agent the kernel
 // killed does while it is a zombie its shim has not reaped, is named as any process is, unless the
