@@ -30,8 +30,8 @@ func TestARetryWhoseWithdrawalCannotBeReadIsAnsweredAnError(t *testing.T) {
 	rig, _ := newLateForwardRig(t)
 	const a, b, role = "ses_lateretry_unreadable_a", "ses_lateretry_unreadable_b", "lateretry-unreadable"
 	const message = "a withdrawn forward whose mark cannot be read"
-	toB := rig.relayed(b, answerDone)
 	withdrawn := withdrawLateForwardTo(t, rig, a, b, role, message)
+	toB := withdrawn.toB
 	back := comeBack(t, rig, a, role, message, withdrawn.seq, true)
 
 	for _, fault := range []struct {
@@ -88,19 +88,20 @@ func TestARetryWhoseWithdrawalCannotBeReadIsAnsweredAnError(t *testing.T) {
 }
 
 // The role moves between the retry's read of a withdrawn frame's mark and its forward past it: the
-// retry meets A's withdrawn frame, and while its read of the message the frame's takeover copy met
-// waits (lateMarkRead), B takes the role. The next pass resolves B and forwards the frame to B
-// under B's own forward id, with the frame's event id, which the 200 names; A, which no longer
-// holds the role, receives nothing. A forward past the frame on A's subject, or a forward of the
-// retry's own envelope to B, fails it.
+// frame was withdrawn while C held the role, and C received it past the withdrawal; A comes back
+// and takes the role, the retry meets A's withdrawn frame, and while its read of the message the
+// frame's takeover copy met waits (lateMarkRead), B, which never had the message, takes the role.
+// The next pass resolves B and forwards the frame to B under B's own forward id, with the frame's
+// event id, which the 200 names; A, which no longer holds the role, and C receive nothing more. A
+// forward past the frame on A's subject, or a forward of the retry's own envelope to B, fails it.
 func TestARetryWhoseHolderMovesBeforeItsForwardPastAWithdrawnFrameReachesTheNewHolder(t *testing.T) {
 	t.Parallel()
 	rig, _ := newLateForwardRig(t)
-	const a, b, role = "ses_lateretry_moved_a", "ses_lateretry_moved_b", "lateretry-moved"
+	const a, b, c, role = "ses_lateretry_moved_a", "ses_lateretry_moved_b", "ses_lateretry_moved_c", "lateretry-moved"
 	const message = "a withdrawn forward whose role moves under its retry"
-	toB := rig.relayed(b, answerDone)
-	withdrawn := withdrawLateForwardTo(t, rig, a, b, role, message)
+	withdrawn := withdrawLateForwardTo(t, rig, a, c, role, message)
 	back := comeBack(t, rig, a, role, message, withdrawn.seq, true)
+	toB := rig.relayed(b, answerDone)
 
 	reading, resume := make(chan struct{}), make(chan struct{})
 	var once sync.Once
@@ -127,6 +128,9 @@ func TestARetryWhoseHolderMovesBeforeItsForwardPastAWithdrawnFrameReachesTheNewH
 	heardOnce(t, toB, b, message, withdrawn.eventID)
 	if got := framesOf(crashDrain(back, time.Second), message); len(got) != 0 {
 		t.Fatalf("%s, which no longer holds the role, received the message %d times", a, len(got))
+	}
+	if got := framesOf(crashDrain(withdrawn.toB, time.Second), message); len(got) != 0 {
+		t.Fatalf("%s, which had the message past the withdrawal, received it %d times more", c, len(got))
 	}
 	if n := copiesOf(rig.stored(contracts.LegacyAgentSubject(a)), withdrawn.eventID); n != 1 {
 		t.Fatalf("%s's subject holds %d forwards of %s, want the withdrawn one alone", a, n, withdrawn.eventID)
