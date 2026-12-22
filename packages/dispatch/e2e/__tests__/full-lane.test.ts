@@ -28,26 +28,15 @@ import {
   rowsOfListing,
 } from "../configurations";
 import { rowLimit } from "./bounded-subprocess";
-import { listing, projectArguments, retained } from "./playwright-listing";
+import {
+  fullLaneProjects,
+  listing,
+  projectArguments,
+  retained,
+  suiteProjects,
+} from "./playwright-listing";
 
-/** The `--project=` names of the runner's `projects="..."` assignment. The runner must make
- *  exactly one: with a second, this would read a selection the runner may not run. */
-function suiteProjects(script: string): string[] {
-  const assignments = [...script.matchAll(/^\s*projects="([^"]*)"/gmu)];
-  if (assignments.length !== 1) {
-    throw new Error(
-      `dispatch-browser-shard-suite.sh makes ${assignments.length} projects="..." assignments, not one`
-    );
-  }
-  return [...assignments[0][1].matchAll(/--project=(\S+)/gu)].map((match) => match[1]);
-}
-
-const fullProjects = suiteProjects(
-  readFileSync(
-    new URL("../../../../.github/scripts/dispatch-browser-shard-suite.sh", import.meta.url),
-    "utf8"
-  )
-);
+const fullProjects = fullLaneProjects();
 /** Started here, so the listing runs while the tests that need none do. */
 const fullSelection = retained(
   listing(import.meta.url, "e2e/playwright.config.ts", {}, projectArguments(fullProjects))
