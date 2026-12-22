@@ -545,12 +545,17 @@ task_merge_entered() { task_steps "$1" | jq -e 'any(.[]; .kind == "merge")'; }
 task_merge_settled() {
   task_steps "$1" | jq -e 'any(.[]; .kind == "merge" and ((.agent // "") != "" or (.session // "") != "" or .ended_at != null))'
 }
-# own_pull TASK prints the number of TASK's own open pull request, none while it has none.
+# own_pull TASK prints the number of TASK's own pull request as TASK's step records name it
+# (pull_request), the rule the judge reads a task's pull request by, none while none names one. Its
+# branch need not be legion/<KEY>.<TASK>: in the run of 2026-12-22 12:05Z left's pull request was on
+# the issue's own branch, legion/<KEY>, and right's on legion/<KEY>.right.
 own_pull() {
-  timeout 60 gh pr list -R "$repo" --state open --head "legion/$issue.$1" --json number --jq '.[0].number // empty'
+  task_steps "$1" | jq -r '[.[] | .pull_request | select(. != null)] | last // empty'
 }
 own_pull_merged() {
-  [ -n "$(timeout 60 gh pr list -R "$repo" --state merged --head "legion/$issue.$1" --json number --jq '.[0].number // empty')" ]
+  local pr
+  pr=$(own_pull "$1") && [ -n "$pr" ] &&
+    [ -n "$(timeout 60 gh api "repos/$repo/pulls/$pr" --jq '.merged_at // empty')" ]
 }
 
 # awaits SECONDS DESCRIPTION COMMAND... polls COMMAND every 2 s and answers 1 at the bound, where
@@ -597,7 +602,7 @@ merge_before_entry() {
   note "the person merges $task's own pull request before $task enters its merge"
   while ((SECONDS - began < 1800)); do
     if task_merge_entered "$task" >/dev/null 2>&1; then
-      note "$task entered its merge before the person's merge landed${out:+; GitHub last said: ${out:0:300}}"
+      note "$task entered its merge before the person's merge landed (its pull request: ${pr:-none named yet})${out:+; GitHub last said: ${out:0:300}}"
       return 1
     fi
     [ -n "$pr" ] || pr=$(own_pull "$task" 2>/dev/null) || pr=''
