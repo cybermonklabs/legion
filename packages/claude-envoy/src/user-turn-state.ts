@@ -2379,9 +2379,12 @@ function recordTurnState(
   for (const key of records.keys()) if (takeOwed(key)) takeProved(key)
   // A Stop covered each of these while a write of the process before this one held it, and that
   // process ended before the write did: its host may still hold the Send, so it is left unknown as
-  // the end of that write unanswered would leave it (`coverUnanswered`).
+  // the end of that write unanswered would leave it (`coverUnanswered`), unless a row held while it
+  // wrote is linked to it: Claude Code may have that Send, and the link decides it (`decide`, cause
+  // `link`), which a mark would hide.
   for (const [key, since] of covered) {
-    if (records.get(key)?.state === "handed") {
+    const record = records.get(key)
+    if (record?.state === "handed" && (record.links?.length ?? 0) === 0) {
       leaveUnknown(key, undefined, since, coveredWords.get(key))
     }
   }

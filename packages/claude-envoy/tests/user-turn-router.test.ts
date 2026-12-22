@@ -1219,6 +1219,8 @@ interface SameWordsSession {
   readonly send: (messageId: string) => Promise<boolean | "withdrawn" | "refused">
   readonly append: (uuid: string) => void
   readonly receipts: readonly string[]
+  /** The messages whose recovery Dispatch was asked, in order. */
+  readonly recoveries: readonly string[]
 }
 
 /** A terminal session whose mod answers each Send's write as `answers` gives, in order, and as a
@@ -1252,6 +1254,7 @@ async function sameWordsSession(
   const { directory, repliesFail, rowSync, nativeRows, receiptFails, now, taken, settled } = options
   let writes = 0
   const receipts: string[] = []
+  const recoveries: string[] = []
   const mod = fakeMod({
     "session.message": (args) => answers[writes++]?.(args) ?? { as: "prompt" },
   })
@@ -1273,6 +1276,7 @@ async function sameWordsSession(
       ({
         acceptMessageDelivery: accepted,
         recoverMessageDelivery: async (id: string) => {
+          recoveries.push(id)
           if (options.recoveryFails?.() === true) throw new Error("Dispatch is unreachable")
           return {
             ...stored(id),
@@ -1301,7 +1305,7 @@ async function sameWordsSession(
       origin: { kind: "sdk" },
       message: { type: "user", content: [{ type: "text", text: "ship it" }] },
     })
-  return { session, mod, send, append, receipts }
+  return { session, mod, send, append, receipts, recoveries }
 }
 
 // Two Sends of the same words in a terminal session: the mod answers the first one's write with
@@ -1936,6 +1940,60 @@ test.each([
     }
   },
 )
+
+// A Stop covers a terminal Send while the mod writes it, a row of its words comes while it still
+// writes and is held, linked to it, and the process ends before the write's answer. The held row
+// may be that Send's, so Claude Code may have it: the restore leaves the record handed with its
+// link and no mark, and the link decides it, as it decides a linked handed Send no Stop covered.
+// Its frame after the restart asks Dispatch to recover, then gets the link's cannot-tell reply,
+// and nothing is handed over; a later Stop withdraws nothing by this session's own record and
+// names nothing. Control: a restore that leaves the covered Send unknown despite its link, whose
+// frame then waits and asks Dispatch nothing (`linked-send-marked`).
+test("in a terminal session, a Send a Stop covered while the mod wrote it, a row of whose words was held linked to it before a restart, asks Dispatch to recover and gets the link's cannot-tell reply after it", async () => {
+  const key = `${MESSAGE}#1`
+  const directory = turnDirectory()
+  const write = pendingAnswer()
+  const first = await sameWordsSession([write.answer], { directory })
+  void first.send(MESSAGE).catch(() => undefined)
+  await waitFor(async () => first.mod.madeOf("session.message").length === 1, "the write")
+  const stop = stopChannel(first.session).markWaitingPersonMessages()
+  expect(await stop.ids?.()).toEqual([])
+  expect(await stop.finish([])).toEqual([])
+  first.append("row-held")
+  await first.session.router.idle()
+  await first.session.close()
+  resetUserTurnAcceptsForTests()
+  const saved = await readUserTurnState(userTurnStateFile(directory, SESSION))
+  expect(saved.attempts?.find((attempt) => attempt.key === key)).toMatchObject({
+    state: "handed",
+    links: ["row-held"],
+  })
+  expect(saved.stop_covered?.map(([covered]) => covered)).toEqual([key])
+  const restarted = await sameWordsSession([], { directory })
+  try {
+    expect(restarted.session.state.record(key)).toMatchObject({
+      state: "handed",
+      links: ["row-held"],
+    })
+    await restarted.send(MESSAGE).catch((error: unknown) => error)
+    await restarted.session.router.idle()
+    expect(restarted.recoveries).toEqual([MESSAGE])
+    expect(cannotTellOn(restarted, MESSAGE)).toBe(1)
+    expect(handedOver(restarted)).toEqual([])
+    expect(restarted.session.state.record(key)).toMatchObject({
+      state: "cannot-tell",
+      cause: "link",
+      posted: true,
+    })
+    const again = stopChannel(restarted.session).markWaitingPersonMessages()
+    expect(await again.ids?.()).toEqual([])
+    expect(await again.finish([])).toEqual([])
+    expect(restarted.session.state.withdrawal(key)).toBeUndefined()
+  } finally {
+    await restarted.session.close()
+    write.settle({ as: "prompt" })
+  }
+})
 
 // A terminal Send whose write the mod answered late, which a Stop leaves unknown after its bound
 // already passed: its wait for a row of its words ends with that bound, so the first pass after
