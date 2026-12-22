@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -38,6 +39,12 @@ const (
 // the method as the named interface of the call's operand holds it where that embeds the method's
 // own (a hash.Hash's Write, which io.Writer declares), and Arg is Strings[Arg-1], the call's first
 // argument where that is a constant, as go/constant's ExactString writes it; each is 0 otherwise.
+// Handed and HandedAs are what the call hands a parameter whose type is an interface, any among
+// them, or names a type parameter, whose methods the code it runs can run (handedOf): Handed each
+// type of the module, Strings[h] ("<package path>.<type name>"), of a value it hands as itself, a
+// pointer to it or an element of it, and HandedAs, Strings[h], the method names of each interface
+// of a value it hands as one ("{Read Write}", "{}" for any or a type parameter), whose dynamic
+// type is one a conversion gives it.
 type OutsideCall struct {
 	At       Pos
 	Callee   int
@@ -47,10 +54,13 @@ type OutsideCall struct {
 	SQL      *SQL
 	Within   int
 	Arg      int
+	Handed   []int
+	HandedAs []int
 }
 
 // UnkeptFunc is a function the summary does not keep (Package.Unkept), by its Function.Name or a
-// literal's literalName, and each call outside the module it runs, by Callee and Kind alone.
+// literal's literalName, and each call outside the module it runs, by Callee, Kind, Handed and
+// HandedAs alone.
 type UnkeptFunc struct {
 	Name  string
 	Calls []OutsideCall
@@ -59,10 +69,17 @@ type UnkeptFunc struct {
 // pgxBatchQueue is the method that queues a statement a pgx batch sends.
 var pgxBatchQueue = Ref{Path: pgxPath, Name: "Batch.Queue"}
 
-// outsideRef is a call outside the module by what it runs and how.
+// outsideRef is a call outside the module by what it runs and how, and what it is handed.
 type outsideRef struct {
-	ref  Ref
-	kind OutsideKind
+	ref    Ref
+	kind   OutsideKind
+	handed handedValues
+}
+
+// handedValues is what a call hands (handedOf), as OutsideCall's Handed and HandedAs write it: types
+// each type key and ifaces each interface's method names, each list sorted and joined by newlines.
+type handedValues struct {
+	types, ifaces string
 }
 
 // unkeptIn is what each function of closure's packages that no summary keeps runs outside the
@@ -73,12 +90,160 @@ func unkeptIn(closure map[string]*Package) map[Ref][]outsideRef {
 		for _, fn := range pkg.Unkept {
 			var calls []outsideRef
 			for _, call := range fn.Calls {
-				calls = append(calls, outsideRef{ref: pkg.Refs[call.Callee], kind: call.Kind})
+				calls = append(calls, outsideRef{ref: pkg.Refs[call.Callee], kind: call.Kind, handed: handedFrom(pkg, call)})
 			}
 			unkept[Ref{Path: pkg.Path, Name: fn.Name}] = calls
 		}
 	}
 	return unkept
+}
+
+// handedFrom is what call, a call pkg's summary keeps, is handed.
+func handedFrom(pkg *Package, call OutsideCall) handedValues {
+	join := func(indexes []int) string {
+		held := make([]string, 0, len(indexes))
+		for _, index := range indexes {
+			held = append(held, pkg.Strings[index])
+		}
+		return strings.Join(held, "\n")
+	}
+	return handedValues{types: join(call.Handed), ifaces: join(call.HandedAs)}
+}
+
+// recordHanded writes handed into call's Handed and HandedAs.
+func (b *builder) recordHanded(call *OutsideCall, handed handedValues) {
+	split := func(joined string) []int {
+		if joined == "" {
+			return nil
+		}
+		var indexes []int
+		for _, each := range strings.Split(joined, "\n") {
+			indexes = append(indexes, b.str(each))
+		}
+		return indexes
+	}
+	call.Handed, call.HandedAs = split(handed.types), split(handed.ifaces)
+}
+
+// handedOf is what c, a call of a function, a method or a func value of the signature sig, hands
+// (Handed); nothing for a range statement's call, which hands its func value no argument.
+func (b *builder) handedOf(c *call, sig *types.Signature) handedValues {
+	if c.ranges != nil {
+		return handedValues{}
+	}
+	held, ifaces := Handed(b.pass.TypesInfo, c.expr, sig)
+	return handedValues{types: strings.Join(held, "\n"), ifaces: strings.Join(ifaces, "\n")}
+}
+
+// Handed is what call, of a function, a method or a func value of the signature sig, as its
+// declaration writes it, hands a parameter whose type is an interface or names a type parameter
+// (holdsValue), each sorted: held, the type of the module of each value it hands as itself, a
+// pointer to it or an element of it (moduleTypeKey), and ifaces the method names of the interface
+// of each value it hands as one ("{Read Write}"), "{}" for any or a value of a type parameter of
+// the caller's. A value of a type of no name is of no type of the module, and a struct's fields
+// are no value the call is handed.
+func Handed(info *types.Info, call *ast.CallExpr, sig *types.Signature) (held, ifaces []string) {
+	if sig == nil {
+		return nil, nil
+	}
+	var arguments []types.Type
+	if len(call.Args) == 1 {
+		if tuple, ok := info.TypeOf(call.Args[0]).(*types.Tuple); ok {
+			for each := range tuple.Variables() {
+				arguments = append(arguments, each.Type())
+			}
+		}
+	}
+	if arguments == nil {
+		for _, argument := range call.Args {
+			arguments = append(arguments, info.TypeOf(argument))
+		}
+	}
+	keys, interfaces := map[string]bool{}, map[string]bool{}
+	params := sig.Params()
+	for at, argument := range arguments {
+		var param types.Type
+		switch {
+		case sig.Variadic() && at >= params.Len()-1:
+			param = params.At(params.Len() - 1).Type()
+			if slice, ok := param.Underlying().(*types.Slice); ok && !call.Ellipsis.IsValid() {
+				param = slice.Elem()
+			}
+		case at < params.Len():
+			param = params.At(at).Type()
+		}
+		if param != nil && argument != nil && holdsValue(param) {
+			handedIn(argument, keys, interfaces)
+		}
+	}
+	return slices.Sorted(maps.Keys(keys)), slices.Sorted(maps.Keys(interfaces))
+}
+
+// holdsValue reports whether a parameter of type t can be handed a value of a type of the module:
+// an interface, a type parameter, or a pointer, a slice, an array, a channel or a map of one.
+func holdsValue(t types.Type) bool {
+	switch t := types.Unalias(t).(type) {
+	case *types.TypeParam, *types.Interface:
+		return true
+	case *types.Named:
+		return types.IsInterface(t)
+	case *types.Pointer:
+		return holdsValue(t.Elem())
+	case *types.Slice:
+		return holdsValue(t.Elem())
+	case *types.Array:
+		return holdsValue(t.Elem())
+	case *types.Chan:
+		return holdsValue(t.Elem())
+	case *types.Map:
+		return holdsValue(t.Key()) || holdsValue(t.Elem())
+	}
+	return false
+}
+
+// handedIn adds to types the type of the module a value of type t is, points to or holds as an
+// element, and to ifaces the method names of an interface it is or holds as one.
+func handedIn(t types.Type, held, ifaces map[string]bool) {
+	if key := moduleTypeKey(t); key != "" {
+		held[key] = true
+		return
+	}
+	switch t := types.Unalias(t).(type) {
+	case *types.TypeParam:
+		ifaces["{}"] = true
+	case *types.Named, *types.Interface:
+		if set, ok := t.Underlying().(*types.Interface); ok {
+			names := make([]string, 0, set.NumMethods())
+			for method := range set.Methods() {
+				names = append(names, method.Name())
+			}
+			slices.Sort(names)
+			ifaces["{"+strings.Join(names, " ")+"}"] = true
+		}
+	case *types.Pointer:
+		handedIn(t.Elem(), held, ifaces)
+	case *types.Slice:
+		handedIn(t.Elem(), held, ifaces)
+	case *types.Array:
+		handedIn(t.Elem(), held, ifaces)
+	case *types.Chan:
+		handedIn(t.Elem(), held, ifaces)
+	case *types.Map:
+		handedIn(t.Key(), held, ifaces)
+		handedIn(t.Elem(), held, ifaces)
+	}
+}
+
+// targetSignature is the signature t's declaration writes, a generic function's or method's with
+// its type parameters; nil for a target of no function.
+func targetSignature(t target) *types.Signature {
+	switch {
+	case t.iface != nil:
+		return t.iface.Signature()
+	case t.fn != nil:
+		return t.fn.Origin().Signature()
+	}
+	return nil
 }
 
 // outsideOf is what a call of t runs outside the module, if anything: a function or method
@@ -106,10 +271,10 @@ func outsideOf(t target) (outsideRef, bool) {
 	return outsideRef{ref: Ref{Path: fn.Pkg().Path(), Name: functionName(fn)}, kind: kind}, true
 }
 
-// valueOutside is the func type another module declares that c runs a value of, if any; none for
-// a range statement's call (RangeCall), which runs what its value holds, as a call through a
-// value of a func type of the module does.
-func valueOutside(c *call) (outsideRef, bool) {
+// valueOutside is the func type another module declares that c runs a value of, if any, with what
+// c hands it; none for a range statement's call (RangeCall), which runs what its value holds, as a
+// call through a value of a func type of the module does.
+func (b *builder) valueOutside(c *call) (outsideRef, bool) {
 	if c.variable == nil || c.ranges != nil {
 		return outsideRef{}, false
 	}
@@ -117,7 +282,8 @@ func valueOutside(c *call) (outsideRef, bool) {
 	if !ok || named.Obj().Pkg() == nil || report.InModule(named.Obj().Pkg().Path()) {
 		return outsideRef{}, false
 	}
-	return outsideRef{ref: Ref{Path: named.Obj().Pkg().Path(), Name: named.Obj().Name()}, kind: OutsideValue}, true
+	sig, _ := named.Origin().Underlying().(*types.Signature)
+	return outsideRef{ref: Ref{Path: named.Obj().Pkg().Path(), Name: named.Obj().Name()}, kind: OutsideValue, handed: b.handedOf(c, sig)}, true
 }
 
 // unkeptCallee is the Ref of a function of the module t names that no summary keeps: another
@@ -166,11 +332,14 @@ func (b *builder) reaches(n *node) []outsideRef {
 				}
 			}
 			for _, c := range each.calls {
-				if held, ok := valueOutside(c); ok {
+				if held, ok := b.valueOutside(c); ok {
 					add(held)
 				}
-				for _, t := range c.targets() {
+				for index, t := range c.targets() {
 					if held, ok := outsideOf(t); ok {
+						if index == 0 {
+							held.handed = b.handedOf(c, targetSignature(t))
+						}
 						add(held)
 						continue
 					}
@@ -196,14 +365,17 @@ func (b *builder) recordOutside(n *node) []OutsideCall {
 	var calls []OutsideCall
 	for _, c := range n.calls {
 		at := b.pos(c.expr.Pos())
-		if held, ok := valueOutside(c); ok {
-			calls = append(calls, OutsideCall{At: at, Callee: b.ref(held.ref), Kind: held.kind, Receiver: -1})
+		if held, ok := b.valueOutside(c); ok {
+			call := OutsideCall{At: at, Callee: b.ref(held.ref), Kind: held.kind, Receiver: -1}
+			b.recordHanded(&call, held.handed)
+			calls = append(calls, call)
 		}
 		for index, t := range c.targets() {
 			if held, ok := outsideOf(t); ok {
 				call := OutsideCall{At: at, Callee: b.ref(held.ref), Kind: held.kind, Receiver: -1}
 				if index == 0 {
 					call.Receiver, call.SQL = b.statementOf(n, c, held)
+					b.recordHanded(&call, b.handedOf(c, targetSignature(t)))
 				}
 				if index == 0 && t.within != nil && t.within.Obj().Pkg() != nil {
 					call.Within = b.ref(Ref{Path: t.within.Obj().Pkg().Path(), Name: t.within.Obj().Name() + "." + t.iface.Name()}) + 1
@@ -225,7 +397,9 @@ func (b *builder) recordOutside(n *node) []OutsideCall {
 				reached = b.reaches(callee)
 			}
 			for _, each := range reached {
-				calls = append(calls, OutsideCall{At: at, Callee: b.ref(each.ref), Kind: each.kind, Via: b.ref(ref) + 1, Receiver: -1})
+				call := OutsideCall{At: at, Callee: b.ref(each.ref), Kind: each.kind, Via: b.ref(ref) + 1, Receiver: -1}
+				b.recordHanded(&call, each.handed)
+				calls = append(calls, call)
 			}
 		}
 	}
@@ -268,7 +442,9 @@ func (b *builder) recordUnkept() {
 		}
 		fn := UnkeptFunc{Name: b.unkeptName(n)}
 		for _, each := range reached {
-			fn.Calls = append(fn.Calls, OutsideCall{Callee: b.ref(each.ref), Kind: each.kind, Receiver: -1})
+			call := OutsideCall{Callee: b.ref(each.ref), Kind: each.kind, Receiver: -1}
+			b.recordHanded(&call, each.handed)
+			fn.Calls = append(fn.Calls, call)
 		}
 		b.pkg.Unkept = append(b.pkg.Unkept, fn)
 	}
