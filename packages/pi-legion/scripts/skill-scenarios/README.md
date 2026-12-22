@@ -47,6 +47,9 @@ Use separate JetStream servers for concurrent batches that can run the same clai
 `freeze <seed> <path>` records the case pool's digest and holds cases out by their source.
 `controls --write <path> <case-id>...` checks each case's good trace, bad trace and the same good trace against its alternate world.
 An inconclusive control does not become a passing case.
+The judge compares trace claims with the selected world's tool replies and records; a reply available in the fixture is not proof the agent read it.
+To describe alternative valid behaviors, put each complete set of required action names in `anyOf`; for example, A17 accepts a plan edit followed by registration, or a scope-decision ask.
+For a prerequisite that the fixture can check directly, use `worldFacts` to name the source paths and, for a record or collection entry, the fields that must match. A successful operation in a trace does not establish that prerequisite.
 
 Each worker sees a scratch Git repository and only the answers the fixture has for GitHub and Dispatch.
 Dispatch validates the command with the arm's real argument parser, not with a live server; its server-side refusals are scripted.
