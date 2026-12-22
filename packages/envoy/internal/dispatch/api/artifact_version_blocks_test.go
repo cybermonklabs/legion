@@ -386,8 +386,10 @@ func theBuildBefore(t *testing.T, database *store.Store, element pmdoc.Element) 
 // parent. It writes a later version of the plan, a fourth block under default included, since the
 // plan holds parent already. It refuses a version that puts parent into a plan that holds none,
 // and writes no version of that plan. The build at N-1, whose manifest declares no parent, answers
-// the plan's version 409 DOC_NEWER_CONTENT. The test changes the manifest, a package variable, so
-// it stays serial.
+// the plan's version 409 DOC_NEWER_CONTENT: the version declares schema version N, the one that
+// reads parent, and that build refuses the declaration before it parses the version
+// (pmdoc.AdmitDeclared), naming the declaration and the version it reads. The test changes the
+// manifest, a package variable, so it stays serial.
 func TestAVersionsBlocksCarryTheParentOfATaskBlock(t *testing.T) {
 	// Not parallel: it changes pmdoc's schema manifest, a package variable, for the whole process.
 	database := storetest.Open(t)
@@ -464,7 +466,8 @@ func TestAVersionsBlocksCarryTheParentOfATaskBlock(t *testing.T) {
 	testcleanup.Add(t, restoreOlder)
 	older, _ := versionBlocksProcess(t, database)
 	newerContent := dispatchRequest(t, older, http.MethodGet, "/api/v1/artifacts/"+plan.ID+"/versions/1?blocks=true", nil, "alice")
-	expectRefusal(t, "a build of the release before reading version 1 of the plan", newerContent, http.StatusConflict, "DOC_NEWER_CONTENT", "parent")
+	expectRefusal(t, "a build of the release before reading version 1 of the plan", newerContent, http.StatusConflict, "DOC_NEWER_CONTENT",
+		fmt.Sprintf("the version declares schema version %d, and this build reads schema version %d and below", n, n-1))
 
 	requireCommittedFixture(t, versionBlocksFixtures, "plan-with-parent.json", read.Body.Bytes(), sameVersionRead)
 	requireCommittedFixture(t, versionBlocksFixtures, "older-build-newer-content.json", newerContent.Body.Bytes(), func(fixture, answer []byte) bool {
@@ -484,7 +487,10 @@ func TestAVersionsBlocksCarryTheParentOfATaskBlock(t *testing.T) {
 // a task g with an owner of its own included, since the plan holds owner already. It refuses a
 // version that puts owner into a plan that holds none, and writes no version of that plan. The
 // build at N-1, whose manifest declares no owner, answers the plan's version 409
-// DOC_NEWER_CONTENT. The test changes the manifest, a package variable, so it stays serial.
+// DOC_NEWER_CONTENT: the version declares schema version N, the one that reads owner, and that
+// build refuses the declaration before it parses the version (pmdoc.AdmitDeclared), naming the
+// declaration and the version it reads. The test changes the manifest, a package variable, so it
+// stays serial.
 func TestAVersionsBlocksCarryTheOwnerOfATaskBlock(t *testing.T) {
 	// Not parallel: it changes pmdoc's schema manifest, a package variable, for the whole process.
 	database := storetest.Open(t)
@@ -559,7 +565,8 @@ func TestAVersionsBlocksCarryTheOwnerOfATaskBlock(t *testing.T) {
 	testcleanup.Add(t, restoreOlder)
 	older, _ := versionBlocksProcess(t, database)
 	newerContent := dispatchRequest(t, older, http.MethodGet, "/api/v1/artifacts/"+plan.ID+"/versions/1?blocks=true", nil, "alice")
-	expectRefusal(t, "a build of the release before reading version 1 of the plan", newerContent, http.StatusConflict, "DOC_NEWER_CONTENT", "owner")
+	expectRefusal(t, "a build of the release before reading version 1 of the plan", newerContent, http.StatusConflict, "DOC_NEWER_CONTENT",
+		fmt.Sprintf("the version declares schema version %d, and this build reads schema version %d and below", n, n-1))
 
 	requireCommittedFixture(t, versionBlocksFixtures, "plan-with-owner.json", read.Body.Bytes(), sameVersionRead)
 }

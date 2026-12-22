@@ -9,10 +9,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
-	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -139,49 +137,46 @@ func (s *server) missingDocumentAnswer(route apiRoute, of projectPath) http.Hand
 	}
 }
 
+// documentSocket is the document service as the document socket's chain hands it a socket
+// (documentSocketHandler): ServeHTTP, which takes the caller the chain decided
+// (docs.WithSocketCaller), and the refusal of a room whose project that caller does not read.
 type documentSocket interface {
 	ServeHTTP(http.ResponseWriter, *http.Request)
-	ServeSignedIn(http.ResponseWriter, *http.Request, string)
 	RefuseHiddenDocument(http.ResponseWriter)
-	RefuseSignIn(http.ResponseWriter, error)
 }
 
 // seenDocumentSocket holds the document socket to the rule withinSeenDocument holds the document
-// routes to, for the person at the browser: the socket admits a browser's sign-in alone
-// (docs.Service.ServeHTTP), so this reads the sign-in alone (Identity.Login), names that person on
-// the request's access-log line as the service does, and asks whether that person reads the room's
-// document (roomReadBy). A room the person reads is handed to the service with the login this read
-// (docs.Service.ServeSignedIn), which reads the sign-in no second time; one the person does not
-// read is refused as the service refuses a room no document has (docs.Service.RefuseHiddenDocument),
-// so the access log names the same caller for both refusals. A sign-in that does not resolve, or
-// that the API has no Identity to read, is refused here as the service refuses one
-// (docs.Service.RefuseSignIn), so the service opens no socket the check did not judge. A room the
-// service refuses by its spelling (no id as Dispatch writes it) goes on to the service, which
-// refuses it before it reads anything.
+// routes to, for the credential that admitted the socket: the person a sign-in names, read as that
+// person's browser, or a broker-issued token's caller as the upgrade decided it, with the token's
+// credential and its list (documentSocketReaderKey, which the credential rule and the token's
+// caller (decideDocumentSocketCaller) put on the request beside the caller they hand the
+// service). It asks whether that credential reads the room's document (roomReadBy). A room it
+// reads is handed to the service, which takes the caller handed on the request and reads no
+// credential of its own; one it does not read is refused as the service refuses a room no
+// document has (docs.Service.RefuseHiddenDocument), so the access log names the same caller for
+// both refusals. A room the service refuses by its spelling (no id as Dispatch writes it) goes on
+// to the service, which refuses it before it reads anything. A request that reaches this with no
+// credential judged, which the mounted chain never sends, is refused as a credential the socket
+// does not admit, so the service opens no socket the check did not judge.
 func (s *server) seenDocumentSocket(socket documentSocket) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !canonicalUUID(r.PathValue("room")) {
-			socket.ServeHTTP(w, r)
+		reader, judged := r.Context().Value(documentSocketReaderKey{}).(model.Actor)
+		if !judged {
+			writeError(w, r, apicode.DocSocketCredentialRefused, docSocketCredentialRefusal)
 			return
 		}
-		login, err := "", identity.ErrNoIdentity
-		if s.deps.Identity != nil {
-			login, err = s.deps.Identity.Login(r)
-		}
-		if err != nil {
-			socket.RefuseSignIn(w, err)
+		if canonicalUUID(r.PathValue("room")) && !s.roomReadBy(r, reader) {
+			socket.RefuseHiddenDocument(w)
 			return
 		}
-		accesslog.Note(r.Context(), accesslog.KindUser, login)
-		if s.roomReadBy(r, login) {
-			socket.ServeSignedIn(w, r, login)
-			return
-		}
-		socket.RefuseHiddenDocument(w)
+		socket.ServeHTTP(w, r)
 	}
 }
 
-func (s *server) roomReadBy(r *http.Request, login string) bool {
+// roomReadBy is whether reader, a document socket's credential as seenDocumentSocket reads it,
+// reads the project of the document r's room names (callerReads). A document of no project reads
+// to everyone. A read that fails is logged and answered no, so the socket stays shut.
+func (s *server) roomReadBy(r *http.Request, reader model.Actor) bool {
 	room := r.PathValue("room")
 	project, _, err := artifactProject(r.Context(), s.deps.Store.Pool, room)
 	if err == nil && project == "" {
@@ -189,7 +184,7 @@ func (s *server) roomReadBy(r *http.Request, login string) bool {
 	}
 	if err == nil {
 		var reads bool
-		if reads, err = s.callerReads(r.Context(), model.BrowserActor(login), project); err == nil {
+		if reads, err = s.callerReads(r.Context(), reader, project); err == nil {
 			return reads
 		}
 	}

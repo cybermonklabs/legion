@@ -188,8 +188,7 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		return api.State{}, err
 	}
 	// The starts that wait because their issue's pod was built without the slot their claim runs in
-	// or the role of their step, or, for a start on a task's own branch, by a daemon whose shim
-	// cannot adopt that branch, by issue, each by its role and the claim it acts on
+	// or the role of their step, by issue, each by its role and the claim it acts on
 	// (record.WaitingStart, record.SuperviseRequest.ClaimOf): a start waiting on its backoff, one for
 	// each role and claim.
 	waitingForPod, err := in.Store.StartsWaitingForPodSince(ctx, in.Tx, in.Project)
@@ -343,7 +342,7 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	// and for the observed view of the state (Observe) alike, by the one definition both read
 	// (listIssues), and put on both views' issues by one function (putListed): the two views cannot
 	// disagree about what Dispatch observes.
-	listed, unrecorded := listIssues(issues, phases, entriesByIssue, slots, claims, projectToken)
+	listed, unrecorded := listIssues(issues, phases, entriesByIssue, slots, claims, projectToken, claimViews, showIssue)
 
 	issueCount := len(issues) + len(unrecorded)
 	if in.Issue != "" {
@@ -376,12 +375,10 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 			Workers:  map[claim.Role]api.PhaseView{},
 		}
 		// Each waiting start by its role and the claim it acts on (record.SuperviseRequest.ClaimOf,
-		// api.StartWaitView), once for each role and claim: the starts of one claim on two task
-		// branches (record.WaitingStart.Branch) are one entry here.
+		// api.StartWaitView), once for each role and claim, as the store reads them
+		// (record.Store.StartsWaitingForPodSince).
 		for _, start := range waitingForPod[issue.Key] {
-			if entry := (api.StartWaitView{Role: start.Role, Token: start.Token}); !slices.Contains(view.StartWaitsForPod, entry) {
-				view.StartWaitsForPod = append(view.StartWaitsForPod, entry)
-			}
+			view.StartWaitsForPod = append(view.StartWaitsForPod, api.StartWaitView{Role: start.Role, Token: start.Token})
 		}
 		// The priority Dispatch resolves the issue to, absent where Dispatch sent none
 		// (api.Issue.ResolvedPriority), and the issue it resolves it from, empty where it is the
@@ -726,6 +723,9 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		default:
 			view.WaitingLine.Reason = waitingLineReason(entry, view.WaitingLine.PartLength, parts[returned])
 		}
+		// A root whose tree the operator holds is passed over until the operator's close, whatever
+		// its place says, so its sentence names that hold (operatorHeldReason).
+		view.WaitingLine.Reason = operatorHeldReason(view.WaitingLine.Reason, entry, facts.Lifecycles)
 		projected.Issues[key] = view
 	}
 	// What the slots in use are spent on: each holder counted by what it is doing, the two
@@ -899,7 +899,7 @@ func Observe(ctx context.Context, in ObservedInputs) (api.State, error) {
 		return api.State{}, err
 	}
 	observeProject, _ := claim.ProjectToken(in.Project)
-	listed, _ := listIssues(issues, phases, entriesByIssue, slots, in.Claims, observeProject)
+	listed, _ := listIssues(issues, phases, entriesByIssue, slots, in.Claims, observeProject, nil, nil)
 	views := make(map[claim.Token]api.ClaimView, len(in.Claims))
 	for _, current := range in.Claims {
 		views[current.Token] = api.ClaimViewOf(current)
@@ -929,6 +929,7 @@ type listedIssue struct {
 	// workers is the claim each role of the issue's `workers` shows, by role; nil where it shows
 	// none.
 	workers map[claim.Role]shownWorker
+	claims  map[claim.Token]api.IssueClaimView
 }
 
 // shownWorker is the claim one role of an issue's `workers` shows, and the phases row the claim was
@@ -982,7 +983,7 @@ func byIssue(runs []record.Run) map[string][]record.Run {
 //     whole document at every client;
 //   - a claim on an issue the record does not hold lists that issue at api.Unrecorded, with no
 //     tree, no slot and no wait.
-func listIssues(issues []record.Issue, phases map[string][]record.PhaseRow, entryRuns map[string][]record.Run, slots []record.Slot, claims []supervise.Claim, projectToken string) (map[string]listedIssue, []string) {
+func listIssues(issues []record.Issue, phases map[string][]record.PhaseRow, entryRuns map[string][]record.Run, slots []record.Slot, claims []supervise.Claim, projectToken string, fullClaimViews map[claim.Token]api.ClaimView, showIssue func(string) bool) (map[string]listedIssue, []string) {
 	byToken := make(map[claim.Token]*supervise.Claim, len(claims))
 	for i := range claims {
 		byToken[claims[i].Token] = &claims[i]
@@ -1063,6 +1064,12 @@ func listIssues(issues []record.Issue, phases map[string][]record.PhaseRow, entr
 			unrecorded = append(unrecorded, current.Issue)
 			entry = listedIssue{observed: record.IssueObservation{Phase: api.Unrecorded}}
 		}
+		if fullClaimViews != nil && showIssue(current.Issue) {
+			if entry.claims == nil {
+				entry.claims = make(map[claim.Token]api.IssueClaimView)
+			}
+			entry.claims[current.Token] = api.IssueClaimView{Role: current.Role, Claim: fullClaimViews[current.Token]}
+		}
 		if current.Role == claim.RoleArchitect {
 			if entry.architect == nil {
 				entry.architect = current
@@ -1110,6 +1117,7 @@ func (l listedIssue) putListed(view *api.Issue, views map[claim.Token]api.ClaimV
 // whose phase the architect works, at admitted and at its acceptance (record.Issue.RunWorkerAt,
 // record.ArchitectRow). view's `workers` is made here where it is nil and a worker is shown.
 func (l listedIssue) putClaims(view *api.Issue, views map[claim.Token]api.ClaimView) {
+	view.Claims = l.claims
 	if l.architect != nil {
 		architect := views[l.architect.Token]
 		view.Architect = &architect

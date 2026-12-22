@@ -23,6 +23,13 @@ type GhRequest struct {
 	// Repo is the destination repository, as "owner/name". Empty where the caller knows no
 	// destination, which the guard reads as public (Guard.scanThrough).
 	Repo string
+	// PrivateNames requires the separate rules file for writes to the Legion repository.
+	PrivateNames bool
+	// PrivateNamesGraphQL marks a GraphQL call whose operation or destination is not yet known.
+	PrivateNamesGraphQL bool
+	// QueryPrivateNodes runs the guard's fixed GraphQL read through the routed gh child.
+	// It accepts the JSON request body and returns the unfiltered JSON response.
+	QueryPrivateNodes func(context.Context, []byte) ([]byte, error)
 	// Sent is what this call would send to GitHub beside its argv (GhSent): the files it sends
 	// as content, the use it makes of standard input, whether it sends that input at all and the
 	// fields whose value it is, read by a caller that parses the argv as gh does. `legion gh` is
@@ -99,6 +106,8 @@ type GhAnswer struct {
 	// Stdin is the standard input the guard read, for the caller to hand gh in its place, and nil
 	// where it read none and the caller's own is still whole.
 	Stdin []byte
+	// Files holds checked bytes that gh must send instead of reopening the source paths.
+	Files map[string]string
 	// Read is how much of the guard the call had.
 	Read GhRead
 }
@@ -108,9 +117,8 @@ type GhAnswer struct {
 type GhRead int
 
 const (
-	// GhReadWhole is the whole guard: the shared check where the deployment runs one, the
-	// destination's visibility and, where the destination is public, the private-name pass over
-	// what the call sends.
+	// GhReadWhole covers calls where a rule pass is configured and calls to private
+	// destinations that skip the deployment's rule pass after reading visibility.
 	GhReadWhole GhRead = iota
 	// GhReadCheckedOnly is the shared check as the whole of the guard (GhRequest.WritesNothing
 	// honoured): the call read no visibility and had no private-name step.
@@ -179,8 +187,10 @@ const WhatGhCall = "the gh call"
 // GhCall checks a gh call before it is made, in the shared check's gh-guard shape, and answers
 // the standard input it read and how much of the guard the call had (GhRead): the shared check
 // alone for a call that writes nothing under the check its caller's rule was proven against
-// (GhRequest.WritesNothing, GhRequest.ProvenCheck) and for a call under no named rule, and the
-// whole guard for every other.
+// (GhRequest.WritesNothing, GhRequest.ProvenCheck) and for a call that requires no rules. Writes
+// to the Legion repository also run the separate rule file when GhRequest.PrivateNames is set.
+// For candidate GraphQL calls, the guard reads the operation and checks mutations. A match
+// or a rules error clears only when a read proves every destination is outside Legion.
 //
 // The check reads a call that takes its body on standard input in two goes: the first call exits
 // 4, meaning "this call reads standard input; buffer it and ask me again", and the second call is
@@ -205,7 +215,7 @@ func (g *Guard) GhCall(ctx context.Context, req GhRequest) (GhAnswer, error) {
 	defer check.remove()
 	if check.path != "" {
 		// Read before the check runs, so nothing the run or anyone else writes meanwhile decides it.
-		checkedOnly := req.WritesNothing && provenCheck(check, req.ProvenCheck)
+		checkedOnly := req.WritesNothing && !req.PrivateNamesGraphQL && provenCheck(check, req.ProvenCheck)
 		if answer.Stdin, err = g.ghGuard(ctx, check, req); err != nil {
 			return answer, err
 		}
@@ -219,28 +229,35 @@ func (g *Guard) GhCall(ctx context.Context, req GhRequest) (GhAnswer, error) {
 			return answer, nil
 		}
 	}
+	var privateNames *RuleSet
+	if req.PrivateNames && !req.PrivateNamesGraphQL {
+		privateNames, err = privateNamesRules(g.base())
+		if err != nil {
+			return answer, err
+		}
+	}
 	rules, err := g.rules(WhatGhCall)
 	if err != nil {
 		return answer, err
 	}
-	if rules == nil {
+	if rules == nil && privateNames == nil && !req.PrivateNamesGraphQL {
 		answer.Read = GhReadNoRules
 		return answer, nil
 	}
-	g.step(StepVisibility)
-	public, err := g.scanThrough(ctx, WhatGhCall, req.Repo)
-	if err != nil {
-		return answer, err
-	}
-	if !public {
-		return answer, nil
+	if rules != nil {
+		g.step(StepVisibility)
+		public, err := g.scanThrough(ctx, WhatGhCall, req.Repo)
+		if err != nil {
+			return answer, err
+		}
+		if !public {
+			if privateNames == nil && !req.PrivateNamesGraphQL {
+				return answer, nil
+			}
+			rules = nil
+		}
 	}
 	g.step(StepRules)
-	// What the call would send, read here and not before the visibility answer: a private or
-	// internal destination runs no rule pass, so its files are never opened and its standard
-	// input goes to gh as the check left it. The argv is read once (readGhArgv), and what the call
-	// sends is the caller's parse where it handed one and the argv's tables where it did not
-	// (GhRequest.Sent).
 	call := readGhArgv(req.Args)
 	if call.endpoint.kind == ghEndpointStoredAsSent && call.fieldsAsBody {
 		// gh would send the fields as one JSON document, which GitHub stores as sent, two
@@ -260,34 +277,80 @@ func (g *Guard) GhCall(ctx context.Context, req GhRequest) (GhAnswer, error) {
 		}
 		sent = &call.sent
 	}
+	endpointKind := call.endpoint.kind
+	if sent.API != nil {
+		endpointKind, _, _ = ghAPIEndpoint(sent.API.Endpoint)
+	}
 	if answer.Stdin == nil && sent.StdinSent() {
 		// askAgain answers a buffer, empty or not, whenever the check asked, so nil is an input
 		// nobody has read and the caller's is still whole (GhRequest.Sent says why it is read).
 		if answer.Stdin, err = readStdin(req); err != nil {
+			if req.PrivateNamesGraphQL {
+				return answer, unreadablePrivateGraphQL()
+			}
 			return answer, err
 		}
 	}
 	records := call.records
-	if len(answer.Stdin) > 0 {
-		stdin := Record{Label: "the gh call's standard input", Text: string(answer.Stdin)}
-		records = append(records, stdinRecords(stdin, sent.stdinUse, sent.stdinFields, call.endpoint.kind)...)
+	stdinText := string(answer.Stdin)
+	if stdinText != "" {
+		stdin := Record{Label: "the gh call's standard input", Text: stdinText}
+		records = append(records, stdinRecords(stdin, sent.stdinUse, sent.stdinFields, endpointKind)...)
+	}
+	if (privateNames != nil || req.PrivateNamesGraphQL) && len(sent.Files) != 0 {
+		answer.Files = make(map[string]string, len(sent.Files))
 	}
 	for _, named := range sent.Files {
-		text, err := readGhFile(named)
-		if err != nil {
-			return answer, err
+		text, held := answer.Files[named.Path]
+		if !held {
+			text, err = readGhFile(named)
+			if err != nil {
+				if req.PrivateNamesGraphQL {
+					return answer, unreadablePrivateGraphQL()
+				}
+				return answer, err
+			}
+			if answer.Files != nil {
+				answer.Files[named.Path] = text
+			}
 		}
 		record := Record{Label: named.Path, Text: text}
 		switch {
-		case call.endpoint.kind == ghEndpointGraphQL && named.Field == graphQLQuery:
+		case endpointKind == ghEndpointGraphQL && named.Field == graphQLQuery:
 			records = append(records, queryRecords(record)...)
 		case named.Option == inputOption:
-			records = append(records, jsonBody(record, call.endpoint.kind)...)
+			records = append(records, jsonBody(record, endpointKind)...)
 		default:
 			records = append(records, record)
 		}
 	}
-	return answer, rules.Check(ctx, WhatGhCall, records...)
+	var buffered *string
+	if answer.Stdin != nil {
+		buffered = &stdinText
+	}
+	if req.PrivateNamesGraphQL {
+		if err := g.checkPrivateGraphQL(ctx, req, sent, buffered, answer.Files, records); err != nil {
+			return answer, err
+		}
+	}
+	if privateNames != nil {
+		if err := privateNames.checkPrivateNames(ctx, records, sent.AttachedText); err != nil {
+			return answer, err
+		}
+		if sent.API != nil && sent.API.Content != "" {
+			decoded, err := privateNamesHistoryContent(sent.API, buffered, answer.Files)
+			if err != nil {
+				return answer, err
+			}
+			if err := privateNames.checkPrivateNames(ctx, decoded, nil); err != nil {
+				return answer, err
+			}
+		}
+	}
+	if rules != nil {
+		return answer, rules.Check(ctx, WhatGhCall, records...)
+	}
+	return answer, nil
 }
 
 // ghGuard runs the shared check in its gh-guard shape over req, and answers the standard input it

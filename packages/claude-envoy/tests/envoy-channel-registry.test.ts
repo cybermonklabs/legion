@@ -881,6 +881,39 @@ function toolRuntime(identity: SessionIdentity, client: FakeClient, session: Cha
   return { identity, client: client as unknown as EnvoyClient, session, clientInstanceID: "x" }
 }
 
+test("the Claude and Codex channel tools register and remove a short topic by its full name", async () => {
+  const entry = new Set([directSubject])
+  const client = recordingClient([], {
+    getInterest: async (sessionID) => ({ ...noInterest(sessionID), topics: [...entry] }),
+    subscribe: async (input) => {
+      for (const topic of input.topics) entry.add(topic)
+      return { ...noInterest(input.sessionID), topics: [...entry] }
+    },
+    unsubscribe: async (input) => {
+      for (const topic of input.topics) entry.delete(topic)
+    },
+  })
+  const identity = new SessionIdentity("ses_claude", "/tmp")
+  const session = await startChannelSession(sessionOptions(identity, scratchState(), { client }))
+  const runtime = toolRuntime(identity, client, session)
+  const full = "notifications.github.acme.widgets.pr.7.>"
+  try {
+    const answer = await executeEnvoyTool(runtime, "envoy_subscribe", {
+      topics: ["github.acme.widgets.pr.7.>"],
+    })
+    expect(answer).toMatchObject({ topics: expect.arrayContaining([full]) })
+    expect(session.topics()).toContain(full)
+    const removed = await executeEnvoyTool(runtime, "envoy_unsubscribe", {
+      topics: ["github.acme.widgets.pr.7.>"],
+    })
+    expect(removed).toMatchObject({ removed: expect.arrayContaining([full]) })
+    expect(session.topics()).not.toContain(full)
+    expect(entry.has(full)).toBe(false)
+  } finally {
+    await session.shutdown()
+  }
+})
+
 // pi-envoy's `envoy_subscribe` answers a registration that failed as a success that names the
 // error, and records the follow (`packages/pi-envoy/extensions/envoy.ts`, the subscribe case). A
 // tool that throws there records nothing, so a restart forgets the topic.
