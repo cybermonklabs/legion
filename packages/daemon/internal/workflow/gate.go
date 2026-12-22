@@ -1825,12 +1825,9 @@ func gateClosedSentence(tree string, step record.DesignStep, document string, ve
 // merging under a document nobody had approved, or waiting for an opening it was never told of
 // (dispatch://INFRA-714/spec R5).
 //
-// Two writes of a gate row stay outside it, each because its tree has nobody to tell: the record
-// of a person's approval on a parked root (recordHandover), whose roles are suspended and whose
-// decision goes to the controller instead, and the carry of a gate onto a re-admitted orphan
-// (admit's own write), which is a tree that has not started. The clearing of a told changes
-// request (untellUnresumedChanges) writes a row that cannot move the standing gate at all, since
-// that record is no part of whether a gate is open.
+// The carry of a gate onto a re-admitted orphan (admit's own write) stays outside this path.
+// That tree has not started. Clearing a told changes request (untellUnresumedChanges) does not
+// change whether a gate is open.
 //
 // version and the row's own document are what the message names, so a reader is sent to the
 // document that moved rather than to the spec. An opening names the person's approval the row

@@ -459,6 +459,11 @@ func TestAPersonHandoverOnlyQueuesATriageStatusWrite(t *testing.T) {
 			t.Errorf("person-handover observed %q: %v; want a row only for triage", status, err)
 		}
 	}
+	old := OutboxRow{Kind: OutboxKindDispatchStatus, Issue: "LEGION-208",
+		Payload: []byte(`{"kind":"person-handover","status":"todo","observedStatus":"backlog"}`)}
+	if got, err := DecodeOutboxPayload(old); err != nil || got != PersonHandoverStatusWrite("todo", "backlog") {
+		t.Fatalf("decode of an older row = %+v, %v; want its recorded backlog handover", got, err)
+	}
 }
 
 // A person's handover is one dispatch_status row of kind PersonHandoverStatusRow: while it is

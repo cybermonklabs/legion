@@ -770,12 +770,6 @@ func (a DispatchArtifact) OpensGate() bool {
 	return a.Kind == DispatchArtifactApproved && dispatch.ByPerson(a.Actor, a.ReviewKind)
 }
 
-// Carry says whether the review is Dispatch's carry of an earlier approval: CarriesVersion is set.
-// It reads no words of the review's reason.
-func (a DispatchArtifact) Carry() bool {
-	return a.CarriesVersion != nil
-}
-
 // GateAboveDispatch is the gate seed of a generation (Generation) finding the document at a version
 // below the one the seed was queued at (Above): Read is what the seed read of Dispatch, as the fact
 // it would otherwise apply, at Dispatch's latest version. Dispatch's versions only rise and the

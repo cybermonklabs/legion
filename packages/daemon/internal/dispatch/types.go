@@ -386,13 +386,6 @@ type AttestationKey struct {
 // route's topic, while a label only marks it.
 const LegionLabel = "legion"
 
-// ParkedStatuses lists backlog and icebox. An approval or answer does not move a root out of
-// either status.
-var ParkedStatuses = []string{"backlog", "icebox"}
-
-// Parked says whether status is one of ParkedStatuses.
-func Parked(status string) bool { return slices.Contains(ParkedStatuses, status) }
-
 // CarriesLegionLabel says whether labels include LegionLabel. Dispatch keeps a label's case as it
 // was typed and holds labels differing only in case as one label, so the match ignores case.
 func CarriesLegionLabel(labels []string) bool {

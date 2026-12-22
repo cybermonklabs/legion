@@ -1125,23 +1125,10 @@ func (a *Admission) TellController(ctx context.Context, tx pgx.Tx, notice record
 	return err
 }
 
-// queuePersonHandover queues the todo write of a person's handover of key: a root a person handed
-// to Legion, which the daemon admits without an agent's act. Today that is a person's legion label
-// on an unrecorded root in triage (applyFact for the event, applySummary for the boot listing);
-// the workflow queues the same write for a person's approval of a parked labelled root's spec. The
-// controller used to write this todo at a triage wake, so a handover waited on an agent's memory;
-// a person's decision is the handover, and the daemon writes it itself and wakes nobody. The row
-// carries observedStatus, the status the person's act found the issue in, because its delivery
-// (the daemon's outbox) re-reads the issue and writes only while Dispatch still shows that status:
-// a person's later park, between the act and the delivery, is never undone. One row per issue at
-// a time: while a marked row is pending (record.Store.PersonHandoverPending) a second act — the
-// stream's redelivery, another edit of the same root, the boot listing of a root an event already
-// queued — queues nothing, since the pending row carries the same write, and the triage wake that
-// act would otherwise write is not written either; once the row is delivered the issue is todo, so
-// a later look at the same label finds nothing to queue. The workflow's other status rows of the
-// issue suppress nothing. The queue is logged once it commits, under one message for every source
-// of a person's handover — `event` and `listing` here, `approval` from the workflow — so the boot
-// proof reads which path queued a root from the line's source field.
+// queuePersonHandover handles a person's legion label on an unrecorded triage root.
+// The outbox checks the status and label again before writing todo. A pending handover
+// already carries that write, so a repeat label event or boot listing queues no second row.
+// The commit log's source distinguishes the live event from the boot listing.
 func (a *Admission) queuePersonHandover(ctx context.Context, tx pgx.Tx, key, observedStatus, source string) error {
 	pending, err := a.store.PersonHandoverPending(ctx, tx, key)
 	if err != nil || pending {

@@ -1238,9 +1238,8 @@ func (r *personHandoverRig) basisChangesTold(run basisRun, asked scratchReview, 
 //     live tree; and with P a Legion root on the backlog the daemon has not recorded, whose
 //     approval opens R's step but leaves P in backlog. A person's later todo hands P's architect
 //     the start task of its first generation, and the record names R as resting on P.
-//   - The daemon stopped after the pending registration and its seed, the person's approval of v4
-//     given while it is down and dropped from its consumer when it starts again: the boot's
-//     pending-basis read alone opens the step.
+//   - The person's approval of an unrecorded ancestor arrives while the daemon is down.
+//     The live consumer drops it on restart. The boot's pending-basis read opens the step.
 //   - The approval inside the registration's window, the call held after its Dispatch reads until
 //     the daemon has applied the approval's event: the step registers pending, and the pending seed
 //     alone opens it.
@@ -1440,16 +1439,19 @@ func TestPendingBasisWaitsOnTheAncestorRequest(t *testing.T) {
 	t.Logf("the person's approval of %s opened %s without admitting %s; the person's todo then started it and handed its architect task %s of generation %d",
 		onBacklog.parent.Key, onBacklog.root.Key, onBacklog.parent.Key, started.ID, started.Generation)
 
-	// The daemon stopped after the pending seed ran; the approval while it is down, its event
-	// dropped when it starts again.
-	restarted := r.pendingWorld([]string{"Tidal turbine monitor", "Offshore energy pilot"}, pendingOptions{place: ancestorLive})
+	// An unrecorded ancestor has no catch-up of its own. Drop its live approval to make
+	// the dependent gate rely on the boot's pending-basis read.
+	restarted := r.pendingWorld([]string{"Tidal turbine monitor", "Offshore energy pilot"}, pendingOptions{place: ancestorUnrecorded})
 	r.registerOn(restarted.basisRun)
-	r.pendingRegistered(restarted.basisRun, restarted.ask, true, phase.Admitted)
+	r.pendingRegistered(restarted.basisRun, restarted.ask, false, phase.Admitted)
 	testwait.Eventually(t, "the pending-basis seed of "+restarted.root.Key+" to run", func() bool {
 		return r.outboxCount(restarted.root.Key, record.OutboxKindPendingBasisSeed) == 0
 	})
 	r.dispatchRowsDone(restarted.root.Key)
-	r.pendingRegistered(restarted.basisRun, restarted.ask, true, phase.Admitted)
+	r.pendingRegistered(restarted.basisRun, restarted.ask, false, phase.Admitted)
+	if parent := readIssue(t, r.pool, restarted.parent.Key); parent != nil {
+		t.Fatalf("approval-drop control requires an ancestor with no local record, got %+v", parent)
+	}
 	r.d.stop()
 	downApproval := r.approve(restarted.parent.PrimaryArtifactID)
 	dropped := drop.count()

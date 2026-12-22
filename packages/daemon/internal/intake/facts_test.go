@@ -25,9 +25,9 @@ func TestTheRuleOfWhoApprovedReadsDispatchsRecordNotTheReason(t *testing.T) {
 	smoke := dispatch.Actor{Kind: "user", ID: "smoke"}
 	const carryWords = "Carried forward from the approval of version 1: the server-owned attributes of its ask blocks, which hold no answer, were the whole change since it."
 	for _, tc := range []struct {
-		name         string
-		review       DispatchArtifact
-		opens, carry bool
+		name   string
+		review DispatchArtifact
+		opens  bool
 	}{
 		{name: "the words of a carry with carries_version present and null are no carry",
 			review: DispatchArtifact{Kind: DispatchArtifactApproved, Actor: smoke, Reason: carryWords, ReviewKind: new("person"), CarryKnown: true},
@@ -37,7 +37,7 @@ func TestTheRuleOfWhoApprovedReadsDispatchsRecordNotTheReason(t *testing.T) {
 			opens:  true},
 		{name: "other words with carries_version set are a carry",
 			review: DispatchArtifact{Kind: DispatchArtifactApproved, Actor: smoke, Reason: "Approved", ReviewKind: new("person"), CarriesVersion: new(1), CarryKnown: true},
-			opens:  true, carry: true},
+			opens:  true},
 		{name: "a user's approval with no kind key opens",
 			review: DispatchArtifact{Kind: DispatchArtifactApproved, Actor: smoke, CarryKnown: true},
 			opens:  true},
@@ -56,9 +56,6 @@ func TestTheRuleOfWhoApprovedReadsDispatchsRecordNotTheReason(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := tc.review.OpensGate(); got != tc.opens {
 				t.Errorf("OpensGate() = %t, want %t", got, tc.opens)
-			}
-			if got := tc.review.Carry(); got != tc.carry {
-				t.Errorf("Carry() = %t, want %t", got, tc.carry)
 			}
 		})
 	}

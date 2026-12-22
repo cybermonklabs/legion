@@ -1507,6 +1507,38 @@ func TestAnswerAndReadingCarryThePersonsApprovalAgainstScratchDispatch(t *testin
 	r.notQueued(carried.Key, "backlog", 0)
 }
 
+func TestAnAnswerOnANeverRunBacklogRootChangesNoStatus(t *testing.T) {
+	t.Parallel()
+	r := newPersonHandoverRig(t, 1)
+	r.boot()
+	root := r.create(asSession, "Decision before admission", map[string]any{"labels": []string{"legion"}})
+	root = r.setStatus(root.Key, "backlog")
+	r.quiet(root.Key)
+	if issue := readIssue(t, r.pool, root.Key); issue != nil {
+		t.Fatalf("test setup recorded %s before its first admission: %+v", root.Key, issue)
+	}
+	var ask scratchAsk
+	dispatchCallAs(t, r.baseURL, http.MethodPost, "/api/v1/issues/"+root.Key+"/asks",
+		map[string]any{"question": "Which part should run first?"}, &ask, asSession)
+	dispatchCallAs(t, r.baseURL, http.MethodPost, "/api/v1/asks/"+ask.ID+"/answer",
+		map[string]any{"text": "Start with the north side.", "expected_edited_at": nil}, nil, asPerson)
+	answer := r.newestEvent(root.Key, "ask.answered", nil)
+	r.applied(answer)
+	if answer.Actor != (scratchActor{Kind: "user", ID: "smoke"}) {
+		t.Fatalf("stored answer actor = %+v; want the person", answer.Actor)
+	}
+	r.notQueued(root.Key, "backlog", 0)
+	for _, event := range r.issueEvents(root.Key) {
+		if event.Type == "issue.updated" && event.Seq > root.LastSeq && event.status() != "backlog" {
+			t.Fatalf("Dispatch recorded a status change for %s after backlog: %+v", root.Key, event)
+		}
+	}
+	var queued int
+	if err := r.pool.QueryRow(t.Context(), "select count(*) from outbox where issue = $1", root.Key).Scan(&queued); err != nil || queued != 0 {
+		t.Fatalf("answer queued %d rows for the never-run root: %v; want none", queued, err)
+	}
+}
+
 // A running root's gate needs a stored approval of the registered document. A person's approval
 // of a different document and a bus copy of a review that Dispatch never stored both leave the
 // gate closed. A genuine approval of the registered spec opens it.

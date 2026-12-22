@@ -378,7 +378,7 @@ func TestHashGateSeedTakesDispatchVerdict(t *testing.T) {
 		})))
 		r.seed(seedRoot, 2)
 		facts := r.readFacts()
-		if len(facts) != 1 || !facts[0].Carry() || facts[0].CarriesVersion == nil || *facts[0].CarriesVersion != 1 || !facts[0].CarryKnown ||
+		if len(facts) != 1 || facts[0].CarriesVersion == nil || *facts[0].CarriesVersion != 1 || !facts[0].CarryKnown ||
 			facts[0].ReviewKind == nil || *facts[0].ReviewKind != "person" || !facts[0].OpensGate() {
 			t.Fatalf("the seed's facts = %+v, want the one read, a person's carry of version 1 that opens the gate", facts)
 		}

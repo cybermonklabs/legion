@@ -20,17 +20,10 @@ body: |-
     `processed_events` marker, so the real cue of that id can still invalidate the rank decision.
     A stored cue's marker is `rank:<project>:dispatch-<n>`, scoped by the daemon's own project.
 
-    A design gate, a step's wait on an ancestor's approval and a parked root's handover now move
-    only on an approval that Dispatch records as a person's (an actor of kind `user` with an id,
-    and a review of kind `person`), or on Dispatch's carry of one. An approval by an agent session
-    with its own credential, by a GitHub App or by nobody, and a plan review's approval, open no
-    gate, end no wait and queue no root, and the daemon writes the info line `intake: an approval
-    Dispatch does not record as a person's opens nothing` for each. The daemon tells a carry by
-    the review's `carries_version` and reads no words of its reason: a person's approval whose
-    reason opens with Dispatch's carry words now queues a parked root, and a carry queues none,
-    whatever its reason says. A Dispatch that does not serve `carries_version` marks no carry, so
-    the daemon reads a carry from it as the person's own approval, which can queue a parked
-    labelled root.
+    A design gate and a step's wait on an ancestor's approval accept only a person's approval or
+    one Dispatch carries from it. An approval by an agent session with its own credential, by a
+    GitHub App or by nobody, and a plan review's approval, open no gate and end no wait. The
+    daemon tells a carry by the review's `carries_version`, not by the words of its reason.
 time: 2026-12-01T19:17:06Z
 custom:
     Issue: INFRA-6845

@@ -104,9 +104,9 @@ func TestBaselineReviewEventsAcceptCarryProvenance(t *testing.T) {
 						name, subject, delivered.Fact, delivered.LegacyName, delivered.Unread, err, tc.want)
 				}
 				if artifact, ok := fact.(DispatchArtifact); ok {
-					if artifact.Carry() != tc.carried || artifact.OpensGate() != tc.opens {
-						t.Fatalf("%s: Carry = %t and OpensGate = %t, want %t and %t",
-							name, artifact.Carry(), artifact.OpensGate(), tc.carried, tc.opens)
+					if carry := artifact.CarriesVersion != nil; carry != tc.carried || artifact.OpensGate() != tc.opens {
+						t.Fatalf("%s: carry = %t and OpensGate = %t, want %t and %t",
+							name, carry, artifact.OpensGate(), tc.carried, tc.opens)
 					}
 				}
 			}

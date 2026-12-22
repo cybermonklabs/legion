@@ -1,6 +1,6 @@
 kind: Added
 body: |-
-  Legion opens a Dispatch ask when a check fails after an issue closed on its checks, a merge read cannot tell whether work merged, or a later status change prevents a handover. The ask reaches the issue's assignee or the project's default assignee. The answers leave the issue's status unchanged.
+  Legion opens a Dispatch ask when a check fails after an issue closed on its checks or a merge read cannot tell whether work merged. The ask reaches the issue's assignee or the project's default assignee. The answers leave the issue's status unchanged.
 time: 2026-12-22T10:03:33Z
 custom:
   Issue: INFRA-9487

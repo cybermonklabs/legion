@@ -537,8 +537,9 @@ wait on you is no reason for the controller to label or admit anything: a root y
 handed to Legion takes its place through the waiting line.
 
 To restart a root in `backlog` or `icebox`, set it to `todo` with its `legion` label still on.
-An answer or approval leaves its status unchanged. Legion retains the decision for the next
-architect start. If the approval no longer covers the current spec, the architect requests
+An answer or approval leaves its status unchanged. If Legion ran the root before, its next
+architect task names the saved decision. If it has never run, the architect reads the answer
+from Dispatch when it starts. If the approval no longer covers the spec, the architect requests
 approval of the current version.
 
 A held root is not a parked one. Its work stopped because a worker's budget ran out
@@ -1178,7 +1179,7 @@ notice, `closed-check-failed`.
 A request for new work on a closed issue whose work merged starts one next change of it, never a
 new run of its tree.
 A request is a person's, an operator's or the controller's `todo`; an architect's `rerun_child`, or
-its `release_children` of a parked child; or a person's approval of a parked root's spec.
+its `release_children` of a child in backlog or icebox.
 A `todo` on an issue in `verifying` is a request too.
 The approved design gate, the branch and the other issues' work stay.
 Before the change ends, its owner writes the requested work as checks of the Verification document

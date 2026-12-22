@@ -833,6 +833,9 @@ func NewOutboxRow(issue string, payload OutboxPayload, nextAt time.Time) (Outbox
 	if err := validateOutboxPayload(issue, payload); err != nil {
 		return OutboxRow{}, err
 	}
+	if write, ok := payload.(StatusWrite); ok && write.Kind == PersonHandoverStatusRow && write.ObservedStatus != "triage" {
+		return OutboxRow{}, fmt.Errorf("a person's handover requires the issue to be in triage")
+	}
 	encoded, err := json.Marshal(payload)
 	if err != nil {
 		return OutboxRow{}, fmt.Errorf("encode outbox payload: %w", err)
