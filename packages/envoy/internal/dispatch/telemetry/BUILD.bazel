@@ -34,6 +34,12 @@ go_library(
 # named part, the volume case's under the eternal timeout (CONTAINER_PART_TIMEOUTS).
 # keep
 CONTAINER_PARTS = {
+    "telemetry_containers_acceptance_edges_test": [
+        "TestAStackedPrerequisiteIsABlockedByEdge",
+        "TestLegionReaderReadsTheResultsDeploysAndEdgesOfAPublicProjectAlone",
+        "TestTheCheckResultsOfAnIssue",
+        "TestTheDeploysAnnouncedOnAnIssue",
+    ],
     "telemetry_containers_one_record_test": [
         "TestOneRecord",
     ],
@@ -121,6 +127,7 @@ CONTAINERS = [test for tests in CONTAINER_PARTS.values() for test in tests]
 go_test(
     name = "telemetry_test",
     srcs = [
+        "acceptance_edges_test.go",
         "design_gate_golden_test.go",
         "dispatch_record_golden_test.go",
         "export_test.go",
