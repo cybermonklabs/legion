@@ -98,8 +98,9 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	// The comment list read once the writes changed it builds from the list its cold read kept: the
 	// session and the validator, then one read-only snapshot (its begin, the marks past the kept
 	// watermark, the marked rows, their side tables and its commit), then the trees of the new rows.
-	// A read of stored display trees sends its statement_timeout and its statement in one batch, one
-	// round trip of two statements (texttrees.Table.ReadKeys).
+	// A read of stored display trees is a read-only transaction whose BEGIN carries its
+	// statement_timeout: its BEGIN, its statement and its COMMIT, three statements and three round
+	// trips (texttrees.Table.readSlice).
 	// The ask reads, the answers and the comment posts (an ask reply's among them) each first read
 	// the caller's viewer, one statement and one round trip, before the handler: the hidden-target
 	// check (withinSeenTarget). Here no project is private, so that viewer sees every row and the
@@ -111,10 +112,10 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	// (store.WriteBatch.QueueLast); the first answer only adds the part, which no reply names yet,
 	// and marks nothing.
 	rig.wantStatements = map[string]int{
-		"cookie-get-ask":             14,
+		"cookie-get-ask":             15,
 		"bearer-get-ask":             11,
-		expertPressColdComments:      6,
-		expertPressKeptComments:      9,
+		expertPressColdComments:      7,
+		expertPressKeptComments:      10,
 		"cookie-post-answer":         42,
 		"cookie-post-comment":        39,
 		expertPressSendName:          36,
@@ -123,10 +124,10 @@ func TestExpertPressStatementCounts(t *testing.T) {
 		expertPressAskReply:          41,
 	}
 	rig.wantRoundTrips = map[string]int{
-		"cookie-get-ask":             11,
+		"cookie-get-ask":             13,
 		"bearer-get-ask":             9,
-		expertPressColdComments:      5,
-		expertPressKeptComments:      8,
+		expertPressColdComments:      7,
+		expertPressKeptComments:      10,
 		"cookie-post-answer":         16,
 		"cookie-post-comment":        13,
 		expertPressSendName:          21,
