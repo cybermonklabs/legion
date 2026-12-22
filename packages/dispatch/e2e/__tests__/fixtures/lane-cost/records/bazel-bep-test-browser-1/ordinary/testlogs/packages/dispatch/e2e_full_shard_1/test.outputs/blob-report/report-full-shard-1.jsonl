@@ -44,6 +44,6 @@
 {"method":"onStepBegin","params":{"testId":"54d15dc383dcaef337b0-4f3153bc6b3f896fafb8","resultId":"b322bebc1f0ffe72400f84ea8875f902","step":{"id":"715e49b35c3376747bb5a13a6fa854ae","title":"Before Hooks","category":"hook","startTime":1797500020000}}}
 {"method":"onStepEnd","params":{"testId":"54d15dc383dcaef337b0-4f3153bc6b3f896fafb8","resultId":"b322bebc1f0ffe72400f84ea8875f902","step":{"id":"715e49b35c3376747bb5a13a6fa854ae","duration":100}}}
 {"method":"onStepBegin","params":{"testId":"54d15dc383dcaef337b0-4f3153bc6b3f896fafb8","resultId":"b322bebc1f0ffe72400f84ea8875f902","step":{"id":"18abd9f0048734aea5fa6ac819d804b7","title":"Navigate","subtitle":"/","params":{"url":"/"},"category":"pw:api","startTime":1797500020100}}}
-{"method":"onStepEnd","params":{"testId":"54d15dc383dcaef337b0-4f3153bc6b3f896fafb8","resultId":"b322bebc1f0ffe72400f84ea8875f902","step":{"id":"18abd9f0048734aea5fa6ac819d804b7","duration":400}}}
+{"method":"onStepEnd","params":{"testId":"54d15dc383dcaef337b0-4f3153bc6b3f896fafb8","resultId":"b322bebc1f0ffe72400f84ea8875f902","step":{"id":"18abd9f0048734aea5fa6ac819d804b7","duration":200}}}
 {"method":"onTestEnd","params":{"test":{"testId":"54d15dc383dcaef337b0-4f3153bc6b3f896fafb8","expectedStatus":"passed","timeout":60000,"annotations":[]},"result":{"id":"b322bebc1f0ffe72400f84ea8875f902","duration":300,"status":"passed","errors":[]}}}
 {"method":"onEnd","params":{"result":{"status":"passed","startTime":1797500009500,"duration":9000}}}

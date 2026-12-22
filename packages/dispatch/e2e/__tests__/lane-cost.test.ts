@@ -13,7 +13,11 @@
  *  The fixture keeps each blob report as `blob-report/<name>.jsonl`, text a reviewer can read, and
  *  each leg's Build Event Protocol file as `bep.jsonl`, since the e2e program reads every `.json`
  *  fixture as JSON and a BEP file is one JSON object a line; `layRecords()` lays the records out in
- *  a temporary directory as a leg uploads them, each blob report zipped as the blob reporter zips it. */
+ *  a temporary directory as a leg uploads them, each blob report zipped as the blob reporter zips it.
+ *
+ *  `cached-leg` keeps the test events and two attempts per shard from the three remote hits in
+ *  run 49939336580's test-browser-2 leg. `mixed-leg` keeps one cached and one freshly executed
+ *  attempt, with the owning Bazel test events, from run 50848882030's test-browser-7 leg. */
 import { beforeAll, expect, test } from "bun:test";
 import {
   cpSync,
@@ -90,8 +94,8 @@ function filesUnder(dir: string): string[] {
 
 /** Lays the fixture's records out in `dir` as a leg uploads them: each blob report zipped as
  *  `report.jsonl` (shard 2's stored, the others deflated) and each `bep.jsonl` named `bep.json`. */
-function layRecords(dir: string): void {
-  cpSync(join(fixtures, "records"), dir, { recursive: true });
+function layRecords(dir: string, from = join(fixtures, "records")): void {
+  cpSync(from, dir, { recursive: true });
   for (const path of filesUnder(dir).filter((file) => file.endsWith(".jsonl"))) {
     const text = readFileSync(path, "utf8");
     if (path.endsWith("bep.jsonl")) {
@@ -162,7 +166,9 @@ const byTarget = [
 
 test("row-seconds by target, spec, project and stack count every attempt that ran and no skipped one", () => {
   const { err, out, status } = run(["--population", population, "--report", report]);
-  expect(err).toEqual([]);
+  expect(err).toContain(
+    `no --records: ${report} cannot show which rows a cache served, so a target whose test result came from a cache counts its stored run's rows`
+  );
   expect(status).toBe(0);
   expect(out).toEqual([
     "row-seconds 20.8 over 7 rows that ran",
@@ -291,17 +297,30 @@ test("a report whose every row was skipped, and an empty report, print UNKNOWN a
       JSON.stringify(whole).replaceAll(/"status":"(passed|failed)"/gu, '"status":"skipped"')
     )
   );
-  const allSkipped = run(["--population", population, "--report", skipped, "--budget", "100"]);
+  const allSkipped = run(["--population", population, "--report", skipped]);
   expect(allSkipped.status).toBe(2);
   expect(allSkipped.out).toEqual(["row-seconds UNKNOWN over 0 rows that ran"]);
   expect(allSkipped.err).toContain(`UNKNOWN: no row of ${skipped} ran, so it shows no row-seconds`);
-  expect(allSkipped.err).toContain("budget --budget 100: UNKNOWN, no row-seconds were read");
 
   const empty = reportWith((whole) => ({ ...whole, suites: [] }));
   const none = run(["--population", population, "--report", empty]);
   expect(none.status).toBe(2);
   expect(none.out).toEqual(["row-seconds UNKNOWN over 0 rows that ran"]);
   expect(none.err).toContain(`UNKNOWN: no row of ${empty} ran, so it shows no row-seconds`);
+
+  const withRecords = run([
+    "--population",
+    population,
+    "--report",
+    empty,
+    "--records",
+    shared,
+    "--budget",
+    "100",
+  ]);
+  expect(withRecords.status).toBe(2);
+  expect(withRecords.out).toContain("time outside rows: 22.0 s, UNKNOWN of row-seconds");
+  expect(withRecords.err).toContain("budget --budget 100: UNKNOWN, no row-seconds were read");
 
   const json = run(["--population", population, "--report", empty, "--json"]);
   expect(json.status).toBe(2);
@@ -379,14 +398,14 @@ test("each budget exits 1 when the run passes it, naming it, and 0 when the run 
       "budget --overhead 1.06: met, time outside rows is 105.8% of row-seconds",
     ],
     [
-      ["--seed-share", "0.18"],
+      ["--seed-share", "0.45"],
       1,
-      "budget --seed-share 0.18: passed, the seed phase is 18.3% of row-seconds",
+      "budget --seed-share 0.45: passed, the seed phase is 45.7% of row-seconds",
     ],
     [
-      ["--seed-share", "0.19"],
+      ["--seed-share", "0.46"],
       0,
-      "budget --seed-share 0.19: met, the seed phase is 18.3% of row-seconds",
+      "budget --seed-share 0.46: met, the seed phase is 45.7% of row-seconds",
     ],
     [
       ["--seed-requests", "2"],
@@ -499,6 +518,142 @@ function bepWith(
   }
 }
 
+const firstRow = "e2e/a.e2e.ts › opens the issue › chromium › ";
+const firstNav = "0ce8a6bf3b4539bcc6f50cc92aa15244";
+const firstHook = "7aa1b834a0ed5eac0cb8c161fc76f13d";
+
+test("a delayed first hook counts through the first navigation's load before the hook returns", () => {
+  const measure = (startMs: number) => {
+    const copy = records((dir) => {
+      withAloneLog(dir);
+      blobWith(dir, 1, "e2e_full_shard_1", "report-full-shard-1.jsonl", (text) => {
+        const lines = text.trimEnd().split("\n");
+        const hookEnd = lines.findIndex(
+          (line) => line.includes(firstHook) && line.includes("onStepEnd")
+        );
+        const navigation = lines.findIndex(
+          (line) => line.includes(firstNav) && line.includes("onStepBegin")
+        );
+        // Move the navigation inside the hook and leave a different navigation in the test body.
+        const navBegin = JSON.parse(lines[navigation] ?? "");
+        const navEnd = JSON.parse(lines[navigation + 1] ?? "");
+        const later = "body-navigation";
+        const laterBegin = {
+          ...navBegin.params.step,
+          id: later,
+          subtitle: "/later",
+          params: { url: "/later" },
+          startTime: 1797500013650,
+        };
+        lines.splice(
+          navigation,
+          2,
+          JSON.stringify({ ...navBegin, params: { ...navBegin.params, step: laterBegin } }),
+          JSON.stringify({
+            ...navEnd,
+            params: { ...navEnd.params, step: { id: later, duration: 200 } },
+          })
+        );
+        navBegin.params.step.parentStepId = firstHook;
+        navBegin.params.step.startTime = startMs;
+        lines.splice(
+          hookEnd,
+          1,
+          JSON.stringify(navBegin),
+          JSON.stringify(navEnd),
+          (lines[hookEnd] ?? "").replace('"duration":1000', '"duration":3600')
+        );
+        return `${lines.join("\n")}\n`;
+      });
+      const log = join(
+        recordOf(dir, 1, "e2e_full_shard_1"),
+        "test.outputs",
+        "dispatch-e2e-record",
+        "workers",
+        "worker-0",
+        "dispatch.log"
+      );
+      // One Node request finishes after navigation begins but before its load.
+      writeFileSync(
+        log,
+        readFileSync(log, "utf8").replace(
+          /^(time=2026-12-17T09:33:32\.500Z .+)$/mu,
+          (_, line: string) => `${line}\n${line.replace("32.500Z", "33.200Z")}`
+        )
+      );
+    });
+    const { out, status } = run(["--population", population, "--requests", copy, "--json"]);
+    expect(status).toBe(0);
+    const { seed } = JSON.parse(out.join("\n"));
+    return seed.attempts.find((attempt: { identity: string }) => attempt.identity === firstRow);
+  };
+  expect(measure(1797500012500)).toMatchObject({
+    seedPhaseMs: 2900,
+    firstPage: "/issues/:id",
+    seedRequests: 3,
+  });
+  expect(measure(1797500013000)).toMatchObject({
+    seedPhaseMs: 3400,
+    firstPage: "/issues/:id",
+    seedRequests: 4,
+  });
+});
+
+for (const reason of [
+  "no hook",
+  "no navigation",
+  "no step end",
+  "failed navigation",
+  "waits only for commit",
+]) {
+  test(`the seed phase is UNKNOWN when the blob has ${reason}`, () => {
+    const copy = records((dir) => {
+      withAloneLog(dir);
+      blobWith(dir, 1, "e2e_full_shard_1", "report-full-shard-1.jsonl", (text) =>
+        text
+          .split("\n")
+          .map((line) => {
+            if (reason === "no hook" && line.includes(firstHook)) return "";
+            if (!line.includes(firstNav)) return line;
+            if (reason === "no navigation") return "";
+            if (line.includes("onStepEnd")) {
+              if (reason === "no step end") return "";
+              if (reason === "failed navigation")
+                return line.replace(
+                  '"duration":400',
+                  '"duration":400,"error":{"message":"Navigation timed out"}'
+                );
+            } else if (reason === "waits only for commit") {
+              return line.replace(
+                '"url":"/issues/CORE-1"',
+                '"url":"/issues/CORE-1","waitUntil":"commit"'
+              );
+            }
+            return line;
+          })
+          .join("\n")
+      );
+    });
+    const args = [
+      "--population", population, "--requests", copy, "--seed-share", "1",
+      "--seed-requests", "10", "--no-duplicate-seeds",
+    ];
+    const json = run([...args, "--json"]);
+    const { seed, budgets } = JSON.parse(json.out.join("\n"));
+    expect(
+      seed.attempts.find((attempt: { identity: string }) => attempt.identity === firstRow)
+    ).toMatchObject({ seedPhaseMs: null, seedRequests: null, firstPage: null });
+    expect(seed.phaseSeconds).toBeNull();
+    expect(seed.share).toBeNull();
+    expect(budgets.map(({ verdict }: { verdict: string }) => verdict)).toEqual([
+      "unknown", "unknown", "unknown",
+    ]);
+    expect(json.err.join("\n")).toContain(firstRow);
+    expect(json.status).toBe(2);
+    expect(run(args).out).toContainEqual(expect.stringMatching(/^seed phase: UNKNOWN/u));
+  });
+}
+
 // A describe with no title (conversation-large.e2e.ts holds one) adds nothing to a row's
 // identity, in a blob report as in a merged one, so the two place the same rows.
 test("a blob report's describe with no title adds nothing to a row's identity", () => {
@@ -523,16 +678,31 @@ test("a blob report's describe with no title adds nothing to a row's identity", 
 });
 
 // The seed checks read every row that ran: the two chromium rows of a.e2e.ts send three seed calls
-// each, and here they end after 400 and 300 ms, so a reader that skips rows under 500 ms, as
+// each, and here they end after 400 and 450 ms, so a reader that skips rows under 500 ms, as
 // setup.py did, would pass them.
 test("the seed budgets read every row that ran, however short", () => {
-  const fast = records((copy) =>
+  const fast = records((copy) => {
     blobWith(copy, 1, "e2e_full_shard_1", "report-full-shard-1.jsonl", (text) =>
       text
         .replace('"duration":4000,"status"', '"duration":400,"status"')
-        .replace('"duration":3000,"status"', '"duration":300,"status"')
-    )
-  );
+        .replace('"duration":3000,"status"', '"duration":450,"status"')
+        .replace('"duration":1000}}', '"duration":100}}')
+        .replace('"duration":500}}', '"duration":100}}')
+        .replace('"startTime":1797500013000', '"startTime":1797500010250')
+        .replace('"startTime":1797500012000', '"startTime":1797500010750')
+        .replace(`"id":"${firstNav}","duration":400`, `"id":"${firstNav}","duration":100`)
+        .replace('"id":"6612d9f3bef09e96f42b751ab1447b83","duration":400',
+          '"id":"6612d9f3bef09e96f42b751ab1447b83","duration":100')
+    );
+    const workers = join(recordOf(copy, 1, "e2e_full_shard_1"), "test.outputs",
+      "dispatch-e2e-record", "workers");
+    const first = join(workers, "worker-0", "dispatch.log");
+    writeFileSync(first, readFileSync(first, "utf8")
+      .replace("31.500Z", "30.100Z").replace("32.000Z", "30.150Z").replace("32.500Z", "30.200Z"));
+    const second = join(workers, "worker-1", "dispatch.log");
+    writeFileSync(second, readFileSync(second, "utf8")
+      .replace("31.200Z", "30.600Z").replace("31.400Z", "30.650Z").replace("31.600Z", "30.700Z"));
+  });
   const { err, status } = run([
     "--population",
     population,
@@ -585,8 +755,8 @@ test("a retried row whose attempts share their seed calls and first page is one 
   ]);
   expect(out).toEqual(
     expect.arrayContaining([
-      `row "e2e/b.e2e.ts › the board › keeps its order › webkit › " (retry 0, ${shard1}): seed phase 300 ms, 1 seed request; served 1 request in 30 ms (25 ms in the database), 1 of them in 30 ms from the test's own process`,
-      `row "e2e/b.e2e.ts › the board › keeps its order › webkit › " (retry 1, ${shard1}): seed phase 0 ms, 1 seed request; served 2 requests in 45 ms (35 ms in the database), 1 of them in 30 ms from the test's own process`,
+      `row "e2e/b.e2e.ts › the board › keeps its order › webkit › " (retry 0, ${shard1}): seed phase 900 ms, 1 seed request; served 1 request in 30 ms (25 ms in the database), 1 of them in 30 ms from the test's own process`,
+      `row "e2e/b.e2e.ts › the board › keeps its order › webkit › " (retry 1, ${shard1}): seed phase 600 ms, 1 seed request; served 2 requests in 45 ms (35 ms in the database), 1 of them in 30 ms from the test's own process`,
       "duplicate seed groups: 0 of 7 rows whose seed calls are known",
       "budget --no-duplicate-seeds: met, no two rows of one spec and project send the same seed calls and open the same first page",
     ])
@@ -724,6 +894,88 @@ test("a target whose result a cache served has no timing, so a timing budget is 
   expect(status).toBe(2);
 });
 
+for (const kind of ["remote", "untimed remote", "untimed local", "missing TestResult", "missing BEP"]) {
+  test(`${kind} does not count the passing archived blob rows as fresh work`, () => {
+    const copy = directory("cached-leg");
+    const bep = join(copy, "bazel-bep-test-browser-2", "ordinary", "bep.json");
+    layRecords(copy, join(fixtures, "cached-leg"));
+    if (kind === "missing BEP") {
+      rmSync(bep);
+    } else if (kind === "missing TestResult") {
+      bepWith(copy, (events) => events.filter((event) => event.testResult === undefined));
+    } else if (kind.startsWith("untimed")) {
+      bepWith(copy, (events) =>
+        events.map((event) => {
+          const result = event.testResult as Record<string, unknown> | undefined;
+          if (!result) return event;
+          const { status, executionInfo } = result;
+          return {
+            ...event,
+            testResult: kind === "untimed local"
+              ? { status, cachedLocally: true }
+              : { status, executionInfo },
+          };
+        })
+      );
+    }
+    const { err, out, status } = run(["--requests", copy, "--budget", "1000", "--json"]);
+    const { rowSeconds, rows, seed, timing, budgets } = JSON.parse(out.join("\n"));
+    expect({ rowSeconds, rows, attempts: seed.attempts }).toEqual({
+      rowSeconds: null,
+      rows: 0,
+      attempts: [],
+    });
+    expect(budgets[0].verdict).toBe("unknown");
+    expect(timing.targets).toHaveLength(3);
+    for (const label of ["e2e_full_shard_101", "e2e_full_shard_17", "e2e_full_shard_22"]) {
+      const why = kind === "missing BEP" ? "there is no" : kind === "missing TestResult" ? "holds no test result" : "came from a cache";
+      expect(err.some((line) => line.includes(label) && line.includes(why))).toBe(true);
+    }
+    expect(status).toBe(2);
+  });
+}
+
+test("in a real mixed leg only the attempt with a fresh TestResult counts", () => {
+  const mixed = directory("mixed-leg");
+  layRecords(mixed, join(fixtures, "mixed-leg"));
+  const { err, out, status } = run(["--records", mixed, "--budget", "1000"]);
+  expect(out[0]).toBe("row-seconds 2.2 over 1 row that ran");
+  expect(out.filter((line) => line.startsWith("target "))).toEqual([
+    "target //packages/dispatch:e2e_full_shard_17 (UNKNOWN): 2.2 row-seconds, 100.0%, 1 row",
+  ]);
+  expect(err.some((line) => line.includes("e2e_full_shard_101") && line.includes("came from a cache"))).toBe(true);
+  expect(err).toContainEqual(expect.stringMatching(/^budget --budget 1000: UNKNOWN/u));
+  expect(status).toBe(2);
+});
+
+test("a merged report cannot restore rows whose TestResult is missing or reused", () => {
+  const copy = records((dir) =>
+    bepWith(dir, (events) =>
+      events.flatMap((event) => {
+        const ids = event.id as { testResult?: { label: string; attempt: number } };
+        if (ids.testResult?.label === alone) return [];
+        if (ids.testResult?.label !== shard1) return [event];
+        // A timed, freshly executed attempt must not hide the later, untimed cache hit.
+        return [
+          event,
+          {
+            id: { testResult: { ...ids.testResult, attempt: 2 } },
+            testResult: { status: "PASSED", cachedLocally: true },
+          },
+        ];
+      })
+    )
+  );
+  const { out, err, status } = run(["--population", population, "--report", report, "--records", copy]);
+  expect(out[0]).toBe("row-seconds 4.0 over 2 rows that ran");
+  expect(out.filter((line) => line.startsWith("target "))).toEqual([
+    `target ${shard2} (stub): 4.0 row-seconds, 100.0%, 2 rows`,
+  ]);
+  expect(err.some((line) => line.includes(shard1) && line.includes("came from a cache"))).toBe(true);
+  expect(err.some((line) => line.includes(alone) && line.includes("holds no test result"))).toBe(true);
+  expect(status).toBe(2);
+});
+
 // Bazel's own attempts of a target (--flaky_test_attempts): a fast passing retry does not hide a
 // first attempt that ran past the limit.
 test("--target-max judges every Bazel attempt of a target, not only the last", () => {
@@ -778,15 +1030,15 @@ test("--requests gives each row's seed phase and calls, the duplicate seed group
   expect(status).toBe(0);
   expect(out).toEqual(
     expect.arrayContaining([
-      "seed phase: 3.8 s, 18.3% of row-seconds, over 7 rows",
+      "seed phase: 9.5 s, 45.7% of row-seconds, over 7 rows",
       "duplicate seed groups: 2 of 6 rows whose seed calls are known",
       "group e2e/a.e2e.ts [chromium]: 2 rows, 3 seed calls (/api/v1/issues x2, /api/v1/issues/{key}/comments x1), first page /issues/:id",
-      `row "e2e/a.e2e.ts › opens the issue › chromium › " (retry 0, ${shard1}): seed phase 2000 ms, 3 seed requests; served 4 requests in 270 ms (235 ms in the database), 3 of them in 250 ms from the test's own process`,
-      `row "e2e/b.e2e.ts › the board › keeps its order › webkit › " (retry 0, ${shard1}): seed phase 300 ms, 1 seed request; served 1 request in 30 ms (25 ms in the database), 1 of them in 30 ms from the test's own process`,
-      `row "e2e/b.e2e.ts › the board › keeps its order › webkit › " (retry 1, ${shard1}): seed phase 0 ms, 0 seed requests; served 1 request in 15 ms (10 ms in the database), 0 of them in 0 ms from the test's own process`,
-      `row "e2e/c.stub.e2e.ts › draws the list › stub › " (retry 0, ${shard2}): seed phase 0 ms, 0 seed requests; served 0 requests, a stubbed target has no server`,
-      `row "e2e/d.e2e.ts › waits out the clock › chromium-alone › " (retry 0, ${alone}): seed phase 500 ms, seed requests UNKNOWN`,
-      `row "e2e/a.e2e.ts › draws the header › iphone › " (retry 0, ${shard1}): seed phase 0 ms, 1 seed request; served 1 request in 10 ms (8 ms in the database), 1 of them in 10 ms from the test's own process`,
+      `row "e2e/a.e2e.ts › opens the issue › chromium › " (retry 0, ${shard1}): seed phase 3400 ms, 3 seed requests; served 4 requests in 270 ms (235 ms in the database), 3 of them in 250 ms from the test's own process`,
+      `row "e2e/b.e2e.ts › the board › keeps its order › webkit › " (retry 0, ${shard1}): seed phase 900 ms, 1 seed request; served 1 request in 30 ms (25 ms in the database), 1 of them in 30 ms from the test's own process`,
+      `row "e2e/b.e2e.ts › the board › keeps its order › webkit › " (retry 1, ${shard1}): seed phase 600 ms, 0 seed requests; served 1 request in 15 ms (10 ms in the database), 0 of them in 0 ms from the test's own process`,
+      `row "e2e/c.stub.e2e.ts › draws the list › stub › " (retry 0, ${shard2}): seed phase 500 ms, 0 seed requests; served 0 requests, a stubbed target has no server`,
+      `row "e2e/d.e2e.ts › waits out the clock › chromium-alone › " (retry 0, ${alone}): seed phase 1400 ms, seed requests UNKNOWN`,
+      `row "e2e/a.e2e.ts › draws the header › iphone › " (retry 0, ${shard1}): seed phase 300 ms, 1 seed request; served 1 request in 10 ms (8 ms in the database), 1 of them in 10 ms from the test's own process`,
     ])
   );
   // Every attempt that ran is a seed row, the 0.3 s iphone row too; the skipped row is no row.
@@ -849,6 +1101,17 @@ test("without --population the stack is UNKNOWN and the budgets that need it ref
   expect(refused.status).toBe(2);
   expect(refused.err.join("\n")).toContain("--real-budget needs --population");
 });
+
+for (const flag of ["--budget", "--real-budget"]) {
+  test(`${flag} refuses a report without execution records but accepts matching records`, () => {
+    const args = ["--population", population, "--report", report, flag, "100000"];
+    const refused = run(args);
+    expect(refused.status).toBe(2);
+    expect(refused.err).toContain(`${flag} needs --records, whose BEP files show which rows a cache served`);
+    const met = run([...args, "--records", shared]);
+    expect({ err: met.err, status: met.status }).toEqual({ err: [], status: 0 });
+  });
+}
 
 test("a blob report that is no zip, and a command line the usage does not take, exit 2", () => {
   const broken = records((copy) =>
