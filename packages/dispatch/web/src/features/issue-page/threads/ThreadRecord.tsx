@@ -19,6 +19,7 @@ import { deliveryMode } from "../../conversation/delivery";
 import { rowText, textMarks } from "../../dashboard/row-text";
 import { placeInView } from "../../doc/readers-place";
 import { AskCard } from "../../inbox/AskCard";
+import type { PlacedAskReply } from "../../inbox/AskThread";
 import { ApprovalLines } from "../../inbox/ReadingPaneHead";
 import { AskSnoozeWritesProvider } from "../../inbox/useAskSnooze";
 import { isViewer } from "../../refs/actor";
@@ -44,38 +45,39 @@ const CARD_ENTRY_CONTROL = `${dsTextAction} rounded-md px-1 ${focusVisibleRing}`
 /** A comment or a message of a record. */
 type Post = CommentWithTrees | MessageWithTrees;
 
-/** One entry of a record where the record draws it: its post, and its depth under the root. */
-interface Placed {
-  readonly post: Post;
+/** A reply's place in the record: its post, and its depth under the root. */
+interface Placed<PostType extends Post> {
+  readonly post: PostType;
   readonly depth: number;
 }
 
 /**
- * The entries of `record` in the order an opened record draws them (R9): each reply under the
- * entry it answers, after that entry's earlier replies, at one depth more, to every depth the
- * record holds. A reply that answers an entry the record does not hold - a record a reply with a
- * quote begins, whose root answers its post - stands under the root. An ask's root is the ask
- * itself, which the record draws apart, so its replies start at depth 1 under it.
+ * The replies of a record in the order it draws them (R9): each reply under the entry it
+ * answers, after that entry's earlier replies, at one depth more, to every depth the record
+ * holds. A reply that answers an entry outside the record stands under the root.
  */
-function placedEntries(record: ThreadRecord): readonly Placed[] {
-  const rootId = record.root.id;
-  const ids = new Set([rootId, ...record.replies.map((post) => post.id)]);
-  const children = new Map<string, Post[]>();
-  for (const post of record.replies) {
+function placedEntries<PostType extends Post>(
+  rootId: string,
+  replies: readonly PostType[]
+): readonly Placed<PostType>[] {
+  const ids = new Set([rootId, ...replies.map((post) => post.id)]);
+  const children = new Map<string, PostType[]>();
+  for (const post of replies) {
     // A message answers its `in_reply_to`, and a comment its `answers`, which the server keeps
     // beside the thread's head in `reply_to`.
     const parent = "in_reply_to" in post ? post.in_reply_to : post.answers;
     const under = parent !== null && parent !== undefined && ids.has(parent) ? parent : rootId;
-    children.set(under, [...(children.get(under) ?? []), post]);
+    const siblings = children.get(under);
+    if (siblings === undefined) children.set(under, [post]);
+    else siblings.push(post);
   }
-  const placed: Placed[] = [];
+  const placed: Placed<PostType>[] = [];
   const walk = (id: string, depth: number): void => {
     for (const post of children.get(id) ?? []) {
       placed.push({ depth, post });
       walk(post.id, depth + 1);
     }
   };
-  if (record.kind !== "ask") placed.push({ depth: 0, post: record.root });
   walk(rootId, 1);
   return placed;
 }
@@ -108,8 +110,8 @@ type OpenBox = { readonly kind: "reply" | "edit"; readonly id: string };
  * (`placedEntries`), siblings at their depths, then the box at its foot.
  *
  * An ask is drawn as the shared card, with its issue named by the page rather than repeated in
- * the head. The card owns the question, answer and thread; the record supplies the controls
- * for replying to and editing individual replies.
+ * the head. The card owns the question, answer and thread; the record supplies the replies'
+ * placement and their reply and edit controls.
  *
  * The box at the foot writes a reply to the record's root. A reply control opens a box under its
  * entry, which writes a reply to that entry and goes when it sends or the reader leaves it, and
@@ -173,9 +175,18 @@ export function OpenedRecord({
     threadId: record.thread,
   });
   const leave = () => setOpen(undefined);
-  const replyIds = useMemo(
-    () => new Set(record.kind === "ask" ? record.replies.map((reply) => reply.id) : []),
-    [record]
+  const placedReplies = useMemo<readonly PlacedAskReply[]>(
+    () =>
+      record.kind === "ask"
+        ? placedEntries(record.root.id, record.replies).map(({ depth, post }) => ({
+            comment: post,
+            depth,
+            className: `${ENTRY_INDENT}${focus === post.id ? ` ${focusVisibleRing}` : ""}`,
+            focusRef: focus === post.id ? focused : undefined,
+            style: depthStyle(depth),
+          }))
+        : [],
+    [focus, record]
   );
   const messageTarget = record.kind === "message" ? messageThread(record, thread) : undefined;
   const link = nodeLink(record, issue.key);
@@ -229,7 +240,7 @@ export function OpenedRecord({
     const replying = open?.kind === "reply" && open.id === post.id;
     const editable = !closed && postDeletion(post) === null && isViewer(post.author, viewer);
     return (
-      <div data-thread-entry={post.id}>
+      <div>
         {editing ? (
           <div data-quote-skip="" {...authorText}>
             <CommentEditBox
@@ -282,48 +293,48 @@ export function OpenedRecord({
     );
   };
 
-  const entries = (record.kind === "ask" ? [] : placedEntries(record)).flatMap(
-    ({ depth, post }) => {
-      const own =
-        record.kind !== "message" &&
-        !closed &&
-        postDeletion(post) === null &&
-        isViewer(post.author, viewer);
-      const editing = open?.kind === "edit" && open.id === post.id;
-      const drawn = (
-        <RecordEntry
-          author={nameOf(post.author, names)}
-          depth={depth}
-          {...(editing
-            ? {
-                edit: (
-                  <div {...authorText}>
-                    <CommentEditBox
-                      body={post.body}
-                      id={post.id}
-                      inAsk={record.kind === "ask" || ("ask_id" in post && post.ask_id !== null)}
-                      issueKey={issue.key}
-                      onLeave={leave}
-                    />
-                  </div>
-                ),
-              }
-            : {})}
-          {...(focus === post.id ? { focusRef: focused } : {})}
-          key={post.id}
-          kind={record.kind === "message" ? "message" : "comment"}
-          {...(newest.id === post.id ? { markRef } : {})}
-          {...(own ? { onEdit: () => setOpen({ id: post.id, kind: "edit" }) } : {})}
-          onQuote={quoteEntry}
-          onReply={() => setOpen({ id: post.id, kind: "reply" })}
-          post={post}
-        />
-      );
-      return open?.kind === "reply" && open.id === post.id
-        ? [drawn, replyBox(post, depth)]
-        : [drawn];
-    }
-  );
+  const entries = (
+    record.kind === "ask"
+      ? []
+      : [{ depth: 0, post: record.root }, ...placedEntries<Post>(record.root.id, record.replies)]
+  ).flatMap(({ depth, post }) => {
+    const own =
+      record.kind !== "message" &&
+      !closed &&
+      postDeletion(post) === null &&
+      isViewer(post.author, viewer);
+    const editing = open?.kind === "edit" && open.id === post.id;
+    const drawn = (
+      <RecordEntry
+        author={nameOf(post.author, names)}
+        depth={depth}
+        {...(editing
+          ? {
+              edit: (
+                <div {...authorText}>
+                  <CommentEditBox
+                    body={post.body}
+                    id={post.id}
+                    inAsk={record.kind === "ask" || ("ask_id" in post && post.ask_id !== null)}
+                    issueKey={issue.key}
+                    onLeave={leave}
+                  />
+                </div>
+              ),
+            }
+          : {})}
+        {...(focus === post.id ? { focusRef: focused } : {})}
+        key={post.id}
+        kind={record.kind === "message" ? "message" : "comment"}
+        {...(newest.id === post.id ? { markRef } : {})}
+        {...(own ? { onEdit: () => setOpen({ id: post.id, kind: "edit" }) } : {})}
+        onQuote={quoteEntry}
+        onReply={() => setOpen({ id: post.id, kind: "reply" })}
+        post={post}
+      />
+    );
+    return open?.kind === "reply" && open.id === post.id ? [drawn, replyBox(post, depth)] : [drawn];
+  });
 
   const foot: ReactNode =
     record.kind === "message" ? (
@@ -421,9 +432,9 @@ export function OpenedRecord({
                   initialThread={record.askRead}
                   marks={textMarks}
                   palette="page"
+                  placedReplies={placedReplies}
                   renderText={rowText}
                   replyBody={cardReplyBody}
-                  replyIds={replyIds}
                 />
               </AskSnoozeWritesProvider>
             </CachedNaming.Provider>

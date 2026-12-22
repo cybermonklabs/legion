@@ -1824,8 +1824,9 @@ html[data-issue-page-drawn]
 
 /* A link in a node's words is the words' own ink, underlined in the bullets' grey 3 px under the
    text (the prototype's `.body a`), never the app's link blue: the underline says it is a link,
-   and the page's colours are its palette's (part G's R4, ruling 5). */
-[data-node-words] .dispatch-markdown {
+   and the page's colours are its palette's (part G's R4, ruling 5). Decisions also keeps that
+   palette when an ask uses the shared card instead of an outline row. */
+:is([data-node-words], [data-row-ask-card]) .dispatch-markdown {
   --tw-prose-links: currentColor;
 }
 
@@ -1836,7 +1837,7 @@ html[data-issue-page-drawn]
   --tw-prose-links: currentColor;
 }
 
-[data-node-words] .dispatch-markdown a {
+:is([data-node-words], [data-row-ask-card]) .dispatch-markdown a {
   font-weight: inherit;
   text-decoration-color: var(--color-page-bullet);
   text-underline-offset: 3px;

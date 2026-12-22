@@ -2131,12 +2131,20 @@ test("a chip clicked with nothing taken off hands no focus on when a narrowing f
       if (box === null || room === undefined || room === null) {
         throw new Error("The live link has no chip box or strip room");
       }
+      const search = room.parentElement?.querySelector("[data-row-search]");
+      const searchFloor = search?.querySelector("[data-row-search-floor]");
+      if (!search || !searchFloor) {
+        throw new Error("Inbox Search has no slot or rendered floor to measure");
+      }
       return {
         chip: box.getBoundingClientRect().width,
         room: room.getBoundingClientRect().width,
+        searchSpare:
+          search.getBoundingClientRect().width - searchFloor.getBoundingClientRect().width,
       };
     });
-    const width = Math.ceil(2400 - geometry.room + geometry.chip + 40);
+    // Search gives its spare width to the chip before the chip goes into overflow.
+    const width = Math.ceil(2400 - geometry.room - geometry.searchSpare + geometry.chip + 40);
     expect(width, "the sidebar must be a column at the chosen viewport").toBeGreaterThanOrEqual(
       1280
     );

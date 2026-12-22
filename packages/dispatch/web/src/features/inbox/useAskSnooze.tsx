@@ -19,7 +19,7 @@ import {
   type WriteMethod,
   type WriteRequest,
 } from "../../api/client";
-import { askThreadQuery, inboxQuery, myAsksKey } from "../../api/queries";
+import { askThreadQuery, inboxQuery, issueOpenAsksQuery, myAsksKey } from "../../api/queries";
 import { holdBackReads } from "../../api/query-client";
 import type { AskRead, InboxRow } from "../../api/types";
 import { snoozeWritten } from "../../api/write-events";
@@ -203,8 +203,14 @@ export const AskSnoozeContext = createContext<AskSnoozeWrites | undefined>(undef
 /** Makes the snooze writes of one Inbox (`useAskSnoozeWrites`) and provides them to `children`.
  *  The writes' own steps re-render this component alone: what it draws re-renders only when the
  *  writes it provides change. */
-export function AskSnoozeWritesProvider({ children }: { children: ReactNode }): ReactNode {
-  return <AskSnoozeContext value={useAskSnoozeWrites()}>{children}</AskSnoozeContext>;
+export function AskSnoozeWritesProvider({
+  children,
+  issueKey,
+}: {
+  children: ReactNode;
+  issueKey?: string;
+}): ReactNode {
+  return <AskSnoozeContext value={useAskSnoozeWrites(issueKey)}>{children}</AskSnoozeContext>;
 }
 
 /**
@@ -287,14 +293,17 @@ export function useAskSnooze(askId: string): AskSnoozeWrite {
  * (`useAskSnooze`'s `kept`), and Pending changes names the same write too, with no alert of its
  * own.
  */
-export function useAskSnoozeWrites(): AskSnoozeWrites {
+export function useAskSnoozeWrites(issueKey?: string): AskSnoozeWrites {
   const queryClient = useQueryClient();
   const inboxKey = inboxQuery().queryKey;
-  // A read of the Inbox asked while a snooze is out waits until Dispatch has taken it (its answer
-  // or the viewer's snooze event): Dispatch can answer it before, with the row's moment from
-  // before the press.
+  const openAsksKey = issueKey === undefined ? undefined : issueOpenAsksQuery(issueKey).queryKey;
+  // A read asked while a snooze is out waits until Dispatch has taken it (its answer or the
+  // viewer's snooze event), so it cannot put back the row's moment from before the press.
   const writes = useAskWrites(snoozeAsk, {
-    holds: () => ({ endsOn: snoozeWritten, keys: [inboxKey] }),
+    holds: () => ({
+      endsOn: snoozeWritten,
+      keys: openAsksKey === undefined ? [inboxKey] : [inboxKey, openAsksKey],
+    }),
     // The row says why its snooze was refused, not the shell's pending-writes notice.
     inline: true,
     label: ({ until }: AskSnoozePress) => (until === null ? "Ask brought back now" : "Ask snoozed"),
@@ -316,6 +325,9 @@ export function useAskSnoozeWrites(): AskSnoozeWrites {
       void queryClient.invalidateQueries({ queryKey: inboxKey });
       void queryClient.invalidateQueries({ queryKey: myAsksKey });
       refreshThreadSnooze(queryClient, press.askId);
+      if (openAsksKey !== undefined) {
+        void queryClient.invalidateQueries({ exact: true, queryKey: openAsksKey });
+      }
     },
     // A snooze is a `PUT`, and bringing the row back a `DELETE` (`snoozeMethod`).
     request: (press): WriteRequest =>

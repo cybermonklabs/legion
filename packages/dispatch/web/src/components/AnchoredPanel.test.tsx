@@ -1009,9 +1009,8 @@ test("a control the focus reaches in a panel opened from inside a panel stands w
 });
 
 /** A panel cut to the window as the shared list's is: a text box stuck to its top, twelve rows
- *  and a foot stuck to its bottom, or with `parts` false the twelve rows alone. It opens with the
- *  focus left where it is: nothing here reads where the focus goes. */
-function FlooredPanel({ parts }: { parts: boolean }) {
+ *  and a foot stuck to its bottom, or with `parts` false the twelve rows alone. */
+function FlooredPanel({ focusOnOpen = false, parts }: { focusOnOpen?: boolean; parts: boolean }) {
   const [open, setOpen] = useState(false);
   const anchor = useRef<HTMLButtonElement>(null);
   return (
@@ -1023,7 +1022,7 @@ function FlooredPanel({ parts }: { parts: boolean }) {
         <AnchoredPanel
           anchorRef={anchor}
           className=""
-          focusOnOpen={false}
+          focusOnOpen={focusOnOpen}
           label="Labels"
           onDismiss={() => setOpen(false)}
           role="dialog"
@@ -1075,6 +1074,7 @@ function layOutWindow(
   const holds = 12 * 44 + (parts ? 2 * 61 : 0);
   const root = document.documentElement;
   const innerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
+  const scrollY = Object.getOwnPropertyDescriptor(window, "scrollY");
   Object.defineProperty(window, "innerHeight", { configurable: true, value: layout.height });
   Object.defineProperties(root, {
     clientHeight: { configurable: true, get: () => layout.height },
@@ -1087,6 +1087,12 @@ function layOutWindow(
       },
     },
   });
+  Object.defineProperty(window, "scrollY", { configurable: true, get: () => root.scrollTop });
+  const scrollBy = spyOn(window, "scrollBy").mockImplementation(
+    (x?: number | ScrollToOptions, y?: number) => {
+      root.scrollTop += typeof x === "object" ? (x.top ?? 0) : (y ?? 0);
+    }
+  );
   // What the panel's box shows, with its border: all it holds, or as much as it is cut to.
   const shows = (panel: HTMLElement) => {
     const cut = Number.parseFloat(panel.style.maxHeight);
@@ -1113,15 +1119,31 @@ function layOutWindow(
     this: Element
   ) {
     if (this === trigger) return new DOMRect(10, layout.top + start - scrolled, 90, 44);
+    if (this instanceof HTMLElement && this.getAttribute("role") === "dialog") {
+      return new DOMRect(
+        Number.parseFloat(this.style.left),
+        Number.parseFloat(this.style.top),
+        256,
+        shows(this)
+      );
+    }
     const part = this.getAttribute("data-testid");
     if (part === "head" || part === "foot") return new DOMRect(1, 0, 254, 61);
     if (this.parentElement?.getAttribute("role") === "dialog") return new DOMRect(1, 0, 254, 44);
     return measure.call(this);
   });
+  const clientRects = spyOn(trigger, "getClientRects").mockImplementation(() => {
+    const rect = trigger.getBoundingClientRect();
+    return Object.assign([rect], { item: (index: number) => (index === 0 ? rect : null) });
+  });
   return {
     page: () => scrolled,
     restore: () => {
+      clientRects.mockRestore();
       spy.mockRestore();
+      scrollBy.mockRestore();
+      if (scrollY === undefined) Reflect.deleteProperty(window, "scrollY");
+      else Object.defineProperty(window, "scrollY", scrollY);
       for (const [name, descriptor] of own) {
         if (descriptor === undefined) Reflect.deleteProperty(HTMLElement.prototype, name);
         else Object.defineProperty(HTMLElement.prototype, name, descriptor);
@@ -1251,6 +1273,117 @@ test("a panel with room for its text box, one row and its foot is placed and cut
     // Cut to the room over it, from the window's 8 px margin.
     ["8px", "388px", 0],
   ]);
+});
+
+// The issue's Advances list opened below the window when opened by Enter after the issue body.
+test("opening from a trigger below the viewport brings the trigger and panel into view", async () => {
+  const user = userEvent.setup();
+  const view = render(<FlooredPanel focusOnOpen parts />);
+  const trigger = screen.getByRole("button", { name: "Labels" });
+  const layout = { height: 900, pageEnd: 1000, top: 1600 };
+  const laid = layOutWindow(trigger, layout, true);
+  try {
+    // With no panel open, prove the available document scroll actually moves this trigger.
+    window.scrollBy(0, layout.pageEnd);
+    expect(window.scrollY).toBeGreaterThan(0);
+    expect(trigger.getBoundingClientRect().bottom).toBeLessThan(window.innerHeight);
+    window.scrollBy(0, -layout.pageEnd);
+
+    trigger.focus({ preventScroll: true });
+    expect(trigger).toHaveFocus();
+    expect(trigger.getBoundingClientRect().top).toBeGreaterThan(window.innerHeight);
+    const before = window.scrollY;
+    await user.keyboard("{Enter}");
+
+    const panel = screen.getByRole("dialog", { name: "Labels" });
+    expect(within(panel).getByRole("textbox", { name: "Search labels" })).toHaveFocus();
+    const anchorBox = trigger.getBoundingClientRect();
+    const panelBox = panel.getBoundingClientRect();
+    const reading = `panel ${panelBox.top}–${panelBox.bottom}, trigger ${anchorBox.top}–${anchorBox.bottom}, page scroll ${before} → ${window.scrollY}`;
+    expect(panelBox.bottom, reading).toBeLessThanOrEqual(window.innerHeight);
+    expect(panelBox.top, reading).toBeGreaterThanOrEqual(0);
+    expect(panelBox.height, reading).toBeGreaterThan(0);
+    expect(panelBox.left, reading).toBeGreaterThanOrEqual(0);
+    expect(panelBox.right, reading).toBeLessThanOrEqual(window.innerWidth);
+    expect(anchorBox.bottom, reading).toBeLessThanOrEqual(window.innerHeight);
+    expect(anchorBox.top, reading).toBeGreaterThanOrEqual(0);
+    expect(panelBox.bottom <= anchorBox.top || panelBox.top >= anchorBox.bottom, reading).toBe(
+      true
+    );
+    expect(window.scrollY, reading).toBeGreaterThan(before);
+
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: "Labels" })).toBeNull();
+    expect(trigger).toHaveFocus();
+  } finally {
+    laid.restore();
+    view.unmount();
+  }
+});
+
+test("opening from below the viewport reveals the trigger above the fixed Review sheet", async () => {
+  const user = userEvent.setup();
+  const view = render(<FlooredPanel focusOnOpen parts />);
+  const trigger = screen.getByRole("button", { name: "Labels" });
+  const layout = { height: 900, pageEnd: 1000, top: 1600 };
+  const laid = layOutWindow(trigger, layout, true);
+  const style = document.documentElement.style;
+  const previousPadding = style.getPropertyValue("scroll-padding-bottom");
+  const previousPriority = style.getPropertyPriority("scroll-padding-bottom");
+  // The issue route reserves 5rem (80px at the default font size) above the fixed Review sheet.
+  const sheetHeight = 80;
+  const reviewSheet = document.createElement("div");
+  reviewSheet.style.position = "fixed";
+  reviewSheet.style.inset = "auto 0 0";
+  reviewSheet.style.height = `${sheetHeight}px`;
+  reviewSheet.getBoundingClientRect = () =>
+    new DOMRect(0, layout.height - sheetHeight, window.innerWidth, sheetHeight);
+
+  try {
+    style.setProperty("scroll-padding-bottom", `${sheetHeight}px`);
+    document.body.append(reviewSheet);
+    const reviewTop = reviewSheet.getBoundingClientRect().top;
+
+    // A nonzero scroll to the bare viewport edge passes the old visibility check while the
+    // fixed sheet still covers the trigger. The page can also scroll far enough to clear it.
+    const toViewport = trigger.getBoundingClientRect().bottom - window.innerHeight;
+    window.scrollBy(0, toViewport);
+    expect(window.scrollY).toBeGreaterThan(0);
+    expect(trigger.getBoundingClientRect().bottom).toBeLessThanOrEqual(window.innerHeight);
+    expect(trigger.getBoundingClientRect().bottom).toBeGreaterThan(reviewTop);
+    window.scrollBy(0, sheetHeight);
+    expect(trigger.getBoundingClientRect().bottom).toBeLessThanOrEqual(reviewTop);
+    window.scrollBy(0, -window.scrollY);
+
+    trigger.focus({ preventScroll: true });
+    expect(trigger).toHaveFocus();
+    expect(trigger.getBoundingClientRect().top).toBeGreaterThan(window.innerHeight);
+    await user.keyboard("{Enter}");
+
+    const panel = screen.getByRole("dialog", { name: "Labels" });
+    expect(within(panel).getByRole("textbox", { name: "Search labels" })).toHaveFocus();
+    const anchorBox = trigger.getBoundingClientRect();
+    const panelBox = panel.getBoundingClientRect();
+    const reading = `panel ${panelBox.top}–${panelBox.bottom}, trigger ${anchorBox.top}–${anchorBox.bottom}, Review sheet starts at ${reviewTop}, page scroll ${window.scrollY}`;
+    expect(panelBox.height, reading).toBeGreaterThan(0);
+    expect(panelBox.top, reading).toBeGreaterThanOrEqual(0);
+    expect(panelBox.bottom, reading).toBeLessThanOrEqual(reviewTop);
+    expect(panelBox.bottom <= anchorBox.top || panelBox.top >= anchorBox.bottom, reading).toBe(
+      true
+    );
+    expect(anchorBox.top, reading).toBeGreaterThanOrEqual(0);
+    expect(anchorBox.bottom, reading).toBeLessThanOrEqual(window.innerHeight);
+    expect(anchorBox.bottom, reading).toBeLessThanOrEqual(reviewTop);
+
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: "Labels" })).toBeNull();
+    expect(trigger).toHaveFocus();
+  } finally {
+    style.setProperty("scroll-padding-bottom", previousPadding, previousPriority);
+    reviewSheet.remove();
+    laid.restore();
+    view.unmount();
+  }
 });
 
 function SplitFocusPanel({ separate }: { separate: boolean }) {

@@ -681,6 +681,8 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     // (`theBoxThatScrollsIt`).
     <section className="@container" ref={page}>
       <IssueHeader
+        // The bare issue address is the overview. Explicit tabs need only their own data.
+        deferBackgroundReads={route.kind !== "issue" && activeTab !== "dashboard"}
         documentArtifact={spec}
         isClosed={isClosed}
         issue={issue.data}

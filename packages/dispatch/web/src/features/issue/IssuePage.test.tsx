@@ -39,7 +39,7 @@ import { answerIssuePatches } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import { AGENT_LIST_REFILLING, AnswerNotKeptError, ApiError, api } from "../../api/client";
 import { markCorrectedPost } from "../../api/corrected-post";
-import { issueAsksQuery, issueCoverageQuery } from "../../api/queries";
+import { issueAsksQuery, issueCoverageQuery, issueOpenAsksQuery } from "../../api/queries";
 import type {
   Agent,
   ApprovalGateLine,
@@ -3719,8 +3719,7 @@ test("IssuePage updates whose turn when a human clarification is latest", async 
   };
   const waitingIssue = { ...issue, open_asks: [clarifying] };
   const restore = stubIssuePage(waitingIssue);
-  // The count reads the issue's asks, which the page reads whole (`issueAsksQuery`), so the ask
-  // stands there as the server would list it; the stub answers that read with none.
+  // The overview count reads the same open asks as Dashboard.
   api.listIssueAsks = async () => [clarifying];
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
@@ -3741,7 +3740,7 @@ test("IssuePage updates whose turn when a human clarification is latest", async 
       expect.arrayContaining(["size-2", "rounded-full", "bg-current"])
     );
     act(() => {
-      // The answer moves the turn to the agent in both the issue summary and its shared ask list.
+      // The answer moves the turn to the agent in the summary, margin list and Dashboard list.
       const answered = {
         ...openIssueAsk,
         last_reply: {
@@ -3755,6 +3754,7 @@ test("IssuePage updates whose turn when a human clarification is latest", async 
         open_asks: [answered],
       });
       queryClient.setQueryData(issueAsksQuery("CORE-1").queryKey, [answered]);
+      queryClient.setQueryData(issueOpenAsksQuery("CORE-1").queryKey, [answered]);
     });
     expect(await screen.findByText("Waiting on agents · 1")).not.toBeNull();
   } finally {
