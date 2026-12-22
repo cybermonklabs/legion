@@ -89,7 +89,7 @@ bun_test(
         "@legion/test-fixtures/row-deadline",
         "tests/structural-carry-collab.test.ts",
         "-t",
-        "generated:.other.writers.type.beside.*seed.[0-9]+,.a.reconnect.*writes.no.marker.*no.surface.reads.worse.than.main.past.the.run.with.nothing.replaced$$",
+        "generated:.other.writers.type.beside.*seed.[0-9]+,.a.reconnect.*writes.no.marker.*and.the.judge.finds.nothing.that.blocks$$",
     ],
     data = _SWEEP_DATA,
     env = {

@@ -70,7 +70,7 @@ function connection() {
     const from = Y.encodeStateVector(page);
     writer.getText("t").insert(writer.getText("t").length, text);
     const update = Y.encodeStateAsUpdate(writer, from);
-    series.arriving(false);
+    series.arriving(false, update);
     readAnswerFrame(
       series,
       frameOf(MessageType.Sync, (encoder) => {
@@ -310,5 +310,53 @@ describe("the page's connection", () => {
       ["", "a", false],
       ["x", "a", false],
     ]);
+  });
+
+  test("a SyncStep2 whose update field does not read still ends its socket's join window: the Update the window held from the socket's open applies at it, read alone as with no marker, while the provider's own apply refuses that SyncStep2 and logs it; the bound, which would end the window too, never does here", async () => {
+    const writer = new Y.Doc();
+    writer.clientID = WRITER;
+    writer.getText("u").insert(0, "a");
+    const update = frameOf(MessageType.Sync, (encoder) => {
+      writeVarUint(encoder, messageYjsUpdate);
+      writeVarUint8Array(encoder, Y.encodeStateAsUpdate(writer));
+    });
+    // The field's length claims 64 bytes, and the frame holds one.
+    const cut = frameOf(MessageType.Sync, (encoder) => {
+      writeVarUint(encoder, messageYjsSyncStep2);
+      writeVarUint(encoder, 64);
+      writeVarUint(encoder, 0);
+    });
+    const bound = spyOn(AnswerSeries.prototype, "overdue").mockImplementation(() => {});
+    // y-protocols catches the error of an update it cannot read and logs it.
+    const refused: unknown[] = [];
+    const logged = spyOn(console, "error").mockImplementation((...args: unknown[]) => {
+      refused.push(args[0]);
+    });
+    const seen: [string, boolean][] = [];
+    let served: Served | undefined;
+    try {
+      served = connectTo(NAME, {
+        open: (socket) => {
+          socket.send(update);
+        },
+        message: (socket, data) => {
+          if (typeof data === "string" || syncMessageOf(data) !== messageYjsSyncStep1) return;
+          socket.send(cut);
+        },
+      });
+      const { doc } = served.connection;
+      const series = answerSeriesOf(doc);
+      doc.on("afterTransaction", (transaction: Y.Transaction) => {
+        if (transaction.local) return;
+        seen.push([doc.getText("u").toString(), series?.suppresses(transaction) === true]);
+      });
+      await until("the held Update", () => seen.length > 0 && refused.length > 0);
+      expect(seen).toEqual([["a", true]]);
+      expect(refused).toEqual(["Caught error while handling a Yjs update"]);
+    } finally {
+      await served?.close();
+      logged.mockRestore();
+      bound.mockRestore();
+    }
   });
 });

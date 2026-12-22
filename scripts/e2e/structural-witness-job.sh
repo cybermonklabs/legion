@@ -40,15 +40,16 @@
 #
 # The head side runs the README's head commands on the commit's own build: a step of its own
 # (head-build) builds the commit's server as e2e/run-server.sh would at the harness's start, `go
-# build ./cmd/dispatch` in packages/envoy, and the harness takes it as DISPATCH_E2E_SERVER_BIN, so
-# that build and its Go module downloads run under a step's time budget and not inside the
-# harness's wait for the server's port. The base side builds the merge base's server and dashboard
-# with packages/envoy/scripts/build-dispatch-build.sh --commit <base> from the commit's checkout, and
-# runs the commit's harness against them with DISPATCH_E2E_WITNESS_MERGE_BASE=1,
-# DISPATCH_E2E_SERVER_BIN and DISPATCH_E2E_SERVER_WEB_DIST, as the README's merge-base commands do,
-# so each row asserts what main does. Both sides give their servers the one-second registry
-# heartbeat of the witness's Bazel targets (DISPATCH_TEST_PROCESS_HEARTBEAT=1s), so each row's wait
-# for a pass of the schema-admission re-check is a live window of 3 seconds, not the default's 15.
+# build -tags testhooks ./cmd/dispatch` in packages/envoy, and the harness takes it as
+# DISPATCH_E2E_SERVER_BIN, so that build and its Go module downloads run under a step's time
+# budget and not inside the harness's wait for the server's port. The base side builds the merge
+# base's server and dashboard with packages/envoy/scripts/build-dispatch-build.sh --commit <base>
+# from the commit's checkout, and runs the commit's harness against them with
+# DISPATCH_E2E_WITNESS_MERGE_BASE=1, DISPATCH_E2E_SERVER_BIN and DISPATCH_E2E_SERVER_WEB_DIST, as
+# the README's merge-base commands do, so each row asserts what main does. Both sides give their
+# servers the one-second registry heartbeat of the witness's Bazel targets
+# (DISPATCH_TEST_PROCESS_HEARTBEAT=1s), so each row's wait for a pass of the schema-admission
+# re-check is a live window of 3 seconds, not the default's 15.
 # Each Job also lists every row of its file with Playwright's `--list`, and the rows Playwright
 # gives its own shard, with `--list --fully-parallel --shard <i>/<n>`, which its rows must match;
 # the rows of all the shards' listings, each once, must be the file's, so the shards together run
@@ -67,12 +68,13 @@
 # that runs is not committed there, or when its `git hash-object` differs from its blob there, and
 # summary.json records the repository (the checkout's origin, as <owner>/<name>), the path, the
 # commit, the blob and the hash of the file that ran. It refuses compare-controls.ts, which it runs
-# from the same checkout, on the same terms, and scripts/e2e/lib/dispatch-driver.sh and
-# scripts/e2e/lib/structural-witness-cache.sh too. A Job holds no checkout of this file: the script
-# each Job runs is the text of those two libraries, the first of whose dispatch_driver_isolate_work
-# puts every home, cache and temporary file of the Job on its own volume before its first step and
-# the second of which holds the cache's functions, followed by the heredoc IN_JOB_SCRIPT below; this
-# driver writes all three into the Job's command, and the Job clones the commit from that same
+# from the same checkout, on the same terms, and scripts/e2e/lib/host-tools.sh,
+# scripts/e2e/lib/dispatch-driver.sh and scripts/e2e/lib/structural-witness-cache.sh too. A Job
+# holds no checkout of this file: the script each Job runs is the text of those three libraries
+# followed by the heredoc IN_JOB_SCRIPT below. The second's dispatch_driver_isolate_work puts every
+# home, cache and temporary file of the Job on its own volume before its first step, and links the
+# image's bun, bunx and python3 with the first's host_tools; the third holds the cache's functions.
+# This driver writes them all into the Job's command, and the Job clones the commit from that same
 # repository on GitHub. The driver records the sha256 of the text it wrote, each Job records the
 # sha256 of the text it ran and the commits it cloned and built, and a Job whose record differs
 # fails the run. After its builds and before its first `playwright test`, each Job also records the
@@ -219,14 +221,14 @@
 # results bucket, tar, sha256sum, setsid, and bun with this checkout's node_modules for
 # compare-controls.ts; the script run unchanged from a checkout of this repository at --commit; the
 # image by digest (--image), holding bash, git, curl 8.4.0 or later (an older one lets a body of
-# unknown length past --max-filesize), jq, tar, bun, go, PostgreSQL 18 in /usr/lib/postgresql/18
-# and /usr/share/postgresql/18 with pg_textsearch's library and extension files (each Job adds the
-# preload in a copy of it, as above) and Chromium's libraries, and, with --cache, zstd and a tar
-# that runs it, whose pods reach GitHub, the npm registry, Go's module proxy, Playwright's browser
-# download and the metadata server of a Google identity that may write the results prefix
-# (--results) and read and create objects under --cache; and the deployment's compute class,
-# labels and annotations (--node-selector, --label, --annotation); it starts 18 gVisor Jobs by
-# default, each up to three hours, and nothing of its own.
+# unknown length past --max-filesize), jq, tar, bun, bunx, python3, go, PostgreSQL 18 in
+# /usr/lib/postgresql/18 and /usr/share/postgresql/18 with pg_textsearch's library and extension
+# files (each Job adds the preload in a copy of it, as above) and Chromium's libraries, and, with
+# --cache, zstd and a tar that runs it, whose pods reach GitHub, the npm registry, Go's module
+# proxy, Playwright's browser download and the metadata server of a Google identity that may write
+# the results prefix (--results) and read and create objects under --cache; and the deployment's
+# compute class, labels and annotations (--node-selector, --label, --annotation); it starts 18
+# gVisor Jobs by default, each up to three hours, and nothing of its own.
 #
 # Exit statuses:
 #
@@ -244,9 +246,9 @@
 #      is never one: it says the harness did not start, which is a 2 or, where each of its errors
 #      is a wait that ran out, a 3.
 #   2  the harness could not run: a usage error, a missing input, a checkout whose HEAD is not
-#      --commit, this file, compare-controls.ts, scripts/e2e/lib/dispatch-driver.sh or
-#      scripts/e2e/lib/structural-witness-cache.sh not committed there or changed, a manifest the
-#      namespace refused, a Job that started no pod, a Job that stopped before its controls or its
+#      --commit, this file, compare-controls.ts or one of the libraries each Job's script begins
+#      with (job_libraries below) not committed there or changed, a manifest the namespace
+#      refused, a Job that started no pod, a Job that stopped before its controls or its
 #      rows other than at its deadline or its time budget (a build that did not end within its own
 #      bound, or whose module fetch ran out of every attempt, among them), a Job whose controls or
 #      rows wrote no report, or a report that ran no test and holds an error other than a wait that
@@ -641,10 +643,11 @@ compare_hash=$(git -C "$repo_root" hash-object -- "$repo_root/$compare_script")
   structural_witness_refuse "$repo_root/$compare_script hashes to $compare_hash, not to its blob $compare_blob at $commit: run it unchanged from the commit"
 
 # The libraries each Job's script begins with, in this order, before its checkout could hold them:
-# the drivers' one isolation of homes, caches and inherited settings (dispatch_driver_isolate_work),
-# which must hold from the Job's first step, and the cache's functions, whose restores run before
-# the Job's checkout. Each is held to its blob at the commit on the same terms.
-job_libraries=(scripts/e2e/lib/dispatch-driver.sh scripts/e2e/lib/structural-witness-cache.sh)
+# host_tools, with which the drivers' one isolation of homes, caches and inherited settings
+# (dispatch_driver_isolate_work) links bun, bunx and python3; that isolation, which must hold from
+# the Job's first step; and the cache's functions, whose restores run before the Job's checkout.
+# Each is held to its blob at the commit on the same terms.
+job_libraries=(scripts/e2e/lib/host-tools.sh scripts/e2e/lib/dispatch-driver.sh scripts/e2e/lib/structural-witness-cache.sh)
 job_libraries_json='[]'
 for path in "${job_libraries[@]}"; do
   library_blob=$(git -C "$repo_root" rev-parse --verify --quiet "$commit:$path") ||
@@ -722,19 +725,19 @@ fi
 
 # ---------------------------------------------------------------------------------------------
 # The in-Job script. Each Job's command writes this text to /work/job.sh and runs it, after the text
-# of the libraries that hold the drivers' shared isolation and the cache's functions (job_libraries
-# above); the text is this file's own bytes, so the blob above pins it too.
+# of the libraries that hold host_tools, the drivers' shared isolation and the cache's functions
+# (job_libraries above); the text is this file's own bytes, so the blob above pins it too.
 # ---------------------------------------------------------------------------------------------
 IFS= read -r -d '' job_script << 'IN_JOB_SCRIPT' || true
 # shellcheck shell=bash disable=SC2317 # the EXIT trap runs structural_witness_finish, and structural_witness_step runs the functions it names
 # The script each Job of scripts/e2e/structural-witness-job.sh runs, written into the Job's command
 # by that driver, whose header says what the run proves, after the text of
-# scripts/e2e/lib/dispatch-driver.sh and scripts/e2e/lib/structural-witness-cache.sh. It clones the
-# commit, builds it and, on the base side, the merge base's server and dashboard, lists the rows of
-# its witness file and of its shard, records the hash of each file of its checkout that it runs,
-# runs the observer and store-gate controls, then its shard of the rows, and uploads its statuses,
-# logs, Playwright reports and witness records to the results object the driver names, after every
-# step.
+# scripts/e2e/lib/host-tools.sh, scripts/e2e/lib/dispatch-driver.sh and
+# scripts/e2e/lib/structural-witness-cache.sh. It clones the commit, builds it and, on the base
+# side, the merge base's server and dashboard, lists the rows of its witness file and of its shard,
+# records the hash of each file of its checkout that it runs, runs the observer and store-gate
+# controls, then its shard of the rows, and uploads its statuses, logs, Playwright reports and
+# witness records to the results object the driver names, after every step.
 set -uo pipefail
 : "${SWJ_REPOSITORY_URL:?}" "${SWJ_COMMIT:?}" "${SWJ_BASE:?}" "${SWJ_SIDE:?}" "${SWJ_PROCESSES:?}"
 : "${SWJ_SHARD:?}" "${SWJ_SHARDS:?}" "${SWJ_GREP?}" "${SWJ_BUCKET:?}" "${SWJ_OBJECT:?}" "${SWJ_DEADLINE:?}"
@@ -995,12 +998,12 @@ structural_witness_base_build() {
     cp "$BASE_BUILD/COMMIT" "$OUT/base-build-commit"
 }
 # The commit's own server, built as e2e/run-server.sh builds it when the harness starts (`go build
-# ./cmd/dispatch` from packages/envoy), so that the build and the Go modules it downloads take a step
-# with a time budget, not the harness's wait for the server's port.
+# -tags testhooks ./cmd/dispatch` from packages/envoy), so that the build and the Go modules it
+# downloads take a step with a time budget, not the harness's wait for the server's port.
 structural_witness_head_build() {
   mkdir -p "$HEAD_BUILD" &&
     (cd "$SRC/packages/envoy" && structural_witness_go_fetch &&
-      structural_witness_timed_build go build -o "$HEAD_BUILD/envoy-dispatch" ./cmd/dispatch)
+      structural_witness_timed_build go build -tags testhooks -o "$HEAD_BUILD/envoy-dispatch" ./cmd/dispatch)
 }
 # A build step also ends at GO_BUILD_SECONDS, which holds the fetch's three attempts (390 s at most,
 # KILL's 10 s included) and then the slowest of these builds in the recorded runs (a base-build of
@@ -2121,7 +2124,7 @@ jq -n \
     driver: {repository: $repository, path: $driver_path, commit: $driver_commit, blob: $driver_blob,
              hash_of_the_file_that_ran: $driver_hash},
     in_job_script: {repository: $repository, path: $driver_path, commit: $driver_commit,
-                    within: "the heredoc IN_JOB_SCRIPT, after the text of \($job_libraries | map(.path) | join(" and "))", sha256_written: $script_sha},
+                    within: "the heredoc IN_JOB_SCRIPT, after the text of \($job_libraries | map(.path) | join(", "))", sha256_written: $script_sha},
     scripts: ([{repository: $repository, path: $compare_script, commit: $commit, blob: $compare_blob,
                 ran_in: "the checkout this driver runs from", hash_of_the_file_that_ran: $compare_hash}]
               + [$job_libraries[] | {repository: $repository, path, commit: $commit, blob,

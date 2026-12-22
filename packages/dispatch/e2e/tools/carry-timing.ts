@@ -115,6 +115,23 @@ export const CASES: readonly { readonly name: string; readonly gate: "alignment"
 ];
 export const CASE_NAMES: readonly string[] = CASES.map(({ name }) => name);
 
+/** The other writer's structs in the answer of the collected-answer case, the page's letters in the
+ *  item that answer replaces, and the timed runs of its control, each after one it does not time. */
+const COLLECTED_STRUCTS = 60_000;
+const COLLECTED_LETTERS = 100;
+export const CONTROL_RUNS = 3;
+/** The one case only the head's page times, since c04d7c22's page reads no frame's delete set: the
+ *  whole `planCarry` of a reconnect's answer in one frame that brings 60,000 structs of another
+ *  writer, whose plan asks that frame's delete set at each token of the item it replaces and pairs
+ *  a collected copy token. It is held to the alignment's gate, its time the page's decode of the
+ *  delete set included, and in a paired run scaled by the ratio of `COLLECTED_RATIO_OF`, the one
+ *  whole `planCarry` both pages time that aligns. Its control decodes that delete set again at each
+ *  token the plan asks about, and must be over the case's gate, so the case shows the set is read
+ *  once for the frame. */
+export const COLLECTED_NAME = `collected answer of ${COLLECTED_STRUCTS} structs`;
+const COLLECTED_CONTROL_NAME = `${COLLECTED_NAME}, decoded at each token`;
+const COLLECTED_RATIO_OF = EVIDENCE_NAME;
+
 /** The most a case's median run may take on e2-standard, in milliseconds: the carry's own speed. */
 export const ALIGNMENT_GATE_MS = 50;
 export const PLAN_GATE_MS = 1_000;
@@ -205,6 +222,12 @@ export interface Measured {
 /** One pass of a page: every case it timed, by name. */
 export type Pass = ReadonlyMap<string, Measured>;
 
+/** The collected-answer case and its control as one pass of the head's page measured them. */
+export interface CollectedPass {
+  readonly case: Measured;
+  readonly control: Measured;
+}
+
 /** The middle of `figures`, an odd count; it throws, naming `what`, for an even count. */
 function middle(what: string, figures: readonly number[]): number {
   if (figures.length % 2 === 0) {
@@ -254,10 +277,12 @@ export interface PassTiming {
   readonly slowest_gate_ms: number;
 }
 
-/** One case as the line records it. */
+/** One case as the line records it: for the collected-answer case, with the case whose ratio it
+ *  takes (`ratio_of`), whose c04d7c22 medians are its own. */
 export interface CaseTiming {
   readonly name: string;
   readonly sizes: Readonly<Record<string, number>>;
+  readonly ratio_of?: string;
   readonly c04d_e2_median_ms: number;
   readonly c04d_median_ms: number | null;
   readonly ratio: number;
@@ -268,9 +293,101 @@ export interface CaseTiming {
   readonly over: readonly Over[];
 }
 
+/** The collected-answer case as the line records it, with its control: its median over the head's
+ *  passes, which must be over the case's gate, and each pass's runs. */
+export interface CollectedTiming extends CaseTiming {
+  readonly control: {
+    readonly name: string;
+    readonly sizes: Readonly<Record<string, number>>;
+    readonly median_ms: number;
+    readonly over_gate: boolean;
+    readonly times_ms: readonly (readonly number[])[];
+  };
+}
+
 /** `time` to a hundredth of a millisecond, as the line records a time. */
 function round(time: number): number {
   return Math.round(time * 100) / 100;
+}
+
+/**
+ * The timing of case `name` from its runs in each of the head's passes, `measured`: held to `gate`
+ * on e2-standard, and in a paired run, where `baseline[i]` holds c04d7c22's median of each case in
+ * the head's pass i, to that gate scaled by c04d7c22's medians of case `ratioOf` (`judge`).
+ */
+function timing(
+  name: string,
+  gate: number,
+  ratioOf: string,
+  measured: readonly Measured[],
+  baseline: readonly Readonly<Record<string, number>>[] | undefined
+): CaseTiming {
+  const ratioFrom = (c04d: number) => Math.min(RATIO_CAP, c04d / C04D_E2_MEDIANS[ratioOf]);
+  const passes = measured.map(({ times }, p) => {
+    const c04d = baseline?.[p][ratioOf];
+    const ratio = c04d === undefined ? 1 : ratioFrom(c04d);
+    return {
+      c04d,
+      median: middle(`${name} in the head's pass ${p + 1}`, times),
+      ratio,
+      slowest: Math.max(...times),
+      slowestGate: gate * SLOWEST_PER_GATE * ratio,
+      times,
+    };
+  });
+  const c04dMedian =
+    baseline === undefined
+      ? undefined
+      : middle(
+          `${ratioOf} over c04d7c22's passes`,
+          baseline.map((medians) => medians[ratioOf])
+        );
+  const ratio = c04dMedian === undefined ? 1 : ratioFrom(c04dMedian);
+  const scaled = gate * ratio;
+  const median = middle(
+    `${name} over the head's passes`,
+    passes.map((pass) => pass.median)
+  );
+  const over: Over[] = [];
+  if (median > scaled) over.push({ bound_ms: scaled, ms: median, run: "median" });
+  for (const [p, { slowest, slowestGate }] of passes.entries()) {
+    if (slowest <= slowestGate) continue;
+    const pass = baseline === undefined ? {} : { pass: p + 1 };
+    over.push({ bound_ms: slowestGate, ms: slowest, run: "slowest", ...pass });
+  }
+  return {
+    c04d_e2_median_ms: C04D_E2_MEDIANS[ratioOf],
+    c04d_median_ms: c04dMedian ?? null,
+    gate_ms: scaled,
+    median_ms: round(median),
+    name,
+    over,
+    passes: passes.map((pass) => ({
+      c04d_median_ms: pass.c04d ?? null,
+      median_ms: round(pass.median),
+      ratio: pass.ratio,
+      slowest_gate_ms: pass.slowestGate,
+      slowest_ms: round(pass.slowest),
+      times_ms: pass.times.map(round),
+    })),
+    ratio,
+    ...(ratioOf === name ? {} : { ratio_of: ratioOf }),
+    sizes: measured[0].sizes,
+    slowest_ms: round(Math.max(...passes.map((pass) => pass.slowest))),
+  };
+}
+
+/** c04d7c22's per-pass medians as `judge` takes them, each checked to hold every case, and the
+ *  same count of passes as the head's `heads`. */
+function baselineOf(
+  baseline: readonly Readonly<Record<string, number>>[] | undefined,
+  heads: number
+): Record<string, number>[] | undefined {
+  const checked = baseline?.map((medians, at) => caseRecord(`c04d7c22's pass ${at + 1}`, medians));
+  if (checked !== undefined && checked.length !== heads) {
+    throw new Error(`${checked.length} passes of c04d7c22's page for ${heads} of the head's`);
+  }
+  return checked;
 }
 
 /**
@@ -290,76 +407,66 @@ export function judge(input: {
   readonly head: readonly Pass[];
 }): CaseTiming[] {
   const e2Gates = caseRecord("e2Gates", input.e2Gates);
-  const baseline = input.baseline?.map((medians, at) =>
-    caseRecord(`c04d7c22's pass ${at + 1}`, medians)
-  );
-  if (baseline !== undefined && baseline.length !== input.head.length) {
-    throw new Error(
-      `${baseline.length} passes of c04d7c22's page for ${input.head.length} of the head's`
-    );
-  }
+  const baseline = baselineOf(input.baseline, input.head.length);
   const runs = input.head.map((pass, at) => caseRuns(`the head's pass ${at + 1}`, pass));
-  const ratioOf = (c04d: number, name: string) => Math.min(RATIO_CAP, c04d / C04D_E2_MEDIANS[name]);
-  return CASES.map(({ name }, at) => {
-    const passes = runs.map((pass, p) => {
-      const { times } = pass[at];
-      const c04d = baseline?.[p][name];
-      const ratio = c04d === undefined ? 1 : ratioOf(c04d, name);
-      return {
-        c04d,
-        median: middle(`${name} in the head's pass ${p + 1}`, times),
-        ratio,
-        slowest: Math.max(...times),
-        slowestGate: e2Gates[name] * SLOWEST_PER_GATE * ratio,
-        times,
-      };
-    });
-    const c04dMedian =
-      baseline === undefined
-        ? undefined
-        : middle(
-            `${name} over c04d7c22's passes`,
-            baseline.map((medians) => medians[name])
-          );
-    const ratio = c04dMedian === undefined ? 1 : ratioOf(c04dMedian, name);
-    const gate = e2Gates[name] * ratio;
-    const median = middle(
-      `${name} over the head's passes`,
-      passes.map((pass) => pass.median)
-    );
-    const over: Over[] = [];
-    if (median > gate) over.push({ bound_ms: gate, ms: median, run: "median" });
-    for (const [p, { slowest, slowestGate }] of passes.entries()) {
-      if (slowest <= slowestGate) continue;
-      const pass = baseline === undefined ? {} : { pass: p + 1 };
-      over.push({ bound_ms: slowestGate, ms: slowest, run: "slowest", ...pass });
-    }
-    return {
-      c04d_e2_median_ms: C04D_E2_MEDIANS[name],
-      c04d_median_ms: c04dMedian ?? null,
-      gate_ms: gate,
-      median_ms: round(median),
+  return CASES.map(({ name }, at) =>
+    timing(
       name,
-      over,
-      passes: passes.map((pass) => ({
-        c04d_median_ms: pass.c04d ?? null,
-        median_ms: round(pass.median),
-        ratio: pass.ratio,
-        slowest_gate_ms: pass.slowestGate,
-        slowest_ms: round(pass.slowest),
-        times_ms: pass.times.map(round),
-      })),
-      ratio,
-      sizes: runs[0][at].sizes,
-      slowest_ms: round(Math.max(...passes.map((pass) => pass.slowest))),
-    };
-  });
+      e2Gates[name],
+      name,
+      runs.map((pass) => pass[at]),
+      baseline
+    )
+  );
 }
 
-/** What one pass of a page in Chromium measured: every case's sizes and times, the browser, and
- *  the cores Chromium saw and its user agent. */
+/**
+ * The collected-answer case (`COLLECTED_NAME`) judged on one run: held to `ALIGNMENT_GATE_MS` and
+ * `SLOWEST_PER_GATE` times it, and in a paired run scaled as `judge` scales a case, by c04d7c22's
+ * medians of `COLLECTED_RATIO_OF`, since c04d7c22's page has no such case. Its control's median of
+ * its per-pass medians must be over the case's gate. It throws where a pass of the head's page did
+ * not time the case, and as `judge` does.
+ */
+export function judgeCollected(input: {
+  readonly baseline: readonly Readonly<Record<string, number>>[] | undefined;
+  readonly head: readonly (CollectedPass | undefined)[];
+}): CollectedTiming {
+  const head = input.head.map((pass, at) => {
+    if (pass === undefined)
+      throw new Error(`the head's pass ${at + 1}: ${COLLECTED_NAME} not measured`);
+    return pass;
+  });
+  const judged = timing(
+    COLLECTED_NAME,
+    ALIGNMENT_GATE_MS,
+    COLLECTED_RATIO_OF,
+    head.map((pass) => pass.case),
+    baselineOf(input.baseline, head.length)
+  );
+  const median = middle(
+    `${COLLECTED_CONTROL_NAME} over the head's passes`,
+    head.map(({ control }, p) =>
+      middle(`${COLLECTED_CONTROL_NAME} in the head's pass ${p + 1}`, control.times)
+    )
+  );
+  return {
+    ...judged,
+    control: {
+      median_ms: round(median),
+      name: COLLECTED_CONTROL_NAME,
+      over_gate: median > judged.gate_ms,
+      sizes: head[0].control.sizes,
+      times_ms: head.map(({ control }) => control.times.map(round)),
+    },
+  };
+}
+
+/** What one pass of a page in Chromium measured: every case's sizes and times, the
+ *  collected-answer case and its control where the page has it, the browser, and the cores
+ *  Chromium saw and its user agent. */
 export interface Measurement {
   readonly pass: Pass;
+  readonly collected?: CollectedPass;
   readonly browser: string;
   readonly machine: { readonly hardwareConcurrency: number; readonly userAgent: string };
 }
@@ -512,8 +619,9 @@ async function podReadings(
  * Only an e2-standard name the metadata server confirms times the head's page once; on a node of
  * any other type, an unconfirmed e2-standard, a cut or `unknown` name included, it times `PASSES`
  * passes, each timing c04d7c22's page, from the real path the check resolved, and the head's in
- * turn, c04d7c22's first on odd passes. It judges the head (`judge`) and answers the line, each
- * gate a case is over, and the exit status. The main block is this on the pod and measurers
+ * turn, c04d7c22's first on odd passes. It judges the head (`judge`, and `judgeCollected` for the
+ * case only the head's page has) and answers the line, each gate a case is over, a control that is
+ * not over its case's gate, and the exit status. The main block is this on the pod and measurers
  * `podAndMeasurers` makes of the host, with Chromium as the measurers, so a row reaches every
  * choice the tool makes.
  */
@@ -575,10 +683,16 @@ export async function run(
     }
     turn.into.push(measurement);
   }
+  const pairedBaseline =
+    paired === undefined ? undefined : baseline.map(({ pass }) => passMedians(pass));
   const cases = judge({
-    baseline: paired === undefined ? undefined : baseline.map(({ pass }) => passMedians(pass)),
+    baseline: pairedBaseline,
     e2Gates: E2_GATES,
     head: head.map(({ pass }) => pass),
+  });
+  const collected = judgeCollected({
+    baseline: pairedBaseline,
+    head: head.map((measurement) => measurement.collected),
   });
   const c04dRuns = baseline.map(({ pass }, at) => caseRuns(`c04d7c22's pass ${at + 1}`, pass));
   // The paired gates are capped at e2-standard's, so where c04d7c22 itself misses a gate the head
@@ -608,12 +722,17 @@ export async function run(
     );
   }
   if (misses.length > 0) return refuse(`${typeNamed} is too slow to judge: ${misses.join("; ")}`);
-  const over = cases.flatMap((timing) =>
+  const over = [...cases, collected].flatMap((timing) =>
     timing.over.map(
       ({ bound_ms, ms, pass, run }) =>
         `CARRY-TIMING ${timing.name} is over its gate on ${typeNamed}: ${run} ${ms} ms, bound ${bound_ms} ms${pass === undefined ? "" : ` (pass ${pass})`}`
     )
   );
+  if (!collected.control.over_gate) {
+    over.push(
+      `CARRY-TIMING ${collected.control.name} is not over its case's gate on ${typeNamed}: median ${collected.control.median_ms} ms, gate ${collected.gate_ms} ms`
+    );
+  }
   const c04d =
     paired === undefined
       ? {}
@@ -633,7 +752,7 @@ export async function run(
     type,
     type_verified: verified,
   };
-  const line = { browser, ...machine, cases, ...c04d, node, passes: order };
+  const line = { browser, ...machine, cases, collected, ...c04d, node, passes: order };
   return {
     code: over.length > 0 ? 1 : 0,
     stderr: over,
@@ -678,8 +797,8 @@ export function podAndMeasurers(host: Host): { readonly pod: Pod; readonly measu
 }
 
 /** A pass of the page at `page` in headless Chromium: every case of `CASES` timed in one page of
- *  a fresh browser, with the calls, order and counts of c04d7c22's tool. It bundles the page at
- *  its first pass. */
+ *  a fresh browser, with the calls, order and counts of c04d7c22's tool, then the collected-answer
+ *  case and its control where the page has them. It bundles the page at its first pass. */
 function inChromium(page: string): () => Promise<Measurement> {
   let script: Promise<string> | undefined;
   return async () => {
@@ -750,11 +869,34 @@ function inChromium(page: string): () => Promise<Measurement> {
         };
         pass.set(name, { sizes, times });
       }
+      // c04d7c22's page has no collected-answer case; the head's page always has it.
+      const hasCollected = await tab.evaluate(
+        () => "collected" in (globalThis as unknown as CarryTimingPage).carryTiming
+      );
+      const timeCollected = (runs: number, perToken: boolean) =>
+        tab.evaluate(
+          (input) => {
+            const { carryTiming } = globalThis as unknown as CarryTimingPage;
+            return carryTiming.collected(input.structs, input.letters, input.runs, input.perToken);
+          },
+          { letters: COLLECTED_LETTERS, perToken, runs, structs: COLLECTED_STRUCTS }
+        );
+      const collected = hasCollected
+        ? {
+            case: await timeCollected(ALIGNMENT_RUNS, false),
+            control: await timeCollected(CONTROL_RUNS, true),
+          }
+        : undefined;
       const machine = await tab.evaluate(() => ({
         hardwareConcurrency: navigator.hardwareConcurrency,
         userAgent: navigator.userAgent,
       }));
-      return { browser: `chromium ${browser.version()}`, machine, pass };
+      return {
+        browser: `chromium ${browser.version()}`,
+        ...(collected === undefined ? {} : { collected }),
+        machine,
+        pass,
+      };
     } finally {
       await browser.close();
     }
