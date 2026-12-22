@@ -2183,9 +2183,9 @@ func insertCommentWithWindow(t *testing.T, q querier, issueKey, body string) {
 // still the test holds 7 s of real time, retryInterval and 2 s more, so that a scan held to the
 // loop's gap on the wall clock falls inside it, and reads the statements counted and the reports
 // made before the move and after the span.
+//
+//nolint:paralleltest // it holds a span of real time, 7 s in which Run must make no statement (storetest.RequireNoStatementsBecause below, which says what no state or later action reaches).
 func TestRunMakesNoStatementOnceItsBootDrainAndPassAreDone(t *testing.T) {
-	// Not parallel: it holds a span of real time, 7 s in which Run must make no statement
-	// (storetest.RequireNoStatementsBecause below, which says what no state or later action reaches).
 	database := storetest.Open(t)
 	seedIssue(t, database, "IDLE", "IDLE-1", "Enqueued by its trigger")
 	insertCommentWithWindow(t, database.Pool, "IDLE-1", "A comment its indexer windowed")
