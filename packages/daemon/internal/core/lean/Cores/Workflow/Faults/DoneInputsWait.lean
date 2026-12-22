@@ -14,9 +14,9 @@ raised; every task else as W1 holds it.
 
 `refutes` reads clause 23 of `valid_report_advances` (`ReturnsInputs`, LEGION's decision of 2026-12-16 16:46Z): `a`,
 done and not on main by its own pull request, is revocable, so the answer is the settle of a stepping in which `a` was
-entered at its implementation step with its pass raised (`InputReturn`, `entry_keeps`), and the settle keeps the pass of
-a task that implements and does not wait for attestation (`settle_keeps_pass`). `a`'s pass is then 1, where the plant
-leaves it 0. `waits_differs` is the control: at W1 the plant and the copy answer differently.
+entered at its implementation step with its pass raised (`InputReturn`, `entry_keeps`). The settle emits no join
+for `a`, so its pass stays 1 (`settle_keeps_pass`), where the plant leaves it 0. `waits_differs` is the control:
+at W1 the plant and the copy answer differently.
 -/
 
 namespace Workflow.Faults.DoneInputsWait

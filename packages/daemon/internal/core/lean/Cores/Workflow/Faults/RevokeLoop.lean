@@ -12,9 +12,9 @@ the fail's base by `returnPlaceWork`, `returnWork`'s branch after `returnAtteste
 rerun reads the same heads and fails the same way, so the failure loops with nothing sending `a`'s work back.
 
 `refutes` reads clause 23 of `valid_report_advances`: `a` is revocable, so it is entered again at its implementation step
-with its pass raised (`InputReturn`, `RevokeRules.entry_keeps`), and the settle keeps that pass
+with its pass raised (`InputReturn`, `RevokeRules.entry_keeps`). The settle emits no join for `a` and keeps that pass
 (`RevokeRules.settle_keeps_pass`); `loopOut` leaves it 0. `loop_differs` is the control: the plant runs `t` again and
-leaves `a` done, the copy sends `a` back and holds `t` in its attestation wait.
+leaves `a` done; the copy sends `a` back and holds `t` in its attestation wait.
 -/
 
 namespace Workflow.Faults.RevokeLoop

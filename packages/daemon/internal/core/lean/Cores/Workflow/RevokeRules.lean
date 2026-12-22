@@ -507,6 +507,36 @@ theorem settle_keeps_pass (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) 
   obtain ⟨hDiff, -, hJoin⟩ := (settle_keeps_passLine st hN).2.2 j himp
   exact ⟨hDiff, fun hn => hJoin.resolve_right hn⟩
 
+private def signedListedRetry (ready failed : Bool) : Stepping :=
+  let impl : LineStep := { default with phase := Implementing, role := Implementer, implements := true }
+  let accept : LineStep := { default with phase := Accepting, role := Architect, owner := true }
+  let test : LineStep := { default with phase := Testing, role := Tester, attests := true }
+  let a : Task := { default with id := "a", line := [impl, accept, test], «at» := 2, state := TaskRunning,
+    passedHead := "own", attestationTargets := some ["b"] }
+  let b : Task := { default with id := "b", line := [impl], «at» := 1, state := TaskDone,
+    passedHead := if ready then "repaired" else "" }
+  let row : Row := { default with task := "a", place := 2, role := Architect, completed := 150 }
+  let run : Run := { default with task := "a", place := 3, role := Tester, entry := 1 }
+  let failure : Attestation := { default with task := "b", attester := "a", position := 3, entry := 1,
+    verdict := VerdictFail }
+  { default with s := { default with issue := "LEG-7", attests := true, tasks := [a, b], rows := [row], runs := [run],
+    evidence := if failed then [failure] else [] }, «at» := 300 }
+
+/-- The Go probe's signed-off task starts without a wait. One settle can still join its ready listed
+retry at its current step. The other cases keep its pass at zero. -/
+theorem signed_listed_retry_controls :
+    let st := signedListedRetry true true
+    let after := settleAttestations st
+    let beforeTask := st.s.tasks.getD 0 default
+    let afterTask := after.s.tasks.getD 0 default
+    (st.s.tasks.map (·.id)).Nodup ∧ implements beforeTask = true ∧ beforeTask.wait ≠ WaitAttestation ∧
+      beforeTask.pass = 0 ∧ beforeTask.joinAttempt = 0 ∧
+      afterTask.pass = 1 ∧ afterTask.joinAttempt = 1 ∧ afterTask.wait = WaitJoin ∧
+      after.effects.any (fun f => f.kind == EffectJoin && f.join.task == "a" && f.join.place == 3) = true ∧
+      ((settleAttestations (signedListedRetry false true)).s.tasks.getD 0 default).pass = 0 ∧
+      ((settleAttestations (signedListedRetry true false)).s.tasks.getD 0 default).pass = 0 := by
+  decide +kernel
+
 /-! ## Where the revoke meets the attestation wait
 
 `waitAttestation` withdraws the starts still owed at the waiting task's place and role (LEGION, 2026-12-16 17:05Z),

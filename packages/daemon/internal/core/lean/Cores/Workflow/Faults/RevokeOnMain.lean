@@ -9,8 +9,8 @@ as well as `c`. `skipOut` is that answer: the copy's answer at the same state wi
 step of that answer reads but the filter, with `a`'s pull request then marked merged again.
 
 `refutes` reads clause 23: `a` is not revocable, so its return leaves the stepping as it was (`InputReturn`'s first
-case), `c`'s entry writes no other task (`RevokeRules.entry_others`), and the settle keeps `a`'s pass
-(`RevokeRules.settle_keeps_pass`): `a`'s pass stays 0, where the plant raises it to 1. `skip_differs` is the control.
+case), `c`'s entry writes no other task (`RevokeRules.entry_others`), and the settle emits no join for `a`, so its pass
+stays 0 (`RevokeRules.settle_keeps_pass`), where the plant raises it to 1. `skip_differs` is the control.
 -/
 
 namespace Workflow.Faults.RevokeOnMain
