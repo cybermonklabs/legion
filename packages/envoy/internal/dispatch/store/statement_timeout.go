@@ -156,7 +156,9 @@ type LockWaiter interface {
 
 // ExecLockWait runs sql with args on q, a statement whose only work is to take a lock, with the
 // session's default statement_timeout lifted for that statement alone
-// (QueueLiftDefaultStatementTimeout), the three in one round trip. The lock's holder may rightly
+// (QueueLiftDefaultStatementTimeout): it sends four statements in one round trip, the save of the
+// statement_timeout in force (SaveStatementTimeout), the lift (LiftDefaultStatementTimeout), sql,
+// and the restore of the saved bound (RestoreStatementTimeout). The lock's holder may rightly
 // hold it past the role's default (RoleStatementTimeout) - a block-index pass over a large
 // document holds its owner's lock for tens of seconds - and a wait that default cut would fail a
 // write that succeeds once the holder lets go. The holder's
@@ -171,8 +173,8 @@ func ExecLockWait(ctx context.Context, q LockWaiter, sql string, args ...any) er
 }
 
 // ExecLockWaitTag is ExecLockWait answering the lock's command tag, for a caller that reads how
-// many rows the lock took (RowsAffected): the lift, the lock and the restore in one round trip,
-// as ExecLockWait sends them.
+// many rows the lock took (RowsAffected): the save, the lift, the lock and the restore in one round
+// trip, as ExecLockWait sends them.
 func ExecLockWaitTag(ctx context.Context, q LockWaiter, sql string, args ...any) (pgconn.CommandTag, error) {
 	batch := &pgx.Batch{}
 	restore := QueueLiftDefaultStatementTimeout(batch)
