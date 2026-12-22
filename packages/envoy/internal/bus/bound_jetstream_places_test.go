@@ -107,9 +107,8 @@ func TestAWatchedCallGetsNoSecondWatch(t *testing.T) {
 
 // A live context can end while the outer wrapper waits beside a handshake. That end must keep
 // the inner request's reconnect name even when the outer wait answers first.
-//
-//nolint:paralleltest // the answer must fit within heldBound and heldMargin while the lock is held.
 func TestALegacyJetStreamReadNamesItsContextEndDuringAHeldHandshake(t *testing.T) {
+	t.Parallel()
 	client, hold := heldHandshakeClient(t)
 	conn := client.Connection()
 	js, err := JetStreamOn(conn)
@@ -127,7 +126,7 @@ func TestALegacyJetStreamReadNamesItsContextEndDuringAHeldHandshake(t *testing.T
 			return err
 		}),
 	}
-	hold.HoldReconnect(t, conn)
+	hold.HoldReconnectUntilEnded(t, conn)
 	answerByName(t, hold, conn, rows)
 	releaseUntilConnected(t, hold, conn)
 }

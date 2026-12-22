@@ -214,15 +214,14 @@ func TestAPublishConfirmedWithASpentDeadlinePublishesNothing(t *testing.T) {
 //
 // The row holds a reconnect's handshake and makes the publish under a ctx bounded at 300 ms. The
 // publish answers that text, with ErrReconnecting, context.DeadlineExceeded and
-// ErrWindowEndedBeforePublish, within the bound and a margin of 700 ms, during the attempt held
-// when it began (answerByName). Its publish is never called.
+// ErrWindowEndedBeforePublish, during the attempt held when it began (answerByName). Its publish is
+// never called.
 //
 // The controls: a publish with a live ctx before the hold and once the connection is back is
 // confirmed. The negative control is publishConfirmed that returns reconnectWaitEnded alone: its
 // answer is not ErrWindowEndedBeforePublish.
-//
-//nolint:paralleltest // each answer has a wall-clock bound, heldBound and heldMargin.
 func TestAPublishWhoseStateReadItsContextEndedIsAWindowEndedBeforeThePublish(t *testing.T) {
+	t.Parallel()
 	client, hold := heldHandshakeClient(t, answered(t)...)
 	conn := client.Connection()
 	subject := fmt.Sprintf("held-handshake.ended-read.%d", time.Now().UnixNano())
@@ -242,7 +241,7 @@ func TestAPublishWhoseStateReadItsContextEndedIsAWindowEndedBeforeThePublish(t *
 	}
 	confirmed(t, "before the hold")
 
-	hold.HoldReconnect(t, conn)
+	hold.HoldReconnectUntilEnded(t, conn)
 	answerByName(t, hold, conn, []heldRow{
 		atBound("publishConfirmed", waitEnded, func(ctx context.Context) error {
 			err := client.publishConfirmed(ctx, conn, &nats.Msg{Subject: subject, Data: []byte("{}")}, publish)

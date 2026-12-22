@@ -17,10 +17,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-//nolint:paralleltest // the oversized-envelope diagnostic must return within 1 s on the wall clock.
 func TestAMaxPayloadRefusalDoesNotWaitForAStalledWrite(t *testing.T) {
+	t.Parallel()
 	testnats.RequireSocketQueues(t)
-	client, hold := heldHandshakeClient(t, WithConnectInBackground())
+	// A stalled write holds nats.go's lock until the client's write deadline, a minute unless the
+	// row sets one: the time left to its give-up.
+	client, hold := heldHandshakeClient(t, WithConnectInBackground(), WithWriteDeadline(untilGiveUp(t)))
 	conn := client.Connection()
 	testwait.Until(t, "the background connection to report its payload limit", func() (bool, bool) {
 		connected := client.ConnectedConn() == conn && client.maxPayload.Load() != 0
@@ -36,7 +38,7 @@ func TestAMaxPayloadRefusalDoesNotWaitForAStalledWrite(t *testing.T) {
 		t.Fatalf("oversized publish returned %v, want ErrMaxPayload", refusal)
 	}
 	hold.HoldStalledWrite(t, conn)
-	got := testnats.AnswersWithin(t, time.Second, "the oversized-envelope diagnostic", func() error {
+	got := testnats.Answers(t, "the oversized-envelope diagnostic", func() error {
 		return client.refused(refusal, msg)
 	})[0]
 	testnats.RequireLockHeld(t, conn)
@@ -46,12 +48,14 @@ func TestAMaxPayloadRefusalDoesNotWaitForAStalledWrite(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // each size diagnostic must answer within 1 s on the wall clock when its wait is over.
 func TestAKeyValueSizeDiagnosticDoesNotWaitForAStalledWrite(t *testing.T) {
+	t.Parallel()
 	testnats.RequireSocketQueues(t)
 	start := time.Now()
 	fake := movedAtTheGiveUp(t, clocktest.New(start))
-	client, hold := heldHandshakeClient(t, WithClock(fake))
+	// A stalled write holds nats.go's lock until the client's write deadline, a minute unless the
+	// row sets one: the time left to its give-up.
+	client, hold := heldHandshakeClient(t, WithClock(fake), WithWriteDeadline(untilGiveUp(t)))
 	conn := client.Connection()
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
@@ -84,7 +88,7 @@ func TestAKeyValueSizeDiagnosticDoesNotWaitForAStalledWrite(t *testing.T) {
 	}
 
 	t.Run("server max payload", func(t *testing.T) {
-		got := testnats.AnswersWithin(t, time.Second, "the oversized-KV diagnostic", func() error {
+		got := testnats.Answers(t, "the oversized-KV diagnostic", func() error {
 			return kv.tooLarge(key, payloadSize, payloadRefusal)
 		})[0]
 		testnats.RequireLockHeld(t, conn)
@@ -97,7 +101,14 @@ func TestAKeyValueSizeDiagnosticDoesNotWaitForAStalledWrite(t *testing.T) {
 
 	t.Run("bucket max value", func(t *testing.T) {
 		formatted := make(chan error, 1)
-		go func() { formatted <- kv.tooLarge(key, valueSize, bucketRefusal) }()
+		reading := make(chan uint64, 1)
+		go func() {
+			reading <- goroutinetest.ID()
+			formatted <- kv.tooLarge(key, valueSize, bucketRefusal)
+		}()
+		// The read's own goroutine, since a test running beside this one can make a KeyValue.tooLarge
+		// read of its own.
+		header := fmt.Sprintf("goroutine %d [", testwait.Receive(t, "the bucket-size read's goroutine ID", reading))
 		// Wait for the real STREAM.INFO send to wait in nats.go's request, after it checked its
 		// context (requestWaiting). Moving the clock earlier could make the send return on its own.
 		var early error
@@ -110,7 +121,7 @@ func TestAKeyValueSizeDiagnosticDoesNotWaitForAStalledWrite(t *testing.T) {
 			default:
 			}
 			for _, trace := range goroutinetest.Traces() {
-				if requestWaiting(trace, "KeyValue.tooLarge") {
+				if strings.HasPrefix(trace, header) && requestWaiting(trace, "KeyValue.tooLarge") {
 					return trace, true
 				}
 			}
@@ -123,7 +134,7 @@ func TestAKeyValueSizeDiagnosticDoesNotWaitForAStalledWrite(t *testing.T) {
 		standJustBefore(t, fake, end, "the bucket-size read's RequestTimeout")
 		requireNothingYet(t, formatted, "the bucket-size diagnostic")
 		fake.Set(end)
-		got := testnats.AnswersWithin(t, time.Second, "the bucket-size diagnostic at RequestTimeout", func() error {
+		got := testnats.Answers(t, "the bucket-size diagnostic at RequestTimeout", func() error {
 			return <-formatted
 		})[0]
 		testnats.RequireLockHeld(t, conn)
@@ -154,9 +165,10 @@ func requestWaiting(trace, caller string) bool {
 	return strings.Contains(trace, caller) && strings.Contains(trace, "(*Conn).requestWithContext(")
 }
 
-//nolint:paralleltest // the connected flag must be set within 1 s on the wall clock while the payload read is held. Dial without the bus callbacks, so only the event below can set the flag.
 func TestAConnectedEventReportsStateWhileThePayloadReadIsHeld(t *testing.T) {
+	t.Parallel()
 	hold := testnats.StartHandshakeHold(t, testnats.URL(t))
+	// Dial without the bus callbacks, so only the event below can set the flag.
 	conn := testnats.Connect(t, hold.URL())
 	t.Cleanup(conn.Close)
 	client := &Client{name: t.Name()}
@@ -171,10 +183,7 @@ func TestAConnectedEventReportsStateWhileThePayloadReadIsHeld(t *testing.T) {
 		client.noteConnection(conn, true)
 		close(done)
 	}()
-	testnats.AnswersWithin(t, time.Second, "publish the connected state without reading the payload limit", func() error {
-		testwait.Eventually(t, "the connected flag", client.Connected)
-		return nil
-	})
+	testwait.Until(t, "the connected flag", func() (bool, bool) { up := client.Connected(); return up, up })
 	testnats.RequireLockHeld(t, conn)
 	release()
 	testwait.Receive(t, "the payload report to finish after the connection lock is released", done)
@@ -213,8 +222,8 @@ func TestTheMaxPayloadDiagnosticFollowsTheInstalledConnection(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // the background install must return within 1 s on the wall clock during the held handshake.
 func TestABackgroundInstallDoesNotWaitForAHeldHandshake(t *testing.T) {
+	t.Parallel()
 	hold := testnats.StartHandshakeHold(t, unauthenticatedServer(t))
 	conn, err := nats.Connect(hold.URL(), nats.ReconnectWait(10*time.Millisecond), nats.Timeout(untilGiveUp(t)))
 	if err != nil {
@@ -228,13 +237,12 @@ func TestABackgroundInstallDoesNotWaitForAHeldHandshake(t *testing.T) {
 	t.Cleanup(func() { forgetClient(client) })
 	// The constructor has a connection but no report yet. A synchronous MaxPayload read in
 	// the background install would wait for the handshake's lock.
-	err = testnats.AnswersWithin(t, time.Second, "the background install to return during the held handshake", func() error {
+	err = hold.AnswersWithinAttempt(t, conn, "the background install to return during the held handshake", func() error {
 		return client.install(conn, false, false)
 	})[0]
 	if err != nil {
 		t.Fatalf("the background install returned %v", err)
 	}
-	testnats.RequireLockHeld(t, conn)
 	if client.Connected() || client.maxPayload.Load() != 0 {
 		t.Fatal("the background install reported a connection or payload limit before its connected event")
 	}
@@ -245,7 +253,9 @@ func TestAStoredPublishKeepsItsBoundWhileAConnectionEventWaitsForAStalledWrite(t
 	testnats.RequireSocketQueues(t)
 	start := time.Now()
 	clock := clocktest.New(start)
-	client, hold := heldHandshakeClient(t, WithPublishAcknowledgementClock(clock))
+	// A stalled write holds nats.go's lock until the client's write deadline, a minute unless the
+	// row sets one: the time left to its give-up.
+	client, hold := heldHandshakeClient(t, WithPublishAcknowledgementClock(clock), WithWriteDeadline(untilGiveUp(t)))
 	conn := client.Connection()
 	thaw := hold.HoldStalledWrite(t, conn)
 	if t.Failed() {
@@ -289,7 +299,7 @@ func TestAStoredPublishKeepsItsBoundWhileAConnectionEventWaitsForAStalledWrite(t
 	default:
 	}
 	clock.Set(end)
-	err := testnats.AnswersWithin(t, time.Second, "the stored publish to answer at its bound without waiting for Stats", func() error {
+	err := testnats.Answers(t, "the stored publish to answer at its bound without waiting for Stats", func() error {
 		return <-published
 	})[0]
 	if !errors.Is(err, ErrReconnecting) || !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrUnacknowledged) {

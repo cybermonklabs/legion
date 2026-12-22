@@ -225,6 +225,14 @@ func WithCloseSettleBound(bound time.Duration) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.closeSettleBound = bound })
 }
 
+// WithConnectTimeout bounds each direct dial of a client's or Dial's connections and its handshake
+// by d, in place of connectTimeout (connectionSettings): every try of a start, each reconnect nats.go
+// makes and each replacement dial, unless a deadline that ends sooner cuts it. It is compiled into
+// the package's tests only; no production connect can set it.
+func WithConnectTimeout(d time.Duration) DialOption {
+	return func(o *connectOpts) { o.connectTimeout = d }
+}
+
 // HookCoverage reads the connection events and how many the successful hook runs covered.
 func HookCoverage(c *Client) (events, covered uint64) {
 	c.mu.Lock()

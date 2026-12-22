@@ -29,18 +29,17 @@ import (
 // server sends the client those answers before the answer to the client's own flush, so once that
 // flush is answered, each answer is in its inbox. Once the stream's acknowledgement is in the
 // forward's inbox too, the row holds the reconnect's handshake. Then it lets the two requests go on
-// and calls the forward's Wait. Each answers within 1 s of the hold: the probe and the consumer
-// request with the responder's answer, the forward nil. Every inbox is gone once the hold is
-// released.
+// and calls the forward's Wait. Each answers during the handshake attempt held then: the probe and
+// the consumer request with the responder's answer, the forward nil. Every inbox is gone once the
+// hold is released.
 //
 // The controls: the three inboxes are subscribed before the hold; the lock is still held, and no
 // later attempt has reached the hold, when the three have answered. The negative controls make the
 // waits count every reply as one over a live link:
-// with stored.go's waits so changed, the probe and the consumer request answer only when the
-// attempt ends; with nats.go's, the forward does.
-//
-//nolint:paralleltest // each answer has a wall-clock bound, heldBound and heldMargin.
+// with stored.go's waits so changed, the probe and the consumer request give no answer while the
+// hold holds; with nats.go's, the forward gives none.
 func TestAClientsRequestAnsweredOnceItsLinkChangedEndsItsInboxOffItsGoroutine(t *testing.T) {
+	t.Parallel()
 	client, hold := heldHandshakeClient(t, answered(t)...)
 	conn := client.Connection()
 	responder := testnats.Connect(t, testnats.URL(t))
@@ -127,29 +126,17 @@ func TestAClientsRequestAnsweredOnceItsLinkChangedEndsItsInboxOffItsGoroutine(t 
 		t.Fatalf("control: the requests hold %d subscriptions on the connection, want their three inboxes", subscribed)
 	}
 
-	hold.HoldReconnect(t, conn)
+	hold.HoldReconnectUntilEnded(t, conn)
 	attempt := hold.Attempts()
 	letGo()
 	go func() {
 		_, err := forward.Wait()
 		answers <- answer{what: "PendingForward.Wait", err: err}
 	}()
-	guard := time.NewTimer(heldBound + heldMargin)
-	defer guard.Stop()
 	got := map[string]answer{}
-	for len(got) < 3 {
-		select {
-		case a := <-answers:
-			got[a.what] = a
-		case <-guard.C:
-			var late []string
-			for _, what := range []string{"RequestCore", "requestConfirmed", "PendingForward.Wait"} {
-				if _, ok := got[what]; !ok {
-					late = append(late, what)
-				}
-			}
-			t.Fatalf("%v gave no answer within %s of the hold: its inbox's end waited for nats.go's lock", late, heldBound+heldMargin)
-		}
+	for range 3 {
+		a := testwait.Receive(t, "a request whose reply was in its inbox to answer while nats.go's lock is held", answers)
+		got[a.what] = a
 	}
 	if after := hold.Attempts(); after != attempt {
 		t.Fatalf("the requests answered only after %d more handshake attempt(s) had reached the hold: they waited out the attempt held when they went on", after-attempt)

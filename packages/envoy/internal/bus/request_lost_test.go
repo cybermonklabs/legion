@@ -94,10 +94,12 @@ func TestAConsumerCallLostWithItsConnectionFailsAtTheDrop(t *testing.T) {
 // (untilGiveUp), not the listener's and Dispatch's RequestTimeout: a read that nothing ends at
 // the loss then waits out the row's waits, and the row's verdict reads only whether the loss came
 // at the drop, however long a loaded runner takes to bring it. Every row that reads through such a
-// context opens it here, so none brings back RequestTimeout by a plain connect.
+// context opens it here, so none brings back RequestTimeout by a plain connect. Its connect timeout
+// is the time left to the give-up too (WithConnectTimeout), so a handshake that a loaded runner
+// answers late still connects, where connectTimeout would end each try of the start first.
 func lostRelayedJetStream(t *testing.T, relay *testnats.UnansweredRelay, options ...ConnectOption) (*Client, nats.JetStreamContext) {
 	t.Helper()
-	client, err := Connect([]string{relay.URL()}, answered(t, options...)...)
+	client, err := Connect([]string{relay.URL()}, answered(t, append([]ConnectOption{WithConnectTimeout(testwait.UntilGiveUp(t))}, options...)...)...)
 	if err != nil {
 		t.Fatalf("connect the client whose connection the read goes out on: %v", err)
 	}
@@ -252,9 +254,8 @@ func TestALostRequestFailsAtTheDropWhileTheReconnectLineIsHeld(t *testing.T) {
 // held (testnats.HandshakeHold) and its ResendRefusedCore holds that client's lock meanwhile, and
 // the read must answer within that handshake attempt. It reads through a handle on a connection no
 // client owns, for which the lookup reads every live client's copy, the held client's among them.
-//
-//nolint:paralleltest // its read must answer within the held handshake's attempt, a wall-clock bound.
 func TestAReadThroughBoundedOnWaitsForNoOtherClientsHeldHandshake(t *testing.T) {
+	t.Parallel()
 	const (
 		bucket = "envoy_read_beside_held_handshake"
 		key    = "ses_read_beside"
@@ -282,7 +283,7 @@ func TestAReadThroughBoundedOnWaitsForNoOtherClientsHeldHandshake(t *testing.T) 
 	t.Cleanup(lane.Close)
 	t.Cleanup(hold.Release)
 	laneConn := lane.Connection()
-	hold.HoldReconnect(t, laneConn)
+	hold.HoldReconnectUntilEnded(t, laneConn)
 	// The self-health probe's send, made while the lane reconnects, holds the lane's lock until the
 	// held attempt ends; resent closes once it returns.
 	resent := make(chan struct{})
@@ -336,8 +337,9 @@ func TestARoleReadLostWithItsConnectionFailsAtTheDropNotAtItsBound(t *testing.T)
 	t.Parallel()
 	const role = "reviewer"
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$JS.API.DIRECT.GET.KV_"+RoleClaimBucket+".$KV."+RoleClaimBucket+"."+role)
-	// answered: the read waits on client.JS(), whose MaxWait is the client's request wait.
-	client, err := Connect([]string{relay.URL()}, answeredOnTheWallClock(t)...)
+	// answered: the read waits on client.JS(), whose MaxWait is the client's request wait. The
+	// connect timeout is the time left to the give-up, so a handshake answered late still connects.
+	client, err := Connect([]string{relay.URL()}, answeredOnTheWallClock(t, WithConnectTimeout(testwait.UntilGiveUp(t)))...)
 	if err != nil {
 		t.Fatalf("connect through the relay: %v", err)
 	}
@@ -699,8 +701,9 @@ func TestAPullWhoseWatchReadTheDisconnectEndsAtTheDrop(t *testing.T) {
 	t.Cleanup(owner.Close)
 	link := newReconnectAfterTheAnswer(t, uri)
 	// The pull's clock is a fake nothing moves (WithPullClock), so the pull's own bound, the
-	// silence of twice its heartbeat, cannot end it while the link is cut: only the loss can.
-	consumers, err := ConnectSessionConsumers([]string{link.proxy.URL()}, 0, nil, answered(t, WithPullClock(clocktest.New(time.Now())))...)
+	// silence of twice its heartbeat, cannot end it while the link is cut: only the loss can. The
+	// connect timeout is the time left to the give-up, so a handshake answered late still connects.
+	consumers, err := ConnectSessionConsumers([]string{link.proxy.URL()}, 0, nil, answered(t, WithPullClock(clocktest.New(time.Now())), WithConnectTimeout(testwait.UntilGiveUp(t)))...)
 	if err != nil {
 		t.Fatalf("connect session consumers through the proxy: %v", err)
 	}

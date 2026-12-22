@@ -270,9 +270,8 @@ func sizeEnvelopeJSON(t *testing.T, item *contracts.Envelope, size int) []byte {
 // at the read's floor and invents no refusal. Once the lock is free, the same envelope under the
 // same ended ctx is refused as too large. Client-level checks have their own fallback: the last
 // limit the installed connection answered.
-//
-//nolint:paralleltest // the held check has a wall-clock bound, heldBound and heldMargin.
 func TestAnUnansweredEnvelopeLimitReadRefusesNothing(t *testing.T) {
+	t.Parallel()
 	hold := testnats.StartHandshakeHold(t, testnats.URL(t))
 	conn := testnats.Connect(t, hold.URL())
 	t.Cleanup(conn.Close)
@@ -288,7 +287,7 @@ func TestAnUnansweredEnvelopeLimitReadRefusesNothing(t *testing.T) {
 		return payloadTooLarge(int64(MessageBytes(msg)), limit)
 	}
 	release := hold.HoldWriteLockUnfrozen(t, conn)
-	held := testnats.AnswersWithin(t, heldBound+heldMargin, "the payload check under a held lock", func() error {
+	held := testnats.Answers(t, "the payload check under a held lock", func() error {
 		return check()
 	})[0]
 	testnats.RequireLockHeld(t, conn)

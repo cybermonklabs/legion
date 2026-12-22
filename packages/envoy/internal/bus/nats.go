@@ -111,6 +111,8 @@ type connectOpts struct {
 	startCheck         func(*Client) error
 	closedHook         func()
 	closeSettleBound   time.Duration
+	// connectTimeout is WithConnectTimeout's dial and handshake bound, zero or less for the default.
+	connectTimeout time.Duration
 	// clock is WithClock's clock and dialClock WithDialClock's, each clock.Real once
 	// parseConnectOptions has run; reconnectWait and requestWait are WithReconnectWait's and
 	// WithRequestWait's waits, zero for the bus's own; and connectedVersion is
@@ -129,7 +131,8 @@ type connectOpts struct {
 // (connectTrying): the NATS credential names (credential, nil for none), the pings of
 // WithSilentCutDetection, the redial waits of WithPromptReconnect (handed to WithRedialWait's
 // take when one is set), the write deadline of WithWriteDeadline, the inbox prefix of
-// WithInboxPrefix and the reconnect wait of WithReconnectWait, each when the client asked for it.
+// WithInboxPrefix, the connect timeout of WithConnectTimeout and the reconnect wait of
+// WithReconnectWait, each when the client asked for it.
 func (o connectOpts) connectionSettings(credential nats.Option) nats.Option {
 	settings := []nats.Option{credential}
 	if o.silentCutDetection {
@@ -143,6 +146,9 @@ func (o connectOpts) connectionSettings(credential nats.Option) nats.Option {
 	}
 	if o.inboxPrefix != "" {
 		settings = append(settings, nats.CustomInboxPrefix(o.inboxPrefix))
+	}
+	if o.connectTimeout > 0 {
+		settings = append(settings, nats.Timeout(o.connectTimeout))
 	}
 	if o.reconnectWait != 0 {
 		settings = append(settings, nats.ReconnectWait(o.reconnectWait))
