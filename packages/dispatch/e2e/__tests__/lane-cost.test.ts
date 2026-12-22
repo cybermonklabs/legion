@@ -14,6 +14,8 @@
  *  each leg's Build Event Protocol file as `bep.jsonl`, since the e2e program reads every `.json`
  *  fixture as JSON and a BEP file is one JSON object a line; `layRecords()` lays the records out in
  *  a temporary directory as a leg uploads them, each blob report zipped as the blob reporter zips it.
+ *  The synthetic navigation steps name the load wait explicitly. Older real blobs omit it,
+ *  even for calls that wait only for commit.
  *
  *  `cached-leg` keeps the test events and two attempts per shard from the three remote hits in
  *  run 49939336580's test-browser-2 leg. `mixed-leg` keeps one cached and one freshly executed
@@ -542,7 +544,7 @@ test("a delayed first hook counts through the first navigation's load before the
           ...navBegin.params.step,
           id: later,
           subtitle: "/later",
-          params: { url: "/later" },
+          params: { url: "/later", waitUntil: "load" },
           startTime: 1797500013650,
         };
         lines.splice(
@@ -604,6 +606,7 @@ for (const reason of [
   "no navigation",
   "no step end",
   "failed navigation",
+  "no declared load wait",
   "waits only for commit",
 ]) {
   test(`the seed phase is UNKNOWN when the blob has ${reason}`, () => {
@@ -623,11 +626,10 @@ for (const reason of [
                   '"duration":400',
                   '"duration":400,"error":{"message":"Navigation timed out"}'
                 );
+            } else if (reason === "no declared load wait") {
+              return line.replace(',"waitUntil":"load"', "");
             } else if (reason === "waits only for commit") {
-              return line.replace(
-                '"url":"/issues/CORE-1"',
-                '"url":"/issues/CORE-1","waitUntil":"commit"'
-              );
+              return line.replace('"waitUntil":"load"', '"waitUntil":"commit"');
             }
             return line;
           })
