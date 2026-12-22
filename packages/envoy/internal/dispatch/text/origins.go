@@ -16,6 +16,9 @@ import (
 // reads only `dispatch://` references.
 type Origins struct {
 	urls []*url.URL
+	// key is urls spelled out, one per line: what a cut kept for later reads keys these origins by
+	// (mentions.HeadRefs), since a cut reads a dashboard URL of one of them as a reference.
+	key string
 }
 
 func NewOrigins(canonical string, others ...string) Origins {
@@ -45,15 +48,23 @@ func ServerOrigins(canonical string, served, former []string) Origins {
 // server URL reads only the others.
 func parseOrigins(raw []string) Origins {
 	var origins Origins
+	var key strings.Builder
 	for _, value := range raw {
 		parsed, err := url.Parse(value)
 		if value == "" || err != nil || parsed.Scheme == "" || parsed.Host == "" {
 			continue
 		}
 		origins.urls = append(origins.urls, parsed)
+		key.WriteString(parsed.String())
+		key.WriteByte('\n')
 	}
+	origins.key = key.String()
 	return origins
 }
+
+// Key is the origins spelled out, one URL per line, in their order: two Origins of one key read
+// every text alike. The zero value's is "".
+func (o Origins) Key() string { return o.key }
 
 // base is the origin whose scheme and host page has, or nil when it is none of them. Both are
 // compared as the web page compares them when it reads a link's origin: without regard to case,
