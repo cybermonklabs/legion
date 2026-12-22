@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"fmt"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -20,13 +19,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// A provider outage tells the project's controller once, in one notice that names every agent whose
-// run of provider errors reached the threshold within one outbox sweep interval, and each
-// architect of its own claim's run. While the outage goes on, a run reported in a later interval
-// tells the controller nothing more; once every told run has ended in a clean turn, the next run to
-// reach the threshold is a new outage, and the controller is told of it in a new notice. Each
-// claim's run is recorded in the store before its report, as the machine's own write records it.
-func TestAProviderOutageTellsTheControllerOnce(t *testing.T) {
+// A provider outage sends the project's controller nothing: each issue's architect is told of its
+// own claim's run of provider errors, and no notice goes to the controller, however many agents
+// the outage reaches (INFRA-9487 R2: outages send no notice). The controller's registered session
+// holds its topic live throughout, so a notice queued for it would be published; none is, before the
+// outbox's sweep interval closes or after it. Each claim's run is recorded in the store before its
+// report, as the machine's own write records it.
+func TestAProviderOutageSendsTheControllerNothing(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
@@ -48,9 +47,7 @@ func TestAProviderOutageTellsTheControllerOnce(t *testing.T) {
 	}
 	log := quietLogger()
 	const projectKey = "LEGION"
-	const firstReason = "six turns in a row refused by the same model provider"
-	const laterReason = "six more refusals in a later interval"
-	const newReason = "six refusals after the outage ended"
+	const reason = "six turns in a row refused by the same model provider"
 	publisher := &holderPublisher{}
 	publisher.holds(legionController, "ses-outage-controller")
 	var clock atomic.Int64
@@ -84,94 +81,46 @@ func TestAProviderOutageTellsTheControllerOnce(t *testing.T) {
 			c := supervise.Claim{Token: token, Project: project, Tree: issue, Issue: issue, Role: role,
 				Generation: 1, State: supervise.StateQueued, ProviderErrorRun: 6}
 			put(c)
-			w.providerErrorRunReached(c, firstReason)
+			w.providerErrorRunReached(c, reason)
 			agents = append(agents, c)
 		}
 	}
-	awaitArchitectRows := func(reason string, want int) {
+	testwait.Eventually(t, "each architect's provider-error notice to commit", func() bool {
+		var rows int
+		if err := pool.QueryRow(ctx, `select count(*) from outbox where project = $1 and kind = $2
+			and payload->>'kind' = 'provider-errors' and payload->>'reason' = $3`,
+			projectKey, string(record.OutboxKindNotice), reason).Scan(&rows); err != nil {
+			t.Fatal(err)
+		}
+		return rows == len(agents)
+	})
+	controllerRows := func() int {
 		t.Helper()
-		// The architect's own notice commits with the corresponding controller membership.
-		testwait.Eventually(t, "architect provider-error rows to commit", func() bool {
-			var rows int
-			if err := pool.QueryRow(ctx, `select count(*) from outbox where project = $1 and kind = $2
-				and payload->>'kind' = 'provider-errors' and payload->>'reason' = $3`,
-				projectKey, string(record.OutboxKindNotice), reason).Scan(&rows); err != nil {
-				t.Fatal(err)
-			}
-			return rows == want
-		})
+		var rows int
+		if err := pool.QueryRow(ctx, `select count(*) from outbox where project = $1 and kind = $2`,
+			projectKey, string(record.OutboxKindControllerNotice)).Scan(&rows); err != nil {
+			t.Fatal(err)
+		}
+		return rows
 	}
-	awaitArchitectRows(firstReason, len(agents))
 	controllerPublications := func() []outboxPublish {
 		_, delivered := publisher.snapshot()
 		return slices.DeleteFunc(delivered, func(notice outboxPublish) bool {
 			return notice.topic != controllerRoleTopic || !strings.HasPrefix(notice.message, "provider-errors")
 		})
 	}
-	drain := func(w *workflowRuntime) {
+	drain := func() {
 		t.Helper()
 		if err := w.outbox.RunOnce(ctx); err != nil {
 			t.Fatal(err)
 		}
 	}
-	drain(w)
-	if got := len(controllerPublications()); got != 0 {
-		t.Errorf("controller outage notices before the collection interval closed = %d, want zero", got)
-	}
-	// Replace both the callback owner and the outbox runner before flushing. Their next
-	// observations come from PostgreSQL, not a collector retained in this process.
-	w = newRuntime()
-	clock.Add(int64(sweep + time.Millisecond))
-	drain(w)
-	got := controllerPublications()
-	if len(got) != 1 {
-		t.Fatalf("controller outage notices = %d, want one naming all six agents", len(got))
-	}
-	readMembership := func(notice outboxPublish, members []supervise.Claim) {
-		t.Helper()
-		text := fmt.Sprintf("%s %+v", notice.message, notice.payload)
-		for _, agent := range agents {
-			if contains := strings.Contains(text, string(agent.Token)); contains != slices.ContainsFunc(members, func(c supervise.Claim) bool {
-				return c.Token == agent.Token
-			}) {
-				t.Errorf("controller notice %s membership of %s: %t; payload %s", notice.key, agent.Token, contains, text)
-			}
+	for interval := 0; interval < 3; interval++ {
+		drain()
+		if rows, got := controllerRows(), controllerPublications(); rows != 0 || len(got) != 0 {
+			t.Fatalf("after %d sweep intervals a provider outage of %d agents left %d controller notice rows and published %+v to the controller, want none: each architect is told",
+				interval, len(agents), rows, got)
 		}
-	}
-	readMembership(got[0], agents)
-	firstKey := got[0].key
-
-	// The outage goes on over two more sweep intervals: two of its agents report their runs again
-	// in each, and none has had a clean turn. The controller has been told of this outage already.
-	later := agents[2:4]
-	for interval := 1; interval <= 2; interval++ {
-		reason := fmt.Sprintf("%s %d", laterReason, interval)
-		for _, c := range later {
-			w.providerErrorRunReached(c, reason)
-		}
-		awaitArchitectRows(reason, len(later))
 		clock.Add(int64(sweep + time.Millisecond))
-		drain(w)
 	}
-	if got = controllerPublications(); len(got) != 1 {
-		t.Fatalf("controller outage notices across three intervals of one outage = %+v, want the first alone", got)
-	}
-
-	// Every run ends in a clean turn (ProviderErrorRun 0), which ends the outage. A run that reaches
-	// the threshold after that is a new outage.
-	for _, c := range agents {
-		c.ProviderErrorRun = 0
-		put(c)
-	}
-	again := agents[0]
-	put(again)
-	w.providerErrorRunReached(again, newReason)
-	awaitArchitectRows(newReason, 1)
-	clock.Add(int64(sweep + time.Millisecond))
-	drain(w)
-	got = controllerPublications()
-	if len(got) != 2 || firstKey == "" || got[1].key == "" || got[1].key == firstKey {
-		t.Fatalf("controller publications after the outage ended and a new one began = %+v, want a second notice under its own key", got)
-	}
-	readMembership(got[1], []supervise.Claim{again})
 }
