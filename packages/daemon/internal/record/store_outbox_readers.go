@@ -285,6 +285,19 @@ func (s *Postgres) OldestRoleMessage(ctx context.Context, tx pgx.Tx, issue, role
 	return row, true, nil
 }
 
+// ForwardMergeReadQueued says whether the outbox still holds the forward_merge_read row of issue
+// whose observation is id, whatever its lease or its next_at: that read has not finished. The
+// outbox deletes a row once it finishes, so a read the fence dropped, whose row finished with no
+// answer, is not queued.
+func (s *Postgres) ForwardMergeReadQueued(ctx context.Context, tx pgx.Tx, issue, id string) (bool, error) {
+	var queued bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox where issue = $1 and kind = $2
+		and payload->>'id' = $3)`, issue, string(OutboxKindForwardMergeRead), id).Scan(&queued); err != nil {
+		return false, fmt.Errorf("read whether the forward-merge read %s of %s is queued: %w", id, issue, err)
+	}
+	return queued, nil
+}
+
 // StepStopQueued says whether the outbox still holds a supervise row of issue whose op is
 // step_stop (workflow's stopTask), queued before the row before — due, running or backing off — so
 // the process of the step a stopped task ran may not be stopped yet. A row of the lifecycle lane
@@ -327,6 +340,27 @@ func (s *Postgres) OutboxWaiting(ctx context.Context, tx pgx.Tx, issue string, k
 		return OutboxRow{}, false, fmt.Errorf("read the %s row of %s that waits to run: %w", kind, issue, err)
 	}
 	return row, true, nil
+}
+
+// StackedCarryReadWaiting holds the row it finds until tx ends (for update), as OutboxWaiting does:
+// a writer that finds the read waiting queues none and relies on it running after the writer's
+// change commits, so a lane's claim of it waits for that commit.
+func (s *Postgres) StackedCarryReadWaiting(ctx context.Context, tx pgx.Tx, issue string, read StackedCarryRead) (bool, error) {
+	payload, err := json.Marshal(read)
+	if err != nil {
+		return false, fmt.Errorf("encode the stacked carry read of %s: %w", issue, err)
+	}
+	var id int64
+	err = tx.QueryRow(ctx, `select id from outbox
+		where issue = $1 and kind = $2 and not coalesce(lease_token <> '' and lease_until > now(), false) and payload = $3::jsonb
+		limit 1 for update`, issue, string(OutboxKindStackedCarryRead), string(payload)).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read whether the stacked carry read of %s on %s waits to run: %w", issue, read.Base, err)
+	}
+	return true, nil
 }
 
 // UnfinishedLanes is every lane of project's issues with a row still in the outbox — due, running,
@@ -511,20 +545,23 @@ func pauseHeldRows(ctx context.Context, tx pgx.Tx, statement, project string, no
 // pauseHeldClaim is the claim a held row is for, where the row names one, and "" where it names
 // none (PauseHeldRow). project is the project token, role the payload's `role` and named its
 // `claim`. A start, a phase-ended message, a hook's words, an update ask and a merge forward's
-// message are for the claim they name, which their writer names wherever it is not the role's own
-// token, and otherwise for the role's own claim on the row's own issue, as the executors read it
-// (ClaimOrOwn, SuperviseRequest.ClaimOf); a message for a released agent names that role too.
-// The merge-queue message goes to the issue's merger, whose token its executor builds (the
-// daemon's mergeQueueRemoval); a role message names the claim's token itself
-// (record.RoleMessage.Role); and a kept prompt to an agent of a task names the claim it carries,
-// the worker on that agent's step, which can be another role's claim
+// message are for the claim they name, which their writer names wherever it is not the role's
+// own token, and otherwise for the role's own claim on the row's own issue, as the executors
+// read it (claim.ResolveSlot, which SuperviseRequest.ClaimOf reads and UpdateAsk.ClaimOf reads
+// through rowClaimOf), and "" for a named claim of another project, which the outbox refuses; a
+// message for a released agent names that role too. The merge-queue message goes to the issue's
+// merger, whose token its executor builds (the daemon's mergeQueueRemoval); a role message names
+// the claim's token itself (record.RoleMessage.Role); and a kept prompt to an agent of a task
+// names the claim it carries, the worker on that agent's step, which can be another role's claim
 // (record.CapPrompt.Claim, the daemon's capPrompt).
 func pauseHeldClaim(project string, row OutboxRow, role string, named claim.Token) claim.Token {
 	switch row.Kind {
 	case OutboxKindSupervise, OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindUpdateAsk, OutboxKindMergeForward, OutboxKindAgentMessage:
-		if named != "" {
-			return named
+		token, err := rowClaimOf(project, row.Issue, claim.Role(role), named)
+		if err != nil {
+			return ""
 		}
+		return token
 	case OutboxKindMergeQueueRemoval:
 		role = string(claim.RoleMerger)
 	case OutboxKindRoleMessage:
