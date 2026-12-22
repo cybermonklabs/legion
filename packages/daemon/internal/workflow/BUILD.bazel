@@ -174,6 +174,13 @@ go_control_test(
     patch = "//scripts:e2e/controls/composed-workflows/management-fence-claim.patch",
 )
 
+go_control_test(
+    name = "control_composed_workflows_parent_approval",
+    driver = "//scripts:e2e/composed-workflows.sh",
+    library = ":workflow",
+    patch = "//scripts:e2e/controls/composed-workflows/parent-approval.patch",
+)
+
 go_test(
     name = "workflow_test",
     timeout = "eternal",  # keep

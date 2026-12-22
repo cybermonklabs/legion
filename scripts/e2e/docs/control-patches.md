@@ -43,10 +43,10 @@ A test that carries a patch it never applies names no patch, so the inventory fa
 | [`composed-workflows.sh`](composed-workflows.md) | `drop-client-issue` | `//packages/daemon/internal/dispatch:control_composed_workflows_drop_client_issue` |
 | | `remove-issue` | `//packages/envoy/internal/dispatch/pmdoc:control_composed_workflows_remove_issue` |
 | | `stale-completion` | `//packages/daemon/internal/api:control_composed_workflows_stale_completion` |
-| | `exclusive-ownership`, `plan-before-start`, `management-fence` (ownership read), `parent-approval`, `both-schedulers` (delivery) | `//packages/daemon/internal/record:control_composed_workflows_*` |
+| | `exclusive-ownership`, `plan-before-start`, `management-fence` (ownership read), `both-schedulers` (delivery) | `//packages/daemon/internal/record:control_composed_workflows_*` |
 | | `silent-holder`, `live-manager`, `skip-acknowledgement`, `both-schedulers`, `access-bypass` (daemon) | `//packages/daemon/internal/core/workflow:control_composed_workflows_*` |
 | | `fresh-adoption` | `//packages/daemon/internal/admit:control_composed_workflows_fresh_adoption` |
-| | `forget-skipped`, `management-fence` (claim end), `issue-wide` | `//packages/daemon/internal/workflow:control_composed_workflows_*` |
+| | `forget-skipped`, `management-fence` (claim end), `issue-wide`, `parent-approval` | `//packages/daemon/internal/workflow:control_composed_workflows_*` |
 | | `access-bypass` (Dispatch) | `//packages/envoy/internal/dispatch/api:control_composed_workflows_access_bypass_dispatch` |
 | [`live-conversation.ts`](live-conversation.md) | `send-order-case1`, `send-order-case3` | `//scripts:control_live_conversation_send_order_*` |
 

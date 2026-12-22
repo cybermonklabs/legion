@@ -121,7 +121,7 @@ if [[ -n "$control" ]]; then
       sources=(packages/daemon/internal/api/handoff.go) ;;
     parent-approval)
       control_case=subset; assertion="subset approval: a pending-approval source task started on the parent's approval"
-      sources=(packages/daemon/internal/record/store_design_gates.go) ;;
+      sources=(packages/daemon/internal/workflow/task_claim.go) ;;
     access-bypass)
       control_case=subset; assertion='subset access: an unauthorized contributor started the task'
       patch_names+=(access-bypass-dispatch)
