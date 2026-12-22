@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"sync"
@@ -143,6 +144,60 @@ func newReconcileRig(t *testing.T) *reconcileRig {
 // applied fact, are none here: the rig applies no fact.
 func (r *reconcileRig) reconcile(ctx context.Context) error {
 	_, _, err := r.w.reconcileListing(ctx, r.listing, func(map[string]*record.Issue, dispatch.IssueSummary) bool { return true }, false, nil)
+	return err
+}
+
+func TestListingAdmissionReplaysWhenItsSettleNeedsAttesterHistory(t *testing.T) {
+	t.Parallel()
+	rig := newReconcileRig(t)
+	h := &attesterHistorySettlement{pool: rig.direct}
+	rig.w.handlers = append(rig.w.handlers, h)
+	if err := rig.reconcile(t.Context()); err != nil {
+		t.Fatalf("listing admission could not read attestation history: %v", err)
+	}
+	if got := tickSlotted(t, rig.direct); !slices.Contains(got, listedRoot) || h.attempts != 2 || h.reads != 1 {
+		t.Fatalf("admission after deferred history: slots %v, applies %d, reads %d; want %s slotted once, two applies and one read",
+			got, h.attempts, h.reads, listedRoot)
+	}
+}
+
+func TestOutboxSettleReplaysWhenItsStartNeedsAttesterHistory(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	h := &attesterHistorySettlement{pool: pool}
+	r := outbox{pool: pool, handlers: []intake.Handler{h}}
+	if err := r.settling(t.Context(), func(context.Context, pgx.Tx) error { return nil }); err != nil {
+		t.Fatalf("outbox settle could not read attestation history: %v", err)
+	}
+	if h.attempts != 2 || h.reads != 1 {
+		t.Fatalf("outbox settle applied %d times and read %d times; want two attempts and one read", h.attempts, h.reads)
+	}
+}
+
+type attesterHistorySettlement struct {
+	pool            *store.Pool
+	attempts, reads int
+}
+
+func (*attesterHistorySettlement) Apply(context.Context, pgx.Tx, intake.Fact) (intake.Result, error) {
+	return intake.Result{}, nil
+}
+
+func (*attesterHistorySettlement) OpenFact(ctx context.Context) context.Context { return ctx }
+
+func (h *attesterHistorySettlement) SettleFact(ctx context.Context, _ pgx.Tx) error {
+	h.attempts++
+	_, err := intake.CompareBeforeFact(ctx, "acme/widgets", "main", "head", "seed-session", "implementer", func(ctx context.Context) (bool, error) {
+		h.reads++
+		// The first admission attempt must have rolled back before an external
+		// read. The final retry makes the admission visible.
+		var slotted bool
+		err := h.pool.QueryRow(ctx, `select exists (select 1 from slots where issue = $1)`, listedRoot).Scan(&slotted)
+		if slotted {
+			return false, errors.New("the admission committed before its history read")
+		}
+		return false, err
+	})
 	return err
 }
 

@@ -1050,11 +1050,8 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 	}
 	defer turn()
 	var refused []string
-	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		ctx, settle := intake.OpenSettlers(ctx, w.handlers...)
-		if err := intake.SerializeFacts(ctx, tx); err != nil {
-			return fmt.Errorf("serialize the reconcile with every fact: %w", err)
-		}
+	if err := intake.TransactSettling(ctx, w.pool, w.handlers, func(ctx context.Context, tx pgx.Tx, settle func(context.Context, pgx.Tx) error) error {
+		refused = nil
 		// The boot's whole listing refills the project's rows of the copy of Dispatch's issues
 		// where the project's mark asks for it (record.Store.TakeDispatchRefill): the first boot
 		// of a project on the release of 20261120055717_dispatch_issue_value_sequences empties

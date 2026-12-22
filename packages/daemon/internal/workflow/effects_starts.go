@@ -21,14 +21,21 @@ func (e *Engine) start(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.R
 // (resolvedFirst), neither from its origin phase nor from its text. Otherwise a known selection
 // decides the new run, while unknown legacy work keeps its old text and selection.
 func (e *Engine) startWaited(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, begun record.WaitedStart, marks startMarks) error {
-	if begun.StartFirst {
-		return e.startWith(ctx, tx, s, role, begun, marks, firstStartPull)
-	}
-	pull, err := e.savedPull(ctx, tx, s, begun.StartPull)
-	if err != nil {
-		return err
+	pull, prepared := preparedAttesterPull(ctx, s)
+	if !prepared {
+		var err error
+		if pull, err = e.waitedPull(ctx, tx, s, begun); err != nil {
+			return err
+		}
 	}
 	return e.startWith(ctx, tx, s, role, begun, marks, pull)
+}
+
+func (e *Engine) waitedPull(ctx context.Context, tx pgx.Tx, s TaskScope, begun record.WaitedStart) (taskPull, error) {
+	if begun.StartFirst {
+		return firstStartPull, nil
+	}
+	return e.savedPull(ctx, tx, s, begun.StartPull)
 }
 
 // startWith starts what a move of issue into the phase it now stands in starts, from being the
@@ -119,7 +126,11 @@ func (e *Engine) startWith(ctx context.Context, tx pgx.Tx, s TaskScope, role cla
 		return nil
 	}
 	var err error
+	prepared, checked := preparedAttesterPull(ctx, s)
 	switch {
+	case checked:
+		pull = prepared
+		forgetAttesterPull(ctx, s)
 	case pull.decided || pull.first || pull.legacy:
 	case begun.StartPull.Known || begun.StartTask != "":
 		if pull, err = e.savedPull(ctx, tx, s, begun.StartPull); err != nil {
@@ -141,11 +152,11 @@ func (e *Engine) startWith(ctx context.Context, tx pgx.Tx, s TaskScope, role cla
 		return err
 	}
 	if role == claim.RoleArchitect && marks.owedEffect == 0 {
-		head, err := e.resolvedFirst(ctx, tx, s, pull)
+		pull, err = e.resolvedFirst(ctx, tx, s, pull)
 		if err != nil {
 			return err
 		}
-		if err := e.assignIndependentAttester(ctx, tx, &s, head, record.OwnerImplementationReport{}); err != nil {
+		if err := e.assignIndependentAttester(ctx, tx, &s, &pull, record.OwnerImplementationReport{}); err != nil {
 			return err
 		}
 		if step, ok := s.walk.stepAt(s.walk.Place); ok && step.IndependentAgent != "" {

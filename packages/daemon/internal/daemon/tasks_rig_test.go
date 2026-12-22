@@ -117,7 +117,8 @@ type tasksRig struct {
 	unserved []string
 	// attestationCompareControl is the one false ancestry answer of the old-test-pass control.
 	// It is guarded by githubMu and is empty in every positive walk.
-	attestationCompareControl string
+	attestationCompareControl  string
+	attesterHistoryUnavailable bool // guarded by githubMu
 
 	// What the walk saw.
 	// queue holds the prompts nextPrompt took while waiting for others (takeStarts).
@@ -587,7 +588,12 @@ func (r *tasksRig) podLaunches() ([]tasksPodLaunch, []string) {
 func (r *tasksRig) serveGitHub(w http.ResponseWriter, req *http.Request) {
 	r.githubMu.Lock()
 	oldPassControl := r.attestationCompareControl != "" && req.URL.Path == r.attestationCompareControl
+	failHistory := r.attesterHistoryUnavailable && strings.HasPrefix(req.URL.Path, "/repos/"+liveRepo+"/compare/") && req.URL.Query().Has("page")
 	r.githubMu.Unlock()
+	if failHistory {
+		http.Error(w, "commit history unavailable", http.StatusBadGateway)
+		return
+	}
 	if oldPassControl {
 		_, _ = io.WriteString(w, `{"status":"ahead","ahead_by":1,"behind_by":0}`)
 		return

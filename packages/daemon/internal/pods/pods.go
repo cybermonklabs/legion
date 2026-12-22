@@ -532,7 +532,7 @@ func AgentRoleSQL(step string) string {
 	return (`coalesce((select nullif(agent_claim.role, '') from claims agent_claim where agent_claim.token = ` + token + `), `) +
 		(`(select agent_step.role from plan_steps agent_step where agent_step.issue = ` + step + `.issue ` +
 			`and agent_step.generation = ` + step + `.generation and (agent_step.independent_agent = ` + step + `.agent ` +
-			`or (agent_step.agent = ` + step + `.agent and agent_step.agent_key <> 'owner')) ` +
+			`or (agent_step.independent_agent = '' and agent_step.agent = ` + step + `.agent and agent_step.agent_key <> 'owner')) ` +
 			`order by agent_step.task collate "C", agent_step.position limit 1))`)
 }
 

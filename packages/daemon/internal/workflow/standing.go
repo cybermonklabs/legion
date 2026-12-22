@@ -504,6 +504,9 @@ type taskPull struct {
 	// none whatever its task has. Until its actual start resolves it (resolvedFirst), it decides
 	// nothing and its snapshot is unknown; once resolved, it is decided like any other read.
 	first bool
+	// A prepared attestation start records the same head its author check read.
+	head   string
+	pinned bool
 }
 
 func readPull(row *record.PullRequest) taskPull { return taskPull{row: row, read: true} }

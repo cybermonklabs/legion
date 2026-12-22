@@ -91,6 +91,50 @@ func TestThePlanAgentsAreTheAgentsOfThePlanInForce(t *testing.T) {
 	}
 }
 
+func TestTheOriginalKeyDoesNotTakeItsIndependentAttestersRole(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	records := record.NewStore()
+	ctx := t.Context()
+	const key = "LEGION-208"
+	if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		issue := record.Issue{Key: key, Tree: key, Project: "LEGION", Title: key, Generation: 1,
+			Phase: phase.Admitted, Status: "in_progress", Rank: "A", LastDispatchSeq: 1,
+			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
+		if err := recordtest.WriteIssue(ctx, tx, records, issue); err != nil {
+			return err
+		}
+		version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
+			GivenBy: "legion-legion-legion-208-architect", GivenAt: time.Now()}
+		task := record.PlanTask{Issue: key, Generation: 1, Task: "t", PlanVersion: 1, State: record.TaskWaiting}
+		steps := []record.PlanStep{
+			{Issue: key, Generation: 1, Task: "t", Position: 1, Role: "tester", Type: plan.TypeTesting, AgentKey: "k", Agent: "implementer"},
+			{Issue: key, Generation: 1, Task: "t", Position: 2, Role: "implementer", Type: plan.TypeImplementation, AgentKey: "k", Agent: "implementer"},
+		}
+		if err := records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps); err != nil {
+			return err
+		}
+		independent, err := records.ReserveIndependentAttester(ctx, tx, steps[0])
+		if err != nil {
+			return err
+		}
+		const slot = `(values ($1::text, 1::bigint, $2::text)) as slot(issue, generation, agent)`
+		for agent, want := range map[claim.Agent]claim.Role{"implementer": claim.RoleImplementer, independent: claim.RoleTester} {
+			var got claim.Role
+			err := tx.QueryRow(ctx, `select `+pods.AgentRoleSQL("slot")+` from `+slot, key, string(agent)).Scan(&got)
+			if err != nil {
+				return err
+			}
+			if got != want {
+				t.Errorf("slot %s uses role %s, want %s", agent, got, want)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // A plan edit before claim creation changes the role its first start will use. Once the claim
 // exists, its recorded role survives removal of that first place until its next launch. The
 // next step keeps its claim, as does the run already recorded.

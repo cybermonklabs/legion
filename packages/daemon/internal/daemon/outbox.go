@@ -2828,11 +2828,7 @@ func (r *outbox) dropHandover(ctx context.Context, issue string, payload record.
 // that drops a fence runs here, since it needs to settle runs. Other writes use store.Transact
 // without settling; they can still take the same serializer for their own records.
 func (r *outbox) settling(ctx context.Context, write func(ctx context.Context, tx pgx.Tx) error) error {
-	return store.Transact(pg.InClass(ctx, pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		ctx, settle := intake.OpenSettlers(ctx, r.handlers...)
-		if err := intake.SerializeFacts(ctx, tx); err != nil {
-			return fmt.Errorf("serialize with every fact: %w", err)
-		}
+	return intake.TransactSettling(ctx, r.pool, r.handlers, func(ctx context.Context, tx pgx.Tx, settle func(context.Context, pgx.Tx) error) error {
 		if err := write(ctx, tx); err != nil {
 			return err
 		}

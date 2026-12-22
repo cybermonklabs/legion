@@ -58,30 +58,20 @@ func (c composedCore) prepareAttesterStarts(ctx context.Context, tx pgx.Tx, subj
 					return next, nil, err
 				}
 			}
-			var completing record.OwnerImplementationReport
 			t := s.Tasks[i]
-			if event.Part == composed.PartWorkflow && event.Workflow.Kind == workflow.EventReport &&
-				t.At >= 1 && t.At < o.Place && t.Line[t.At-1].Owner && t.Line[t.At-1].Implements {
-				r := event.Workflow.Report
-				if r.Task == o.Task || r.Task == "" && len(s.Tasks) == 1 {
-					completing = record.OwnerImplementationReport{Task: o.Task, Claim: r.Claim, Session: r.Session, Head: r.Commit}
-				}
-			}
+			completing := implementationReport(s, t, o.Place, event)
 			step, err := c.flow.PrepareIndependentAttester(ctx, tx, issue, o.Task,
-				record.TaskPlace{Kind: record.PlaceStep, Position: int(o.Place)}, completing)
+				record.TaskPlace{Kind: record.PlaceStep, Position: int(o.Place)}, o.FromAgentWait, t.At != o.Place, completing)
 			if err != nil {
 				return next, nil, err
 			}
 			if step.IndependentAgent == "" {
 				continue
 			}
-			role := claim.Role(step.Role)
-			token, err := record.StepRunClaim(issue.Project, issue.Key, role, step, true)
+			line, err = projectLineStep(issue.Project, issue.Key, line.Phase, claim.Role(step.Role), step, true, true)
 			if err != nil {
 				return next, nil, err
 			}
-			line.Claim, line.Role, line.Owner, line.Attests = string(token), step.Role, false, true
-			line.Agent, line.ClaimAgent = string(step.IndependentAgent), string(step.IndependentAgent)
 			s.Tasks = slices.Clone(s.Tasks)
 			s.Tasks[i].Line = slices.Clone(s.Tasks[i].Line)
 			s.Tasks[i].Line[o.Place-1] = line
@@ -91,6 +81,7 @@ func (c composedCore) prepareAttesterStarts(ctx context.Context, tx pgx.Tx, subj
 					w := &s.AgentWaiters[j]
 					if w.Task == o.Task && w.Place == o.Place && w.Generation == s.Generation {
 						w.Claim, w.Agent, w.ClaimAgent, w.Start.Claim = line.Claim, line.Agent, line.ClaimAgent, line.Claim
+						w.Start.Role = line.Role
 					}
 				}
 			}
@@ -116,6 +107,30 @@ func (c composedCore) prepareAttesterStarts(ctx context.Context, tx pgx.Tx, subj
 		}
 	}
 	return next, effects, nil
+}
+
+// The report may have arrived before the pull request opened, in which case
+// the event that moves the task on does not carry the implementation completion.
+func implementationReport(s workflow.State, task workflow.Task, target int64, event composed.WorkflowEvent) record.OwnerImplementationReport {
+	place := min(task.At, target-1)
+	for place > 0 && !task.Line[place-1].Implements {
+		place--
+	}
+	if place == 0 {
+		return record.OwnerImplementationReport{}
+	}
+	if place == task.At && event.Part == composed.PartWorkflow && event.Workflow.Kind == workflow.EventReport {
+		r := event.Workflow.Report
+		if r.Task == task.ID || r.Task == "" && len(s.Tasks) == 1 {
+			return record.OwnerImplementationReport{Task: task.ID, Claim: r.Claim, Session: r.Session, Head: r.Commit}
+		}
+	}
+	for _, row := range s.Rows {
+		if row.Task == task.ID && row.Place == place && row.Claim != "" && row.Commit != "" && row.Session != "" {
+			return record.OwnerImplementationReport{Task: task.ID, Claim: row.Claim, Session: row.Session, Head: row.Commit}
+		}
+	}
+	return record.OwnerImplementationReport{}
 }
 
 func attesterWork(step workflow.LineStep) bool {

@@ -352,7 +352,9 @@ func (e *Engine) startStep(ctx context.Context, tx pgx.Tx, s *TaskScope, step st
 		return err
 	}
 	head := headOf(pull.row)
-	if pull.legacy {
+	if pull.pinned {
+		head = pull.head
+	} else if pull.legacy {
 		if head, err = e.taskHead(ctx, tx, s.taskID); err != nil {
 			return err
 		}
@@ -447,6 +449,12 @@ func (e *Engine) endRun(ctx context.Context, tx pgx.Tx, run record.Run, end Step
 			return false, err
 		}
 		endCommit = head
+		if run.Role == claim.RoleArchitect && plan.Type(run.Kept.Type) == plan.TypeImplementation {
+			endCommit, err = e.ownerImplementationEnd(ctx, tx, run, endCommit)
+			if err != nil {
+				return false, err
+			}
+		}
 	}
 	ended, ok, err := e.store.EndRun(ctx, tx, run.Ref, endCommit)
 	if err != nil || !ok {
@@ -467,7 +475,7 @@ func (e *Engine) endRun(ctx context.Context, tx pgx.Tx, run record.Run, end Step
 	if read.Session != "" {
 		write.Session = new(read.Session)
 	}
-	if ended.Role == claim.RoleArchitect && plan.Type(ended.Kept.Type) == plan.TypeImplementation && end.Commit != "" && end.Report != "" {
+	if ended.Role == claim.RoleArchitect && plan.Type(ended.Kept.Type) == plan.TypeImplementation && endCommit != "" {
 		session := ended.OwnerTold.Session
 		if session == "" {
 			session = read.Session

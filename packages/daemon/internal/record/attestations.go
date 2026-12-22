@@ -21,8 +21,16 @@ func AttestingStep(step PlanStep) bool {
 
 // MayReplaceAttester includes owner-authored test and review work before it is
 // delegated. The owner's acceptance is never delegated.
-func MayReplaceAttester(step PlanStep) bool {
-	return step.AgentKey != "" && step.IndependentAgent == "" && attestingRole(step)
+func (p *StoredPlan) MayReplaceAttester(step PlanStep) bool {
+	if p == nil || !p.TaskAttestations || step.AgentKey == "" || step.IndependentAgent != "" || !attestingRole(step) {
+		return false
+	}
+	if step.PlanAgent().Owner() {
+		// The owner cannot supply an independent pass, but the tester or
+		// reviewer assigned in its place must attest the same target.
+		return len(p.attestedImplementationWork(step.Task, step.Position)) != 0
+	}
+	return len(p.AttestedInputs(step.Task, step.Position)) != 0
 }
 
 func attestingRole(step PlanStep) bool {
@@ -82,6 +90,10 @@ func (p *StoredPlan) AttestedInputs(task string, position int) []string {
 	if !ok || !AttestingStep(step) {
 		return nil
 	}
+	return p.attestedImplementationWork(task, position)
+}
+
+func (p *StoredPlan) attestedImplementationWork(task string, position int) []string {
 	if p.Implements(task) {
 		if last, _ := StepOfPlace(p.Steps[task], TaskPlace{Kind: PlaceRetro}); position < last.Position {
 			return nil

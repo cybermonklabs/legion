@@ -164,20 +164,28 @@ func (l line) lineSteps(project, issue string) ([]workflow.LineStep, error) {
 		tp := l.taskPlace(p)
 		role := l.role(p)
 		step, found := record.StepOfPlace(l.steps, tp)
-		token, err := record.StepRunClaim(project, issue, role, step, found && l.planned)
+		read, err := projectLineStep(project, issue, workflow.Phase(l.phases[i]), role, step, tp.Kind == record.PlaceStep && found, found && l.planned)
 		if err != nil {
 			return nil, err
-		}
-		agent, claimAgent := record.PlaceAgents(step, found && l.planned, role)
-		read := workflow.LineStep{Phase: workflow.Phase(l.phases[i]), Role: string(role), Claim: string(token),
-			Agent: string(agent), ClaimAgent: string(claimAgent),
-			Implements: tp.Kind == record.PlaceStep && step.Type == plan.TypeImplementation}
-		if tp.Kind == record.PlaceStep && found {
-			read.Attests, read.Type, read.Owner = record.AttestingStep(step), string(step.Type), step.PlanAgent().Owner()
 		}
 		steps[i] = read
 	}
 	return steps, nil
+}
+
+func projectLineStep(project, issue string, at workflow.Phase, role claim.Role, step record.PlanStep, isStep, planned bool) (workflow.LineStep, error) {
+	token, err := record.StepRunClaim(project, issue, role, step, planned)
+	if err != nil {
+		return workflow.LineStep{}, err
+	}
+	agent, claimAgent := record.PlaceAgents(step, planned, role)
+	read := workflow.LineStep{Phase: at, Role: string(role), Claim: string(token),
+		Agent: string(agent), ClaimAgent: string(claimAgent)}
+	if isStep {
+		read.Implements = step.Type == plan.TypeImplementation
+		read.Attests, read.Type, read.Owner = record.AttestingStep(step), string(step.Type), step.PlanAgent().Owner()
+	}
+	return read, nil
 }
 
 // state is where l's task stands as the core reads it. A task held for its children before its

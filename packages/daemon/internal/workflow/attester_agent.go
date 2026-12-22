@@ -17,41 +17,87 @@ import (
 
 // PrepareIndependentAttester applies a replacement only for a step the core is about to start.
 // A proposed start may belong to the architect, but its place identifies the work role.
-func (e *Engine) PrepareIndependentAttester(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, place record.TaskPlace, completing record.OwnerImplementationReport) (record.PlanStep, error) {
+func (e *Engine) PrepareIndependentAttester(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, place record.TaskPlace,
+	fromWait, enters bool, completing record.OwnerImplementationReport,
+) (record.PlanStep, error) {
 	s, err := e.scopeOf(ctx, tx, issue, task)
 	if err != nil {
 		return record.PlanStep{}, err
 	}
 	step, ok := s.walk.stepAt(place)
-	if !ok || !record.MayReplaceAttester(step) {
+	if !ok || !s.plan.MayReplaceAttester(step) {
 		return record.PlanStep{}, nil
 	}
-	pull := taskPull{}
-	if s.run != (record.StepRef{}) {
-		pr, err := e.scopePullRequestRow(ctx, tx, s)
-		if err != nil {
-			return record.PlanStep{}, err
-		}
-		pull = decidedPull(pr)
+	runs, err := factRunsOf(ctx)
+	if err != nil {
+		return record.PlanStep{}, err
 	}
-	pull, err = e.startPull(ctx, tx, s, pull)
+	pull, err := e.attesterStartPull(ctx, tx, s, fromWait, enters)
 	if err != nil {
 		return record.PlanStep{}, err
 	}
 	s.walk.Place = place
-	if err := e.assignIndependentAttester(ctx, tx, &s, pull, completing); err != nil {
+	if err := e.assignIndependentAttester(ctx, tx, &s, &pull, completing); err != nil {
 		return record.PlanStep{}, err
 	}
+	if runs.attesterPulls == nil {
+		runs.attesterPulls = make(map[attesterPullAt]taskPull)
+	}
+	runs.attesterPulls[attesterPullAt{s.taskID, place}] = pull
 	selected, _ := s.walk.stepAt(place)
 	return selected, nil
 }
 
-func (e *Engine) assignIndependentAttester(ctx context.Context, tx pgx.Tx, s *TaskScope, pull taskPull, completing record.OwnerImplementationReport) error {
-	if s.plan == nil || !s.plan.TaskAttestations || s.walk.Place.Kind != record.PlaceStep {
+type attesterPullAt struct {
+	task  record.TaskID
+	place record.TaskPlace
+}
+
+// The carrier must use the same row and head that we checked. In particular,
+// an agent wait keeps its selected pull request, not the new top-ranked row.
+func (e *Engine) attesterStartPull(ctx context.Context, tx pgx.Tx, s TaskScope, fromWait, enters bool) (taskPull, error) {
+	var pull taskPull
+	var err error
+	switch h, handed := ctx.Value(givenStartKey{}).(handOff); {
+	case handed && h.issue == s.issue.Key && h.task == s.walk.Task:
+		pull = h.pull
+	case fromWait:
+		task, _ := s.plan.TaskOf(s.walk.Task)
+		pull, err = e.waitedPull(ctx, tx, s, task.WaitedStart)
+	case enters && s.run != (record.StepRef{}):
+		var pr *record.PullRequest
+		pr, err = e.scopePullRequestRow(ctx, tx, s)
+		pull = startPullFrom(s, pr)
+	default:
+		pull, err = e.startPull(ctx, tx, s, taskPull{})
+	}
+	if err != nil {
+		return taskPull{}, err
+	}
+	return e.resolvedFirst(ctx, tx, s, pull)
+}
+
+func preparedAttesterPull(ctx context.Context, s TaskScope) (taskPull, bool) {
+	runs, err := factRunsOf(ctx)
+	if err != nil {
+		return taskPull{}, false
+	}
+	pull, ok := runs.attesterPulls[attesterPullAt{s.taskID, s.walk.Place}]
+	return pull, ok
+}
+
+func forgetAttesterPull(ctx context.Context, s TaskScope) {
+	if runs, err := factRunsOf(ctx); err == nil {
+		delete(runs.attesterPulls, attesterPullAt{s.taskID, s.walk.Place})
+	}
+}
+
+func (e *Engine) assignIndependentAttester(ctx context.Context, tx pgx.Tx, s *TaskScope, pull *taskPull, completing record.OwnerImplementationReport) error {
+	if s.walk.Place.Kind != record.PlaceStep {
 		return nil
 	}
 	step, ok := s.walk.stepAt(s.walk.Place)
-	if !ok || !record.MayReplaceAttester(step) {
+	if !ok || !s.plan.MayReplaceAttester(step) {
 		return nil
 	}
 	issue := s.issue
@@ -74,6 +120,7 @@ func (e *Engine) assignIndependentAttester(ctx context.Context, tx pgx.Tx, s *Ta
 		if err != nil || len(ownerRuns) == 0 && len(roles) == 0 {
 			return err
 		}
+		s.plan.ExcludeCurrentOwnerInputs(ownerRuns)
 	}
 	head := headOf(pull.row)
 	if head == "" && pull.legacy {
@@ -82,24 +129,35 @@ func (e *Engine) assignIndependentAttester(ctx context.Context, tx pgx.Tx, s *Ta
 			return err
 		}
 	}
-	if head == "" {
+	if head == "" && pull.row == nil {
 		task, _ := s.plan.TaskOf(s.walk.Task)
-		head = task.JoinedHead
+		if completing.Task == task.Task {
+			head = completing.Head
+		}
+		if head == "" {
+			head = task.PassedHead
+		}
+		if head == "" && !s.plan.Implements(task.Task) {
+			head = task.JoinedHead
+		}
 	}
-	var heads []string
-	if head != "" {
-		heads = []string{head}
-	} else {
-		// An integration step may start before its agent joins the branches.
-		// Its brief pins these inputs, not a daemon-created merge commit.
-		inputs, ready := s.plan.JoinInputs(step.Task)
-		if !ready || pull.row != nil {
-			return fmt.Errorf("read authors of %s task %s step %d: no recorded implementation head", issue.Key, step.Task, step.Position)
-		}
-		heads = slices.Compact(slices.Sorted(maps.Values(inputs)))
-		if len(heads) == 0 {
-			return nil
-		}
+	pull.head, pull.pinned = head, true
+	history := record.AttesterHistory{DefaultBranch: issue.DefaultBranch, Session: session, Roles: roles, OwnerRuns: ownerRuns}
+	if inputs, ready := s.plan.JoinInputs(step.Task); ready {
+		history.Inputs = slices.Compact(slices.Sorted(maps.Values(inputs)))
+	}
+	switch {
+	case head != "":
+		history.Heads = []string{head}
+	case pull.row == nil && !s.plan.Implements(step.Task):
+		// The first integration step is told these inputs rather than a head
+		// for a join that its agent has not made yet.
+		history.Heads, history.Inputs = history.Inputs, nil
+	}
+	if len(history.Heads) == 0 {
+		// This session did implementation work, but the start has no head
+		// we can clear. A fresh agent can still take the step.
+		return e.reserveAttester(ctx, tx, s, step)
 	}
 	repo, err := issue.Repository()
 	if err != nil {
@@ -108,21 +166,27 @@ func (e *Engine) assignIndependentAttester(ctx context.Context, tx pgx.Tx, s *Ta
 	if e.cfg.CompareAttesterHistory == nil {
 		return fmt.Errorf("read authors of %s task %s: GitHub comparison is unavailable", issue.Key, step.Task)
 	}
-	base := issue.DefaultBranch
+	history.Base, err = s.plan.BaseOf(issue, step.Task)
+	if err != nil {
+		return err
+	}
 	if pull.row != nil && pull.row.Repo != "" && !strings.EqualFold(repo.String(), pull.row.Repo) {
 		repo, err = ghrepo.Parse("the pull request the attester reads", pull.row.Repo)
 		if err != nil {
 			return err
 		}
-		if pull.row.Base != "" {
-			base = pull.row.Base
-		}
+		history.DefaultBranch = ""
+	}
+	if pull.row != nil && pull.row.Base != "" {
+		history.Base = pull.row.Base
 	}
 	var proof strings.Builder
-	for _, role := range roles {
-		proof.WriteString(role)
+	for _, word := range slices.Concat(history.Heads, history.Inputs, roles) {
+		proof.WriteString(word)
 		proof.WriteByte(0)
 	}
+	// Separate the lists: an input must not alias a head or a role.
+	fmt.Fprintf(&proof, "%d:%d\x00%s\x00", len(history.Heads), len(history.Inputs), history.DefaultBranch)
 	for _, run := range ownerRuns {
 		proof.WriteString(run.Head)
 		for _, base := range run.Bases {
@@ -131,24 +195,28 @@ func (e *Engine) assignIndependentAttester(ctx context.Context, tx pgx.Tx, s *Ta
 		}
 		proof.WriteByte(0)
 	}
-	proofKey := proof.String()
-	for _, head := range heads {
-		matches, err := intake.CompareBeforeFact(ctx, repo.String(), base, head, session, proofKey, func(ctx context.Context) (bool, error) {
-			return e.cfg.CompareAttesterHistory(ctx, repo, base, head, session, roles, ownerRuns)
-		})
-		if err != nil {
-			return err
+	matches, err := intake.CompareBeforeFact(ctx, repo.String(), history.Base, history.Heads[0], session, proof.String(), func(ctx context.Context) (bool, error) {
+		matches, err := e.cfg.CompareAttesterHistory(ctx, repo, history)
+		if err == nil || ctx.Err() != nil {
+			return matches, err
 		}
-		if matches {
-			name, err := e.store.ReserveIndependentAttester(ctx, tx, step)
-			if err != nil {
-				return err
-			}
-			s.walk.Steps = slices.Clone(s.walk.Steps)
-			s.walk.Steps[step.Position-1].IndependentAgent = name
-			return nil
-		}
+		e.log.WarnContext(ctx, "workflow: commit authorship was unreadable; an independent agent will attest",
+			"issue", issue.Key, "task", step.Task, "head", history.Heads[0], "error", err)
+		return true, nil
+	})
+	if err != nil || !matches {
+		return err
 	}
+	return e.reserveAttester(ctx, tx, s, step)
+}
+
+func (e *Engine) reserveAttester(ctx context.Context, tx pgx.Tx, s *TaskScope, step record.PlanStep) error {
+	name, err := e.store.ReserveIndependentAttester(ctx, tx, step)
+	if err != nil {
+		return err
+	}
+	s.walk.Steps = slices.Clone(s.walk.Steps)
+	s.walk.Steps[step.Position-1].IndependentAgent = name
 	return nil
 }
 
@@ -164,7 +232,7 @@ func (e *Engine) ownerImplementationBases(ctx context.Context, s TaskScope, head
 		return []string{task.JoinedHead}, nil
 	}
 	if e.cfg.ReadOwnerImplementationBase == nil {
-		return nil, nil
+		return nil, fmt.Errorf("read implementation base of %s task %s: repository reader is unavailable", s.issue.Key, task.Task)
 	}
 	repo, err := s.issue.Repository()
 	if err != nil {
@@ -186,4 +254,45 @@ func (e *Engine) ownerImplementationBases(ctx context.Context, s TaskScope, head
 		}
 	}
 	return bases, nil
+}
+
+// A stopped owner can push before the pull request webhook or before opening
+// a pull request. Keep the branch head of that run before the next run adopts it.
+func (e *Engine) ownerImplementationEnd(ctx context.Context, tx pgx.Tx, run record.Run, known string) (string, error) {
+	ref := run.Ref
+	stored, err := e.store.Plan(ctx, tx, ref.Issue(), ref.Generation())
+	if err != nil || stored == nil || !stored.TaskAttestations {
+		return known, err
+	}
+	task, ok := stored.TaskOf(ref.Task().String())
+	if !ok {
+		return known, nil
+	}
+	issue, err := e.store.Issue(ctx, tx, ref.Issue())
+	if err != nil || issue == nil {
+		return known, err
+	}
+	if e.cfg.ReadOwnerImplementationBase == nil {
+		return "", fmt.Errorf("read implementation end of %s task %s: repository reader is unavailable", issue.Key, task.Task)
+	}
+	repo, err := issue.Repository()
+	if err != nil {
+		return "", err
+	}
+	branch := task.BranchOf(issue.Key)
+	head, err := intake.OwnerBaseBeforeFact(ctx, repo.String(), branch, "", func(ctx context.Context) (string, error) {
+		head, err := e.cfg.ReadOwnerImplementationBase(ctx, repo, branch, "")
+		if err != nil && ctx.Err() != nil {
+			return "", err
+		}
+		if err != nil {
+			e.log.WarnContext(ctx, "workflow: could not refresh the branch head of a stopped owner implementation",
+				"issue", issue.Key, "task", task.Task, "branch", branch, "error", err)
+		}
+		return head, nil
+	})
+	if head == "" {
+		head = known
+	}
+	return head, err
 }

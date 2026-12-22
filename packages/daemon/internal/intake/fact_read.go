@@ -4,6 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 type factReadsKey struct{}
@@ -20,7 +25,14 @@ type ownerBranch struct {
 	repo, branch, fallback string
 }
 
-type factReads map[any]any
+// Each replay must discover a new read. Bound how long one bad or continually
+// changing fact can keep the caller's fact turn before returning a retry.
+const maxFactReadReplays = 64
+
+type factReads struct {
+	values  map[any]any
+	replays int
+}
 
 type deferredFactRead struct {
 	request any
@@ -52,7 +64,7 @@ func readForFact[T any](ctx context.Context, request any, word string, read func
 	if !ok {
 		return zero, fmt.Errorf("%s: requires an outer fact", word)
 	}
-	if candidate, ok := (*reads)[request]; ok {
+	if candidate, ok := reads.values[request]; ok {
 		return candidate.(T), nil
 	}
 	return zero, &deferredFactRead{request: request, word: word, read: func(ctx context.Context) (any, error) {
@@ -73,18 +85,38 @@ func WithCommitComparisons(ctx context.Context, apply func(context.Context) erro
 	}
 }
 
+// TransactSettling runs a standalone fact-like transaction. A deferred read
+// rolls it back before the read and repeats write against a fresh transaction.
+func TransactSettling(ctx context.Context, pool *store.Pool, handlers []Handler,
+	write func(context.Context, pgx.Tx, func(context.Context, pgx.Tx) error) error,
+) error {
+	return WithCommitComparisons(ctx, func(ctx context.Context) error {
+		return store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
+			ctx, settle := OpenSettlers(ctx, handlers...)
+			if err := SerializeFacts(ctx, tx); err != nil {
+				return fmt.Errorf("serialize with every fact: %w", err)
+			}
+			return write(ctx, tx, settle)
+		})
+	})
+}
+
 func (r *factReads) resolve(ctx context.Context, err error) (bool, error) {
 	var lookup *deferredFactRead
 	if !errors.As(err, &lookup) {
 		return false, err
 	}
+	if r.replays == maxFactReadReplays {
+		return false, fmt.Errorf("fact exceeded %d read replays: %w", maxFactReadReplays, lookup)
+	}
+	r.replays++
 	value, readErr := lookup.read(ctx)
 	if readErr != nil {
 		return false, fmt.Errorf("%s: %w", lookup, readErr)
 	}
-	if *r == nil {
-		*r = make(factReads)
+	if r.values == nil {
+		r.values = make(map[any]any)
 	}
-	(*r)[lookup.request] = value
+	r.values[lookup.request] = value
 	return true, nil
 }

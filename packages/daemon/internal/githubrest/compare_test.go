@@ -35,8 +35,8 @@ func TestComparedCommitReadsPastTheFirstPage(t *testing.T) {
 				}
 			}))
 			t.Cleanup(server.Close)
-			matched, err := (Client{API: server.URL}).AnyComparedCommit(t.Context(), "base", "head", func(_ string, msg string) bool {
-				return msg == "authored"
+			matched, err := (Client{API: server.URL}).AnyComparedCommit(t.Context(), "base", "head", func(_ string, msg string) (bool, error) {
+				return msg == "authored", nil
 			})
 			if matched != tc.match || (err != nil) != tc.fails {
 				t.Fatalf("comparison = match %t, error %v; want match %t, error %t", matched, err, tc.match, tc.fails)

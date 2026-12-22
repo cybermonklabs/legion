@@ -5,8 +5,10 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -41,6 +43,103 @@ func TestArchitectTrailerCountsOnlyInsideTheOwnersImplementationRun(t *testing.T
 			got, err := anyImplementationCommit(t.Context(), github, tc.base, tc.head, tc.session, []string{"implementer"}, runs)
 			if err != nil || got != tc.want {
 				t.Fatalf("qualified author = %t, error %v; want %t", got, err, tc.want)
+			}
+		})
+	}
+	t.Run("an input advances after the owner starts", func(t *testing.T) {
+		stored := record.StoredPlan{
+			Tasks: []record.PlanTask{
+				{Task: "input", State: record.TaskDone, PassedHead: implemented},
+				{Task: "owner-work", Needs: []string{"input"}},
+			},
+			Steps: map[string][]record.PlanStep{
+				"input": {{Task: "input", Role: "implementer", Type: stepplan.TypeImplementation}},
+			},
+		}
+		runs := []record.OwnerImplementationRange{{Task: "owner-work", Bases: []string{before}, Head: implemented}}
+		matched, err := anyImplementationCommit(t.Context(), github, main, implemented, "owner-session", nil, runs)
+		if err != nil || !matched {
+			t.Fatalf("control without the newer input matched=%t, %v; want match", matched, err)
+		}
+		stored.ExcludeCurrentOwnerInputs(runs)
+		matched, err = anyImplementationCommit(t.Context(), github, main, implemented, "owner-session", nil, runs)
+		if err != nil || matched {
+			t.Fatalf("the commit from a newer input matched=%t, %v; want no match", matched, err)
+		}
+	})
+}
+
+func TestAttesterHistoryUsesGitTrailerRules(t *testing.T) {
+	t.Parallel()
+	repo := githubtest.GitRepository(t, "acme", "widgets", "main")
+	base := repo.Head(t, "main")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !repo.Handler(w, r) {
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	github := githubrest.Client{Token: "fixture", API: server.URL + "/repos/acme/widgets"}
+	for _, tc := range []struct {
+		name, message string
+		want          bool
+	}{
+		{"Git accepts a mixed trailer paragraph",
+			"Implement\n\nOmp-Session: named\nOne plain line\nLegion-Role: builder\nSigned-off-by: A <a@example.test>", true},
+		{"attribution quoted only in the body",
+			"Document the footer\n\nOmp-Session: named\nLegion-Role: builder\n\nThose are examples.", false},
+		{"a later amend preserves the original implementation attribution",
+			"Implement\n\nOmp-Session: named\nLegion-Role: builder\nOmp-Session: other\nLegion-Role: reviewer", true},
+		{"role belongs to the preceding session",
+			"Implement\n\nOmp-Session: named\nOmp-Session: other\nLegion-Role: builder", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Compare only this commit. A match found by the first case must
+			// not leak into the body-only control.
+			head := repo.Commit(t, "work", map[string]string{"file": tc.name}, tc.message)
+			got, err := anyImplementationCommit(t.Context(), github, base, head, "named", []string{"builder"}, nil)
+			base = head
+			if err != nil || got != tc.want {
+				t.Fatalf("Git history author = %t, error %v; want %t", got, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestAttesterReadsItsOwnBaseAndOnlyInputsThatItsHeadHolds(t *testing.T) {
+	t.Parallel()
+	repo := githubtest.GitRepository(t, "acme", "widgets", "main")
+	main := repo.Head(t, "main")
+	const trailers = "\n\nOmp-Session: named\nLegion-Role: implementer"
+	needed := repo.Commit(t, "task-base", map[string]string{"a.txt": "input work"}, "Implement input"+trailers)
+	own := repo.Commit(t, "task-base", map[string]string{"b.txt": "attested task work"}, "Implement B")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !repo.Handler(w, r) {
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	github := githubrest.Client{Token: "fixture", API: server.URL + "/repos/acme/widgets"}
+	repository, err := ghrepo.Parse("test repository", "acme/widgets")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, base, head string
+		inputs           []string
+		want             bool
+	}{
+		{"the work below the task base is not part of the task's own diff", "task-base", own, nil, false},
+		{"an included needed head counts even below that base", "task-base", own, []string{needed}, true},
+		{"a need not yet included does not count", "task-base", main, []string{needed}, false},
+		{"a missing base falls back to this repository's default branch", "deleted-base", own, nil, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := compareHistory(t.Context(), github, repository, record.AttesterHistory{
+				Base: tc.base, DefaultBranch: "main", Session: "named", Heads: []string{tc.head}, Inputs: tc.inputs, Roles: []string{"implementer"},
+			})
+			if err != nil || got != tc.want {
+				t.Fatalf("comparison with %s at %s matched=%t, %v; want %t", tc.base, tc.head, got, err, tc.want)
 			}
 		})
 	}

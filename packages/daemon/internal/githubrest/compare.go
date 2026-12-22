@@ -29,7 +29,7 @@ func (c Client) Compare(ctx context.Context, base, head string) (Comparison, err
 
 // AnyComparedCommit reads the commits in base..head, stopping at the first
 // message match. Callers pin both revisions before reading pages.
-func (c Client) AnyComparedCommit(ctx context.Context, base, head string, match func(sha, message string) bool) (bool, error) {
+func (c Client) AnyComparedCommit(ctx context.Context, base, head string, match func(sha, message string) (bool, error)) (bool, error) {
 	const perPage = 100
 	path := "/compare/" + RefPath(base) + "..." + RefPath(head) + "?per_page=100&page="
 	read, total := 0, 0
@@ -56,8 +56,8 @@ func (c Client) AnyComparedCommit(ctx context.Context, base, head string, match 
 			if commit.SHA == "" || commit.Commit.Message == nil {
 				return false, fmt.Errorf("comparison of %s and %s has a commit without its SHA or message", base, head)
 			}
-			if match(commit.SHA, *commit.Commit.Message) {
-				return true, nil
+			if matched, err := match(commit.SHA, *commit.Commit.Message); matched || err != nil {
+				return matched, err
 			}
 		}
 		read += len(result.Commits)

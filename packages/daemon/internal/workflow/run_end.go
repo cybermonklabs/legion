@@ -74,6 +74,7 @@ type factRuns struct {
 	parentChanged bool
 	endedRuns     map[string]bool
 	slotStarts    []string
+	attesterPulls map[attesterPullAt]taskPull
 }
 
 // afterStart is a part of a move of issue that reads the start the move made (afterStarts).

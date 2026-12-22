@@ -31,7 +31,7 @@ type Engine interface {
 	// transaction (Events: settle, agent_available, settle_start, await_agent), which the runner
 	// stores beside its runner time.
 	Now() time.Time
-	PrepareIndependentAttester(context.Context, pgx.Tx, record.Issue, string, record.TaskPlace, record.OwnerImplementationReport) (record.PlanStep, error)
+	PrepareIndependentAttester(context.Context, pgx.Tx, record.Issue, string, record.TaskPlace, bool, bool, record.OwnerImplementationReport) (record.PlanStep, error)
 	// StartStep starts role's step of task as a move's start does, its task composed by the engine
 	// from where the work stands, handoff, the row of the report the step follows, and reason; the
 	// start names owed, the owe_task effect it carries out, or the start obligation of an await_agent,

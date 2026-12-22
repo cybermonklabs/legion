@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -313,6 +315,56 @@ func TestAttesterGetsItsOwnSessionWhenItsKeyAuthoredTheInput(t *testing.T) {
 	}
 }
 
+// Case 3 of Verification v-attest: C reads two integration tasks and must
+// not reuse the key of A's implementer to review the inherited change.
+func TestAttestationExampleGivesCAnIndependentReviewer(t *testing.T) {
+	t.Parallel()
+	r := newTasksRig(t, false)
+	p := tasksPlan{order: []string{"a", "b", "t", "r", "c", "d"},
+		needs: map[string][]string{"t": {"a", "b"}, "r": {"a", "b"}, "c": {"t", "r"}, "d": {"a"}},
+		steps: map[string]string{"a": "implementer:k", "b": "implementer", "t": "tester", "r": "reviewer",
+			"c": "implementer reviewer:k acceptance:owner", "d": "implementer reviewer acceptance:owner"}}
+	text := r.planText(p)
+	for _, name := range []string{"t", "r"} {
+		prefix := ":::plan_task{#" + name + " "
+		text = strings.Replace(text, prefix, prefix+`attests="a b" `, 1)
+	}
+	artifact := r.document("plan.md", text)
+	if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
+		t.Fatalf("register the explicit attestation plan: %d %s", status, body)
+	}
+	r.openGate(phase.Implementing)
+	r.changesAsked["c"] = 1
+	r.walkOn(func() bool { return r.took("c", phase.Reviewing) == 1 })
+	author := r.stepOf("a", phase.Implementing, 1)
+	first := r.stepOf("c", phase.Reviewing, 1)
+	if !r.ancestor(r.lasts["a"], r.lasts["c"]) || !r.ancestor(r.lasts["b"], r.lasts["c"]) {
+		t.Fatalf("C's review does not contain the implementation heads of A and B: %v", r.lasts)
+	}
+	if first.session == author.session || first.token == author.token {
+		t.Fatalf("C reused the agent that implemented A: %s in %s", first.token, first.session)
+	}
+	if got := lastLaunch(t, r.rt, first.token).Role; got != claim.RoleReviewer {
+		t.Fatalf("the independent agent for C launched as %s, want reviewer", got)
+	}
+	r.walkOn(func() bool { return r.took("c", phase.Reviewing) == 2 })
+	second := r.stepOf("c", phase.Reviewing, 2)
+	if first.token != second.token || first.session != second.session {
+		t.Fatalf("C's second review used %s in %s, want %s in %s", second.token, second.session, first.token, first.session)
+	}
+	r.waitSteps("C's passed review by its independent reviewer", func(read stepRecordsRead) error {
+		for _, task := range read.Tasks {
+			for _, step := range task.Steps {
+				if task.Task == "c" && step.Role == string(claim.RoleReviewer) && step.Result == "passed" &&
+					step.Agent == string(first.token) && step.Session == first.session {
+					return nil
+				}
+			}
+		}
+		return fmt.Errorf("C has no passed review from %s in %s", first.token, first.session)
+	})
+}
+
 func TestIndependentAttesterStartsWhileTheOriginalAgentIsBusy(t *testing.T) {
 	t.Parallel()
 	r := newTasksRig(t, false)
@@ -336,6 +388,188 @@ func TestIndependentAttesterStartsWhileTheOriginalAgentIsBusy(t *testing.T) {
 	}
 	if rows := r.taskRows(); !rows["x"].open || rows["d"].wait != record.StepWaitNone {
 		t.Fatalf("D did not start alongside X: %v", rows)
+	}
+}
+
+func TestAttesterChecksThePullRequestItsWaitKept(t *testing.T) {
+	t.Parallel()
+	r := newTasksRig(t, false)
+	r.giveTasksPlan(tasksPlan{order: []string{"a", "d", "x", "e"},
+		needs: map[string][]string{"x": {"a"}, "e": {"d", "x"}},
+		steps: map[string]string{"a": "implementer:k reviewer", "d": "implementer reviewer:k",
+			"x": "implementer:k reviewer", "e": "implementer reviewer acceptance:owner"}})
+	r.openGate(phase.Implementing)
+	first := r.takeStarts("a", "d")
+	a, d := first["a"], first["d"]
+	implementation, _ := taskStepOf(a.prompt)
+	r.workStep(a.agent, implementation)
+	r.walkOn(func() bool { return r.took("a", phase.Reviewing) == 1 })
+	x := r.takeStarts("x")["x"]
+	if x.agent.session != a.agent.session {
+		t.Fatalf("X must keep A's keyed agent busy: X=%s, A=%s", x.agent.session, a.agent.session)
+	}
+	implementation, _ = taskStepOf(d.prompt)
+	r.implement(d.agent, implementation)
+	pr := r.openPullOf(implementation.branch)
+	var kept int
+	var known bool
+	pool := r.st.Pool()
+	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "D's review waiting on its saved pull request", func() bool {
+		err := pool.QueryRow(t.Context(), `select start_pull_known, start_pull_number from plan_tasks
+			where issue = $1 and task = 'd' and step_wait = $2`, r.key, record.StepWaitAgent).Scan(&known, &kept)
+		return err == nil && known
+	})
+	if pr == 0 || kept != pr || r.ancestor(r.lasts["a"], r.lasts["d"]) {
+		t.Fatalf("the wait must keep D's unrelated pull request: open=%d, kept=%d, heads=%v", pr, kept, r.lasts)
+	}
+	r.repo.Commit(t, "attester-test-base", map[string]string{"scratch.txt": "alternate base"}, "Create the alternate base")
+	tx, err := pool.BeginTx(t.Context(), pgx.TxOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+	store := record.NewStore()
+	earlier, err := store.PullRequestByNumber(t.Context(), tx, liveRepo, kept)
+	if err != nil || earlier == nil {
+		t.Fatalf("read original pull request %d: %v, %v", kept, earlier, err)
+	}
+	replacement := *earlier
+	replacement.Number, replacement.HeadSHA = 9999, r.lasts["a"]
+	earlier.Base = "attester-test-base"
+	if err := store.PutPullRequest(t.Context(), tx, *earlier); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.PutPullRequest(t.Context(), tx, replacement); err != nil {
+		t.Fatal(err)
+	}
+	issue, err := store.Issue(t.Context(), tx, r.key)
+	if err != nil || issue == nil {
+		t.Fatalf("read the waiting issue: %v, %v", issue, err)
+	}
+	stored, err := store.Plan(t.Context(), tx, r.key, issue.Generation)
+	if err != nil || stored == nil {
+		t.Fatalf("read the waiting plan: %v", err)
+	}
+	task, _ := stored.TaskOf("d")
+	ranked, err := store.PullRequestRowOfTask(t.Context(), tx, task.ID)
+	if err != nil || ranked == nil || ranked.Number != replacement.Number {
+		t.Fatalf("control: ranking does not select replacement #%d, got %+v, %v", replacement.Number, ranked, err)
+	}
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	implementation, _ = taskStepOf(x.prompt)
+	r.implement(x.agent, implementation)
+	var claimOfReview claim.Token
+	var given int
+	var startedAt string
+	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "D's released review", func() bool {
+		err := pool.QueryRow(t.Context(), `select claim, given_pull_number, start_commit from step_starts
+			where issue = $1 and task = 'd' and kind = 'step' and place = 2 and run = 'open'`, r.key).Scan(&claimOfReview, &given, &startedAt)
+		return err == nil
+	})
+	if given != kept || startedAt != r.lasts["d"] || claimOfReview != a.agent.token {
+		t.Fatalf("D review starts on #%d at %s with %s; want saved #%d at %s with %s, not now-ranked #%d at %s",
+			given, startedAt, claimOfReview, kept, r.lasts["d"], a.agent.token, replacement.Number, replacement.HeadSHA)
+	}
+}
+
+func TestTestStepCannotReuseItsOwnTasksImplementationSession(t *testing.T) {
+	t.Parallel()
+	r := newTasksRig(t, false)
+	r.giveTasksPlan(tasksPlan{order: []string{"a"}, steps: map[string]string{
+		"a": "implementer:k tester:k reviewer acceptance:owner",
+	}})
+	r.openGate(phase.Implementing)
+	builder, work := r.nextStep("A's keyed implementation")
+	r.implement(builder, work)
+	tester, tested := r.nextStep("A's independent test")
+	if tested.task != "a" || tested.phase != string(phase.Testing) || tester.session == builder.session {
+		t.Fatalf("A's implementation session %s got tester %s on %+v; want a different session testing A", builder.session, tester.session, tested)
+	}
+}
+
+func TestUnreadableHistoryDoesNotBlockAnIndependentTest(t *testing.T) {
+	t.Parallel()
+	r := newTasksRig(t, false)
+	r.giveTasksPlan(tasksPlan{order: []string{"a"}, steps: map[string]string{
+		"a": "implementer:k tester:k reviewer acceptance:owner",
+	}})
+	r.openGate(phase.Implementing)
+	builder, work := r.nextStep("A's keyed implementation")
+	r.githubMu.Lock()
+	r.attesterHistoryUnavailable = true
+	r.githubMu.Unlock()
+	r.implement(builder, work)
+	tester, tested := r.nextStep("A's test despite the failed Git history read")
+	if tested.task != "a" || tested.phase != string(phase.Testing) || tester.session == builder.session {
+		t.Fatalf("unreadable history gave %s the work %+v; want A's independent tester", tester.session, tested)
+	}
+}
+
+func TestKeyedReviewOfTheSameTaskAfterALatePullRequestUsesAnIndependentAgent(t *testing.T) {
+	t.Parallel()
+	r := newTasksRig(t, false)
+	r.giveTasksPlan(tasksPlan{order: []string{"a"}, steps: map[string]string{
+		"a": "implementer:k tester reviewer:k acceptance:owner",
+	}})
+	r.openGate(phase.Implementing)
+	builder, work := r.nextStep("A's keyed implementation")
+	head := r.repo.Commit(t, work.branch, map[string]string{"a.txt": "implementation A\n"},
+		"Implement A\n\nOmp-Session: "+builder.session+"\nLegion-Role: implementer")
+	req := api.HandoffCompleteRequest{Summary: "implemented A before opening its pull request", Commit: head, Report: r.report(builder.session, "implement")}
+	if status, body := r.complete(builder, req); status != http.StatusOK {
+		t.Fatalf("the completion before the pull request opened = %d %s, want 200", status, body)
+	}
+	builder.endTurn()
+	var open bool
+	if err := r.st.Pool().QueryRow(t.Context(), `select run = 'open' from step_starts
+		where issue = $1 and task = 'a' and kind = 'step' and place = 1`, r.key).Scan(&open); err != nil || !open {
+		t.Fatalf("the completion did not need its pull request: open=%t, %v", open, err)
+	}
+	r.hub("a", http.MethodPost, "/repos/"+liveRepo+"/pulls", map[string]string{
+		"title": r.key + ": a", "head": work.branch, "base": "main", "body": "Dispatch: " + r.key,
+	}, http.StatusCreated, nil)
+	tester, tested := r.nextStep("A's test after its pull request opens")
+	r.test(tester, tested)
+	reviewer, read := r.nextStep("A's independent review after its pull request opens")
+	if read.task != "a" || read.phase != string(phase.Reviewing) || reviewer.session == builder.session {
+		t.Fatalf("A's implementation session %s got reviewer %s on %+v; want a different session reviewing A", builder.session, reviewer.session, read)
+	}
+}
+
+func TestAnOwnersOwnTestGetsAnIndependentAgentWhenThePullRequestArrivesLater(t *testing.T) {
+	t.Parallel()
+	r := newTasksRig(t, false)
+	r.giveTasksPlan(tasksPlan{order: []string{"a"}, steps: map[string]string{
+		"a": "implementer:owner tester:owner reviewer acceptance:owner",
+	}})
+	r.openGate(phase.Implementing)
+	owner := r.worker(claim.RoleArchitect)
+	run := r.ownerRunAt(phase.Implementing, 1).Run
+	branch := r.branchesOfTasks()["a"]
+	head := r.repo.Commit(t, branch, map[string]string{"a.txt": "implementation A\n"},
+		"Implement A\n\nOmp-Session: "+owner.session+"\nLegion-Role: architect")
+	owner.ownTurn()
+	r.completeOwnerOK(run, api.HandoffCompleteRequest{Summary: "implemented A", Commit: head, Report: r.report(owner.session, "implement")})
+	owner.endTurn()
+	var open bool
+	if err := r.st.Pool().QueryRow(t.Context(), `select run = 'open' from step_starts
+		where issue = $1 and task = 'a' and kind = 'step' and place = 1`, r.key).Scan(&open); err != nil || !open {
+		t.Fatalf("owner's completion did not wait for its pull request: open=%t, %v", open, err)
+	}
+	r.hub("a", http.MethodPost, "/repos/"+liveRepo+"/pulls", map[string]string{
+		"title": r.key + ": a", "head": branch, "base": "main", "body": "Dispatch: " + r.key,
+	}, http.StatusCreated, nil)
+	var assigned claim.Token
+	var role claim.Role
+	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the test of A after its pull request arrives", func() bool {
+		err := r.st.Pool().QueryRow(t.Context(), `select claim, role from step_starts
+			where issue = $1 and task = 'a' and kind = 'step' and place = 2 and run = 'open'`, r.key).Scan(&assigned, &role)
+		return err == nil
+	})
+	if assigned == owner.token || role != claim.RoleTester {
+		t.Fatalf("A's test after the late PR used %s as %s; want an independent tester", assigned, role)
 	}
 }
 

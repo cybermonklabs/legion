@@ -226,7 +226,7 @@ type Config struct {
 	// reads nothing, so a record names no session and no model, which is the API-only daemon and
 	// every test that reads no agent.
 	StepAgent                   func(ctx context.Context, tx pgx.Tx, agent claim.Token) StepAgent
-	CompareAttesterHistory      func(context.Context, ghrepo.Repository, string, string, string, []string, []record.OwnerImplementationRange) (bool, error)
+	CompareAttesterHistory      func(context.Context, ghrepo.Repository, record.AttesterHistory) (bool, error)
 	ReadOwnerImplementationBase func(context.Context, ghrepo.Repository, string, string) (string, error)
 	// SlotRule is the slot rule this engine's transitions read (record.SlotRule): the slot mark
 	// each start of a phase worker carries (StartOrOwe). The zero value is the daemon's own rule

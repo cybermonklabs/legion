@@ -3,6 +3,8 @@ package record
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -19,10 +21,20 @@ func (s *Postgres) ImplementationRolesOf(ctx context.Context, tx pgx.Tx, issue s
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
+// AttesterHistory is the work a launch will read. Heads are the selected pull
+// request head, or the pinned inputs that the first agent will join. Inputs
+// are needed commits that can already be below the pull request's own base.
+type AttesterHistory struct {
+	Base, DefaultBranch, Session string
+	Heads, Inputs, Roles         []string
+	OwnerRuns                    []OwnerImplementationRange
+}
+
 // OwnerImplementationRange identifies commits added during a recorded
 // implementation run. The first base is the branch's start; any remaining
 // bases are inputs the owner was asked to join, not work that run created.
 type OwnerImplementationRange struct {
+	Task  string
 	Bases []string
 	Head  string
 }
@@ -39,20 +51,36 @@ func (s *Postgres) OwnerImplementationRanges(ctx context.Context, tx pgx.Tx, iss
 	if completing.Claim != string(token) || completing.Session != session {
 		completing = OwnerImplementationReport{}
 	}
-	rows, err := tx.Query(ctx, `select owner_implementation_bases, case when run = 'open' then $5 else end_commit end as head
+	rows, err := tx.Query(ctx, `select task, owner_implementation_bases, case when run = 'open' then $5 else end_commit end as head
 		from step_starts where issue = $1 and claim = $2 and role = 'architect' and kind = 'step'
 		and record->>'type' = 'implementation' and cardinality(owner_implementation_bases) > 0
 		and ((run = 'ended' and owner_implementation_session = $3 and end_commit <> '')
 			or (run = 'open' and task = $4 and $5 <> '' and owner_told_session in ('', $3)))
-		order by head, owner_implementation_bases`, issue, string(token), session, completing.Task, completing.Head)
+		order by head, task, owner_implementation_bases`, issue, string(token), session, completing.Task, completing.Head)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (OwnerImplementationRange, error) {
 		var span OwnerImplementationRange
-		err := row.Scan(&span.Bases, &span.Head)
+		err := row.Scan(&span.Task, &span.Bases, &span.Head)
 		return span, err
 	})
+}
+
+// ExcludeCurrentOwnerInputs adds the input heads reached since the owner
+// started. Their commits can enter the branch through a later join but are
+// not implementation by this owner run. Keep the run's starting base first.
+func (p *StoredPlan) ExcludeCurrentOwnerInputs(ranges []OwnerImplementationRange) {
+	for i := range ranges {
+		span := &ranges[i]
+		if inputs, ready := p.JoinInputs(span.Task); ready {
+			for _, head := range slices.Compact(slices.Sorted(maps.Values(inputs))) {
+				if !slices.Contains(span.Bases, head) {
+					span.Bases = append(span.Bases, head)
+				}
+			}
+		}
+	}
 }
 
 func (s *Postgres) KeepOwnerImplementationSession(ctx context.Context, tx pgx.Tx, ref StepRef, session string) error {
