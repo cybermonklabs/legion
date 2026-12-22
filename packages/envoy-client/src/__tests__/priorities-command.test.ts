@@ -298,8 +298,7 @@ function sent(method: string, path: string): Recorded {
 
 describe("the priorities an issue advances", () => {
   // The flags are derived from the `advances` field of the tool specs, never written by hand:
-  // `skill://using-dispatch` and the Legion skills name these spellings, so a renamed field that
-  // changes them fails here rather than in a skill nobody runs.
+  // these spellings are part of the CLI documented in docs/site/src/content/docs/dispatch/for-agents.md.
   test("the generator derives --advance, repeated, and --clear-advances from the field", () => {
     for (const tool of ["dispatch_issue", "dispatch_issue_update"] as const) {
       expect(fieldFlag(tool, "advances"), tool).toBe("--advance");
