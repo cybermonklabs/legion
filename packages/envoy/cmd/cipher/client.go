@@ -37,6 +37,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/internal/buildversion"
 	"github.com/sjawhar/envoy/internal/cipher/leasetime"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/redact"
@@ -48,6 +49,22 @@ import (
 type client struct {
 	baseURL cipheraddr.Address
 	http    *http.Client
+}
+
+var brokerUserAgent = brokerUserAgentFor(buildversion.Current())
+
+func brokerUserAgentFor(build buildversion.Build) string {
+	const product = "legion-cipher/"
+	if version, ok := strings.CutPrefix(build.Tag, "legion-envoy-v"); ok && version != "" {
+		return product + version
+	}
+	if build.Commit != "" {
+		return product + "commit-" + build.Commit
+	}
+	if build.Revision != "" && !build.Modified {
+		return product + "commit-" + build.Revision
+	}
+	return product + "devel"
 }
 
 // terminalRenewal is the closed set of renewal refusals `agent-secrets renew` stops on, exiting
@@ -260,6 +277,7 @@ func (c *client) doStatus(ctx context.Context, method, url string, body []byte, 
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
+	req.Header.Set("User-Agent", brokerUserAgent)
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return 0, nil, unreachable(c.baseURL, method, named, withoutQuery(err, query))
