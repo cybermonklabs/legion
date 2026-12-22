@@ -64,12 +64,21 @@ type fanoutField struct {
 	optional     bool
 }
 
-// fanoutShape is a record's or a record part's fields; a maxBytes above 0 bounds its encoding, and
-// each group of together is held whole or not at all.
+// fanoutShape is a record's or a record part's fields; a maxBytes above 0 bounds its encoding,
+// each group of together is held whole or not at all, and each group of heldWhen is held whole
+// where its enum field holds its word and not at all otherwise.
 type fanoutShape struct {
 	maxBytes int
 	together [][]string
+	heldWhen []fanoutHeldWhen
 	fields   []fanoutField
+}
+
+// fanoutHeldWhen is a group of optional fields, by their JSON names, that a value holds exactly
+// where its enum field, by its JSON name, holds word (FanoutHeldWhen in the TypeScript).
+type fanoutHeldWhen struct {
+	field, word string
+	fields      []string
 }
 
 // errFanout is every refusal of the fan-out codec.
@@ -81,7 +90,8 @@ func fanoutFail(what, format string, args ...any) error {
 
 // DecodeFanout is the fan-out record of type T that raw holds, each field it does not know kept in
 // Unknown. It refuses text the TypeScript twin refuses: not one JSON object, a missing or malformed
-// field, a value past its bound, some but not all of a group of fields that come together, and an
+// field, a value past its bound, some but not all of a group of fields that come together, a group
+// of fields held where its enum field does not hold its word or lacking where it does, and an
 // encoding past its type's bound.
 func DecodeFanout[T FanoutWireType](raw []byte) (T, error) {
 	var v T
@@ -115,8 +125,8 @@ func EncodeFanout[T FanoutWireType](v T) ([]byte, error) {
 }
 
 // decodeFanoutShape reads raw, an object of shape name, into v, a struct of that type: each field
-// the shape declares by its type, then each group of fields that come together, then each field it
-// does not know into Unknown.
+// the shape declares by its type, then each group of fields that come together and each group held
+// by its enum field's word, then each field it does not know into Unknown.
 func decodeFanoutShape(what, name string, raw json.RawMessage, v reflect.Value) error {
 	shape := fanoutShapes[name]
 	var members map[string]json.RawMessage
@@ -146,6 +156,14 @@ func decodeFanoutShape(what, name string, raw json.RawMessage, v reflect.Value) 
 			return fanoutFail(what, "holds some of %s", strings.Join(group, ", "))
 		}
 	}
+	for _, rule := range shape.heldWhen {
+		want := v.FieldByName(fanoutGoName(name, rule.field)).String() == rule.word
+		for _, field := range rule.fields {
+			if _, held := members[field]; held != want {
+				return fanoutFail(what, "holds %s where %s is not %s, or lacks one where it is", strings.Join(rule.fields, " and "), rule.field, rule.word)
+			}
+		}
+	}
 	var unknown FanoutUnknown
 	for key, value := range members {
 		if slices.ContainsFunc(shape.fields, func(f fanoutField) bool { return f.json == key }) {
@@ -168,6 +186,14 @@ func decodeFanoutShape(what, name string, raw json.RawMessage, v reflect.Value) 
 func decodeFanoutValue(what string, field fanoutField, raw json.RawMessage, out reflect.Value) error {
 	switch field.kind {
 	case fanoutObject:
+		if out.Kind() == reflect.Pointer {
+			value := reflect.New(out.Type().Elem())
+			if err := decodeFanoutShape(what, field.shape, raw, value.Elem()); err != nil {
+				return err
+			}
+			out.Set(value)
+			return nil
+		}
 		return decodeFanoutShape(what, field.shape, raw, out)
 	case fanoutList:
 		return decodeFanoutList(what, field, raw, out)
