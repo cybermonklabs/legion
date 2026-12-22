@@ -1,5 +1,5 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
-import { type FormEvent, type ReactNode, useRef, useState } from "react";
+import { type FormEvent, type ReactNode, useState } from "react";
 import { Link } from "react-router-dom";
 import type { Actor, DisplayTree } from "../../api/types";
 import { heldOrDisabled, heldPress } from "../../components/held-press";
@@ -547,7 +547,6 @@ function DecisionActs({
   palette: CardPalette;
 }): ReactNode {
   const [changing, setChanging] = useState(false);
-  const changeButton = useRef<HTMLButtonElement>(null);
   // The form's words, which the card's Sends write as well as the reader (`ChangeField`).
   const field = useChangeField("");
   const { stopped } = DECISION_ACT_WORDS;
@@ -581,7 +580,6 @@ function DecisionActs({
             aria-expanded={changing}
             className={tones.secondary}
             onClick={() => (changing ? close() : setChanging(true))}
-            ref={changeButton}
             type="button"
             {...marks?.pageChrome}
           >
@@ -663,12 +661,7 @@ function DecisionActs({
           <button
             className={tones.secondary}
             disabled={change.pending}
-            onClick={(event) => {
-              // The press takes the whole line away with the control, so a focus it held goes to
-              // Change, which stays, rather than to the page's body.
-              if (event.currentTarget === document.activeElement) changeButton.current?.focus();
-              change.kept?.discard();
-            }}
+            {...heldPress(false, () => change.kept?.discard())}
             type="button"
             {...marks?.pageChrome}
           >
