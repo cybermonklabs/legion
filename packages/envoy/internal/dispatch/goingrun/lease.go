@@ -168,7 +168,7 @@ func savedHistory(ctx context.Context, tx pgx.Tx, id string) ([]SavedStep, bool,
 			  case when kind = 'tool' then body->'call' end as source
 			from going_run_steps where run_id = $1::uuid
 			union all
-			select distinct l.step, 'plan-row', 'Processed an approved change', null, null
+			select distinct l.step, 'plan-row', 'Processed an approved change', null::jsonb, null::jsonb
 			from going_plan_landings l where l.run_id = $1::uuid
 			and not exists (select from going_run_steps s where s.run_id = l.run_id and s.step = l.step)
 		), sized as (
