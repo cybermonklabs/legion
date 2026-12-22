@@ -14,10 +14,10 @@ It must fail TestAGitHubSourceIsDecidedByTheRepositoryItsEventNames and TestAKey
  	"errors"
  	"fmt"
  	"maps"
-@@ -104,6 +105,20 @@ func passRead(rec listenerwire.CatchupPassRecord) map[string]bool {
- // names its payload or repo under keys its readers disagree on.
+@@ -105,6 +106,20 @@
+ // readers disagree on.
  func eventRepository(src Source, cls Classification) (string, WithheldReason) {
- 	owner, name, named, err := githubevent.Repository(src.Data)
+ 	owner, name, named, err := githubevent.Repository(src.Subject, src.Data)
 +	// Control inherited-repo: payload.repo is read with an inherited-property lookup, as the
 +	// plugin's assignment-copied envelope reads it: a payload with no repo of its own takes the one
 +	// its "__proto__" key's object holds.
