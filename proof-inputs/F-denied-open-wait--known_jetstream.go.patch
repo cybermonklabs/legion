@@ -1,0 +1,24 @@
+--- a/internal/session/known_jetstream.go
++++ b/internal/session/known_jetstream.go
+@@ -1,6 +1,9 @@
+ package session
+ 
+ import (
++	"fmt"
++	"os"
++	"sync"
+ 	"time"
+ 
+ 	"github.com/nats-io/nats.go"
+@@ -15,5 +18,10 @@
+ // request while nats.go reconnects fails as bus.ErrReconnecting rather than a missing server
+ // version.
+ func knownJetStream(conn *nats.Conn, wait time.Duration) (nats.JetStreamContext, error) {
+-	return bus.JetStreamReadingRefusals(conn, nats.MaxWait(wait))
++	// F-denied-open-wait: the attempt's JetStream context is built without its wait, so its
++	// requests wait nats.go's own five seconds.
++	forcingDeniedOpenWaitOnce.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: F-denied-open-wait") })
++	return bus.JetStreamReadingRefusals(conn)
+ }
++
++var forcingDeniedOpenWaitOnce sync.Once

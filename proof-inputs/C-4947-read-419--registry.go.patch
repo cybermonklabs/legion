@@ -1,0 +1,45 @@
+--- a/internal/session/registry.go
++++ b/internal/session/registry.go
+@@ -7,6 +7,7 @@
+ 	"errors"
+ 	"fmt"
+ 	"log/slog"
++	"os"
+ 	"reflect"
+ 	"slices"
+ 	"sync"
+@@ -21,6 +22,13 @@
+ 	"github.com/sjawhar/envoy/listenerwire"
+ )
+ 
++// The C-4947-read-419 forcing (forced-run.sh): forcingApplyReadOnce prints its marker once, and
++// forcingApplyReadTaken is set by the first applyRead, the first Refresh's.
++var (
++	forcingApplyReadOnce  sync.Once
++	forcingApplyReadTaken atomic.Bool
++)
++
+ // entryWriteLosses bounds the writes one write of a session's entry may lose (writeEntryAt's stop
+ // rule), a registration's (write) and a change of the stored entry's (rewriteStoredEntry) alike: far
+ // more than the writers of one session's entry at once - its processes registering and heartbeating
+@@ -1930,6 +1938,7 @@
+ // entry is applied to the cache as a delivered record is, and the answer is Get's for the row
+ // that leaves, or uncachedLocked's where the cache did not take it.
+ func (r *SessionRegistry) applyRead(sessionID string, epoch uint64, got nats.KeyValueEntry, err error) (SessionEntry, error) {
++	first := forcingApplyReadTaken.CompareAndSwap(false, true)
+ 	if errors.Is(err, bus.ErrRefused) {
+ 		return SessionEntry{}, fmt.Errorf("%w: %w", nats.ErrKeyNotFound, err)
+ 	}
+@@ -1937,6 +1946,12 @@
+ 		return SessionEntry{}, err
+ 	}
+ 	entry := kvwatch.LegacyEntry(got)
++	// C-4947-read-419: the first Refresh, once its bucket read has answered, waits 65 s before it
++	// reads the registry's clock to judge the entry; no override of Status or of Read.MaxAge.
++	if first {
++		forcingApplyReadOnce.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: C-4947-read-419") })
++		time.Sleep(65 * time.Second)
++	}
+ 	now := r.now()
+ 	r.mu.Lock()
+ 	outcome, malformed := r.cache.Apply(r.watcher, epoch, entry)

@@ -1,0 +1,23 @@
+--- a/internal/session/stopwatch_test.go
++++ b/internal/session/stopwatch_test.go
+@@ -131,7 +131,7 @@
+ //nolint:paralleltest // logtest.SetDefault captures errors from every source, including internal/bus.
+ func TestStopWatchIsFinal(t *testing.T) {
+ 	_, uri := testnats.Start(t)
+-	client := bustest.Client(t, uri, bus.WithRequestWait(untilGiveUp(t)), bus.WithBucketReadTimeout(untilGiveUp(t)), bus.WithStartHangGuard(untilGiveUp(t)))
++	client := bustest.Client(t, testnats.ResponseGateURL(t, uri, testnats.ResponseGateSelector{Subject: "$JS.API.STREAM.INFO.KV_envoy_sessions", Key: "KV_envoy_sessions", Ordinal: 10}, 11*time.Second), bus.WithRequestWait(untilGiveUp(t)), bus.WithBucketReadTimeout(untilGiveUp(t)), bus.WithStartHangGuard(untilGiveUp(t)))
+ 	registry := openWatchedRegistry(t, bustest.Fixture(client.Conn), requestWaitUntilGiveUp(t))
+ 
+ 	timers := clocktest.New(time.Now())
+@@ -171,9 +171,9 @@
+ 		t.Fatalf("StopWatch left %d waits armed: %v", len(armed), armed)
+ 	}
+ 	arms := timers.Arms()
+-	if err := registry.Rewatch(testwait.Context(t), client.Conn); err != nil {
++	targetStart := time.Now(); if err := registry.Rewatch(testwait.Context(t), client.Conn); err != nil {
+ 		t.Fatalf("Rewatch after StopWatch: %v", err)
+-	}
++	}; t.Logf("FORCING TARGET: %s took %s", "the Rewatch after StopWatch", time.Since(targetStart))
+ 	requireNoWatch := func(when string) {
+ 		t.Helper()
+ 		if got, armed := timers.Arms(), timers.Armed(); got != arms || len(armed) != 0 {

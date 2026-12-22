@@ -1,0 +1,211 @@
+--- a/nats.go
++++ b/nats.go
+@@ -16,6 +16,7 @@
+ 
+ import (
+ 	"bytes"
++	"context"
+ 	"crypto/tls"
+ 	"crypto/x509"
+ 	"encoding/base64"
+@@ -5122,6 +5123,7 @@
+ 	}
+ 	nc.respMap[token] = mch
+ 	nc.mu.Unlock()
++	forcingFillersBeforeRequest(nc, subj)
+ 
+ 	if err := nc.publish(subj, respInbox, false, hdr, data); err != nil {
+ 		nc.mu.Lock()
+@@ -7292,3 +7294,192 @@
+ 	tw.conn.SetWriteDeadline(time.Time{})
+ 	return n, err
+ }
++
++// F-fence-fillers-age holds the session watcher's delivery of the ses_filler records past the
++// one-minute MaxAge that WithSessionTTL(time.Minute) gives a bucket the registry creates. Before the
++// first ses_filler write is sent, it pauses the bucket's one ordered consumer with the server's
++// native consumer pause (CONSUMER.PAUSE) for fillersPauseSecs. A paused consumer delivers nothing
++// and still sends its idle heartbeats, so the client does not reset it. A bucket that keeps its
++// records delivers them when the pause ends; one that expires them after a minute has none left.
++const (
++	fillersStream    = "KV_envoy_sessions"
++	fillersSubject   = "$KV.envoy_sessions.ses_filler"
++	fillersPauseSecs = 75
++)
++
++var fillersPauseOnce sync.Once
++
++type fillersConsumerInfo struct {
++	Type           string        `json:"type"`
++	Error          *APIError     `json:"error,omitempty"`
++	Delivered      SequenceInfo  `json:"delivered"`
++	NumPending     uint64        `json:"num_pending"`
++	Paused         bool          `json:"paused"`
++	PauseRemaining time.Duration `json:"pause_remaining,omitempty"`
++}
++
++type fillersPauseResponse struct {
++	Type           string        `json:"type"`
++	Error          *APIError     `json:"error,omitempty"`
++	Paused         bool          `json:"paused"`
++	PauseUntil     time.Time     `json:"pause_until"`
++	PauseRemaining time.Duration `json:"pause_remaining,omitempty"`
++}
++
++type fillersStreamInfo struct {
++	Type   string       `json:"type"`
++	Error  *APIError    `json:"error,omitempty"`
++	Config StreamConfig `json:"config"`
++	State  StreamState  `json:"state"`
++}
++
++func forcingFillersBeforeRequest(nc *Conn, subject string) {
++	if subject == fillersSubject {
++		fillersPauseOnce.Do(func() { fillersPause(nc) })
++	}
++}
++
++// fillersFail ends the run as unknown: forced-run reads a panic as exit 2.
++func fillersFail(format string, args ...any) {
++	message := fmt.Sprintf(format, args...)
++	fmt.Printf("ORDERED CAPTURE ERROR: %s\n", message)
++	panic("F-fence-fillers-age: " + message)
++}
++
++func forcingFillersJS(nc *Conn) (*js, error) {
++	jsc, err := nc.JetStream()
++	if err != nil {
++		return nil, err
++	}
++	return jsc.(*js), nil
++}
++
++func fillersPause(nc *Conn) {
++	jsc, err := forcingFillersJS(nc)
++	if err != nil {
++		fillersFail("jetstream: %v", err)
++	}
++	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
++	defer cancel()
++
++	var consumers []*ConsumerInfo
++	for offset := 0; ; {
++		request, err := json.Marshal(consumersRequest{apiPagedRequest: apiPagedRequest{Offset: offset}})
++		if err != nil {
++			fillersFail("encode the consumer list request: %v", err)
++		}
++		reply, err := jsc.apiRequestWithContext(ctx, jsc.apiSubj(fmt.Sprintf(apiConsumerListT, fillersStream)), request)
++		if err != nil {
++			fillersFail("list the consumers of %s: %v", fillersStream, err)
++		}
++		var page consumerListResponse
++		if err := json.Unmarshal(reply.Data, &page); err != nil || page.Error != nil {
++			fillersFail("list the consumers of %s: %s (%v)", fillersStream, reply.Data, err)
++		}
++		consumers = append(consumers, page.Consumers...)
++		offset += len(page.Consumers)
++		if len(page.Consumers) == 0 || offset >= page.Total {
++			break
++		}
++	}
++	var target *ConsumerInfo
++	var ordered []string
++	for _, c := range consumers {
++		if c.PushBound && c.Config.DeliverSubject != _EMPTY_ && c.Config.AckPolicy == AckNonePolicy &&
++			c.Config.FlowControl && c.Config.Heartbeat > 0 && c.Config.MemoryStorage {
++			target = c
++			ordered = append(ordered, c.Name)
++		}
++	}
++	if len(ordered) != 1 {
++		fillersFail("%s has ordered consumers %v among %d, want one", fillersStream, ordered, len(consumers))
++	}
++	// The paused consumer must be the one this connection's watcher reads, through its own
++	// ordered subscription.
++	nc.subsMu.RLock()
++	subscriptions := make([]*Subscription, 0, len(nc.subs))
++	for _, sub := range nc.subs {
++		subscriptions = append(subscriptions, sub)
++	}
++	nc.subsMu.RUnlock()
++	owners := 0
++	for _, sub := range subscriptions {
++		sub.mu.Lock()
++		if !sub.closed && sub.jsi != nil && sub.jsi.ordered && sub.jsi.stream == fillersStream &&
++			sub.jsi.consumer == target.Name && sub.jsi.deliver == target.Config.DeliverSubject {
++			owners++
++		}
++		sub.mu.Unlock()
++	}
++	if owners != 1 {
++		fillersFail("%d subscriptions of this connection read consumer %s, want one", owners, target.Name)
++	}
++
++	request, err := json.Marshal(struct {
++		PauseUntil time.Time `json:"pause_until"`
++	}{time.Now().UTC().Add(fillersPauseSecs * time.Second)})
++	if err != nil {
++		fillersFail("encode the pause request: %v", err)
++	}
++	pauseSubject := fmt.Sprintf("CONSUMER.PAUSE.%s.%s", fillersStream, target.Name)
++	reply, err := jsc.apiRequestWithContext(ctx, jsc.apiSubj(pauseSubject), request)
++	if err != nil {
++		fillersFail("%s: %v", pauseSubject, err)
++	}
++	var paused fillersPauseResponse
++	if err := json.Unmarshal(reply.Data, &paused); err != nil || paused.Error != nil || !paused.Paused || paused.PauseRemaining <= 0 {
++		fillersFail("%s answered %s (%v)", pauseSubject, reply.Data, err)
++	}
++	info, stream, err := fillersState(ctx, jsc, target.Name)
++	if err != nil {
++		fillersFail("after the pause: %v", err)
++	}
++	fmt.Printf("ORDERED CAPTURE: pause stream=%s consumer=%s paused=%v pause_until=%s max_age=%s stream_msgs=%d delivered_stream_seq=%d num_pending=%d request=%s reply=%s\n",
++		fillersStream, target.Name, info.Paused, paused.PauseUntil.UTC().Format(time.RFC3339Nano), stream.Config.MaxAge,
++		stream.State.Msgs, info.Delivered.Stream, info.NumPending, request, reply.Data)
++	fmt.Println("FORCING FIRED: F-fence-fillers-age")
++	go fillersPauseEnding(nc, target.Name, paused.PauseUntil)
++}
++
++// fillersPauseEnding prints, a second before the pause ends, what the stream still holds: the
++// filler records where the bucket keeps them, none where its MaxAge expired them.
++func fillersPauseEnding(nc *Conn, consumer string, until time.Time) {
++	time.Sleep(time.Until(until) - time.Second)
++	jsc, err := forcingFillersJS(nc)
++	var info fillersConsumerInfo
++	var stream fillersStreamInfo
++	if err == nil {
++		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
++		info, stream, err = fillersState(ctx, jsc, consumer)
++		cancel()
++	}
++	fmt.Printf("ORDERED CAPTURE: pause_ending stream=%s consumer=%s paused=%v max_age=%s stream_msgs=%d stream_first_seq=%d stream_last_seq=%d delivered_stream_seq=%d num_pending=%d err=%v\n",
++		fillersStream, consumer, info.Paused, stream.Config.MaxAge, stream.State.Msgs, stream.State.FirstSeq, stream.State.LastSeq,
++		info.Delivered.Stream, info.NumPending, err)
++}
++
++func fillersState(ctx context.Context, jsc *js, consumer string) (fillersConsumerInfo, fillersStreamInfo, error) {
++	var info fillersConsumerInfo
++	var stream fillersStreamInfo
++	reply, err := jsc.apiRequestWithContext(ctx, jsc.apiSubj(fmt.Sprintf(apiConsumerInfoT, fillersStream, consumer)), nil)
++	if err == nil {
++		err = json.Unmarshal(reply.Data, &info)
++	}
++	if err == nil && info.Error != nil {
++		err = info.Error
++	}
++	if err != nil {
++		return info, stream, fmt.Errorf("consumer %s: %w", consumer, err)
++	}
++	reply, err = jsc.apiRequestWithContext(ctx, jsc.apiSubj(fmt.Sprintf(apiStreamInfoT, fillersStream)), nil)
++	if err == nil {
++		err = json.Unmarshal(reply.Data, &stream)
++	}
++	if err == nil && stream.Error != nil {
++		err = stream.Error
++	}
++	if err != nil {
++		return info, stream, fmt.Errorf("stream %s: %w", fillersStream, err)
++	}
++	return info, stream, nil
++}

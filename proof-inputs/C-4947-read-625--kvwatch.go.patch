@@ -1,0 +1,39 @@
+--- a/internal/kvwatch/kvwatch.go
++++ b/internal/kvwatch/kvwatch.go
+@@ -50,7 +50,9 @@
+ 	"errors"
+ 	"fmt"
+ 	"log/slog"
++	"os"
+ 	"sync"
++	"sync/atomic"
+ 	"time"
+ 
+ 	"github.com/nats-io/nats.go"
+@@ -59,6 +61,13 @@
+ 	"github.com/sjawhar/envoy/internal/bus"
+ )
+ 
++// The C-4947-read-625 forcing (forced-run.sh): forcingRewatchOnce prints its marker once, and
++// forcingRewatchTaken is set by the Rewatch it holds.
++var (
++	forcingRewatchOnce  sync.Once
++	forcingRewatchTaken atomic.Bool
++)
++
+ // Cache is what a watcher feeds: one in-memory copy of a bucket, read again whole by every watcher
+ // a watch installs. Each hook is called with the watcher's own locks taken as its ordering needs
+ // and its state lock released, so a hook may take the cache's own mutex and, under it, call the
+@@ -411,6 +420,12 @@
+ 	if err != nil {
+ 		return fmt.Errorf("open %s JetStream: %w", w.name, err)
+ 	}
++	// C-4947-read-625: the first Rewatch of the session bucket waits 190 s before it opens the
++	// bucket.
++	if w.bucket == bus.SessionBucket && forcingRewatchTaken.CompareAndSwap(false, true) {
++		forcingRewatchOnce.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: C-4947-read-625") })
++		time.Sleep(190 * time.Second)
++	}
+ 	var kv bus.KeyValue
+ 	if wait := w.KV().DefaultWait(); wait > 0 {
+ 		kv, err = bus.OpenKeyValueWaiting(ctx, conn, js, w.bucket, wait)

@@ -1,0 +1,62 @@
+--- a/internal/testwait/testwait.go
++++ b/internal/testwait/testwait.go
+@@ -129,10 +129,13 @@
+ 	"flag"
+ 	"fmt"
+ 	"os"
++	"runtime"
+ 	"strings"
+ 	"sync"
+ 	"testing"
+ 	"time"
++
++	"github.com/nats-io/nats.go"
+ 
+ 	shared "github.com/sjawhar/envoy/testwait"
+ )
+@@ -185,10 +188,45 @@
+ 	return end, when, description
+ }
+ 
++// forcingKnownMoveRunOverWait opens C-4947-known_move_run_over-34's latch when the reconnecting
++// subtest's own wait for RECONNECTING begins: at the base, Holds called straight from the case's
++// arrange (known_move_run_over_test.go:35); at the head, Until through the session package's
++// waitFor (known_move_run_over_test.go:34). It opens only for a wait whose caller, past waitFor,
++// is a closure of TestAMoveWhoseRunIsOverArmsNoRetry that the subtest's own closure called, which
++// only that case's arrange is: the cache-ready waits (WaitForCacheReady at the base, Receive in
++// cacheReady at the head) and testnats' own waits have other callers. It reads no predicate and
++// changes no wait value.
++func forcingKnownMoveRunOverWait() {
++	run := flag.Lookup("test.run")
++	if run == nil || run.Value.String() != "^TestAMoveWhoseRunIsOverArmsNoRetry$" {
++		return
++	}
++	pcs := make([]uintptr, 8)
++	frames := runtime.CallersFrames(pcs[:runtime.Callers(3, pcs)])
++	frame, more := frames.Next()
++	if frame.Function == "github.com/sjawhar/envoy/internal/session.waitFor" && more {
++		frame, more = frames.Next()
++	}
++	if !more || !forcingKnownMoveRunOverCase(frame) {
++		return
++	}
++	if body, _ := frames.Next(); forcingKnownMoveRunOverCase(body) {
++		nats.ForcingKnownMoveRunOverWaitStarted()
++	}
++}
++
++// forcingKnownMoveRunOverCase reports whether frame runs a closure of
++// TestAMoveWhoseRunIsOverArmsNoRetry, in known_move_run_over_test.go.
++func forcingKnownMoveRunOverCase(frame runtime.Frame) bool {
++	return strings.HasPrefix(frame.Function, "github.com/sjawhar/envoy/internal/session.TestAMoveWhoseRunIsOverArmsNoRetry.func") &&
++		strings.HasSuffix(frame.File, "/internal/session/known_move_run_over_test.go")
++}
++
+ // Until waits until read reports true, and returns what it read then. The failure prints the last
+ // value read.
+ func Until[T any](t testing.TB, what string, read func() (T, bool)) T {
+ 	t.Helper()
++	forcingKnownMoveRunOverWait()
+ 	var value T
+ 	poll(t, what, func() bool {
+ 		var holds bool

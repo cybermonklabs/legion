@@ -1,0 +1,38 @@
+--- a/internal/bus/kv_leader_read.go
++++ b/internal/bus/kv_leader_read.go
+@@ -88,6 +88,9 @@
+ 	"context"
+ 	"errors"
+ 	"fmt"
++	"os"
++	"sync"
++	"sync/atomic"
+ 	"time"
+ 
+ 	"github.com/nats-io/nats.go"
+@@ -95,6 +98,13 @@
+ 	"github.com/sjawhar/envoy/internal/clock"
+ )
+ 
++// The C-4947-read-664 forcing (forced-run.sh): forcingLeaderReadOnce prints its marker once, and
++// forcingLeaderReadTaken is set by the leader read it holds.
++var (
++	forcingLeaderReadOnce  sync.Once
++	forcingLeaderReadTaken atomic.Bool
++)
++
+ // kvOperationHeader is the header nats.go marks a KV delete or a KV purge marker with, and
+ // kvDeleteMarker and kvPurgeMarker are the two values it writes (nats.go@v1.55.0 kv.go:304-306).
+ // A read that takes a key's newest message from the bucket's stream itself (NewestFromLeader, and
+@@ -289,6 +299,11 @@
+ // takes (ReadStreamState), on the clock of the client that owns the handle's connection
+ // (WithClock), so no caller waits on this read for good.
+ func (kv KeyValue) GetFromLeader(ctx context.Context, key string) (nats.KeyValueEntry, error) {
++	// C-4947-read-664: the first leader read of ses_live answers 11 s after it is called.
++	if key == "ses_live" && forcingLeaderReadTaken.CompareAndSwap(false, true) {
++		forcingLeaderReadOnce.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: C-4947-read-664") })
++		time.Sleep(11 * time.Second)
++	}
+ 	entry, err := kv.NewestFromLeader(ctx, key)
+ 	if err != nil {
+ 		return nil, err

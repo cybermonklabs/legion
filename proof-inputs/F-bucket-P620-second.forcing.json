@@ -1,0 +1,4 @@
+{
+  "internal/session/registry_test.go": "F-bucket-P620-second--registry_test.go.patch",
+  "internal/testnats/response_gate.go": "F-bucket-P620-second--response_gate.go.patch"
+}

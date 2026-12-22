@@ -1,0 +1,4 @@
+{
+  "internal/session/reaper_test.go": "I3-B6-stored--response-gate-dial.patch",
+  "internal/testnats/response_gate.go": "I3-B6-stored--response-gate-add.patch"
+}

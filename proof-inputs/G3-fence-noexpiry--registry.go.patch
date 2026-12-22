@@ -1,0 +1,40 @@
+--- a/internal/session/registry.go
++++ b/internal/session/registry.go
+@@ -1,6 +1,7 @@
+ package session
+ 
+ import (
++	"os"
+ 	"cmp"
+ 	"context"
+ 	"encoding/json"
+@@ -19,6 +20,14 @@
+ 	"github.com/sjawhar/envoy/internal/store"
+ 	"github.com/sjawhar/envoy/listenerwire"
+ )
++
++// forcingG3Once prints the G3-fence-noexpiry forcing's marker once, the first time the forcing
++// runs (forced-run.sh).
++var forcingG3Once sync.Once
++
++func forcingG3Fired() {
++	forcingG3Once.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: G3-fence-noexpiry") })
++}
+ 
+ // entryWriteLosses bounds the writes one write of a session's entry may lose (writeEntryAt's stop
+ // rule), a registration's (write) and a change of the stored entry's (rewriteStoredEntry) alike: far
+@@ -1710,8 +1719,13 @@
+ 		return SessionEntry{}, nats.ErrKeyNotFound
+ 	}
+ 	cs, _, err := r.decodeLocked(entry)
+-	if err != nil || cs.expired(now) {
++	if err != nil {
+ 		return SessionEntry{}, nats.ErrKeyNotFound
++	}
++	if cs.expired(now) {
++		// G3-fence-noexpiry: a read the cache did not take answers its record past the row's
++		// deadline too.
++		forcingG3Fired()
+ 	}
+ 	return cs.entry, nil
+ }

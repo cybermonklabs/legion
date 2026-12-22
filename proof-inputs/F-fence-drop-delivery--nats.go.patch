@@ -1,0 +1,691 @@
+--- a/nats.go
++++ b/nats.go
+@@ -16,6 +16,7 @@
+ 
+ import (
+ 	"bytes"
++	"context"
+ 	"crypto/tls"
+ 	"crypto/x509"
+ 	"encoding/base64"
+@@ -4161,6 +4162,7 @@
+ 		}
+ 	}
+ 
++	forcingFenceObserveReply(m)
+ 	sub.mu.Lock()
+ 
+ 	// Check if closed.
+@@ -5122,6 +5124,7 @@
+ 	}
+ 	nc.respMap[token] = mch
+ 	nc.mu.Unlock()
++	forcingFenceBeforeRequest(nc, subj, respInbox, data)
+ 
+ 	if err := nc.publish(subj, respInbox, false, hdr, data); err != nil {
+ 		nc.mu.Lock()
+@@ -5208,6 +5211,7 @@
+ 		return nil, ErrTimeout
+ 	}
+ 
++	forcingFenceAfterRequest(nc, subj, msg)
+ 	return msg, nil
+ }
+ 
+@@ -7292,3 +7296,656 @@
+ 	tw.conn.SetWriteDeadline(time.Time{})
+ 	return n, err
+ }
++
++type orderedCaptureEvent struct {
++	Event                string          `json:"event"`
++	TSNS                 int64           `json:"ts_ns"`
++	Stream               string          `json:"stream,omitempty"`
++	Bucket               string          `json:"bucket,omitempty"`
++	Key                  string          `json:"key,omitempty"`
++	Consumer             string          `json:"consumer,omitempty"`
++	OldConsumer          string          `json:"old_consumer,omitempty"`
++	NewConsumer          string          `json:"new_consumer,omitempty"`
++	PauseSubject         string          `json:"pause_subject,omitempty"`
++	PauseRequestRaw      json.RawMessage `json:"pause_request_raw,omitempty"`
++	PauseResponseRaw     json.RawMessage `json:"pause_response_raw,omitempty"`
++	ConsumerInfoRaw      json.RawMessage `json:"consumer_info_raw,omitempty"`
++	Paused               *bool           `json:"paused,omitempty"`
++	PauseUntil           *time.Time      `json:"pause_until,omitempty"`
++	PauseRemainingNS     int64           `json:"pause_remaining_ns,omitempty"`
++	DeliveredStreamSeq   uint64          `json:"delivered_stream_seq"`
++	DeliveredConsumerSeq uint64          `json:"delivered_consumer_seq"`
++	NumPending           uint64          `json:"num_pending"`
++	OldDeliveredSseq     uint64          `json:"old_delivered_sseq,omitempty"`
++	OldDeliveredDseq     uint64          `json:"old_delivered_dseq,omitempty"`
++	NewStartSeq          uint64          `json:"new_start_seq,omitempty"`
++	PrevMaxSeq           uint64          `json:"prev_max_seq,omitempty"`
++	AckSeq               uint64          `json:"ack_seq,omitempty"`
++	StallSeconds         int             `json:"stall_seconds,omitempty"`
++	TotalConsumers       int             `json:"total_consumers,omitempty"`
++	MatchedConsumers     []string        `json:"matched_consumers,omitempty"`
++	Reason               string          `json:"reason,omitempty"`
++	Error                string          `json:"error,omitempty"`
++}
++
++type orderedCapPauseRequest struct {
++	PauseUntil *time.Time `json:"pause_until,omitempty"`
++}
++
++type orderedCapPauseResponse struct {
++	Type           string        `json:"type"`
++	Error          *APIError     `json:"error,omitempty"`
++	Paused         bool          `json:"paused"`
++	PauseUntil     time.Time     `json:"pause_until"`
++	PauseRemaining time.Duration `json:"pause_remaining,omitempty"`
++}
++
++type orderedCapConsumerInfoResponse struct {
++	Type           string        `json:"type"`
++	Error          *APIError     `json:"error,omitempty"`
++	Stream         string        `json:"stream_name"`
++	Name           string        `json:"name"`
++	Delivered      SequenceInfo  `json:"delivered"`
++	AckFloor       SequenceInfo  `json:"ack_floor"`
++	NumPending     uint64        `json:"num_pending"`
++	PushBound      bool          `json:"push_bound,omitempty"`
++	Paused         bool          `json:"paused"`
++	PauseRemaining time.Duration `json:"pause_remaining,omitempty"`
++}
++
++var (
++	orderedCapTargetKey  = "ses_filler"
++	orderedCapPauseSecs  = 20
++	orderedCapStallSecs  = 30
++	orderedCapMarkerOnce sync.Once
++
++	orderedCapMu            sync.Mutex
++	orderedCapPausedStreams = map[string]bool{}
++	orderedCapConsumerByStr = map[string]string{}
++	orderedCapMaxSeqByStr   = map[string]uint64{}
++	orderedCapRecreatedStr  = map[string]bool{}
++	orderedCapSubByStr      = map[string]*Subscription{}
++	orderedCapPreDeleteSeen = map[string]bool{}
++
++)
++
++func orderedCapWrite(ev orderedCaptureEvent) {
++	if ev.Error != "" || ev.Event == "pause_error" {
++		panic(fmt.Sprintf("F-fence-drop-delivery unknown native event: %+v", ev))
++	}
++	if ev.Event == "ordered_pause" && (ev.Paused == nil || !*ev.Paused || ev.PauseRemainingNS <= 0) {
++		panic("F-fence-drop-delivery: native pause did not report paused:true with remaining time")
++	}
++	if ev.TSNS == 0 { ev.TSNS = time.Now().UnixNano() }
++	encoded, err := json.Marshal(ev)
++	if err != nil { panic(err) }
++	fmt.Printf("ORDERED EVENT: %s\n", encoded)
++}
++
++func orderedCapIsOrderedPush(c *ConsumerInfo) bool {
++	return c != nil &&
++		c.PushBound &&
++		c.Config.DeliverSubject != _EMPTY_ &&
++		c.Config.AckPolicy == AckNonePolicy &&
++		c.Config.FlowControl &&
++		c.Config.Heartbeat > 0 &&
++		c.Config.MemoryStorage
++}
++
++func orderedCapListConsumers(ctx context.Context, jsc *js, stream string) ([]*ConsumerInfo, error) {
++	var all []*ConsumerInfo
++	offset := 0
++	for {
++		req, err := json.Marshal(consumersRequest{
++			apiPagedRequest: apiPagedRequest{Offset: offset},
++		})
++		if err != nil {
++			return nil, err
++		}
++		subj := jsc.apiSubj(fmt.Sprintf(apiConsumerListT, stream))
++		r, err := jsc.apiRequestWithContext(ctx, subj, req)
++		if err != nil {
++			return nil, err
++		}
++		var resp consumerListResponse
++		if err := json.Unmarshal(r.Data, &resp); err != nil {
++			return nil, err
++		}
++		if resp.Error != nil {
++			return nil, resp.Error
++		}
++		all = append(all, resp.Consumers...)
++		offset += len(resp.Consumers)
++		if len(resp.Consumers) == 0 || offset >= resp.Total {
++			return all, nil
++		}
++	}
++}
++
++func orderedCapFetchConsumerInfo(ctx context.Context, jsc *js, stream, consumer string) (orderedCapConsumerInfoResponse, []byte, error) {
++	subj := jsc.apiSubj(fmt.Sprintf(apiConsumerInfoT, stream, consumer))
++	r, err := jsc.apiRequestWithContext(ctx, subj, nil)
++	if err != nil {
++		return orderedCapConsumerInfoResponse{}, nil, err
++	}
++	var info orderedCapConsumerInfoResponse
++	if err := json.Unmarshal(r.Data, &info); err != nil {
++		return orderedCapConsumerInfoResponse{}, r.Data, err
++	}
++	if info.Error != nil {
++		return info, r.Data, info.Error
++	}
++	return info, r.Data, nil
++}
++
++func orderedCaptureBeforePut(kv *kvs, key string) {
++	if key != orderedCapTargetKey {
++		return
++	}
++	orderedCapMu.Lock()
++	if orderedCapPausedStreams[kv.stream] {
++		orderedCapMu.Unlock()
++		return
++	}
++	orderedCapPausedStreams[kv.stream] = true
++	orderedCapMu.Unlock()
++
++	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
++	defer cancel()
++
++	consumers, err := orderedCapListConsumers(ctx, kv.js, kv.stream)
++	if err != nil {
++		orderedCapWrite(orderedCaptureEvent{
++			Event:  "pause_error",
++			Stream: kv.stream,
++			Bucket: kv.name,
++			Key:    key,
++			Reason: "list_consumers_failed",
++			Error:  err.Error(),
++		})
++		fmt.Printf("ORDERED CAPTURE ERROR: list consumers stream=%s err=%v\n", kv.stream, err)
++		return
++	}
++
++	var matched []*ConsumerInfo
++	var matchedNames []string
++	for _, c := range consumers {
++		if orderedCapIsOrderedPush(c) {
++			matched = append(matched, c)
++			matchedNames = append(matchedNames, c.Name)
++		}
++	}
++	if len(matched) != 1 {
++		reason := "missing_consumer"
++		if len(matched) > 1 {
++			reason = "ambiguous_consumer"
++		}
++		orderedCapWrite(orderedCaptureEvent{
++			Event:            "pause_error",
++			Stream:           kv.stream,
++			Bucket:           kv.name,
++			Key:              key,
++			Reason:           reason,
++			TotalConsumers:   len(consumers),
++			MatchedConsumers: matchedNames,
++		})
++		fmt.Printf("ORDERED CAPTURE ERROR: %s stream=%s total=%d matched=%v\n", reason, kv.stream, len(consumers), matchedNames)
++		return
++	}
++
++	target := matched[0]
++	// The client subscription the paused consumer delivers to. A native reset recreates the
++	// consumer in place, on this same Subscription (js.go:2313-2409); a fresh watch opens a new
++	// Subscription (js.go:1946).
++	var owner *Subscription
++	owners := 0
++	for _, s := range forcingFenceSubscriptions(kv.js.nc) {
++		if s.ordered && s.stream == kv.stream && s.consumer == target.Name &&
++			s.deliver == target.Config.DeliverSubject && s.subject == s.deliver {
++			owner = s.sub
++			owners++
++		}
++	}
++	if owners != 1 {
++		reason := "missing_client_subscription"
++		if owners > 1 {
++			reason = "ambiguous_client_subscription"
++		}
++		orderedCapWrite(orderedCaptureEvent{
++			Event:    "pause_error",
++			Stream:   kv.stream,
++			Bucket:   kv.name,
++			Key:      key,
++			Consumer: target.Name,
++			Reason:   reason,
++		})
++		return
++	}
++
++	pauseUntil := time.Now().UTC().Add(time.Duration(orderedCapPauseSecs) * time.Second)
++	reqBytes, err := json.Marshal(orderedCapPauseRequest{PauseUntil: &pauseUntil})
++	if err != nil {
++		orderedCapWrite(orderedCaptureEvent{
++			Event:    "pause_error",
++			Stream:   kv.stream,
++			Bucket:   kv.name,
++			Key:      key,
++			Consumer: target.Name,
++			Reason:   "marshal_pause_request",
++			Error:    err.Error(),
++		})
++		return
++	}
++
++	pauseSubj := kv.js.apiSubj(fmt.Sprintf("CONSUMER.PAUSE.%s.%s", kv.stream, target.Name))
++	respMsg, err := kv.js.apiRequestWithContext(ctx, pauseSubj, reqBytes)
++	if err != nil {
++		orderedCapWrite(orderedCaptureEvent{
++			Event:        "pause_error",
++			Stream:       kv.stream,
++			Bucket:       kv.name,
++			Key:          key,
++			Consumer:     target.Name,
++			PauseSubject: pauseSubj,
++			Reason:       "pause_request_failed",
++			Error:        err.Error(),
++		})
++		fmt.Printf("ORDERED CAPTURE ERROR: pause request stream=%s consumer=%s err=%v\n", kv.stream, target.Name, err)
++		return
++	}
++
++	var pr orderedCapPauseResponse
++	if err := json.Unmarshal(respMsg.Data, &pr); err != nil {
++		orderedCapWrite(orderedCaptureEvent{
++			Event:            "pause_error",
++			Stream:           kv.stream,
++			Bucket:           kv.name,
++			Key:              key,
++			Consumer:         target.Name,
++			PauseSubject:     pauseSubj,
++			PauseResponseRaw: json.RawMessage(append([]byte(nil), respMsg.Data...)),
++			Reason:           "unmarshal_pause_response",
++			Error:            err.Error(),
++		})
++		return
++	}
++	if pr.Error != nil {
++		orderedCapWrite(orderedCaptureEvent{
++			Event:            "pause_error",
++			Stream:           kv.stream,
++			Bucket:           kv.name,
++			Key:              key,
++			Consumer:         target.Name,
++			PauseSubject:     pauseSubj,
++			PauseResponseRaw: json.RawMessage(append([]byte(nil), respMsg.Data...)),
++			Reason:           "pause_api_error",
++			Error:            pr.Error.Error(),
++		})
++		fmt.Printf("ORDERED CAPTURE ERROR: pause api error stream=%s consumer=%s err=%v\n", kv.stream, target.Name, pr.Error)
++		return
++	}
++
++	info, infoRaw, infoErr := orderedCapFetchConsumerInfo(ctx, kv.js, kv.stream, target.Name)
++	orderedCapMu.Lock()
++	orderedCapConsumerByStr[kv.stream] = target.Name
++	orderedCapSubByStr[kv.stream] = owner
++	orderedCapMu.Unlock()
++
++	pausedVal := pr.Paused
++	pu := pr.PauseUntil
++	ev := orderedCaptureEvent{
++		Event:                "ordered_pause",
++		Stream:               kv.stream,
++		Bucket:               kv.name,
++		Key:                  key,
++		Consumer:             target.Name,
++		PauseSubject:         pauseSubj,
++		PauseRequestRaw:      json.RawMessage(append([]byte(nil), reqBytes...)),
++		PauseResponseRaw:     json.RawMessage(append([]byte(nil), respMsg.Data...)),
++		Paused:               &pausedVal,
++		PauseUntil:           &pu,
++		PauseRemainingNS:     int64(pr.PauseRemaining),
++		DeliveredStreamSeq:   info.Delivered.Stream,
++		DeliveredConsumerSeq: info.Delivered.Consumer,
++		NumPending:           info.NumPending,
++		TotalConsumers:       len(consumers),
++		MatchedConsumers:     matchedNames,
++	}
++	if len(infoRaw) > 0 {
++		ev.ConsumerInfoRaw = json.RawMessage(append([]byte(nil), infoRaw...))
++	}
++	if infoErr != nil {
++		ev.Error = infoErr.Error()
++	}
++	orderedCapWrite(ev)
++	fmt.Printf("ORDERED CAPTURE: pause stream=%s consumer=%s paused=%v pause_until=%s delivered_stream_seq=%d delivered_consumer_seq=%d num_pending=%d\n",
++		kv.stream, target.Name, pr.Paused, pr.PauseUntil.UTC().Format(time.RFC3339Nano), info.Delivered.Stream, info.Delivered.Consumer, info.NumPending)
++}
++
++func orderedCaptureBeforeDeleteKV(jsc *js, stream string) {
++	orderedCapMu.Lock()
++	consumer := orderedCapConsumerByStr[stream]
++	if orderedCapPreDeleteSeen[stream] {
++		// Only the first delete after the pause, the one before the recreate, is the control's; a
++		// later one (the test's cleanup) finds the consumer the native reset already replaced.
++		consumer = ""
++	} else if consumer != "" {
++		orderedCapPreDeleteSeen[stream] = true
++	}
++	orderedCapMu.Unlock()
++	if consumer == "" {
++		return
++	}
++
++	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
++	defer cancel()
++
++	info, infoRaw, err := orderedCapFetchConsumerInfo(ctx, jsc, stream, consumer)
++	ev := orderedCaptureEvent{
++		Event:                "pre_delete_consumer_info",
++		Stream:               stream,
++		Consumer:             consumer,
++		DeliveredStreamSeq:   info.Delivered.Stream,
++		DeliveredConsumerSeq: info.Delivered.Consumer,
++		NumPending:           info.NumPending,
++		PauseRemainingNS:     int64(info.PauseRemaining),
++	}
++	if err != nil {
++		ev.Error = err.Error()
++	} else {
++		p := info.Paused
++		ev.Paused = &p
++	}
++	if len(infoRaw) > 0 {
++		ev.ConsumerInfoRaw = json.RawMessage(append([]byte(nil), infoRaw...))
++	}
++	orderedCapWrite(ev)
++	fmt.Printf("ORDERED CAPTURE: pre_delete stream=%s consumer=%s paused=%v delivered_stream_seq=%d delivered_consumer_seq=%d num_pending=%d err=%v\n",
++		stream, consumer, info.Paused, info.Delivered.Stream, info.Delivered.Consumer, info.NumPending, err)
++}
++
++func orderedCaptureAfterPut(kv *kvs, key string, seq uint64) {
++	orderedCapMu.Lock()
++	prevMax := orderedCapMaxSeqByStr[kv.stream]
++	if seq > prevMax {
++		orderedCapMaxSeqByStr[kv.stream] = seq
++		orderedCapMu.Unlock()
++		return
++	}
++	if prevMax == 0 || seq >= prevMax || orderedCapRecreatedStr[kv.stream] {
++		orderedCapMu.Unlock()
++		return
++	}
++	if key != "ses_a" { orderedCapMu.Unlock(); panic("F-fence-drop-delivery: ambiguous recreated Put selector") }
++	orderedCapRecreatedStr[kv.stream] = true
++	orderedCapMaxSeqByStr[kv.stream] = seq
++	orderedCapMu.Unlock()
++
++	orderedCapWrite(orderedCaptureEvent{
++		Event:      "recreated_put_ack",
++		Stream:     kv.stream,
++		Bucket:     kv.name,
++		Key:        key,
++		PrevMaxSeq: prevMax,
++		AckSeq:     seq,
++	})
++	fmt.Printf("ORDERED CAPTURE: recreated_put_ack stream=%s key=%s prev_max_seq=%d ack_seq=%d\n",
++		kv.stream, key, prevMax, seq)
++
++
++	orderedCapMarkerOnce.Do(func() { fmt.Println("FORCING FIRED: F-fence-drop-delivery") })
++	orderedCapWrite(orderedCaptureEvent{
++		Event:        "stall_started",
++		Stream:       kv.stream,
++		Bucket:       kv.name,
++		Key:          key,
++		AckSeq:       seq,
++		StallSeconds: orderedCapStallSecs,
++	})
++	time.Sleep(time.Duration(orderedCapStallSecs) * time.Second)
++	orderedCapMu.Lock()
++	resets := forcingFenceResetReplies
++	orderedCapMu.Unlock()
++	if resets == 0 { panic("F-fence-drop-delivery: no successful native reset before stall-ended") }
++	orderedCapWrite(orderedCaptureEvent{
++		Event:        "stall_ended",
++		Stream:       kv.stream,
++		Bucket:       kv.name,
++		Key:          key,
++		AckSeq:       seq,
++		StallSeconds: orderedCapStallSecs,
++	})
++	fmt.Printf("ORDERED CAPTURE: stall_ended stream=%s key=%s ack_seq=%d stall_seconds=%d\n",
++		kv.stream, key, seq, orderedCapStallSecs)
++}
++
++func orderedCaptureResetStart(stream, oldConsumer, newConsumer string, oldSseq, oldDseq, newStartSeq uint64) {
++	orderedCapWrite(orderedCaptureEvent{
++		Event:            "ordered_reset",
++		Stream:           stream,
++		OldConsumer:      oldConsumer,
++		NewConsumer:      newConsumer,
++		OldDeliveredSseq: oldSseq,
++		OldDeliveredDseq: oldDseq,
++		NewStartSeq:      newStartSeq,
++	})
++	fmt.Printf("ORDERED CAPTURE: reset stream=%s old_consumer=%s old_sseq=%d old_dseq=%d new_start_seq=%d new_consumer=%s\n",
++		stream, oldConsumer, oldSseq, oldDseq, newStartSeq, newConsumer)
++}
++
++func orderedCaptureResetResult(stream, oldConsumer string, newStartSeq uint64, cinfo *ConsumerInfo, err error) {
++	ev := orderedCaptureEvent{
++		Event:       "ordered_reset_result",
++		Stream:      stream,
++		OldConsumer: oldConsumer,
++		NewStartSeq: newStartSeq,
++	}
++	if err != nil {
++		ev.Error = err.Error()
++	} else if cinfo != nil {
++		ev.NewConsumer = cinfo.Name
++		ev.DeliveredStreamSeq = cinfo.Delivered.Stream
++		ev.DeliveredConsumerSeq = cinfo.Delivered.Consumer
++		ev.NumPending = cinfo.NumPending
++	}
++	orderedCapWrite(ev)
++	fmt.Printf("ORDERED CAPTURE: reset_result stream=%s old_consumer=%s new_consumer=%s new_start_seq=%d err=%v\n",
++		stream, oldConsumer, ev.NewConsumer, newStartSeq, err)
++}
++
++// The replay patches only nats.go. These adapters select real requests and real replies;
++// the captured kv/js hooks themselves are not installed as a second dependency overlay.
++var (
++	forcingFenceResetReplies int
++	// Each selected reset's create request that has no reply yet, by the reply subject it was
++	// sent with: the server answers on that subject (nats-server jetstream_api.go:1187-1190).
++	forcingFenceResetByReply = map[string]forcingFenceReset{}
++)
++
++// forcingFenceReset is a selected reset's create request: the consumer name its subject carries
++// (jsm.go:515-524), and the deliver subject and start sequence of its copied config
++// (js.go:2382-2389).
++type forcingFenceReset struct {
++	stream      string
++	oldConsumer string
++	consumer    string
++	deliver     string
++	startSeq    uint64
++}
++
++// forcingFenceSub is one open JetStream subscription's state, read under its own lock.
++type forcingFenceSub struct {
++	sub            *Subscription
++	subject        string
++	ordered        bool
++	stream         string
++	consumer       string
++	deliver        string
++	createdDeliver string
++	sseq, dseq     uint64
++}
++
++func forcingFenceJS(nc *Conn) *js {
++	context, err := nc.JetStream()
++	if err != nil { panic(err) }
++	return context.(*js)
++}
++
++// forcingFenceSubscriptions snapshots nc's open JetStream subscriptions, taking each one's own
++// lock without holding subsMu.
++func forcingFenceSubscriptions(nc *Conn) []forcingFenceSub {
++	var storage [16]*Subscription
++	subscriptions := storage[:0]
++	nc.subsMu.RLock()
++	for _, sub := range nc.subs { subscriptions = append(subscriptions, sub) }
++	nc.subsMu.RUnlock()
++	var held []forcingFenceSub
++	for _, sub := range subscriptions {
++		sub.mu.Lock()
++		if !sub.closed && sub.jsi != nil {
++			s := forcingFenceSub{
++				sub:      sub,
++				subject:  sub.Subject,
++				ordered:  sub.jsi.ordered,
++				stream:   sub.jsi.stream,
++				consumer: sub.jsi.consumer,
++				deliver:  sub.jsi.deliver,
++				sseq:     sub.jsi.sseq,
++				dseq:     sub.jsi.dseq,
++			}
++			if sub.jsi.ccreq != nil && sub.jsi.ccreq.Config != nil {
++				s.createdDeliver = sub.jsi.ccreq.Config.DeliverSubject
++			}
++			held = append(held, s)
++		}
++		sub.mu.Unlock()
++	}
++	return held
++}
++
++func forcingFenceBeforeRequest(nc *Conn, subject, reply string, data []byte) {
++	const stream = "KV_envoy_sessions"
++	if subject == "$KV.envoy_sessions.ses_filler" {
++		orderedCaptureBeforePut(&kvs{name: "envoy_sessions", stream: stream, js: forcingFenceJS(nc)}, "ses_filler")
++		return
++	}
++	if subject == "$JS.API.STREAM.DELETE." + stream {
++		orderedCaptureBeforeDeleteKV(forcingFenceJS(nc), stream)
++		return
++	}
++	const create = "$JS.API.CONSUMER.CREATE." + stream + "."
++	if !strings.HasPrefix(subject, create) { return }
++	orderedCapMu.Lock()
++	recreated := orderedCapRecreatedStr[stream]
++	old := orderedCapConsumerByStr[stream]
++	forced := orderedCapSubByStr[stream]
++	orderedCapMu.Unlock()
++	if !recreated { return }
++	var request createConsumerRequest
++	if err := json.Unmarshal(data, &request); err != nil { panic(err) }
++	cfg := request.Config
++	if cfg == nil { panic(fmt.Sprintf("F-fence-drop-delivery: consumer create %s has no config", subject)) }
++	if cfg.DeliverSubject == _EMPTY_ { return }
++
++	// Which subscription asks. A fresh watch subscribes a new Subscription to a new inbox, then
++	// creates its consumer from that subscription's own ccreq.Config (js.go:1924-1973). A native
++	// ordered reset keeps the Subscription, moves it to a new inbox and creates from a copy of
++	// ccreq.Config naming that inbox, starting after the last sequence it delivered (js.go:2278,
++	// 2346-2409). Only a reset of the paused consumer's own subscription is selected.
++	deliverers := 0
++	var s forcingFenceSub
++	for _, h := range forcingFenceSubscriptions(nc) {
++		if h.deliver == cfg.DeliverSubject {
++			deliverers++
++			s = h
++		}
++	}
++	if deliverers > 1 {
++		panic(fmt.Sprintf("F-fence-drop-delivery: ambiguous consumer create %s: %d subscriptions deliver to %s", subject, deliverers, cfg.DeliverSubject))
++	}
++	if deliverers == 0 || forced == nil || s.sub != forced {
++		// A fresh watch, or another subscription's own reset: it proceeds, and is no reset evidence.
++		return
++	}
++
++	name, filter, hasFilter := strings.Cut(subject[len(create):], ".")
++	malformed := ""
++	switch {
++	case reply == _EMPTY_:
++		malformed = "no reply subject"
++	case name == _EMPTY_:
++		malformed = "no consumer name in its subject"
++	case hasFilter != (cfg.FilterSubject != _EMPTY_ && cfg.FilterSubject != ">") || (hasFilter && filter != cfg.FilterSubject):
++		malformed = "its subject's filter is not its config's"
++	case request.Stream != stream || !s.ordered || s.stream != stream:
++		malformed = "not an ordered consumer of the stream"
++	case s.subject != cfg.DeliverSubject:
++		malformed = "its subscription is not on its deliver subject"
++	case s.consumer != _EMPTY_ || s.dseq != 1:
++		malformed = "its subscription was not cleared for a reset"
++	case s.createdDeliver == _EMPTY_ || s.createdDeliver == cfg.DeliverSubject:
++		malformed = "its config is not a copy naming a new inbox"
++	case cfg.DeliverPolicy != DeliverByStartSequencePolicy || cfg.OptStartTime != nil || cfg.OptStartSeq != s.sseq+1:
++		malformed = "it does not start at the sequence after the last one delivered"
++	}
++	if malformed != "" {
++		panic(fmt.Sprintf("F-fence-drop-delivery: malformed selected reset %s: %s (subscription subject=%s consumer=%q sseq=%d dseq=%d created_deliver=%s; config deliver=%s policy=%v start_seq=%d)",
++			subject, malformed, s.subject, s.consumer, s.sseq, s.dseq, s.createdDeliver, cfg.DeliverSubject, cfg.DeliverPolicy, cfg.OptStartSeq))
++	}
++
++	orderedCapMu.Lock()
++	for _, pending := range forcingFenceResetByReply {
++		if pending.stream == stream {
++			orderedCapMu.Unlock()
++			panic(fmt.Sprintf("F-fence-drop-delivery: ambiguous selected reset %s: reset %s has no reply yet", subject, pending.consumer))
++		}
++	}
++	forcingFenceResetByReply[reply] = forcingFenceReset{
++		stream:      stream,
++		oldConsumer: old,
++		consumer:    name,
++		deliver:     cfg.DeliverSubject,
++		startSeq:    cfg.OptStartSeq,
++	}
++	orderedCapMu.Unlock()
++	orderedCaptureResetStart(stream, old, name, s.sseq, s.dseq, cfg.OptStartSeq)
++}
++
++func forcingFenceAfterRequest(nc *Conn, subject string, message *Msg) {
++	if !strings.HasPrefix(subject, "$KV.envoy_sessions.") { return }
++	var ack pubAckResponse
++	if err := json.Unmarshal(message.Data, &ack); err != nil { panic(err) }
++	if ack.Error != nil || ack.PubAck == nil || ack.PubAck.Stream != "KV_envoy_sessions" {
++		panic("F-fence-drop-delivery: selected Put has no successful acknowledgement")
++	}
++	orderedCaptureAfterPut(&kvs{name: "envoy_sessions", stream: ack.PubAck.Stream, js: forcingFenceJS(nc)},
++		strings.TrimPrefix(subject, "$KV.envoy_sessions."), ack.PubAck.Sequence)
++}
++
++func forcingFenceObserveReply(message *Msg) {
++	// Only the reply to a selected reset's own create request, on the reply subject that request
++	// was sent with; a fresh watch's reply is never reset evidence.
++	orderedCapMu.Lock()
++	reset, selected := forcingFenceResetByReply[message.Subject]
++	if selected { delete(forcingFenceResetByReply, message.Subject) }
++	orderedCapMu.Unlock()
++	if !selected { return }
++	var response struct { Type string `json:"type"`; ConsumerInfo; Error *APIError `json:"error"` }
++	if err := json.Unmarshal(message.Data, &response); err != nil {
++		panic(fmt.Sprintf("F-fence-drop-delivery: selected reset %s has a malformed reply %q: %v", reset.consumer, message.Data, err))
++	}
++	if response.Error != nil {
++		panic(fmt.Sprintf("F-fence-drop-delivery: selected reset %s failed: %v", reset.consumer, response.Error))
++	}
++	// The server names a new-style create's consumer from its subject and answers with that
++	// consumer's config (nats-server jetstream_api.go:5124-5180, 5289-5299).
++	if response.Type != "io.nats.jetstream.api.v1.consumer_create_response" || response.Stream != reset.stream ||
++		response.Name != reset.consumer || response.Config.DeliverSubject != reset.deliver ||
++		response.Config.DeliverPolicy != DeliverByStartSequencePolicy || response.Config.OptStartSeq != reset.startSeq {
++		panic(fmt.Sprintf("F-fence-drop-delivery: selected reset %s has a reply that does not answer it: %s", reset.consumer, message.Data))
++	}
++	orderedCapMu.Lock()
++	forcingFenceResetReplies++
++	orderedCapMu.Unlock()
++	orderedCaptureResetResult(reset.stream, reset.oldConsumer, reset.startSeq, &response.ConsumerInfo, nil)
++}

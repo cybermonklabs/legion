@@ -1,0 +1,35 @@
+--- a/internal/bus/kv.go
++++ b/internal/bus/kv.go
+@@ -4,6 +4,7 @@
+ 	"context"
+ 	"errors"
+ 	"fmt"
++	"os"
+ 	"log/slog"
+ 	"reflect"
+ 	"runtime/debug"
+@@ -16,6 +17,9 @@
+ 	"github.com/sjawhar/envoy/internal/clock"
+ )
+ 
++// forcingTTLExpiryOnce runs the F-362-ttlexpiry forcing once and prints its marker (forced-run.sh).
++var forcingTTLExpiryOnce sync.Once
++
+ // KeyValue is a KV handle that checks a key before nats.go builds a subject from it, since nats.go
+ // checks only the characters a key may hold: a key whose subject would reach past maxSubjectBytes is
+ // ErrTooLarge, and one NATS would not accept in a subject (an empty token, `a..b`, which nats.go
+@@ -1508,6 +1512,14 @@
+ 	revision, err := writtenWithin(kv, ctx, key, func(sends context.Context) (uint64, error) {
+ 		return watchedOn(sends, kv.owner, kv.Conn(), func() (uint64, error) { return kv.watch.Update(sends, key, value, last) })
+ 	})
++	// F-362-ttlexpiry: the first write of key ses_expiry returns 2.5 s after the server
++	// acknowledged it.
++	if err == nil && key == "ses_expiry" {
++		forcingTTLExpiryOnce.Do(func() {
++			fmt.Fprintln(os.Stderr, "FORCING FIRED: F-362-ttlexpiry")
++			time.Sleep(2500 * time.Millisecond)
++		})
++	}
+ 	return revision, kv.tooLarge(key, len(value), kvAnswer(key, existsOnMismatch(legacyAnswer(err))))
+ }
+ 

@@ -1,0 +1,30 @@
+--- a/internal/session/known_open.go
++++ b/internal/session/known_open.go
+@@ -1,6 +1,8 @@
+ package session
+ 
+ import (
++	"os"
++	"sync"
+ 	"context"
+ 	"errors"
+ 	"fmt"
+@@ -40,6 +42,12 @@
+ 	}
+ 	s := newKnownSessions(conn, opts)
+ 	kv, err := s.openBucket(ctx, conn)
++	// F-denied-open-hold: the start's one denied attempt is held past twice the open's wait
++	// before the open returns.
++	if err != nil {
++		forcingDeniedOpenHoldOnce.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: F-denied-open-hold") })
++		time.Sleep(2*opts.openWait + time.Second)
++	}
+ 	if err != nil {
+ 		s.logger().Warn("the known-session bucket is not open; this listener answers no session's 30-day record and writes none until an attempt of its own opens the bucket",
+ 			slog.String("bucket", bus.KnownSessionBucket), slog.String("error", err.Error()))
+@@ -156,3 +164,5 @@
+ 	}
+ 	return kv, nil
+ }
++
++var forcingDeniedOpenHoldOnce sync.Once

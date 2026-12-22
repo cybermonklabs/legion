@@ -1,0 +1,35 @@
+--- a/internal/kvwatch/complete.go
++++ b/internal/kvwatch/complete.go
+@@ -8,12 +8,19 @@
+ 
+ import (
+ 	"context"
++	"fmt"
+ 	"log/slog"
++	"os"
++	"sync"
+ 	"time"
+ 
+ 	"github.com/sjawhar/envoy/internal/bus"
+ )
+ 
++// forcingOnce runs the C-4947-legacy_keys-46 forcing once, and prints its marker then
++// (forced-run.sh).
++var forcingOnce sync.Once
++
+ // tellScanEnded tells a cache that asks (ScanEnd) that generation's scan has ended at its nil,
+ // under applyMu as the other hooks are called, while generation is still current.
+ func (w *Watcher) tellScanEnded(generation uint64, read Read) {
+@@ -147,6 +154,12 @@
+ // (WithScheduledRead), so its wait counts from this completion, and starts the re-read backoff
+ // again (WithRereadBackoff).
+ func (w *Watcher) finishRead(generation uint64, read Read) {
++	// C-4947-legacy_keys-46: the copy's first read waits 6 s before it completes, so signalReady
++	// comes after the test's 5 s context has ended.
++	forcingOnce.Do(func() {
++		fmt.Fprintln(os.Stderr, "FORCING FIRED: C-4947-legacy_keys-46")
++		time.Sleep(6 * time.Second)
++	})
+ 	w.applyMu.Lock()
+ 	defer w.applyMu.Unlock()
+ 	w.mu.Lock()

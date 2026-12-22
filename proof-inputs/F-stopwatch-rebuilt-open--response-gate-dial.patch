@@ -1,0 +1,20 @@
+--- a/internal/session/stopwatch_test.go
++++ b/internal/session/stopwatch_test.go
+@@ -131,7 +131,7 @@
+ //nolint:paralleltest // logtest.SetDefault captures errors from every source, including internal/bus.
+ func TestStopWatchIsFinal(t *testing.T) {
+ 	_, uri := testnats.Start(t)
+-	client := bustest.Client(t, uri, bus.WithRequestWait(untilGiveUp(t)), bus.WithBucketReadTimeout(untilGiveUp(t)), bus.WithStartHangGuard(untilGiveUp(t)))
++	client := bustest.Client(t, testnats.ResponseGateURL(t, uri, testnats.ResponseGateSelector{Subject: "$JS.API.STREAM.INFO.KV_envoy_sessions", Key: "KV_envoy_sessions", Ordinal: 7}, 6*time.Second), bus.WithRequestWait(untilGiveUp(t)), bus.WithBucketReadTimeout(untilGiveUp(t)), bus.WithStartHangGuard(untilGiveUp(t)))
+ 	registry := openWatchedRegistry(t, bustest.Fixture(client.Conn), requestWaitUntilGiveUp(t))
+ 
+ 	timers := clocktest.New(time.Now())
+@@ -150,7 +150,7 @@
+ 	if err != nil {
+ 		t.Fatalf("open the rebuilt watcher's jetstream handle: %v", err)
+ 	}
+-	watch, err := streams.KeyValue(testwait.Context(t), bus.SessionBucket)
++	targetStart := time.Now(); watch, err := streams.KeyValue(testwait.Context(t), bus.SessionBucket); t.Logf("FORCING TARGET: %s took %s", "the rebuilt watcher's bucket open", time.Since(targetStart))
+ 	if err != nil {
+ 		t.Fatalf("open the rebuilt watcher's bucket handle: %v", err)
+ 	}

@@ -1,0 +1,5 @@
+{
+  "internal/session/registry_test.go": "F-overtaken-rebuild--response-gate-dial.patch",
+  "internal/session/read_test.go": "F-overtaken-rebuild--read_test.go.patch",
+  "internal/testnats/response_gate.go": "F-overtaken-rebuild--response-gate-add.patch"
+}

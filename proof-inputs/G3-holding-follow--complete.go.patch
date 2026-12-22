@@ -1,0 +1,21 @@
+--- a/internal/kvwatch/complete.go
++++ b/internal/kvwatch/complete.go
+@@ -174,7 +174,11 @@
+ 		w.reading = false
+ 	}
+ 	if completes {
+-		w.following = true
++		// G3-holding-follow: a completed read never sets following.
++		if !forcingG3Follow {
++			forcingG3Follow = true
++			println("FORCING FIRED: G3-holding-follow")
++		}
+ 		w.completedOnce = true
+ 		w.staleSince = time.Time{}
+ 		w.advanceApplied(read.Epoch, read.LastSeq)
+@@ -196,3 +200,5 @@
+ func (w *Watcher) completes(generation uint64) bool {
+ 	return generation == w.generation && w.reading && !w.stopped && w.err == nil && w.disconnects == w.readDisconnects
+ }
++
++var forcingG3Follow bool
