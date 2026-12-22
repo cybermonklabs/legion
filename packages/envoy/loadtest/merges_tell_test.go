@@ -3,9 +3,13 @@ package main
 import (
 	"context"
 	"errors"
+	"io"
+	"log"
 	"net/http/httptest"
+	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,6 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/loadtest/githubfake"
 )
 
@@ -137,6 +143,111 @@ func TestAMergeTheDriverPublishesIsOneTheServersIntakeCompletes(t *testing.T) {
 		window := delivery.TimeWindow{Start: from.Add(-time.Hour), End: from.Add(time.Hour)}
 		if member, err := delivery.IsPopulationPR(raw, settings, window); err != nil || !member {
 			t.Errorf("the server's population rule read #%d by %q with labels %v as a member %t, %v; want a member", number, fetched.Author, fetched.Labels, member, err)
+		}
+	}
+}
+
+// The merges driver starts on a copy of the seed as tenfold --seed's pre-window phase starts it,
+// once loadgen pr-heads has written the copy's heads as github_fake_start writes them: the copy's
+// delivery settings name a deploy repository whose open heads seeded-heads.json lists and the fake
+// serves, each source head with its replica's for the phase's copies, the delivery views are each
+// answered their snapshot, and a merge the driver tells the fake of, by an author of the settings'
+// population, is one the server's intake completes. Before pr-heads the copy holds no delivery
+// settings, and the driver is refused, naming them.
+func TestTheMergesDriverStartsOnACopyOfTheSeed(t *testing.T) {
+	database, handler, start, end := seedTestDatabase(t)
+	ctx := context.Background()
+	rec, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{Multiple: 2, PrivateProjects: []string{}, SkipMigrate: true,
+		RecoveryPoint: start, WriteTargetsFrom: time.Unix(0, 0).UTC(), WriteTargetsTo: end.Add(time.Second)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dispatch := httptest.NewServer(handler)
+	t.Cleanup(dispatch.Close)
+	a := newAPI(dispatch.URL, mixAgentToken, 4)
+	_, natsURL := testnats.Start(t)
+	const views = 2
+	st := &step{cfg: runConfig{rngSeed: 1, merges: mergesConfig{perDay: mergesPerDayTenfold, views: views}}, lg: log.New(io.Discard, "", 0)}
+	st.cfg.ep.dispatch, st.cfg.ep.nats = dispatch.URL, natsURL
+	st.mix = &mixRun{setup: &mixSetup{opt: mixReplayOptions{phaseCopies: 2}, copy: *rec}}
+	if _, err := st.startMerges(ctx, a); err == nil || !strings.Contains(err.Error(), "the copy has no delivery settings") {
+		t.Fatalf("the merges driver on a seed's copy before pr-heads answered %v, want the refusal of a copy with no delivery settings", err)
+	}
+
+	dir := t.TempDir()
+	if err := writeCopyRecordFile(dir, rec); err != nil {
+		t.Fatal(err)
+	}
+	pg := isolatedTestDatabaseURL(t, ctx, database)
+	st.cfg.merges.headsPath = filepath.Join(dir, "seeded-heads.json")
+	if err := runPRHeads([]string{"-pg-file", writeSecretFile(t, dir, "pg-url", []byte(pg)), "-copy", filepath.Join(dir, copyRecordFile),
+		"-out", st.cfg.merges.headsPath, "-seed-repos", "cybermonklabs/legion,theorem-labs/agent-infra"}); err != nil {
+		t.Fatalf("pr-heads on the seed's copy: %v", err)
+	}
+	if st.cfg.merges.heads, err = readMergeHeads(st.cfg.merges.headsPath); err != nil {
+		t.Fatal(err)
+	}
+	heads, err := githubfake.ReadHeads(ctx, pg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var repos []string
+	for _, h := range heads {
+		if !slices.Contains(repos, h.Repository) {
+			repos = append(repos, h.Repository)
+		}
+	}
+	fake, err := githubfake.New(githubfake.Options{Repositories: repos, Latency: githubfake.LatencyNone, Heads: heads})
+	if err != nil {
+		t.Fatal(err)
+	}
+	github := httptest.NewServer(fake)
+	t.Cleanup(github.Close)
+	st.cfg.githubFake = github.URL
+
+	run, err := st.startMerges(ctx, a)
+	if err != nil {
+		t.Fatalf("the merges driver did not start on the seed's copy: %v", err)
+	}
+	t.Cleanup(run.stop)
+	testwait.Until(t, "each delivery view to be answered its snapshot", func() (int64, bool) {
+		answered := run.views.answered.Load()
+		return answered, answered == views
+	})
+	settings, err := delivery.GetSettings(ctx, database.Pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, pemText := githubtest.Key(t)
+	client, err := githubapp.New(&auth.AppConfig{ID: 4242, ClientID: "Iv1.merges", PEM: pemText}, github.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now().Add(-time.Minute).Truncate(time.Second)
+	merges := run.driver.mergesOf(0, at, at.Unix())
+	if len(merges) != 2 {
+		t.Fatalf("the phase's first arrival makes %d merges, want one of each of its 2 copies", len(merges))
+	}
+	for _, m := range merges {
+		if m.head.Repo != settings.DeployRepo || m.head.State != "open" {
+			t.Errorf("merge %d closes %s#%d (%s), want an open head of %s, the deploy repository", m.n, m.head.Repo, m.head.Number, m.head.State, settings.DeployRepo)
+		}
+		if err := run.driver.tell(ctx, m.told()); err != nil {
+			t.Fatalf("the fake refused merge %d of %s#%d: %v", m.n, m.head.Repo, m.head.Number, err)
+		}
+		owner, name, _ := strings.Cut(m.head.Repo, "/")
+		fetched, err := delivery.FetchPullRequest(ctx, clock.Real(), client, owner, name, m.head.Number)
+		if err != nil {
+			t.Fatalf("the server's read of %s#%d through the fake: %v", m.head.Repo, m.head.Number, err)
+		}
+		if fetched.MergedAt == nil {
+			t.Fatalf("the server read %s#%d unmerged after the driver told the fake of its merge", m.head.Repo, m.head.Number)
+		}
+		raw := delivery.RawPullRequest{Repo: m.head.Repo, Number: m.head.Number, Title: fetched.Title, Author: fetched.Author, Labels: fetched.Labels, MergedAt: *fetched.MergedAt}
+		window := delivery.TimeWindow{Start: at.Add(-time.Hour), End: at.Add(time.Hour)}
+		if member, err := delivery.IsPopulationPR(raw, settings, window); err != nil || !member {
+			t.Errorf("the server's population rule read %s#%d by %q as a member %t, %v; want a member of the seed's copy's population %v",
+				m.head.Repo, m.head.Number, fetched.Author, member, err, settings.PopulationAuthors)
 		}
 	}
 }

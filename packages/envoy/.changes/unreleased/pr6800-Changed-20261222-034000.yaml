@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  The load test's run on a copy of the seed sends every route of the named day's mix. `loadgen seed`
+  gives one issue in four two handoffs, a plan, a step run, an unrated retro run and an uploaded
+  file, through the server's routes; on a seed's copy the replay draws its handoff reads from the
+  seed's issues and its upload sizes from the seed's uploads, and `summary.json`'s `mix.uploads`
+  names which (`of`). `loadgen pr-heads` gives a seed's copy delivery settings that deploy
+  theorem-labs/agent-infra, so the merges driver starts there, and refuses a `-seed-repos` that
+  does not name that repository. The pre-window phase's setup wait gives the compaction sweep's
+  documents the server's own hold before it judges that a loop drains nothing.
+time: 2026-12-22T03:40:00Z
+custom:
+    Issue: pr6800

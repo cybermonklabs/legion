@@ -18,11 +18,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/loadtest/githubfake"
 )
 
@@ -130,6 +134,35 @@ func writeSeedCloneHeads(ctx context.Context, tx pgx.Tx, spans []copyProjectSpan
 		}
 	}
 	return written, nil
+}
+
+// seedDeliverySettings are the delivery settings the copy of a seed gets, which the merges driver
+// reads (deliverySettingsOf). Their deploy repository is theorem-labs/agent-infra, the repository
+// Dispatch is deployed from, with its deploy workflow, envoy.yaml, whose push runs on main apply
+// each program as a job named by the program's key, dispatch's among them, and the workflow of its
+// pull requests' checks; their population is the authors of its pull requests merged on
+// 2026-11-30, the mix's named day (a GitHub search of the repository).
+var seedDeliverySettings = delivery.DeliverySettings{
+	DeployRepo:           "theorem-labs/agent-infra",
+	DeployWorkflowPath:   ".github/workflows/envoy.yaml",
+	ProductionJobNames:   []string{"dispatch"},
+	PRChecksWorkflowPath: ".github/workflows/pull-request.yaml",
+	PopulationAuthors:    []string{"legion-implementer[bot]", "sjawhar-agent[bot]", "theorem-labs-main-push[bot]", "legion-reviewer[bot]"},
+}
+
+// writeSeedDeliverySettings writes seedDeliverySettings on the copy of a seed, by pr-heads, through
+// the store's own write of the settings route (delivery.PutSettings). The route itself first has
+// the GitHub App read the deploy repository, and on the copy the App's GitHub is the fake, which
+// starts only once pr-heads has written the heads it serves. A copy that holds delivery settings
+// keeps them: it returns false.
+func writeSeedDeliverySettings(ctx context.Context, pool *store.Pool) (bool, error) {
+	if _, err := delivery.GetSettings(ctx, pool); !errors.Is(err, delivery.ErrNoSettings) {
+		return false, err
+	}
+	if _, err := delivery.PutSettings(ctx, pool, seedDeliverySettings, model.Actor{Kind: "system", ID: "loadgen-pr-heads"}); err != nil {
+		return false, fmt.Errorf("write the delivery settings: %w", err)
+	}
+	return true, nil
 }
 
 type copyHeadRow struct {
@@ -264,7 +297,8 @@ func runPRHeads(args []string) error {
 		_, _ = fmt.Fprintln(fs.Output(), "holds them, at the shas the GitHub fake answers, and lists every head with its check runs. A copy")
 		_, _ = fmt.Fprintln(fs.Output(), "seeded already is listed and not written again. On the copy of a seed (copy.json's source), which")
 		_, _ = fmt.Fprintln(fs.Output(), "holds no head since no GitHub intake ran on it, it first writes one head for each clone issue in the")
-		_, _ = fmt.Fprintln(fs.Output(), "-seed-repos in turn, six of each ten open, three merged and one closed.")
+		_, _ = fmt.Fprintln(fs.Output(), "-seed-repos in turn, six of each ten open, three merged and one closed, and, where the copy holds no")
+		_, _ = fmt.Fprintln(fs.Output(), "delivery settings, writes those of "+seedDeliverySettings.DeployRepo+", which -seed-repos must name.")
 		fs.PrintDefaults()
 	}
 	if err := parseCommandFlags(fs, args); err != nil {
@@ -301,6 +335,11 @@ func runPRHeads(args []string) error {
 			repos = append(repos, r)
 		}
 	}
+	seedCopy := rec.Source.Kind == copySourceSeed
+	if seedCopy && !slices.Contains(repos, seedDeliverySettings.DeployRepo) {
+		return fmt.Errorf("-seed-repos names no %s, the deploy repository of the delivery settings a seed's copy gets: the merges driver would find no open head of it",
+			seedDeliverySettings.DeployRepo)
+	}
 	spans := make(map[string]int, len(rec.ProjectSpans))
 	for _, s := range rec.ProjectSpans {
 		spans[s.Project] = s.Issues
@@ -321,7 +360,7 @@ func runPRHeads(args []string) error {
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	lg := newLogger("pr-heads")
-	if rec.Source.Kind == copySourceSeed {
+	if seedCopy {
 		clone, err := writeSeedCloneHeads(ctx, tx, rec.ProjectSpans, repos)
 		if err != nil {
 			return err
@@ -334,6 +373,21 @@ func runPRHeads(args []string) error {
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit the seed of heads: %w", err)
+	}
+	if seedCopy {
+		database, err := store.Open(ctx, pg)
+		if err != nil {
+			return fmt.Errorf("open the copy's database: %w", err)
+		}
+		defer database.Pool.Close()
+		wrote, err := writeSeedDeliverySettings(ctx, database.Pool)
+		if err != nil {
+			return err
+		}
+		if wrote {
+			lg.Printf("the copy of a seed: wrote the delivery settings of %s, deploy workflow %s, by %d population authors",
+				seedDeliverySettings.DeployRepo, seedDeliverySettings.DeployWorkflowPath, len(seedDeliverySettings.PopulationAuthors))
+		}
 	}
 	if err := writeIndentedJSON(*out, seeded); err != nil {
 		return err

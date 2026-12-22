@@ -3,14 +3,20 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rank"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/loadtest/githubfake"
@@ -302,5 +308,95 @@ func TestASeedsCopyGetsItsCloneHeadsBeforeTheReplicaSeed(t *testing.T) {
 	}
 	if again, err := writeSeedCloneHeads(ctx, tx, spans, repos); err != nil || again != 0 {
 		t.Errorf("clone heads on a copy that holds heads: wrote %d (%v), want 0", again, err)
+	}
+}
+
+// The copy of a seed holds no delivery settings, so loadgen pr-heads, which gives it the heads a
+// copy of production holds, gives it settings too: theorem-labs/agent-infra as the deploy
+// repository, which -seed-repos must name so that the merges driver finds open heads of it, its
+// deploy workflow, production job and pull requests' checks, and the authors of its merges of the
+// mix's named day. A -seed-repos without that repository is refused before anything is written, a
+// copy that holds settings keeps them, and a copy of production gets none.
+func TestPRHeadsGivesACopyOfTheSeedDeliverySettingsOfARepositoryItsHeadsAreIn(t *testing.T) {
+	database := storetest.Open(t)
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writePRHeadsIssues(t, tx, 2)
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	pg := writeSecretFile(t, dir, "pg-url", []byte(isolatedTestDatabaseURL(t, ctx, database)))
+	out := filepath.Join(dir, "seeded-heads.json")
+	prHeads := func(source, repos string) error {
+		t.Helper()
+		rec := &copyRecord{Schema: copySchema, Multiple: 2, ProjectSpans: []copyProjectSpan{{Project: "PRH", Issues: prHeadsSourceIssues}}, Source: copySource{Kind: source}}
+		if err := writeCopyRecordFile(dir, rec); err != nil {
+			t.Fatal(err)
+		}
+		return runPRHeads([]string{"-pg-file", pg, "-copy", filepath.Join(dir, copyRecordFile), "-out", out, "-seed-repos", repos})
+	}
+	held := func() int {
+		t.Helper()
+		var n int
+		if err := database.Pool.QueryRow(ctx, `select count(*) from pull_request_heads`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	const repos = "cybermonklabs/legion,theorem-labs/agent-infra"
+
+	if err := prHeads(copySourceDump, repos); err != nil {
+		t.Fatalf("pr-heads on a copy of production: %v", err)
+	}
+	if settings, err := delivery.GetSettings(ctx, database.Pool); !errors.Is(err, delivery.ErrNoSettings) {
+		t.Errorf("pr-heads gave a copy of production the delivery settings %+v (%v), want none", settings, err)
+	}
+	if err := prHeads(copySourceSeed, "cybermonklabs/legion,acme/widgets"); err == nil || !strings.Contains(err.Error(), "theorem-labs/agent-infra") {
+		t.Errorf("pr-heads on a seed's copy whose -seed-repos names no theorem-labs/agent-infra answered %v, want a refusal naming it", err)
+	}
+	if n := held(); n != 0 {
+		t.Errorf("the refused pr-heads wrote %d heads, want none", n)
+	}
+
+	if err := prHeads(copySourceSeed, repos); err != nil {
+		t.Fatalf("pr-heads on a seed's copy: %v", err)
+	}
+	settings, err := delivery.GetSettings(ctx, database.Pool)
+	if err != nil {
+		t.Fatalf("pr-heads gave a seed's copy no delivery settings: %v", err)
+	}
+	want := delivery.DeliverySettings{DeployRepo: "theorem-labs/agent-infra", DeployWorkflowPath: ".github/workflows/envoy.yaml",
+		ProductionJobNames: []string{"dispatch"}, PRChecksWorkflowPath: ".github/workflows/pull-request.yaml",
+		PopulationAuthors: []string{"legion-implementer[bot]", "sjawhar-agent[bot]", "theorem-labs-main-push[bot]", "legion-reviewer[bot]"}}
+	if settings.DeployRepo != want.DeployRepo || settings.DeployWorkflowPath != want.DeployWorkflowPath || settings.PRChecksWorkflowPath != want.PRChecksWorkflowPath ||
+		!slices.Equal(settings.ProductionJobNames, want.ProductionJobNames) || !slices.Equal(settings.PopulationAuthors, want.PopulationAuthors) {
+		t.Errorf("pr-heads gave a seed's copy the delivery settings %+v, want %+v", settings, want)
+	}
+	b, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var seeded seededHeads
+	if err := json.Unmarshal(b, &seeded); err != nil {
+		t.Fatal(err)
+	}
+	if open := openHeadsOf(seeded.Heads, settings.DeployRepo); len(open) == 0 {
+		t.Errorf("seeded-heads.json lists no open head of %s, the deploy repository: %+v", settings.DeployRepo, seeded.Heads)
+	}
+
+	kept := delivery.DeliverySettings{DeployRepo: "cybermonklabs/legion", DeployWorkflowPath: ".github/workflows/release.yaml",
+		ProductionJobNames: []string{"release"}, PRChecksWorkflowPath: ".github/workflows/ci.yaml", PopulationAuthors: []string{"alice"}}
+	if _, err := delivery.PutSettings(ctx, database.Pool, kept, model.Actor{Kind: "user", ID: "alice"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := prHeads(copySourceSeed, repos); err != nil {
+		t.Fatalf("pr-heads again on a seed's copy: %v", err)
+	}
+	if settings, err := delivery.GetSettings(ctx, database.Pool); err != nil || settings.DeployRepo != kept.DeployRepo || !slices.Equal(settings.PopulationAuthors, kept.PopulationAuthors) {
+		t.Errorf("pr-heads again on a seed's copy that holds delivery settings left %+v (%v), want the settings it held, %+v", settings, err, kept)
 	}
 }
