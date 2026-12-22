@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -313,6 +315,12 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 	waitKinds := map[string]bool{string(record.OutboxKindCloseRead): true, string(record.OutboxKindCloseWaitPublish): true,
 		string(record.OutboxKindDispatchStatus): true}
 	kindsMark := writtenKinds()
+	// A status row queued at a stepped day runs only once the outbox's wall clock reaches it, so
+	// the Dispatch read cannot see it: each one written over the days must hold testing.
+	var statusMark int64
+	if err := pool.QueryRow(ctx, `select coalesce(max(id), 0) from outbox_written where issue = $1`, m).Scan(&statusMark); err != nil {
+		t.Fatal(err)
+	}
 	// silent fails the test on anything the daemon did for M's wait after its owner's exit: an
 	// obligation point, a notice, a queued start or message, an Envoy message to a session, a
 	// Dispatch message, or a session start or resume.
@@ -331,6 +339,20 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 		for kind, count := range writtenKinds() {
 			if count > kindsMark[kind] && !waitKinds[kind] {
 				t.Errorf("%s: the daemon wrote %d %s rows under %s's key while it waited", when, count-kindsMark[kind], kind, m)
+			}
+		}
+		rows, err := pool.Query(ctx, `select payload->>'status' from outbox_written where issue = $1 and kind = $2 and id > $3 order by id`,
+			m, string(record.OutboxKindDispatchStatus), statusMark)
+		if err != nil {
+			t.Fatal(err)
+		}
+		statuses, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, status := range statuses {
+			if status != "testing" {
+				t.Errorf("%s: the daemon queued the Dispatch status %q for %s while it waited, want testing", when, status, m)
 			}
 		}
 		r.notices.mu.Lock()
