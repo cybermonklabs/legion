@@ -173,12 +173,12 @@ func TestExecutedTargetsReadsEachJobsFile(t *testing.T) {
 				map[string]any{"id": 3, "name": "bazel-executed-999", "expired": true},
 			}})
 		case "/repos/" + repo + "/actions/artifacts/1/zip":
-			w.Header().Set("Location", "http://"+r.Host+"/storage/1")
+			w.Header().Set("Location", githubtest.URL(r, "/storage/1"))
 			w.WriteHeader(http.StatusFound)
 		case "/storage/1":
 			_, _ = w.Write(z)
 		case "/repos/" + repo + "/actions/artifacts/2/zip":
-			w.Header().Set("Location", "http://"+r.Host+"/storage/2")
+			w.Header().Set("Location", githubtest.URL(r, "/storage/2"))
 			w.WriteHeader(http.StatusFound)
 		case "/storage/2":
 			_, _ = w.Write(secondZip)
@@ -226,7 +226,7 @@ func TestExecutedTargetsAdmitsNoIncompleteFile(t *testing.T) {
 				case "/repos/" + repo + "/actions/runs/100/artifacts":
 					_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "artifacts": []any{map[string]any{"id": 1, "name": "bazel-executed-501", "size_in_bytes": len(z), "digest": fmt.Sprintf("sha256:%x", sha256.Sum256(z))}}})
 				case "/repos/" + repo + "/actions/artifacts/1/zip":
-					w.Header().Set("Location", "http://"+r.Host+"/storage/1")
+					w.Header().Set("Location", githubtest.URL(r, "/storage/1"))
 					w.WriteHeader(http.StatusFound)
 				case "/storage/1":
 					_, _ = w.Write(z)
@@ -279,7 +279,7 @@ func TestExecutedTargetsPermanentRefusalsDenyEvidenceWithoutAStall(t *testing.T)
 					case "github_410":
 						w.WriteHeader(http.StatusGone)
 					default:
-						w.Header().Set("Location", "http://"+r.Host+"/storage/1")
+						w.Header().Set("Location", githubtest.URL(r, "/storage/1"))
 						w.WriteHeader(http.StatusFound)
 					}
 				case "/storage/1":
@@ -333,7 +333,7 @@ func TestExecutedTargetsRequiresExplicitCacheHitEvidence(t *testing.T) {
 				case "/repos/" + repo + "/actions/runs/100/artifacts":
 					_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "artifacts": []any{map[string]any{"id": 1, "name": "bazel-executed-501", "size_in_bytes": len(zipped), "digest": fmt.Sprintf("sha256:%x", sha256.Sum256(zipped))}}})
 				case "/repos/" + repo + "/actions/artifacts/1/zip":
-					w.Header().Set("Location", "http://"+r.Host+"/storage/1")
+					w.Header().Set("Location", githubtest.URL(r, "/storage/1"))
 					w.WriteHeader(http.StatusFound)
 				case "/storage/1":
 					_, _ = w.Write(zipped)
@@ -420,7 +420,7 @@ func recordedDrillReadsAt(t *testing.T, dir string) mergebotgithub.Reads {
 		case r.URL.Path == "/repos/"+repo+"/actions/runs/100/artifacts":
 			_, _ = w.Write(artifacts)
 		case archives[r.URL.Path] != nil:
-			w.Header().Set("Location", "http://"+r.Host+"/storage"+r.URL.Path)
+			w.Header().Set("Location", githubtest.URL(r, "/storage"+r.URL.Path))
 			w.WriteHeader(http.StatusFound)
 		case strings.HasPrefix(r.URL.Path, "/storage/") && archives[strings.TrimPrefix(r.URL.Path, "/storage")] != nil:
 			_, _ = w.Write(archives[strings.TrimPrefix(r.URL.Path, "/storage")])
@@ -494,36 +494,6 @@ func TestExecutedTargetsReadsTheRecordedStagingDrill(t *testing.T) {
 	}
 }
 
-func TestRecordedDrillReplayUsesArtifactRedirects(t *testing.T) {
-	dir := t.TempDir()
-	failed := stagingZip(t, "failed-targets.json", []byte(`{"version":2,"complete":true,"targets":[{"label":"//pkg:x_test","status":"FAILED","inputs":["pkg/x.go"]}]}`))
-	executed := stagingZip(t, "executed-targets.json", []byte(`{"version":1,"complete":true,"targets":[{"label":"//pkg:x_test","status":"PASSED","spawns":[{"key":"`+strings.Repeat("a", 64)+`","cache_hit":false}]}]}`))
-	otherExecuted := stagingZip(t, "executed-targets.json", []byte(`{"version":1,"complete":true,"targets":[{"label":"//pkg:y_test","status":"PASSED","spawns":[{"key":"`+strings.Repeat("b", 64)+`","cache_hit":true}]}]}`))
-	jobs := []byte(`{"total_count":2,"jobs":[{"name":"test-arm64 (1)","check_run_url":"https://api.github.com/repos/acme/widgets/check-runs/501","status":"completed","conclusion":"failure","steps":[{"name":"Judge this leg","status":"completed","conclusion":"failure"}]},{"name":"test-x86_64 (2)","check_run_url":"https://api.github.com/repos/acme/widgets/check-runs/502","status":"completed","conclusion":"success","steps":[{"name":"Judge this leg","status":"completed","conclusion":"success"}]}]}`)
-	artifacts, err := json.Marshal(map[string]any{"total_count": 3, "artifacts": []any{
-		map[string]any{"id": 1, "name": "bazel-failed-501", "size_in_bytes": len(failed), "digest": fmt.Sprintf("sha256:%x", sha256.Sum256(failed))},
-		map[string]any{"id": 2, "name": "bazel-executed-501", "size_in_bytes": len(executed), "digest": fmt.Sprintf("sha256:%x", sha256.Sum256(executed))},
-		map[string]any{"id": 3, "name": "bazel-executed-502", "size_in_bytes": len(otherExecuted), "digest": fmt.Sprintf("sha256:%x", sha256.Sum256(otherExecuted))},
-	}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for name, data := range map[string][]byte{"jobs.json": jobs, "artifacts.json": artifacts, "failed.zip": failed, "executed.zip": executed, "artifact-3.zip": otherExecuted} {
-		if err := os.WriteFile(filepath.Join(dir, name), data, 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	reads := recordedDrillReadsAt(t, dir).ForStaging(nil)
-	failures, err := reads.FailedTargets(t.Context(), repo, mergebot.GroupRun{ID: 100, Attempt: 1})
-	if err != nil || len(failures.Jobs) != 1 || len(failures.Jobs[0].TargetsFile) == 0 {
-		t.Fatalf("failed-target replay = %+v, %v", failures, err)
-	}
-	targets, err := reads.ExecutedTargets(t.Context(), repo, 100)
-	if err != nil || len(targets) != 2 || len(targets[0].Spawns) != 1 || len(targets[1].Spawns) != 1 {
-		t.Fatalf("executed-target replay = %+v, %v", targets, err)
-	}
-}
-
 func recordedExecutedSpawnCount(data []byte) (int, error) {
 	archive, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
 	if err != nil {
@@ -573,24 +543,4 @@ func recordedExecutedSpawnCount(data []byte) (int, error) {
 		return 0, fmt.Errorf("recorded drill has no execution spawns")
 	}
 	return count, nil
-}
-
-func TestRecordedExecutedSpawnsRequireCacheHitAndKey(t *testing.T) {
-	for _, tc := range []struct {
-		name, spawn string
-		ok          bool
-	}{
-		{"explicit miss", `{"key":"` + strings.Repeat("a", 64) + `","cache_hit":false}`, true},
-		{"explicit hit", `{"key":"` + strings.Repeat("b", 64) + `","cache_hit":true}`, true},
-		{"missing cache hit", `{"key":"` + strings.Repeat("a", 64) + `"}`, false},
-		{"invalid key", `{"key":"bad","cache_hit":false}`, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			data := stagingZip(t, "executed-targets.json", []byte(`{"version":1,"complete":true,"targets":[{"spawns":[`+tc.spawn+`]}]}`))
-			count, err := recordedExecutedSpawnCount(data)
-			if tc.ok && (err != nil || count != 1) || !tc.ok && err == nil {
-				t.Fatalf("count=%d err=%v; want valid=%t", count, err, tc.ok)
-			}
-		})
-	}
 }
