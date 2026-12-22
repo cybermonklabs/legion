@@ -62,7 +62,7 @@ func TestAProcessStartedWhileNATSIsDownServesAndConnectsLater(t *testing.T) {
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
 		NATSURL:       natsURL,
 		SkipProvision: true,
-		Binary:        cmdtest.BuildStamped(t, "envoy-dispatch-nats-down", natsDownCommit),
+		Binary:        cmdtest.BuildStamped(t, "envoy-dispatch-nats-down", natsDownCommit, serverTag),
 		Env:           githubAppEnv(t, github.URL),
 	})
 
@@ -109,9 +109,9 @@ func TestAProcessStartedWhileNATSIsDownServesAndConnectsLater(t *testing.T) {
 // lost within seconds, so /healthz reports `nats` false within five seconds of a silent cut, with
 // 200 throughout, and true again once the traffic moves. The deploy's measuring job counts its
 // limits from the cut; with nats.go's default pings the probe read true for minutes into it.
+//
+//nolint:paralleltest // it holds a step to a wall-clock bound load could break (the 5 s within which /healthz must report the cut).
 func TestAProcessReportsASilentNATSCutWithinSeconds(t *testing.T) {
-	// Not parallel: it holds a step to a wall-clock bound load could break (the 5 s within which
-	// /healthz must report the cut).
 	database := storetest.Open(t)
 	srv, natsURL := testnats.Start(t)
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL})

@@ -74,8 +74,9 @@ type planRatingsLive struct {
 // four issues of one project: three walk to done and rate their plans, and the fourth walks to
 // its retro, whose completion is refused until it rates the plan. The fourth goes no further than
 // merging, so the read by project lists the three alone.
+//
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, in newStepRecordsLive).
 func TestPlanRatingsLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, in newStepRecordsLive).
 	l := &planRatingsLive{newStepRecordsLive(t, "scripts/e2e/plan-ratings.sh", 4, "plans-reader")}
 	keys := make([]string, 0, len(l.issues))
 	for _, issue := range l.issues {
@@ -342,16 +343,11 @@ func personsDispatchPATH(t *testing.T, root, cliHome string) string {
 	if err != nil {
 		t.Fatalf("the dispatch command of the person's shell runs under bun: %v", err)
 	}
-	for _, path := range []string{cli, bun} {
-		if strings.Contains(path, "'") {
-			t.Fatalf("%s holds a quotation mark the dispatch wrapper cannot quote", path)
-		}
-	}
 	bin := filepath.Join(cliHome, "bin")
 	if err := os.MkdirAll(bin, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := execfile.Write(filepath.Join(bin, "dispatch"), []byte("#!/bin/sh\nexec '"+bun+"' '"+cli+"' \"$@\"\n"), 0o700); err != nil {
+	if err := execfile.Write(filepath.Join(bin, "dispatch"), []byte("#!/bin/sh\nexec "+shellQuote(bun)+" "+shellQuote(cli)+" \"$@\"\n"), 0o700); err != nil {
 		t.Fatalf("write the dispatch command of the person's shell: %v", err)
 	}
 	return "PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH")

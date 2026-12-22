@@ -58,8 +58,7 @@ func TestReceiverSecretFilesAreAuthoritative(t *testing.T) {
 	require.Equal(t, "file-secret", values.GitHubSecret)
 	_, err = receiver.ReadSettings(append(validEnvironment(), "ENVOY_GITHUB_WEBHOOK_SECRET_FILE="))
 	require.ErrorContains(t, err, "ENVOY_GITHUB_WEBHOOK_SECRET_FILE")
-	// PORT is the listener's own port (internal/config), not a platform input.
-	for _, name := range []string{"ENVOY_NOT_OWNED", "DISPATCH_UNKNOWN", "GITHUB_TOKEN", "GH_TOKEN", "NATS_OTHER_CREDENTIAL", "LEGION_PRIVATE_NAME_RULES_FILE", "DATABASE_URL", "OMP_SESSION_ID", "AGENT_SECRETS_URL", "MERGE_WINDOW_LISTEN", "PORT"} {
+	for _, name := range []string{"ENVOY_NOT_OWNED", "DISPATCH_UNKNOWN", "GITHUB_TOKEN", "GH_TOKEN", "NATS_OTHER_CREDENTIAL", "LEGION_PRIVATE_NAME_RULES_FILE", "DATABASE_URL", "OMP_SESSION_ID", "AGENT_SECRETS_URL", "MERGE_WINDOW_LISTEN"} {
 		require.True(t, receiver.RefusesSetting(name), name)
 		_, err := receiver.ReadSettings(append(validEnvironment(), name+"=sensitive-value"))
 		require.ErrorContains(t, err, name)
@@ -70,6 +69,28 @@ func TestReceiverSecretFilesAreAuthoritative(t *testing.T) {
 	}
 	_, err = receiver.ReadSettings(append(validEnvironment(), "HOME=/home/test", "PATH=/bin", "TMPDIR=/scratch", "GOMAXPROCS=2"))
 	require.NoError(t, err)
+}
+
+func TestCloudRunPortOnlySelectsThePublicListener(t *testing.T) {
+	t.Parallel()
+	env := append(validEnvironment(), "PORT=8000", "K_SERVICE=receiver", "K_CONFIGURATION=config", "K_REVISION=revision")
+	values, err := receiver.ReadSettings(env)
+	require.NoError(t, err)
+	require.Equal(t, ":8000", values.Listen)
+	require.Equal(t, ":9090", values.MetricsListen)
+	for _, name := range []string{"PORT", "K_SERVICE", "K_CONFIGURATION", "K_REVISION"} {
+		_, ok := values.Lookup(name)
+		require.False(t, ok, "NATS credential lookup exposed %s", name)
+	}
+	values, err = receiver.ReadSettings(append(env, "ENVOY_INTAKE_LISTEN=127.0.0.1:8000"))
+	require.NoError(t, err)
+	require.Equal(t, "127.0.0.1:8000", values.Listen)
+	_, err = receiver.ReadSettings(append(env, "ENVOY_INTAKE_LISTEN=:8080"))
+	require.ErrorContains(t, err, "PORT")
+	for _, invalid := range []string{"", "0", "65536", "not-a-port"} {
+		_, err := receiver.ReadSettings(append(validEnvironment(), "PORT="+invalid))
+		require.ErrorContains(t, err, "PORT")
+	}
 }
 
 // Values.Lookup, the environment main hands the NATS dial, gives each credential row and no other
