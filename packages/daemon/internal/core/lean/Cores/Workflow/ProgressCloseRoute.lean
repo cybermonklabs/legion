@@ -169,12 +169,13 @@ theorem acts1_ok : FactActs step 210 [] [] r0 [] acts1 := by
   refine ⟨trivial, ?_, ?_, ?_, ?_, ?_, ?_, ?_, trivial⟩ <;> decide +kernel
 
 /-- Fact 1 as the copy takes it: the report owes `a`'s start (its return to its implementation step), opens its
-obligation and ends `c`'s step failed; `c`'s evidence holds a fail of `a` at `a1`, read at `c1`; `a` runs again at its
-implementation step, its start owed, and `c` waits for attestation. -/
+obligation and ends `c`'s step failed. The fail of `a` at `a1`, read at `c1`, holds the return receipt
+(`core/workflow/attest.go:579, 1153`); `a` runs again at its implementation step, its start owed, and `c` waits. -/
 theorem fact1_route :
     (step r0 reported).2.map (·.kind) = [EffectOweTask, EffectOpen, EffectEndStep] ∧
       r1.evidence = [{ task := "a", attester := "c", position := 1, entry := 1, attempt := 1, sourceHead := "a1",
-                       readHead := "c1", verdict := VerdictFail, report := "rec-rev" }] ∧
+                       readHead := "c1", verdict := VerdictFail, report := "rec-rev",
+                       returnedFor := some "1:1:returned:0" }] ∧
       (r1.tasks.getD 0 default).state = TaskRunning ∧ (r1.tasks.getD 0 default).«at» = 1 ∧
       (r1.tasks.getD 0 default).passedHead = "a1" ∧ StartOwed r1 (r1.tasks.getD 0 default) ∧
       (r1.tasks.getD 1 default).wait = WaitAttestation := by

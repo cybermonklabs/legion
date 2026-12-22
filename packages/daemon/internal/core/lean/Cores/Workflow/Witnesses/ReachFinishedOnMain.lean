@@ -235,10 +235,11 @@ def r1 : State := factOf step r0 acts1 210 [] []
 theorem acts1_ok : FactActs step 210 [] [] r0 [] acts1 := by
   refine ⟨trivial, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
 
-/-- `c`'s fail of `a` at `h0`, at its second join attempt. -/
+/-- `c`'s fail of `a` at `h0`, at its second join attempt, with the receipt of returning `a`
+(`core/workflow/attest.go:579, 1153`). -/
 def cFailA : Attestation :=
   { task := "a", attester := "c", position := 1, entry := 3, attempt := 2, sourceHead := "h0", readHead := "hc0",
-    verdict := VerdictFail, report := "rec-c3" }
+    verdict := VerdictFail, report := "rec-c3", returnedFor := some "3:2:returned:0" }
 
 /-- Fact 1 as the copy takes it: `a` runs again at its implementation step, its start owed, its passed head kept; `c`
 waits for its attestation; `b` is done with its pass of `a` at `h0`. -/
