@@ -10267,7 +10267,10 @@ describe("executeDispatchTool", () => {
     expect(heads).toHaveLength(1);
     expect(heads[0]).toStartWith("- whole (before_merge).");
     expect(heads[0]).not.toContain("legion/ACME-1-p");
-    expect(read.text).toContain(
+    expect(heads[0]).toContain(
+      "Compared with nothing: no pull request of the issue is on a branch the check applies to."
+    );
+    expect(heads[0]).toContain(
       "A pass stands: no, as no pull request of the issue is on a branch the check applies to"
     );
     expect(read.text).not.toContain("no_pull_request_on_branches");
