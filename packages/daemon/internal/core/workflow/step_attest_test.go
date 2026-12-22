@@ -44,7 +44,7 @@ func TestTheAttestationHeadReadersUseTheCurrentPlan(t *testing.T) {
 	implementation := []LineStep{{Phase: Implementing, Role: Implementer, Implements: true}}
 	a := Task{ID: "a", State: TaskDone, PassedHead: "head-a", Line: implementation}
 	b := Task{ID: "b", State: TaskDone, PassedHead: "head-b", Line: implementation}
-	k := Task{ID: "k", State: TaskDone, Needs: []string{"a"}, Line: []LineStep{{Attests: true}}}
+	k := Task{ID: "k", State: TaskDone, Needs: []string{"a"}, AttestationTargets: []string{"a"}, Line: []LineStep{{Attests: true}}}
 	m := Task{ID: "m", State: TaskRunning, At: 1, Line: implementation, Needs: []string{"a"},
 		JoinedHead: "head-m", JoinedInputs: []Input{{Key: "attestation:a:k:1", Head: "head-k"}}}
 	for _, tc := range []struct {
@@ -53,13 +53,13 @@ func TestTheAttestationHeadReadersUseTheCurrentPlan(t *testing.T) {
 		needed []Input
 		hasAll bool
 	}{
-		{"kept the step", Task{ID: "c", Needs: []string{"a"}, Line: []LineStep{{Attests: true}}},
+		{"kept the step", Task{ID: "c", Needs: []string{"a"}, AttestationTargets: []string{"a"}, Line: []LineStep{{Attests: true}}},
 			[]Input{{Key: "attestation:a:c:1", Head: "head-c"}, {Key: "attestation:a:k:1", Head: "head-k"}}, false},
-		{"dropped the step", Task{ID: "c", Needs: []string{"a"}, Line: []LineStep{{Role: "acceptance"}}},
+		{"dropped the step", Task{ID: "c", Needs: []string{"a"}, AttestationTargets: []string{"a"}, Line: []LineStep{{Role: "acceptance"}}},
 			[]Input{{Key: "attestation:a:k:1", Head: "head-k"}}, true},
-		{"kept the step for a different input", Task{ID: "c", Needs: []string{"b"}, Line: []LineStep{{Attests: true}}},
+		{"kept the step for a different input", Task{ID: "c", Needs: []string{"b"}, AttestationTargets: []string{"b"}, Line: []LineStep{{Attests: true}}},
 			[]Input{{Key: "attestation:a:k:1", Head: "head-k"}}, true},
-		{"moved the step", Task{ID: "c", Needs: []string{"a"}, Line: []LineStep{{Role: "acceptance"}, {Attests: true}}},
+		{"moved the step", Task{ID: "c", Needs: []string{"a"}, AttestationTargets: []string{"a"}, Line: []LineStep{{Role: "acceptance"}, {Attests: true}}},
 			[]Input{{Key: "attestation:a:k:1", Head: "head-k"}}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
