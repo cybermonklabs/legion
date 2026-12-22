@@ -393,12 +393,10 @@ Postgres is the only channel between the rooms (`docs/room_sync.go`), so the mes
   An edit that waits for its admission, or for its turn, holds none.
 
 - **Which process served a socket.**
-  Every answer that the document service's handler sends to a `/ws/doc/{room}` request carries `X-Dispatch-Process: <host name>`: the pod's name in production.
-  That includes the `101` upgrade and the handler's `401`, `404` and `503` answers.
+  Every answer to a `/ws/doc/{room}` request carries `X-Dispatch-Process: <host name>`: the pod's name in production.
+  That includes the `101` upgrade, the document service's own `404` and `503` answers, and every answer the api package writes before the upgrade: each refusal of a credential (`401`, `403`, `429`, `503`), the `404` of a room whose project the credential does not read, and the `400` answers to a room id or a query parameter that holds U+0000 or bytes that are not UTF-8.
   A check that opens sockets through a load balancer reads it to record which process each socket reached.
   A host name the process cannot read, or one that holds bytes a header cannot carry, sends no header.
-  The `400` answers sent before that handler carry no header.
-  They refuse a room id or a query parameter that holds U+0000 or bytes that are not UTF-8.
 
 The processes a question waits for are the members: the processes whose listener connection is named `dispatch-listener <process id>` in `pg_stat_activity`.
 Each process makes its id when it starts.
@@ -476,6 +474,9 @@ So for each surface the two builds share, this is what build N+1 may change whil
   A new member is additive and ignorable.
   A route decodes a body into the members it declares and ignores every other one (`api/server.go`, `decodeJSON`;
   the JSON upload, `jsonArtifactUpload`), and logs the ignored top-level names at debug with the route.
+  Some refuse such a member instead, among them a [delegated token](/legion/dispatch/server/credentials-and-scopes/#delegated-tokens)'s write on a route that declares a delegated operation (`routeDecl.Delegation`), for a member outside that operation's text and placement fields, `403 DELEGATION_ONLY_TOKEN` (`delegationBodyRefusal` in `api/delegation_policy.go`);
+  `POST /api/v1/projects/{key}/results`, which takes `commit`, `check`, `verdict` and `observed` alone, `400 RESULT_INPUT` (`validSpecCheckResultInput` in `api/spec_results.go`);
+  and a test hook (below).
   So a member whose loss changes what a request does (a precondition, a guard, a member that makes the request do something else) ships as a new route unless one of the exceptions below applies:
   build N would otherwise ignore it and do the request without it.
   An existing route may take such a member when the caller requests no other change and a server that ignores the member changes nothing.
@@ -484,8 +485,8 @@ So for each surface the two builds share, this is what build N+1 may change whil
   An older exception rests on the recorded deploy order rather than on an acknowledgement: the `needs` of each task of a plan write (`api/plans.go`, `planTaskInput`), whose loss changes only what the steps read shows, never what Legion runs.
   The release that added it deploys Dispatch before the daemon, the route's one writer (`docs/rollbacks/sections/rolling-back-the-release-that-records-each-tasks-needs.md`, "Rolling back the release that records each task's needs").
   A second member rests on the same deploy order, Dispatch before the daemon: the `attesters` of each task of a plan write (`api/plans.go`, `planTaskInput`).
-  A Dispatch of the release before drops it, so the plan reads its attesters as not recorded and Dispatch's check of a Legion pull request fails closed, and a later write of the plan at the same version fills them (`workflowstore.PutPlan`).
-  The `end_commit` of a step write (`api/steps.go`, `stepRecordInput`) needs no such order: only a person's acceptance sends it, and the release that added it also first took a person's step write, so no Dispatch that admits that writer drops the member.
+  A Dispatch of the release before drops it, so the plan reads its attesters as not recorded, `null`, which is not the `[]` of a task that needs no attestation, and a later write of the plan at the same version fills them (`workflowstore.PutPlan`).
+  The `end_commit` of a step write (`api/steps.go`, `stepWriteInput`) needs no such order: Dispatch takes it from a person's acceptance alone (`putIssueStepFrom`), and the release that added it also first took a person's step write, so no Dispatch that admits that writer drops the member.
   A member a route stops taking stays declared and is refused by name, so a page or command that still sends it is told rather than silently served without it:
   `primary` on the JSON upload, `idempotency_key` on a broadcast, whose key is the `Idempotency-Key` header.
   A test hook (`/_test/…`, mounted only in a test process, never in a real deployment) refuses every member it does not declare (`decodeJSONTestHook`): no client of another build calls one.
@@ -628,6 +629,8 @@ So for each surface the two builds share, this is what build N+1 may change whil
   Delivery durables still carry `dispatch.consumer-generation`, and a durable configuration change takes a new generation (`consumerConfigGeneration` in `internal/dispatch/delivery/intake.go`).
   An intake that finds a higher generation uses the deployed configuration when taking over its durable, so build N does not revert what build N+1 set (`takeOverConfig` and `keptConfig` in [`delivery/takeover_start.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/delivery/takeover_start.go)).
   The take-over keeps and updates the existing consumer where allowed and recreates it otherwise ([`delivery/held_durable_takeover.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/delivery/held_durable_takeover.go)).
+  When the NATS grant refuses the create of the delivery durable `delivery-events` with this build's several filter subjects, the take-over creates it with generation 2's single filter `notifications.github.>` at the same start, logs one WARN per refused try naming the refused subject, and tries this build's configuration again after 15 minutes and at each start (`deliveryFallbackConfig` in `intake.go`, `heldDurable.fallback`).
+  The NATS client's error handler also logs one ERROR line naming the denied subject for each refused try.
   Each client chooses its transport from the deployed stream's subjects as it last read them, checking again before a non-role topic would take core NATS (`bus.Client.UsesCoreTransport`, `PublishTakesJetStream`).
   A topic that an older build does not store itself but a newer listener added to the stream is published through JetStream with its message id once the older transport has read subjects that capture it.
   Without a successful reread, the transport may keep core NATS on its held subjects: inside the reread gap, during a young in-flight read, with no connection or stream-read permission, or when the read fails or the caller's context ends first (`rereadForTransport` in [`internal/bus/publish_transport.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/bus/publish_transport.go)).
@@ -640,7 +643,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
 
 - **Messages.**
   Envelope and payload members are additive:
-  the members of the Dispatch events the outbox publishes (`internal/dispatch/outbox/publisher.go`, `envelope`), of `server.started` (`internal/dispatch/startup`) and of the GitHub envelopes the delivery intakes read (`internal/contracts/normalize.go`).
+  the members of the Dispatch events the outbox publishes (`internal/dispatch/outbox/publisher.go`, `envelope`), of `server.started` (`internal/dispatch/startup`), of the GitHub envelopes the delivery intakes read (`internal/contracts/normalize.go`) and of the checks settlement they route beside them (`internal/cistore/loop.go`, `settlementEnvelope`).
   Every consumer ignores a member it does not know.
   The listener decodes an envelope into the members it declares and hands the payload on unread (`cmd/listener/delivery.go`, `listenerDeliveryHandler`).
   The session plugins parse the envelope and the Dispatch event with schemas that drop or carry through every other member (`packages/envoy-client/src/delivery.ts`, `renderInbound`;

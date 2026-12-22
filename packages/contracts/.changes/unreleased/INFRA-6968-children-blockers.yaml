@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  Both Dispatch issue-read schemas give each child a `blockers` array of key, title and status,
+  sorted by key. A child with no blockers has an empty array; `needs` is unchanged.
+time: 2026-12-20T18:44:36Z
+custom:
+    Issue: INFRA-6968

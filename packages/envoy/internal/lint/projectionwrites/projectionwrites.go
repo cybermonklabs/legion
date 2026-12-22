@@ -172,6 +172,7 @@ var CommentsRowWriters = []Function{
 	{"internal/dispatch/api/comment_create.go", "api.queueCommentRow"},
 	{"internal/dispatch/api/comment_delivery.go", "api.*server.answerCommentDelivery"},
 	{"cmd/dispatch-seed/write_items.go", "main.*seedRun.writeComments"},
+	{"going/eval/write.go", "eval.*seedWriter.writeComment"},
 	{"internal/dispatch/refs/comment_nodes.go", "refs.CommentWrite.Queue"},
 }
 
