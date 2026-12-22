@@ -223,6 +223,7 @@ type rigConfig struct {
 	personPods          []personPod
 	exchangeAccounts    string
 	exchangeJobAccounts string
+	exchangeListings    map[string]string
 	podRegistrars       api.PodRegistrars
 	projectAccess       *projectaccess.Client
 	// projectAccessNow is the clock WithDispatchAccess gives the client and the gate; nil is the
@@ -473,6 +474,17 @@ func WithPersonPod(account, service, person string) Option {
 	return func(c *rigConfig) { c.personPods = append(c.personPods, personPod{account, service, person}) }
 }
 
+// WithExchangeListings replaces the fixture's Kubernetes and GitHub exchange allowlists.
+// An empty list names nobody, so tests can isolate other kinds of access at the same address.
+func WithExchangeListings(accounts, workflows string) Option {
+	return func(c *rigConfig) {
+		c.exchangeListings = map[string]string{
+			"BROKER_EXCHANGE_ACCOUNTS":  accounts,
+			"BROKER_EXCHANGE_WORKFLOWS": workflows,
+		}
+	}
+}
+
 // WithSecretStore has the broker read store in place of its memory store, and its GET /v1/settings
 // answer store: name with fields, that store's own settings fields: a test of the CLI against a
 // store the CLI writes in its own way (the AWS store over its Secrets Manager fake) hands the CLI
@@ -670,10 +682,17 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	if config.personSignIn != nil {
 		signInDomain = SignInDomain
 	}
-	booted := newIdentities(t, issuer, config.personSignIn, second, signInDomain, map[string]string{
-		"BROKER_EXCHANGE_ACCOUNTS":     config.exchangeAccounts,
-		"BROKER_EXCHANGE_JOB_ACCOUNTS": config.exchangeJobAccounts,
-	})
+	exchangeListings := make(map[string]string)
+	if config.exchangeAccounts != "" {
+		exchangeListings["BROKER_EXCHANGE_ACCOUNTS"] = config.exchangeAccounts
+	}
+	if config.exchangeJobAccounts != "" {
+		exchangeListings["BROKER_EXCHANGE_JOB_ACCOUNTS"] = config.exchangeJobAccounts
+	}
+	for setting, value := range config.exchangeListings {
+		exchangeListings[setting] = value
+	}
+	booted := newIdentities(t, issuer, config.personSignIn, second, signInDomain, exchangeListings)
 	identities := booted.Registry
 	enr, err := enroll.New(&enroll.Service{
 		Store: st, Lease: config.lease, Pod: booted.Pods, Issuers: booted.Issuers,
@@ -867,9 +886,7 @@ func newIdentities(t *testing.T, issuer, google, secondCluster *oidctest.Issuer,
 	}
 	for _, listing := range listings {
 		for setting, value := range listing {
-			if value != "" {
-				env[setting] = value
-			}
+			env[setting] = value
 		}
 	}
 	if secondCluster != nil {
