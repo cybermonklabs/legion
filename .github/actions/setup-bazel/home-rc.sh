@@ -25,6 +25,8 @@ CFG
 
 # Use the same repository cache and downloader configuration in both worktrees.
 {
+  # Historical base worktrees define only build:ci and test:ci. Bazel-diff runs queries there.
+  echo "common:ci --color=no"
   echo "common --repository_cache=/tmp/legion-bazel/repository-cache"
   echo "common --downloader_config=$config"
   echo "common --jobs=64"
