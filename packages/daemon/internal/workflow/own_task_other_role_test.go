@@ -161,7 +161,7 @@ func conflictDeliveries(t *testing.T, pool *pgxpool.Pool) []record.ConflictDeliv
 // leaves a's #42 as it was:
 //   - b's step enters testing at its head while the ask of implementing stands
 //     (mergeForwardOnEntry): the tester's round withdraws b's implementer's ask, naming #45, and
-//     holds nobody (withdrawUnowed), and b's record keeps that ask, made in implementing,
+//     holds nobody, and b's record keeps that ask, made in implementing,
 //     withdrawn;
 //   - the ready of the tester, b's held worker, holds it again for b's head (holdSentWorker);
 //   - the ready of the implementer's launch 2, which owes the ask made in testing while b stands at

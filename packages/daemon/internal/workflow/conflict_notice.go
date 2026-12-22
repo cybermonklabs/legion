@@ -70,10 +70,17 @@ func conflictStepLeft(s TaskScope, at phase.Phase, owner claim.Token, runs []rec
 // tellConfirmedConflict keeps a delivered notice with its owner. Before delivery a move between
 // custom steps can reassign it, even though both steps run as phase.Step.
 func (e *Engine) tellConfirmedConflict(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest) error {
-	issue := s.issue
 	if !conflictNoticeOwed(s, pr) {
 		return nil
 	}
+	if lingers, err := record.TreeLingers(ctx, e.store, tx, s.issue.Tree); err != nil || lingers {
+		return err
+	}
+	return e.writeConflictNotice(ctx, tx, s, pr)
+}
+
+func (e *Engine) writeConflictNotice(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest) error {
+	issue := s.issue
 	state := conflictNoticeOf(pr, issue.Generation)
 	at := conflictAt(s)
 	if state != nil && state.Delivered {
@@ -88,9 +95,6 @@ func (e *Engine) tellConfirmedConflict(ctx context.Context, tx pgx.Tx, s TaskSco
 		if err != nil || !left {
 			return err
 		}
-	}
-	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
-		return err
 	}
 	unnamable := e.logUnnamable(ctx, "workflow: could not address a conflict notice", "pullRequest", pr.Number)
 	to := roleRecipient{issue: issue.Key, role: s.walk.endingRole(at), row: issue.Key}

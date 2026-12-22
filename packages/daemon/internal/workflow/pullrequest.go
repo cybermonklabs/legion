@@ -28,7 +28,7 @@ import (
 // through it but five, named below. It is written where a pull request is opened, reopened,
 // synchronized, pushed to, closed or merged, a CI settlement, a mergeability read and the end of
 // its second read (conflictConfirmDone), a review, a merge forward's ask (mergeForward), its
-// withdrawal (withdrawUnowed), its landing (mergeForwardLanded), its clearing
+// withdrawal, its landing (mergeForwardLanded), its clearing
 // (clearMergeForward), and a forward-merge read's record and answer (PullRequest.ForwardRead,
 // readForwardMerge, forwardMergeComputed) - and a write site added later would otherwise have to
 // remember the mark.
@@ -1179,6 +1179,7 @@ func markMerged(pr *record.PullRequest, fact intake.PullRequestMerged) {
 	pr.State, pr.MergeSHA, pr.MergedAt = record.PullRequestMerged, fact.MergeSHA, fact.MergedAt
 	pr.ConflictingHead, pr.ConflictRead = "", nil
 }
+
 // basePullRequestRow is the own pull request of issue key on its branch under repo, open, merged
 // or closed.
 func (e *Engine) basePullRequestRow(ctx context.Context, tx pgx.Tx, repo, key, branch string) (*record.PullRequest, error) {
@@ -1867,6 +1868,7 @@ func (e *Engine) reopenLeftRow(ctx context.Context, tx pgx.Tx, fact intake.PullR
 		"issue", left.Issue, "issueRepo", issue.Repo, "pullRequest", prName(left.Repo, left.Number))
 	return nil
 }
+
 // earlierRunChange applies to pr, a pull request whose merge or close (what: "merged" or "closed")
 // GitHub made at made, the rule of a pull request that GitHub merged or closed before the run of
 // its issue began, which is no part of that run (dispatch://INFRA-5910 D6, decision

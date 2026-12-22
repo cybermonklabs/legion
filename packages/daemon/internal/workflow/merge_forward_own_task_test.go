@@ -139,7 +139,7 @@ func assertMergingTaskAsSeeded(t *testing.T, pool *pgxpool.Pool, ask record.Merg
 // Each row acts for b, and asks, holds, names or drops b's ask on b's #45 alone, leaving a's #42 as
 // it was:
 //   - b's step enters testing at its head while the ask of implementing stands (mergeForwardOnEntry):
-//     by main's rule (classify.ConflictDefersForRound, withdrawUnowed) that ask is
+//     by the core's test-round rule that ask is
 //     withdrawn on b's #45, the record keeping it marked withdrawn, and no worker is held;
 //   - the ready of test-c, b's held worker, holds it again for b's head (holdSentWorker);
 //   - the ready of implementer-2's launch 2, which owes the ask made in testing while b stands at

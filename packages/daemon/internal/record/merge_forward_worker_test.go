@@ -81,7 +81,7 @@ func TestAHoldGoesToTheWorkerOfThePullRequestsTask(t *testing.T) {
 }
 
 // The withdrawal of an ask tells the implementer that the merge forward it was asked for is no
-// longer its work (workflow's mergeForward and withdrawUnowed). It goes to the implementer alone,
+// longer its work. It goes to the implementer alone,
 // names the head, the base, the phase the issue stands in, the pull request and why the act was
 // taken, as the ask and the hold of the same act do, and names no head that landed.
 func TestAWithdrawalGoesToTheImplementerAlone(t *testing.T) {

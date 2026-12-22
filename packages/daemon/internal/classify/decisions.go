@@ -1532,8 +1532,8 @@ func MergeForwardStands(implementation, place record.TaskPlace) bool {
 // ConflictDefersForRound reports whether the task standing given by current and hold is testing
 // or reviewing, the rounds a confirmed conflict does not interrupt. A hold counts as the phase it
 // is held from (record.StandsAtOf). Entry to either phase withdraws the implementer's
-// earlier merge-forward ask, even one that would otherwise stand (workflow's mergeForwardOnEntry
-// and withdrawUnowed). ConflictNeedsMerge requests no merge in either phase, except for an open
+// earlier merge-forward ask, even one that would otherwise stand. ConflictNeedsMerge requests
+// no merge in either phase, except for an open
 // review round, not held, after a technical handoff at the conflicting head (ReviewedConflictingHead):
 // ConflictNeedsMerge reads that case before this one and decides it
 // with technicalReviewNeedsMerge.

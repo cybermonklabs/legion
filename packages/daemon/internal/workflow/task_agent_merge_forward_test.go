@@ -4,7 +4,7 @@ package workflow
 // stored worker of that role's step of that task, never the claim the role's phases row names now,
 // which runs whichever task's step entered last: the ask again at a launch (askAgain), the ask
 // again at the reopen (askAtReopen), the ask of a merge forward (mergeForward), the word that an
-// ask was withdrawn (withdrawUnowed), the word that the merge landed (mergeForwardLanded), the
+// ask was withdrawn, the word that the merge landed (mergeForwardLanded), the
 // completion's fence (the workflow core's mergedForwardRefusal), the notice of a confirmed conflict of that pull
 // request (tellConfirmedConflict) and the word of a merge forward a wait on children dropped
 // (awaitChildren). An agent that works no open step still selects the task of its latest stored
@@ -172,7 +172,7 @@ func TestTheAskOfATasksMergeForwardReachesItsOwnAgent(t *testing.T) {
 }
 
 // b's step enters testing while #45 holds the implementer's ask of implementing, which the entry
-// withdraws (withdrawUnowed, by main's rule): the implementer is told so under b's
+// withdraws: the implementer is told so under b's
 // implementer agent impl-b.
 //
 // The fault it catches is the withdrawn word read from the role's row (its control: tellRole's

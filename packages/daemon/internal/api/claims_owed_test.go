@@ -377,8 +377,7 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 	// An ask the implementer was told is no longer its work (record.MergeForward.Withdrawn) holds
 	// no one, though it is of the head the pull request stands at and has not landed: the tester
 	// in testing owes its phase, and its completion at that head is taken. The workflow withdraws
-	// no ask made in testing while the issue stands there (workflow's withdrawUnowed and
-	// withdrawnBy), so the record is given this one directly.
+	// no ask made in testing while the issue stands there, so the record is given this one directly.
 	t.Run("a withdrawn ask", func(t *testing.T) {
 		h, _, _ := newEntryHarness(t)
 		owedIssue(t, h)
