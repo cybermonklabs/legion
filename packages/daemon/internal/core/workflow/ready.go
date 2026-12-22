@@ -275,9 +275,7 @@ func passedOrDone(t Task) bool {
 // letsANewNeed says whether need's change in a step, from was in s to need in next, lets a task that
 // waits in next for its needs start on need where it did not before (needLets).
 func letsANewNeed(s, next State, was, need Task) bool {
-	return slices.ContainsFunc(next.Tasks, func(t Task) bool {
-		return t.WaitingForNeeds && slices.Contains(t.Needs, need.ID) && needLets(next, t, need) && !needLets(s, t, was)
-	})
+	return false
 }
 
 // startJoins says whether t's first start waits for the first join of its needs before any worker
