@@ -150,6 +150,30 @@ func TestStagingHalfTellsAMemberTheWindowDidNotAdmit(t *testing.T) {
 	}
 }
 
+// A member of a half turned back to a draft: the merge window gives a draft no verdict, so the
+// group records that snapshot fact for it. The member leaves the split naming the draft, not as a
+// pull request the window's read did not include, and its issue is told (R8).
+func TestStagingHalfTellsAMemberTurnedDraft(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	split := seedStagingSplit(t, r, [][]int{{1, 2}, {3, 4}})
+	in := r.readiness
+	in.Snapshot.PullRequests = slices.Clone(in.Snapshot.PullRequests)
+	in.Snapshot.PullRequests[slices.IndexFunc(in.Snapshot.PullRequests, func(p mergewindow.PullRequest) bool { return p.Number == 2 })].Draft = true
+	in.Evaluation.Admissions = slices.DeleteFunc(slices.Clone(in.Evaluation.Admissions), func(a mergewindow.Admission) bool { return a.Number == 2 })
+	in.Evaluation.Heads = nil
+	if !recordBuiltGroup(t, r, in) {
+		t.Fatal("the group without #2 was not recorded")
+	}
+	r.step(t)
+	child := halfChild(t, r, split.ID)
+	if got := stagingNumbers(child.Members); !slices.Equal(got, []int{1}) {
+		t.Fatalf("the half started with %v, want [1]; %s", got, r.logs.String())
+	}
+	r.step(t)
+	requireHalfDeparture(t, r, split.ID, 2, "head-2", "the merge window did not judge #2: it is a draft")
+}
+
 // A half that the group can no longer stage is retired with no staging of its own, and the next
 // half starts without a member. Each member dropped leaves the split with its own cause, and its
 // issue is told (R8): one the group holds no row for, one an unknown result holds, and one the

@@ -162,6 +162,7 @@ type verdictRow struct {
 	Number int    `json:"number"`
 	Head   string `json:"head"`
 	Line   string `json:"line"`
+	Fact   string `json:"fact,omitempty"`
 }
 
 // queueGroupRow is one mergebot.QueueGroup as merge_bot_queue_reads.groups keeps it, the shape the
@@ -246,7 +247,7 @@ func (s *Store) RecordGroup(ctx context.Context, g mergebot.Group) (bool, error)
 	}
 	verdicts := make([]verdictRow, len(g.Verdicts))
 	for k, v := range g.Verdicts {
-		verdicts[k] = verdictRow{Number: v.Number, Head: v.Head, Line: v.Line}
+		verdicts[k] = verdictRow(v)
 	}
 	tag, err := tx.Exec(ctx, `
 		insert into merge_bot_groups (repo, id, pass_at, base_sha, members, size, left_out, mode, judgement, waits, verdicts)
@@ -302,7 +303,7 @@ func scanGroup(row pgx.CollectableRow) (mergebot.Group, error) {
 	if len(verdicts) > 0 {
 		g.Verdicts = make([]mergebot.WindowVerdict, len(verdicts))
 		for k, v := range verdicts {
-			g.Verdicts[k] = mergebot.WindowVerdict{Number: v.Number, Head: v.Head, Line: v.Line}
+			g.Verdicts[k] = mergebot.WindowVerdict(v)
 		}
 	}
 	return g, nil

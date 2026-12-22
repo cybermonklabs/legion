@@ -54,9 +54,9 @@ const (
 // LeftOut are the pull requests of the window's admission list
 // the group does not hold, each with why. Mode is the bot's mode when it recorded the group
 // (ModePrint). Waits is why the group, once its staging passes, would not land yet, empty where
-// nothing holds it back. Verdicts is the window's evidence for the pull requests it held or could
-// not judge at that pass (WindowVerdict), so a member of a split's half that the group omits can
-// be told why (StagingDrop).
+// nothing holds it back. Verdicts is the window's evidence for each pull request of its read that
+// the group holds no row for (WindowVerdict), so a member of a split's half that the group omits
+// can be told why (StagingDrop).
 type Group struct {
 	Repo      string
 	ID        uuid.UUID
@@ -71,15 +71,28 @@ type Group struct {
 	Verdicts  []WindowVerdict
 }
 
-// WindowVerdict is the merge window's rendered verdict (mergewindow.PullRequestVerdict.Line) of
-// one pull request at the head it judged, at a pass where the window held it or could not judge
-// it (Held, NotJudged or GivesWay), queued or not. The line is the one the window's check run at
-// that head shows.
+// WindowVerdict is the merge window's evidence for one pull request of its read at the head it
+// read. Where the window judged it, whatever the verdict and queued or not, Line is its rendered
+// verdict (mergewindow.PullRequestVerdict.Line), the line the window's check run at that head
+// shows, and Fact is empty. Where the window gave it no verdict, Fact is the snapshot fact that
+// kept it from judging it (WindowFactDraft, WindowFactOtherTrunk or WindowFactUnjudged), and Line
+// says so in words.
 type WindowVerdict struct {
 	Number int
 	Head   string
 	Line   string
+	Fact   string
 }
+
+// The snapshot facts for which the merge window gives a pull request of its read no verdict.
+const (
+	// WindowFactDraft is a draft that is not in the merge queue.
+	WindowFactDraft = "draft"
+	// WindowFactOtherTrunk is a pull request whose trunk, read, is not the default branch.
+	WindowFactOtherTrunk = "other_trunk"
+	// WindowFactUnjudged is a pull request the window read and gave no verdict for another reason.
+	WindowFactUnjudged = "unjudged"
+)
 
 // LandingWait is why a land-mode group does not land once its staging passes, a code and never
 // free text.

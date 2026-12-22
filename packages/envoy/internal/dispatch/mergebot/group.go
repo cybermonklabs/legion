@@ -2,6 +2,7 @@ package mergebot
 
 import (
 	"cmp"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -195,25 +196,46 @@ func Build(in Input) Group {
 		}
 		place(unit)
 	}
-	group.Verdicts = omittedVerdicts(in.Evaluation, group)
+	group.Verdicts = omittedVerdicts(in, group, trunks)
 	return group
 }
 
-// omittedVerdicts is the window's rendered verdict, at the head it judged, of each pull request of
-// e that g holds no row for, whatever the verdict, queued or not, in number then head order
-// (Group.Verdicts). A verdict with no line is no evidence, and a merge group's head is no pull
-// request's.
-func omittedVerdicts(e mergewindow.Evaluation, g Group) []WindowVerdict {
+// omittedVerdicts is the window's evidence, at the head it read, for each pull request of in's
+// read that g holds no row for, in number then head order (Group.Verdicts): its rendered verdict
+// where the window judged it, whatever the verdict, queued or not; else the snapshot fact for which
+// the window, which judges only its subjects, gave it none: a draft outside the queue, or a trunk,
+// read, other than the default branch. A verdict with no line is no evidence, and a merge group's
+// head is no pull request's. A pull request not in the snapshot has none.
+func omittedVerdicts(in Input, g Group, trunks map[int]mergewindow.Trunk) []WindowVerdict {
+	rowed := func(number int) bool {
+		return slices.ContainsFunc(g.Members, func(m Member) bool { return m.Number == number }) ||
+			slices.ContainsFunc(g.LeftOut, func(l LeftOut) bool { return l.Number == number })
+	}
 	var out []WindowVerdict
-	for _, h := range e.Heads {
+	judged := map[int]bool{}
+	for _, h := range in.Evaluation.Heads {
 		for _, v := range h.PullRequests {
-			if v.Kind == mergewindow.MergeGroup || v.Line == "" ||
-				slices.ContainsFunc(g.Members, func(m Member) bool { return m.Number == v.Number }) ||
-				slices.ContainsFunc(g.LeftOut, func(l LeftOut) bool { return l.Number == v.Number }) {
+			if v.Kind == mergewindow.MergeGroup {
 				continue
 			}
-			out = append(out, WindowVerdict{Number: v.Number, Head: h.Head, Line: v.Line})
+			judged[v.Number] = true
+			if v.Line != "" && !rowed(v.Number) {
+				out = append(out, WindowVerdict{Number: v.Number, Head: h.Head, Line: v.Line})
+			}
 		}
+	}
+	for _, p := range in.Snapshot.PullRequests {
+		if judged[p.Number] || rowed(p.Number) {
+			continue
+		}
+		v := WindowVerdict{Number: p.Number, Head: p.Head, Fact: WindowFactUnjudged,
+			Line: fmt.Sprintf("the merge window's read behind group %s held #%d but gave it no verdict", g.ID, p.Number)}
+		if t := trunks[p.Number]; p.Draft && !p.Queued {
+			v.Fact, v.Line = WindowFactDraft, fmt.Sprintf("the merge window did not judge #%d: it is a draft", p.Number)
+		} else if t.Known && in.Snapshot.DefaultBranch != "" && t.Branch != in.Snapshot.DefaultBranch {
+			v.Fact, v.Line = WindowFactOtherTrunk, fmt.Sprintf("the merge window did not judge #%d: it lands on %s, not %s", p.Number, t.Branch, in.Snapshot.DefaultBranch)
+		}
+		out = append(out, v)
 	}
 	slices.SortFunc(out, func(a, b WindowVerdict) int {
 		return cmp.Or(cmp.Compare(a.Number, b.Number), strings.Compare(a.Head, b.Head))
