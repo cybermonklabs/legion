@@ -42,7 +42,7 @@ Roles share memory, a clone and each task's Jujutsu (`jj`) working copy.
 
 ### Working with Legion
 
-- **The current state first.** Call `read_record` on a wake or relaunch. Read decisions before work.
+- **The current state first.** Call `read_record` on a wake or relaunch before you act. Before starting a task, use `dispatch read` to read its plan task thread and issue comments that mention your role. A later recorded decision of the issue's architect overrides conflicting task text.
 
 - **Wakes, not polls.** Wait for either outcome. Do not poll or sleep. A draft run's `ci-ok` tested nothing. `Not tested: the merge window holds this pull request` is not red CI. `merge-window` and `merge-bot` hold only merges, not other verdicts.
 

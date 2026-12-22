@@ -188,7 +188,7 @@ test("controls distinguish the good trace, bad trace and planted omission", asyn
   }
 });
 
-test("role replay recognizes a mapped launch before giving evidence to the judge", () => {
+test("a mapped replay preserves its deterministic failure without a judge", () => {
   const work = scratch();
   const group = "architect";
   const run = path.join(work, "run");
@@ -226,6 +226,16 @@ test("role replay recognizes a mapped launch before giving evidence to the judge
   expect(readFileSync(path.join(work, "role-replay/blind", ids[0]!, "last-text.txt"), "utf8")).toBe(
     "I read one issue record."
   );
+  const judged = Bun.spawnSync(
+    [process.execPath, path.join(import.meta.dir, "role-replay.ts"), "judge", work, group],
+    { env: { PATH: work } }
+  );
+  expect(judged.exitCode).toBe(0);
+  const score = JSON.parse(
+    readFileSync(path.join(work, "role-replay/blind", ids[0]!, "score.json"), "utf8")
+  );
+  expect(score.verdict).toBe("fail");
+  expect(score.judgments).toEqual([]);
 }, 20_000);
 
 test("accepted board writes affect the next fixture read", () => {

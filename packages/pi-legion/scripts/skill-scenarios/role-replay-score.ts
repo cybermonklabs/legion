@@ -802,6 +802,16 @@ async function runJudge(input: ScoreInput, work?: string): Promise<Score> {
   }
 }
 
+function scorePrepared(input: ScoreInput, work?: string): Score | Promise<Score> {
+  const { checks, items } = input;
+  if (checks.some(({ verdict }) => verdict === "fail"))
+    return { verdict: "fail", checks, judgments: [] };
+  if (items > 0) return runJudge(input, work);
+  if (checks.length > 0 && checks.every(({ verdict }) => verdict === "pass"))
+    return { verdict: "pass", checks, judgments: [] };
+  return invalid(checks, "No conclusive structural or rubric result.");
+}
+
 export async function scoreReplayControls(item: ReplayCase): Promise<Controls> {
   const trials = [
     { slot: "good", trace: item.traces.good, world: item.world },
@@ -812,12 +822,7 @@ export async function scoreReplayControls(item: ReplayCase): Promise<Controls> {
   for (const { slot, trace, world } of trials) {
     try {
       const input = prepare(item, world, traceRows(trace.actions), trace.lastText, []);
-      if (input.checks.some(({ verdict }) => verdict === "fail"))
-        scores.set(slot, { verdict: "fail", checks: input.checks, judgments: [] });
-      else if (input.items > 0) scores.set(slot, await runJudge(input));
-      else if (input.checks.length > 0 && input.checks.every(({ verdict }) => verdict === "pass"))
-        scores.set(slot, { verdict: "pass", checks: input.checks, judgments: [] });
-      else scores.set(slot, invalid(input.checks, "No conclusive structural or rubric result."));
+      scores.set(slot, await scorePrepared(input));
     } catch (error) {
       scores.set(slot, invalid([], `Invalid evidence: ${message(error)}`));
     }
@@ -982,7 +987,7 @@ async function judge(work: string, group: Group): Promise<void> {
     ) as Evidence;
     const checks = readJSON<Check[]>(path.join(dir, "checks.json"));
     const { rubric } = readJSON<{ rubric: unknown[] }>(path.join(dir, "case.json"));
-    const score = await runJudge({ evidence, checks, items: rubric.length }, work);
+    const score = await scorePrepared({ evidence, checks, items: rubric.length }, work);
     writeJSON(path.join(dir, "score.json"), score);
     console.log(`${id}: ${score.verdict}${score.reason ? `: ${score.reason}` : ""}`);
   });
