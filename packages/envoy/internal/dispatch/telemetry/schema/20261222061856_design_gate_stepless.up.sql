@@ -1,6 +1,6 @@
 -- A design gate's span ends at a stepless designGate change (INFRA-979; cybermonklabs/legion#11628).
 -- A daemon before legion#11628 published a designGate change for each step of the gate (spec,
--- criteria), and events.issue_state_spans (20261222010854_issue_timeline) ended a step's span only
+-- criteria), and events.issue_state_spans (20261222030000_issue_timeline) ended a step's span only
 -- at the next change of the same step. From legion#11628 on, the daemon publishes designGate
 -- changes that name no step: a `closed` when the owner's work start comes before the person's
 -- approval and an `open` at the approval, or a single `open` at the work start when the approval
@@ -18,7 +18,7 @@
 -- (events.issue_timeline_rows) holds each issue's segments as of its last refresh: an issue's next
 -- change computes them again with these rules.
 
--- Each span of a Legion daemon's state of an issue, as 20261222010854_issue_timeline writes it,
+-- Each span of a Legion daemon's state of an issue, as 20261222030000_issue_timeline writes it,
 -- but for a design gate's end: a designGate span ends at the next change of its own step, at the
 -- next designGate change that names no step, or at the next move of the phase to done, whichever
 -- comes first.
@@ -84,7 +84,7 @@ FROM (
 ARRAY JOIN spans AS s
 WHERE s.4 != 'none' AND (s.6 IS NULL OR s.6 > s.5);
 
--- Each issue's open time cut into the segments of its work, as 20261222010854_issue_timeline writes
+-- Each issue's open time cut into the segments of its work, as 20261222030000_issue_timeline writes
 -- it, but for a stepless design gate's ref: `gate`, where a step's is `gate/<step>`.
 CREATE OR REPLACE VIEW events.issue_intervals
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
