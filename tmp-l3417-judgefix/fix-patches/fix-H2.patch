@@ -1,0 +1,28 @@
+# H2 reverted: a doubled stretch counts as a run of equal letters, and a break stands inside a
+# run with a third writer too.
+@@ needle
+        if (hi > lo) found.push([lo, hi]);
+      }
+      return found;
+    };
+@@ with
+        if (hi > lo) found.push([lo, hi]);
+      }
+      for (let length = 2; length * 2 <= letters.length; length++) {
+        for (let start = Math.max(0, p - 2 * length); start <= p; start++) {
+          const doubled = Array.from({ length }, (_, i) => letters[start + i]).every(
+            (letter, i) => letter !== undefined && letter === letters[start + length + i]
+          );
+          if (doubled && start + 2 * length <= letters.length) {
+            found.push([start, start + 2 * length - 1]);
+          }
+        }
+      }
+      return found;
+    };
+@@ needle
+            : inRun && head.twoWriters
+              ? "a carried hard break inside a run of equal letters"
+@@ with
+            : inRun
+              ? "a carried hard break inside a run of equal letters"

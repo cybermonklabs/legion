@@ -1,0 +1,602 @@
+diff -ruN a/packages/proof-editor/src/answer-series.ts b/packages/proof-editor/src/answer-series.ts
+--- a/packages/proof-editor/src/answer-series.ts	2026-12-22 02:52:06.983626872 +0000
++++ b/packages/proof-editor/src/answer-series.ts	2026-12-21 11:54:57.646324574 +0000
+@@ -86,7 +86,6 @@
+ 
+ import * as Y from "yjs";
+ import type { ItemId } from "./item-ranges";
+-import { updateDeletes } from "./update-deletes";
+ 
+ /** A run of clocks of one client: `from` up to, not including, `to`. */
+ interface Clocks {
+@@ -98,16 +97,15 @@
+ type Added = Map<number, Clocks[]>;
+ 
+ /**
+- * What a series recorded: what its messages added and deleted, how many were applied, which of
+- * those deletes are of a format cleanup the pending sync keeps until the server answers it, and
+- * each message's update as the connection read it from the message (`frameDeleted`). The series
+- * that begins with a kept set records on in that set's record, which nothing else holds then.
++ * What a series recorded: what its messages added and deleted, how many were applied, and which
++ * of those deletes are of a format cleanup the pending sync keeps until the server answers it. The
++ * series that begins with a kept set records on in that set's record, which nothing else holds
++ * then.
+  */
+ interface Recorded {
+   readonly added: Added;
+   readonly deletes: Y.Transaction["deleteSet"][];
+   readonly syncKeeps: Set<Y.Transaction["deleteSet"]>;
+-  readonly updates: Uint8Array[];
+   messages: number;
+ }
+ 
+@@ -266,20 +264,6 @@
+    */
+   deleted(): readonly Y.Transaction["deleteSet"][];
+   /**
+-   * Whether the delete set of the frame `transaction` applies names an item, as the connection
+-   * read the frame before it applied it, and where `whole`, the delete set of any message of the
+-   * series so far (`AnswerReading.whole`). A frame names an item only where its writer deleted it:
+-   * the sender, or a room that re-encodes the frame, which names every child it held of an
+-   * element the frame deletes. Undefined where `transaction` applies no frame the connection
+-   * handed over (`arriving`), or one whose update did not read from its frame. The series keeps
+-   * each message's update before Yjs applies it, and a whole reading merges them all: so a message
+-   * Yjs refuses can still name a delete for a later message's check, and a message whose update
+-   * does not read as Yjs's makes the check of every later whole reading throw. The delete sets are
+-   * read from the updates once, on the first call, which the plan of most frames never makes, and
+-   * without building their structs (`updateDeletes`).
+-   */
+-  frameDeleted(transaction: Y.Transaction, whole: boolean): ((id: ItemId) => boolean) | undefined;
+-  /**
+    * Where `transaction` comes, whether an earlier message added an item as part of an answer the
+    * page reads in parts it cannot join: one that came with no marker (`unmarkedCopies`), or one
+    * whose socket closed before its last part, and the series that goes on from its kept set, or a
+@@ -326,7 +310,7 @@
+ 
+ /** What a series that began with nothing begins with. */
+ function nothing(): Recorded {
+-  return { added: new Map(), deletes: [], messages: 0, syncKeeps: new Set(), updates: [] };
++  return { added: new Map(), deletes: [], messages: 0, syncKeeps: new Set() };
+ }
+ 
+ /**
+@@ -371,8 +355,6 @@
+   private cleaning: Y.Transaction | undefined;
+   /** The last transaction to begin while `cleaning` is set, where it is local with no origin. */
+   private cleanup: Y.Transaction | undefined;
+-  /** The update of the message the connection is applying, until its transactions end. */
+-  private frame: Uint8Array | undefined;
+   private readonly endListeners = new Set<(kept: boolean) => void>();
+   /** The join window of the page's latest socket, while it holds or reads past the bound. */
+   private window: JoinWindow | undefined;
+@@ -536,18 +518,13 @@
+   }
+ 
+   /**
+-   * A sync message the provider is about to apply, with its update as the message holds it, or
+-   * undefined where that field does not read: an Update, or the SyncStep2 when `last`. A SyncStep2
+-   * answers the page's SyncStep1, so no marker counts after it; with no series running it ends an
+-   * answer that came with no marker, and with it the wait of a kept set.
+-   */
+-  arriving(last: boolean, update: Uint8Array | undefined): void {
+-    this.frame = update;
+-    const running = this.running;
+-    if (running !== undefined) {
+-      running.applying = last ? "last" : "part";
+-      if (update !== undefined) running.recorded.updates.push(update);
+-    } else if (last) this.unmarkedEnding = true;
++   * A sync message the provider is about to apply: an Update, or the SyncStep2 when `last`. A
++   * SyncStep2 answers the page's SyncStep1, so no marker counts after it; with no series running it
++   * ends an answer that came with no marker, and with it the wait of a kept set.
++   */
++  arriving(last: boolean): void {
++    if (this.running !== undefined) this.running.applying = last ? "last" : "part";
++    else if (last) this.unmarkedEnding = true;
+   }
+ 
+   /**
+@@ -667,20 +644,6 @@
+     return this.running?.recorded.deletes ?? [];
+   }
+ 
+-  frameDeleted(transaction: Y.Transaction, whole: boolean): ((id: ItemId) => boolean) | undefined {
+-    const { frame, running } = this;
+-    if (frame === undefined || transaction.origin !== this.origin) return undefined;
+-    const updates =
+-      whole && running !== undefined && this.carries(transaction)
+-        ? running.recorded.updates
+-        : [frame];
+-    let deletes: Y.Transaction["deleteSet"] | undefined;
+-    return (id) => {
+-      deletes ??= Y.mergeDeleteSets(updates.map(updateDeletes));
+-      return Y.isDeleted(deletes, id);
+-    };
+-  }
+-
+   earlierCopies(transaction: Y.Transaction): ((id: ItemId) => boolean) | undefined {
+     const unmarked = this.unmarkedCopies(transaction);
+     const dropped = this.droppedCopies(transaction);
+@@ -793,7 +756,6 @@
+   private readonly applied = (): void => {
+     this.keepsDeletes = false;
+     this.cleanup = undefined;
+-    this.frame = undefined;
+     const running = this.running;
+     if (running === undefined) {
+       if (!this.unmarkedEnding) return;
+diff -ruN a/packages/proof-editor/src/structural-carry-alignment.ts b/packages/proof-editor/src/structural-carry-alignment.ts
+--- a/packages/proof-editor/src/structural-carry-alignment.ts	2026-12-22 01:38:03.589948973 +0000
++++ b/packages/proof-editor/src/structural-carry-alignment.ts	2026-12-21 11:54:57.646324574 +0000
+@@ -8,17 +8,15 @@
+  * the tokens it read.
+  */
+ 
+-import { type ItemId, type ItemRange, itemKey } from "./item-ranges";
++import { type ItemRange, itemKey } from "./item-ranges";
+ import { type LoggedPlace, ownGap, unmatchedSpan } from "./structural-carry-place";
+ import type { Member, Refusal, UnitOrder } from "./structural-carry-types";
+ 
+ /**
+  * The key of a target character that arrived as a collected tombstone (`ContentDeleted`): its
+- * content is gone, so it can match any character the replacer had, and the alignment pairs it
+- * only with one the delete set of the frame that brought it names, where the planner knows that
+- * set (`alignTokens`). No character's key is empty. A tombstone stands inside a text, so it never
+- * held an inline node: an inline node's key, `<name attributes>`, is longer than any character's,
+- * and a wildcard does not match it.
++ * content is gone, so it matches any character. No character's key is empty. A tombstone stands
++ * inside a text, so it never held an inline node: an inline node's key, `<name attributes>`, is
++ * longer than any character's, and a wildcard does not match it.
+  */
+ export const WILDCARD = "";
+ 
+@@ -761,27 +759,24 @@
+ 
+ /**
+  * The longest common subsequence of `unit` and `target` by content, a wildcard matching any
+- * character that `frameDeleted`, where given, names, scored in this order: the most matched
+- * characters; then the most matched characters of other clients than the page's; then the fewest
+- * matched characters in other marks, each compared as its writer wrote it (`wroteLook`,
+- * `pairingLook`), since y-prosemirror's diff sets looks by place on either side; then the page's
+- * own characters matched with the lowest clocks; then the fewest characters matched to a
+- * wildcard; then the replacer's characters matched with the lowest clocks. Among equal
+- * alignments it matches each character as early in the unit as it can. Answers, for each unit
+- * token, the index of the target token it is matched to, or -1. It computes every cell of the
+- * table: the planner hands it an element whose `(unit.length + 1) * (target.length + 1)` entries
+- * are within `ALIGNMENT_BOUND`.
++ * character, scored in this order: the most matched characters; then the most matched
++ * characters of other clients than the page's; then the fewest matched characters in other marks,
++ * each compared as its writer wrote it (`wroteLook`, `pairingLook`), since y-prosemirror's diff sets
++ * looks by place on either side; then the page's own characters matched with the lowest clocks;
++ * then the fewest characters matched to a wildcard; then the replacer's characters matched with
++ * the lowest clocks. Among equal alignments it matches each character as early in the unit as it
++ * can. Answers, for each unit token, the index of the target token it is matched to, or -1. It
++ * computes every cell of the table: the planner hands it an element whose
++ * `(unit.length + 1) * (target.length + 1)` entries are within `ALIGNMENT_BOUND`.
+  */
+ export function alignTokens(
+   unit: readonly UnitToken[],
+   target: readonly TargetToken[],
+-  replacer: number | undefined,
+-  frameDeleted?: (id: ItemId) => boolean
++  replacer: number | undefined
+ ): Int32Array {
+   const { length: m } = unit;
+   const { length: n } = target;
+-  const marks = marksOf(unit, target);
+-  return alignBand(unit, target, replacer, frameDeleted, marks, -m, n, m * n).matches;
++  return alignBand(unit, target, replacer, marksOf(unit, target), -m, n, m * n).matches;
+ }
+ 
+ /** Each token's marks as a number, equal for equal marks, the unit's and the target's. */
+@@ -840,8 +835,7 @@
+   unit: readonly UnitToken[],
+   target: readonly TargetToken[],
+   replacer: number | undefined,
+-  limit: number,
+-  frameDeleted?: (id: ItemId) => boolean
++  limit: number
+ ): Int32Array | undefined {
+   const { length: m } = unit;
+   const { length: n } = target;
+@@ -853,16 +847,7 @@
+     if (computed + cells > limit) return undefined;
+     computed += cells;
+     marks ??= marksOf(unit, target);
+-    const { matches, unmatched } = alignBand(
+-      unit,
+-      target,
+-      replacer,
+-      frameDeleted,
+-      marks,
+-      low,
+-      high,
+-      cells
+-    );
++    const { matches, unmatched } = alignBand(unit, target, replacer, marks, low, high, cells);
+     // Only a band whose best path leaves at most `width` unmatched certainly holds the whole
+     // table's best path, the match count ranking first in `outscores`: another band's matches can
+     // differ from the whole table's, so they are dropped.
+@@ -913,7 +898,6 @@
+   unit: readonly UnitToken[],
+   target: readonly TargetToken[],
+   replacer: number | undefined,
+-  frameDeleted: ((id: ItemId) => boolean) | undefined,
+   marks: MarkIds,
+   low: number,
+   high: number,
+@@ -937,9 +921,6 @@
+   for (let i = 1; i <= m; i++) {
+     const token = unit[i - 1];
+     const tokenMarks = marks.unit[i - 1];
+-    // Whether a wildcard matches `token`, asked at the row's first wildcard alone: `frameDeleted`
+-    // reads a frame's delete set.
+-    let wildcardMatches: boolean | undefined;
+     const first = Math.max(1, i + low);
+     const last = Math.min(n, i + high);
+     let k = first - i - low;
+@@ -1000,8 +981,7 @@
+       }
+       const matched = target[j - 1];
+       const wildcard = matched.key === WILDCARD;
+-      if (wildcard) wildcardMatches ??= !isInlineKey(token.key) && frameDeleted?.(token) !== false;
+-      if (wildcard ? wildcardMatches : matched.key === token.key) {
++      if ((wildcard && !isInlineKey(token.key)) || matched.key === token.key) {
+         const c = diagCount + (token.own ? SCALE : SCALE + 1);
+         const other = !wildcard && marks.target[j - 1] !== tokenMarks;
+         const a = diagUnlike + (other ? 1 : 0);
+diff -ruN a/packages/proof-editor/src/structural-carry-plugin.ts b/packages/proof-editor/src/structural-carry-plugin.ts
+--- a/packages/proof-editor/src/structural-carry-plugin.ts	2026-12-21 20:58:22.229599764 +0000
++++ b/packages/proof-editor/src/structural-carry-plugin.ts	2026-12-21 11:54:57.647324572 +0000
+@@ -446,8 +446,7 @@
+       this.unwrittenDeletes(),
+       parked === undefined ? undefined : () => parksMore(parked, this.doc),
+       earlierCopy,
+-      suppressed,
+-      this.series?.frameDeleted(transaction, reading.whole)
++      suppressed
+     );
+     if (plan !== undefined) this.queuePlan(plan, caret);
+     if (suppressed) {
+diff -ruN a/packages/proof-editor/src/structural-carry.ts b/packages/proof-editor/src/structural-carry.ts
+--- a/packages/proof-editor/src/structural-carry.ts	2026-12-22 01:38:03.590948971 +0000
++++ b/packages/proof-editor/src/structural-carry.ts	2026-12-21 08:42:04.089396277 +0000
+@@ -107,12 +107,7 @@
+  * `transaction` applies a frame that a join window with no marker held, the SyncStep2 that ended
+  * it, or a frame its socket brought after the bound until its marker or SyncStep2, read alone
+  * where the page may lack what that frame was built on (`AnswerSeriesReader.suppresses`): the
+- * plan carries nothing for an element it deletes. `frameDeleted` answers, where given, whether
+- * the delete set of the frame `transaction` applies, as the connection read it from the frame,
+- * names an item (`AnswerSeriesReader.frameDeleted`): a token of the copy that came in collected
+- * stands only for a page token it names (`alignTokens`). `transaction.deleteSet` cannot tell
+- * that: Yjs adds to it every child of an element the transaction deletes, so it names a letter
+- * the replacer never had as it names one she deleted with her element.
++ * plan carries nothing for an element it deletes.
+  */
+ export function planCarry(
+   transaction: Y.Transaction,
+@@ -122,8 +117,7 @@
+   unwritten: Iterable<ItemRange> = NOTHING_UNWRITTEN,
+   parksMore?: () => boolean,
+   earlierCopy?: (id: ItemId) => boolean,
+-  suppressed = false,
+-  frameDeleted?: (id: ItemId) => boolean
++  suppressed = false
+ ): CarryPlan | undefined {
+   if (transaction.local) return undefined;
+   let deletesOwn = false;
+@@ -144,8 +138,7 @@
+     unwrittenItems,
+     parksMore,
+     earlierCopy,
+-    suppressed,
+-    frameDeleted
++    suppressed
+   ).plan();
+ }
+ 
+@@ -223,8 +216,7 @@
+     unwritten: ItemRangeSet,
+     private readonly parks: (() => boolean) | undefined,
+     earlierCopy: ((id: ItemId) => boolean) | undefined,
+-    suppressed: boolean,
+-    private readonly frameDeleted: ((id: ItemId) => boolean) | undefined
++    suppressed: boolean
+   ) {
+     this.reading = { transaction, unwritten };
+     this.units = new ReplacedUnits(this.reading, own, log, pending, earlierCopy, suppressed);
+@@ -311,15 +303,9 @@
+       } else if (aligned.length === 0 || targetLength === 0) {
+         matches = new Int32Array(aligned.length).fill(-1);
+       } else if ((aligned.length + 1) * (targetLength + 1) <= ALIGNMENT_BOUND) {
+-        matches = alignTokens(aligned, targetTokens, replacer, this.frameDeleted);
++        matches = alignTokens(aligned, targetTokens, replacer);
+       } else {
+-        matches = alignTokensBanded(
+-          aligned,
+-          targetTokens,
+-          replacer,
+-          ALIGNMENT_BOUND,
+-          this.frameDeleted
+-        );
++        matches = alignTokensBanded(aligned, targetTokens, replacer, ALIGNMENT_BOUND);
+       }
+     } catch (error) {
+       // Only the platform's refusal to allocate the table or the band takes the fallback.
+diff -ruN a/packages/proof-editor/src/transport.ts b/packages/proof-editor/src/transport.ts
+--- a/packages/proof-editor/src/transport.ts	2026-12-22 02:54:13.938417669 +0000
++++ b/packages/proof-editor/src/transport.ts	2026-12-21 02:37:48.935405345 +0000
+@@ -18,7 +18,6 @@
+   DOCUMENT_UPDATE_REFUSED_CLOSE_REASON,
+   DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX,
+ } from "@legion/contracts/dispatch-api-limits";
+-import { readVarUint } from "lib0/decoding";
+ import type { Awareness } from "y-protocols/awareness";
+ import { messageYjsSyncStep1, messageYjsSyncStep2, messageYjsUpdate } from "y-protocols/sync";
+ import { Doc } from "yjs";
+@@ -32,7 +31,7 @@
+   type RefusalOutcome,
+   startPendingSync,
+ } from "./pending-sync";
+-import { readField, readFrame, statelessMessageOf, syncMessageOf } from "./sync-wire";
++import { statelessMessageOf, syncMessageOf } from "./sync-wire";
+ 
+ export { type KeptEntry, keptEntries } from "./kept-text";
+ export {
+@@ -178,20 +177,6 @@
+   return seed;
+ }
+ 
+-/**
+- * The update of a sync Update or SyncStep2 frame, `frame`, or undefined where its update field
+- * does not read, which the provider's own apply then refuses.
+- */
+-function syncUpdateOf(frame: Uint8Array): Uint8Array | undefined {
+-  try {
+-    const { decoder } = readFrame(frame);
+-    readVarUint(decoder);
+-    return readField(decoder);
+-  } catch {
+-    return undefined;
+-  }
+-}
+-
+ /** Whether the server closed the socket for an update this page sent. */
+ function isUpdateRefusedClose(event: { code: number; reason: string }): boolean {
+   return (
+@@ -317,23 +302,21 @@
+     });
+   };
+   // The answer series takes each sync message its socket's join window holds, or reads alone after
+-  // the bound (`AnswerSeries.takes`), by its kind, so one whose update field does not read still
+-  // ends the window as a SyncStep2. The apply this hands it counts the message for the series,
+-  // with the update it carries where that reads, right before the provider's own apply
+-  // (`AnswerSeries.arriving`), so a frame the window held counts as it applies, not as it came.
+-  // The provider's socket bookkeeping, which runs before this, counts each frame as it came.
++  // the bound (`AnswerSeries.takes`). The apply this hands it counts the message for the series
++  // right before the provider's own apply (`AnswerSeries.arriving`), so a frame the window held
++  // counts as it applies, not as it came. The provider's socket bookkeeping, which runs before
++  // this, counts each frame as it came.
+   const DocumentProvider = class extends HocuspocusProvider {
+     override onMessage(event: Parameters<HocuspocusProvider["onMessage"]>[0]): void {
+-      const frame = event.data instanceof ArrayBuffer ? new Uint8Array(event.data) : undefined;
+-      const kind = frame === undefined ? undefined : syncMessageOf(frame);
+-      if (frame === undefined || (kind !== messageYjsUpdate && kind !== messageYjsSyncStep2)) {
++      const kind =
++        event.data instanceof ArrayBuffer ? syncMessageOf(new Uint8Array(event.data)) : undefined;
++      if (kind !== messageYjsUpdate && kind !== messageYjsSyncStep2) {
+         super.onMessage(event);
+         return;
+       }
+       const last = kind === messageYjsSyncStep2;
+-      const update = syncUpdateOf(frame);
+       const apply = () => {
+-        series?.arriving(last, update);
++        series?.arriving(last);
+         super.onMessage(event);
+       };
+       if (series?.takes(event.target, last, apply) !== true) apply();
+diff -ruN a/packages/proof-editor/src/update-deletes.ts b/packages/proof-editor/src/update-deletes.ts
+--- a/packages/proof-editor/src/update-deletes.ts	2026-12-22 02:51:41.233669310 +0000
++++ b/packages/proof-editor/src/update-deletes.ts	1970-01-01 00:00:00.000000000 +0000
+@@ -1,201 +0,0 @@
+-/**
+- * The delete set of a Yjs update in the sync protocol's encoding (yjs's first, `UpdateEncoderV1`),
+- * read without building its structs: `Y.decodeUpdate` builds an item and its content for every
+- * struct, which for an answer of tens of thousands of structs costs more than the plan that asks
+- * for its deletes, and yjs exports no reader of the delete set alone. It reads what the applied
+- * frame deleted, so it walks each struct as yjs's apply path does (`readClientsStructRefs`), with
+- * content as `readItemContent` reads it, skipping strings, buffers and JSON texts by their length
+- * prefix, then reads the delete set as `readDeleteSet` does. That path takes any struct whose low
+- * five bits read 10 as a Skip, where `Y.decodeUpdate`'s `lazyStructReaderGenerator` takes only the
+- * byte 10 as one and fails on the rest. A struct or content kind it does not know, and bytes that
+- * do not read, it leaves to `Y.decodeUpdate`, which then answers or throws as ever.
+- *
+- * It follows the encoding of yjs 13.6.32, the version installed under the catalog's range, and
+- * links that version's sources at its tag; a bump keeps `tests/update-deletes.test.ts` passing
+- * (`docs/upstream.md`):
+- * https://github.com/yjs/yjs/blob/v13.6.32/src/utils/encoding.js#L112-L198 (`readClientsStructRefs`),
+- * https://github.com/yjs/yjs/blob/v13.6.32/src/structs/Item.js#L705-L724 (`readItemContent`, `contentRefs`),
+- * https://github.com/yjs/yjs/blob/v13.6.32/src/structs/ContentType.js#L18-L26 (`typeRefs`),
+- * https://github.com/yjs/yjs/blob/v13.6.32/src/utils/DeleteSet.js#L248-L263 (`readDeleteSet`),
+- * https://github.com/yjs/yjs/blob/v13.6.32/src/utils/updates.js#L43-L82 (`lazyStructReaderGenerator`).
+- */
+-
+-import { createDecoder, type Decoder, readUint8, readVarUint } from "lib0/decoding";
+-import * as Y from "yjs";
+-
+-type DeleteSet = Y.Transaction["deleteSet"];
+-
+-/** Thrown where the walk meets a kind it does not know or runs past the update's end. */
+-class Unread extends Error {}
+-
+-/**
+- * Moves past `length` bytes, refusing a length past the bytes left before it moves. lib0's
+- * `readVarUint` answers Infinity or NaN after a long run of continuation bytes, as its multiplier
+- * overflows, so the test is written to fail on both.
+- */
+-function skip(decoder: Decoder, length: number): void {
+-  if (!(length <= decoder.arr.length - decoder.pos)) throw new Unread();
+-  decoder.pos += length;
+-}
+-
+-/** The next byte; lib0's `readUint8` reads past the end as undefined. */
+-function byte(decoder: Decoder): number {
+-  if (decoder.pos >= decoder.arr.length) throw new Unread();
+-  return readUint8(decoder);
+-}
+-
+-/** Moves past a length-prefixed field: a string, a key, a JSON text or a buffer. */
+-function skipField(decoder: Decoder): void {
+-  skip(decoder, readVarUint(decoder));
+-}
+-
+-/** Moves past a signed variable-length integer (lib0 `readVarInt`). */
+-function skipVarInt(decoder: Decoder): void {
+-  let next = byte(decoder);
+-  while ((next & 0x80) !== 0) next = byte(decoder);
+-}
+-
+-/** Moves past an item id: its client and its clock. */
+-function skipId(decoder: Decoder): void {
+-  readVarUint(decoder);
+-  readVarUint(decoder);
+-}
+-
+-/** Moves past a value lib0's `writeAny` wrote (lib0 `readAny`). */
+-function skipAny(decoder: Decoder): void {
+-  switch (byte(decoder)) {
+-    case 127: // undefined
+-    case 126: // null
+-    case 121: // false
+-    case 120: // true
+-      return;
+-    case 125: // integer
+-      skipVarInt(decoder);
+-      return;
+-    case 124: // float32
+-      skip(decoder, 4);
+-      return;
+-    case 123: // float64
+-    case 122: // bigint
+-      skip(decoder, 8);
+-      return;
+-    case 119: // string
+-    case 116: // Uint8Array
+-      skipField(decoder);
+-      return;
+-    case 118: // object: its keys and values
+-      for (let entries = readVarUint(decoder); entries > 0; entries--) {
+-        skipField(decoder);
+-        skipAny(decoder);
+-      }
+-      return;
+-    case 117: // array
+-      for (let values = readVarUint(decoder); values > 0; values--) skipAny(decoder);
+-      return;
+-    default:
+-      throw new Unread();
+-  }
+-}
+-
+-/** Moves past an item's content of kind `kind` (yjs `contentRefs`). */
+-function skipContent(decoder: Decoder, kind: number): void {
+-  switch (kind) {
+-    case 1: // ContentDeleted: its length
+-      readVarUint(decoder);
+-      return;
+-    case 2: // ContentJSON: its JSON texts
+-      for (let texts = readVarUint(decoder); texts > 0; texts--) skipField(decoder);
+-      return;
+-    case 3: // ContentBinary
+-    case 4: // ContentString
+-    case 5: // ContentEmbed: a JSON text
+-      skipField(decoder);
+-      return;
+-    case 6: // ContentFormat: its key and a JSON text
+-      skipField(decoder);
+-      skipField(decoder);
+-      return;
+-    case 7: {
+-      // ContentType: an element or a hook carries its name (yjs `typeRefs`)
+-      const type = readVarUint(decoder);
+-      if (type === 3 || type === 5) skipField(decoder);
+-      else if (!(type <= 6)) throw new Unread();
+-      return;
+-    }
+-    case 8: // ContentAny
+-      for (let values = readVarUint(decoder); values > 0; values--) skipAny(decoder);
+-      return;
+-    case 9: // ContentDoc: its guid and options
+-      skipField(decoder);
+-      skipAny(decoder);
+-      return;
+-    default:
+-      throw new Unread();
+-  }
+-}
+-
+-/**
+- * The walk itself; it throws where `updateDeletes` leaves the update to yjs. It ends on any bytes:
+- * every step of each of its loops reads at least one byte or throws, and no length moves the
+- * position back or past the end, so a count however large never outlasts the update.
+- */
+-function readDeletes(update: Uint8Array): DeleteSet {
+-  const decoder = createDecoder(update);
+-  for (let clients = readVarUint(decoder); clients > 0; clients--) {
+-    let structs = readVarUint(decoder);
+-    readVarUint(decoder); // the client
+-    readVarUint(decoder); // its first clock
+-    for (; structs > 0; structs--) {
+-      const info = byte(decoder);
+-      // A Skip, or a GC: their length.
+-      if ((info & 0x1f) === 10 || (info & 0x1f) === 0) {
+-        readVarUint(decoder);
+-        continue;
+-      }
+-      // The origin, the right origin, and with neither, the parent: a root type's name or an
+-      // item's id, then the key in it.
+-      if ((info & 0x80) !== 0) skipId(decoder);
+-      if ((info & 0x40) !== 0) skipId(decoder);
+-      if ((info & 0xc0) === 0) {
+-        if (readVarUint(decoder) === 1) skipField(decoder);
+-        else skipId(decoder);
+-        if ((info & 0x20) !== 0) skipField(decoder);
+-      }
+-      skipContent(decoder, info & 0x1f);
+-    }
+-  }
+-  const deletes = Y.createDeleteSet();
+-  for (let clients = readVarUint(decoder); clients > 0; clients--) {
+-    const client = readVarUint(decoder);
+-    let ranges = readVarUint(decoder);
+-    if (!(ranges > 0)) continue;
+-    let known = deletes.clients.get(client);
+-    if (known === undefined) {
+-      known = [];
+-      deletes.clients.set(client, known);
+-    }
+-    for (; ranges > 0; ranges--)
+-      known.push({ clock: readVarUint(decoder), len: readVarUint(decoder) });
+-  }
+-  return deletes;
+-}
+-
+-/**
+- * The delete set of `update` as Yjs's apply reads it; from `Y.decodeUpdate` where the walk meets
+- * what it does not know. Bytes the walk cannot read can still apply in part, since Yjs integrates
+- * a frame's structs before it reads its delete set: `Y.decodeUpdate` then throws too, so
+- * `frameDeleted` throws where the plan asks it, and the page carries nothing for that transaction.
+- * Its error is rethrown as a plain `Error`, since the plan takes the alignment's fallback on a
+- * `RangeError`, and content nested deep enough overflows the stack in both readers.
+- */
+-export function updateDeletes(update: Uint8Array): DeleteSet {
+-  try {
+-    return readDeletes(update);
+-  } catch {
+-    try {
+-      return Y.decodeUpdate(update).ds;
+-    } catch (error) {
+-      throw new Error("the update's delete set does not read", { cause: error });
+-    }
+-  }
+-}

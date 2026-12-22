@@ -1,0 +1,5 @@
+# The binding reverted, placed half: an item judged against main is chosen by name, so an item the carry placed of a name the copy also holds is judged with the copy's.
+@@ needle
+        const judged = ({ key, name }: Shared[number]) => isCopy(name) && unplaced.has(key);
+@@ with
+        const judged = ({ name }: Shared[number]) => isCopy(name);

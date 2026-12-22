@@ -1,0 +1,18 @@
+# A reverted: an item the record names no letter of stands in for a lost or unread letter of its
+# character, whatever its look and writer, and the order and looks do not judge it.
+@@ needle
+      const token = unnamed.find(({ id, look }) => !standIns.has(id) && looks.has(look));
+@@ with
+      const token = unnamed.find(
+        ({ id, look }) => !standIns.has(id) && (looks.size < 0 || bareLook(look) === letterOf.get(name))
+      );
+@@ needle
+      const room = [...unread].find(([name, count]) => count > 0 && looksOf(name).has(token.look));
+@@ with
+      const room = [...unread].find(
+        ([name, count]) => count > 0 && letterOf.get(name) === bareLook(token.look)
+      );
+@@ needle
+        head: { ...head, nameOf: (id: string) => letters.standIns.get(id) ?? head.nameOf(id) },
+@@ with
+        head,

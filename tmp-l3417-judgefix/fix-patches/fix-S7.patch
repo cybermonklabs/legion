@@ -1,0 +1,6 @@
+# Smaller 7 reverted: a finding judged against the run with no structural edit lists every pair,
+# those of two items judged against main included.
+@@ needle
+      findings.push(orderFinding(ours, base, "", judgedAtMain));
+@@ with
+      findings.push(orderFinding(ours, base, ""));

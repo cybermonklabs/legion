@@ -1,0 +1,9 @@
+# The paste narrowing reverted: an item Carol's edit reused vouches for that edit's own letters.
+@@ needle
+    head.sameEdit.get(name)?.has(letter) !== true &&
+@@ with
+    (writerOf(name) !== "Carol" || head.sameEdit.get(name)?.has(letter) !== true) &&
+@@ needle
+          head.sameEdit.get(name)?.has(item) !== true
+@@ with
+          (writerOf(name) !== "Carol" || head.sameEdit.get(name)?.has(item) !== true)

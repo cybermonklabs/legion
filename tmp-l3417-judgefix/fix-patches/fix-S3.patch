@@ -1,0 +1,6 @@
+# S3 reverted: a run of the swaps is any items main lacks, carried or not.
+@@ needle
+            !mainNames.has(ours[q + r].name) &&
+            carried.has(ours[q + r].token.id)
+@@ with
+            !mainNames.has(ours[q + r].name)

@@ -1,0 +1,72 @@
+asis	sweep40.ts			
+off-runsmain	sweep40.ts	[head, bare, ...(without === "runs in main" ? [] : [main])]	[head, bare]	
+off-thirdorder	sweep40.ts	without !== "the third-writer order")	false)	
+off-losses	sweep40.ts	without !== "stated losses in a run" &&	false &&	
+off-thirteenth	sweep40.ts	if (without === "the thirteenth case's places") return [];	return [];	
+off-edits	sweep40.ts	if (without === "rewritten letters as edits" || !writtenAgain(head, name)) return kinds;	return kinds;	
+off-stretches	sweep40.ts	if (without === "rewritten stretches") return undefined;	return undefined;	
+off-restcopy	sweep40.ts	if (without === "the fourth case's rest after its copy") return undefined;	return undefined;	
+off-looksmain	sweep40.ts	if (without === "looks in main") return false;	return false;	
+off-twice	sweep40.ts	without === "a restored character read twice"	true	
+off-adjacent	sweep40.ts	return run.adjacent && holds(run.head, run.bare, run.lost);	return holds(run.head, run.bare, run.lost);	
+off-carriedplace	sweep40.ts	if (without === "the third writer's carried place") return false;	return false;	
+off-carriedbeside	sweep40.ts	without === "carried places beside any letter" ||	true ||	
+off-typist	sweep40.ts	without === "a typist's break letter"	true	
+off-named	sweep40.ts	without === "named findings"	true	
+off-typedbefore	sweep40.ts	without !== "the typed letter before a deleted one" &&	false &&	
+off-stretchruns	sweep40.ts	@off-stretchruns.patch		
+off-comebackjudging	sweep40.ts	without !== "the comeback's order and look" &&	false &&	
+off-copymain	sweep40.ts	@off-copymain.patch		
+off-breakplaces	sweep40.ts	without === "stated break places"	true	
+off-letterplaces	sweep40.ts	without === "stated letter places"	true	
+off-carry	sweep40.ts	const carryOff = without === "the carry";	const carryOff = true;	
+off-gap	sweep40.ts	["a run at a gap's start", "a run at a gap's start", gap, false],		
+off-unplaced	sweep40.ts	@fix40-unplaced.patch		
+off-diffplace	sweep40.ts	without !== "the diff's new items by place" &&	false &&	
+off-eitherrecord	sweep40.ts	(without !== "either order by the record" &&	(false &&	
+off-either	sweep40.ts	@off-either.patch		
+off-family	sweep40.ts	without !== "the third-writer family" &&	false &&	
+off-nomarker	sweep40.ts	without !== "the no-marker reading" &&	false &&	
+off-comeback	sweep40.ts	without !== "the second case's comeback" &&	false &&	
+off-equalletters	sweep40.ts	if (without === "equal letters by item") return false;	return false;	
+off-looksrun	sweep40.ts	without !== "looks in a run" &&	false &&	
+off-recordlooks	sweep40.ts	without !== "looks by the record" &&	false &&	
+off-thirteenthcopies	sweep40.ts	without === "the thirteenth case's copies" ||	true ||	
+off-standins	sweep40.ts	@off-standins.patch		
+fix-A	sweep40.ts	@fix-A.patch		
+fix-B1	sweep40.ts	@fix-B1.patch		
+fix-B2	sweep40.ts	@fix-B2.patch		
+fix-B3	sweep40.ts	@fix-B3.patch		
+fix-late	sweep40.ts	@fix-late.patch		
+fix-C1	sweep40.ts	@fix-C1.patch		
+fix-C3	sweep40.ts	@fix-C3.patch		
+fix-C4	sweep40.ts	@fix-C4.patch		
+fix-D1	sweep40.ts	@fix-D1.patch		
+fix-D2	sweep40.ts	@fix-D2.patch		
+fix-D3	sweep40.ts	@fix-D3.patch		
+fix-D4	sweep40.ts	@fix-D4.patch		
+fix-D5	sweep40.ts	@fix-D5.patch		
+fix-E	sweep40.ts	@fix-E.patch		
+fix-G	sweep40.ts	@fix-G.patch		
+fix-S1	sweep40.ts	@fix-S1.patch		
+fix-S2	sweep40.ts	@fix-S2.patch		
+fix-S3	sweep40.ts	@fix-S3.patch		
+fix-S10	sweep40.ts	@fix-S10.patch		
+fix40-nomarker	sweep40.ts	@fix40-nomarker.patch		
+fix40-order	sweep40.ts	@fix40-order.patch		
+fix40-mixedsegments	sweep40.ts	@fix40-mixedsegments.patch		
+fix40-mixedplaced	sweep40.ts	@fix40-mixedplaced.patch		
+fix40-either	sweep40.ts	@fix40-either.patch		
+fix40-letterbound	sweep40.ts	@fix40-letterbound.patch		
+fix40-diffplace	sweep40.ts	@fix40-diffplace.patch		
+fix40-write	sweep40.ts	@fix40-write.patch		
+fix-H1	sweep40.ts	@fix-H1.patch		
+fix-H2	sweep40.ts	@fix-H2.patch		
+fix-H3	sweep40.ts	@fix-H3.patch		
+fix-H4	sweep40.ts	@fix-H4.patch		
+fix-H5	sweep40.ts	@fix-H5.patch		
+fix-paste	sweep40.ts	@fix-paste.patch		
+fix-S3own	sweep40.ts	@fix-S3own.patch		
+fix-S7	sweep40.ts	@fix-S7.patch		
+fix-carolsame	sweep40.ts	@fix-carolsame.patch		
+carry-v0n	sweep40.ts			carry-v0n.patch

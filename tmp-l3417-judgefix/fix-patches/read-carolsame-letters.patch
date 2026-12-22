@@ -1,0 +1,6 @@
+# The same-edit rule undone for Carol's typed letters: a letter of hers vouches for every letter
+# beside it, those of her own edit included.
+@@ needle
+    head.sameEdit.get(name)?.has(letter) !== true &&
+@@ with
+    (writerOf(name) === "Carol" || head.sameEdit.get(name)?.has(letter) !== true) &&

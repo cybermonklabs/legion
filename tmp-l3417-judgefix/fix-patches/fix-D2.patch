@@ -1,0 +1,19 @@
+# D2 reverted: beside a third writer or the Undo, an order finding is covered by the items the
+# comparison names alone, not by each pair whose order differs.
+@@ needle
+      const covered = ({ pairs }: Finding) =>
+        pairs !== undefined &&
+        pairs.length > 0 &&
+        pairs.every(
+          ([one, other]) =>
+            holds(one) &&
+            holds(other) &&
+            (touched(nameOfItem(one), nameOfItem(other)) ||
+              touched(nameOfItem(other), nameOfItem(one)))
+        );
+@@ with
+      const covered = ({ items }: Finding) =>
+        items !== undefined &&
+        items.length > 0 &&
+        items.every(holds) &&
+        items.some((item) => touched(nameOfItem(item)));

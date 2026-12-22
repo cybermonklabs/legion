@@ -1,0 +1,6 @@
+# Control: the write check's mark clause no longer takes the place where the looks' family lets a look differ.
+@@ needle
+        writers.length > 0 &&
+        !inFamily &&
+@@ with
+        writers.length > 0 &&

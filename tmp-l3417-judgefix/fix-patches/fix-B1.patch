@@ -1,0 +1,29 @@
+# B1 reverted: an extra read of one name pays for a lost letter of another name of the same writer
+# and letter (the spare), before any other case.
+@@ needle
+    for (const [key, names] of groups) {
+      const letter = letterOf.get(names[0]) ?? "";
+@@ with
+    for (const [key, names] of groups) {
+      const letter = letterOf.get(names[0]) ?? "";
+      let spare = names.reduce(
+        (total, name) => total + Math.max(0, has(name) - (entries.get(name)?.length ?? 0)),
+        0
+      );
+      let netted = 0;
+@@ needle
+          if (standIn(name, `lost, ${key}`)) {
+@@ with
+          if (spare > 0) {
+            spare--;
+            netted++;
+            continue;
+          }
+          if (standIn(name, `lost, ${key}`)) {
+@@ needle
+        let extra = Math.max(0, has(name) - (entries.get(name)?.length ?? 0));
+        if (extra === 0) continue;
+@@ with
+        let extra = Math.max(0, has(name) - (entries.get(name)?.length ?? 0));
+        for (; extra > 0 && netted > 0; extra--) netted--;
+        if (extra === 0) continue;

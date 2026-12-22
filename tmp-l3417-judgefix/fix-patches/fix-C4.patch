@@ -1,0 +1,10 @@
+# C4 reverted: an item main lacks is taken into main's read before the next item main holds that
+# follows it in the head's read, however far, or at its end.
+@@ needle
+      const next = named.find((each) => each.at === k + 1 && mainAt.has(each.key));
+      const m = next === undefined ? undefined : mainAt.get(next.key);
+      return m !== undefined && inRun([...base.slice(0, m), read[k], ...base.slice(m)], m);
+@@ with
+      const next = named.find((each) => each.at > k && mainAt.has(each.key));
+      const m = (next === undefined ? undefined : mainAt.get(next.key)) ?? base.length;
+      return inRun([...base.slice(0, m), read[k], ...base.slice(m)], m);

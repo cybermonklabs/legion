@@ -1,0 +1,6 @@
+# S2 reverted: an item named only by the carry's rewrite record is checked by its letter alone.
+@@ needle
+          : bareLook(rewrite.look) === letter &&
+            authorshipOf(rewrite.look) === authorshipOf(token.look)) &&
+@@ with
+          : bareLook(rewrite.look) === letter) &&

@@ -1,0 +1,10 @@
+# D4 reverted: the fourth case's rest is every letter of its writer that main lacks, and its copy any
+# letter main holds equal to the last one the case matched.
+@@ needle
+            !mainNames.has(name) &&
+            order.indexOf(name) > order.indexOf(last.name);
+@@ with
+            !mainNames.has(name);
+@@ needle
+            !anchors.has(copiedName) ||
+@@ with

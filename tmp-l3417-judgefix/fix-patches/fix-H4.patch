@@ -1,0 +1,11 @@
+# H4 reverted: a Bob or Carol name with no copy entry in the record keeps the run with no
+# structural edit for its order, and a letter that comes back keeps its writer's typing as an edit.
+@@ needle
+      kinds: back ? kinds.filter((kind) => kind !== "delete" && kind !== "typing") : kinds,
+@@ with
+      kinds: back ? kinds.filter((kind) => kind !== "delete") : kinds,
+@@ needle
+            head.record.some((entry) => entry.name === name && entry.carried) &&
+            !head.record.some((entry) => entry.name === name && !entry.carried)
+@@ with
+            !head.record.some((entry) => entry.name === name && !entry.carried)

@@ -1,0 +1,9 @@
+# Rule off: no item the record names no letter of stands in for a lost or unread letter.
+@@ needle
+      if (token === undefined) return false;
+@@ with
+      if (token === undefined || standIns.size >= 0) return false;
+@@ needle
+      if (room !== undefined) {
+@@ with
+      if (room !== undefined && standIns.size < 0) {

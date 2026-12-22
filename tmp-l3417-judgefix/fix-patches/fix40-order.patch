@@ -1,0 +1,13 @@
+# (3) reverted, order half: only the copy's items untouched by a recorded edit, not Alice's later letters, are judged against main in the order; a placed twin stays in the comparison with main.
+@@ needle
+    const placedTwins = new Set(
+      without === "unplaced items against main"
+@@ with
+    const placedTwins = new Set(
+      true
+@@ needle
+      (without === "unplaced items against main"
+        ? !head.later.has(name) && guard(name).kinds.length === 0
+@@ with
+      (true
+        ? !head.later.has(name) && guard(name).kinds.length === 0

@@ -1,0 +1,5 @@
+# The late delete reverted: no letter reads once more under it.
+@@ needle
+          without !== "the late delete" &&
+@@ with
+          false &&

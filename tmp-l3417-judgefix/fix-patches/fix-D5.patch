@@ -1,0 +1,12 @@
+# D5 reverted: the items beside letters a rewrite wrote again are any that main lacks, carried or
+# not, and they leave both orders whatever their order among themselves.
+@@ needle
+        const lacked = (name: string) => !mainNames.has(name) && carriedNames.has(name);
+@@ with
+        const lacked = (name: string) => !mainNames.has(name);
+@@ needle
+            beside.every((key) => at(key) >= lo && at(key) <= hi) &&
+            heldBeside.every((key, i) => i === 0 || at(heldBeside[i - 1]) < at(key))
+@@ with
+            beside.every((key) => at(key) >= lo && at(key) <= hi) &&
+            heldBeside.length >= 0

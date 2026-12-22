@@ -1,0 +1,41 @@
+# E reverted: the eighth-case pairs are judged only where the rest of the read fits the record
+# exactly, through the states the fit gives each pair.
+@@ needle
+    const pairs = new Map<number, { names: string[]; atLeastOne: boolean }>();
+    for (const { name, pair } of head.record) {
+      if (pair === undefined) continue;
+      const known = pairs.get(pair.index) ?? { atLeastOne: pair.atLeastOne, names: [] };
+      known.names.push(name);
+      pairs.set(pair.index, known);
+    }
+    const standing = (played: Played, names: readonly string[]) => {
+      const read = new Set((played.reads.get(surface) ?? []).map(({ id }) => played.nameOf(id)));
+      return names.filter((name) => read.has(name)).length;
+    };
+    const off = (state: "neither" | "both", played: Played) =>
+      [...pairs.values()].some(({ atLeastOne, names }) => {
+        const ours = standing(head, names);
+        const theirs = standing(played, names);
+        return state === "neither"
+          ? ours === 0 && theirs > 0
+          : !atLeastOne && ours === names.length && theirs < names.length;
+      });
+@@ with
+    const pairs = head.pairStates?.get(surface);
+    const statesOf = (played: Played) =>
+      played.fitting?.has(surface)
+        ? pairs?.map((): readonly PairState[] => ["as stated"])
+        : played.pairStates?.get(surface);
+    const off = (state: PairState, played: Played) => {
+      const other = statesOf(played);
+      return (
+        pairs?.some(
+          (states, pair) =>
+            states.every((one) => one === state) &&
+            other?.[pair] !== undefined &&
+            (state === "neither"
+              ? other[pair].some((one) => one !== "neither")
+              : !other[pair].includes("both"))
+        ) === true
+      );
+    };

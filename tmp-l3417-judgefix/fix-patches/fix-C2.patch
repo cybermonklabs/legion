@@ -1,0 +1,12 @@
+# C2 reverted: a letter Alice typed after her structural edit is an item of her copy, judged against
+# main in the order and the looks.
+@@ needle
+      mainNames.has(name) &&
+      !head.later.has(name) &&
+@@ with
+      mainNames.has(name) &&
+@@ needle
+        at !== undefined &&
+        !head.later.has(name) &&
+@@ with
+        at !== undefined &&

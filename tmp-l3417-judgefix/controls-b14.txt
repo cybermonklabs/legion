@@ -1,0 +1,87 @@
+control-lost	sweep40.ts	const uncovered = Math.max(0, needed - has(name));	const uncovered = 0;	seed 8, two writers|seed 100 loses|seeds 70 and 265|seed 37, with a third|a name read more often than the record allows	
+control-extra	sweep40.ts	if (over > 0) {	if (false) {	seed 1466 records|seed 2 reads a letter|the thirteenth case lets a character	
+control-order-carried	sweep40.ts	if (same(base)) {	if (true) {	a hard break Bob.s page carries stands|the copy.s letters main keeps stand	
+control-order-copy	sweep40.ts	if (text(ourCopy) !== text(mainCopy)) {	if (false) {	the copy.s letters main keeps stand	
+control-split-order	sweep40.ts	@control-split-order.patch		the copy.s letters main keeps stand	
+control-mixed	sweep40.ts	if (without === "mixed pairs") return { findings, leftOut, stated };	return { findings, leftOut, stated };	the copy.s letters main keeps stand|a hard break Bob.s page carries stands	
+control-typed	sweep40.ts	without !== "typed copy items" &&	false &&	a letter of the typist or a third writer that Alice copied	
+control-either	sweep40.ts	@control-either.patch		seeds 1334 and 1312	
+control-unplaced	sweep40.ts	@fix40-unplaced.patch		the items main holds that the carry did not place stand in main|seed 1119 reads|seed 1439, with	
+control-diffplace	sweep40.ts	without !== "the diff's new items by place" &&	false &&	seed 1288: Carol	
+control-eitherrecord	sweep40.ts	(without !== "either order by the record" &&	(false &&	a carried run and the items its writer never saw|seed 118 reads	
+control-write	sweep40.ts	@fix40-write.patch		an item the carry.s write record names holds	
+control-thirteenth	sweep40.ts	without === "the thirteenth case's copies" ||	true ||	the thirteenth case lets a character|a name read more often than the record allows	
+control-equal-letters	sweep40.ts	if (without === "equal letters by item") return false;	return false;	seed 1166 reads	
+control-looks-run	sweep40.ts	(inRun(read, k) || (j !== undefined && inRun(against, j)) || inMain(k, key))	false	a look other than the run	
+control-break-places	sweep40.ts	without === "stated break places"	true	a hard break Bob.s page carries stands	
+control-letter-places	sweep40.ts	without === "stated letter places"	true	a character the page carries beside a run	
+control-pairs	sweep40.ts	if (pair === undefined) continue;	continue;	an eighth-case pair neither|seed 1166 reads	
+control-checked	sweep40.ts	if (checked !== head.aliceChecked && bare.checked.get(surface) === head.aliceChecked) {	if (false) {	an eighth-case pair neither|seed 1 finds	
+control-the-carry	sweep40.ts	const carryOff = without === "the carry";	const carryOff = false;	seed 8, two writers|a carry that does nothing blocks	
+control-nodes-by-place	sweep40.ts	without === "nodes by place"	true	seed 1466 records	
+control-rewrite	sweep40.ts	if (rewrite === undefined) continue;	if (rewrite === undefined || true) continue;	seed 70, with nothing before the answer, reads the letters	
+control-third-writer	sweep40.ts	without !== "the third-writer family"	false	seed 78 loses	
+control-comeback	sweep40.ts	without !== "the second case's comeback" &&	false &&	seed 2 reads a letter|a letter the record deletes comes back once	
+control-gap	sweep40.ts	["a run at a gap's start", "a run at a gap's start", gap, false],	["a run at a gap's start", "a run at a gap's start", () => false, false],	seeds 614 and 527 read Carol|seed 755 reads Bob|stands there only before the whole gap	
+control-adjacent	sweep40.ts	return run.adjacent && holds(run.head, run.bare, run.lost);	return holds(run.head, run.bare, run.lost);	seed 8, two writers|seed 100 loses|seed 1466 records	
+control-split-looks	sweep40.ts	const [against, j] = copy ? [base, at] : [bareRead, bareAt.get(key)];	const [against, j] = [bareRead, bareAt.get(key)];	a copy letter no recorded edit	
+control-look-rule	sweep40.ts	if (j === undefined) continue;	continue;	seed 26 finds|a look other than the run|touched keeps its look|a copy letter no recorded|an item main lacks is taken	
+control-edited	sweep40.ts	...(without === "edited copy items" ? [] : (head.edited.get(name) ?? [])),	...[],	a copy item that a recorded edit	
+control-comeback-judging	sweep40.ts	without !== "the comeback's order and look" &&	false &&	a letter the record deletes and holds	
+control-no-marker	sweep40.ts	without !== "the no-marker reading" &&	false &&	seeds 1257 and 1346|seeds 37 and 41, marker off|under the no-marker reading	
+control-record-looks	sweep40.ts	without !== "looks by the record" &&	false &&	seed 1288: Carol	
+control-stretch-looks	sweep40.ts	inEqualStretch(tokens, k, 1, without === "stretch runs" ? 1 : tokens.length);	inEqualStretch(tokens, k, 1, 1);	on a letter of a stretch	
+control-rewritten-edits	sweep40.ts	if (without === "rewritten letters as edits" || !writtenAgain(head, name)) return kinds;	return kinds;	seeds 1051 and 1128 read a letter of the copy	
+control-rewritten-stretches	sweep40.ts	if (without === "rewritten stretches") return undefined;	return undefined;	seeds 977 and 784 read a carried item|the carried items in their own order	
+control-thirteenth-places	sweep40.ts	if (without === "the thirteenth case's places") return [];	return [];	seed 34 reads	
+control-stated-losses	sweep40.ts	without !== "stated losses in a run" &&	false &&	seed 587 loses	
+control-runs-main	sweep40.ts	[head, bare, ...(without === "runs in main" ? [] : [main])]	[head, bare]	seed 1238 loses	
+control-third-order	sweep40.ts	without !== "the third-writer order")	false)	seed 1006 reads|seed 631 reads a break	
+control-rest-copy	sweep40.ts	if (without === "the fourth case's rest after its copy") return undefined;	return undefined;	seeds 931 and 574 read Carol|seed 809 reads Carol|the fourth case.s rest after its copy is the typist	
+control-looks-main	sweep40.ts	if (without === "looks in main") return false;	return false;	seed 373 reads the seed.s d o0	
+control-twice	sweep40.ts	without === "a restored character read twice"	true	seed 260 reads o0	
+control-carried-place	sweep40.ts	if (without === "the third writer's carried place") return false;	return false;	seed 235 reads Carol|a carried letter away from its place	
+control-carried-beside	sweep40.ts	without === "carried places beside any letter" ||	true ||	a carried letter away from its place	
+control-typist	sweep40.ts	without === "a typist's break letter"	true	seed 1307 reads o2 once	
+control-named	sweep40.ts	without === "named findings"	true	reads the order pair	
+control-typed-before	sweep40.ts	without !== "the typed letter before a deleted one" &&	false &&	seed 28 loses Alice	
+control-named-match	sweep40.ts	each.seed === run && each.delivery === delivery && each.items === items?.join(" ")	each.seed === run	reads the order pair	
+control-late-delete	sweep40.ts	without !== "the late delete" &&	false &&	which Carol deleted and whose delete reached	
+control-tie	sweep40.ts	without === "the tie bound"	true	seed 931: Carol.s page carried	
+control-reference	sweep40.ts	@control-reference.patch		seed 60, a reconnect	
+control-write-family	sweep40.ts	@control-write-family.patch		an item the carry.s write record names holds|seeds 496, which|seed 700 reads	
+control-writers-again	sweep40.ts	@control-writers-again.patch		seed 34 reads|seed 1307 reads o2 once|seed 260 reads o0|seeds 1334 and 1312	
+fix-A	sweep40.ts	@fix-A.patch		an item the record names no letter of stands in	
+fix-B1	sweep40.ts	@fix-B1.patch		a name read more often than the record allows	
+fix-B2	sweep40.ts	@fix-B2.patch		the thirteenth case lets a character|seed 1288: Carol	
+fix-B3	sweep40.ts	@fix-B3.patch		a letter the record deletes comes back once	
+fix-late	sweep40.ts	@fix-late.patch		which Carol deleted and whose delete reached	
+fix-C3	sweep40.ts	@fix-C3.patch		touched keeps its look against the run	
+fix-C4	sweep40.ts	@fix-C4.patch		an item main lacks is taken into main	
+fix-D1	sweep40.ts	@fix-D1.patch		a hard break Bob.s page carries stands|seed 118 reads	
+fix-D2	sweep40.ts	@fix-D2.patch		whichever of the pair.s items the comparison names	
+fix-D3	sweep40.ts	@fix-D3.patch		stands there only before the whole gap	
+fix-D4	sweep40.ts	@fix-D4.patch		the fourth case.s rest after its copy is the typist	
+fix-D5	sweep40.ts	@fix-D5.patch		the carried items in their own order: y and z	
+fix-E	sweep40.ts	@fix-E.patch		an eighth-case pair neither of whose|seed 1166 reads	
+fix-G	sweep40.ts	@fix-G.patch		beside a third writer or the typist.s Undo, a carry that does nothing blocks|seed 736 Carol	
+fix-S1	sweep40.ts	@fix-S1.patch		seed 587 loses|seed 1238 loses|seed 1001 reads|seed 1166 reads|reads the order pair|seed 1249 reads Carol.s carried R c1|seed 235 reads	
+fix-S2	sweep40.ts	@fix-S2.patch		seed 70, with nothing before the answer, reads the letters	
+fix40-nomarker	sweep40.ts	@fix40-nomarker.patch		seeds 37 and 41, marker off|under the no-marker reading an item a typist	
+fix40-order	sweep40.ts	@fix40-order.patch		the items main holds that the carry did not place stand in main|seed 1119 reads|seed 1439, with|a letter of the typist or a third writer that Alice copied|third writer touched, which the carry did not place	
+fix40-mixedsegments	sweep40.ts	@fix40-mixedsegments.patch		a pair that holds an item the carry placed keeps|seed 1249 reads Carol.s carried R c1	
+fix40-mixedplaced	sweep40.ts	@fix40-mixedplaced.patch		a pair that holds an item the carry placed keeps	
+fix40-either	sweep40.ts	@fix40-either.patch		a carried run and the items its writer never saw|seed 118 reads	
+fix40-letterbound	sweep40.ts	@fix40-letterbound.patch		a character the page carries beside a run	
+fix40-diffplace	sweep40.ts	@fix40-diffplace.patch		seed 1288: Carol|seed 295: Carol	
+fix40-write	sweep40.ts	@fix40-write.patch		an item the carry.s write record names holds	
+fix-H1	sweep40.ts	@fix-H1.patch		the thirteenth case takes no letter the record deletes|seeds 1334 and 1312	
+fix-H2	sweep40.ts	@fix-H2.patch		a hard break Bob.s page carries stands, with its label|a character the page carries beside a run of equal characters	
+fix-H3	sweep40.ts	@fix-H3.patch		seed 1307 reads o2 once|where the carry.s write of a copy letter reads before	
+fix-H4	sweep40.ts	@fix-H4.patch		a letter Bob typed that the record deletes and holds no entry	
+fix-H5	sweep40.ts	@fix-H5.patch		seed 183: on every surface	
+fix-paste	sweep40.ts	@fix-paste.patch		seed 756, judged with no carry	
+fix-S3own	sweep40.ts	@fix-S3own.patch		in the third-writer family no item vouches for its own pair|seed 631 reads a break|a carried letter away from its place	
+fix-S7	sweep40.ts	@fix-S7.patch		an order finding against the run with no structural edit lists only	
+fix-carolsame	sweep40.ts	@fix-carolsame.patch		a letter Carol typed vouches for no letter of the same edit|seed 1023 reads	
+control-carry-v0n	sweep40.ts			seed 37, with a third writer, carries|in dcc Alice types b.*gets Alice.s writes (on her reconnect|in one merged frame, through the room relay)	carry-v0n.patch

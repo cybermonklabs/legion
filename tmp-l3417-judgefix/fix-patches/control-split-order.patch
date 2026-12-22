@@ -1,0 +1,7 @@
+# Control: in the order, no item of the copy is judged against main.
+@@ needle
+    const copy = (name: string) =>
+      without !== "copy items against main" &&
+@@ with
+    const copy = (name: string) =>
+      false &&

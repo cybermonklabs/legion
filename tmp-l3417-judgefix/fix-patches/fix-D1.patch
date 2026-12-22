@@ -1,0 +1,54 @@
+# D1 reverted: the stated places as before: any of Bob's breaks, carried or not, and any carried
+# letter beside a run of equal letters, a stretch equal to the one beside it, or in a carried run
+# between two equal letters, leave the order at any distance, as often as the record holds such
+# entries, always and with no label.
+@@ needle
+    const placed: ReadonlySet<string> = new Set(places?.keys());
+@@ with
+    const between = (k: number) => {
+      const carriedLetter = (at: number) =>
+        read[at]?.letter !== undefined && carried.has(read[at].id);
+      let from = k;
+      while (carriedLetter(from - 1)) from--;
+      let to = k;
+      while (carriedLetter(to + 1)) to++;
+      return (
+        read[from - 1]?.letter !== undefined && read[from - 1]?.letter === read[to + 1]?.letter
+      );
+    };
+    const beside = (k: number) =>
+      [
+        [k - 2, k - 1],
+        [k + 1, k + 2],
+        [k - 1, k + 1],
+      ].some(([x, y]) => read[x]?.letter !== undefined && read[x]?.letter === read[y]?.letter) ||
+      (without !== "stretch runs" &&
+        [k - 1, k, k + 1].some(
+          (j) => j >= 0 && j < read.length && inEqualStretch(read, j, 2, read.length)
+        )) ||
+      (without !== "a carried run in a run" && between(k));
+    let anyBreaks = head.record.filter(
+      ({ carried: each, letter, name }) => each && letter.startsWith("<") && writerOf(name) === "Bob"
+    ).length;
+    let anyLetters = head.record.filter(
+      ({ carried: each, letter }) => each && !letter.startsWith("<")
+    ).length;
+    const placed = new Set<string>();
+    for (const [k, token] of read.entries()) {
+      const name = head.nameOf(token.id);
+      if (name === undefined || places !== undefined) continue;
+      if (token.letter === undefined && writerOf(name) === "Bob" && anyBreaks > 0) {
+        placed.add(name);
+        anyBreaks--;
+      } else if (token.letter !== undefined && carried.has(token.id) && beside(k) && anyLetters > 0) {
+        placed.add(name);
+        anyLetters--;
+      }
+    }
+@@ needle
+    if (places === undefined && findings.length > 0 && candidates.size > 0) {
+@@ with
+    if (candidates.size < 0) {
+@@ needle
+    stated.push(...(places?.values() ?? []));
+@@ with

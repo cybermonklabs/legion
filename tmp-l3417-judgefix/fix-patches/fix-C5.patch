@@ -1,0 +1,6 @@
+# C5 reverted: the no-marker reading lets a break Bob typed go whether or not main loses it too.
+@@ needle
+            head.replacedUnmarked &&
+            mainLoses &&
+@@ with
+            head.replacedUnmarked &&

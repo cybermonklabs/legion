@@ -1,0 +1,61 @@
+# B2 reverted: the thirteenth case lets a writer's letter read more often as many times as that
+# writer's group holds names Bob or Carol typed or a move wrote again, breaks included; an item the
+# record names no letter of, as many times as its character's such names and deleted letters.
+@@ needle
+    const thirteenth = (name: string) => {
+      if (
+        without === "the thirteenth case's copies" ||
+        thirteenthTaken.has(name) ||
+        head.deletedNames.has(name) ||
+        !again(name) ||
+        (letterOf.get(name) ?? "<").startsWith("<")
+      )
+        return false;
+      thirteenthTaken.add(name);
+      stated.push("the thirteenth case (worse than main)");
+      return true;
+    };
+@@ with
+    const groupTaken = new Map<string, number>();
+    const thirteenth = (name: string) => {
+      const key = `${writerOf(name)}'s ${letterOf.get(name)}`;
+      const bound = [...letterOf].filter(
+        ([each, letter]) =>
+          letter === letterOf.get(name) && writerOf(each) === writerOf(name) && again(each)
+      ).length;
+      const taken = groupTaken.get(key) ?? 0;
+      if (
+        without === "the thirteenth case's copies" ||
+        thirteenthTaken.size < 0 ||
+        head.deletedNames.has(name) ||
+        taken >= bound
+      )
+        return false;
+      groupTaken.set(key, taken + 1);
+      stated.push("the thirteenth case (worse than main)");
+      return true;
+    };
+@@ needle
+        if (extra > 0 && thirteenth(name)) extra--;
+@@ with
+        while (extra > 0 && thirteenth(name)) extra--;
+@@ needle
+      const twice = [...letterOf.keys()].find(
+        (name) => has(name) > 0 && looksOf(name).has(token.look) && thirteenth(name)
+      );
+      if (twice !== undefined) {
+@@ with
+      const character = bareLook(token.look);
+      const bound = [...letterOf].filter(
+        ([each, letter]) =>
+          letter === character && (again(each) || head.deletedNames.has(each))
+      ).length;
+      const twice = (unnamedTaken.get(character) ?? 0) < bound ? character : undefined;
+      if (twice !== undefined) {
+        unnamedTaken.set(character, (unnamedTaken.get(character) ?? 0) + 1);
+        stated.push("the thirteenth case (worse than main)");
+@@ needle
+    const left = new Map<string, number>();
+@@ with
+    const left = new Map<string, number>();
+    const unnamedTaken = new Map<string, number>();

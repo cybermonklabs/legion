@@ -1,0 +1,6 @@
+# H1 reverted: the thirteenth case takes a name the record deletes.
+@@ needle
+        thirteenthTaken.has(name) ||
+        head.deletedNames.has(name) ||
+@@ with
+        thirteenthTaken.has(name) ||

@@ -1,0 +1,6 @@
+# Smaller 3 reverted: in the order family an item vouches for its own pair.
+@@ needle
+          name !== undefined &&
+          name !== other &&
+@@ with
+          name !== undefined &&

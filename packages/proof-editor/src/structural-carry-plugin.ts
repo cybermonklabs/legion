@@ -446,7 +446,8 @@ export class StructuralCarry {
       this.unwrittenDeletes(),
       parked === undefined ? undefined : () => parksMore(parked, this.doc),
       earlierCopy,
-      suppressed
+      suppressed,
+      this.series?.frameDeleted(transaction, reading.whole)
     );
     if (plan !== undefined) this.queuePlan(plan, caret);
     if (suppressed) {

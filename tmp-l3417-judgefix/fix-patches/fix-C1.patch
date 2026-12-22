@@ -1,0 +1,26 @@
+# C1 reverted: where the head reads as the run with no structural edit, item for item, that run
+# stands for main, and main is played only for a finding's label.
+@@ needle
+    const main = carryOff ? head : await play(run, "main", without, controls);
+    const found = judged({ bare, head, main, without });
+@@ with
+    const alike =
+      !carryOff &&
+      head.pairStates.size === 0 &&
+      [...head.reads].every(([surface, read]) => {
+        const other = bare.reads.get(surface) ?? [];
+        return (
+          head.attributes.get(surface) === bare.attributes.get(surface) &&
+          read.length === other.length &&
+          read.every(
+            ({ id, look }, k) =>
+              look === other[k].look && head.nameOf(id) === bare.nameOf(other[k].id)
+          )
+        );
+      });
+    let main = carryOff ? head : alike ? bare : await play(run, "main", without, controls);
+    let found = judged({ bare, head, main, without });
+    if (alike && found.findings.length > 0) {
+      main = await play(run, "main", without, controls);
+      found = judged({ bare, head, main, without });
+    }

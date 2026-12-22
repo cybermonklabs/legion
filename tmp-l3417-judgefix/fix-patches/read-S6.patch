@@ -1,0 +1,7 @@
+# Reading only: the fourth case's rest anchors on the typist's deletes alone.
+@@ needle
+            ...head.deletedNames,
+            ...(after < order.length ? [order[after]] : []),
+@@ with
+            ...head.typistDeleted,
+            ...(after < order.length ? [order[after]] : []),

@@ -1,0 +1,7 @@
+# H3 reverted: the order is judged against the run with no structural edit with the carry's
+# placed twins in the comparison alone.
+@@ needle
+    const passes =
+      placedTwins.size === 0 ? [copyTwice] : [copyTwice, new Set([...copyTwice, ...placedTwins])];
+@@ with
+    const passes = [copyTwice];

@@ -1,0 +1,16 @@
+# S10 reverted: the comeback's own order and look push the letters' label, the second case's
+# comeback.
+@@ needle
+          !same(placedAmongCopy((name) => copy(name) && !back(name)))
+        )
+          stated.push("the comeback's order and look");
+@@ with
+          !same(placedAmongCopy((name) => copy(name) && !back(name)))
+        )
+          stated.push("the second case's comeback");
+@@ needle
+        if (copy && guard.back && i !== undefined && bareRead[i].look !== token.look)
+          stated.push("the comeback's order and look");
+@@ with
+        if (copy && guard.back && i !== undefined && bareRead[i].look !== token.look)
+          stated.push("the second case's comeback");

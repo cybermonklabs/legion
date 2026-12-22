@@ -1,0 +1,16 @@
+# Rule off: no item of the copy is judged against main; every item is judged against the run with
+# no structural edit, in the order and the looks.
+@@ needle
+    const copy = (name: string) =>
+      without !== "copy items against main" &&
+@@ with
+    const copy = (name: string) =>
+      false &&
+@@ needle
+      const copy =
+        without !== "copy items against main" &&
+        at !== undefined &&
+@@ with
+      const copy =
+        false &&
+        at !== undefined &&

@@ -1,0 +1,10 @@
+# (1) reverted: the no-marker reading lets go only a break Bob typed, where his reconnect took the unmarked answer.
+@@ needle
+            head.unmarked.has(writerOf(name)) &&
+            mainLoses &&
+            typed(name)
+@@ with
+            head.unmarked.has("Bob") &&
+            mainLoses &&
+            writerOf(name) === "Bob" &&
+            letter.startsWith("<")

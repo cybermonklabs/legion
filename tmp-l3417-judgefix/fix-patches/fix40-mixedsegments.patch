@@ -1,0 +1,20 @@
+# The binding reverted, segments half: the items judged against main are taken in the head's order at their places across the whole run with no structural edit, so a carried item no longer keeps that run as its reference against them.
+@@ needle
+        const out: Shared = [];
+        for (let k = 0; k < slots.length; ) {
+          let end = k;
+          while (end < slots.length && judged(slots[end])) end++;
+          if (end === k) {
+            out.push(slots[k]);
+            k++;
+            continue;
+          }
+          const keys = new Set(slots.slice(k, end).map(({ key }) => key));
+          out.push(...ours.filter(({ key }) => keys.has(key)));
+          k = end;
+        }
+        return out;
+@@ with
+        const inHeadOrder = ours.filter(judged);
+        let next = 0;
+        return slots.map((each) => (judged(each) ? inHeadOrder[next++] : each));
