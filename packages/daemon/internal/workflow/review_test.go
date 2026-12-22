@@ -1275,12 +1275,7 @@ func TestADismissedReviewAppReviewDoesNotDecideInCommentMode(t *testing.T) {
 
 func TestADismissalClearsTheApprovalCopiedToALinkedPullRequest(t *testing.T) {
 	apply, approval, pool := dismissalFixture(t, false, false)
-	linked := record.PullRequest{Issue: "LEGION-208", Repo: approval.Repo, Number: 43,
-		Branch: "linked", HeadSHA: headOne, State: record.PullRequestOpen, Linked: true}
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		return record.NewStore().ReplacePullRequestLinks(t.Context(), tx, linked.Issue, []record.PullRequestLink{{Repo: linked.Repo, Number: linked.Number}})
-	})
-	seedPR(t, pool, linked)
+	linked := seedDismissalLink(t, pool, approval.Repo)
 	apply(approval)
 	pr := storedPullRequest(t, pool, linked.Repo, linked.Number)
 	if pr == nil || pr.ReviewDecision == nil || pr.ReviewDecision.ReviewID != approval.ID {
@@ -1291,6 +1286,56 @@ func TestADismissalClearsTheApprovalCopiedToALinkedPullRequest(t *testing.T) {
 	if pr := storedPullRequest(t, pool, linked.Repo, linked.Number); pr == nil || pr.ReviewDecision != nil {
 		t.Fatalf("linked pull request after dismissal = %+v; want no decision", pr)
 	}
+}
+
+func TestAnOlderReviewCannotReplaceANewerSharedHeadDecision(t *testing.T) {
+	for _, name := range []string{"late submission", "dismissal before submission", "dismissal after submission"} {
+		t.Run(name, func(t *testing.T) {
+			apply, older, pool := dismissalFixture(t, false, false)
+			linked := seedDismissalLink(t, pool, older.Repo)
+			newer := older
+			newer.Number, newer.ID = linked.Number, older.ID-1
+			newer.SubmittedAt = newer.SubmittedAt.Add(time.Minute)
+			if name == "late submission" {
+				newer.ID, newer.SubmittedAt = older.ID+1, older.SubmittedAt
+			}
+			apply(newer)
+			dismissal := older
+			dismissal.State = "dismissed"
+			switch name {
+			case "dismissal before submission":
+				apply(dismissal)
+				apply(older)
+			case "dismissal after submission":
+				apply(older)
+				apply(dismissal)
+			default:
+				apply(older)
+			}
+			pr := storedPullRequest(t, pool, linked.Repo, linked.Number)
+			if pr == nil {
+				t.Fatal("linked pull request not recorded")
+			}
+			for where, decision := range map[string]*record.ReviewDecision{
+				"reviewer row": reviewerDecision(t, pool), "linked pull request": pr.ReviewDecision,
+			} {
+				if decision == nil || decision.State != "approved" || decision.ReviewID != newer.ID {
+					t.Errorf("%s has decision %+v; want approval %d", where, decision, newer.ID)
+				}
+			}
+		})
+	}
+}
+
+func seedDismissalLink(t *testing.T, pool *pgxpool.Pool, repo string) record.PullRequest {
+	t.Helper()
+	linked := record.PullRequest{Issue: "LEGION-208", Repo: repo, Number: 43,
+		Branch: "linked", HeadSHA: headOne, State: record.PullRequestOpen, Linked: true}
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		return record.NewStore().ReplacePullRequestLinks(t.Context(), tx, linked.Issue, []record.PullRequestLink{{Repo: linked.Repo, Number: linked.Number}})
+	})
+	seedPR(t, pool, linked)
+	return linked
 }
 
 func dismissalRound(t *testing.T, legacyApproval bool) (func(intake.PullRequestReview), func() string, intake.PullRequestReview) {
@@ -1338,7 +1383,7 @@ func dismissalFixture(t *testing.T, legacyApproval, commentMode bool) (func(inta
 		if review.State == "dismissed" {
 			action = "dismissed"
 		}
-		publish("notifications.github.acme.widgets.pr.42.review", "github", map[string]any{
+		publish(fmt.Sprintf("notifications.github.acme.widgets.pr.%d.review", review.Number), "github", map[string]any{
 			"kind": "review", "action": action, "repo": review.Repo, "number": strconv.Itoa(review.Number),
 			"parent_kind": "pr", "state": review.State, "review_id": strconv.FormatInt(review.ID, 10),
 			"submitted_at": review.SubmittedAt.Format(time.RFC3339), "commit_id": review.CommitID,

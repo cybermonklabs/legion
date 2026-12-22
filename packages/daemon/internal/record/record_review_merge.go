@@ -55,8 +55,10 @@ type ReviewDecision struct {
 	ToldStuck      []StuckTold          `json:"toldStuck,omitempty"`
 	Person         bool                 `json:"person,omitempty"`
 	DeferredStuck  *DeferredReviewStuck `json:"deferredStuck,omitempty"`
-	// ReviewID identifies the GitHub review even on a second pull request that shares its head.
-	ReviewID int64 `json:"reviewId,omitempty"`
+	// Keep the submission order on the decision: it may be copied to a pull request whose own
+	// review mark cannot order it against another submission.
+	ReviewID          int64     `json:"reviewId,omitempty"`
+	ReviewSubmittedAt time.Time `json:"reviewSubmittedAt,omitzero"`
 	// PullRequest names the pull request the reviewer row's decision read at Head.
 	PullRequest *StepPullRequest `json:"pullRequest,omitempty"`
 }
@@ -66,8 +68,14 @@ type ReviewDecision struct {
 func (d *ReviewDecision) CarryReviewSource(prior *ReviewDecision) {
 	if d != nil && prior != nil && d.State == prior.State && d.Head == prior.Head &&
 		d.Body == prior.Body && d.Person == prior.Person {
-		d.ReviewID, d.PullRequest = prior.ReviewID, prior.PullRequest
+		d.ReviewID, d.ReviewSubmittedAt, d.PullRequest = prior.ReviewID, prior.ReviewSubmittedAt, prior.PullRequest
 	}
+}
+
+// PrecedesReview reports whether this decision can be replaced by a submission in order.
+// A decision saved without a review ID has no recorded order.
+func (d *ReviewDecision) PrecedesReview(order ReviewOrder) bool {
+	return d == nil || d.ReviewID == 0 || order.After(ReviewOrder{ID: d.ReviewID, SubmittedAt: d.ReviewSubmittedAt})
 }
 
 // PullRequestAt returns the recorded provenance for head, if the decision names it.

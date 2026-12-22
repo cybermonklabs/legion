@@ -1221,15 +1221,17 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 		return intake.Result{}, nil
 	}
 	head := e.reviewHead(fact)
+	order := fact.Order()
 	var decision *record.ReviewDecision
 	if !dismissed {
-		decision = &record.ReviewDecision{State: state, Body: fact.Body, Head: head, Person: !byApp, ReviewID: fact.ID}
+		decision = &record.ReviewDecision{State: state, Body: fact.Body, Head: head, Person: !byApp,
+			ReviewID: order.ID, ReviewSubmittedAt: order.SubmittedAt}
 	}
-	ownDecided, err := e.decideEach(ctx, tx, &pulls, *pr, head, decision)
+	ownDecided, err := e.decideEach(ctx, tx, &pulls, *pr, head, order, decision)
 	if err != nil {
 		return intake.Result{}, err
 	}
-	if ownDecided {
+	if ownDecided && reviewer.Decision.PrecedesReview(order) {
 		if decision != nil && e.byReviewer(fact, reviewerClaim) {
 			if why := reviewedCommitStays(fact, entry); why != "" {
 				e.logOnCommit(ctx, "workflow: the reviewer's own review moves no reviewed commit: "+why,
@@ -1255,7 +1257,7 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 // A head shared by round members is one review of each; an excluded draft must not decide
 // the round through another member's shared head.
 // Each pull request gets a decision of its own, so a told mark written on one later is no other's.
-func (e *Engine) decideEach(ctx context.Context, tx pgx.Tx, pulls *roundPulls, pr record.PullRequest, head string, decision *record.ReviewDecision) (bool, error) {
+func (e *Engine) decideEach(ctx context.Context, tx pgx.Tx, pulls *roundPulls, pr record.PullRequest, head string, order record.ReviewOrder, decision *record.ReviewDecision) (bool, error) {
 	inRound := mergesInRound(pr, e.roundsOwn(pulls.own, pr))
 	shares := func(other record.PullRequest) bool {
 		return e.samePullRequest(other, pr) || inRound && head != "" && other.HeadSHA == head
@@ -1270,7 +1272,7 @@ func (e *Engine) decideEach(ctx context.Context, tx pgx.Tx, pulls *roundPulls, p
 		if err != nil {
 			return false, err
 		}
-		if whole == nil {
+		if whole == nil || !whole.ReviewDecision.PrecedesReview(order) {
 			continue
 		}
 		whole.ReviewDecision = nil
