@@ -397,14 +397,7 @@ func outsideIn(pkg *program.Package, call program.OutsideCall) outsideCall {
 	if call.Arg > 0 {
 		held.arg = pkg.Strings[call.Arg-1]
 	}
-	join := func(indexes []int) string {
-		values := make([]string, 0, len(indexes))
-		for _, index := range indexes {
-			values = append(values, pkg.Strings[index])
-		}
-		return strings.Join(values, "\n")
-	}
-	held.handed, held.handedAs = join(call.Handed), join(call.HandedAs)
+	held.handedTypes, held.handedInterfaces = pkg.StringsOf(call.HandedTypes), pkg.StringsOf(call.HandedInterfaces)
 	return held
 }
 
@@ -441,20 +434,19 @@ func outsideStatement(call outsideCall) (statementKind, int, bool) {
 // recv (pointer marks a pointer receiver's, iface an interface's), or through a value of its func
 // type recv (value); arg is its first argument where that is a constant, as go/constant writes it,
 // and within, for a method of an interface, the named interface of the call's operand,
-// "<path>.<name>", where that embeds recv (program.OutsideCall's Within). handed and handedAs are
-// what it hands a parameter that can hold a value of the module (program.Handed), each list joined
-// by newlines: the type of each value of the module, and the method names of each interface.
+// "<path>.<name>", where that embeds recv (program.OutsideCall's Within). handedTypes and
+// handedInterfaces are what it hands that can hold a value of the module (program.Handed): the
+// type of each value of the module, and the method names of each interface.
 type outsideCall struct {
-	path, recv, name, arg, within string
-	handed, handedAs              string
-	pointer, iface, value         bool
+	path, recv, name, arg, within  string
+	handedTypes, handedInterfaces []string
+	pointer, iface, value          bool
 }
 
 // handing is call with what x, a call of package api's syntax of a function, a method or a func
 // value of the signature sig, as its declaration writes it, hands (program.Handed).
 func (w *writesWalk) handing(call outsideCall, x *ast.CallExpr, sig *types.Signature) outsideCall {
-	held, ifaces := program.Handed(w.c.pass.TypesInfo, x, sig)
-	call.handed, call.handedAs = strings.Join(held, "\n"), strings.Join(ifaces, "\n")
+	call.handedTypes, call.handedInterfaces = program.Handed(w.c.pass.TypesInfo, x, sig)
 	return call
 }
 
@@ -540,7 +532,7 @@ func (w *writesWalk) outside(n *node, where place, call outsideCall, via string)
 		}
 		for _, name := range entry.FollowedInterfaces {
 			for _, method := range w.moduleImplementations(name) {
-				w.enterDeclared(n, where, method)
+				w.enterDeclared(n, where, method, func(callee *node) { w.edge(callee, writeSite{caller: n, at: where, passed: true}) })
 			}
 		}
 	}
@@ -574,12 +566,13 @@ func pgxRead(call outsideCall) bool {
 }
 
 // enterDeclared walks fn, a function of the module that n's call at where runs: its body where
-// package api's syntax or a summary holds it, and otherwise what it runs outside the module, where
-// its package's summary lists it as not kept (program.Package.Unkept, program.Package.Idle).
-func (w *writesWalk) enterDeclared(n *node, where place, fn *types.Func) {
+// package api's syntax or a summary holds it, through edge, and otherwise what it runs outside the
+// module, where its package's summary lists it as not kept (program.Package.Unkept,
+// program.Package.Idle).
+func (w *writesWalk) enterDeclared(n *node, where place, fn *types.Func, edge func(callee *node)) {
 	callee := w.c.nodeOf(fn)
 	if callee.api || callee.fn != nil {
-		w.edge(callee, writeSite{caller: n, at: where, passed: true})
+		edge(callee)
 		return
 	}
 	name := funcName(fn)
@@ -639,14 +632,14 @@ func (w *writesWalk) runNamed(n *node, where place, methods []runMethod) {
 	for _, each := range w.c.all {
 		name := w.methodName(each)
 		if name != "" && slices.ContainsFunc(methods, func(method runMethod) bool {
-			iface := w.through[method]
+			iface := w.c.written.through[method]
 			return method.name == name && (iface == nil || method.asserted && w.signed(each, iface, name))
 		}) {
 			w.edge(each, site)
 		}
 	}
 	for _, method := range methods {
-		if iface := w.through[method]; iface != nil && !method.asserted {
+		if iface := w.c.written.through[method]; iface != nil && !method.asserted {
 			w.runTypedMethods(site, iface, method.name)
 		}
 	}
@@ -657,7 +650,7 @@ func (w *writesWalk) runNamed(n *node, where place, methods []runMethod) {
 		for _, fn := range pkg.Unkept {
 			recv, name, isMethod := strings.Cut(fn.Name, ".")
 			if isMethod && slices.ContainsFunc(methods, func(method runMethod) bool {
-				iface := w.through[method]
+				iface := w.c.written.through[method]
 				return method.name == name && (iface == nil || w.typedSigned(pkg.Path, recv, iface, name))
 			}) {
 				w.unkeptCalls(n, where, program.Ref{Path: pkg.Path, Name: fn.Name}, pkg.Name+"."+fn.Name)
