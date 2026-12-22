@@ -84,3 +84,12 @@ func (s *relaySockets) release(socket *relaySocket) {
 		delete(s.callers, relayCallerKey(socket.admitted))
 	}
 }
+
+// openCount is how many sockets the replica holds: each from its admission, before its upgrade,
+// until release gives its place back, which follows its closed census record on every path, so a
+// count of none read at the stopping record follows every closed record.
+func (s *relaySockets) openCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.count
+}

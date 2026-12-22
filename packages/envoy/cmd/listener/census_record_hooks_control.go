@@ -36,14 +36,6 @@ const (
 	// censusHookWithoutWrapper serves one registration by the route's handler alone, without the
 	// record wrapper, which then writes no record.
 	censusHookWithoutWrapper censusRecordHook = "registration-without-wrapper"
-	// censusHookBeforeIssue holds a registration's record before its number is issued.
-	censusHookBeforeIssue censusRecordHook = "registration-before-issue"
-	// censusHookRecordHeld holds a registration's record after its number is issued and before
-	// it is written.
-	censusHookRecordHeld censusRecordHook = "registration-record-held"
-	// censusHookProcessTicker holds the process-record ticker once it has written a process
-	// record, before it waits for its next tick.
-	censusHookProcessTicker censusRecordHook = "process-record-ticker"
 	// censusHookSocketInUpgrade holds a relay socket inside its upgrade, once its connection is
 	// hijacked and before the upgrade answers.
 	censusHookSocketInUpgrade censusRecordHook = "socket-in-upgrade"
@@ -52,17 +44,16 @@ const (
 	// censusHookSocketLeft is no hold and is never armed: each relay socket writes its line, with
 	// the socket's pairing, once its handler has returned, after its closed record.
 	censusHookSocketLeft censusRecordHook = "socket-left"
-	// censusHookStoppingBeforePending holds the stopping record once the process-record ticker
+	// censusHookStoppingBeforeRecord holds the stopping record once the process-record ticker
 	// has ended, before the record is written.
-	censusHookStoppingBeforePending censusRecordHook = "stopping-before-pending"
+	censusHookStoppingBeforeRecord censusRecordHook = "stopping-before-record"
 	// censusHookExit holds the process's exit after its stopping record.
 	censusHookExit censusRecordHook = "exit"
 )
 
 var censusRecordHooksArmed = []censusRecordHook{
 	censusHookBeforeWrapper, censusHookPanicBeforeStatus, censusHookPanicAfterCommit, censusHookWithoutWrapper,
-	censusHookBeforeIssue, censusHookRecordHeld, censusHookProcessTicker, censusHookSocketInUpgrade,
-	censusHookSocketBeforeAttach, censusHookStoppingBeforePending, censusHookExit,
+	censusHookSocketInUpgrade, censusHookSocketBeforeAttach, censusHookStoppingBeforeRecord, censusHookExit,
 }
 
 const censusRecordHookLine = "census record hook"
@@ -161,14 +152,11 @@ func (h *censusRecordHolds) registrationRoute(wrapped http.HandlerFunc, next htt
 	})
 }
 
-func (h *censusRecordHolds) registrationDecoded()   { h.panicAt(censusHookPanicBeforeStatus) }
-func (h *censusRecordHolds) registrationAnswered()  { h.panicAt(censusHookPanicAfterCommit) }
-func (h *censusRecordHolds) recordBeforeIssue()     { h.reach(censusHookBeforeIssue) }
-func (h *censusRecordHolds) recordIssued()          { h.reach(censusHookRecordHeld) }
-func (h *censusRecordHolds) processRecorded()       { h.reach(censusHookProcessTicker) }
-func (h *censusRecordHolds) stoppingBeforePending() { h.reach(censusHookStoppingBeforePending) }
-func (h *censusRecordHolds) socketBeforeAttach()    { h.reach(censusHookSocketBeforeAttach) }
-func (h *censusRecordHolds) exiting()               { h.reach(censusHookExit) }
+func (h *censusRecordHolds) registrationDecoded()  { h.panicAt(censusHookPanicBeforeStatus) }
+func (h *censusRecordHolds) registrationAnswered() { h.panicAt(censusHookPanicAfterCommit) }
+func (h *censusRecordHolds) stoppingBeforeRecord() { h.reach(censusHookStoppingBeforeRecord) }
+func (h *censusRecordHolds) socketBeforeAttach()   { h.reach(censusHookSocketBeforeAttach) }
+func (h *censusRecordHolds) exiting()              { h.reach(censusHookExit) }
 
 func (h *censusRecordHolds) socketLeft(pairing uint64) {
 	h.signal(censusHookSocketLeft, slog.Uint64("pairing", pairing))

@@ -1582,7 +1582,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	eventline.Start(eventline.Listener, instance, listenerEventLineOptions()...)
+	lines := eventline.Start(eventline.Listener, instance, listenerEventLineOptions()...)
 	// Go's default logger, which carries internal/bus's lines and the webhooks' plain ones, gets no
 	// instance prefix: the deployed CloudWatch text filters (infra/aws/rendering/metricfilters.go)
 	// match fields by position after the date and time, and a word there would stop three alarms.
@@ -1606,11 +1606,12 @@ func main() {
 		log.Fatal(err)
 	}
 	logger := logging.New(cfg.MachineID, logging.WithInstance(instance))
-	// The process's one lifetime, made at its start: the relay log names it as every record's
-	// process id (newRelayLog), so two processes of one machine id write two, and the census
-	// records take each record's sequence number from it, with the process-record ticker started
-	// here, at the process's start (census_records.go).
-	process := metrics.NewProcessIdentity()
+	// The process's one lifetime is its Log's: the census records take their lifetime id and start
+	// from its stamp, as every line does, and their record sequence numbers from this identity,
+	// apart from the lines' sequence, with the process-record ticker started here, at the process's
+	// start (census_records.go); the relay log names the same lifetime as every record's process id
+	// (newRelayLog), so two processes of one machine id write two.
+	process := metrics.NewProcessIdentityOf(lines.LifetimeID(), lines.LifetimeStart())
 	records := newCensusRecords(logger, process, instance, listenerCensusProcessRecordInterval())
 	// The first lines of the log belong to the settings a deployment still carries and this
 	// listener does not read, before it does any other work, so an operator reading from the top
@@ -3227,7 +3228,7 @@ func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoo
 	// The census records' stopping record comes after every step above, which keep their order and
 	// timing, and adds no wait but the one for the process-record ticker's own goroutine
 	// (censusRecords.stopping).
-	parts.records.stopping(shutdownErr)
+	parts.records.stopping(shutdownErr, parts.sockets)
 	logger.Info("envoy-listener shutdown complete")
 }
 

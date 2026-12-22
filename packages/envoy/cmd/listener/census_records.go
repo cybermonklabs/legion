@@ -1,9 +1,11 @@
 // The census records (docs/architecture.md, "Census records"): INFO lines for the count of
 // registrations that name no client instance, always written, apart from the relay log's records
-// in message and keys. Each record takes the next number of the process's one record sequence
-// (metrics.ProcessIdentity.Issue) before it is written. No record carries a payload, a body, a
-// frame, a token or a proof, and none changes an answer, a wait, a close frame or the panic
-// handling of net/http.
+// in message and keys. Each record carries the lifetime id and start of the process's eventline
+// Log, which main gives the process's one metrics.ProcessIdentity, and takes the next number of
+// the process's one record sequence (metrics.ProcessIdentity.Issue) before it is written, a
+// sequence apart from the Log's line sequence. No record carries a payload, a body, a frame, a
+// token or a proof, and none changes an answer, a wait, a close frame or the panic handling of
+// net/http.
 
 package main
 
@@ -85,13 +87,9 @@ func newCensusRecords(logger *logging.Logger, process *metrics.ProcessIdentity, 
 }
 
 // write issues the next record sequence number and only then writes the record of kind with
-// attrs, after the keys every record carries. held is a registration's record, which the
-// observation build may hold between the two (censusRecordHooks.recordIssued).
-func (c *censusRecords) write(kind string, held bool, attrs ...slog.Attr) {
+// attrs, after the keys every record carries.
+func (c *censusRecords) write(kind string, attrs ...slog.Attr) {
 	stamp := c.process.Issue()
-	if held {
-		c.hooks.recordIssued()
-	}
 	c.logger.Info(censusRecordMessage, append([]slog.Attr{
 		slog.String("kind", kind),
 		slog.Uint64("record_seq", stamp.Sequence()),
@@ -101,9 +99,7 @@ func (c *censusRecords) write(kind string, held bool, attrs ...slog.Attr) {
 	}, attrs...)...)
 }
 
-// tick writes a process record at every interval until stop. The observation build may hold it
-// once a record is written, before it waits for the next tick, so it issues no number while held
-// (censusRecordHooks.processRecorded).
+// tick writes a process record at every interval until stop.
 func (c *censusRecords) tick(interval time.Duration) {
 	defer close(c.ticked)
 	ticker := time.NewTicker(interval)
@@ -113,25 +109,30 @@ func (c *censusRecords) tick(interval time.Duration) {
 		case <-c.stop:
 			return
 		case <-ticker.C:
-			c.write(censusRecordProcess, false)
-			c.hooks.processRecorded()
+			c.write(censusRecordProcess)
 		}
 	}
 }
 
 // stopping writes the stopping record of a graceful shutdown, once its existing steps are done:
 // it stops the process-record ticker and waits for its goroutine, so a write in progress has
-// finished, then names whether the HTTP server's Shutdown returned with no error (shutdownErr).
-// The observation build may hold it after the ticker's end, before the record is written
-// (censusRecordHooks.stoppingBeforePending).
-func (c *censusRecords) stopping(shutdownErr error) {
+// finished, then names whether the HTTP server's Shutdown returned with no error (shutdownErr),
+// whether the listener serves relay sockets (sockets, nil on every listener but an edge one), and
+// how many of them are open, so a reading can tell whether a record may follow it. The observation
+// build may hold it after the ticker's end, before the record is written
+// (censusRecordHooks.stoppingBeforeRecord).
+func (c *censusRecords) stopping(shutdownErr error, sockets *relaySockets) {
 	if c == nil {
 		return
 	}
 	close(c.stop)
 	<-c.ticked
-	c.hooks.stoppingBeforePending()
-	c.write(censusRecordStopping, false, slog.Bool("shutdown_completed", shutdownErr == nil))
+	c.hooks.stoppingBeforeRecord()
+	attrs := []slog.Attr{slog.Bool("shutdown_completed", shutdownErr == nil), slog.Bool("serves_relay_sockets", sockets != nil)}
+	if sockets != nil {
+		attrs = append(attrs, slog.Int("relay_sockets_open", sockets.openCount()))
+	}
+	c.write(censusRecordStopping, attrs...)
 }
 
 // testHooks is c's hooks (censusRecordHooks), and none for a nil writer.
@@ -149,7 +150,7 @@ func (c *censusRecords) socketOpened(sessionID string) uint64 {
 		return 0
 	}
 	pairing := c.pairings.Add(1)
-	c.write(censusRecordSocketOpened, false, slog.Uint64("pairing", pairing), slog.String("session_id", sessionID))
+	c.write(censusRecordSocketOpened, slog.Uint64("pairing", pairing), slog.String("session_id", sessionID))
 	return pairing
 }
 
@@ -166,7 +167,7 @@ func (c *censusRecords) socketClosed(pairing uint64, sessionID string, code int,
 	} else {
 		attrs = append(attrs, slog.String("ended_by", censusSocketEndedByListener), slog.Int("code", code), slog.String("reason", reason))
 	}
-	c.write(censusRecordSocketClosed, false, attrs...)
+	c.write(censusRecordSocketClosed, attrs...)
 }
 
 // registrationRoute is the registration route's handler next behind the record wrapper: the
@@ -181,10 +182,7 @@ func (c *censusRecords) registrationRoute(next http.Handler) http.Handler {
 	return c.hooks.registrationRoute(func(w http.ResponseWriter, r *http.Request) {
 		note := &registrationNote{}
 		returned := false
-		defer func() {
-			c.hooks.recordBeforeIssue()
-			c.registration(note, returned)
-		}()
+		defer func() { c.registration(note, returned) }()
 		next.ServeHTTP(&registrationWriter{ResponseWriter: w, note: note}, r)
 		returned = true
 	}, next)
@@ -194,7 +192,7 @@ func (c *censusRecords) registrationRoute(next http.Handler) http.Handler {
 // its status where a status was committed, or where the handler returned with none, which net/http
 // answers 200; uncommitted with no status where a panic unwound before any status.
 func (c *censusRecords) registration(note *registrationNote, returned bool) {
-	attrs := make([]slog.Attr, 0, 10)
+	attrs := make([]slog.Attr, 0, 12)
 	switch {
 	case note.status != 0:
 		attrs = append(attrs, slog.Bool("committed", true), slog.Int("status", note.status))
@@ -214,9 +212,10 @@ func (c *censusRecords) registration(note *registrationNote, returned bool) {
 	} else {
 		attrs = append(attrs, slog.String("body", censusBodyDecoded), slog.String("session_id", note.sessionID),
 			slog.String("plugin", note.plugin), slog.String("plugin_version", note.pluginVersion),
+			slog.Int("topics", note.topics), slog.Bool("resume", note.resume),
 			slog.Bool("client_instance_id_empty", note.instanceEmpty))
 	}
-	c.write(censusRecordRegistration, true, attrs...)
+	c.write(censusRecordRegistration, attrs...)
 }
 
 // registrationNote is what the record wrapper learns of one registration: the first status the
@@ -229,6 +228,8 @@ type registrationNote struct {
 	sessionID     string
 	plugin        string
 	pluginVersion string
+	topics        int
+	resume        bool
 	instanceEmpty bool
 }
 
@@ -266,7 +267,8 @@ func nativeWriter(w http.ResponseWriter) http.ResponseWriter {
 }
 
 // noteRegistrationBody gives the record wrapper behind w the decoded body's fields: the session
-// id, the plugin and its version, and whether the trimmed client_instance_id is empty.
+// id, the plugin and its version, the number of its topics, whether it carries a resume point and
+// whether the trimmed client_instance_id is empty.
 func noteRegistrationBody(w http.ResponseWriter, body listenerwire.SubscribeRequest) {
 	wrapped, ok := w.(*registrationWriter)
 	if !ok {
@@ -275,6 +277,8 @@ func noteRegistrationBody(w http.ResponseWriter, body listenerwire.SubscribeRequ
 	note := wrapped.note
 	note.decoded = true
 	note.sessionID, note.plugin, note.pluginVersion = body.SessionID, body.Plugin, body.PluginVersion
+	note.topics = len(body.Topics)
+	note.resume = body.Delivery != nil && body.Delivery.Resume != nil
 	note.instanceEmpty = strings.TrimSpace(body.ClientInstanceID) == ""
 }
 

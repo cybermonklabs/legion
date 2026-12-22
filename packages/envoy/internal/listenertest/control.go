@@ -49,18 +49,15 @@ var Barriers = []string{
 // one registration served without the record wrapper, and the line each relay socket writes once
 // its handler has returned, which no test arms.
 const (
-	CensusHookBeforeWrapper         = "registration-before-wrapper"
-	CensusHookPanicBeforeStatus     = "registration-panic-before-status"
-	CensusHookPanicAfterCommit      = "registration-panic-after-commit"
-	CensusHookWithoutWrapper        = "registration-without-wrapper"
-	CensusHookBeforeIssue           = "registration-before-issue"
-	CensusHookRecordHeld            = "registration-record-held"
-	CensusHookProcessTicker         = "process-record-ticker"
-	CensusHookSocketInUpgrade       = "socket-in-upgrade"
-	CensusHookSocketBeforeAttach    = "socket-before-attach"
-	CensusHookSocketLeft            = "socket-left"
-	CensusHookStoppingBeforePending = "stopping-before-pending"
-	CensusHookExit                  = "exit"
+	CensusHookBeforeWrapper        = "registration-before-wrapper"
+	CensusHookPanicBeforeStatus    = "registration-panic-before-status"
+	CensusHookPanicAfterCommit     = "registration-panic-after-commit"
+	CensusHookWithoutWrapper       = "registration-without-wrapper"
+	CensusHookSocketInUpgrade      = "socket-in-upgrade"
+	CensusHookSocketBeforeAttach   = "socket-before-attach"
+	CensusHookSocketLeft           = "socket-left"
+	CensusHookStoppingBeforeRecord = "stopping-before-record"
+	CensusHookExit                 = "exit"
 )
 
 // CensusHookLine is the message of the log line a census records' hook writes when a hold catches

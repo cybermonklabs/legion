@@ -2,9 +2,12 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httptrace"
@@ -14,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -142,7 +146,7 @@ func TestTheRecordSequenceIsIssuedBeforeTheRecordIsWritten(t *testing.T) {
 		if got := issued(); got != 0 {
 			t.Fatalf("before any record the issued number is %d, want 0", got)
 		}
-		c.write(censusRecordProcess, false)
+		c.write(censusRecordProcess)
 		if got := issued(); got != 1 {
 			t.Fatalf("after the first record the issued number is %d, want 1", got)
 		}
@@ -150,7 +154,7 @@ func TestTheRecordSequenceIsIssuedBeforeTheRecordIsWritten(t *testing.T) {
 		written := make(chan struct{})
 		go func() {
 			defer close(written)
-			c.write(censusRecordProcess, false)
+			c.write(censusRecordProcess)
 		}()
 		testwait.Receive(t, "the second record's write to wait in the sink", blocked)
 		if got := issued(); got != 2 {
@@ -306,7 +310,7 @@ func TestARegistrationIsRecordedOnceForEachAnswerAndPanic(t *testing.T) {
 		{name: "a panic after a committed status", panicAt: panicAnswered, request: registration, standIn: true,
 			want: map[string]any{"committed": true, "status": float64(http.StatusOK), "body": censusBodyUndecoded}},
 		{name: "a panic before any status", panicAt: panicDecoded, request: registration,
-			want: map[string]any{"committed": false, "body": censusBodyDecoded, "session_id": sessionID, "plugin": "pi-envoy", "plugin_version": "1.2.3", "client_instance_id_empty": true}},
+			want: map[string]any{"committed": false, "body": censusBodyDecoded, "session_id": sessionID, "plugin": "pi-envoy", "plugin_version": "1.2.3", "topics": float64(0), "resume": false, "client_instance_id_empty": true}},
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
@@ -352,10 +356,122 @@ func TestARegistrationIsRecordedOnceForEachAnswerAndPanic(t *testing.T) {
 					t.Fatalf("the record's %s is %v, want %v: %v", key, record[key], want, record)
 				}
 			}
-			for _, key := range []string{"status", "session_id", "plugin", "plugin_version", "client_instance_id_empty"} {
+			for _, key := range []string{"status", "session_id", "plugin", "plugin_version", "topics", "resume", "client_instance_id_empty"} {
 				if _, wanted := row.want[key]; !wanted && record[key] != nil {
 					t.Fatalf("the record holds %s, want none: %v", key, record)
 				}
+			}
+		})
+	}
+}
+
+// A registration record of a decoded body names how many topics it follows and whether it carries
+// a resume point, the empty list and an absent one alike counting no topic.
+func TestARegistrationRecordNamesItsTopicsAndResumePoint(t *testing.T) {
+	t.Parallel()
+	seq := uint64(0)
+	for _, row := range []struct {
+		name   string
+		body   listenerwire.SubscribeRequest
+		topics float64
+		resume bool
+	}{
+		{"two topics and a resume point", listenerwire.SubscribeRequest{SessionID: "ses_topics_two", Topics: []string{"notifications.team.a", "notifications.team.b"},
+			Delivery: &listenerwire.SubscribeDelivery{Consumer: true, Resume: &listenerwire.SubscribeResume{Seq: &seq}}}, 2, true},
+		{"an empty list and a delivery with no resume point", listenerwire.SubscribeRequest{SessionID: "ses_topics_empty", Topics: []string{},
+			Delivery: &listenerwire.SubscribeDelivery{Consumer: true}}, 0, false},
+		{"no topics and no delivery", listenerwire.SubscribeRequest{SessionID: "ses_topics_none"}, 0, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			logs := &cmdtest.LockedBuffer{}
+			c := newTestCensusRecords(t, logs)
+			c.registrationRoute(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				noteRegistrationBody(w, row.body)
+				w.WriteHeader(http.StatusOK)
+			})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, subscribeRoute, nil))
+			records := censusRecordsOf(t, logs.String())
+			if len(records) != 1 || records[0]["session_id"] != row.body.SessionID || records[0]["topics"] != row.topics || records[0]["resume"] != row.resume {
+				t.Fatalf("the registration wrote the census records %v, want one naming %v topics and resume %t", records, row.topics, row.resume)
+			}
+		})
+	}
+}
+
+// The stopping record comes after the process-record ticker: while a process record's write is
+// held in the log sink, the stopping record waits for it and takes no number, and then it is the
+// last record written and carries the latest number.
+func TestTheStoppingRecordFollowsAProcessRecordInProgress(t *testing.T) {
+	t.Parallel()
+	sink := &heldSink{}
+	blocked, release := sink.holdNext()
+	c := newCensusRecords(logging.NewWithWriter("census-records", sink), metrics.NewProcessIdentity(), "census-records-replica", 10*time.Millisecond)
+	testwait.Receive(t, "a process record's write to wait in the sink", blocked)
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		c.stopping(nil, nil)
+	}()
+	// A stopping record that did not wait for the ticker would have taken its number by now.
+	time.Sleep(100 * time.Millisecond)
+	if issued := c.process.Snapshot().Sequence(); issued != 1 {
+		t.Fatalf("while process record 1's write is held, %d record numbers are issued, want that one alone", issued)
+	}
+	release()
+	testwait.Receive(t, "the stopping record", stopped)
+	records := censusRecordsOf(t, sink.String())
+	if len(records) < 2 || records[0]["kind"] != censusRecordProcess || recordSeq(records[0]) != 1 {
+		t.Fatalf("the records written are %v, want the held process record 1 first", records)
+	}
+	last := records[len(records)-1]
+	if last["kind"] != censusRecordStopping || recordSeq(last) != uint64(len(records)) {
+		t.Fatalf("the records written are %v, want the stopping record last, numbered %d", records, len(records))
+	}
+}
+
+// The stopping record names whether Shutdown returned with no error and whether the listener
+// serves relay sockets, and on an edge listener how many its sockets hold open, a socket admitted
+// and still in its upgrade among them.
+func TestTheStoppingRecordNamesShutdownAndTheOpenRelaySockets(t *testing.T) {
+	t.Parallel()
+	logger := logging.NewWithWriter("census-records", io.Discard)
+	edge := func(open int) *relaySockets {
+		sockets := newRelaySockets(nil, nil, logger)
+		for i := range open {
+			if status, refusal := sockets.admit(&relaySocket{session: fmt.Sprintf("ses_stopping_%d", i), admitted: ciphertoken.Caller{Person: "stopping@example.test"}}); status != 0 {
+				t.Fatalf("admit socket %d: %d %s", i, status, refusal)
+			}
+		}
+		return sockets
+	}
+	for _, row := range []struct {
+		name        string
+		shutdownErr error
+		sockets     *relaySockets
+		want        map[string]any
+	}{
+		{"a listener that serves no relay sockets", nil, nil,
+			map[string]any{"shutdown_completed": true, "serves_relay_sockets": false}},
+		{"an edge listener whose Shutdown did not complete", context.DeadlineExceeded, edge(0),
+			map[string]any{"shutdown_completed": false, "serves_relay_sockets": true, "relay_sockets_open": float64(0)}},
+		{"an edge listener with two sockets open", nil, edge(2),
+			map[string]any{"shutdown_completed": true, "serves_relay_sockets": true, "relay_sockets_open": float64(2)}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			logs := &cmdtest.LockedBuffer{}
+			c := newCensusRecords(logging.NewWithWriter("census-records", logs), metrics.NewProcessIdentity(), "census-records-replica", time.Hour)
+			c.stopping(row.shutdownErr, row.sockets)
+			records := censusRecordsOf(t, logs.String())
+			if len(records) != 1 || records[0]["kind"] != censusRecordStopping {
+				t.Fatalf("the stop wrote the census records %v, want the stopping record alone", records)
+			}
+			got := maps.Clone(records[0])
+			for _, key := range []string{"kind", "record_seq", "replica", "lifetime_id", "lifetime_start", "time", "level", "msg", "machine_id", "ts"} {
+				delete(got, key)
+			}
+			if !maps.EqualFunc(got, row.want, func(a, b any) bool { return a == b }) {
+				t.Fatalf("the stopping record names %v, want %v", got, row.want)
 			}
 		})
 	}

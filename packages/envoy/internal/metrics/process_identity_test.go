@@ -89,3 +89,22 @@ func TestTheProcessIdentityIssuesEachRecordBeforeItIsWritten(t *testing.T) {
 		t.Fatalf("after the new lifetime's first record, the first lifetime serves %d; want its own %d", kept.Sequence(), writers*each)
 	}
 }
+
+// A process identity made from a lifetime the process already has, as the listener makes it from
+// its eventline Log's stamp, names that lifetime's id and start, the start in UTC, and numbers its
+// records from 1 as a new identity does.
+func TestAProcessIdentityOfAGivenLifetimeNamesItAndNumbersFromOne(t *testing.T) {
+	t.Parallel()
+	const lifetime = "0123456789abcdef0123456789abcdef"
+	start := time.Date(2026, 12, 22, 11, 30, 5, 0, time.FixedZone("UTC+2", 2*60*60))
+	process := NewProcessIdentityOf(lifetime, start)
+	opened := process.Snapshot()
+	if opened.Lifetime() != lifetime || opened.Start().Location() != time.UTC || !opened.Start().Equal(start) || opened.Sequence() != 0 {
+		t.Fatalf("the identity serves %d of the lifetime %s started at %v; want 0 of %s started at %v in UTC",
+			opened.Sequence(), opened.Lifetime(), opened.Start(), lifetime, start.UTC())
+	}
+	if first := process.Issue(); first.Sequence() != 1 || first.Lifetime() != lifetime || first.Start() != start.UTC() {
+		t.Fatalf("the identity's first record is %d of the lifetime %s started at %v; want 1 of %s started at %v",
+			first.Sequence(), first.Lifetime(), first.Start(), lifetime, start.UTC())
+	}
+}
