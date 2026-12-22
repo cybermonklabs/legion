@@ -789,6 +789,7 @@ test("a choice of the parent-status question hands the focus on once its write l
       conflict.issues?.map((child) => ({
         ...child,
         active_at: issue.updated_at,
+        blockers: [],
         external_links: [],
         relation: undefined,
         subtree_done: child.status === "done" ? 1 : 0,
