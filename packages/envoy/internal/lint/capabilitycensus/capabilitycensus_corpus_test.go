@@ -549,6 +549,8 @@ var corpusRows = []corpusRow{
 	{kind: "unread", form: "generic-instantiation", check: ckAdmitted},
 	{kind: "unread", form: "type-param-method", check: ckUnread},
 	{kind: "unread", form: "admitted-outside-callback-parameter-the-table-names", check: ckAdmitted},
+	// Two literals an entry of Census.Callbacks runs, which swapped places after it pinned their code.
+	{kind: "unread", form: "callback-literals-swapped", check: ckUnread},
 	{kind: "unread", form: "wg-go", check: ckRule},
 	{kind: "unread", form: "goroutine-channel", check: ckRule},
 	{kind: "unread", form: "judge-walk-unfollowed", check: ckUnread},

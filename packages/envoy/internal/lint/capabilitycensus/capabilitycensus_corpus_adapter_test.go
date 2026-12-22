@@ -72,7 +72,7 @@ func (table corpusTable) census(pins string) Census {
 		census.AtCalls[SiteKey{Function: site.function, Form: site.form, Ordinal: site.ordinal}] = rules
 	}
 	for outside, callback := range table.callbacks {
-		census.Callbacks[outside] = Callback{Arg: callback.arg, Param: callback.param, Runs: callback.runs, Reason: callback.reason}
+		census.Callbacks[outside] = Callback{Arg: callback.arg, Param: callback.param, Runs: callback.runs, Reason: callback.reason, Code: callback.code}
 	}
 	for _, write := range table.resolution {
 		census.Resolution = append(census.Resolution, ResolutionWrite{

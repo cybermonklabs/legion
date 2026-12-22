@@ -24,6 +24,17 @@ func (s *server) handleApplied(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// corpus: unread/callback-literals-swapped
+// Its two observer literals swapped places after Census.Callbacks pinned each one's code, so each
+// place's pin holds the other literal's.
+func (s *server) handleAppliedSwapped(w http.ResponseWriter, r *http.Request) {
+	applier.Observe(func() error { return nil })
+	applier.Observe(func() error { _ = r.Method; return nil })
+	_ = applier.ApplyEach(func(run func(func() error) error) error {
+		return run(func() error { return nil })
+	})
+}
+
 func (s *server) judgeApplied(input string) (*ruleAtCall, error) {
 	if err := observeApplied(); err != nil {
 		return nil, err
