@@ -43,6 +43,10 @@ func selectionIdentityNames(p Policy, names map[types.EntityUID]bool) bool {
 		xast.Inspect(xast.NewNode(clause.Body), func(node xast.IsNode) bool {
 			var left, right xast.IsNode
 			switch n := node.(type) {
+			case xast.NodeTypeAccess:
+				if attribute(n, "principal", "projects") || attribute(n, "principal", "listsPrivate") {
+					return false
+				}
 			case xast.NodeTypeEquals:
 				left, right = n.Left, n.Right
 			case xast.NodeTypeNotEquals:

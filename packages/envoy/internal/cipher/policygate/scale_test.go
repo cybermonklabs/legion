@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/cedarconvert"
+	"github.com/sjawhar/envoy/internal/cipher/cedarpolicy"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
@@ -63,6 +64,20 @@ func TestPolicyGateProductionShapeFixture(t *testing.T) {
 	in := productionShapeInputs(t)
 	if len(in.Persons) != 150 || len(in.Principals) != 6 || !in.JudgeEnabled {
 		t.Fatalf("scale fixture has %d people, %d recorded principals, judge enabled %t", len(in.Persons), len(in.Principals), in.JudgeEnabled)
+	}
+	change, err := cedarconvert.Convert(in.Inputs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := cedarpolicy.NewSnapshot(0, change.Put)
+	if err != nil {
+		t.Fatal(err)
+	}
+	report := Report{Sources: make(map[string]Count)}
+	principals := gatePrincipals(t.Context(), in, change.Put, &report)
+	classes, _ := snapshot.Compiled().SelectionPrincipalClasses(principals, nil)
+	if len(principals) < 300 || len(classes) >= len(principals)/10 {
+		t.Fatalf("production-shaped fixture did not combine equivalent Cedar principals: %d classes for %d principals", len(classes), len(principals))
 	}
 }
 

@@ -112,6 +112,28 @@ func (selectionTestGroups) Membership(group, login string) (bool, bool) {
 	return group == "g@example.com" && login == "member@example.com", true
 }
 
+func TestSelectionClassesKeepProjectFacts(t *testing.T) {
+	c := compiledFor(t, appRows(permit("project", `permit(principal, action == Action::"use", resource == Credential::"github.a") when { principal.projects.contains("EXAMPLE") || principal.listsPrivate };`)))
+	ps := []policy.Requester{
+		{Holder: "same-a"}, {Holder: "same-b"},
+		{Holder: "named", Projects: []string{"EXAMPLE"}},
+		{Holder: "private", Named: []string{"OTHER"}, ProjectStates: map[string]policy.ProjectState{"OTHER": policy.ProjectPrivate}},
+	}
+	reps, classes := c.SelectionPrincipalClasses(ps, nil)
+	if len(reps) != 3 || !slices.Equal(classes, []int{0, 0, 1, 2}) {
+		t.Fatalf("project facts must keep distinct principals separate: %v", classes)
+	}
+	for i, p := range ps {
+		req := Request{Action: policy.ActionUse, ResourceType: "Credential", Name: "github.a", Requester: p}
+		want := c.Authorize(req)
+		req.Requester = reps[classes[i]]
+		got := c.Authorize(req)
+		if want.Err != nil || !reflect.DeepEqual(got, want) || (want.Kind == policy.Automatic) != (i >= 2) {
+			t.Fatalf("%+v: representative %+v, individual %+v", p, got, want)
+		}
+	}
+}
+
 func TestCedarTargetAndPrincipalDecisions(t *testing.T) {
 	c := compiledFor(t, appRows(
 		permit("pulls", `permit(principal,action == Action::"use", resource == Credential::"github.a") when { context.decision == "automatic" && context.target has repository && context.target.repository in GitHubAccount::"acme" && context.target has requestType && ["pull_requests:read"].containsAll(context.target.requestType) };`),
