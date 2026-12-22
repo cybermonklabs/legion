@@ -64,6 +64,7 @@ go_library(
 
 go_test(
     name = "mergebot_test",
+    size = "medium",  # keep
     srcs = [
         "added_build_test.go",
         "allocation_isolation_test.go",

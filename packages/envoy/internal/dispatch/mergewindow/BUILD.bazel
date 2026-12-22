@@ -50,6 +50,7 @@ CHECK_STATES_TESTS = [
 
 go_test(
     name = "mergewindow_test",
+    size = "medium",  # keep
     srcs = [
         "approval_carry_test.go",
         "approval_source_test.go",
