@@ -165,7 +165,7 @@ func TestConditionalRouteSendsItsLastETag(t *testing.T) {
 			t.Fatal(err)
 		}
 		cfg := runConfig{out: t.TempDir(), sessions: 4, requests: 100, warmup: time.Second, duration: time.Second, rngSeed: 1, routes: routes}
-		st := newStep(cfg, planFixtureSeed(4), log.New(io.Discard, "", 0), 1)
+		st := newStep(cfg, conditionalFixtureSeed(), log.New(io.Discard, "", 0), 1)
 		if err := a.primeConditionalRoutes(context.Background(), st); err != nil {
 			t.Fatal(err)
 		}
@@ -209,4 +209,22 @@ func TestConditionalRouteSendsItsLastETag(t *testing.T) {
 			t.Errorf("priming started the load's clock (%s)", st.start)
 		}
 	})
+}
+
+func conditionalFixtureSeed() seedFile {
+	sf := seedFile{Projects: []string{"LGA"}}
+	for i := range 4 {
+		sf.Issues = append(sf.Issues, seedIssue{
+			Key:                fmt.Sprintf("LGA-%03d", i+1),
+			Project:            "LGA",
+			ArtifactID:         fmt.Sprintf("20000000-0000-4000-8000-%012d", i+1),
+			SpecName:           specName,
+			SpecBytes:          4000,
+			Quotes:             []string{fmt.Sprintf("Requirement LGA-%03d-R1 holds", i+1)},
+			AnchoredCommentIDs: []string{fmt.Sprintf("30000000-0000-4000-8000-%012d", i+1)},
+			PlainCommentIDs:    []string{fmt.Sprintf("40000000-0000-4000-8000-%012d", i+1)},
+			Route:              "session:" + sessionID(i),
+		})
+	}
+	return sf
 }
