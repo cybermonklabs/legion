@@ -74,7 +74,7 @@ type harnessBundleSources struct {
 }
 
 func (s *harnessBundleSources) register(cmd *cobra.Command) {
-	cmd.Flags().StringVar(&s.config, "config", "", "the harness configuration file (keys under harness:; extensions.resume_after defaults to 1h when zero or omitted)")
+	cmd.Flags().StringVar(&s.config, "config", "", "the harness configuration file (keys under harness:; extensions.resume_after must be positive and defaults to 1h when omitted)")
 	cmd.Flags().StringVar(&s.definition, "definition", "", "a deployment-owned agent definition file")
 	cmd.Flags().StringArrayVar(&s.bundles, "bundle", nil, "an additional installed plugin directory; repeat for each bundle")
 }
