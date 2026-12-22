@@ -263,9 +263,6 @@ operator() {
   read -r -p "Press Enter here when ready. " || unknown_now "Operator input ended"
 }
 
-# Sourcing this script defines its functions and runs nothing.
-[[ ${BASH_SOURCE[0]} == "$0" ]] || return 0
-
 # With no CODEX_SMOKE_VERSION, the version is the first field of the repository root's .codex-pin.
 version="${CODEX_SMOKE_VERSION:-}"
 [[ -n "$version" ]] || read -r version _ <"$(dirname -- "${BASH_SOURCE[0]}")/../../../.codex-pin" ||
