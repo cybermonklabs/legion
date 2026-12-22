@@ -5,13 +5,13 @@
 # must fail: TestAUserInGHasJetStreamOnlyUnderTheDefaultRender/default
 --- a/packages/envoy/infra/core/nats_auth.go
 +++ b/packages/envoy/infra/core/nats_auth.go
-@@ -344,6 +344,9 @@
+@@ -432,6 +432,9 @@
  	if err := checkHeader(header); err != nil {
  		return "", err
  	}
-+	if a.Layout == natslayout.StepNone && a.Callout != nil {
-+		a.Layout = natslayout.StepFirstHold
++	if granted.Layout == natslayout.StepNone && granted.Callout != nil {
++		granted.Layout = natslayout.StepFirstHold
 +	}
- 	if a.Layout == natslayout.StepNone {
- 		if len(a.EdgeMachines) > 0 {
+ 	if granted.Layout == natslayout.StepNone {
+ 		if len(granted.EdgeMachines) > 0 {
  			return "", InputErrorf("accountLayoutEdgeMachines", "accountLayoutEdgeMachines names edge machines with no accountLayout: only a layout step's exports name them")

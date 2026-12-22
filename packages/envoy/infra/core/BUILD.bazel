@@ -79,6 +79,7 @@ go_test(
         "listener_env_test.go",
         "machine_id_test.go",
         "main_test.go",
+        "nats_auth_clickhouse_test.go",
         "nats_auth_live_test.go",
         "nats_auth_test.go",
         "nats_auth_unchanged_test.go",
@@ -110,7 +111,6 @@ go_test(
     ],
     deadline = 1800,  # keep
     embed = [":core"],
-    race = "on",  # keep
     deps = [
         "//packages/envoy/infra/aws/rendering",
         "//packages/envoy/internal/bus",

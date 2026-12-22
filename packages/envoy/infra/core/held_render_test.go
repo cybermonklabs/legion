@@ -95,7 +95,8 @@ func renderedGrants(t *testing.T, a core.Authorization) map[string]natsgrant.Per
 // unknown-kind: a user with no kind is refused as an InputError naming heldRender and the user,
 // and renders without Held. Row clickhouse: a hub with a keyed clickHouse user renders with Held,
 // and the user keeps the event store's reader's grant, the one Cipher answers the reader's callout
-// kind with in every phase.
+// kind with in every phase. Row clickhouse-input: the same reader marked by the clickHouse input
+// alone (core.User.ClickHouse), with no rules and no kind of its own, keeps the same grant.
 func TestTheHeldRenderReplacesOnlyWritersWithNoStopPath(t *testing.T) {
 	t.Parallel()
 	a := heldRenderInput(t)
@@ -153,25 +154,30 @@ func TestTheHeldRenderReplacesOnlyWritersWithNoStopPath(t *testing.T) {
 			require.ErrorContains(t, err, `"example-listener"`)
 		}
 	})
-	t.Run("clickhouse", func(t *testing.T) {
-		t.Parallel()
-		a := kindedRenderInput(t)
-		a.Users = append(a.Users, clickHouseUser(t, "example-clickhouse"))
-		reader := natsgrant.Permissions{
-			Publish: []string{
-				"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.clickhouse-notifications",
-				"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.clickhouse-notifications",
-				"$JS.ACK.ENVOY_NOTIFICATIONS.clickhouse-notifications.>",
-				"$JS.API.CONSUMER.INFO.ENVOY_CI_EVENTS.clickhouse-ci",
-				"$JS.API.CONSUMER.MSG.NEXT.ENVOY_CI_EVENTS.clickhouse-ci",
-				"$JS.ACK.ENVOY_CI_EVENTS.clickhouse-ci.>",
-			},
-			Subscribe: []string{"_INBOX.>"},
-		}
-		require.Equal(t, reader, renderedGrants(t, a)["example-clickhouse"], "the reader's grant in the release render")
-		a.Held = true
-		require.Equal(t, reader, renderedGrants(t, a)["example-clickhouse"], "the reader's grant in the held render")
-	})
+	for _, row := range []struct {
+		name string
+		user func(*testing.T, string) core.User
+	}{{"clickhouse", clickHouseUser}, {"clickhouse-input", clickHouseInputUser}} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			a := kindedRenderInput(t)
+			a.Users = append(a.Users, row.user(t, "example-clickhouse"))
+			reader := natsgrant.Permissions{
+				Publish: []string{
+					"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.clickhouse-notifications",
+					"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.clickhouse-notifications",
+					"$JS.ACK.ENVOY_NOTIFICATIONS.clickhouse-notifications.>",
+					"$JS.API.CONSUMER.INFO.ENVOY_CI_EVENTS.clickhouse-ci",
+					"$JS.API.CONSUMER.MSG.NEXT.ENVOY_CI_EVENTS.clickhouse-ci",
+					"$JS.ACK.ENVOY_CI_EVENTS.clickhouse-ci.>",
+				},
+				Subscribe: []string{"_INBOX.>"},
+			}
+			require.Equal(t, reader, renderedGrants(t, a)["example-clickhouse"], "the reader's grant in the release render")
+			a.Held = true
+			require.Equal(t, reader, renderedGrants(t, a)["example-clickhouse"], "the reader's grant in the held render")
+		})
+	}
 }
 
 // Without Held, a render at no step and at each step does not depend on its users' kinds: a hub

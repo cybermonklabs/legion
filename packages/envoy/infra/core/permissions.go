@@ -145,7 +145,7 @@ func (u User) heldGrant() (Permissions, bool) {
 // withHeldGrants is a with each keyed user holding its held grant (heldGrant) when Held is set,
 // else a as it is; a pending user is never rendered, so it keeps none. It refuses, as an
 // InputError naming heldRender, a keyed user whose kind the held render does not know, naming the
-// user, for an authorization Validate accepts.
+// user, for an authorization validated returns.
 func (a Authorization) withHeldGrants() (Authorization, error) {
 	if !a.Held {
 		return a, nil

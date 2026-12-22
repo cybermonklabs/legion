@@ -18,14 +18,18 @@ import (
 type User struct {
 	Name      string `json:"name"`      // ^[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?$
 	NKey      string `json:"nkey"`      // nkey user public key; "" for a pending user, which is never rendered
-	Publish   *Rules `json:"publish"`   // required with NKey, refused without
-	Subscribe *Rules `json:"subscribe"` // required with NKey, refused without
+	Publish   *Rules `json:"publish"`   // required with NKey unless ClickHouse, refused without
+	Subscribe *Rules `json:"subscribe"` // required with NKey unless ClickHouse, refused without
 	HasSeed   bool   `json:"hasSeed"`   // the consumer stores a seed for this user
+	// ClickHouse makes the user the event store's reader, of kind KindClickHouse, whose rules are
+	// ClickHousePermissions, so publish and subscribe are refused beside it.
+	ClickHouse bool `json:"clickHouse"`
 	// Label, when set, is how a refusal names the user in place of users[<index>]: the input it
 	// came from, for a user a component adds itself. It is never rendered.
 	Label string `json:"-"`
-	// Kind is how a hub component built the user's grant, "" for a user no component built. It is
-	// never rendered: the held render and the snapshot comparison read it.
+	// Kind is how a hub component built the user's grant, "" for a user no component built; a
+	// ClickHouse user's is KindClickHouse, whoever built it (User.granted). It is never rendered:
+	// the held render, the layout steps' refusal and the snapshot comparison read it.
 	Kind UserKind `json:"-"`
 }
 
@@ -142,39 +146,62 @@ var userName = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?$`)
 // on it are refused. An authorization whose users are all pending, or that has none, is refused too:
 // nats-server reads an authorization block with no users as no authentication at all
 // (server/auth.go configureAuthorization).
+//
+// A clickHouse user is refused without an nkey, and with publish or subscribe beside it, each as a
+// core.InputError naming that field of the user (User.granted). Every check after that reads its
+// rules as ClickHousePermissions', the callout's included.
 func (a Authorization) Validate() error {
+	_, err := a.validated()
+	return err
+}
+
+// validated is Validate's check, and returns the authorization as Render and StartScript render
+// it: each clickHouse user holding ClickHousePermissions' rules and KindClickHouse. Only here is
+// the grant filled in (User.granted), so the user's own checks, the callout's and the rendered
+// block read one set.
+func (a Authorization) validated() (Authorization, error) {
 	if field := a.seedField(); field != "" {
-		return SeedRefusal(field)
+		return Authorization{}, SeedRefusal(field)
 	}
 	if len(a.Users) == 0 {
-		return errors.New("users: an authorization needs at least one user")
+		return Authorization{}, errors.New("users: an authorization needs at least one user")
 	}
+	users := make([]User, len(a.Users))
 	keyed := 0
 	for i, u := range a.Users {
-		if err := u.validate(); err != nil {
-			return fmt.Errorf("%s %q: %w", u.label(i), u.Name, err)
+		granted, err := u.granted(u.label(i))
+		if err != nil {
+			return Authorization{}, err
+		}
+		if err = granted.validate(); err != nil {
+			return Authorization{}, fmt.Errorf("%s %q: %w", u.label(i), u.Name, err)
 		}
 		if u.NKey != "" {
 			keyed++
 		}
+		users[i] = granted
 	}
 	if keyed == 0 {
-		return errors.New("users: every user is pending (no nkey), which renders a block naming no users, and nats-server reads that as no authentication at all")
+		return Authorization{}, errors.New("users: every user is pending (no nkey), which renders a block naming no users, and nats-server reads that as no authentication at all")
 	}
+	a.Users = users
 	for i, u := range a.Users {
 		for j := range i {
 			if a.Users[j].Name == u.Name {
-				return fmt.Errorf("%s %q: name repeats %s", u.label(i), u.Name, a.Users[j].label(j))
+				return Authorization{}, fmt.Errorf("%s %q: name repeats %s", u.label(i), u.Name, a.Users[j].label(j))
 			}
 			if u.NKey != "" && a.Users[j].NKey == u.NKey {
-				return fmt.Errorf("%s %q: nkey repeats %s %q", u.label(i), u.Name, a.Users[j].label(j), a.Users[j].Name)
+				return Authorization{}, fmt.Errorf("%s %q: nkey repeats %s %q", u.label(i), u.Name, a.Users[j].label(j), a.Users[j].Name)
 			}
 		}
 	}
 	if err := a.validateFallback(); err != nil {
-		return err
+		return Authorization{}, err
 	}
-	return a.validateCallout()
+	if err := a.validateCallout(); err != nil {
+		return Authorization{}, err
+	}
+	return a, nil
 }
 
 func (a Authorization) validateFallback() error {
@@ -238,9 +265,36 @@ func (a Authorization) seedField() string {
 	return ""
 }
 
-// validate refuses one user, naming the field: a name the pattern refuses; for a pending user, no
-// seed or a rule set; for a keyed user, a key that is not a user public key, a direction without
-// rules, or rules nats-server would read otherwise than they say.
+// granted returns the user with the rules it is checked and rendered with: a clickHouse user's are
+// ClickHousePermissions', any other user's its own. A clickHouse user's kind is KindClickHouse,
+// so the held render and the layout steps read it as the user a hub's clickHouse input builds. It
+// refuses a clickHouse user without an nkey, whom the block never renders, so the grant would
+// stand for nothing, and one with publish or subscribe, which the grant would set aside: each a
+// core.InputError naming that field under label, the user's label, whose message names the user
+// as Validate's other refusals do.
+func (u User) granted(label string) (User, error) {
+	if !u.ClickHouse {
+		return u, nil
+	}
+	if u.NKey == "" {
+		return User{}, InputErrorf(label+".nkey", "%s %q: nkey is required beside clickHouse: a pending user (no nkey) is never rendered, so the grant would stand for nothing", label, u.Name)
+	}
+	for _, d := range []struct {
+		field string
+		rules *Rules
+	}{{"publish", u.Publish}, {"subscribe", u.Subscribe}} {
+		if d.rules != nil {
+			return User{}, InputErrorf(label+"."+d.field, "%s %q: %s is set beside clickHouse, whose rules are ClickHousePermissions; a clickHouse user takes neither publish nor subscribe", label, u.Name, d.field)
+		}
+	}
+	grant := ClickHousePermissions()
+	u.Publish, u.Subscribe, u.Kind = &grant.Publish, &grant.Subscribe, KindClickHouse
+	return u, nil
+}
+
+// validate refuses one user, as granted returns it, naming the field: a name the pattern refuses;
+// for a pending user, no seed or a rule set; for a keyed user, a key that is not a user public key,
+// a direction without rules, or rules nats-server would read otherwise than they say.
 func (u User) validate() error {
 	if !userName.MatchString(u.Name) {
 		return fmt.Errorf("name must match %s", userName)
@@ -340,12 +394,12 @@ var ErrTopologyRows = errors.New("topology's own rows give the layout's declarat
 
 // Render returns the authorization block nats-server reads: the header lines, each as
 // "# <line>", then the block. Each keyed user is a comment naming it and one JSON object (keys
-// sorted, non-ASCII raw: nats-server's config strings take no \u escape); a pending user is not
-// rendered. With a callout, its auth_callout block follows the users inside the block, and the
-// top-level ping lines, then beside PrivateProjects the server tag's lines, end the text, all from
-// calloutParts; without one the text is exactly what it was before callouts existed. no_auth_user
-// is a top-level option, so it follows the block, naming the fallback user's key. The text ends
-// with one newline.
+// sorted, non-ASCII raw: nats-server's config strings take no \u escape), a clickHouse user's
+// holding ClickHousePermissions' rules; a pending user is not rendered. With a callout, its
+// auth_callout block follows the users inside the block, and the top-level ping lines, then beside
+// PrivateProjects the server tag's lines, end the text, all from calloutParts; without one the
+// text is exactly what it was before callouts existed. no_auth_user is a top-level option, so it
+// follows the block, naming the fallback user's key. The text ends with one newline.
 //
 // With a Layout step, the text after the header is the step's accounts block in place of the
 // users' (renderStep), for the declaration's inputs from topology's rows and EdgeMachines
@@ -367,36 +421,37 @@ func (a Authorization) Render(header []string) (string, error) {
 // Render takes from natslayout.TopologyInputs, so any fault of inputs is one of topology's own
 // rows, which ErrTopologyRows wraps.
 func (a Authorization) renderFrom(header []string, inputs func(edgeMachines []string) (natslayout.Inputs, error)) (string, error) {
-	if err := a.Validate(); err != nil {
+	granted, err := a.validated()
+	if err != nil {
 		return "", err
 	}
-	a, err := a.withHeldGrants()
+	granted, err = granted.withHeldGrants()
 	if err != nil {
 		return "", err
 	}
 	if err := checkHeader(header); err != nil {
 		return "", err
 	}
-	if a.Layout == natslayout.StepNone {
-		if len(a.EdgeMachines) > 0 {
+	if granted.Layout == natslayout.StepNone {
+		if len(granted.EdgeMachines) > 0 {
 			return "", InputErrorf("accountLayoutEdgeMachines", "accountLayoutEdgeMachines names edge machines with no accountLayout: only a layout step's exports name them")
 		}
-		return a.render(header), nil
+		return granted.render(header), nil
 	}
 	var refused *natslayout.EdgeMachineError
-	if errors.As(natslayout.CheckEdgeMachines(a.EdgeMachines), &refused) {
+	if errors.As(natslayout.CheckEdgeMachines(granted.EdgeMachines), &refused) {
 		input := fmt.Sprintf("accountLayoutEdgeMachines[%d]", refused.Index)
 		return "", InputErrorf(input, "%s: %w", input, refused)
 	}
-	in, err := inputs(a.EdgeMachines)
+	in, err := inputs(granted.EdgeMachines)
 	if err != nil {
 		return "", fmt.Errorf("%w: %w", ErrTopologyRows, err)
 	}
-	text, err := renderStep(a, in)
+	text, err := renderStep(granted, in)
 	if err != nil {
 		return "", err
 	}
-	return a.headerText(header) + text, nil
+	return granted.headerText(header) + text, nil
 }
 
 // checkHeader refuses a header line holding an nkey seed (bus.HoldsSeed), which the rendered text
@@ -415,8 +470,8 @@ func checkHeader(header []string) error {
 	return nil
 }
 
-// render is Render's text with no layout step, for an authorization Validate accepts and a header
-// checkHeader accepts.
+// render is Render's text with no layout step, for an authorization validated returns, each
+// clickHouse user holding its grant, and a header checkHeader accepts.
 func (a Authorization) render(header []string) string {
 	var b strings.Builder
 	b.WriteString(a.headerText(header))
@@ -488,7 +543,8 @@ func (r *Rules) object() Object {
 // component's schema does: authorization (Validate's refusal, run once here), configPath,
 // serverArgs and configHeader, checked in that order, so a caller passes a refusal on as it is.
 func (a Authorization) StartScript(configHeader, serverArgs []string, configPath string) (string, error) {
-	if err := a.Validate(); err != nil {
+	granted, err := a.validated()
+	if err != nil {
 		return "", InputErrorf("authorization", "authorization: %w", err)
 	}
 	if configPath == "" {
@@ -510,7 +566,7 @@ func (a Authorization) StartScript(configHeader, serverArgs []string, configPath
 	if err := checkHeader(configHeader); err != nil {
 		return "", InputErrorf("configHeader", "configHeader: %w", err)
 	}
-	config := a.render(configHeader)
+	config := granted.render(configHeader)
 	if a.PrivateProjects {
 		config += privateMonitorLines
 	}

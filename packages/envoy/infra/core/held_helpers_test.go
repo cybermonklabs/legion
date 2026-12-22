@@ -52,3 +52,11 @@ func clickHouseUser(t *testing.T, name string) core.User {
 	grant := core.ClickHousePermissions()
 	return core.User{Name: name, NKey: key, Publish: &grant.Publish, Subscribe: &grant.Subscribe, HasSeed: true, Kind: core.KindClickHouse}
 }
+
+// clickHouseInputUser is clickHouseUser's reader named name as the clickHouse input alone marks it
+// (core.User.ClickHouse): no rules and no kind of its own, with a fresh key.
+func clickHouseInputUser(t *testing.T, name string) core.User {
+	t.Helper()
+	_, key := testnats.User(t)
+	return core.User{Name: name, NKey: key, HasSeed: true, ClickHouse: true}
+}

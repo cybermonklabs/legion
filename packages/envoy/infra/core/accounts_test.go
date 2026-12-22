@@ -618,22 +618,29 @@ func TestALayoutNeedsACallout(t *testing.T) {
 // store's reader is a callout kind, which Cipher places. So at each step a hub with a keyed
 // clickHouse user after defaultRenderInput's nine users renders nothing, refused as an InputError
 // naming accountLayout, the step and the user by its input path, users[9], and never by its name.
+// Rows <step>-input: the same reader marked by the clickHouse input alone (core.User.ClickHouse),
+// with no rules and no kind of its own, is refused the same at each step.
 // default: with no step the same hub renders, the user's key among the rendered users.
 func TestALayoutRefusesAStaticClickHouseUser(t *testing.T) {
 	t.Parallel()
 	const name = "example-clickhouse"
-	for _, step := range layoutSteps {
-		t.Run(string(step), func(t *testing.T) {
-			t.Parallel()
-			a := stepRenderInput(t, step)
-			a.Users = append(slices.Clone(a.Users), clickHouseUser(t, name))
-			require.NoError(t, a.Validate())
-			text, err := a.Render(hubHeader)
-			require.Empty(t, text, "a refused render wrote a text")
-			requireInputError(t, err, "accountLayout", "users[9]")
-			require.ErrorContains(t, err, `"`+string(step)+`"`)
-			require.NotContains(t, err.Error(), name)
-		})
+	for _, reader := range []struct {
+		suffix string
+		user   func(*testing.T, string) core.User
+	}{{"", clickHouseUser}, {"-input", clickHouseInputUser}} {
+		for _, step := range layoutSteps {
+			t.Run(string(step)+reader.suffix, func(t *testing.T) {
+				t.Parallel()
+				a := stepRenderInput(t, step)
+				a.Users = append(slices.Clone(a.Users), reader.user(t, name))
+				require.NoError(t, a.Validate())
+				text, err := a.Render(hubHeader)
+				require.Empty(t, text, "a refused render wrote a text")
+				requireInputError(t, err, "accountLayout", "users[9]")
+				require.ErrorContains(t, err, `"`+string(step)+`"`)
+				require.NotContains(t, err.Error(), name)
+			})
+		}
 	}
 	t.Run("default", func(t *testing.T) {
 		t.Parallel()

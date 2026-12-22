@@ -8,15 +8,15 @@
 # must fail: TestEachRenderRefusalNamesItsInput/edge-named-twice/containment
 --- a/packages/envoy/infra/core/nats_auth.go
 +++ b/packages/envoy/infra/core/nats_auth.go
-@@ -383,11 +383,6 @@
+@@ -438,11 +438,6 @@
  		}
- 		return a.render(header), nil
+ 		return granted.render(header), nil
  	}
 -	var refused *natslayout.EdgeMachineError
--	if errors.As(natslayout.CheckEdgeMachines(a.EdgeMachines), &refused) {
+-	if errors.As(natslayout.CheckEdgeMachines(granted.EdgeMachines), &refused) {
 -		input := fmt.Sprintf("accountLayoutEdgeMachines[%d]", refused.Index)
 -		return "", InputErrorf(input, "%s: %w", input, refused)
 -	}
- 	in, err := inputs(a.EdgeMachines)
+ 	in, err := inputs(granted.EdgeMachines)
  	if err != nil {
  		return "", fmt.Errorf("%w: %w", ErrTopologyRows, err)

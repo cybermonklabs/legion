@@ -7,12 +7,12 @@
 # must fail: TestTheGenericValidatorHoldsNoHubRefusal/every-subject
 --- a/packages/envoy/infra/core/nats_auth.go
 +++ b/packages/envoy/infra/core/nats_auth.go
-@@ -150,6 +150,9 @@
- 		if err := u.validate(); err != nil {
- 			return fmt.Errorf("%s %q: %w", u.label(i), u.Name, err)
+@@ -176,6 +176,9 @@
+ 		if err = granted.validate(); err != nil {
+ 			return Authorization{}, fmt.Errorf("%s %q: %w", u.label(i), u.Name, err)
  		}
-+		if admitted := AdmittedRequiredDenySubjects(u.Publish); u.NKey != "" && len(admitted) > 0 {
-+			return InputErrorf("users", "%s: its publish rules admit %s", u.label(i), strings.Join(admitted, ", "))
++		if admitted := AdmittedRequiredDenySubjects(granted.Publish); u.NKey != "" && len(admitted) > 0 {
++			return Authorization{}, InputErrorf("users", "%s: its publish rules admit %s", u.label(i), strings.Join(admitted, ", "))
 +		}
  		if u.NKey != "" {
  			keyed++
