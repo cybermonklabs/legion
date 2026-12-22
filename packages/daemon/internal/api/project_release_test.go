@@ -102,42 +102,51 @@ func TestProjectReleaseOverlapsControllerRetry(t *testing.T) {
 
 func TestProjectReleaseRefusesRecoveryAtItsLockedBeforeAct(t *testing.T) {
 	for _, action := range []string{"compact", "fresh-session"} {
-		t.Run(action, func(t *testing.T) {
-			h := newPauseHarness(t)
-			token := readyImplementer(t, h.harness)
-			conn := connected(h.harness, token)
-			before := h.stored(token)
-			calls := len(h.runtime.Calls())
-			var checks, marks atomic.Int32
-			opts := h.pauseOptions(h.svc)
-			// The first check lets the effect proceed. The check under the machine lock
-			// sees the release before the recovery can write its acting mark or take the claim.
-			opts.ProjectReleaseHolds = func() bool { return checks.Add(1) > 1 }
-			r := mustRecoveries(t, opts)
-			act := RecoveryOptions{BeforeAct: func(context.Context, supervise.Claim) error {
-				marks.Add(1)
-				return nil
-			}}
-			var refusal *Refusal
-			var acted bool
-			if action == "compact" {
-				var answer CompactResponse
-				answer, refusal = r.Compact(h.ctx, token, supervise.AskedByDaemon, act)
-				acted = answer.Compacted
-			} else {
-				_, acted, refusal = r.FreshSession(h.ctx, token, supervise.AskedByDaemon, act)
-			}
-			if acted || refusal == nil || refusal.Code != projectReleased || refusal.Status != http.StatusConflict ||
-				refusal.AfterStop || refusal.SessionLeftBehind != "" || marks.Load() != 0 || checks.Load() != 2 {
-				t.Fatalf("acted=%t, refusal=%+v, %d mark writes, %d checks; want only PROJECT_RELEASED from the locked check",
-					acted, refusal, marks.Load(), checks.Load())
-			}
-			after := h.stored(token)
-			if after.State != before.State || after.Session != before.Session || after.Generation != before.Generation ||
-				len(h.runtime.Calls()) != calls || len(conn.Compactions()) != 0 {
-				t.Fatal("the refused recovery changed the claim, reached the runtime or asked the shim")
-			}
-		})
+		for _, tc := range []struct {
+			name       string
+			holdAt     int32
+			wantWrites int32
+		}{
+			{"before the acting mark", 2, 0},
+			{"after the acting mark", 3, 1},
+		} {
+			t.Run(action+"/"+tc.name, func(t *testing.T) {
+				h := newPauseHarness(t)
+				token := readyImplementer(t, h.harness)
+				conn := connected(h.harness, token)
+				before := h.stored(token)
+				calls := len(h.runtime.Calls())
+				var checks, marks atomic.Int32
+				opts := h.pauseOptions(h.svc)
+				// The first check lets the effect proceed. Set the release at the
+				// locked check just before or just after the acting mark write.
+				opts.ProjectReleaseHolds = func() bool { return checks.Add(1) >= tc.holdAt }
+				r := mustRecoveries(t, opts)
+				act := RecoveryOptions{BeforeAct: func(context.Context, supervise.Claim) error {
+					marks.Add(1)
+					return nil
+				}}
+				var refusal *Refusal
+				var acted bool
+				if action == "compact" {
+					var answer CompactResponse
+					answer, refusal = r.Compact(h.ctx, token, supervise.AskedByDaemon, act)
+					acted = answer.Compacted
+				} else {
+					_, acted, refusal = r.FreshSession(h.ctx, token, supervise.AskedByDaemon, act)
+				}
+				if acted || refusal == nil || refusal.Code != projectReleased || refusal.Status != http.StatusConflict ||
+					refusal.AfterStop || refusal.SessionLeftBehind != "" || marks.Load() != tc.wantWrites || checks.Load() != tc.holdAt {
+					t.Fatalf("acted=%t, refusal=%+v, %d mark writes, %d checks; want only PROJECT_RELEASED with %d writes and %d checks",
+						acted, refusal, marks.Load(), checks.Load(), tc.wantWrites, tc.holdAt)
+				}
+				after := h.stored(token)
+				if after.State != before.State || after.Session != before.Session || after.Generation != before.Generation ||
+					len(h.runtime.Calls()) != calls || len(conn.Compactions()) != 0 {
+					t.Fatal("the refused recovery changed the claim, reached the runtime or asked the shim")
+				}
+			})
+		}
 	}
 }
 
