@@ -380,8 +380,8 @@
 //     the merge step's record written whole on Step (Task, Place, Role and Claim of the merge), and
 //     what the engine's take of the
 //     merge writes beside the move into verifying (its merge snapshot, the change it ends, the
-//     stored wait, the merge forward cleared, the row that writes close-wait.md, the first read of
-//     the checks and the close-waits notice). It opens no wait.
+//     stored wait, the merge forward cleared, the row that writes close-wait.md and the first read
+//     of the checks). It opens no wait.
 //
 // Within one step the effects come in this order: closes; then a move's moots; then what it owes,
 // each owe with its open; then the move's phase-finished notice (a held
