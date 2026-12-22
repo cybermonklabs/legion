@@ -148,3 +148,10 @@ func (chime) Chime() error {
 }
 
 func chimes() error { return indexer.ChimeAll(chime{}) }
+
+// gates hands indexer.Gate, which no run of package api's program reaches, a literal that runs
+// something a rule reads and one that runs nothing: only the first counts.
+func gates() {
+	indexer.Gate(func() error { return ErrServed })
+	indexer.Gate(func() error { return nil })
+}

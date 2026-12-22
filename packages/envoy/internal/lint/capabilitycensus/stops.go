@@ -546,6 +546,7 @@ var testSeams = map[string]string{
 	"bus.connectOpts.lifeEndGate":                  "only test files of internal/bus set it",
 	"bus.connectOpts.reconnectErrClock":            "only WithReconnectErrClock sets it, and only tests call that",
 	"bus.connectOpts.reconnectWaitTick":            "only test files of internal/bus set it",
+	"bus.connectOpts.redialWait":                   "only WithRedialWait sets it; internal/bus's tests call that, and its one other caller, natscallout, is in no program the server links",
 	"bus.connectOpts.signalledRecordRead":          "only test files of internal/bus set it",
 	"bus.connectOpts.watchRead":                    "only test files of internal/bus set it",
 	"bus.window.afterConnected":                    "only test files of internal/bus set it",

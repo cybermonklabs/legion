@@ -406,3 +406,69 @@ func (q *Queue) Run() error {
 	}
 	return nil
 }
+
+// gatedStep is what Gated sets: a literal that runs Gated's parameter. No call of the program runs
+// Gated, so there the literal's call of that parameter runs nothing.
+var gatedStep func() error
+
+// Gated sets gatedStep; only a test would call it.
+func Gated(converted func(error)) {
+	gatedStep = func() error {
+		converted(nil)
+		return nil
+	}
+}
+
+// initStep is what initGated sets as the package initializes: a literal that runs what the
+// initializer passes, an element of initSteps, which the census cannot follow.
+var initStep func() error
+
+var initSteps = map[string]func(){}
+
+var _ = initGated(initSteps["closed"])
+
+func initGated(step func()) bool {
+	initStep = func() error {
+		step()
+		return nil
+	}
+	return true
+}
+
+// resultStep holds the literal stepOf returns, the result of a call the package's initialization
+// makes; the literal runs an element of initSteps.
+var resultStep = stepOf("closed")
+
+func stepOf(state string) func() error {
+	return func() error {
+		initSteps[state]()
+		return nil
+	}
+}
+
+// quietStep holds the literal quietStepOf returns, the result of a call the package's
+// initialization makes; the literal runs nothing.
+var quietStep = quietStepOf()
+
+func quietStepOf() func() error { return func() error { return nil } }
+
+// RunGated runs gatedStep, initStep, quietStep and resultStep, and Spent, Stopped and RunValve.
+func RunGated() error {
+	Spent()
+	Stopped(context.Background())
+	if err := RunValve(); err != nil {
+		return err
+	}
+	if gatedStep != nil {
+		if err := gatedStep(); err != nil {
+			return err
+		}
+	}
+	if err := initStep(); err != nil {
+		return err
+	}
+	if err := quietStep(); err != nil {
+		return err
+	}
+	return resultStep()
+}

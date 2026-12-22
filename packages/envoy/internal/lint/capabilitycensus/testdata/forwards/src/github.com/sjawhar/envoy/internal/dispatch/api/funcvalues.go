@@ -86,6 +86,10 @@ func (s *server) handleKindStep(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	if err := indexer.RunGated(); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	s.writeHandlerError(w, r, indexer.KindStep(r.Context(), r.Header.Get("Kind")))
 }
 

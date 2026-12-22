@@ -105,3 +105,21 @@ func KeyNotes(pool *pgxpool.Pool, key string) *Notes {
 type Chime interface{ Chime() error }
 
 func ChimeAll(c Chime) error { return c.Chime() }
+
+// gated is what keepGated sets: a literal that runs keepGated's parameter. RunGated, which a
+// route's handler calls, runs it.
+var gated func() error
+
+// Gate hands its parameter on to keepGated. No function of package api's program calls it, so
+// that package's pass reads its parameter as nothing.
+func Gate(converted func() error) { keepGated(converted) }
+
+func keepGated(converted func() error) { gated = func() error { return converted() } }
+
+// RunGated runs gated where one is set.
+func RunGated() error {
+	if gated == nil {
+		return nil
+	}
+	return gated()
+}

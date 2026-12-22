@@ -314,11 +314,12 @@ type reader struct {
 	// keyer names the variables and fields a func value is held in (program.Keyer); callers is
 	// each call of each function (callersOf); taken the functions the program takes as values
 	// (takenAsValue); interfaces the values each interface of the module can hold
-	// (outsideInterface).
-	keyer      *program.Keyer
-	callers    map[*node][]caller
-	taken      map[string]bool
-	interfaces *interfaceValues
+	// (outsideInterface); convertedRun the methods code outside the module can call (neverRuns).
+	keyer        *program.Keyer
+	callers      map[*node][]caller
+	taken        map[string]bool
+	interfaces   *interfaceValues
+	convertedRun map[*program.Func]bool
 	// funcsRead is what each func value of a call can be, returnsRead each function's returns
 	// followed, and handedRead what each call hands a writer through each value a parameter of
 	// its callee forwards, once each (callFuncs, argumentFuncs, returnLeaves, handed).

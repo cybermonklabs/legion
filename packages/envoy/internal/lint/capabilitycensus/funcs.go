@@ -219,16 +219,25 @@ func (r *reader) staticCallee(c *call) []*node {
 
 // funcCallFuncs is what result v.result of v.call, a call of n's through a func value (v.of,
 // program.ReadFuncCall), can be as a func value: what each function the func value names returns
-// there (returnedFuncs), and a value that calls nothing where the func value can be one that
-// calls nothing (a test seam Census.Seams names among them). It is unread where the func value
-// can be a parameter, held or captured: a judge's walk reads a parameter at the calls it came
-// through, and the result of calling one has no such path.
+// there (returnedFuncs), the func value a parameter of n among them, read as what each call of n
+// passes there (paramFuncs), and a value that calls nothing where the func value can be one that
+// calls nothing (a test seam Census.Seams names among them). It is unread where the func value can
+// be held or captured, or a parameter some call of n passes a value the census cannot follow.
 func (r *reader) funcCallFuncs(n *node, v value, sites, hold bool, seen map[any]bool) funcs {
 	called := r.callFuncs(n, v)
-	if called.unread || len(called.params)+len(called.held)+len(called.captured)+len(called.seams) > 0 || v.call == nil {
+	if called.unread || len(called.held)+len(called.captured)+len(called.seams) > 0 || v.call == nil {
 		return funcs{unread: true}
 	}
-	all := r.returnedFuncs(n, v.call, v.result, called.fns, sites, hold, seen)
+	fns := slices.Clone(called.fns)
+	for _, param := range called.params {
+		passed := r.paramFuncs(n, param, seen)
+		if passed.unread || len(passed.params)+len(passed.held)+len(passed.captured)+len(passed.seams) > 0 {
+			return funcs{unread: true}
+		}
+		fns = append(fns, passed.fns...)
+		called.inert = called.inert || passed.inert
+	}
+	all := r.returnedFuncs(n, v.call, v.result, fns, sites, hold, seen)
 	all.inert = all.inert || called.inert
 	return all
 }
@@ -263,7 +272,7 @@ func (r *reader) returnedFuncs(n *node, c *call, index int, callees []*node, sit
 // paramFuncs is what parameter param of n (-1 its receiver) can be as a func value at every call
 // of n the program holds. It is unread where n is a function literal, or a function its program
 // takes as a value, whose calls through the value the census cannot list, and where the program
-// holds no call of n.
+// holds no call of n; nothing where no run of the program reaches n at all (neverRuns).
 func (r *reader) paramFuncs(n *node, param int, seen map[any]bool) funcs {
 	key := paramKey{n, param}
 	if seen[key] {
@@ -273,6 +282,9 @@ func (r *reader) paramFuncs(n *node, param int, seen map[any]bool) funcs {
 	defer delete(seen, key)
 	if r.takenAsValue(n) {
 		return funcs{unread: true}
+	}
+	if r.neverRuns(n) {
+		return funcs{}
 	}
 	callers := r.callersOf(n)
 	if len(callers) == 0 {
@@ -633,6 +645,62 @@ func (r *reader) takenAsValue(n *node) bool {
 	}
 	name := textName(n)
 	return name == "" || r.taken[name]
+}
+
+// neverRuns reports whether n, a declared function of a package of the program besides api, runs
+// at no run of the program. Anything that can run it counts: a call of the program that names it,
+// a generic one by its origin, and an interface call through its type's method, or that runs it
+// through a variable or a field it is stored in (callersOf, program.CallSite.Runs); a file that
+// takes it as a value, a method value among them, which a call through the value can run
+// (takenAsValue); being an init function of its package (initFunc); and, as a method, a type the
+// program converts to an interface that answers it, through which code outside the module can
+// call it (convertedMethods). Only code outside the program can run it then: a test, another
+// binary, or the server's main package, whose calls that hand it a func value the served pass
+// reports (servedFollows). A function of package api is never one, since the census reads that
+// package's syntax, where a package-level declaration's calls are no function's.
+func (r *reader) neverRuns(n *node) bool {
+	if n.api || n.fn == nil || n.literal() || n.fn.Package.Path == apiPath || initFunc(n.fn) || len(r.callersOf(n)) > 0 || r.takenAsValue(n) {
+		return false
+	}
+	if r.convertedRun == nil {
+		r.convertedRun = convertedMethods(r.prog, r.prog.Packages)
+	}
+	return !r.convertedRun[n.fn]
+}
+
+// initFunc reports whether fn is an init function of its package: one of Go's, or the one the
+// summary holds the calls of its package-level variables' values in. Each runs with no call.
+func initFunc(fn *program.Func) bool {
+	return fn.Function.Name == "init" && fn.Function.Receiver == ""
+}
+
+// convertedMethods is each method of a type that a package of pkgs converts to an interface or
+// hands a generic function or type as a type argument (program.Package.Converted), declared on
+// the type or promoted to it (program.Type): code outside the module can call it through that
+// interface where no call of the program names it.
+func convertedMethods(prog *program.Program, pkgs []*program.Package) map[*program.Func]bool {
+	methods := map[*program.Func]bool{}
+	for _, pkg := range pkgs {
+		for _, each := range pkg.Converted {
+			key := pkg.Strings[each.Type]
+			dot := strings.LastIndex(key, ".")
+			declaring := prog.Package(key[:dot])
+			if declaring == nil {
+				continue
+			}
+			for _, t := range declaring.Types {
+				if t.Name != key[dot+1:] {
+					continue
+				}
+				for _, method := range t.Methods {
+					if fn := prog.Function(declaring, method.Func); fn != nil {
+						methods[fn] = true
+					}
+				}
+			}
+		}
+	}
+	return methods
 }
 
 // conversion is a conversion to an interface of the module (program.Conversion), from the type or

@@ -569,18 +569,7 @@ func (k *keepReader) local(variable *types.Var) bool {
 
 // inLiteral reports whether at is inside a function literal of the body.
 func (k *keepReader) inLiteral(at token.Pos) bool {
-	inside := false
-	ast.Inspect(k.body, func(visited ast.Node) bool {
-		if inside || visited == nil || at < visited.Pos() || at >= visited.End() {
-			return false
-		}
-		if _, literal := visited.(*ast.FuncLit); literal {
-			inside = true
-			return false
-		}
-		return true
-	})
-	return inside
+	return inFuncLit(k.body, at)
 }
 
 // isFunc reports whether fn is the function name of the package at path.

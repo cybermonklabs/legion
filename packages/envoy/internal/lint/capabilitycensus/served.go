@@ -350,14 +350,17 @@ func funcDeclName(decl *ast.FuncDecl) string {
 // servedFollows reports, in the pass of the server's main package, each package the server links
 // besides package api's program that converts a value to an interface whose calls package api's
 // pass follows into the types of its own program, writes a variable or a field that program
-// writes and reads, or calls a function of that program that writes a parameter there or declares
-// a literal written there (servedPass). A call or a read counts where a function of package api's
-// program that a walk of the census reaches makes it (walkRoots, apiReach). A conversion of a type
-// that runs nothing a rule reads through the interface (keptMethods), a write of functions the
-// summary keeps none of, a setter's call that passes such functions alone (keptValues,
-// keptArgument), and a call of a function whose literal runs no func value it captures from the
-// call (runsCaptured) do not count: the walk would enter nothing there that its own program does
-// not hold.
+// writes and reads, or calls a function of that program that writes a parameter there, declares a
+// literal written there, or hands a parameter or such a literal on to a function that does
+// (servedPass, keyWriters). A call or a read counts where a function of package api's program that a
+// walk of the census reaches makes it (walkRoots, apiReach). A conversion of a type that runs
+// nothing a rule reads through the interface (keptMethods), a write of functions the summary keeps
+// none of, a setter's call that passes such functions alone (keptValues, keptArgument), and a call
+// of a function whose literal runs no func value it captures from the call (runsCaptured) do not
+// count: the walk would enter nothing there that its own program does not hold. A function of
+// that program that no run of it reaches, whose parameters package api's pass reads as holding
+// nothing (neverRuns), is checked so too: what main hands it lives past its call only where it
+// lands in a variable or a field a walk reads.
 func servedFollows(pass *analysis.Pass, prog *program.Program, served, api map[string]bool, table *routes.Table) {
 	others := func(yield func(*program.Package) bool) {
 		for _, pkg := range prog.Packages {
@@ -418,27 +421,11 @@ func servedFollows(pass *analysis.Pass, prog *program.Program, served, api map[s
 	}
 	read := walkedKeys(prog, walked, api)
 	stores := map[string]bool{}
-	type setter struct {
-		key   string
-		param int
-	}
-	writers := map[*program.Func][]setter{}
+	writers := keyWriters(prog, apiPackages, api, read, held)
 	for _, pkg := range apiPackages {
 		for _, store := range pkg.Stores {
-			key := pkg.Strings[store.Var]
-			if !read[key] {
-				continue
-			}
-			stores[key] = true
-			for _, each := range store.Params {
-				if fn := prog.Function(pkg, each.Func); fn != nil {
-					writers[fn] = append(writers[fn], setter{key: key, param: each.Param})
-				}
-			}
-			for _, value := range store.Values {
-				if fn := prog.Function(pkg, value.Func); fn != nil && fn.Function.Name == "" && fn.Declaring != nil && runsCaptured(fn, held) {
-					writers[fn.Declaring] = append(writers[fn.Declaring], setter{key: key, param: -1})
-				}
+			if key := pkg.Strings[store.Var]; read[key] {
+				stores[key] = true
 			}
 		}
 	}
@@ -468,6 +455,89 @@ func servedFollows(pass *analysis.Pass, prog *program.Program, served, api map[s
 			}
 		}
 	}
+}
+
+// setter is a variable or a field key a function writes what a call of it hands parameter param,
+// -1 for any parameter (a literal it declares that runs a func value it captures).
+type setter struct {
+	key   string
+	param int
+}
+
+// keyWriters is, for each function of pkgs, package api's program, each variable or field of read,
+// the keys a walk reads, that a call of it can write a func value it is handed into: a parameter
+// its body writes there (program.Store.Params), a literal it declares written there that runs a
+// func value it captures (runsCaptured), and, until nothing changes, a parameter it hands on to a
+// setter's parameter (program.ParameterUse.Hands) and such a literal it hands to one.
+func keyWriters(prog *program.Program, pkgs []*program.Package, api, read map[string]bool, held map[*program.Func][]*program.Func) map[*program.Func][]setter {
+	writers := map[*program.Func][]setter{}
+	add := func(fn *program.Func, each setter) bool {
+		if slices.Contains(writers[fn], each) {
+			return false
+		}
+		writers[fn] = append(writers[fn], each)
+		return true
+	}
+	for _, pkg := range pkgs {
+		for _, store := range pkg.Stores {
+			key := pkg.Strings[store.Var]
+			if !read[key] {
+				continue
+			}
+			for _, each := range store.Params {
+				if fn := prog.Function(pkg, each.Func); fn != nil {
+					add(fn, setter{key: key, param: each.Param})
+				}
+			}
+			for _, value := range store.Values {
+				if fn := prog.Function(pkg, value.Func); fn != nil && fn.Function.Name == "" && fn.Declaring != nil && runsCaptured(fn, held) {
+					add(fn.Declaring, setter{key: key, param: -1})
+				}
+			}
+		}
+	}
+	writes := func(callee *program.Func, param int) []string {
+		var keys []string
+		for _, each := range writers[callee] {
+			if each.param < 0 || each.param == param {
+				keys = append(keys, each.key)
+			}
+		}
+		return keys
+	}
+	for changed := true; changed; {
+		changed = false
+		for _, fn := range prog.Functions {
+			if !api[fn.Package.Path] {
+				continue
+			}
+			for _, use := range fn.Function.Uses {
+				for _, hand := range use.Hands {
+					for callee := range fn.Calls[hand.Call].Runs() {
+						for _, key := range writes(callee, hand.Arg) {
+							changed = add(fn, setter{key: key, param: use.Param}) || changed
+						}
+					}
+				}
+			}
+			for _, c := range fn.Calls {
+				for _, argument := range c.Call.Funcs {
+					for _, from := range argument.From {
+						literal := prog.Function(fn.Package, from.Value)
+						if from.Kind != program.ReadFunc || literal == nil || literal.Function.Name != "" || literal.Declaring != fn || !runsCaptured(literal, held) {
+							continue
+						}
+						for callee := range c.Runs() {
+							for _, key := range writes(callee, argument.Index) {
+								changed = add(fn, setter{key: key, param: -1}) || changed
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	return writers
 }
 
 // walkRoots is where the census's walks start in the server's program: the handler of each route
