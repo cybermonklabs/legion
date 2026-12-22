@@ -1577,11 +1577,10 @@ func (r *tasksRig) landPull(step taskStep) (head, sha, event string, landed time
 	r.merged[number] = merge.SHA
 	r.githubMu.Unlock()
 	landed = landed.UTC()
-	event = fmt.Sprintf("pr-%d-merged", number)
-	publishRigPull(&r.liveProof, rigGitHubPull{
+	event = publishRigPull(&r.liveProof, rigGitHubPull{
 		number: number, repository: liveRepo, branch: step.branch, head: head, base: "main",
 		merged: true, merge: merge.SHA, mergedAt: landed, updatedAt: landed,
-	}, r.key+": "+step.task, "Dispatch: "+r.key, "closed", event)
+	}, r.key+": "+step.task, "Dispatch: "+r.key, "closed", fmt.Sprintf("pr-%d-merged", number))
 	r.waitProcessed(event)
 	return head, merge.SHA, event, landed, number
 }
