@@ -841,7 +841,7 @@ func (g *roleKeepGuards) await(ctx context.Context) bool {
 
 // gone reports whether the stop's wait for the handovers ended before they returned (await).
 func (g *roleKeepGuards) gone() bool {
-	return g != nil && g.abandoned.Load()
+	return g.abandoned.Load()
 }
 
 // guard is role's own guard, made on the first handover of that role: a channel of one, which the
@@ -903,11 +903,30 @@ type keptRoleGuard struct {
 	// the handover's own goroutine reads or writes it.
 	reported chan struct{}
 	// role, guards and logger are what owe needs to drop a report: the role a dropped report's line
-	// names, the set whose stop may have given up its wait (roleKeepGuards.gone), nil for none, and
-	// the listener's logger.
+	// names, the set whose stop may have given up its wait (roleKeepGuards.gone), and the listener's
+	// logger.
 	role   string
 	guards *roleKeepGuards
 	logger *logging.Logger
+}
+
+// newKeptRoleGuard is role's guard in guards as one handover holds it, not taken yet (retake).
+// take waits for the guard within its context where waits is set (roleKeepGuards.hold), as a
+// handover started in a goroutine of its own does, and otherwise takes it only where it is free
+// (roleKeepGuards.tryHold), as the sweep's handovers do. logger logs the reports owe drops. A nil
+// guards panics: only the set tells owe that the listener's stop gave up its wait, and without it
+// every report would run against the drains that stop makes next.
+func newKeptRoleGuard(guards *roleKeepGuards, role string, logger *logging.Logger, waits bool) *keptRoleGuard {
+	if guards == nil {
+		panic("listener kept role guard built without its set of guards (roleKeepGuards)")
+	}
+	var take func(context.Context) (func(), bool)
+	if waits {
+		take = func(ctx context.Context) (func(), bool) { return guards.hold(ctx, role) }
+	} else {
+		take = func(context.Context) (func(), bool) { return guards.tryHold(role) }
+	}
+	return &keptRoleGuard{take: take, role: role, guards: guards, logger: logger}
 }
 
 // letGo gives the guard back where the handover holds it, and then waits for the reports it owes
@@ -1550,8 +1569,7 @@ func drainKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, role 
 	if cfg.edge != nil {
 		return nil
 	}
-	guard := &keptRoleGuard{take: func(ctx context.Context) (func(), bool) { return cfg.roleKeepDrains.hold(ctx, role) },
-		role: role, guards: cfg.roleKeepDrains, logger: cfg.logger}
+	guard := newKeptRoleGuard(cfg.roleKeepDrains, role, cfg.logger, true)
 	if !guard.retake(ctx) {
 		return nil
 	}

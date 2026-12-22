@@ -1277,3 +1277,54 @@ func TestADeletedAnsweredRequestPublishesWhileTheCacheLags(t *testing.T) {
 		t.Fatalf("the deleted answered request published %d settlements with the cache behind, want 1", pub.count())
 	}
 }
+
+// Dispatch answers a read of the head that began before the claim's request, which authorizes
+// nothing, and then gives its read of the request up and deletes the request unanswered, while the
+// listener's cache still holds the record from before the answer. At the request's timeout the
+// loop's fresh read of the record finds no answer that authorizes, and the loop gives the episode
+// up. Its ERROR names the record the stop left (logGaveUp): the verified revision is the answer's,
+// as in the line a later look logs when it finds the stop landed (checkVerify), and not the stale
+// cache's.
+//
+// The control is a give-up that logs the cached record with only the stop's count and backoff put
+// in: its line names the cache's verified revision, 0, and the row fails at its check of it.
+func TestAGiveUpLogsTheVerifiedRevisionOfTheRecordItsStopLeft(t *testing.T) {
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+	fake := verifyFake()
+	s := openVerifyingStore(t, conn, fake)
+	writer := dispatchWriter(t, conn)
+	readyHead(t, s)
+	z, pub := testSummarizer(s, 0), &recPub{}
+	logs := &logtest.Buffer{}
+	logger := logging.NewWithWriter("test", logs)
+	z.pass(t.Context(), pub, logger, fake.Now().UnixMilli())
+	requested := asked(t, z)
+	wait, _ := waiting(z)
+	waitHeadCached(t, func(st State) bool {
+		return st.Claim != nil && st.Claim.Generation == wait.generation
+	}, s)
+	s.StopWatch()
+
+	early := requested - 1
+	if changed, err := writer.MarkVerified(t.Context(), verifyHead, early, streamOf(t, writer)); err != nil || !changed {
+		t.Fatalf("answer a read that began before the request while the cache is stopped: changed %v, %v", changed, err)
+	}
+	if err := writer.DoneVerifying(t.Context(), verifyHead, requested); err != nil {
+		t.Fatalf("delete the request unanswered: %v", err)
+	}
+	if cached, ok := s.cached(verifyRecordKey); !ok || cached.VerifiedRev != 0 {
+		t.Fatalf("the stopped cache holds %+v (held %v), want the record from before any answer", cached, ok)
+	}
+
+	fake.Advance(verifyTimeout)
+	z.pass(t.Context(), pub, logger, fake.Now().UnixMilli())
+	stopped, _ := recordRunsStored(t, s)
+	if stopped.Claim != nil || stopped.VerifyStops != 1 || stopped.VerifiedRev != early {
+		t.Fatalf("the record after the give-up is %+v, want no claim, one stop and the answer at %d", stopped, early)
+	}
+	gaveUp, found := logtest.LineWhere(logtest.JSONLines(t, logs.String()), func(line map[string]any) bool { return line["msg"] == verifyGaveUp })
+	if !found || gaveUp["verified"] != float64(early) || gaveUp["given_up"] != float64(1) {
+		t.Fatalf("the give-up logged %+v (found %v), want the record its stop left: verified %d, given up once:\n%s", gaveUp, found, early, logs.String())
+	}
+}

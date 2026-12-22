@@ -1315,7 +1315,7 @@ func TestAKeptCopysRefusalIsReportedBeforeTheForwardsThatFollowIt(t *testing.T) 
 // awaitReports): the first report never runs, and the row fails at its wait for it.
 func TestAHandoversReportsRunAsTheyAreOwed(t *testing.T) {
 	t.Parallel()
-	guard := &keptRoleGuard{}
+	guard := newKeptRoleGuard(newRoleKeepGuards(), "kept-reports-as-owed", logging.New("test"), true)
 	for i := range 100 {
 		ran := make(chan struct{})
 		guard.owe(func() { close(ran) })

@@ -820,7 +820,7 @@ func (z *summarizer) checkVerify(ctx context.Context, pub Publisher, logger *log
 		z.dropWait(ctx, key, wait)
 		// A stop whose reply was lost may have landed, and nothing else logs that give-up.
 		if cached && wait.givingUp != "" && stopLanded(st, wait) {
-			logGaveUp(logger, st, wait, now, wait.givingUp)
+			logGaveUp(logger, st.CIHead, st.VerifiedRev, st.VerifyStops, st.VerifyRetryAt, wait, now, wait.givingUp)
 		}
 		return
 	}
@@ -965,8 +965,7 @@ func (z *summarizer) giveUp(ctx context.Context, logger *logging.Logger, key str
 	if !marked {
 		return
 	}
-	st.VerifyStops, st.VerifyRetryAt = stopped.VerifyStops, stopped.VerifyRetryAt
-	logGaveUp(logger, st, wait, now, reason)
+	logGaveUp(logger, stopped.head(), stopped.VerifiedRev, stopped.VerifyStops, stopped.VerifyRetryAt, wait, now, reason)
 }
 
 // stopLanded reports whether st is the record a stop of wait's episode left (stopEpisode): its
@@ -976,23 +975,24 @@ func stopLanded(st cachedRecord, wait verifyWait) bool {
 	return st.Claim == nil && st.Generation == wait.generation+1 && st.stopped && st.Hash() == wait.hash
 }
 
-// logGaveUp logs the ERROR of a give-up of wait's episode for reason at now (giveUp), from st, the
-// record the stop left.
-func logGaveUp(logger *logging.Logger, st cachedRecord, wait verifyWait, now int64, reason string) {
+// logGaveUp logs the ERROR of a give-up of wait's episode for reason at now (giveUp), from the
+// record the stop left: its head, its VerifiedRev verified, its VerifyStops stops and its
+// VerifyRetryAt retryAt.
+func logGaveUp(logger *logging.Logger, head contracts.CIHead, verified uint64, stops int, retryAt int64, wait verifyWait, now int64, reason string) {
 	next := "at its next observation"
-	if st.VerifyRetryAt != 0 {
-		next = "in " + (time.Duration(st.VerifyRetryAt-now) * time.Millisecond).String() + " or at its next observation"
+	if retryAt != 0 {
+		next = "in " + (time.Duration(retryAt-now) * time.Millisecond).String() + " or at its next observation"
 	}
 	logger.Error("checks verify gave up; the head is not announced until Dispatch answers a later episode",
-		slog.String("owner", st.Owner),
-		slog.String("repo", st.Repo),
-		slog.String("number", st.Number),
-		slog.String("sha", st.SHA),
+		slog.String("owner", head.Owner),
+		slog.String("repo", head.Repo),
+		slog.String("number", head.Number),
+		slog.String("sha", head.SHA),
 		slog.String("reason", reason),
 		slog.Uint64("request", wait.requested),
-		slog.Uint64("verified", st.VerifiedRev),
+		slog.Uint64("verified", verified),
 		slog.String("waited", (time.Duration(now-wait.since)*time.Millisecond).String()),
-		slog.Int("given_up", st.VerifyStops),
+		slog.Int("given_up", stops),
 		slog.String("next_episode", next))
 }
 

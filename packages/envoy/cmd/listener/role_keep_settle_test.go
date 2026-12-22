@@ -42,7 +42,7 @@ func TestAReportOwedAfterTheStopGaveUpItsWaitIsDropped(t *testing.T) {
 	}
 	const role = "kept-stop-gave-up"
 	logs := &cmdtest.LockedBuffer{}
-	guard := &keptRoleGuard{role: role, guards: guards, logger: logging.NewWithWriter("test", logs)}
+	guard := newKeptRoleGuard(guards, role, logging.NewWithWriter("test", logs), true)
 	var ran atomic.Bool
 	guard.owe(func() { ran.Store(true) })
 	guard.letGo()
@@ -52,6 +52,22 @@ func TestAReportOwedAfterTheStopGaveUpItsWaitIsDropped(t *testing.T) {
 	if lines := linesIn(logs.String(), "listener kept role report dropped: the listener's stop gave up its wait for the role's handover before the report ran", map[string]any{"role": role}); len(lines) != 1 {
 		t.Fatalf("the dropped report was logged %d times naming role %s, want once; log:\n%s", len(lines), role, logs.String())
 	}
+}
+
+// A kept role guard is built only with the listener's set of guards (newKeptRoleGuard): owe learns
+// from that set alone that the stop gave up its wait, so a guard built without it would run every
+// report it owes, the one TestAReportOwedAfterTheStopGaveUpItsWaitIsDropped drops among them.
+//
+// The control is a constructor that builds the guard with no set: it returns, and the row fails at
+// its check that the build panicked.
+func TestAKeptRoleGuardWithoutItsSetOfGuardsIsRefused(t *testing.T) {
+	t.Parallel()
+	defer func() {
+		if recover() == nil {
+			t.Fatal("a kept role guard was built without its set of guards")
+		}
+	}()
+	newKeptRoleGuard(nil, "kept-no-set", logging.New("test"), true)
 }
 
 // End to end: a forward's confirm that did not land, whose read back did not answer either, ends

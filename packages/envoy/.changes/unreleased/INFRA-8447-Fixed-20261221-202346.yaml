@@ -55,7 +55,9 @@ body: |-
   A listener's give-up of a verify episode whose stop landed while the loss of the NATS connection
   cut off its reply now logs its `checks verify gave up` ERROR once, at the look a second later
   that finds the stop landed. Before, that look only dropped the wait, and the give-up logged no
-  ERROR.
+  ERROR. Each `checks verify gave up` line now gives `verified` as the record the stop wrote holds
+  it. Before, the line the give-up logs at once gave it from the listener's copy of the record,
+  which is behind the bucket when Dispatch's answer lands just before the stop.
 time: 2026-12-21T20:23:46Z
 custom:
     Issue: INFRA-8447
