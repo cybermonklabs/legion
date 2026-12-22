@@ -44,7 +44,7 @@ func (m *sessionDelivery) bindingHeld() bool {
 // (consumerFor): a lock another call holds for the whole of it refuses the registration as that
 // call would, 503 consumer_error naming the lock (sessionDelivery.lockRefused), rather than wait
 // with no end and hold the registration past its budget and its client's attempt.
-func (d *listenerDeps) registerUnchanged(ctx context.Context, machineID string, body listenerwire.SubscribeRequest, requested, projects []string, principal string, admission session.Admission, hold *edgeTopicHold) (registeredSession, *deliveryRefusal, error) {
+func (d *listenerDeps) registerUnchanged(ctx context.Context, machineID string, body listenerwire.SubscribeRequest, requested, projects []string, principal, keyThumbprint string, admission session.Admission, hold *edgeTopicHold) (registeredSession, *deliveryRefusal, error) {
 	m := d.consumers
 	if m == nil {
 		return registeredSession{}, nil, nil
@@ -57,7 +57,7 @@ func (d *listenerDeps) registerUnchanged(ctx context.Context, machineID string, 
 	}
 	defer unlock()
 	kept, generation := m.registrations.get(body.SessionID)
-	if kept == nil || !m.bindingHeld() || !admission.Holds() || !kept.sameRequest(body) || kept.resumesAnotherStream(body) ||
+	if kept == nil || !m.bindingHeld() || !admission.Holds(keyThumbprint) || !kept.sameRequest(body) || kept.resumesAnotherStream(body) ||
 		kept.machineID != machineID || kept.principal != principal || !slices.Equal(kept.projects, projects) || m.grantRefused() {
 		return registeredSession{}, nil, nil
 	}

@@ -509,6 +509,10 @@ type routeRow struct {
 	RefusesClosedOwner bool
 	// NoRequestKey keeps a route out of the person-wide cache, including when only an exact session may act.
 	NoRequestKey bool
+	// NoSession is a route whose caller never names its session in the `session` query parameter:
+	// its credential proves the session it acts for or proves none it could name. The decoder
+	// refuses the key there as undeclared (QUERY_KEY_UNKNOWN), and the OpenAPI document omits it.
+	NoSession bool
 	// ProjectScopedCallers declares that every caller of the route holds a credential scoped to
 	// one project, so the project check (withinProjectScope) answers before the handler: a key of
 	// no project is 403 PROJECT_SCOPE, never 404, and the route answers an existing project's key

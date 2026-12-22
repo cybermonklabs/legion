@@ -594,6 +594,9 @@ type SessionInfo struct {
 	// reads an absent field as "this registration names no process" rather than as the empty
 	// string.
 	ClientInstanceID string `json:"client_instance_id,omitempty"`
+	// KeyThumbprint names the proof key the live session last registered with. Only Dispatch
+	// can read it, and only in the full GET /v1/registry/<id> response.
+	KeyThumbprint string `json:"key_thumbprint,omitempty"`
 }
 
 // StoppedSessionInfo is what GET /v1/registry/<session_id>?include=unresponsive,stopped answers

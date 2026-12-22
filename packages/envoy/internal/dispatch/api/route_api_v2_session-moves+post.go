@@ -18,7 +18,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Handler: s.createSessionMove, Resource: "session-moves", Kind: kindCollection,
 		Body:  requestBody{Kind: bodyJSON, Type: sessionMoveInput{}},
 		Shape: routeShape{Status: http.StatusCreated, Response: sessionMoveAnswer{}},
-		Scope: scopeSession, NoRequestKey: true,
+		Scope: scopeSession, NoRequestKey: true, NoSession: true,
 		NoCommand: "program-only:session-move",
 		Refusals:  []apicode.Refusal{undeclaredKeyRefusal, askInvalidRefusal, notAuthorRefusal, envoyUnreachableRefusal},
 	}

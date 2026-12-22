@@ -8,6 +8,7 @@ package api
 // its asks, claims, subscriptions and messages stay keyed by the id it keeps.
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -15,11 +16,14 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // sessionMoveLife is how long a reservation can be consumed: the watch consumes it at its first
@@ -32,8 +36,18 @@ const sessionMoveConsumeRoute = http.MethodPost + " /api/v2/session-moves/consum
 
 var sessionMoveConsumeRoutes = []string{sessionMoveConsumeRoute}
 
+// sessionMoved reports whether a move of session was consumed: the session watch recorded its id
+// on a Sandbox, so the id is that Sandbox's from then on, and a person's pod acts as it only with
+// the secrets broker's attestation of the Sandbox (brokerTokenActor).
+func (s *server) sessionMoved(ctx context.Context, session string) (bool, error) {
+	var moved bool
+	err := s.deps.Store.Pool.QueryRow(ctx,
+		`select exists (select 1 from session_moves where session_id = $1 and consumed_at is not null)`, session).Scan(&moved)
+	return moved, err
+}
+
 type sessionMoveInput struct {
-	SandboxUID string `json:"sandbox_uid" description:"The uid of the Sandbox the move staged for this session."`
+	SandboxUID string `json:"sandbox_uid" required:"true" description:"The uid of the Sandbox the move staged for this session."`
 }
 
 type sessionMoveAnswer struct {
@@ -67,8 +81,9 @@ func boxSessionPerson(actor model.Actor) string {
 }
 
 // createSessionMove answers POST /api/v2/session-moves: the live box session reserves the move of
-// its own id onto the Sandbox uid it names. A reservation is replaced only once it expired or was
-// consumed, and a Sandbox uid is reserved for one session alone.
+// its own id onto the Sandbox uid it names. A session holds one reservation not yet consumed, which
+// a new one replaces only once it expired, and a Sandbox uid serves one reservation for good: once
+// reserved it is no other's, and once consumed it is never reserved again (session_moves).
 func (s *server) createSessionMove(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	actor, _, err := s.optionalActor(r)
@@ -104,26 +119,47 @@ func (s *server) createSessionMove(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.NotAuthor, "the session must be live to reserve the move of its id")
 		return
 	}
+	// The live process itself, not only its name: the key this request's token is bound to must be
+	// the key the session's current Envoy registration was made with. A second box of the same
+	// person, another key on the same box, and the box's old token once a pod registered under the
+	// id each present another key.
+	if presented := ciphertoken.PresentedThumbprint(r); presented == "" || session.KeyThumbprint != presented {
+		writeError(w, r, apicode.NotAuthor, "this request's credential is not bound to the key the session's current Envoy "+
+			"registration was made with, so it is not the live session")
+		return
+	}
 	var answer sessionMoveAnswer
-	err = s.deps.Store.Pool.QueryRow(ctx, `
+	tx, err := s.deps.Store.Pool.Begin(ctx)
+	if err != nil {
+		s.writeHandlerError(w, r, fmt.Errorf("reserve the session move: %w", err))
+		return
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `
+        delete from session_moves
+        where session_id = $1 and consumed_at is null and expires_at <= clock_timestamp()`, actor.ID); err != nil {
+		s.writeHandlerError(w, r, fmt.Errorf("clear the session's expired reservation: %w", err))
+		return
+	}
+	err = tx.QueryRow(ctx, `
         insert into session_moves (session_id, person, source_machine, sandbox_uid, expires_at)
         values ($1, $2, $3, $4::uuid, clock_timestamp() + $5::interval)
-        on conflict (session_id) do update
-            set person = excluded.person, source_machine = excluded.source_machine,
-                sandbox_uid = excluded.sandbox_uid, expires_at = excluded.expires_at,
-                consumed_at = null, created_at = clock_timestamp()
-            where session_moves.consumed_at is not null or session_moves.expires_at <= clock_timestamp()
         returning session_id, sandbox_uid::text, expires_at`,
 		actor.ID, person, actor.Credential.BoxMachine, sandbox.String(), sessionMoveLife.String()).
 		Scan(&answer.SessionID, &answer.SandboxUID, &answer.ExpiresAt)
+	state := store.ReadSQLState(err)
 	switch {
-	case errors.Is(err, pgx.ErrNoRows):
+	case state.Is(pgerrcode.UniqueViolation) && state.PgError().ConstraintName == "session_moves_one_pending":
 		writeError(w, r, apicode.NotAuthor, "this session already holds a live reservation of its move")
 		return
-	case isUniqueViolation(err):
-		writeError(w, r, apicode.NotAuthor, "another session's move already reserves this Sandbox")
+	case state.Is(pgerrcode.UniqueViolation):
+		writeError(w, r, apicode.NotAuthor, "this Sandbox uid is reserved already, or a move spent it")
 		return
 	case err != nil:
+		s.writeHandlerError(w, r, fmt.Errorf("reserve the session move: %w", err))
+		return
+	}
+	if err := tx.Commit(ctx); err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("reserve the session move: %w", err))
 		return
 	}

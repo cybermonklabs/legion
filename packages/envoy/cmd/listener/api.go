@@ -15,6 +15,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
@@ -2520,6 +2521,11 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 			info, err := sessionInfoFor(ctx, d.clk(), d.registry, session.ListEntry{SessionID: sessionID, SessionEntry: entry, State: state})
 			info.Roles = scope.roles(info.Roles)
 			info.Topics = scope.topics(sessionID, info.Topics)
+			if state == session.Live && d.dispatchPrincipal != "" && verifiedPrincipal(r) == d.dispatchPrincipal {
+				if known, found := d.known.Get(sessionID); found {
+					info.KeyThumbprint = known.KeyThumbprint
+				}
+			}
 			switch {
 			case errors.Is(err, store.ErrMalformedInterest):
 				writeInterestRecordUnreadable(w, sessionID, err)
@@ -4560,6 +4566,10 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		// handover (handoverRefusal). The admission keeps that state, so its own write below
 		// writes nothing even where the bucket opened since (session.Admission).
 		principal := requestPrincipal(r)
+		var keyThumbprint string
+		if _, ok := brokerCaller(r); ok {
+			keyThumbprint = ciphertoken.PresentedThumbprint(r)
+		}
 		admission, err := d.known.AdmitRegistration(ctx, body.SessionID, principal,
 			sentSeries(d.checkCounters.FullRegistrationWrites, "bucket", "known_sessions"),
 			func() { d.checkCounters.Registrations.Inc([2]string{"path", "full"}) })
@@ -4666,7 +4676,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		// once it has written its entry, takes the full path below in the same request, once, on
 		// the route's own budget and admission. A session lock it could not take within the
 		// consumer call's budget refuses the registration as the full path's would.
-		registered, refusal, err := d.registerUnchanged(ctx, machineID, body, requested, projects, principal, admission, hold)
+		registered, refusal, err := d.registerUnchanged(ctx, machineID, body, requested, projects, principal, keyThumbprint, admission, hold)
 		unchanged = registered.unchanged
 		if refusal != nil {
 			logger.Warn("listener refused a registration it can give no session consumer",
@@ -4729,7 +4739,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		// and why every 200 but the unchanged path's is answered there and no refusal is.
 		stored := answerRegistration(w, r, d, budgetEnds, admission, session.KnownSession{
 			SessionID: body.SessionID, Title: body.Title, Capabilities: body.Capabilities,
-			Topics: registered.row.Topics, Principal: principal,
+			Topics: registered.row.Topics, Principal: principal, KeyThumbprint: keyThumbprint,
 		}, answer, &body, logger)
 		accepted = stored
 		if stored && registered.entryRevision != 0 && registered.entry.SessionID == body.SessionID && registered.repairSettled {

@@ -13,6 +13,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 
@@ -247,6 +248,21 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 			refusal.retryAfter = ratelimit.RetryAfterSeconds(wait)
 		}
 		return model.Actor{}, false, refusal
+	}
+	// A session that moved into a Sandbox is that Sandbox's: the session watch recorded its id
+	// there, and the secrets broker attests the Sandbox (ciphertoken.Caller.SandboxUID) only on a
+	// token of a pod of it, traded under that id. Any other pod's token under the id, another pod
+	// of the same person included, is not that session's credential.
+	if caller.PersonPod && caller.SandboxUID == "" && caller.Session != "" {
+		moved, err := s.sessionMoved(r.Context(), caller.Session)
+		if err != nil {
+			return model.Actor{}, false, fmt.Errorf("read whether the session moved: %w", err)
+		}
+		if moved {
+			return model.Actor{}, false, errorf(apicode.BrokerTokenNotASession,
+				"this pod's token names a session that moved into a Sandbox, and the secrets broker attested no Sandbox of "+
+					"that session for it: it is not that session's credential")
+		}
 	}
 	// A token the broker scoped to its person holds the person scope: that token is the person's
 	// own agent acting for them, so it reads, writes and answers their questions as they do.

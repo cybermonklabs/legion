@@ -814,6 +814,19 @@ func (v *Verifier) refused(err error, signed *http.Request, boundJKT string) err
 	return fmt.Errorf("%w: %s", ErrProofInvalid, oauth2.ErrorToRFC6749Error(err).HintField)
 }
 
+// PresentedThumbprint is the RFC 7638 thumbprint of the key r's DPoP proof is signed with, ""
+// where r carries no proof the library parses. Read it only after Verify admitted r: the proof's
+// key is then the key the access token is bound to, so it names the credential's own key, which
+// a session's Envoy registration records (session.KnownSession.KeyThumbprint) and Dispatch holds a
+// session move's reservation to.
+func PresentedThumbprint(r *http.Request) string {
+	proof, err := rfc9449.ParseProof(r.Header.Get("DPoP"), proofAlgorithms)
+	if err != nil {
+		return ""
+	}
+	return proof.Thumbprint
+}
+
 // proofConfig is the rfc9449.StrategyConfig the resource check reads its window and algorithms
 // from.
 type proofConfig struct{}

@@ -5,5 +5,8 @@
       "type": "string"
     }
   },
+  "required": [
+    "sandbox_uid"
+  ],
   "type": "object"
 }

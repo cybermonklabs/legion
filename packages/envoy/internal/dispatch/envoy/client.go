@@ -251,6 +251,11 @@ type Session struct {
 	// such a listener answers with is one it holds live, so reading it as anything else would
 	// retire working sessions during a rollout.
 	State string `json:"state"`
+	// KeyThumbprint is the RFC 7638 thumbprint of the DPoP key of the credential the session last
+	// registered on, which the listener answers Dispatch's own principal alone, and "" for a
+	// session that registered on no such key or a listener that answers none. A session move's
+	// reservation is held to it (api's createSessionMove). No answer of Dispatch's carries it.
+	KeyThumbprint string `json:"-"`
 }
 
 // normalize fills in what a listener may leave out: the id of the one session that was asked
@@ -287,6 +292,8 @@ func sessionOf(info listenerwire.SessionInfo, sessionID string) Session {
 		Capabilities: info.Capabilities,
 		LastSeen:     info.LastSeen,
 		State:        string(info.State),
+		// The listener answers it to Dispatch's own principal alone (listenerwire.SessionInfo).
+		KeyThumbprint: info.KeyThumbprint,
 	}
 	session.normalize(sessionID)
 	return session

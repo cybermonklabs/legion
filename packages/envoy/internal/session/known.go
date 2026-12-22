@@ -117,8 +117,8 @@ const repairAttemptTimeout = 30 * time.Second
 // Beside those it holds the principal the session last registered as (Principal, with
 // PrincipalRecorded), which a role claim that names the session as the one it replaces reads, and
 // the handover passes and successor read that claim's record starts (cmd/listener's handover
-// gate), and nothing else: not the client instance id in particular, which only a role claim's
-// arbitration reads (cmd/listener/role_holder.go), and that reads the live session entry.
+// gate). It also holds the last registration's proof key thumbprint for Dispatch. It does not
+// hold the client instance id: role claim arbitration reads that from the live session entry.
 type KnownSession struct {
 	SessionID    string   `json:"session_id"`
 	Title        string   `json:"title"`
@@ -141,6 +141,10 @@ type KnownSession struct {
 	// names none - until the session's next registration through this build, and the handover
 	// gate refuses it.
 	PrincipalRecorded bool `json:"principal_recorded,omitempty"`
+	// KeyThumbprint is the Demonstrating Proof of Possession (DPoP) key thumbprint of the
+	// credential the session last registered with, empty for a credential with no proof key.
+	// Only a registration can replace it.
+	KeyThumbprint string `json:"key_thumbprint,omitempty"`
 }
 
 // knownSessionKeys are KnownSession's JSON keys; any other key of a stored record is kept beside
@@ -1074,7 +1078,7 @@ func (s *KnownSessions) writeWithin(ctx context.Context, record KnownSession, th
 	// throttle below.
 	held, unknown, holds := s.cachedKeeping(record.SessionID)
 	if admission == nil && holds {
-		record.Principal, record.PrincipalRecorded = held.Principal, held.PrincipalRecorded
+		record.Principal, record.PrincipalRecorded, record.KeyThumbprint = held.Principal, held.PrincipalRecorded, held.KeyThumbprint
 	}
 	record.LastSeen = now.UnixMilli()
 	buf, err := store.EncodeKeeping(record, unknown)
@@ -1093,7 +1097,7 @@ func (s *KnownSessions) writeWithin(ctx context.Context, record KnownSession, th
 		if err != nil {
 			return err
 		}
-		if bytes.Equal(buf, stored) && (admission == nil || (admission.holds && s.leaderAt(ctx, watcher, record.SessionID, admission.revision))) {
+		if bytes.Equal(buf, stored) && (admission == nil || (admission.Holds(record.KeyThumbprint) && s.leaderAt(ctx, watcher, record.SessionID, admission.revision))) {
 			return nil
 		}
 	}
@@ -1124,7 +1128,7 @@ func (s *KnownSessions) writeWithin(ctx context.Context, record KnownSession, th
 			}
 			return fmt.Errorf("session: keep the principal of the known-session record of %s: %w", record.SessionID, err)
 		}
-		record.Principal, record.PrincipalRecorded = leaderPrincipal(stored)
+		record.Principal, record.PrincipalRecorded, record.KeyThumbprint = leaderPrincipal(stored)
 		if buf, err = store.EncodeKeeping(record, unknown); err != nil {
 			return err
 		}
@@ -1556,10 +1560,11 @@ func (s *KnownSessions) recordLastHeartbeat(ctx context.Context, sessionID strin
 // does: a copy behind another listener's write would put an older record back, its principal with
 // it. The record is read from the leader (bus.KeyValue.ReadFromLeader) and, stored in chunks,
 // joined from the leader's chunks (kvchunk.Read), so every topic, the principal and whether a
-// registration recorded it, and every key this build does not name (store.DecodeKeeping) are
-// written as the leader holds them. A key the leader holds no record of - no message, a marker, a
-// put the server wrote, or a manifest whose head moved since the read - and a record next leaves
-// alone (write false) are left as they are, and nothing is sent. The write is one compare-and-swap
+// registration recorded it, the registration's key thumbprint, and every key this build does not
+// name (store.DecodeKeeping) are written as the leader holds them. A key the leader holds no
+// record of - no message, a marker, a put the server wrote, or a manifest whose head moved since
+// the read - and a record next leaves alone (write false) are left as they are, and nothing is
+// sent. The write is one compare-and-swap
 // at the revision read, through writeRecord with the layout read as the one it replaces, each
 // bucket write of it counted on sent as it is sent (kvchunk.Write). attempted reports a write
 // sent, and written what it stored: Stored false beside attempted is a write another one beat,

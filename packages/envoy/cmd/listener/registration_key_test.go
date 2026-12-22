@@ -1,0 +1,147 @@
+package main
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+)
+
+const (
+	registrationKeySession = "ses_registration_key"
+	registrationKeyTopic   = "notifications.team.registration-key"
+)
+
+func newRegistrationKeyRig(t *testing.T) *brokerRig {
+	t.Helper()
+	rig := newBrokerRig(t)
+	rig.deps.known = openKnownSessionsOn(t, rig.deps.client.Conn, time.Now)
+	return rig
+}
+
+func registerWithKey(t *testing.T, rig *brokerRig, caller *ciphertokentest.Caller, token string) {
+	t.Helper()
+	rig.broker.Says(token, sessionAnswer(registrationKeySession, "ada@example.com", caller.JKT()))
+	req := brokerTokenRequest(t, caller, http.MethodPost, "/v1/interests/subscribe", token,
+		`{"session_id":"`+registrationKeySession+`","topics":["`+registrationKeyTopic+`"],"delivery":{"consumer":true,"epoch":"registration-key"}}`)
+	answer := httptest.NewRecorder()
+	rig.handler.ServeHTTP(answer, req)
+	requireStatus(t, answer, http.StatusOK, "register the broker session")
+}
+
+func registrationKeyFields(t *testing.T, data []byte) map[string]json.RawMessage {
+	t.Helper()
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		t.Fatalf("decode session JSON: %v", err)
+	}
+	return fields
+}
+
+func storedRegistrationKey(t *testing.T, rig *brokerRig) string {
+	t.Helper()
+	record, found := rig.deps.known.Get(registrationKeySession)
+	if !found {
+		t.Fatal("registration wrote no known-session record")
+	}
+	data, err := json.Marshal(record)
+	if err != nil {
+		t.Fatalf("encode known-session record: %v", err)
+	}
+	var key string
+	if raw, present := registrationKeyFields(t, data)["key_thumbprint"]; present {
+		if err := json.Unmarshal(raw, &key); err != nil {
+			t.Fatalf("decode key_thumbprint: %v", err)
+		}
+	}
+	return key
+}
+
+func TestBrokerRegistrationRecordsKeyAcrossInterestChange(t *testing.T) {
+	rig := newRegistrationKeyRig(t)
+	const token = "registration-key-token"
+	registerWithKey(t, rig, rig.caller, token)
+	before, _ := rig.deps.known.Get(registrationKeySession)
+	if !slices.Contains(before.Topics, registrationKeyTopic) {
+		t.Fatalf("registration did not store topic %q: %v", registrationKeyTopic, before.Topics)
+	}
+	want := rig.caller.JKT()
+	if got := storedRegistrationKey(t, rig); got != want {
+		t.Errorf("after registration: key_thumbprint = %q, want %q", got, want)
+	}
+
+	answer := rig.send(t, token, "/v1/interests/unsubscribe",
+		`{"session_id":"`+registrationKeySession+`","topics":["`+registrationKeyTopic+`"]}`)
+	requireStatus(t, answer, http.StatusOK, "change interests without registering")
+	after, _ := rig.deps.known.Get(registrationKeySession)
+	if slices.Contains(after.Topics, registrationKeyTopic) {
+		t.Fatalf("interest change did not update the known-session record: %v", after.Topics)
+	}
+	if got := storedRegistrationKey(t, rig); got != want {
+		t.Errorf("after interest change: key_thumbprint = %q, want %q", got, want)
+	}
+}
+
+func TestBrokerRegistrationReplacesKeyOnTakeover(t *testing.T) {
+	rig := newRegistrationKeyRig(t)
+	replacement := ciphertokentest.NewCaller(t)
+	if replacement.JKT() == rig.caller.JKT() {
+		t.Fatal("takeover fixture must use a different proof key")
+	}
+	registerWithKey(t, rig, rig.caller, "source-box-token")
+	registerWithKey(t, rig, replacement, "takeover-token")
+	if got, want := storedRegistrationKey(t, rig), replacement.JKT(); got != want {
+		t.Errorf("after takeover: key_thumbprint = %q, want the replacement key %q", got, want)
+	}
+}
+
+func TestLiveRegistryKeyIsVisibleOnlyToDispatch(t *testing.T) {
+	rig := newRegistrationKeyRig(t)
+	const token = "registry-session-token"
+	registerWithKey(t, rig, rig.caller, token)
+	dispatch, tokenFile := dispatchsListener(t, rig.deps, rig.routes)
+	accountToken, err := os.ReadFile(tokenFile)
+	if err != nil {
+		t.Fatalf("read Dispatch's account token: %v", err)
+	}
+	path := "/v1/registry/" + registrationKeySession
+	for _, row := range []struct {
+		name    string
+		handler http.Handler
+		request *http.Request
+		want    string
+	}{
+		{"Dispatch principal", dispatch, httptest.NewRequest(http.MethodGet, path, nil), rig.caller.JKT()},
+		{"another verified principal", rig.handler, brokerTokenRequest(t, rig.caller, http.MethodGet, path, token, ""), ""},
+		{"no credential", rig.handler, httptest.NewRequest(http.MethodGet, listenerBrokerOrigin+path, nil), ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if row.want != "" {
+				row.request.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(accountToken)))
+			}
+			answer := httptest.NewRecorder()
+			row.handler.ServeHTTP(answer, row.request)
+			requireStatus(t, answer, http.StatusOK, "get the live session")
+			raw, present := registrationKeyFields(t, answer.Body.Bytes())["key_thumbprint"]
+			if row.want == "" {
+				if present {
+					t.Errorf("response includes restricted key_thumbprint: %s", raw)
+				}
+				return
+			}
+			var key string
+			if !present {
+				t.Fatalf("response omits key_thumbprint, want %q", row.want)
+			}
+			if err := json.Unmarshal(raw, &key); err != nil || key != row.want {
+				t.Errorf("key_thumbprint = %s, want %q (decode error: %v)", raw, row.want, err)
+			}
+		})
+	}
+}

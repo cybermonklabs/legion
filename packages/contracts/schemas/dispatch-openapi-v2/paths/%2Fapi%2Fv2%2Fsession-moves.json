@@ -2,16 +2,6 @@
   "post": {
     "description": "Reserve the move of this session's own id onto the Sandbox a move staged for it, so the session watch records that id on the Sandbox and the pod runs under it: asks, claims, subscriptions and messages stay with the id. Only the session's own box sign-in token, which the secrets broker minted from its box's Google identity, may reserve, and only while Envoy lists the session live; a pod's token is 403 NOT_AUTHOR. The reservation can be consumed once, within 15 minutes, for that Sandbox uid alone. A session's live reservation is not replaced, and a Sandbox is reserved for one session.",
     "operationId": "postApiV2SessionMoves",
-    "parameters": [
-      {
-        "name": "session",
-        "in": "query",
-        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
-        "schema": {
-          "type": "string"
-        }
-      }
-    ],
     "requestBody": {
       "content": {
         "application/json": {

@@ -2,6 +2,7 @@ kind: Fixed
 body: |-
   A session that moves from its box into a pod can keep its own session id, so its asks, issue claims, Envoy subscriptions and queued messages stay its own. The box session reserves the move with its own box sign-in token (`POST /api/v2/session-moves`, naming the staged Sandbox's uid; a pod's token or a session that is not live is refused). The session watch consumes the reservation once by that uid (`POST /api/v2/session-moves/consume`) with its service-account token, which `DISPATCH_SESSION_MOVE_CONSUMERS` must list, and records the id on the Sandbox. A reservation lasts 15 minutes, serves one Sandbox and is consumed once. Neither route takes a request key.
   The secrets broker attests a pod's Sandbox (`sandbox_uid`) only for a pod created after the namespace's `BROKER_PERSON_POD_ATTESTED_AFTER` cutoff, whose one controller owner reference names a live Sandbox of `agents.x-k8s.io/v1beta1`, and only for a trade under the session the watch recorded on it (`agent-session/recorded-omp-session`). `BROKER_PERSON_POD_ACCOUNT` then also needs `get` on `sandboxes.agents.x-k8s.io` in that namespace. Unset, the broker attests nothing.
+  The listener records the DPoP key thumbprint a session last registered with and returns it only to Dispatch's principal on GET /v1/registry/<id>.
 time: 2026-12-21T14:25:00Z
 custom:
   Issue: INFRA-9402
