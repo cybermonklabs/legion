@@ -60,11 +60,8 @@ _INBOX_TEST = "web/src/features/inbox/Inbox.test.tsx"
 
 _SIGN_OUT_TEST = "web/src/app-sign-out.test.tsx"
 
-# The web tests' other inputs. clone-gate.test.ts copies the two history scripts into
-# the repositories it sets up for its tests.
+# The web tests' other inputs.
 _WEB_DATA = _LANE_DATA + [
-    "//.github/scripts:edited-migrations-base.sh",
-    "//.github/scripts:fetch-main-history.sh",
     "//packages/contracts:api_documents",
     "//packages/contracts:reads_dispatch_web",
     "//packages/envoy/internal/dispatch/api:reads_dispatch",

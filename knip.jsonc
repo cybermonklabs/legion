@@ -109,8 +109,6 @@
     },
     "packages/dispatch": {
       "entry": [
-        // web/src/__tests__/act-warnings.test.ts runs each under bun test.
-        "web/src/__tests__/act-rule*.fixture.tsx",
         // package.json's test:web:cold and test:web:late-reads preload them.
         "web/src/__tests__/hold-lazy-loads.ts",
         "web/src/__tests__/hold-read-answers.ts",
