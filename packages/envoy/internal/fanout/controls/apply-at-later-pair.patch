@@ -5,14 +5,14 @@ It must fail TestARegistrationALaterRegistrationReplacedAppliesOnceAtItsOwnPosit
 
 --- a/packages/envoy/internal/fanout/store/confirm.go
 +++ b/packages/envoy/internal/fanout/store/confirm.go
-@@ -146,6 +146,13 @@
+@@ -195,6 +195,13 @@ func (o *Owner) settle(ctx context.Context, h handles, subject string, rec, atOw
  		rec.Head = &stored
  		return &rec, false, nil
  	case head.Registration.ID != id || head.Collect != nil:
-+		if head.Registration.Seq != nil {
++		if head.Registration.ContextRetirementPair != nil {
 +			// Control apply-at-later-pair: the registration applies at the position the head names.
 +			stored := *rec.Head
-+			stored.Registration.Seq, stored.Registration.Stream = head.Registration.Seq, head.Registration.Stream
++			stored.Registration.ContextRetirementPair = head.Registration.ContextRetirementPair
 +			rec.Head = &stored
 +			return &rec, false, nil
 +		}
