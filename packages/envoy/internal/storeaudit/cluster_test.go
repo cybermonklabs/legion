@@ -312,30 +312,29 @@ func (c *cluster) clearAccount(t *testing.T, acc *runAccount) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var names []string
-	for name := range js.StreamNames() {
-		names = append(names, name)
-	}
-	for _, name := range names {
+	for _, name := range listNames(t, conn, "$JS.API.STREAM.NAMES", 30*time.Second) {
 		if err := js.DeleteStream(name); err != nil {
 			t.Errorf("delete %s's stream %s: %v", acc.name, name, err)
 		}
 	}
 }
 
-// streamsOf is each stream of acc with its configuration, as its admin reads them.
+// streamsOf is each stream of acc with its configuration, as its admin reads them. A stream just
+// made or given more copies has no leader for a moment, and a cluster's stream list names it
+// missing then, so the list is read again until it names none.
 func (c *cluster) streamsOf(t *testing.T, acc *runAccount) map[string]nats.StreamConfig {
 	t.Helper()
 	conn := c.admin(t, acc, 0)
 	defer conn.Close()
-	js, err := conn.JetStream(nats.MaxWait(30 * time.Second))
-	if err != nil {
-		t.Fatal(err)
-	}
-	streams := map[string]nats.StreamConfig{}
-	for info := range js.StreamsInfo() {
-		streams[info.Config.Name] = info.Config
-	}
+	var streams map[string]nats.StreamConfig
+	testwait.Until(t, "a stream list of "+acc.name+" that names no stream missing", func() ([]string, bool) {
+		infos, missing := listAll[nats.StreamInfo](t, conn, "$JS.API.STREAM.LIST", 30*time.Second)
+		streams = map[string]nats.StreamConfig{}
+		for _, info := range infos {
+			streams[info.Config.Name] = info.Config
+		}
+		return missing, len(missing) == 0
+	})
 	return streams
 }
 
@@ -344,21 +343,72 @@ func (c *cluster) consumersOf(t *testing.T, acc *runAccount) []string {
 	t.Helper()
 	conn := c.admin(t, acc, 0)
 	defer conn.Close()
-	js, err := conn.JetStream(nats.MaxWait(30 * time.Second))
-	if err != nil {
-		t.Fatal(err)
-	}
 	var names []string
-	var streams []string
-	for name := range js.StreamNames() {
-		streams = append(streams, name)
-	}
-	for _, stream := range streams {
-		for consumer := range js.ConsumerNames(stream) {
+	for _, stream := range listNames(t, conn, "$JS.API.STREAM.NAMES", 30*time.Second) {
+		for _, consumer := range listNames(t, conn, "$JS.API.CONSUMER.NAMES."+stream, 30*time.Second) {
 			names = append(names, stream+"/"+consumer)
 		}
 	}
 	slices.Sort(names)
+	return names
+}
+
+// listPage is one answer of a JetStream API names or list request: its paging, its error, the
+// streams or consumers it holds, and, of a stream list, each stream whose leader did not answer
+// the server in time, which the page leaves out or holds with no state.
+type listPage[T any] struct {
+	Total     int            `json:"total"`
+	Limit     int            `json:"limit"`
+	Error     *nats.APIError `json:"error"`
+	Streams   []T            `json:"streams"`
+	Consumers []T            `json:"consumers"`
+	Missing   []string       `json:"missing"`
+}
+
+// listAll pages through subject, a JetStream API names or list request, over conn, an admin's
+// connection (cluster.admin), whose requests the run's sources leave out (readWrites). It answers
+// the items of every page, and each stream a page of a stream list names as missing. It fails t on
+// an error the server answers, an answer that does not come within wait, and a short page: one
+// whose items and missing streams are fewer than the rest of the total, up to the page's limit.
+// nats.go's channel listers end a list at a failed page with no error, so a failed list reads as a
+// shorter one.
+func listAll[T any](t *testing.T, conn *nats.Conn, subject string, wait time.Duration) ([]T, []string) {
+	t.Helper()
+	var all []T
+	var missing []string
+	for offset := 0; ; {
+		msg, err := conn.Request(subject, fmt.Appendf(nil, `{"offset":%d}`, offset), wait)
+		if err != nil {
+			t.Fatalf("request %s from offset %d: %v", subject, offset, err)
+		}
+		var page listPage[T]
+		if err := json.Unmarshal(msg.Data, &page); err != nil {
+			t.Fatalf("read the answer to %s from offset %d: %v: %s", subject, offset, err, msg.Data)
+		}
+		if page.Error != nil {
+			t.Fatalf("%s from offset %d: %v (error code %d)", subject, offset, page.Error, page.Error.ErrorCode)
+		}
+		items := append(page.Streams, page.Consumers...)
+		want := page.Total - offset
+		if page.Limit > 0 {
+			want = min(want, page.Limit)
+		}
+		if len(items)+len(page.Missing) < want {
+			t.Fatalf("%s from offset %d answered %d of %d (total %d, missing %v)", subject, offset, len(items), want, page.Total, page.Missing)
+		}
+		all = append(all, items...)
+		missing = append(missing, page.Missing...)
+		offset += want
+		if offset >= page.Total {
+			return all, missing
+		}
+	}
+}
+
+// listNames is listAll of a names request, whose answer names no stream missing.
+func listNames(t *testing.T, conn *nats.Conn, subject string, wait time.Duration) []string {
+	t.Helper()
+	names, _ := listAll[string](t, conn, subject, wait)
 	return names
 }
 

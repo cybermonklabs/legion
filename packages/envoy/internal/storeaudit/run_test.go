@@ -49,6 +49,9 @@ type run struct {
 	// during, where set, is called once for each start, after its events and its window, while the
 	// process still runs.
 	during func(t *testing.T, start int, s *started)
+	// sample, where set, is called every sampleEvery through each start's window, while the process
+	// runs.
+	sample func(t *testing.T, start int)
 	// starts is how many times the run starts the process, 0 for a start and its one restart.
 	starts int
 	// withoutAdded leaves the register's added settings out of the launch, but for the rig's
@@ -234,10 +237,21 @@ func (c *cluster) execute(t *testing.T, list storesites.List, acc *runAccount, r
 				end = s.began.Add(r.window(t))
 			}
 			wait := time.NewTimer(time.Until(end))
-			select {
-			case <-wait.C:
-			case <-s.Exited:
+			samples := time.NewTicker(sampleEvery)
+		window:
+			for {
+				select {
+				case <-wait.C:
+					break window
+				case <-s.Exited:
+					break window
+				case <-samples.C:
+					if r.sample != nil {
+						r.sample(t, i)
+					}
+				}
 			}
+			samples.Stop()
 			wait.Stop()
 		}
 		if r.during != nil {
