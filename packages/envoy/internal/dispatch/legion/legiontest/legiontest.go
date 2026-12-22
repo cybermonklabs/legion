@@ -1400,19 +1400,19 @@ func (s *seeding) write(ctx context.Context, pool *store.Pool) error {
 		daemon := model.Actor{Kind: "session", ID: ciphertoken.LegionDaemonSessionPrefix + s.spec.Project}
 		if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 			for index, issue := range s.rows.planIssues {
-				if _, err := workflowstore.PutPlan(ctx, tx, s.planWrite(issue, s.rows.planSteps[index]), daemon, s.rows.planAt[index]); err != nil {
+				if _, _, err := workflowstore.PutPlan(ctx, tx, s.planWrite(issue, s.rows.planSteps[index]), daemon, s.rows.planAt[index]); err != nil {
 					return err
 				}
 			}
 			for index, issue := range s.rows.runIssues {
 				started := s.stepWrite(issue)
 				started.StartedAt = new(s.rows.runStarted[index])
-				if _, err := workflowstore.PutStep(ctx, tx, started, daemon, s.rows.runStarted[index]); err != nil {
+				if _, _, err := workflowstore.PutStep(ctx, tx, started, daemon, s.rows.runStarted[index]); err != nil {
 					return err
 				}
 				ended := s.stepWrite(issue)
 				ended.Result, ended.ReturnedTo, ended.EndedAt = new(workflowstore.ResultFailed), new(1), new(s.rows.runEnded[index])
-				if _, err := workflowstore.PutStep(ctx, tx, ended, daemon, s.rows.runEnded[index]); err != nil {
+				if _, _, err := workflowstore.PutStep(ctx, tx, ended, daemon, s.rows.runEnded[index]); err != nil {
 					return err
 				}
 			}
