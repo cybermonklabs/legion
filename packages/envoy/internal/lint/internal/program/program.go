@@ -276,6 +276,11 @@ type Package struct {
 	// CalledExported is each exported function and method of the module the package's files
 	// call, by TextName (recordCalledExported).
 	CalledExported []string
+	// Through is each declared function of the package, kept or not, whose body or a function of
+	// the module it hands a parameter to can change what that parameter reaches, hands it to a
+	// call outside the module, or returns it (ThroughFunc), sorted by name; any other declared
+	// function does none of these with any parameter (recordThrough).
+	Through []ThroughFunc
 }
 
 // Sentinel is a package-level error variable, Strings[Var] "<path>.<name>", and where its
@@ -688,6 +693,54 @@ type ParameterUse struct {
 // it the parameter.
 type Hand struct {
 	Call, Arg int
+}
+
+// ThroughFunc is a declared function of the package, by Function.Name, and each of its
+// parameters what its body does with what it reaches (Package.Through).
+type ThroughFunc struct {
+	Name   string
+	Params []ThroughParam
+}
+
+// ThroughParam is a parameter of a ThroughFunc, by its index, -1 for the receiver, of a type a
+// copy of which shares memory with the caller's value (SharesMemory), and what the body, its
+// function literals' included, and each function of the module it hands the parameter to do with
+// the memory the caller's value reaches below the copy (ReadThrough, ThroughRead.Depths). Writes
+// is set where one of them writes that memory, stores what reaches it where no variable of the
+// body holds it (a package-level variable, a channel, a method value, a literal's result), or
+// hands it to a call of a func value, of a function the module declares with no body or of a type
+// parameter's method, or to a call outside the module that is handed a func value besides; At is
+// the first such place in the package, and Depth the deepest below the value the caller hands it
+// that such a write can reach (1 for the value's own pointee; unbounded past what the read can
+// count). Opens is each call it is handed to whose code the summary does not read (ThroughOpen).
+// Returns is set where a result of the function can hold what the parameter reaches.
+type ThroughParam struct {
+	Param   int
+	Writes  bool
+	At      Pos
+	Depth   int
+	Opens   []ThroughOpen
+	Returns bool
+}
+
+// ThroughOpen is a call whose code the summary does not read that a ThroughParam's parameter is
+// handed to: Callee, Strings[Callee], a function or a method outside the module by TextName, or a
+// method of an interface by "<interface>.<method>", the interface being Strings[Interface-1]
+// ("<path>.<name>", "error"), and Interface 0 for none; Param, the parameter of the callee's
+// signature it is handed at, -1 for the receiver. Depth is how far below the value handed there
+// the memory lies that the parameter's caller hands, 1 being the pointee of that caller's value,
+// and Bound how far below the value handed there its type lets a write reach. Own, Strings[m]
+// for each m, is each method of the module, by TextName, of a type the handed value can hold,
+// which the callee can run on it, and Others each such method of a type another operand of the
+// call can hold, which the callee can hand it to; each leaves out a method whose own record is
+// empty. OwnDynamic and OthersDynamic are set where such a value can hold a value whose type the
+// summary cannot tell: an interface's or a type parameter's, or one a method hands back as an
+// interface.
+type ThroughOpen struct {
+	Callee, Interface         int
+	Param, Depth, Bound       int
+	Own, Others               []int
+	OwnDynamic, OthersDynamic bool
 }
 
 // ValueUse is how a body uses a func value it makes, itself or through a local it gives the value
