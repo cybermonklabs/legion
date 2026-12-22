@@ -18,9 +18,11 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -284,6 +286,32 @@ func TestAFrameLargerThanOneNotificationReachesAViewerOnTheOtherProcessWhole(t *
 	}
 	if data := viewer.agentFrame(t, "agent", "frame"); data != string(want) {
 		t.Fatalf("the other process's viewer read %d bytes, want the %d-byte frame whole", len(data), len(want))
+	}
+}
+
+// A browser row's stop can reach either process, so an answer set through one must be the answer
+// on both.
+func TestAStopAnswerSetThroughOneProcessIsTheAnswerOnTheOther(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{testHooks: true, agentStream: agentstream.NewMemory(), envoyURL: withdrawalListenerURL(t)})
+	other := secondHookProcess(t, database).Config.Handler
+	message := sendWithdrawalMessage(t, handler, "", interruptTestSession)
+
+	setStopAnswer(t, handler, `{"v":1,"outcome":"stopped","withdrawn":["`+message.ID+`"]}`)
+	expectInterrupt(t, stopAsThePage(t, other, "turn"), "turn", agentstream.Stopped, []string{message.ID}, "")
+	want := model.MessageWithdrawnEventPayload{MessageID: message.ID, Attempt: 1, SessionID: interruptTestSession, Target: "session:" + interruptTestSession, TurnID: "turn"}
+	if events := withdrawalEvents(t, database); len(events) != 1 || events[0].Payload != want {
+		t.Fatalf("withdrawal events = %+v, want one %+v recorded by the other process's stop", events, want)
+	}
+
+	setStopAnswer(t, other, "")
+	for _, process := range []struct {
+		name    string
+		handler http.Handler
+	}{{"this process", handler}, {"the other process", other}} {
+		t.Run(process.name, func(t *testing.T) {
+			expectStopRefusal(t, stopAsThePage(t, process.handler, "gone"), apicode.AgentNoAnswer, "no session is listening")
+		})
 	}
 }
 
