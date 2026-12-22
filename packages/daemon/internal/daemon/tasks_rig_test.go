@@ -1454,6 +1454,12 @@ func (r *tasksRig) retroOf(c *stepClaimant, step taskStep) {
 // mergeOf is the merge of the pull request of step's task, the task that merges: GitHub merges it
 // into main, closes it, and Envoy relays its merge; the issue then reaches done.
 func (r *tasksRig) mergeOf(step taskStep) {
+	r.publishTaskMerge(step)
+	r.waitPhase(phase.Done)
+	r.done = true
+}
+
+func (r *tasksRig) publishTaskMerge(step taskStep) (int, string) {
 	t := r.t
 	t.Helper()
 	number := r.openPullOf(step.branch)
@@ -1470,17 +1476,14 @@ func (r *tasksRig) mergeOf(step taskStep) {
 	r.githubMu.Lock()
 	r.merged[number] = merge.SHA
 	r.githubMu.Unlock()
-	payload, err := json.Marshal(map[string]string{
-		"action": "closed", "kind": "pr", "repo": liveRepo, "number": strconv.Itoa(number), "merged": "true",
-		"merge_commit_sha": merge.SHA, "head_sha": head, "base_ref": "main", "head_ref": step.branch, "head_repo": liveRepo,
-		"updated_at": time.Now().UTC().Format(time.RFC3339),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	r.publish(fmt.Sprintf("%s.pr.%d", intake.GitHubRepositoryPrefix(r.issueRepo()), number), "github", fmt.Sprintf("pr-%d-merged", number), string(payload))
-	r.waitPhase(phase.Done)
-	r.done = true
+	at := time.Now().UTC()
+	event := fmt.Sprintf("pr-%d-merged", number)
+	publishRigPull(&r.liveProof, rigGitHubPull{
+		number: number, repository: liveRepo, branch: step.branch, head: head, base: "main",
+		merged: true, merge: merge.SHA, mergedAt: at, updatedAt: at,
+	}, r.key+": "+step.task, "Dispatch: "+r.key, "closed", event)
+	r.waitProcessed(event)
+	return number, merge.SHA
 }
 
 // diagnose is what the rig saw, for a failure: the tasks as the store holds them, the order the
