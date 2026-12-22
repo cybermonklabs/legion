@@ -73,6 +73,8 @@ func sightWalkWant(route apiRoute, login string, hiddenPrivate bool) (refused bo
 // of the gate, and a read's handler runs once, handed HIDDEN's value. A write behind the gate may
 // be refused by its own decoder or keyed layer for the probe body, so a write it passes is held to
 // meeting no refusal of the gate. Each pass's count is held to the rows the server mounts.
+// The snapshot routes run their shared sight check before the counter. The mounted walk
+// (TestTheMountedServerHoldsAHiddenViewerOnEveryRow) checks that the real handlers call it.
 func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 	t.Parallel()
 	fixture := newSightFixture(t)
@@ -98,6 +100,17 @@ func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 					runs, handed, marked := 0, "", false
 					probed := route
 					probed.Handler = func(w http.ResponseWriter, r *http.Request) {
+						if snapshotsHoldSight(name) {
+							served := fixture.rig.served
+							caller, _, err := served.optionalActor(r)
+							if err == nil {
+								_, err = snapshotSightViewer(r.Context(), served.deps.Store.Pool, caller)
+							}
+							if err != nil {
+								served.writeHandlerError(w, r, err)
+								return
+							}
+						}
 						runs++
 						if addressed {
 							handed = r.PathValue(row.value)
