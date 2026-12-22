@@ -1,7 +1,7 @@
 diff --git a/packages/daemon/internal/supervise/machine.go b/packages/daemon/internal/supervise/machine.go
 --- a/packages/daemon/internal/supervise/machine.go
 +++ b/packages/daemon/internal/supervise/machine.go
-@@ -4596,6 +4596,10 @@
+@@ -4732,6 +4732,10 @@ func (m *Machine) launchAfter(ctx context.Context, charged, exempt, requested bo
  func (m *Machine) launchGated(ctx context.Context, charged, exempt, requested bool, place *wakepace.Place, cause string,
  	gate func(context.Context) (bool, error)) error {
  	again := func(ctx context.Context) error { return m.launchGated(ctx, charged, exempt, false, nil, cause, gate) }
@@ -10,9 +10,9 @@ diff --git a/packages/daemon/internal/supervise/machine.go b/packages/daemon/int
 +		return m.ended(ctx, deadEnd, stopSent)
 +	}
  	if err := m.checkLaunch(ctx); err != nil {
- 		return m.relaunchRefused(ctx, m.pluginRelaunch.waitsUnder(), again, err)
+ 		return m.relaunchRefused(ctx, again, err)
  	}
-@@ -6143,6 +6147,10 @@
+@@ -6282,6 +6286,10 @@ func (m *Machine) died(ctx context.Context, observation runtime.Observation) err
  	if err := m.interrupted(ctx, "the process died in the task's turn", observation.OutOfMemory); err != nil {
  		return err
  	}

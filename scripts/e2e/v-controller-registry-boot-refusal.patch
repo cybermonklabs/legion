@@ -1,7 +1,7 @@
 diff --git a/packages/daemon/internal/workflow/resume.go b/packages/daemon/internal/workflow/resume.go
 --- a/packages/daemon/internal/workflow/resume.go
 +++ b/packages/daemon/internal/workflow/resume.go
-@@ -19,6 +19,33 @@
+@@ -19,6 +19,33 @@ import (
  	"github.com/sjawhar/legion/daemon/internal/supervise"
  )
  
@@ -35,10 +35,7 @@ diff --git a/packages/daemon/internal/workflow/resume.go b/packages/daemon/inter
  // booted is the daemon's boot (intake.DaemonBooted). It does three things, in this order.
  //
  // First, the upgrade's sweep (sweepMerged): an issue of this project that awaits its merge on a
-@@ -70,9 +97,12 @@
- // pull requests, claims and queued starts the read takes beside the issues, so the read answers
- // what it would answer after the repair.
- func (e *Engine) booted(ctx context.Context, tx pgx.Tx, fact intake.DaemonBooted) (intake.Result, error) {
+@@ -72,6 +99,9 @@ func (e *Engine) booted(ctx context.Context, tx pgx.Tx, fact intake.DaemonBooted
  	if err := e.takeBootLinks(ctx, tx, fact); err != nil {
  		return intake.Result{}, err
  	}
