@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
@@ -10,7 +10,10 @@ type HookInput = {
   tool_use_id: string;
   tool_input: ToolInput;
   legion_tools?: string[];
+  legion_tool_env?: Record<string, string>;
+  legion_tool_scripts?: HeldScript[];
 };
+type HeldScript = { pid: number; exe: string; cwd: string; path: string; dev: string; ino: string };
 type Call = { toolName: string; input: ToolInput };
 type GuardDecision = { block?: boolean; reason?: string } | undefined;
 type GuardHandler = (
@@ -57,6 +60,23 @@ function editTargets(_tool: string, input: ToolInput): string[] {
     const header = PATCH_HEADERS.find((candidate) => line.startsWith(candidate));
     return header === undefined ? [] : [line.slice(header.length).trim()];
   });
+}
+
+function toolScriptRefusal(hook: HookInput, call: Call): string | undefined {
+  const held = hook.legion_tool_scripts;
+  if (!Array.isArray(held)) throw new Error("the executor did not supply a tool script snapshot");
+  if (held.length === 0) return undefined;
+  for (const target of editTargets(call.toolName, call.input)) {
+    const file = statSync(resolve(hook.cwd, target), { bigint: true, throwIfNoEntry: false });
+    if (!file) continue;
+    const dev = String(file.dev);
+    const ino = String(file.ino);
+    const script = held.find((entry) => entry.dev === dev && entry.ino === ino);
+    if (script) {
+      return `Running-script guard: ${script.path} is being run by pid ${script.pid} (${script.exe}). Wait for it to finish before editing it.`;
+    }
+  }
+  return undefined;
 }
 
 function virtualModule(name: string, exports: Record<string, unknown>) {
@@ -131,7 +151,8 @@ async function runGuard(
   switch (guard) {
     case "path-guard": {
       const { createPathGuard } = await import(join(guards, "path-guard-core.ts"));
-      createPathGuard({ ...process.env, SCHED_ALLOW_WRITE: allowWrite }, editTargets, hook.cwd)(pi);
+      const env = hook.legion_tool_env ?? process.env;
+      createPathGuard({ ...env, SCHED_ALLOW_WRITE: allowWrite }, editTargets, hook.cwd)(pi);
       return fire();
     }
     case "running-script-guard": {
@@ -144,6 +165,8 @@ async function runGuard(
         }),
       });
       const { createRunningScriptGuard } = await import(join(guards, "running-script-guard.ts"));
+      const refusal = toolScriptRefusal(hook, call);
+      if (refusal !== undefined) return refusal;
       const stateDir = mkdtempSync(join(tmpdir(), "legion-running-script-"));
       try {
         createRunningScriptGuard({ stateDir, passIntervalMs: 2000, passWaitMs: 0 })(pi);

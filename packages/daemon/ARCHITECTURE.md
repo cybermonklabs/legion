@@ -175,6 +175,9 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 
 - Never give a test or a migration the database `OMP_SESSION_SQL_DSN_FILE` names: it is the live sessions database every pod shares.
 
+- Harness hooks receive a workspace tool's explicit launch variables as `legion_tool_env` on standard input, for path expansion. These values never change the hook's own process environment.
+- An executor-side `PreToolUse` command hook can request `legionToolProcesses: true` for its `legion_tool_scripts` input. Only the fixed read-only inspection process uses the tool user's filesystem credentials. The hook and the inspection process keep the executor's real and effective user, so a tool cannot signal them or forge the inspection result by tracing them. A failed probe refuses the call.
+
 ### Credentials, the controller and prompts
 
 - The daemon serves a repository only where both role Apps are installed.

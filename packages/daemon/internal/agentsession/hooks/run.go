@@ -26,6 +26,8 @@ type Output struct {
 	// Stderr.
 	TimedOut, StartFailed bool
 	Duration              time.Duration
+	// InputSHA256 is set when the executor augments the driver's hook input.
+	InputSHA256 string `json:"input_sha256,omitempty"`
 }
 
 // Env is what a hook's environment says about where it runs: Claude Code's and Codex's variables

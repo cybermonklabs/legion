@@ -2,16 +2,20 @@ package executor
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/hooks"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const hookCredentialHelper = "LEGION_TEST_HOOK_CREDENTIAL_HELPER"
@@ -120,4 +124,94 @@ func TestHookEpochAndAuthentication(t *testing.T) {
 	if _, err := os.Stat(r.file("hook-ran")); err != nil {
 		t.Fatalf("the authorized hook did not write its marker: %v", err)
 	}
+}
+
+func TestHeldScriptsHookInput(t *testing.T) {
+	const input = `{"tool_input":{"command":"a > b && c < d"}}`
+	t.Run("literal_command", func(t *testing.T) {
+		out, err := new(Executor).withHeldScripts(t.Context(), []byte(input))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Contains(out, []byte(`"command":"a > b && c < d"`)) {
+			t.Fatalf("hook input escaped the command: %s", out)
+		}
+	})
+	t.Run("readable_shell_beside_nondumpable_process", func(t *testing.T) {
+		if os.Getuid() == 0 {
+			t.Skip("covers inspection without root or CAP_SYS_PTRACE")
+		}
+		work := t.TempDir()
+		const name = "victim<&>.sh"
+		script := filepath.Join(work, name)
+		if err := os.WriteFile(script, []byte("printf ready > shell-ready\nread -r _ < gate\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		gate := filepath.Join(work, "gate")
+		if err := syscall.Mkfifo(gate, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		ctx := testwait.Context(t)
+		shell := exec.CommandContext(ctx, "bash", script)
+		shell.Dir = work
+		if err := shell.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = shell.Process.Kill(); _ = shell.Wait() })
+		self, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		ready := filepath.Join(work, "nondumpable-ready")
+		other := exec.CommandContext(ctx, self)
+		other.Env = append(os.Environ(), "LEGION_TEST_NONDUMPABLE_READY="+ready)
+		stdin, err := other.StdinPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := other.Start(); err != nil {
+			_ = stdin.Close()
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = stdin.Close(); _ = other.Wait() })
+		testwait.Eventually(t, "both probe subjects to start", func() bool {
+			data, _ := os.ReadFile(filepath.Join(work, "shell-ready"))
+			_, err := os.Stat(ready)
+			return string(data) == "ready" && err == nil
+		})
+		if _, err := os.Readlink(filepath.Join("/proc", strconv.Itoa(other.Process.Pid), "exe")); !errors.Is(err, os.ErrPermission) {
+			t.Fatalf("nondumpable control's executable was not permission-denied: %v", err)
+		}
+
+		e := &Executor{cfg: Config{User: &toolwrap.Identity{UID: uint32(os.Getuid()), GID: uint32(os.Getgid())}, Toolwrap: toolwrapBin}}
+		out, err := e.withHeldScripts(ctx, []byte(input))
+		if err != nil {
+			t.Fatalf("inspect a readable shell beside a nondumpable process: %v", err)
+		}
+		if !bytes.Contains(out, []byte(name)) {
+			t.Fatalf("hook input escaped or omitted the held script path: %s", out)
+		}
+		var decoded struct {
+			Scripts []struct {
+				PID int
+				Dev string
+				Ino string
+			} `json:"legion_tool_scripts"`
+		}
+		if err := json.Unmarshal(out, &decoded); err != nil {
+			t.Fatal(err)
+		}
+		st, err := os.Stat(script)
+		if err != nil {
+			t.Fatal(err)
+		}
+		inode := st.Sys().(*syscall.Stat_t)
+		for _, held := range decoded.Scripts {
+			if held.PID == shell.Process.Pid && held.Dev == strconv.FormatUint(uint64(inode.Dev), 10) &&
+				held.Ino == strconv.FormatUint(inode.Ino, 10) {
+				return
+			}
+		}
+		t.Fatalf("probe omitted the live shell %d and its script inode: %s", shell.Process.Pid, out)
+	})
 }

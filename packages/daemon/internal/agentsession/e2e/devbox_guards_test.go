@@ -6,7 +6,9 @@ import (
 	"maps"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -16,6 +18,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/hooks"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -55,6 +58,42 @@ func TestDevboxGuards(t *testing.T) {
 				t.Fatalf("outside file exists or stat failed: %s: %v", patched, err)
 			}
 			checkGuardFile(t, filepath.Join(r.workDir, "inside"), "inside")
+		})
+
+		t.Run("session_env", func(t *testing.T) {
+			for _, placement := range []string{"executor", "driver"} {
+				t.Run(placement, func(t *testing.T) {
+					outside := t.TempDir()
+					r := newGuardScenarioRig(t, m,
+						guardCall("bash", "command", `echo outside > "$OUT/f"`),
+						guardCall("bash", "command", `echo inside > "$IN/f"`))
+					adapter, err := filepath.Abs("testdata/devbox-guards/bin/omp-guard.ts")
+					if err != nil {
+						t.Fatal(err)
+					}
+					cmd := hookCommand{Type: "command", Command: "bun", Placement: placement, Args: []string{
+						adapter, "--guards", guards, "path-guard", "--allow-write", "${CLAUDE_PROJECT_DIR}",
+					}}
+					r.hookConfig(hookGroups{"PreToolUse": {{"Bash", []hookCommand{cmd}}}}, "")
+					r.startAll()
+					c := r.dial()
+					sid, err := r.log.Create(r.ctx, event.Person("e2e-owner@example.com"), sessionlog.SessionSpec{
+						Agent: "worker", Workspace: &event.WorkspaceRef{ExecutorID: executorID, Dir: r.workDir},
+						Env: map[string]string{"OUT": outside, "IN": r.workDir, "PATH": "/usr/bin:/bin"},
+					})
+					if err != nil {
+						t.Fatal(err)
+					}
+					r.sessions = append(r.sessions, sid)
+					runGuardPrompt(t, c, sid)
+					file := filepath.Join(outside, "f")
+					if _, err := os.Stat(file); !os.IsNotExist(err) {
+						t.Fatalf("session variable allowed an outside write to %s: %v", file, err)
+					}
+					checkGuardCalls(t, r, sid, "SCHED_ALLOW_WRITE", "")
+					checkGuardFile(t, filepath.Join(r.workDir, "f"), "inside\n")
+				})
+			}
 		})
 
 		t.Run("bash_gate", func(t *testing.T) {
@@ -142,6 +181,109 @@ func TestDevboxGuards(t *testing.T) {
 			checkGuardFile(t, script, strings.NewReplacer("# original", "# edited", "# patch me", "# patched").Replace(original))
 		})
 
+		t.Run("running_script_tool_user", func(t *testing.T) {
+			if os.Geteuid() != 0 {
+				t.Skip("separate tool user needs a root test process")
+			}
+			toolUser, err := user.Lookup("nobody")
+			if err != nil {
+				t.Fatal(err)
+			}
+			const hold = "run victim through the tool"
+			const original = "#!/bin/bash\nexec 3<go.fifo\nprintf '%s %s\\n' \"$(id -u)\" \"$$\" > ready\nread -r _ <&3\n# original\n"
+			r := guardRig(t, m, map[string]any{
+				"rules": []map[string]any{{"name": "hold-victim", "match": hold, "steps": guardSteps(
+					guardCall("bash", "command", "exec bash victim.sh"))}},
+				"default": guardSteps(guardCall("edit", "path", "victim.sh", "old_string", "# original", "new_string", "# edited")),
+			})
+			r.toolUser = toolUser.Username
+			adapter, err := filepath.Abs("testdata/devbox-guards/bin/omp-guard.ts")
+			if err != nil {
+				t.Fatal(err)
+			}
+			// The victim only needs Bash to start; this case exercises the Edit guard.
+			cmd := hookCommand{Type: "command", Command: "bun", ToolProcesses: true,
+				Args: []string{adapter, "--guards", guards, "running-script-guard"}}
+			r.hookConfig(hookGroups{"PreToolUse": {{"Edit", []hookCommand{cmd}}}}, "")
+			for _, dir := range []string{filepath.Dir(r.dir), r.dir} {
+				if err := os.Chmod(dir, 0o711); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Chmod(r.workDir, 0o777); err != nil {
+				t.Fatal(err)
+			}
+			script := r.file("work/victim.sh", original)
+			if err := os.Chmod(script, 0o666); err != nil {
+				t.Fatal(err)
+			}
+			fifo := filepath.Join(r.workDir, "go.fifo")
+			if err := syscall.Mkfifo(fifo, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			gate, err := os.OpenFile(fifo, os.O_RDWR, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			released := false
+			defer func() {
+				// Keep the writer open until Bash receives the release, even when an assertion fails.
+				if !released {
+					_, _ = gate.WriteString("go\n")
+				}
+				_ = gate.Close()
+			}()
+			r.startAll()
+			c := r.dial()
+			victim, sid := r.session(c), r.session(c)
+			pending := c.prompt(victim, hold, "")
+			var pid int
+			testwait.Eventually(t, "the tool user's shell to hold victim.sh", func() bool {
+				select {
+				case <-pending.done:
+					t.Fatal("the victim tool turn ended before opening its script")
+				default:
+				}
+				data, _ := os.ReadFile(filepath.Join(r.workDir, "ready"))
+				parts := strings.Fields(string(data))
+				if len(parts) != 2 || !bytes.HasSuffix(data, []byte("\n")) {
+					return false
+				}
+				if parts[0] != toolUser.Uid {
+					t.Fatalf("victim UID is %s, want tool UID %s", parts[0], toolUser.Uid)
+				}
+				pid, err = strconv.Atoi(parts[1])
+				if err != nil || pid <= 0 {
+					t.Fatalf("invalid victim PID: %q", parts[1])
+				}
+				return true
+			})
+			runGuardPrompt(t, c, sid)
+			running := fmt.Sprintf("is being run by pid %d (", pid)
+			if os.Getenv("LEGION_TEST_SCRIPT_PROBE_FAILS") == "1" {
+				checkGuardCalls(t, r, sid, "inspect tool scripts:")
+				checkGuardFile(t, script, original)
+				return
+			}
+			checkGuardCalls(t, r, sid, running)
+			checkGuardFile(t, script, original)
+			if _, err := gate.WriteString("go\n"); err != nil {
+				t.Fatal(err)
+			}
+			released = true
+			pending.wait(t, time.Minute)
+			results := ofKind(r.events(victim), event.KindToolResult)
+			if len(results) != 1 {
+				t.Fatalf("victim tool returned %d results, want one", len(results))
+			}
+			if result := decode[event.ToolResult](t, results[0]); result.Status != event.StatusOK {
+				t.Fatalf("victim tool did not exit cleanly: %s %q", result.Status, resultText(result))
+			}
+			runGuardPrompt(t, c, sid)
+			checkGuardCalls(t, r, sid, running, "")
+			checkGuardFile(t, script, strings.Replace(original, "# original", "# edited", 1))
+		})
+
 		t.Run("fails_closed", func(t *testing.T) {
 			t.Run("missing_guards", func(t *testing.T) {
 				r, c, sid := bootDevboxGuards(t, m, t.TempDir(), nil, nil,
@@ -201,19 +343,28 @@ func guardCall(name string, pairs ...string) devboxCall {
 	return devboxCall{Name: name, Input: input}
 }
 
-func bootDevboxGuards(t *testing.T, m mode, guards string, options, tools []string, calls ...devboxCall) (*rig, *client, uuid.UUID) {
-	t.Helper()
-	type step struct {
-		Calls []devboxCall `json:"calls,omitempty"`
-		Text  string       `json:"text,omitempty"`
-	}
-	var steps []step
+type guardStep struct {
+	Calls []devboxCall `json:"calls,omitempty"`
+	Text  string       `json:"text,omitempty"`
+}
+
+func guardSteps(calls ...devboxCall) []guardStep {
+	var steps []guardStep
 	for _, call := range calls {
-		steps = append(steps, step{Calls: []devboxCall{call}})
+		steps = append(steps, guardStep{Calls: []devboxCall{call}})
 	}
-	steps = append(steps, step{Text: "guard turn finished"})
+	return append(steps, guardStep{Text: "guard turn finished"})
+}
+
+func newGuardScenarioRig(t *testing.T, m mode, calls ...devboxCall) *rig {
+	t.Helper()
+	return guardRig(t, m, map[string][]guardStep{"default": guardSteps(calls...)})
+}
+
+func guardRig(t *testing.T, m mode, definition any) *rig {
+	t.Helper()
 	scenario := filepath.Join(t.TempDir(), "scenario.json")
-	if err := os.WriteFile(scenario, []byte(hookJSON(t, map[string][]step{"default": steps})), 0o600); err != nil {
+	if err := os.WriteFile(scenario, []byte(hookJSON(t, definition)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	dataDir, err := filepath.Abs("testdata")
@@ -224,10 +375,24 @@ func bootDevboxGuards(t *testing.T, m mode, guards string, options, tools []stri
 	if err != nil {
 		t.Fatal(err)
 	}
+	return newRigWithScenario(t, m, scenario)
+}
+
+func bootDevboxGuards(t *testing.T, m mode, guards string, options, tools []string, calls ...devboxCall) (*rig, *client, uuid.UUID) {
+	t.Helper()
+	r := newGuardScenarioRig(t, m, calls...)
+	configureDevboxGuards(t, r, guards, options, tools)
+	r.startAll()
+	c := r.dial()
+	return r, c, r.session(c)
+}
+
+func configureDevboxGuards(t *testing.T, r *rig, guards string, options, tools []string) {
+	t.Helper()
 	bundle := t.TempDir()
 	const fixture = "devbox-guards"
 	for _, name := range []string{".claude-plugin/plugin.json", "bin/omp-guard.ts", "hooks/hooks.json"} {
-		data, err := os.ReadFile(filepath.Join(dataDir, fixture, name))
+		data, err := os.ReadFile(filepath.Join("testdata", fixture, name))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -247,14 +412,10 @@ func bootDevboxGuards(t *testing.T, m mode, guards string, options, tools []stri
 			t.Fatal(err)
 		}
 	}
-	r := newRigWithScenario(t, m, scenario)
 	r.driverArgs = []string{"--config", r.file("devbox.yaml", "harness:\n  extensions:\n    bundles: "+hookJSON(t, []string{bundle})+"\n")}
 	if tools != nil {
 		r.file("agents/worker.md", "---\nname: worker\ndescription: The end-to-end tests' agent.\nmodel: mock/mock-model\ntools: "+hookJSON(t, tools)+"\n---\nYou are the harness's end-to-end test agent. Do what the mock model's scenario says.\n")
 	}
-	r.startAll()
-	c := r.dial()
-	return r, c, r.session(c)
 }
 
 func runGuardPrompt(t *testing.T, c *client, sid uuid.UUID) {
@@ -271,7 +432,8 @@ func checkGuardCalls(t *testing.T, r *rig, sid uuid.UUID, reasons ...string) {
 	evs := r.events(sid)
 	planned := ofKind(evs, event.KindToolPlanned)
 	replies := ofKind(evs, event.KindModelReply)
-	requests := r.model.requests(t)
+	// The separate-user case runs the FIFO victim on a different session and model rule.
+	requests := r.model.forRule(t, "default")
 	if len(planned) != len(reasons) || len(replies) != len(requests) {
 		t.Fatalf("got %d planned calls, %d model replies and %d requests; want %d calls and one reply per request", len(planned), len(replies), len(requests), len(reasons))
 	}

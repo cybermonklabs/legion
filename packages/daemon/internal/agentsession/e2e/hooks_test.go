@@ -25,10 +25,11 @@ import (
 )
 
 type hookCommand struct {
-	Type      string   `json:"type"`
-	Command   string   `json:"command"`
-	Args      []string `json:"args,omitempty"`
-	Placement string   `json:"legionPlacement,omitempty"`
+	Type          string   `json:"type"`
+	Command       string   `json:"command"`
+	Args          []string `json:"args,omitempty"`
+	Placement     string   `json:"legionPlacement,omitempty"`
+	ToolProcesses bool     `json:"legionToolProcesses,omitempty"`
 }
 
 type hookGroup struct {
