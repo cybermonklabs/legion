@@ -228,6 +228,11 @@ func (r *outbox) mergeRead(ctx context.Context, row record.OutboxRow, payload re
 	}
 	r.mergeReads.spend(now)
 	sending, cancel := context.WithTimeout(ctx, mergeReadStageBound)
+	// The results stage is the one call of this read that Dispatch counts on the route a close read
+	// also calls, so an operator can tell the two apart in Dispatch's count of that route.
+	if request.stage == mergeStageResults {
+		r.log.Info("outbox merge read reads the issue's results", "row", row.ID, "issue", row.Issue)
+	}
 	answer, sendErr := reader.send(sending, payload.Issue, progress, request)
 	cancel()
 	slot.Release(ctx)

@@ -94,8 +94,9 @@ func (r *Runner[S, E, F]) factTurn(ctx context.Context) (func(), error) {
 // transaction of its own, and answers whether it applied it. It answers false, and applies nothing,
 // where an earlier run of the same row spent the key before its lease lapsed, and where the core
 // answers that p's obligation has ended (Core.PointEvent): the row then finishes with nothing done.
-// It refuses a point the runner's time has not reached (ErrPointNotYetDue); the outbox runs such a
-// row again on its backoff.
+// It refuses a point the runner's time has not reached (ErrPointNotYetDue), and a point of a
+// subject the core holds (HeldSubject, ErrPointHeld), which it steps nothing of until the hold
+// ends; the outbox runs such a row again on its backoff.
 func (r *Runner[S, E, F]) DeliverPoint(ctx context.Context, p Point) (bool, error) {
 	release, err := r.factTurn(ctx)
 	if err != nil {
@@ -120,6 +121,9 @@ func (r *Runner[S, E, F]) DeliverPoint(ctx context.Context, p Point) (bool, erro
 		result, err := r.apply(ctx, tx, p.Issue, "point:"+p.Project+":"+strconv.FormatInt(int64(p.ID), 10), event, h, now)
 		if err != nil {
 			return err
+		}
+		if result.Held != "" {
+			return fmt.Errorf("%w: %s", ErrPointHeld, result.Held)
 		}
 		delivered = !result.Repeat
 		return nil
@@ -158,7 +162,9 @@ func (r *Runner[S, E, F]) lock(ctx context.Context, tx pgx.Tx, subject string) (
 // once, at or above the subject's: a point's delivery applies at the time its due check read, so
 // a clock that steps back between the two applies no point below its due time. The subject's time
 // and minted id are recorded before the effects are carried, so a carrier's apply to the same
-// subject in tx mints after this apply's ids rather than over them.
+// subject in tx mints after this apply's ids rather than over them. A load that refuses a subject
+// the core holds (HeldSubject) steps, saves, carries and spends nothing: the apply settles its fact,
+// so what the load wrote of the hold stands, and answers the hold's words (Result.Held).
 func (r *Runner[S, E, F]) apply(ctx context.Context, tx pgx.Tx, subject, key string, e E, h held, now core.Time) (Result[F], error) {
 	name := r.core.Name()
 	var at core.Time
@@ -184,6 +190,12 @@ func (r *Runner[S, E, F]) apply(ctx context.Context, tx pgx.Tx, subject, key str
 	event, source := r.core.At(e, at)
 	ctx = r.core.OpenFact(ctx)
 	was, err := r.core.Load(ctx, tx, subject, e, Kept[F]{Now: h.now, Minted: h.minted, Effects: kept})
+	if holding := (*HeldSubject)(nil); errors.As(err, &holding) {
+		if err := r.core.SettleFact(ctx, tx); err != nil {
+			return Result[F]{}, fmt.Errorf("settle the apply of a held subject: %w", err)
+		}
+		return Result[F]{At: at, Held: holding.Words}, nil
+	}
 	if err != nil {
 		return Result[F]{}, fmt.Errorf("load the state: %w", err)
 	}

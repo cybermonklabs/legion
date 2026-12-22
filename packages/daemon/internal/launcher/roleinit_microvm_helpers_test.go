@@ -25,7 +25,7 @@ import (
 // (TestMicroVMRoleProbeHelper).
 
 // microVMStageReport runs the role stage of plan (TestMicroVMRoleStageHelper) as a microVM stage
-// (asMicroVMStage), with its layout on stageMountPoint and the case's beforeDeadline as the plan's
+// (asMicroVMStage), with its layout on stageMountPoint and the case's waitBound as the plan's
 // Deadline, and answers every `<who> <key>=<value>` line the stage and its roles' agents printed
 // (reported), with its whole output for a failure's message. It waits for the stage to end with no
 // bound of its own (reentry): the stage is the init of its PID namespace, so its end ends every
@@ -40,7 +40,7 @@ func microVMStageReport(t *testing.T, plan microVMPlan) (map[string]string, stri
 		t.Fatal(err)
 	}
 	plan.Mount = stageMountPoint(t)
-	plan.Deadline = time.Now().Add(beforeDeadline(t))
+	plan.Deadline = time.Now().Add(waitBound(t))
 	encoded, err := json.Marshal(plan)
 	if err != nil {
 		t.Fatal(err)

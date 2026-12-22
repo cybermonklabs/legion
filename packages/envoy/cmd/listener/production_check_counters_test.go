@@ -57,7 +57,7 @@ func TestEachProductionCheckCounterCountsItsPath(t *testing.T) {
 		}
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			r := newProductionCounterRig(t, nil)
+			r := newProductionCounterRig(t, setupPublishTestClientOn(t, counterFixtureURL(t, row.chunked)))
 			productionCounterSamples(t, r.met, true)
 			var orphan string
 			switch row.path {
