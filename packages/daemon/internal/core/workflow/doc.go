@@ -239,8 +239,8 @@
 //     and Serving, the run the claim serves; Entry, the entry the claim serves (0 none); Commit,
 //     Verdict, Summary; ReturnTo, the step a fail names to return to (0 none); FailedTasks; Body,
 //     the report; Record and Version, the record written; Session, the claim's session it was
-//     written under; GitHubUnread, the route could not read GitHub's pull request of the pass of
-//     a step of the type implementation, carried on the event and read by no rule; Rating and
+//     written under; GitHubUnread, whether the implementation route did not confirm the live
+//     pull request; the stored-head notice uses it to decide whether to offer a carry; Rating and
 //     Reason, the plan's rating (0 none); MustRate, whether
 //     the caller's plugin must rate; OwnClaim, whether Claim is the role's own claim of the issue
 //     (claim.NewToken); ClaimHolds, where Serving is 0 (the claim serves no run), what the claim

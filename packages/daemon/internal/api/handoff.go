@@ -600,15 +600,18 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		if proof, goesOn = s.readAttestation(w, r, position, req.Commit, role); !goesOn {
 			return
 		}
-		implementation := role == claim.RoleImplementer && stands == phase.Implementing && req.Report != ""
+		implementation := role == claim.RoleImplementer && stands == phase.Implementing
 		if stands == phase.Step && customStep && req.Verdict == "pass" && req.Report == "" &&
 			position.run.Ref.Place().TaskPlace() == position.at {
 			step, _ := record.StepOfPlace(position.steps, position.at)
 			implementation = step.Type == plan.TypeImplementation
 		}
-		if implementation && !position.lingers {
-			if goesOn, githubUnread = s.implementationPullRequest(w, r, position, req.Commit, eventID); !goesOn {
-				return
+		if implementation {
+			githubUnread = true
+			if !position.lingers && (customStep || req.Report != "") {
+				if goesOn, githubUnread = s.implementationPullRequest(w, r, position, req.Commit, eventID); !goesOn {
+					return
+				}
 			}
 		}
 	}
@@ -955,10 +958,9 @@ func staleCompletion(issue string, current, serving uint64, pending *supervise.D
 //   - unreadable (a repository the record cannot name, a failed token mint or a failed read,
 //     GitHub's rate limit among them): logged WARN, and the completion is applied as it was before
 //     this read, so GitHub's trouble never blocks it; the per-issue read records the pull request
-//     when it finds one. The fact says GitHub went unread (intake.HandoffComplete.GitHubUnread);
-//     the workflow core moves a task on only on its own pull request recorded open at the commit,
-//     or merged, whether GitHub was read or not, and a pull request event at the commit moves a
-//     held completion on.
+//     when it finds one. The fact records whether the route confirmed an open pull request at
+//     the reported commit. The workflow core always judges the move by the task's recorded pull
+//     request. It uses the flag only for the recovery advice.
 //
 // A completion the workflow refuses whatever GitHub shows reads nothing: the route calls this only
 // for one that is not already applied (eventID, its key, read with intake.Applied) and whose tree
@@ -1034,7 +1036,7 @@ func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Reques
 		// record holding the pull request open is one GitHub closed or merged since the daemon last
 		// heard, and the completion waits for whichever of the two the daemon records next.
 		if record.LetsImplementationMove(recorded) && recorded.State != record.PullRequestOpen {
-			return true, false
+			return true, true
 		}
 		var message string
 		if record.OnNextChange(*issue) && issue.Merge.Merged() {

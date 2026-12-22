@@ -533,6 +533,20 @@ func TestHandoffCompleteAsAPluginAt85SendsItWithReadyFalseIsApplied(t *testing.T
 	}
 }
 
+func TestAnImplementationCompletionMarksAnUnconfirmedPullRequest(t *testing.T) {
+	github := newHandoffGitHub(t)
+	h, facts := newHandoffHarness(t, github, nil, nil)
+	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
+	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
+	completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA}))
+	if calls := github.serves(); len(calls) != 0 {
+		t.Fatalf("the completion without its handoff report made GitHub reads: %v", calls)
+	}
+	if fact := lastCompletion(t, facts); !fact.GitHubUnread {
+		t.Fatalf("the route sent a completion without its handoff report as GitHub-confirmed: %+v", fact)
+	}
+}
+
 // A merger's READY from a plugin below contract 86 sends `ready: true`, which at 85 armed the
 // daemon's merge. No daemon at 86 or later merges, so accepting it would record a completion that
 // merges nothing: the call is refused with a code of its own, and nothing is recorded.

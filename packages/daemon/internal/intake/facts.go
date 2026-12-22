@@ -2099,14 +2099,9 @@ type HandoffComplete struct {
 	// round, the tester and the reviewer the head their report names, empty where a planner's, a
 	// tester's or a reviewer's report names none; and the commit retro and merging stand on.
 	Commit string
-	// GitHubUnread is whether the route could not read GitHub's open pull request on the branch of
-	// an implementer completing implementing, or of a step of the type implementation passing (api's
-	// implementationPullRequest: a repository the record cannot name, a failed token mint or a
-	// failed read), so that only the record says where that pull request stands. The workflow core
-	// carries it on its report and decides nothing by it: it moves the task on only on its own pull
-	// request the record holds open at Commit, or merged, and otherwise holds the completion,
-	// telling the architect where the record holds that pull request open at another head, since
-	// the record can be behind GitHub or ahead of the route's read of it.
+	// GitHubUnread means the implementation route did not confirm the open pull request at Commit.
+	// A missed read permits conditional carry advice in the held notice, not a move: only the
+	// task's recorded pull request can release the completion.
 	GitHubUnread bool
 	// HandoffRecord and HandoffVersion name the Dispatch handoff record the completion of a phase
 	// with a handoff ends with (phase.Handoff): the record the route wrote of Report, under
