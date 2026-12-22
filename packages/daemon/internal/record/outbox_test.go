@@ -195,9 +195,9 @@ func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 		ClaimRelease{},
 		ClaimRelease{Session: "ses-1"},
 		IssueBranch{Generation: 2},
-		// The merge's close of the other tasks' pull requests, and the close of the pull request of a
-		// task a later version removed (workflow's closeOtherTaskPullRequests and
-		// closeRemovedPullRequests).
+		// The merge's close of the other tasks' pull requests (workflow's closeOtherTaskPullRequests),
+		// and the close of a removed task's pull request and the removal of its working copy, which
+		// the workflow no longer queues and the outbox still runs.
 		TaskPullRequestsClose{Generation: 2, Numbers: []int{41, 43}, Comment: "Merged in #42."},
 		TaskPullRequestsClose{Generation: 3, Numbers: []int{44}, Comment: "Task c was removed from the plan."},
 		TaskCopyRemove{Task: "b", Branch: "legion/LEGION-208.b"},
@@ -593,16 +593,17 @@ func TestPersonHandoverPendingCountsOnlyMarkedStatusRows(t *testing.T) {
 // the outbox's own lanes (OutboxLanes): a lane added there with its kinds and not named here fails
 // both the count of lanes and the count of kinds.
 func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
-	every := []OutboxKind{OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindSupervise,
+	records := []OutboxKind{OutboxKindStepRecord, OutboxKindPlanRecord, OutboxKindAttestationRecord}
+	every := append(records, OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindSupervise,
 		OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindLingerClose, OutboxKindIssueSuspend, OutboxKindWorkspaceRemove, OutboxKindIssueBranch, OutboxKindTaskBranch, OutboxKindTaskPullRequestsClose, OutboxKindTaskCopyRemove,
 		OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRoleMessage, OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk,
 		OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindClaimRelease, OutboxKindDesignGatesPublish,
 		OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindDesignChanges, OutboxKindRoleHoldersPublish,
-		OutboxKindStepRecord, OutboxKindConflictConfirm, OutboxKindMergeForward, OutboxKindPlanRecord,
-		OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead,
+		OutboxKindConflictConfirm, OutboxKindMergeForward,
+		OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead, OutboxKindStackedCarryRead,
 		OutboxKindAgentMessage, OutboxKindCloseRead, OutboxKindCloseWaitPublish, OutboxKindMergeRead, OutboxKindForwardMergeRead,
 		OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot, OutboxKindRetroBound, OutboxKindWaitDue, OutboxKindCoreOutage,
-		OutboxKindCorePoint, OutboxKindGatewayClass}
+		OutboxKindCorePoint, OutboxKindGatewayClass)
 	oracle := []OutboxLane{LaneBoard, LaneClaim, LaneCorePoint, LaneDocuments, LaneGatewayClass, LaneLifecycle, LaneRecord, LaneRoleMessage, LaneState}
 	if got := OutboxLanes(); !reflect.DeepEqual(got, oracle) {
 		t.Errorf("OutboxLanes() = %v, want the lanes %v in name order", got, oracle)
@@ -624,6 +625,9 @@ func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
 	}
 	if len(lanes) != len(every) {
 		t.Errorf("the lanes list %d kinds, want the %d the outbox stores", len(lanes), len(every))
+	}
+	if got := LaneKinds(LaneRecord); !slices.Equal(got, records) {
+		t.Errorf("LaneKinds(%s) = %v, want %v", LaneRecord, got, records)
 	}
 	// A retro's bound ends a retro in order with the starts and stops of its issue, as a production
 	// check's rows do, so it runs on the lifecycle lane.
@@ -947,6 +951,8 @@ func TestNewOutboxRowRefusesInvalidPayloads(t *testing.T) {
 		{name: "a claim change naming no role", payload: stateChange("LEGION", "run", StateFieldChange{Field: StateFieldClaim, Old: json.RawMessage(`null`), New: json.RawMessage(`"launching"`)}), reason: `the role "", which is no role of a claim`},
 		{name: "a claim change of the controller", payload: stateChange("LEGION", "run", StateFieldChange{Field: StateFieldClaim, Role: claim.RoleController, Old: json.RawMessage(`null`), New: json.RawMessage(`"launching"`)}), reason: `the role "controller", which is no role of a claim`},
 		{name: "a phase change naming a role", payload: stateChange("LEGION", "run", StateFieldChange{Field: StateFieldPhase, Role: claim.RoleTester, Old: json.RawMessage(`null`), New: json.RawMessage(`"testing"`)}), reason: "only a claim change names one"},
+		{name: "a designGate change naming no step", payload: stateChange("LEGION", "run", StateFieldChange{Field: StateFieldDesignGate, Old: json.RawMessage(`null`), New: json.RawMessage(`"closed"`)}), reason: "names no step of the design gate"},
+		{name: "a phase change naming a step", payload: stateChange("LEGION", "run", StateFieldChange{Field: StateFieldPhase, Step: string(DesignStepSpec), Old: json.RawMessage(`null`), New: json.RawMessage(`"testing"`)}), reason: "only a designGate change names one"},
 		{name: "a change with no old value", payload: stateChange("LEGION", "run", StateFieldChange{Field: StateFieldTree, New: json.RawMessage(`"LEGION-200"`)}), reason: "write null as null"},
 		{name: "a change whose new value is no JSON", payload: stateChange("LEGION", "run", StateFieldChange{Field: StateFieldTree, Old: json.RawMessage(`null`), New: json.RawMessage(`LEGION-200`)}), reason: "write null as null"},
 		{name: "a state admission of no project", payload: StateAdmission{Run: "run", Admission: json.RawMessage(`{}`)}, reason: "which is no bare Dispatch project key"},
@@ -2434,6 +2440,41 @@ func TestAStepRecordPayloadHoldsItsAnswersToTheirRules(t *testing.T) {
 			must(t, err)
 			if _, err := DecodeOutboxPayload(OutboxRow{ID: 81, Kind: OutboxKindStepRecord, Payload: payload}); err == nil || !strings.Contains(err.Error(), tc.reason) {
 				t.Fatalf("DecodeOutboxPayload of the stored row = %v, want a refusal naming %q", err, tc.reason)
+			}
+		})
+	}
+}
+
+// SuperviseRequest.ClaimOf and UpdateAsk.ClaimOf share one reading of a row's claim: the named
+// claim when set, else the role's own token.
+func TestClaimOfReadsNamedClaimOrRolesOwnToken(t *testing.T) {
+	const (
+		issue = "LEGION-208"
+		keyed = claim.Token("legion-legion-legion-208-implementer-2")
+		own   = claim.Token("legion-legion-legion-208-implementer")
+	)
+	for _, tc := range []struct {
+		name  string
+		claim func() (claim.Token, error)
+		want  claim.Token
+	}{
+		{"supervise named", func() (claim.Token, error) {
+			return SuperviseRequest{Role: claim.RoleImplementer, Claim: keyed}.ClaimOf("legion", issue)
+		}, keyed},
+		{"supervise unnamed", func() (claim.Token, error) {
+			return SuperviseRequest{Role: claim.RoleImplementer}.ClaimOf("legion", issue)
+		}, own},
+		{"update_ask named", func() (claim.Token, error) {
+			return UpdateAsk{Role: claim.RoleImplementer, Claim: keyed}.ClaimOf("legion", issue)
+		}, keyed},
+		{"update_ask unnamed", func() (claim.Token, error) {
+			return UpdateAsk{Role: claim.RoleImplementer}.ClaimOf("legion", issue)
+		}, own},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := tc.claim()
+			if err != nil || got != tc.want {
+				t.Fatalf("ClaimOf = %q, %v; want %q", got, err, tc.want)
 			}
 		})
 	}

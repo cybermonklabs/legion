@@ -61,26 +61,23 @@ func TestDispatchExistingDatabaseInstanceRegistersNoInstanceOfItsOwn(t *testing.
 	}...), dispatchRegistrations(m))
 }
 
-// On an instance it does not make the component keeps every RandomPassword it always generated,
-// each registered as the default path registers it, a same step from that run to this one
-// (dispatchPlanBetween): under its name and parent, with its inputs, its provider, its options and
-// its dependencies. They are the database password, which DATABASE_URL carries and the login
-// dispatch of a promoted replica of the component's own instance holds, the signing key, the agent
-// token and the listener's token. A switch to existingDatabaseInstance therefore replaces none of
-// them.
-func TestDispatchExistingDatabaseInstanceKeepsEveryGeneratedPassword(t *testing.T) {
+// On an instance it does not make the component must keep the generated credentials, including
+// the database password that a promoted replica still accepts and the key that existing Web Push
+// subscriptions use.
+func TestDispatchExistingDatabaseInstanceKeepsGeneratedCredentials(t *testing.T) {
 	t.Parallel()
 	defaults, err := runDispatch(t, dispatchArgs(), true)
 	require.NoError(t, err)
 	m, err := runDispatch(t, existingDatabaseInstanceArgs(), true)
 	require.NoError(t, err)
 	same := map[dispatchResourceName]string{
-		{randomPasswordType, "example-dispatch-password"}:       stepSame,
-		{randomPasswordType, "example-dispatch-signing-key"}:    stepSame,
-		{randomPasswordType, "example-dispatch-agent-token"}:    stepSame,
-		{randomPasswordType, "example-dispatch-listener-token"}: stepSame,
+		{randomPasswordType, "example-dispatch-password"}:         stepSame,
+		{randomPasswordType, "example-dispatch-signing-key"}:      stepSame,
+		{randomPasswordType, "example-dispatch-agent-token"}:      stepSame,
+		{randomPasswordType, "example-dispatch-listener-token"}:   stepSame,
+		{dispatchVAPIDKeyType, "example-dispatch-push-vapid-key"}: stepSame,
 	}
-	require.Equal(t, len(same), countRegistrations(m, randomPasswordType), "the four passwords, and no other")
+	require.Equal(t, 4, countRegistrations(m, randomPasswordType), "the four passwords, and no other")
 	requireDispatchPlan(t, dispatchPlanBetween(t, defaults, m), same)
 }
 

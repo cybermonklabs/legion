@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 	"github.com/sjawhar/envoy/internal/redact"
@@ -190,6 +191,9 @@ var errBrokerTokensStarting = errors.New("the listener is still opening the stor
 type brokerTokens struct {
 	config   listenerBrokerConfig
 	verifier atomic.Pointer[ciphertoken.Verifier]
+	// logger is where the verifier logs (ciphertoken.Options.Logger): main sets the listener's
+	// own; nil, as newBrokerTokens leaves it, is slog.Default().
+	logger *slog.Logger
 }
 
 // newBrokerTokens is the credential config names, or nil when it names none.
@@ -306,6 +310,7 @@ func (b *brokerTokens) open(ctx context.Context, conn *nats.Conn, replicas int, 
 		// listener reached directly.
 		Address: listenerSourceAddress,
 		Now:     brokerTokenNow(),
+		Logger:  b.logger,
 	})
 	if err != nil {
 		return fmt.Errorf("%s: %w", EnvBrokerURL, err)
@@ -676,8 +681,9 @@ func brokerCaller(r *http.Request) (ciphertoken.Caller, bool) {
 // no more: make the clean stop of another session's registration (deleteSessionHandler), and send
 // its notices uncounted by the sender limit (senderLimit.take), since they have no sender. It also
 // takes something away: a daemon's publish gets no recipient count, and costs none
-// (publishHandler), since the daemon reads only the holder of its answer. Each route that reads it
-// says which of the three it is.
+// (publishHandler), since the daemon reads only the holder of its answer. And a daemon's publish
+// under its own session asks for receipts (daemonSendsAsItself). Each route that reads it says
+// which it is.
 func daemonCaller(r *http.Request) bool {
 	caller, proved := brokerCaller(r)
 	if !proved || !caller.LegionStatus || caller.ProjectScope != ciphertoken.ProjectScopeNamed || len(caller.Projects) != 1 {
@@ -685,6 +691,17 @@ func daemonCaller(r *http.Request) bool {
 	}
 	project := caller.Projects[0]
 	return project != "" && caller.Session == ciphertoken.LegionDaemonSessionPrefix+project
+}
+
+// daemonSendsAsItself reports whether r presented a Legion daemon's own broker token
+// (daemonCaller) and item names that daemon's session as its sender. Only such a publish to a
+// role asks for receipts (bus.Keep.Receipts): the daemon's notice core reads them to end a notice
+// its recipient took, and no other sender reads them, so no other sender's conversation is given
+// one. A sender that names a legion-daemon: session on another credential is not a daemon's, as
+// the broker gives no other credential such a session (daemonCaller).
+func daemonSendsAsItself(r *http.Request, item contracts.Envelope) bool {
+	caller, _ := brokerCaller(r)
+	return daemonCaller(r) && item.SourceSession == caller.Session
 }
 
 // sessionNotBound is the refusal a write that acts as session gets from the credential the

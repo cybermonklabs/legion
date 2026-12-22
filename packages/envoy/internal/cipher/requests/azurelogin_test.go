@@ -36,7 +36,7 @@ func TestAzureLoginReleasesNoProjectedTokenWithoutAConfiguredSecret(t *testing.T
 		Minters: map[string]Minter{policy.TypeAzureLogin: (secrets.AzureLogin{TokenFile: file}).Mint},
 	}
 	secret := set.Secrets["AZURE_LOGIN"]
-	value, _, err := machine.release(t.Context(), requestedSecret{name: secret.Name, source: secret.Source, decision: policy.Approval}, secret, false)
+	value, _, err := machine.release(t.Context(), requestedSecret{name: secret.Name, source: secret.Source, decision: policy.Approval}, secret, false, "")
 	if value.Value != "" || !errors.Is(err, ErrMintFailed) || secrets.MintErrorClass(err) != "refused" {
 		t.Fatalf("release returned class %s, value present %t; want refused mint and no token", secrets.MintErrorClass(err), value.Value != "")
 	}
@@ -100,7 +100,7 @@ func TestAzureLoginReleaseUsesThePolicySecretNameAndTier(t *testing.T) {
 				// As main wires it, beside the minter's SecretName.
 				AzureLoginSecret: "AZURE_LOGIN",
 			}
-			value, _, err := machine.release(t.Context(), granted, secret, false)
+			value, _, err := machine.release(t.Context(), granted, secret, false, "")
 			if row.allowed {
 				var got map[string]string
 				if err != nil || json.Unmarshal([]byte(value.Value), &got) != nil || got["federated_token"] != token {
@@ -158,7 +158,7 @@ func TestOnlyTheConfiguredAzureSecretNeedsAPersonsApproval(t *testing.T) {
 				}},
 				AzureLoginSecret: "AZURE_ADMIN",
 			}
-			value, _, err := machine.release(t.Context(), requestedSecret{name: secret.Name, source: secret.Source, decision: decision.Outcome}, secret, false)
+			value, _, err := machine.release(t.Context(), requestedSecret{name: secret.Name, source: secret.Source, decision: decision.Outcome}, secret, false, "")
 			if row.released {
 				if err != nil || value.Value != minted {
 					t.Fatalf("release of %s on decision %s = value %q, %v; want the minter's value", row.secret, row.decision, value.Value, err)

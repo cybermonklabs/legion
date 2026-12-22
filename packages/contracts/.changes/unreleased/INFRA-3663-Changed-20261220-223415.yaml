@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  `isGithubCIKindSubject(subject)` is replaced by `githubNamedOnlyKind(subject)`, which answers the
+  kind a GitHub subject is under that a session gets only by naming it, `ci` or `stream` (GitHub's
+  Event Streams events), or undefined; and `topicNamesGithubCIKind(topic)` by
+  `topicNamesGithubKind(topic, kind)`. `GITHUB_STREAM_KIND` and `GITHUB_KINDS_NAMED_ONLY` are added.
+time: 2026-12-20T22:34:15Z
+custom:
+  Issue: INFRA-3663

@@ -9,9 +9,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
-
-	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/testport"
 )
@@ -29,7 +26,9 @@ import (
 // Drop cuts every link the relay holds, as a pod's TCP connection dies under it: the client reads
 // EOF and reconnects through the relay, which accepts the new link as it accepted the first. A
 // request dropped and then cut is the order of one whose bytes reached the socket and died with it,
-// which nats.go fails at no cut.
+// which nats.go fails at no cut. Cut does the same and also refuses every link the client dials
+// until Restore, so no reconnect can come before the test lets the link back: a test then knows
+// that what it reads before Restore came before any reconnect.
 type UnansweredRelay struct {
 	subject  string
 	url      string
@@ -42,6 +41,8 @@ type UnansweredRelay struct {
 	to       string
 	// links holds both ends of every link the relay has joined, under mu, for Drop.
 	links []net.Conn
+	// cut, under mu, has the relay close every link it accepts at once (Cut, Restore).
+	cut bool
 	// pings counts the PINGs the client sent and the relay passed on, pongs the PONGs the server
 	// answered and the relay handed the client, both under mu; pingsAtDrop is pings when the last
 	// drop was made. The server answers PINGs in order, so on a link where every PING passed on got
@@ -221,36 +222,37 @@ func (r *UnansweredRelay) FlushedSinceDrop() bool {
 func (r *UnansweredRelay) Drop() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.dropLocked()
+}
+
+// Cut drops every link as Drop does and closes every link the relay accepts from then until
+// Restore, as a network that refuses the dial does: each of the client's reconnects fails, so its
+// connection stays down until the test lets it back.
+func (r *UnansweredRelay) Cut() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.cut = true
+	r.dropLocked()
+}
+
+// Restore ends a Cut: the relay joins the links it accepts to the server again.
+func (r *UnansweredRelay) Restore() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.cut = false
+}
+
+// dropLocked closes both ends of every link the relay holds. The caller holds r.mu.
+func (r *UnansweredRelay) dropLocked() {
 	for _, link := range r.links {
 		_ = link.Close()
 	}
 	r.links = nil
 }
 
-// DropAndWatchReconnect drops every link (Drop) and returns where the moment conn has reconnected
-// through the relay comes, so a row can read the answer of a call the drop cut off before it waits
-// for the reconnect, and still say when the reconnect came. The watch of conn ends with the test.
-func (r *UnansweredRelay) DropAndWatchReconnect(t testing.TB, conn *natsgo.Conn) <-chan time.Time {
-	before := conn.Stats().Reconnects
-	r.Drop()
-	ended := t.Context().Done()
-	reconnected := make(chan time.Time, 1)
-	go func() {
-		poll := time.NewTicker(time.Millisecond)
-		defer poll.Stop()
-		for conn.Stats().Reconnects == before {
-			select {
-			case <-ended:
-				return
-			case <-poll.C:
-			}
-		}
-		reconnected <- time.Now()
-	}()
-	return reconnected
-}
-
-// serve joins each connection the relay accepts to the server until the listener closes.
+// serve joins each connection the relay accepts to the server until the listener closes, and
+// closes one it accepts while it is cut (Cut). The cut is read with the link's join, under one
+// hold of mu, so a Cut either closes the link with the others or finds it refused.
 func (r *UnansweredRelay) serve(target string) {
 	for {
 		client, err := r.listener.Accept()
@@ -263,6 +265,12 @@ func (r *UnansweredRelay) serve(target string) {
 			continue
 		}
 		r.mu.Lock()
+		if r.cut {
+			r.mu.Unlock()
+			_ = client.Close()
+			_ = server.Close()
+			continue
+		}
 		r.links = append(r.links, client, server)
 		r.mu.Unlock()
 		go r.filter(server, client)

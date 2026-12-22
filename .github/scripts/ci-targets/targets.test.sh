@@ -1197,20 +1197,25 @@ class WorkThatRuns(unittest.TestCase):
         labels = ["//u:reached_test", "//u:unreached_test"]
         fixture = {label: {"kind": "sh_test"} for label in labels}
         rows = {labels[0]: {"uncached_seconds": 100}, labels[1]: {"uncached_seconds": 900}}
-        graph = Graph(graph=fixture, table={"targets": rows})
-        source = "tools/bazelci/runtimeinputs/identity.go"
-        path = graph.root / source
-        path.parent.mkdir(parents=True)
-        path.write_text("package runtimeinputs\n")
-        git("add", source, cwd=graph.root)
-        git("commit", "-q", "-m", "add runtime input source", cwd=graph.root)
-        graph.base = git("rev-parse", "HEAD", cwd=graph.root)
-        execution = json.loads(graph.execution.read_text())
-        execution["Files"].append(source)
-        graph.execution.write_text(json.dumps(execution))
-        graph.change(source, "var changed = true\n")
-        self.assertEqual(graph.select("pull_request", impacted=[labels[0]]).returncode, 0, graph.stderr)
-        self.assertEqual(sum(entry["expected_test_seconds"] for entry in graph.selection()["legs"]["test-arm64"].values()), 250)
+        for source, edit in (
+            ("tools/bazelci/runtimeinputs/identity.go", "var changed = true\n"),
+            (".github/scripts/dispatch-browser-runtime-inputs.sh",
+             "lines=${lines/LEGION_SERVICE_SETTINGS=/LEGION_SERVICE_SETTINGS=v2-}\n"),
+        ):
+            with self.subTest(source=source):
+                graph = Graph(graph=fixture, table={"targets": rows})
+                path = graph.root / source
+                path.parent.mkdir(parents=True, exist_ok=True)
+                # A new file: change() commits with -a, which takes a tracked file alone.
+                path.touch()
+                git("add", source, cwd=graph.root)
+                execution = json.loads(graph.execution.read_text())
+                execution["Files"].append(source)
+                graph.execution.write_text(json.dumps(execution))
+                graph.change(source, edit)
+                self.assertEqual(graph.select("pull_request", impacted=[labels[0]]).returncode, 0, graph.stderr)
+                self.assertEqual(
+                    sum(entry["expected_test_seconds"] for entry in graph.selection()["legs"]["test-arm64"].values()), 250)
 
     def test_reached_exclusive_tests_are_not_stacked_on_one_leg(self):
         # 250 s each and five 10 s tests are 550 s of work, one leg by work alone, but that leg

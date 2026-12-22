@@ -409,8 +409,9 @@ func TestTheServedInstallLandsTheCheckAndReplacesWhatWasThere(t *testing.T) {
 // under 002, and under 077, which a role's shell may run and under which a mkdir's mode would land
 // with no bit for group or other, though every role must read and run the check. The test sets the
 // process's umask, so it does not run beside another.
+//
+//nolint:paralleltest // syscall.Umask, which sets the mode mask of every file the process and its children make while it is set.
 func TestTheInstalledCheckHasNoGroupOrOtherWriteUnderAnyUmask(t *testing.T) {
-	// Not parallel: syscall.Umask, which sets the mode mask of every file the process and its children make while it is set.
 	const deeper = "revert-gate/fixtures/case.txt"
 	members := theCheck(answersItsHelp)
 	members[deeper] = leakguardtest.Member{Body: "a case the revert gate reads\n"}
@@ -648,13 +649,7 @@ func TestAHelpRunThatEndsWithNoExitIsRefusedNamingWhy(t *testing.T) {
 			var installErr error
 			t.Cleanup(func() {
 				cancel()
-				cleanupCtx, cleanupCancel := testwait.TeardownContext(t)
-				defer cleanupCancel()
-				select {
-				case <-done:
-				case <-cleanupCtx.Done():
-					t.Errorf("join the install during cleanup: %v", cleanupCtx.Err())
-				}
+				testwait.Receive(t, "the install to return during cleanup", done)
 			})
 			go func() {
 				_, installErr = InstallServed(ctx, ServedInstall{Dir: dir, BuildDir: build, Tag: theTag, Body: body, Start: procgroup.NoReaper, Log: func(string, ...any) {}})
