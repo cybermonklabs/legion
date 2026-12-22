@@ -94,18 +94,32 @@ test("reads the deprecated `{ type }` license object as a declared license", asy
   expect(await thirdPartyNotices([input], root)).toContain("License: ISC");
 });
 
-test("lists the typeface the Dispatch web app ships, with the SIL Open Font License's text", async () => {
-  // A file of this repository that is someone else's work counts by the manifest and the licence
-  // beside it: Vite copies the font into the web build as an asset of its stylesheet, and the
-  // build's THIRD_PARTY_NOTICES.txt is this function's text over the build's inputs.
-  const notices = await thirdPartyNotices(
-    ["packages/dispatch/web/src/fonts/inter/InterVariable-subset.woff2"],
-    join(import.meta.dir, "..")
+test("includes the license shipped beside a workspace asset", async () => {
+  const root = await mkdtemp(join(tmpdir(), "third-party-notices-workspace-"));
+  scratchDirectories.push(root);
+  const packageDir = join(root, "fonts", "sample");
+  const asset = join(packageDir, "assets", "sample.woff2");
+  await mkdir(join(packageDir, "assets"), { recursive: true });
+  await Promise.all([
+    writeFile(join(root, "package.json"), JSON.stringify({ workspaces: ["fonts/*"] })),
+    writeFile(
+      join(packageDir, "package.json"),
+      JSON.stringify({
+        name: "sample-font",
+        version: "1.2.3",
+        license: "OFL-1.1",
+        repository: "https://example.org/sample-font",
+      })
+    ),
+    writeFile(join(packageDir, "LICENSE.txt"), "Copyright Fixture Font Authors\n"),
+    writeFile(asset, "asset bytes"),
+  ]);
+
+  const notices = await thirdPartyNotices([asset], root);
+  expect(notices).toContain(
+    "sample-font@1.2.3\nLicense: OFL-1.1\nSource: https://example.org/sample-font"
   );
-  expect(notices).toContain("Inter@4.1\nLicense: OFL-1.1\nSource: https://github.com/rsms/inter");
-  expect(notices).toContain("--- LICENSE.txt ---");
-  expect(notices).toContain("Copyright (c) 2016 The Inter Project Authors");
-  expect(notices).toContain("SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007");
+  expect(notices).toContain("--- LICENSE.txt ---\n\nCopyright Fixture Font Authors");
 });
 
 test("the command lists every package any of its metafiles names, one bundle's alone included", async () => {

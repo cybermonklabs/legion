@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // PodRelease is one release of an issue pod: which roles were in it and when their claims were
@@ -614,6 +615,9 @@ func (s *Store) UnfinishedPodResumesTx(ctx context.Context, tx pgx.Tx, project s
 // its resume starts the clock again.
 // A queued launch has not been let out, so its clock is not running either.
 func podResumesWithoutAFirstTurn(ctx context.Context, tx pgx.Tx, project string, before time.Time, unmarked bool) ([]PodResume, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(ctx, podResumesWithoutAFirstTurnQuery(unmarked), project, before)
 	if err != nil {
 		return nil, fmt.Errorf("read the unfinished resumes of %s: %w", project, err)
@@ -740,6 +744,9 @@ func scanPodHold(row pgx.Row, hold *PodHold) error {
 // the newest pass, which is the reason the rule read last. A row's detail is answered whole:
 // what of it a reader is shown is that reader's to cut.
 func (s *Store) StandingPodHoldsTx(ctx context.Context, tx pgx.Tx, project string) (map[string]PodHold, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(ctx, `select distinct on (issue) `+podHoldColumns+`
 		from pod_holds where project = $1 and not ended order by issue, at desc, id desc`, project)
 	if err != nil {
@@ -793,6 +800,9 @@ func (s *Store) PodReleaseRecords(ctx context.Context, project string, since tim
 }
 
 func podReleaseRecords(ctx context.Context, tx pgx.Tx, project string, since time.Time) (PodReleaseRecords, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return PodReleaseRecords{}, err
+	}
 	var out PodReleaseRecords
 	releases, err := tx.Query(ctx, `select id, project, issue, generation, roles, claims, at, bundle_bytes, coalesce(issue_release_id, 0)
 		from pod_releases where project = $1 and at >= $2 order by id`, project, since)

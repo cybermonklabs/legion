@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core"
 	"github.com/sjawhar/legion/daemon/internal/corerun"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // ApplyIn applies in the transaction its caller holds open, under the subject lock Apply takes:
@@ -50,7 +51,7 @@ func TestApplyInAppliesInTheCallersTransactionUnderTheSubjectLock(t *testing.T) 
 			return nil
 		})
 	}()
-	<-held
+	testwait.Receive(t, "the first transaction to hold the subject's lock", held)
 
 	type answer struct {
 		result corerun.Result[tallyEffect]
@@ -72,10 +73,10 @@ func TestApplyInAppliesInTheCallersTransactionUnderTheSubjectLock(t *testing.T) 
 	case <-time.After(300 * time.Millisecond):
 	}
 	close(release)
-	if err := <-first; err != nil {
+	if err := testwait.Receive(t, "the first transaction to commit", first); err != nil {
 		t.Fatalf("first transaction: %v", err)
 	}
-	got := <-second
+	got := testwait.Receive(t, "the second transaction's apply", second)
 	if got.err != nil {
 		t.Fatalf("second transaction: %v", got.err)
 	}

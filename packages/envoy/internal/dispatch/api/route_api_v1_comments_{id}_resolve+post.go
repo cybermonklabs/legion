@@ -10,6 +10,7 @@ var _ = declareRoute(routeDecl{
 	Method:          http.MethodPost,
 	Pattern:         "/api/v1/comments/{id}/resolve",
 	Auth:            authAny,
+	Sight:           sightPath,
 	Description:     "Resolve a comment thread.",
 	Handler:         (*server).resolveComment,
 	Successor:       successorIs(http.MethodPut, "/comments/{id}/state"),

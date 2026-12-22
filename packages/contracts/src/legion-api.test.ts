@@ -624,7 +624,7 @@ const schemas: Record<string, z.ZodType> = {
     notTakenYet: z.string().min(1),
   }),
   // `api.HandoffCompleteRequest` as the completion that ends the retro sends it, rated: the one
-  // request of the route a plugin at contract 168 must send, written by `internal/api`'s
+  // request of the route that carries the rating the retro asks for, written by `internal/api`'s
   // TestHandoffCompleteRequestRatedGolden from Go's own struct. The request schema is strict, so
   // a name of the rating Go writes and the contract does not read fails the gate above, and the
   // case "the rated completion the daemon reads parses under the contract's names" below.
@@ -4945,12 +4945,13 @@ test("the state golden counts the claims the stale-plugin lane has left, and the
 
 // The daemon's Dispatch credential under `dispatch_token_broker` (contract 275): the golden names
 // the daemon's session and the two counts a deployment reads before it removes
-// `dispatch_token_transition_file`, and the time of the last transition launch is null before the
+// `dispatch_token_transition_file`, with whether the live count is complete (contract entry
+// 20261221143320), and the time of the last transition launch is null before the
 // first. The key is not required: a daemon without the setting writes none, and a daemon at this
 // contract leaves it off the state it serves a caller older than 275, whether the caller states
 // its contract or is read from its pod (`api.stateFor`, `withoutDispatchCredential`). No plugin
 // reads a field of it, so each field is optional; what is refused is a count that is not a whole
-// number of launches, or an empty session.
+// number of launches, an empty session, or a completeness that is not a boolean.
 test("the state golden names the daemon's Dispatch credential, and the key may be absent", () => {
   const state = fixture("state.json") as Record<string, unknown>;
   expect(LegionStateResponse.parse(state).dispatchCredential).toEqual({
@@ -4958,6 +4959,7 @@ test("the state golden names the daemon's Dispatch credential, and the key may b
     transitionLaunches: 2,
     lastTransitionLaunchAt: "2126-09-22T09:17:03Z",
     liveLaunchesWithDispatchToken: 3,
+    liveLaunchesComplete: true,
   });
   const credential = state.dispatchCredential as Record<string, unknown>;
   expect(
@@ -4976,6 +4978,7 @@ test("the state golden names the daemon's Dispatch credential, and the key may b
     { ...credential, liveLaunchesWithDispatchToken: -1 },
     { ...credential, transitionLaunches: 1.5 },
     { ...credential, session: "" },
+    { ...credential, liveLaunchesComplete: "true" },
   ]) {
     expect(
       LegionStateResponse.safeParse({ ...state, dispatchCredential: refused }).success
@@ -6054,8 +6057,12 @@ test("claim actions take an optional non-empty planTask naming the task of the r
 });
 
 test("an action racing project release decodes both suspension sources", () => {
-  const settled = { state: "suspended", suspendedBy: "project_release" };
-  const held = { state: "working", suspensionHeld: true, suspensionHeldBy: "project_release" };
+  const settled = { state: "suspended", suspendedBy: "project_release" } as const;
+  const held = {
+    state: "working",
+    suspensionHeld: true,
+    suspensionHeldBy: "project_release",
+  } as const;
   expect(LegionAgentActionResponse.parse(settled)).toEqual(settled);
   expect(LegionAgentActionResponse.parse(held)).toEqual(held);
   expect(LegionAgentActionResponse.parse({ state: "suspended" })).toEqual({ state: "suspended" });

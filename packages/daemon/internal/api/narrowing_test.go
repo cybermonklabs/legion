@@ -136,19 +136,37 @@ func droppedAt(t *testing.T, contract int) string {
 	return ""
 }
 
+// maskedBand is a band that writes no line for a caller whose strip is below `below`: a band older
+// than it already took what it would take.
+type maskedBand struct{ masked, below int }
+
+// maskedBands is every such band, read by narrowingsExpected and by the count the oldest caller is
+// expected. It is a function, not a package var: entryNumber builds the contract registry, and a
+// package-level initializer would build it before the entries' init functions register.
+func maskedBands() []maskedBand {
+	return []maskedBand{
+		{masked: assignmentPlanContract, below: assignmentsContract},                                // no assignment left to take `plan` from
+		{masked: entryNumber(experimentOwnerPlanSelectionContract), below: assignmentsContract},     // no assignment left to take `ownerPlanSelected` from
+		{masked: entryNumber(workingHolderTimesContract), below: entryNumber(slotsReadingContract)}, // no reading left to take `working.oldest` from
+		{masked: entryNumber(declaredWaitLineContract), below: whyAndLineFieldsContract},            // the member rebuilt from its place and length, so no `waitingOn` left
+		{masked: entryNumber(liveLaunchesCompleteContract), below: dispatchCredentialContract},      // no `dispatchCredential` left to take `liveLaunchesComplete` from
+	}
+}
+
+// maskedAt is whether the band of contract writes no line for a caller whose strip is strip
+// (maskedBands).
+func maskedAt(contract, strip int) bool {
+	return slices.ContainsFunc(maskedBands(), func(band maskedBand) bool {
+		return band.masked == contract && strip < band.below
+	})
+}
+
 // narrowingsExpected is what the daemon's log holds for a caller whose pod records contract, in
 // the order recordShaping writes the lines: the `dropped` of every row of stateNarrowings the
-// caller's strip stands below, and then the `dropped` of every row of valueStrips that took a
-// value off state, which follow its restore. The bands are read from the table rather than
-// written out here, so a narrowing added above the contract a row below reads is counted by that
-// row rather than failing it. Some bands write no line where their contract alone says they
-// should: below assignmentsContract, the bands for `plan` and `ownerPlanSelected` find no
-// assignment left because the earlier band already took `assignments` whole. Below slotsReadingContract,
-// workingHolderTimesContract's band finds no reading left
-// to take `working.oldest` from, because the earlier band already took `admission.slots` whole;
-// and below whyAndLineFieldsContract, declaredWaitLineContract's band finds no `waitingOn` left
-// on the waiting line's member, because the earlier band rebuilt the member from its place and
-// its length.
+// caller's strip stands below but those an older band masks (maskedBands), and then the
+// `dropped` of every row of valueStrips that took a value off state, which follow its restore.
+// The bands are read from the table rather than written out here, so a narrowing added above the
+// contract a row below reads is counted by that row rather than failing it.
 //
 // Whether a value strip takes something turns on the values state carries as well as on
 // restore, so the strips are read from what the shaping itself reports it took off state
@@ -168,17 +186,7 @@ func narrowingsExpected(state State, contract int) []string {
 	restore, strip := restoreContract(contract), stripContract(contract)
 	var dropped []string
 	for _, narrowing := range stateNarrowings() {
-		if strip >= narrowing.contract {
-			continue
-		}
-		if (narrowing.contract == assignmentPlanContract || narrowing.contract == entryNumber(experimentOwnerPlanSelectionContract)) &&
-			strip < assignmentsContract {
-			continue
-		}
-		if narrowing.contract == entryNumber(workingHolderTimesContract) && strip < entryNumber(slotsReadingContract) {
-			continue
-		}
-		if narrowing.contract == entryNumber(declaredWaitLineContract) && strip < whyAndLineFieldsContract {
+		if strip >= narrowing.contract || maskedAt(narrowing.contract, strip) {
 			continue
 		}
 		dropped = append(dropped, narrowing.dropped)
@@ -671,13 +679,18 @@ func TestANarrowedBodySaysSo(t *testing.T) {
 	// caller, where a band's line names the highest; the clause under `follows` is what tells an
 	// operator the two numbers of one request apart.
 	t.Run("each narrowing names its own keys", func(t *testing.T) {
-		// Below assignmentsContract, both assignment child bands find no assignment. Below
-		// slotsReadingContract, the working-holder times band finds no reading, and below
-		// whyAndLineFieldsContract, the declared wait band finds no waitingOn.
-		const shadowed, valueStrips = 4, 3
-		if want := narrowingsExpected(narrowingState(t), supervise.PodUpdateContract-1); len(want) != len(stateNarrowings())-shadowed+valueStrips {
-			t.Fatalf("a caller below every row expects %d lines, want %d band lines after parent removals and %d value strips: %v",
-				len(want), len(stateNarrowings())-shadowed, valueStrips, want)
+		// A caller below every row stands below every band of maskedBands too, so none of those
+		// writes a line (narrowingsExpected).
+		oldest := supervise.PodUpdateContract - 1
+		masked := 0
+		for _, band := range maskedBands() {
+			if stripContract(oldest) < band.below {
+				masked++
+			}
+		}
+		if want := narrowingsExpected(narrowingState(t), oldest); len(want) != len(stateNarrowings())-masked+3 {
+			t.Fatalf("a caller below every row expects %d lines, want the %d rows but the %d an older band masks, the retired entries' own, the hold reason's and the caches source's: %v",
+				len(want), len(stateNarrowings())-masked, masked, want)
 		}
 		namedBy := map[string]int{}
 		for _, narrowing := range stateNarrowings() {

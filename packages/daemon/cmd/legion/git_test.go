@@ -536,7 +536,8 @@ func TestGitWrapperAfterExecsTheNextGit(t *testing.T) {
 	legion := trailerLegion(t)
 	bin, host := t.TempDir(), t.TempDir()
 	writeTrailerScript(t, filepath.Join(host, "git"), "echo $$\nreadlink /proc/$PPID/exe\n")
-	cmd := exec.Command(legion, "git", "--after", bin, "--", "status")
+	cmd := exec.CommandContext(testwait.Context(t), legion, "git", "--after", bin, "--", "status")
+	cmd.WaitDelay = commandWaitDelay
 	cmd.Env = trailerEnv(t, bin+":"+host+":/usr/bin:/bin")
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
