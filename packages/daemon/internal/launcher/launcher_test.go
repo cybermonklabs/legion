@@ -141,8 +141,8 @@ func newSessionRig(t *testing.T, cfg Config) *rig {
 		}
 		select {
 		case <-g.result:
-		case <-time.After(cleanupBeforeDeadline(t)):
-			t.Error("the launcher did not leave after its context ended, to 10 s before the test binary's deadline")
+		case <-time.After(cleanupBound(t)):
+			t.Error("the launcher did not leave after its context ended, before its testwait bound expired")
 			// The launcher never stopped its generation, so the case ends it: nothing of a case
 			// outlives the test binary.
 			if g.roleConn != nil && g.latest.Child != nil {
@@ -217,10 +217,9 @@ func (g *roleConn) acknowledgeWith(ack shimwire.LauncherHelloAck) shimwire.Launc
 }
 
 // next is the launcher's next frame on the connection. Its read waits through the shared wait
-// (testwait.Receive), so the test binary's deadline is its one bound. A generation that runs a
-// while sends no frame until it ends, and a deadline of a fixed few seconds failed such a case on
-// a loaded machine with nothing wrong. A read the wait gave up on stays blocked until the case's
-// cleanup closes the connection.
+// (testwait.Receive). A generation that runs a while sends no frame until it ends, and a deadline
+// of a fixed few seconds failed such a case on a loaded machine with nothing wrong. A read the wait
+// gave up on stays blocked until the case's cleanup closes the connection.
 func (g *roleConn) next() shimwire.Frame {
 	g.t.Helper()
 	type read struct {
@@ -334,12 +333,12 @@ type observed struct {
 
 // published waits for a marker of the form `<pid> <rest>` and returns the pid and the rest,
 // verbatim. The stand-in child and the namespace tests' shell scripts both write such markers. A
-// child is slow to start on a loaded machine, so the wait runs until beforeDeadline runs out.
+// child is slow to start on a loaded machine, so the wait runs until waitBound runs out.
 func published(t *testing.T, marker string) (int, string) {
 	t.Helper()
 	var pid int
 	var rest string
-	if !testwait.Holds(beforeDeadline(t), testwait.Poll, func() bool {
+	if !testwait.Holds(waitBound(t), testwait.Poll, func() bool {
 		body, err := os.ReadFile(marker)
 		if err != nil {
 			return false
@@ -366,13 +365,13 @@ func publishedAll(t *testing.T, marker string) observed {
 	return observed{descendant: descendant, socket: socket, credential: credential}
 }
 
-// gone says whether a process has ended, waiting until beforeDeadline runs out for one still
+// gone says whether a process has ended, waiting until waitBound runs out for one still
 // ending. A process whose parent never reaps it stays a zombie, which still takes a signal, so the
 // state its /proc entry reports decides: in a container whose PID 1 is the test's own stand-in
 // rather than a reaping init — the probe pod runs `sleep` — every ended descendant the launcher
 // killed is a zombie until the container exits.
 func gone(t *testing.T, pid int) bool {
-	return testwait.Holds(beforeDeadline(t), testwait.Poll, func() bool {
+	return testwait.Holds(waitBound(t), testwait.Poll, func() bool {
 		return errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) || zombie(pid)
 	})
 }
@@ -601,7 +600,7 @@ func (g *rig) told(generation uint64, expansion string, env []string, resume str
 		g.t.Fatalf("start of generation %d = %#v", generation, got)
 	}
 	var said string
-	if !testwait.Holds(beforeDeadline(g.t), testwait.Poll, func() bool {
+	if !testwait.Holds(waitBound(g.t), testwait.Poll, func() bool {
 		body, err := os.ReadFile(told)
 		if err != nil {
 			return false
@@ -749,8 +748,8 @@ func newFleetDialedOf(t *testing.T, cfg Config, roles ...string) *fleet {
 		}
 		select {
 		case <-f.result:
-		case <-time.After(cleanupBeforeDeadline(t)):
-			t.Errorf("the launcher did not leave after its context ended, to 10 s before the test binary's deadline; its log: %s", f.stderr.String())
+		case <-time.After(cleanupBound(t)):
+			t.Errorf("the launcher did not leave after its context ended, before its testwait bound expired; its log: %s", f.stderr.String())
 		}
 	})
 	for range roles {
@@ -773,8 +772,8 @@ func (f *fleet) stop() error {
 	case err := <-f.result:
 		f.result <- err
 		return err
-	case <-time.After(beforeDeadline(f.t)):
-		f.t.Fatalf("the launcher did not leave after its context ended, to 30 s before the test binary's deadline; its log: %s", f.stderr.String())
+	case <-time.After(waitBound(f.t)):
+		f.t.Fatalf("the launcher did not leave after its context ended, before its testwait bound expired; its log: %s", f.stderr.String())
 		return nil
 	}
 }
@@ -806,11 +805,11 @@ func (g *roleConn) awaitExit(generation uint64) shimwire.LauncherExit {
 
 // waitForRoleFile is path's content once the role writes it, naming the launcher's log — every
 // role's output, role-init's refusals among it — when it never does. It waits until
-// beforeDeadline runs out.
+// waitBound runs out.
 func (f *fleet) waitForRoleFile(path string) string {
 	f.t.Helper()
 	var said string
-	if !testwait.Holds(beforeDeadline(f.t), testwait.Poll, func() bool {
+	if !testwait.Holds(waitBound(f.t), testwait.Poll, func() bool {
 		body, err := os.ReadFile(path)
 		if err != nil || len(body) == 0 {
 			return false
@@ -923,7 +922,7 @@ func TestAStopOfOneRolesGenerationLeavesTheOtherRoleRunning(t *testing.T) {
 	}
 	since := beatAt(running)
 	var beat string
-	if !testwait.Holds(beforeDeadline(t), testwait.Poll, func() bool {
+	if !testwait.Holds(waitBound(t), testwait.Poll, func() bool {
 		beat = f.waitForRoleFile(f.roleTmp("reviewer", "beat"))
 		return time.Duration(beatAt(beat)-since) >= 500*time.Millisecond
 	}) {
@@ -975,10 +974,10 @@ func TestARolesExitIsReportedWithTheShimsOwnStatus(t *testing.T) {
 // before the fleet's cleanup stops the container, so no role's process outlives the case.
 //
 // No bound decides the verdict on a loaded machine. The wait for both handlers runs until
-// beforeDeadline runs out. The grace is half of that, three minutes at most before the halving:
+// waitBound runs out. The grace is half of that, three minutes at most before the halving:
 // it is how long a serial stop takes to fail here, and how long a launcher may wait past its
 // roles unseen (the gap below). The wait for the launcher to leave is one grace from the release,
-// or beforeDeadline if that is sooner. The case once gave the fleet a grace of 6 s: the roles'
+// or waitBound if that is sooner. The case once gave the fleet a grace of 6 s: the roles'
 // teardown after their handlers end is all that is left, but on a loaded dev box under the race
 // detector it took longer than 6 s with nothing wrong (2026-11-21), and before that a stop held
 // to 2.5 s for two handlers of 1.5 s each broke the same way (3.4 s in all on a loaded dev box).
@@ -989,7 +988,7 @@ func TestARolesExitIsReportedWithTheShimsOwnStatus(t *testing.T) {
 func TestTheContainersStopEndsEveryRoleWithinOneStopGrace(t *testing.T) {
 	// Not parallel: it writes the package variable roleHome (newFleet), which parallel tests read.
 	requireRoleNamespaces(t)
-	grace := min(beforeDeadline(t), 3*time.Minute) / 2
+	grace := min(waitBound(t), 3*time.Minute) / 2
 	f := newFleet(t, grace, "tester", "reviewer")
 	const handler = `trap 'printf termed > /tmp/termed; while [ ! -e /tmp/go ]; do /bin/sleep 0.01; done; printf done > /tmp/finished; exit 0' TERM
 printf ready > /tmp/ready
@@ -1014,7 +1013,7 @@ while :; do /bin/sleep 600 & wait; done
 	}
 
 	f.cancel()
-	testwait.WithinPolling(t, beforeDeadline(t), testwait.Poll, "both roles to be in their SIGTERM handlers at the same time", func() bool {
+	testwait.WithinPolling(t, waitBound(t), testwait.Poll, "both roles to be in their SIGTERM handlers at the same time", func() bool {
 		for _, role := range roles {
 			if _, err := os.Stat(f.roleTmp(role, "termed")); err != nil {
 				return false
@@ -1027,7 +1026,7 @@ while :; do /bin/sleep 600 & wait; done
 			t.Fatal(err)
 		}
 	}
-	leave := min(grace, beforeDeadline(t))
+	leave := min(grace, waitBound(t))
 	var err error
 	select {
 	case err = <-f.result:
@@ -1230,8 +1229,8 @@ func TestAStopOfAReapedGenerationSignalsNothing(t *testing.T) {
 				t.Fatalf("the process holding the reaped generation's number ended before it wrote %s", what)
 			}
 			return line
-		case <-time.After(beforeDeadline(t)):
-			t.Fatalf("the process holding the reaped generation's number never wrote %s, to 30 s before the test binary's deadline", what)
+		case <-time.After(waitBound(t)):
+			t.Fatalf("the process holding the reaped generation's number never wrote %s before its testwait bound expired", what)
 		}
 		return ""
 	}
@@ -1311,14 +1310,14 @@ func TestTheReaperSparesEveryManagersGenerationAndReapsTheRest(t *testing.T) {
 		cancel()
 		select {
 		case <-done:
-		case <-time.After(cleanupBeforeDeadline(t)):
+		case <-time.After(cleanupBound(t)):
 			t.Error("the reaper did not return after its context ended, by the teardown's bound")
 		}
 	})
 	signals <- syscall.SIGCHLD
 	// A reaped process is gone from the process table; a zombie still takes signal 0. The wait is
 	// for that fact under the test's hang guard: when the reaper's pass runs is not the claim.
-	if !testwait.Holds(beforeDeadline(t), testwait.Poll, func() bool {
+	if !testwait.Holds(waitBound(t), testwait.Poll, func() bool {
 		return errors.Is(syscall.Kill(orphan.Process.Pid, 0), syscall.ESRCH)
 	}) {
 		t.Fatal("the reaper left the orphan unreaped")
@@ -1334,11 +1333,11 @@ func TestTheReaperSparesEveryManagersGenerationAndReapsTheRest(t *testing.T) {
 
 // awaitZombie waits for pid, a child of the test that exits at once, to have exited and to wait as
 // a zombie for whoever reaps it. It is the setup of a reap, so it waits for that fact under the
-// test's hang guard (beforeDeadline) and not for a span: how long a loaded machine takes to run a
+// test's hang guard (waitBound) and not for a span: how long a loaded machine takes to run a
 // shell that exits is not what any reap case reads.
 func awaitZombie(t *testing.T, pid int) {
 	t.Helper()
-	testwait.WithinPolling(t, beforeDeadline(t), testwait.Poll, fmt.Sprintf("process %d to exit", pid), func() bool { return zombie(pid) })
+	testwait.WithinPolling(t, waitBound(t), testwait.Poll, fmt.Sprintf("process %d to exit", pid), func() bool { return zombie(pid) })
 }
 
 // reapedByAnother is whether err is a child's own wait answering that another wait of the process
@@ -1914,7 +1913,7 @@ func TestASessionDatabaseIsHeldForItsGenerationAndNothingBetween(t *testing.T) {
 // container's context.
 //
 // Each half reads events, never a race against the grace. The first gives the child a grace no
-// machine runs out (beforeDeadline) and a child that takes its SIGTERM and lives on until the case
+// machine runs out (waitBound) and a child that takes its SIGTERM and lives on until the case
 // lets it go: once it has its SIGTERM the case dials its session socket and sees the proxy dial the
 // upstream for that connection, with the child still alive and Run not yet returned, and only then
 // lets it end. The second gives a child that ignores SIGTERM a short grace and reads only what a
@@ -1934,7 +1933,7 @@ func TestOnTheContainersShutdownASessionDatabaseEndsOnceItsWedgedChildIsKilled(t
 		marks := t.TempDir()
 		ready, termed, release := filepath.Join(marks, "ready"), filepath.Join(marks, "termed"), filepath.Join(marks, "go")
 		dialer := &sessionDialer{addr: idleUpstream(t)}
-		g := newSessionRig(t, Config{SessionDatabase: testDatabase, SessionDialer: dialer.build, StopGrace: beforeDeadline(t)})
+		g := newSessionRig(t, Config{SessionDatabase: testDatabase, SessionDialer: dialer.build, StopGrace: waitBound(t)})
 		// Registered after the rig, so it runs before the rig's cleanup stops the container: a case
 		// that fails before it lets the child go still ends it, and no process outlives the case.
 		t.Cleanup(func() { _ = os.WriteFile(release, nil, 0o644) })
@@ -1959,7 +1958,7 @@ func TestOnTheContainersShutdownASessionDatabaseEndsOnceItsWedgedChildIsKilled(t
 		before := upstreamDials()
 
 		g.cancel()
-		testwait.WithinPolling(t, beforeDeadline(t), testwait.Poll, "the child to take the container's SIGTERM", func() bool {
+		testwait.WithinPolling(t, waitBound(t), testwait.Poll, "the child to take the container's SIGTERM", func() bool {
 			_, err := os.Stat(termed)
 			return err == nil
 		})
@@ -1968,7 +1967,7 @@ func TestOnTheContainersShutdownASessionDatabaseEndsOnceItsWedgedChildIsKilled(t
 			t.Fatalf("the session socket refused a dial while its child lived through the stop: %v", err)
 		}
 		defer conn.Close()
-		testwait.WithinPolling(t, beforeDeadline(t), testwait.Poll, "the proxy to dial the upstream for the connection made during the stop", func() bool {
+		testwait.WithinPolling(t, waitBound(t), testwait.Poll, "the proxy to dial the upstream for the connection made during the stop", func() bool {
 			return upstreamDials() > before
 		})
 		if err := syscall.Kill(pid, 0); err != nil {
@@ -1991,8 +1990,8 @@ func TestOnTheContainersShutdownASessionDatabaseEndsOnceItsWedgedChildIsKilled(t
 			if !errors.Is(err, context.Canceled) {
 				t.Fatalf("Run = %v, want the container's shutdown", err)
 			}
-		case <-time.After(beforeDeadline(t)):
-			t.Fatal("Run did not return after the generation's child ended, to 30 s before the test binary's deadline")
+		case <-time.After(waitBound(t)):
+			t.Fatal("Run did not return after the generation's child ended, before its testwait bound expired")
 		}
 		if conn, err := net.Dial("unix", socket); err == nil {
 			_ = conn.Close()
@@ -2037,8 +2036,8 @@ func TestOnTheContainersShutdownASessionDatabaseEndsOnceItsWedgedChildIsKilled(t
 			if !errors.Is(err, context.Canceled) {
 				t.Fatalf("Run = %v, want the container's shutdown", err)
 			}
-		case <-time.After(beforeDeadline(t)):
-			t.Fatal("Run did not return after the wedged child's stop grace, to 30 s before the test binary's deadline")
+		case <-time.After(waitBound(t)):
+			t.Fatal("Run did not return after the wedged child's stop grace, before its testwait bound expired")
 		}
 		if waited := time.Since(stopped); waited < grace {
 			t.Fatalf("Run returned %s after the shutdown, inside the %s grace a child ignoring SIGTERM is owed", waited, grace)
@@ -2104,7 +2103,7 @@ func echoUpstream(t *testing.T) string {
 // holdSessionSocket connects the test process itself to a generation's session socket, a holder
 // outside the generation's process group as a setsid'd psql would be, shows by a round trip that
 // the connection reaches the upstream, and returns it held open. The round trip waits until
-// beforeDeadline runs out.
+// waitBound runs out.
 func holdSessionSocket(t *testing.T, socket string) net.Conn {
 	t.Helper()
 	conn, err := net.Dial("unix", socket)
@@ -2112,7 +2111,7 @@ func holdSessionSocket(t *testing.T, socket string) net.Conn {
 		t.Fatalf("dial the generation's session socket: %v", err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
-	if err := conn.SetDeadline(time.Now().Add(beforeDeadline(t))); err != nil {
+	if err := conn.SetDeadline(time.Now().Add(waitBound(t))); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := conn.Write([]byte("ping")); err != nil {
@@ -2161,7 +2160,7 @@ func expectHeldClosed(t *testing.T, conn net.Conn) {
 // nothing reaps the rest, so the holder outlives the child; the proxy closes its connection once
 // sessionDrain is over, and Run returns, with the socket no longer served, the generation's
 // directory gone and the holder's connection closed under it. Each is read from an event: Run's
-// return while the holder never hangs up, waited for until beforeDeadline runs out, and the
+// return while the holder never hangs up, waited for until waitBound runs out, and the
 // proxy's own line that it closed the connection at the end of the drain. The row once wanted Run
 // back within the grace, the drain and 3 s more, a span a loaded machine reaches with nothing
 // wrong; a launcher that waits a few seconds past the drain and then returns passes now.
@@ -2191,8 +2190,8 @@ func TestASocketHolderOutsideTheGenerationCannotHoldItOpenOnTheContainersShutdow
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("Run = %v, want the container's shutdown", err)
 		}
-	case <-time.After(beforeDeadline(t)):
-		t.Fatal("Run did not return while a holder outside the generation kept its session socket open, to 30 s before the test binary's deadline")
+	case <-time.After(waitBound(t)):
+		t.Fatal("Run did not return while a holder outside the generation kept its session socket open, before its testwait bound expired")
 	}
 	if conn, err := net.Dial("unix", socket); err == nil {
 		_ = conn.Close()
@@ -2210,7 +2209,7 @@ func TestASocketHolderOutsideTheGenerationCannotHoldItOpenOnTheContainersShutdow
 // A socket holder outside the generation's process group cannot hold up the daemon's stop either:
 // the stop is answered while the holder still holds its connection, which the proxy closes at the
 // end of its drain, and the next generation starts and is served. The answer is read as an event,
-// waited for until beforeDeadline runs out (roleConn.next): the row once wanted it within the
+// waited for until waitBound runs out (roleConn.next): the row once wanted it within the
 // stop's grace, the drain and 3 s more, a span a loaded machine reaches with nothing wrong.
 func TestASocketHolderOutsideTheGenerationCannotHoldUpTheDaemonsStop(t *testing.T) {
 	// Not parallel: it reads the held connection's end of file the moment the proxy has closed its

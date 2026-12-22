@@ -118,11 +118,13 @@ func newPrioritiesReadServer(t *testing.T, database *store.Store, plan prioritie
 // counted makes one GET of target as alice on a context the trace counts, holds it to 200 OK,
 // and answers the response, every statement the server sent for it, in the order it sent them,
 // each with the arguments it was sent with, and the round trips it sent them in, as the trace of
-// TestPrioritiesReadSpeed counts them (speedTrace).
+// TestPrioritiesReadSpeed counts them (speedTrace). Every read of the harness sends
+// `Dispatch-Trees: 1`, as the dashboard sends every read of the priorities, so each gives every
+// description its display tree and its references (readPriorityTrees, readPriorityReferences).
 func (s prioritiesReadServer) counted(t *testing.T, target string) (*httptest.ResponseRecorder, []speedStatement, int) {
 	t.Helper()
 	s.trace.take()
-	response := listRead(t, s.handler, target, listReadOptions{counted: true})
+	response := listRead(t, s.handler, target, listReadOptions{counted: true, trees: true})
 	if response.Code != http.StatusOK {
 		t.Fatalf("read %s under %s: status=%d body=%.300s", target, s.plan.called, response.Code, response.Body.String())
 	}
@@ -133,12 +135,13 @@ func (s prioritiesReadServer) counted(t *testing.T, target string) (*httptest.Re
 	return response, sent, roundTrips
 }
 
-// read is one GET of target as alice, held to 200 OK, and the time the server took to answer it,
-// from the request's start to the last byte the recorder took.
+// read is one GET of target as alice, as the dashboard sends it (counted), held to 200 OK, and
+// the time the server took to answer it, from the request's start to the last byte the recorder
+// took.
 func (s prioritiesReadServer) read(t *testing.T, target string) time.Duration {
 	t.Helper()
 	began := time.Now()
-	response := dispatchRequest(t, s.handler, http.MethodGet, target, nil, "alice")
+	response := listRead(t, s.handler, target, listReadOptions{trees: true})
 	took := time.Since(began)
 	if response.Code != http.StatusOK {
 		t.Fatalf("read %s under %s: status=%d body=%.300s", target, s.plan.called, response.Code, response.Body.String())
@@ -146,10 +149,13 @@ func (s prioritiesReadServer) read(t *testing.T, target string) time.Duration {
 	return took
 }
 
-// warm makes the first, counted read of target and the reads after it, prioritiesReadWarmReads
-// in all, and answers the first's response and what it sent (prioritiesRequest).
+// warm makes one read of target, which reads every description's display tree into the process
+// (displayTreeReader.resolve), as a deployment's first read after it starts does, then the
+// counted read and the reads after it, prioritiesReadWarmReads in all, and answers the counted
+// read's response and what it sent (prioritiesRequest).
 func (s prioritiesReadServer) warm(t *testing.T, target string) (*httptest.ResponseRecorder, prioritiesRequest) {
 	t.Helper()
+	s.read(t, target)
 	response, sent, roundTrips := s.counted(t, target)
 	for range prioritiesReadWarmReads - 1 {
 		s.read(t, target)
@@ -188,13 +194,12 @@ func newPrioritiesRequest(t *testing.T, sent []speedStatement, roundTrips int) p
 	return request
 }
 
-// requireShape stops t unless the request was the read's own wantOwn statements in
-// priorityReadRoundTrips round trips and the gate's one resolve beside them, the whole request
-// held at once so its count is every statement it sent; the failure names each statement and which
-// is the resolve.
-func (r prioritiesRequest) requireShape(t *testing.T, called string, wantOwn int) {
+// requireShape stops t unless the request was the read's own wantOwn statements in wantOwnTrips
+// round trips and the gate's one resolve beside them, the whole request held at once so its count
+// is every statement it sent; the failure names each statement and which is the resolve.
+func (r prioritiesRequest) requireShape(t *testing.T, called string, wantOwn, wantOwnTrips int) {
 	t.Helper()
-	wantStatements, wantRoundTrips := wantOwn+viewerResolveStatements, priorityReadRoundTrips+viewerResolveRoundTrips
+	wantStatements, wantRoundTrips := wantOwn+viewerResolveStatements, wantOwnTrips+viewerResolveRoundTrips
 	if len(r.sent) == wantStatements && r.roundTrips == wantRoundTrips {
 		return
 	}
@@ -203,7 +208,7 @@ func (r prioritiesRequest) requireShape(t *testing.T, called string, wantOwn int
 		named[index] = fmt.Sprintf("%d. %s (%.60s…)", index+1, statement.name, strings.Join(strings.Fields(statement.sql), " "))
 	}
 	t.Fatalf("%s sends %d statements in %d round trips, want %d in %d, the read's own %d in %d and the sight gate's resolve (access.Resolve) in %d: %s",
-		called, len(r.sent), r.roundTrips, wantStatements, wantRoundTrips, wantOwn, priorityReadRoundTrips, viewerResolveRoundTrips,
+		called, len(r.sent), r.roundTrips, wantStatements, wantRoundTrips, wantOwn, wantOwnTrips, viewerResolveRoundTrips,
 		strings.Join(named, "; "))
 }
 

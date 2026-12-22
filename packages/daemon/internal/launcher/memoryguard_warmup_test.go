@@ -81,7 +81,7 @@ func serveIssuePodGuard(t *testing.T, pod *guardPod, roles ...warmUpRole) (*guar
 		cancel()
 		select {
 		case <-done:
-		case <-time.After(cleanupBeforeDeadline(t)):
+		case <-time.After(cleanupBound(t)):
 			t.Error("the memory guard did not return after its context ended")
 		}
 	})

@@ -65,7 +65,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"facts. The header also gives facts_cursor_age_seconds. facts_cursor_age_seconds measures the " +
 			"deployment-wide facts consumer and is null when it has not committed a cursor. If the consumer holds " +
 			"an observation with a timestamp ahead of its pass, the observation cursor's stamp does not advance. " +
-			"The age grows from the last pass that held no such observation. " +
+			"The age grows from the last pass that held no such observation, and from the last pass that read a " +
+			"page: a pass that finds every feed at its head writes no stamp. " +
 			"The header gives p0_holders, the daemon's count of P0 holders, whose slots do not count toward the cap. " +
 			"It is null, not zero, when the daemon's newest recorded state gives no count. " +
 			"404 LEGION_NOT_CONFIGURED when the project names no daemon, 400 INVALID_PROJECT for a key that is not a project key, " +

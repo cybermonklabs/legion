@@ -10,7 +10,7 @@ jobs:
       - run: echo targets
   test-arm64:
     needs: [gate, targets]
-    if: ${{ needs.gate.outputs.tests != 'none' && needs.targets.outputs.reach-test-arm64 == 'true' && !(github.event.label.name && github.event.label.name != 'merge-window:held') }}
+    if: ${{ needs['gate'].outputs['decision'] == 'check' && needs.targets.outputs.reach-test-arm64 == 'true' }}
     runs-on: ubuntu-24.04
     strategy:
       matrix:

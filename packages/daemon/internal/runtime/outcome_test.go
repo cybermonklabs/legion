@@ -21,7 +21,7 @@ func TestRefusalOutcomeReadsTheMintedMemberAndNothingElse(t *testing.T) {
 		want Outcome
 	}{
 		{"a minted refusal", minted{OutcomeAgentBusy}, OutcomeAgentBusy},
-		{"a minted refusal, wrapped", fmt.Errorf("send: %w", minted{OutcomeAdoptionRefused}), OutcomeAdoptionRefused},
+		{"a minted refusal, wrapped", fmt.Errorf("send: %w", minted{OutcomePromptRefused}), OutcomePromptRefused},
 		{"a refusal with words alone", fmt.Errorf("Agent is busy: %w", ErrPromptRefused), OutcomeUnrecognised},
 		{"a transport failure", errors.New("connection closed"), OutcomeUnrecognised},
 		{"no error", nil, OutcomeUnrecognised},

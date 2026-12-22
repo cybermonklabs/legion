@@ -145,7 +145,9 @@ func TestTheBootsResumeStartsNoArchitectAtAdmittedOrAccepting(t *testing.T) {
 
 // The boot resumes both suspended agents when two open steps have the same role. The role's
 // current phases row deliberately belongs to b, not a. Each start must name its own claim, task
-// and entry work. Two steps sharing keyed agent k remain one owner and one start.
+// and entry work. Two steps sharing keyed agent k remain one owner and one start. Task z, needing a
+// and b and not started, is the plan's one task that no task needs, as intake requires
+// (record.HoldPlanSinks).
 //
 // Negative control: keep only the first open step before resolving suspended workers. Task b
 // then gets no start in the distinct-agents case.
@@ -166,7 +168,8 @@ func TestTheBootResumesEachTasksSuspendedClaimOfOneRole(t *testing.T) {
 			seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
 			seedTasks(t, pool, root.Key, root.Generation,
 				planTask{id: "a", steps: []string{"implementer" + tc.key}, agents: tc.agents[:1], state: record.TaskRunning, place: stepPlace(1)},
-				planTask{id: "b", steps: []string{"implementer" + tc.key}, agents: tc.agents[1:], state: record.TaskRunning, place: stepPlace(1)})
+				planTask{id: "b", steps: []string{"implementer" + tc.key}, agents: tc.agents[1:], state: record.TaskRunning, place: stepPlace(1)},
+				planTask{id: "z", steps: []string{"reviewer"}, agents: []claim.Agent{"reviewer-z"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
 			type resumed struct {
 				token claim.Token
 				task  string
