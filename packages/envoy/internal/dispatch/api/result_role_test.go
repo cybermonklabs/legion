@@ -359,15 +359,15 @@ func TestHoldRoleKeepsTheOtherRolesOfTheIssue(t *testing.T) {
 // credential that proves that session, as the P0 check of a new child takes an architect's
 // (refuseNewChildP0WithoutScope). The shared token, which proves no session, names the tester's
 // session: the record and its dry run take no role, and the answer says why. The
-// tester's own broker token records as tester. Control: before the setting is on, the same
-// shared-token call records as tester, which is the gap the airlock closes.
+// tester's own broker token records as tester only once the daemon has proved the tester's
+// holder row. Before the setting is on, the shared-token call records as tester.
 func TestAProvenSessionsProjectTakesARoleOnlyFromACredentialThatProvesTheSession(t *testing.T) {
 	t.Parallel()
-	rig := newBrokerTokenRig(t)
+	rig := newLegionStatusRig(t)
 	caller := newBrokerCaller(t)
 	const token = "a-tester-token"
 	rig.broker.Says(token, liveNamedToken(caller.jkt))
-	issue := createInteractionIssue(t, rig.handler, brokerTestProject, "Role of a result on a proven-sessions project", "A spec\n").Key
+	issue := rig.personIssue(t, map[string]any{"spec": "A spec\n"}).Key
 	uploadDocument(t, rig.handler, "/api/v1/issues/"+issue, "verification.md", twoChecks)
 	requireTaken(t, "publish the tester's session", putRoleHoldersAs(t, rig.handler, issue, map[string]any{
 		"holders": []issueRoleHolder{{Role: "tester", Session: brokerTestSession}},
@@ -400,6 +400,23 @@ func TestAProvenSessionsProjectTakesARoleOnlyFromACredentialThatProvesTheSession
 	if line := decodeBody[checkResultDryRun](t, dryRun).Line; !strings.Contains(line, noRoleLine) {
 		t.Fatalf("the unproven dry run printed %q, want %q", line, noRoleLine)
 	}
+
+	staleDryRun := rig.serve(caller.presenting(t, http.MethodPost, "/api/v1/issues/"+issue+"/results/dry-run", token, unnamed("k1", "pass", headCommit)))
+	requireTaken(t, "preview with only a shared-token holder", staleDryRun, http.StatusOK)
+	if line := decodeBody[checkResultDryRun](t, staleDryRun).Line; !strings.Contains(line, noRoleLine) {
+		t.Errorf("the stale-holder dry run printed %q, want %q", line, noRoleLine)
+	}
+
+	stale := rig.serve(caller.presenting(t, http.MethodPost, "/api/v1/issues/"+issue+"/results", token, unnamed("k1", "pass", headCommit)))
+	requireTaken(t, "the tester records with only a shared-token holder", stale, http.StatusCreated)
+	staleAnswer := decodeBody[roleAnswer](t, stale)
+	if staleAnswer.Result.Role != "" || staleAnswer.Result.Session != brokerTestSession {
+		t.Errorf("the tester's proven session with an unproven holder = %+v, want no role as %s", staleAnswer.Result, brokerTestSession)
+	}
+	if !strings.Contains(staleAnswer.RoleNotice, "daemon must republish") {
+		t.Errorf("role notice %q does not tell the daemon to republish", staleAnswer.RoleNotice)
+	}
+	rig.publishRoles(t, issue, issueRoleHolder{Role: "tester", Session: brokerTestSession})
 
 	proven := rig.serve(caller.presenting(t, http.MethodPost, "/api/v1/issues/"+issue+"/results", token, unnamed("k1", "pass", headCommit)))
 	requireTaken(t, "the tester's broker token records", proven, http.StatusCreated)

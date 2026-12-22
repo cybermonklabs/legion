@@ -27,11 +27,7 @@ import (
 // Two sessions can hold one role. The Legion daemon is the one party that gives a session a role.
 // It publishes the set here: when a claim readies, when a claim ends and at each boot. A claim whose idle pod the daemon
 // released, or that a project pause's stop suspended, keeps its session and its role, so its
-// session stays in the set until the claim ends (packages/daemon's supervise.HoldsRole). The
-// results route reads the set in the write transaction of a result (resultRoleOf), so the stored
-// role of a result is the role that its session holds on the recording issue, and no role for a
-// session that holds none or, on a project that records proven sessions, for a credential that
-// does not prove the session.
+// session stays in the set until the claim ends (packages/daemon's supervise.HoldsRole).
 //
 // Only a Legion daemon that writes the issue's records publishes its set (isIssueDaemon). The
 // actor must name the session of the issue's project's daemon, legion-daemon:<project>, on the
@@ -44,10 +40,8 @@ import (
 // it names. The project's proven_sessions setting refuses the unproven actor with 403
 // ROLE_HOLDER_NOT_PROVEN.
 //
-// The stored set is the whole of what a publication writes: it marks no project and records
-// nothing of its credential on a pair. The table project_role_holder_marks and the column
-// issue_role_holders.daemon_proven stay in the schema for a later release to drop; the route
-// neither writes nor reads them, so a pair it inserts takes daemon_proven's default, false.
+// Proof of the publisher belongs to each by-session row. The one-per-role fold cannot tell whether
+// a second holder of a role was proved, and its legacy daemon_proven column is not authoritative.
 //
 // A claim ends when the daemon retires it, fails it or suspends it by any source but the idle
 // release. The session of an ended claim leaves the set only when the daemon's next publication
@@ -168,11 +162,12 @@ type issueRoleHolderSetEntry struct {
 // issueRoleHolderSetRecord is one stored pair the /api/v2 set route answers: the pair by session,
 // its claim and works_step, and the time Dispatch first stored it.
 type issueRoleHolderSetRecord struct {
-	Role       string    `json:"role" pattern:"^[a-z][a-z0-9-]{0,31}$"`
-	Session    string    `json:"session"`
-	Claim      string    `json:"claim"`
-	WorksStep  bool      `json:"works_step"`
-	RecordedAt time.Time `json:"recorded_at"`
+	Role         string    `json:"role" pattern:"^[a-z][a-z0-9-]{0,31}$"`
+	Session      string    `json:"session"`
+	Claim        string    `json:"claim"`
+	WorksStep    bool      `json:"works_step"`
+	RecordedAt   time.Time `json:"recorded_at"`
+	daemonProven bool
 }
 
 // issueRoleHolderSet is the stored set PUT and GET /api/v2/issues/{key}/role-holder-session-set
@@ -306,21 +301,46 @@ func provesIssueDaemon(credential *model.Credential, key string) bool {
 	return credential != nil && credential.Holds(model.ScopeLegionStatus) && credential.Session == legionDaemonSessionOf(key)
 }
 
-// heldRole is the role that session holds on issueKey, and "" when it holds none. An empty session
-// holds no role. It reads issue_role_session_holders, so a session that holds a role by a claim the
-// fold does not keep (a second session of the role) still answers its role.
-func heldRole(ctx context.Context, q queryer, issueKey, session string) (string, error) {
+const unprovenRoleHolderNotice = "Dispatch has no proof that the daemon published this role holder; the daemon must republish it with its own credential."
+
+// issueActorRole is the role an actor can use on an issue. unproven reports that the caller's
+// credential does not prove its session; unprovenRole names a held role that lacks publisher proof.
+type issueActorRole struct {
+	role, project, unprovenRole string
+	unproven                    bool
+}
+
+// readIssueActorRole reads the project setting and the role together: a proven caller also needs
+// a daemon-proven role-holder row when proven sessions are on.
+func readIssueActorRole(ctx context.Context, q queryer, issueKey string, actor model.Actor) (issueActorRole, error) {
+	session := sessionOf(actor)
 	if session == "" {
-		return "", nil
+		return issueActorRole{}, nil
 	}
-	var role string
+	var held issueActorRole
+	var provenSessions, daemonProven bool
 	err := q.QueryRow(ctx, `
-		select role from issue_role_session_holders where issue_key = $1 and session = $2
-	`, issueKey, session).Scan(&role)
+		select p.key, p.proven_sessions, coalesce(h.role, ''), coalesce(h.daemon_proven, false)
+		from issues i
+		join projects p on p.key = i.project_key
+		left join issue_role_session_holders h on h.issue_key = i.key and h.session = $2
+		where i.key = $1
+	`, issueKey, session).Scan(&held.project, &provenSessions, &held.role, &daemonProven)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", nil
+		return issueActorRole{}, nil
 	}
-	return role, err
+	if err != nil {
+		return issueActorRole{}, err
+	}
+	if provenSessions {
+		switch {
+		case !actor.Proven:
+			held.role, held.unproven = "", true
+		case !daemonProven:
+			held.role, held.unprovenRole = "", held.role
+		}
+	}
+	return held, nil
 }
 
 // readIssueRoleHolders answers the v1 fold (foldRoleHolders) of issueKey's by-session set
@@ -356,7 +376,7 @@ func readLegacyRoleHolders(ctx context.Context, q queryer, issueKey string) ([]i
 // session as the tie-break where two sessions hold one role. The left join answers one row with no
 // holder for an issue where no session holds a role, and no row for a key that no issue carries.
 const issueRoleHolderSetStatement = `
-	select i.key, h.role, h.session, h.claim, h.works_step, h.recorded_at
+	select i.key, h.role, h.session, h.claim, h.works_step, h.recorded_at, coalesce(h.daemon_proven, false)
 	from issues i
 	left join issue_role_session_holders h on h.issue_key = i.key
 	where i.key = $1
@@ -376,13 +396,17 @@ func readIssueRoleHolderSet(ctx context.Context, q queryer, issueKey string) (is
 	for rows.Next() {
 		var role, session, claim *string
 		var worksStep *bool
+		var daemonProven bool
 		var recordedAt *time.Time
-		if err := rows.Scan(&read.Issue, &role, &session, &claim, &worksStep, &recordedAt); err != nil {
+		if err := rows.Scan(&read.Issue, &role, &session, &claim, &worksStep, &recordedAt, &daemonProven); err != nil {
 			return issueRoleHolderSet{}, false, err
 		}
 		found = true
 		if role != nil {
-			read.Holders = append(read.Holders, issueRoleHolderSetRecord{Role: *role, Session: *session, Claim: *claim, WorksStep: *worksStep, RecordedAt: *recordedAt})
+			read.Holders = append(read.Holders, issueRoleHolderSetRecord{
+				Role: *role, Session: *session, Claim: *claim, WorksStep: *worksStep, RecordedAt: *recordedAt,
+				daemonProven: daemonProven,
+			})
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -525,9 +549,9 @@ func foldRoleHolders(records []issueRoleHolderSetRecord) []issueRoleHolderRecord
 // ROLE_HOLDER_NOT_PROVEN, after those refusals.
 //
 // When checkUnchanged is set (the /api/v2 routes), roleHolderSetUnchanged is asked of the stored set
-// once the body has passed every check. A matching by-session set whose legacy copy matches its
-// fold answers the fold or the set it read and writes nothing, once the proof the write would ask
-// for has been asked too. Otherwise the publication writes both tables, repairing any drifted copy.
+// once the body has passed every check. A matching by-session set whose publisher proof and
+// legacy fold match answers the fold or the set it read without writing, once the proof the
+// project requires has been checked too.
 // The /api/v1 route always runs the write. shape.answer builds the route's response from the set
 // this write stored, the v1 fold or the by-session set.
 func putIssueRoleHoldersFrom[A any](
@@ -602,7 +626,7 @@ func putIssueRoleHoldersFrom[A any](
 		}
 	}
 	if checkUnchanged {
-		same, stored, err := roleHolderSetUnchanged(r.Context(), s, key, input, shape)
+		same, stored, err := roleHolderSetUnchanged(r.Context(), s, key, input, writer.actor.Proven, shape)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -714,14 +738,14 @@ func putIssueRoleHoldersFrom[A any](
 		}
 		if _, err := tx.Exec(r.Context(), `
 			with published as (
-				insert into issue_role_session_holders (issue_key, role, session, claim, works_step, recorded_at)
-				select $1::text, u.role, u.session, u.claim, u.works_step, u.recorded_at
+				insert into issue_role_session_holders (issue_key, role, session, claim, works_step, recorded_at, daemon_proven)
+				select $1::text, u.role, u.session, u.claim, u.works_step, u.recorded_at, $10::boolean
 				from unnest($2::text[], $3::text[], $4::text[], $5::boolean[], $6::timestamptz[]) as u(role, session, claim, works_step, recorded_at)
 			)
 			insert into issue_role_holders (issue_key, role, session, recorded_at)
 			select $1::text, f.role, f.session, f.recorded_at
 			from unnest($7::text[], $8::text[], $9::timestamptz[]) as f(role, session, recorded_at)
-		`, issue, sessRoles, sessSessions, sessClaims, sessWorks, sessAts, foldRoles, foldSessions, foldAts); err != nil {
+		`, issue, sessRoles, sessSessions, sessClaims, sessWorks, sessAts, foldRoles, foldSessions, foldAts, writer.actor.Proven); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}

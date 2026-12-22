@@ -229,15 +229,15 @@ func readPriorityMove(ctx context.Context, q queryer, key string, write p0Write)
 
 // issuePriorityStanding is what the p0 checks read of one issue: its own priority, its parent, the
 // priority it resolves to (refs.IssuePriorityTerms) and the issue that priority comes from (nil
-// where it is its own or there is none), and its project with whether that project is private and
-// whether its proven-sessions setting is on. readIssuePriorityStanding reads it: of the written
+// where it is its own or there is none), and its project with whether that project is private.
+// readIssuePriorityStanding reads it: of the written
 // issue and its parent after the write for readPriorityMove, and of a new issue's parent for
 // refuseNewChildP0WithoutScope.
 type issuePriorityStanding struct {
-	own, resolved           *int
-	parent, from            *string
-	project                 string
-	private, provenSessions bool
+	own, resolved *int
+	parent, from  *string
+	project       string
+	private       bool
 }
 
 // issuePriorityStandingQuery is refs.IssuePriorityTerms over one key, $1, with the columns of
@@ -249,7 +249,7 @@ type issuePriorityStanding struct {
 var issuePriorityStandingQuery = `
 	with recursive subjects as (select $1::text as key), ` + refs.IssuePriorityTerms + `
 	select i.priority, i.parent_key, ` + refs.IssuePriorityColumns + `,
-	       i.project_key, p.visibility = 'private', p.proven_sessions
+	       i.project_key, p.visibility = 'private'
 	from issues i
 	join projects p on p.key = i.project_key
 	` + refs.IssuePriorityJoin + `
@@ -263,7 +263,7 @@ func readIssuePriorityStanding(ctx context.Context, q queryer, key string) (issu
 	var standing issuePriorityStanding
 	err := q.QueryRow(ctx, issuePriorityStandingQuery, key).Scan(
 		&standing.own, &standing.parent, &standing.resolved, &standing.from,
-		&standing.project, &standing.private, &standing.provenSessions,
+		&standing.project, &standing.private,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return issuePriorityStanding{}, false, nil
@@ -386,9 +386,9 @@ const specWriterArchitectRole = "architect"
 // daemon of parent's project publishes, in whatever project parent is: the architect of an issue
 // further above does not count, and neither does a session that holds another role of parent or
 // its claim. While parent's project's proven-sessions setting is on, that session counts only on
-// a credential that proves it (model.Actor.Proven); while it is off, a credential that proves no
-// session, such as the shared token, names the session it acts as. A create that names a priority
-// of its own is not asked: refuseP0WithoutScope judges it alone.
+// a credential that proves it and a role publication that proves the daemon's session. While the
+// setting is off, a credential such as the shared token can name the session it acts as. A create
+// that names a priority of its own is not asked: refuseP0WithoutScope judges it alone.
 //
 // createIssue asks it twice. First on the pool, before the near-copy gate writes its
 // near_copy_checks row, so a refused create writes nothing: there it answers nothing for a parent
@@ -413,16 +413,20 @@ func refuseNewChildP0WithoutScope(ctx context.Context, q queryer, writer issueWr
 	if !isPriorityZero(standing.resolved) {
 		return "", nil
 	}
-	role, err := heldRole(ctx, q, parent, sessionOf(writer.actor))
+	held, err := readIssueActorRole(ctx, q, parent, writer.actor)
 	if err != nil {
 		return "", err
 	}
-	if role == specWriterArchitectRole && (!standing.provenSessions || writer.actor.Proven) {
+	if held.role == specWriterArchitectRole {
 		return "", nil
 	}
-	role, err = controllerP0Role(ctx, q, writer, project)
+	role, err := controllerP0Role(ctx, q, writer, project)
 	if err != nil || role != "" {
 		return role, err
 	}
-	return "", missingScopeError(model.ScopeP0, p0NewChildRefusal(parent))
+	reason := p0NewChildRefusal(parent)
+	if held.unprovenRole == specWriterArchitectRole {
+		reason += " " + unprovenRoleHolderNotice
+	}
+	return "", missingScopeError(model.ScopeP0, reason)
 }

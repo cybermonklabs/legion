@@ -126,7 +126,7 @@ func resultBody(check, verdict, commit string, fields map[string]any) map[string
 
 // recordResult records body on issue as the session that holds the role the body names, as a
 // Legion role session records it: the stored role is the role the recording session holds on the
-// recording issue (resultRoleOf, dispatch://INFRA-3994), never the role a body names, so a test
+// recording issue (readIssueActorRole), never the role a body names, so a test
 // that wants a result of a role first gives a session that role. The session is `ses-<role>`, and
 // it is given the role through the Legion daemon's own route (holdRole). A body whose role is no
 // Legion role, such as the refusals of a malformed one, is recorded as person alice, who holds no
@@ -167,7 +167,7 @@ func holdRole(t *testing.T, handler http.Handler, issue, role, session string) {
 	}
 }
 
-// resultRoleOf reads issue_role_session_holders, so a result the second session of a role records —
+// Dispatch reads issue_role_session_holders, so a result the second session of a role records —
 // the session the fold drops — stores that role. The fold, issue_role_holders, keeps one session
 // per role, so a reader of the fold would store "" for the dropped session.
 func TestResultRoleOfReadsTheBySessionSet(t *testing.T) {
@@ -182,9 +182,9 @@ func TestResultRoleOfReadsTheBySessionSet(t *testing.T) {
 		{Role: "tester", Session: "ses-own"},
 	})
 	for _, session := range []string{"ses-own", "ses-keyed"} {
-		role, err := resultRoleOf(context.Background(), database.Pool, issue, model.Actor{Kind: "session", ID: session})
+		role, err := readIssueActorRole(context.Background(), database.Pool, issue, model.Actor{Kind: "session", ID: session})
 		if err != nil {
-			t.Fatalf("resultRoleOf for %s: %v", session, err)
+			t.Fatalf("read role for %s: %v", session, err)
 		}
 		if role.role != "tester" {
 			t.Fatalf("a result of %s stores role %q, want tester", session, role.role)

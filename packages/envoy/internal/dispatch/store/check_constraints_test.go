@@ -184,9 +184,9 @@ var checkKinds = map[string]checkClass{
 	"spec_check_results.spec_check_results_verdict_check":      testedIn("api.validSpecCheckResultInput", "api.TestTheCheckRowsAgreeWithValidSpecCheckResultInput"),
 	"access_groups.access_groups_name_check":                   testedBy("access.ValidGroupName", groupNameRows),
 	"check_results.check_results_role_check": {
-		kind: predicate, reason: "resultRoleOf reads the holder's role, which legionclaim.IsRole decides",
+		kind: predicate, reason: "readIssueActorRole reads the holder's role, which legionclaim.IsRole decides",
 		rows: resultRoleRows, unmirroredClause: "role = ''",
-		clauseReason: "resultRoleOf produces an empty role inline when it cannot take a session's held role",
+		clauseReason: "readIssueActorRole produces an empty role when it cannot take a session's held role",
 	},
 	"issue_role_holders.issue_role_holders_role_check":                 testedBy("legionclaim.IsRole", issueRoleRows),
 	"issue_role_session_holders.issue_role_session_holders_role_check": testedBy("legionclaim.IsRole", issueRoleRows),

@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  When proven sessions are on, Dispatch no longer uses role holders published with the shared token to authorize child status changes or priority-zero child creation, or to assign roles to check results.
+  Existing holders need a proved republication after upgrading Dispatch; refusals and result notices for those holders explain why.
+time: 2026-12-22T14:03:20Z
+custom:
+  Issue: INFRA-3570
