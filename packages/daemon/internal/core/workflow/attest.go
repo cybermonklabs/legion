@@ -1199,14 +1199,11 @@ func (st *stepping) settlePass() {
 		// merge (mergeAttested). A person's approval waits for its reviewer's report, as the round reads
 		// it (pullRound): a row the rejoin cleared holds none (rejoinedRow). An approval stands at its
 		// head and at each later head to which only merges of main lead from it (carriedTo).
-		if step.Phase == Reviewing && !onMain(t) {
-			review := t
-			if t.PullRequestWork && WaitsAtMergeGate(t) {
-				review = forwardFor(t, row.Decision.Head)
-			}
-			if !approvedOnReport(row) || !carriedTo(review, row.Decision.Head) {
-				continue
-			}
+		// An imported task already at its merge gate settled the review. Check its pass in
+		// passAttested, where a stale pass can restart the attester instead of holding the round.
+		if step.Phase == Reviewing && !onMain(t) && !(t.PullRequestWork && WaitsAtMergeGate(t)) &&
+			(!approvedOnReport(row) || !carriedTo(t, row.Decision.Head)) {
+			continue
 		}
 		carried := handoffOfRow(step.Phase, row)
 		entry, _ := entryRun(st.s.Runs, t.ID, t.At, step.Role)

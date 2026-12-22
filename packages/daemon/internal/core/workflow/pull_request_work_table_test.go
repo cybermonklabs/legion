@@ -240,6 +240,83 @@ func TestPullRequestWorkMergeGateTable(t *testing.T) {
 	}
 }
 
+func TestPullRequestWorkTerminalReviewSettlesAtTheMergeGate(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, wait, owed string
+		forward          Forward
+		history          []Forward
+		reads            []ReadForward
+		place, pass      int64
+	}{
+		{name: "no answer asks only for the earliest unclear pass", place: 2, wait: WaitAttestation,
+			reads: []ReadForward{{Task: "m", From: "m1", To: "m3"}}},
+		{name: "a negative answer restarts the reviewer", place: 2, pass: 1, owed: Reviewer,
+			forward: Forward{From: "m2", To: "m3"}, history: []Forward{{From: "m1", To: "m3", Carries: true}}},
+		{name: "two positive answers start the merger without another review", place: 3, owed: Merger,
+			forward: Forward{From: "m2", To: "m3", Carries: true}, history: []Forward{{From: "m1", To: "m3", Carries: true}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := existingPullReview(true, DecisionApproved)
+			m := &s.Tasks[0]
+			m.Line, m.At, m.Needs = []LineStep{msTestStep, msReviewStep, msMergeStep}, 2, []string{"a"}
+			m.PullHead, m.PassedHead = "m2", "m2"
+			m.Forward = Forward{From: "m1", To: "m2", Carries: true}
+			s.PullRequest.Head = "m2"
+			s.Runs[0].Place = 2
+			s.Rows[0].Place, s.Rows[0].Decision.Head = 2, "m2"
+			s.Evidence = []Attestation{{Task: "m", Attester: "m", Position: 1, Entry: 1, SourceHead: "m1",
+				ReadHead: "m1", Verdict: VerdictPass, Report: "rec-test"}}
+			// The need has passed its steps, but its own head has not yet been read.
+			s.Tasks = append(s.Tasks, Task{ID: "a", At: 1, State: TaskPassed, Line: []LineStep{msImplStep("a-impl")},
+				PassedHead: "a1", JoinedHead: "a1"})
+
+			held, effects := Step(s, NewReport(200, msReviewerReport("m", "m2", "review")))
+			review := rowAt(held.Rows, "m", 2, Reviewer)
+			pass, _ := evidenceOf(held.Evidence, "m", "m", 2)
+			if !WaitsAtMergeGate(held.Tasks[0]) || held.Tasks[0].Pass != 0 || review.Completed == 0 ||
+				pass.Verdict != VerdictPass || pass.SourceHead != "m2" {
+				t.Fatalf("review did not leave a pass waiting at the gate: task %+v, row %+v, pass %+v, effects %v",
+					held.Tasks[0], review, pass, kindsOf(effects))
+			}
+
+			// The next load sees the need done, and the imported pull request at a new head.
+			held.Tasks[1].State = TaskDone
+			held.Tasks[0].PullHead, held.Tasks[0].PassedHead, held.PullRequest.Head = "m3", "m3", "m3"
+			held.Tasks[0].Forward, held.Tasks[0].ForwardHistory = tc.forward, tc.history
+			got, effects := Step(held, NewSettle(201))
+			if task := got.Tasks[0]; task.At != tc.place || task.Pass != tc.pass || task.Wait != tc.wait {
+				t.Errorf("after settle: place %d, pass %d, wait %q; want %d, %d, %q",
+					task.At, task.Pass, task.Wait, tc.place, tc.pass, tc.wait)
+			}
+			checkPullRequestWorkEffects(t, effects)
+			var reads []ReadForward
+			var starts []Owe
+			for _, e := range effects {
+				switch e.Kind {
+				case EffectReadForward:
+					reads = append(reads, e.Forward)
+				case EffectOweTask, EffectAwaitAgent:
+					starts = append(starts, e.Owe)
+				}
+			}
+			if !reflect.DeepEqual(reads, tc.reads) {
+				t.Errorf("forward reads = %+v; want %+v", reads, tc.reads)
+			}
+			if tc.owed == "" {
+				if len(starts) != 0 {
+					t.Errorf("starts = %+v; want none while the gate waits", starts)
+				}
+			} else if len(starts) != 1 || starts[0].Role != tc.owed || starts[0].MovedBack != (tc.pass != 0) {
+				t.Errorf("starts = %+v; want only %s", starts, tc.owed)
+			}
+			if !reflect.DeepEqual(got.Evidence, held.Evidence) {
+				t.Errorf("the gate rewrote recorded evidence: got %+v, want %+v", got.Evidence, held.Evidence)
+			}
+		})
+	}
+}
+
 func TestPullRequestWorkWithoutAttestersMergesAfterAcceptance(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
