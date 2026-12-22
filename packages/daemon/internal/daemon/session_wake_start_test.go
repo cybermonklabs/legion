@@ -36,7 +36,7 @@ func TestASessionWakeStartOfARootArchitectThatRunsAgainFinishesWithoutActing(t *
 			noticeTree(t, pool, records, false)
 			sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 			token := mustClaimToken(t, "LEGION-1", claim.RoleArchitect)
-			machine, _, err := sup.Create(context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-1", Issue: "LEGION-1",
+			machine, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-1", Issue: "LEGION-1",
 				Role: claim.RoleArchitect, State: tc.state, Session: "ses-root", SessionFile: "/sessions/root.jsonl", Generation: 1}, "")
 			if err != nil {
 				t.Fatalf("create the root architect's claim: %v", err)

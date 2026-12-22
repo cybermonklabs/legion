@@ -322,7 +322,7 @@ func TestARefusedBootReleaseDoesNotSpendALaterWakesTurn(t *testing.T) {
 	}
 	later := supervise.Claim{Token: token, Project: project, Tree: issue, Issue: issue, Role: claim.RoleTester,
 		State: supervise.StateQueued, PluginContract: api.DaemonAPIVersion()}
-	m, created, err := r.sup.Create(ctx, later, "")
+	m, created, err := createPinnedForTest(t, r.sup, ctx, later, "")
 	if err != nil || !created {
 		t.Fatalf("create the later claim: created %t, error %v", created, err)
 	}

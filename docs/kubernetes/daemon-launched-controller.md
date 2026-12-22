@@ -180,11 +180,11 @@ A revert that cannot be avoided goes in this order:
    The boot is done when the token-keyed operator read above shows `legion-<project>-controller` as `queued`.
    If the boot is refused, stop here and follow the refusal's entry in troubleshooting.
 
-2. Stop that daemon: the earlier release must not run beside it for the same project, and while it runs it still holds the claim in memory, so any write of that claim would put the row back.
+2. Stop that daemon before modifying the row: the earlier release must not run beside it for the same project, and a running daemon may reload and write the claim.
 
 3. Read the row, then delete it.
    `<project>` is the project's token: `project` in `legion.yaml` lowercased, with every character outside `a-z0-9` dropped, so `project: LEGION` gives `legion-legion-controller`.
-   Run `select token, state from claims where token = 'legion-<project>-controller';` and check it returns exactly one row, in state `queued`, or `retired` once the way back of migration `20261221101043_claims_over` has run.
+   Run `select token, state from claims where token = 'legion-<project>-controller';` and check it returns exactly one row, in state `queued`, or `retired` once the way back of migration `20261222043505_claims_over` has run.
    Then run `delete from claims where token = 'legion-<project>-controller';` and check it answers `DELETE 1`;
    its pending delivery, if any, goes with it (`on delete cascade`).
    Delete by token, never by role: several projects' daemons can share the database.

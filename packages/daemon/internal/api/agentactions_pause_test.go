@@ -31,7 +31,7 @@ func TestWhilePausedTheAgentDoorRefusesRetryAndStillStops(t *testing.T) {
 	h.ready(planner, "ses_planner", 1)
 
 	began := beganPause(t, h.pauseOK(operatorPauseRoute, OperatorPauseRequest{Reason: "a provider outage"}, bearer))
-	before, err := h.store.EveryClaimOfProject(h.ctx, testProject)
+	before, err := snapshotClaims(h.ctx, h.store, testProject)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,7 +49,7 @@ func TestWhilePausedTheAgentDoorRefusesRetryAndStillStops(t *testing.T) {
 	if podUpdate.Pause == nil || podUpdate.Pause.ID != began.ID || !strings.Contains(podUpdate.Error, "the controller's resume operation") {
 		t.Fatalf("the pod update refused %+v, want it to name pause %d and the controller's resume operation", podUpdate, began.ID)
 	}
-	after, err := h.store.EveryClaimOfProject(h.ctx, testProject)
+	after, err := snapshotClaims(h.ctx, h.store, testProject)
 	if err != nil {
 		t.Fatal(err)
 	}

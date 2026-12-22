@@ -64,8 +64,10 @@ import (
 // already covers (StartFor) gets no second.
 //
 // The sweep marks closed trees before the boot reads them. The boot stops only the
-// task starts whose role or model is still missing, hands back refused starts the
-// deployment can now satisfy, and then reads the queued owners for status repair.
+// task starts whose role or model is still missing, holds each issue not at done whose plan of
+// two or more tasks records no needs (holdSinksAtBoot), so it starts no role of one and its line
+// counts it, hands back refused starts the deployment can now satisfy, and then reads the queued
+// owners for status repair.
 func (e *Engine) booted(ctx context.Context, tx pgx.Tx, fact intake.DaemonBooted) (intake.Result, error) {
 	if err := e.takeBootLinks(ctx, tx, fact); err != nil {
 		return intake.Result{}, err
@@ -74,6 +76,9 @@ func (e *Engine) booted(ctx context.Context, tx pgx.Tx, fact intake.DaemonBooted
 		return intake.Result{}, err
 	}
 	if err := e.stopLostRoles(ctx, tx); err != nil {
+		return intake.Result{}, err
+	}
+	if err := e.holdSinksAtBoot(ctx, tx); err != nil {
 		return intake.Result{}, err
 	}
 	if err := e.handBackRefusedStarts(ctx, tx); err != nil {

@@ -200,11 +200,13 @@ type Store interface {
 	// claim whose process a workspace read asks (runningClaimConn) and the controller's claim, whose
 	// session guards the controller's volume.
 	ReadClaim(ctx context.Context, token claim.Token) (supervise.Claim, bool, error)
-	// LongClaimIssues is each distinct issue key, at least atLeast bytes long, of a stored claim of
-	// project in any state, retired claims included, in byte order: the keys a hashed
-	// legion.dev/issue label of the project's issue Sandbox can stand for, which the gateway-class
-	// mark's mapping of such a label reads after the project's records (sandboxIssueKey).
-	LongClaimIssues(ctx context.Context, project string, atLeast int) ([]string, error)
+	// LongClaimIssues is each distinct issue key, at least atLeast bytes long, of a shown claim of
+	// project at now (a live claim, or an over claim of a tree that is open, lingers, or is an
+	// open operator tree; dispatchProject names the issues' project), in byte order: the keys a
+	// hashed legion.dev/issue label of the project's issue Sandbox can stand for, which the
+	// gateway-class mark's mapping of such a label reads after the project's records
+	// (sandboxIssueKey). A Sandbox of an ended tree's claim maps by its own Secret instead.
+	LongClaimIssues(ctx context.Context, project, dispatchProject string, now time.Time, atLeast int) ([]string, error)
 	// PlanAgents is each agent of issue's plan in force by its name (the name its claim token ends
 	// in), with its own role: the role its stored claim records once that claim exists, else the
 	// role of its first step in the plan in force by task and place, so a plan edit that removes a
@@ -235,7 +237,8 @@ type Store interface {
 type Options struct {
 	// Namespace is where every Sandbox, pod, and Secret of the runtime lives; Project is the
 	// value of the legion.dev/project label on every one of them, and the informers select on it.
-	Namespace, Project string
+	// DispatchProject is the project the issues of Project are recorded under (config's project).
+	Namespace, Project, DispatchProject string
 	// Store is the durable state the runtime reads.
 	Store Store
 	// Image is the worker image, pinned by digest: New refuses one without "@sha256:".
@@ -457,10 +460,8 @@ type Options struct {
 	// each change to its Sandbox or pod, and each state frame its launcher sends, triggers
 	// (probe_interval_seconds).
 	ProbeInterval time.Duration
-	// SlowCommandTimeout bounds each request a role's shim or a pod's launcher answers by running jj
-	// over the issue's working copy (slow_command_timeout_seconds): the adoption of a working copy,
-	// the start of a next change's working copy at its branch, and the read of whether the
-	// workspace holds work that origin does not hold. Each snapshots the same working copy.
+	// SlowCommandTimeout bounds requests that snapshot the working copy: adoption, start at a
+	// branch, and a workspace read. An update round can give its read a longer budget.
 	SlowCommandTimeout time.Duration
 	Tokens             ProvisionTokens
 	// GitHubRefreshInterval is how often the runtime's gh refresher ticks once it starts

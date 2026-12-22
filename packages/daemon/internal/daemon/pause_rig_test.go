@@ -376,7 +376,7 @@ type pauseDaemonRig struct {
 	built   *built
 	o       overrides
 	d       *daemon
-	// waitFor is the wait a test sets in place of the binary's deadline (eventually), before the
+	// waitFor is the wait a test sets in place of testwait.Eventually's (eventually), before the
 	// boot; nil for none.
 	waitFor func(what string, holds func() bool)
 
@@ -755,12 +755,10 @@ func (r *pauseDaemonRig) awaitPasses() {
 	time.Sleep(2 * pauseRigTick)
 }
 
-// awaitFullSweep waits until one whole pass of the daemon's orphan sweep has run since the call
-// (supervision.reconcileOrphans, which makes no update round's decision): two more passes have
-// begun, each with its runtime's ReconcileOrphans, and passes run one after another, so the first
-// of them read the clock after the call and has ended. A check that the sweep launched nothing
-// reads what that pass did not do. A check of what the update rounds did not do waits for
-// awaitFullPodUpdateWalk instead.
+// awaitFullSweep waits for the independent pod-update scheduler, not the orphan sweep. Of two
+// completed full walks after the mark, at least the second started after this call. Its active
+// count is taken after dispatch, so zero also means all operations those walks dispatched have
+// completed their record and round-end posts, preserving the old inline sweep's negative checks.
 func (r *pauseDaemonRig) awaitFullSweep() {
 	r.t.Helper()
 	since := r.mark()
@@ -779,33 +777,10 @@ func (r *pauseDaemonRig) awaitFullSweep() {
 	})
 }
 
-// awaitFullPodUpdateWalk waits until one whole walk of the daemon's pod-update scheduler has run
-// since the call, with every replacement it started ended (schedulePodUpdates): of two walks the
-// scheduler logged complete after the call, the second began after the call, and each logs how
-// many replacements are active once it has started them, so zero on the last one means every
-// replacement those walks started has finished its record and posted its ends. A check that the
-// walk replaced nothing reads what that walk did not do.
-func (r *pauseDaemonRig) awaitFullPodUpdateWalk() {
-	r.t.Helper()
-	since := r.mark()
-	r.eventually("a whole pod-update walk after this moment with no replacement running", func() bool {
-		walks, settled := 0, false
-		for _, line := range r.linesAfter(since, "supervise: pod update scheduling pass completed") {
-			if line["mode"] != "walk" {
-				continue
-			}
-			walks++
-			active, ok := line["activeReplacements"].(float64)
-			settled = ok && active == 0
-		}
-		return walks >= 2 && settled
-	})
-}
-
 // eventually waits until holds reports true, under the rig's own wait where the test set one
-// (waitFor), and otherwise until the binary's deadline (testwait.Eventually). The rig's waits for
-// its daemon (boot, awaitState, awaitPasses, awaitFullSweep, makeDue, awaitLaunch, and ready through
-// awaitState) wait through it.
+// (waitFor), and otherwise under testwait.Eventually. The rig's waits for its daemon (boot,
+// awaitState, awaitPasses, awaitFullSweep, makeDue, awaitLaunch, and ready through awaitState)
+// wait through it.
 func (r *pauseDaemonRig) eventually(what string, holds func() bool) {
 	r.t.Helper()
 	if r.waitFor != nil {

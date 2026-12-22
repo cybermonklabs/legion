@@ -212,20 +212,20 @@ func (r *startsRig) seeds() []record.GateSeed {
 	return gateSeedsOf(r.t, r.pool, startsRoot)
 }
 
-// suspendedMerger creates the merger's claim on the rig's root suspended by the daemon, its
-// session intact, with its row in trees too, the store the runner reads, as a daemon's supervisor
-// writes the row of every claim it holds (supervisor.Create, store.Store.AdmitClaim).
-func (r *startsRig) suspendedMerger() *supervise.Machine {
+// queuedMerger creates the merger's claim on the rig's root queued, its session ended and kept,
+// with its row in trees too, the store the runner reads, as a daemon's supervisor writes the row
+// of every claim it holds (supervisor.Create, store.Store.AdmitClaim).
+func (r *startsRig) queuedMerger() *supervise.Machine {
 	r.t.Helper()
-	machine, _, err := r.sup.Create(r.ctx, supervise.Claim{Token: mustClaimToken(r.t, startsRoot, claim.RoleMerger),
+	machine, _, err := createPinnedForTest(r.t, r.sup, r.ctx, supervise.Claim{Token: mustClaimToken(r.t, startsRoot, claim.RoleMerger),
 		Project: "legion", Tree: startsRoot, Issue: startsRoot, Role: claim.RoleMerger, Generation: 1, ServingGeneration: 1,
 		State:   supervise.StateQueued,
 		Session: "ses-merger", SessionFile: r.t.TempDir() + "/session.jsonl"}, "")
 	if err != nil {
-		r.t.Fatalf("create the suspended merger's claim: %v", err)
+		r.t.Fatalf("create the queued merger's claim: %v", err)
 	}
 	if err := r.trees.PutClaim(r.ctx, machine.Claim()); err != nil {
-		r.t.Fatalf("record the suspended merger's claim: %v", err)
+		r.t.Fatalf("record the queued merger's claim: %v", err)
 	}
 	return machine
 }
@@ -441,7 +441,7 @@ func TestHashGateStartsConfirmWithDispatch(t *testing.T) {
 			r.client.answers(startsNotStanding())
 			start := r.merger()
 			start.Task, start.News = "", true
-			r.suspendedMerger()
+			r.queuedMerger()
 			err := r.execute(startsRoot, start)
 			if held := errors.Is(err, wait.ErrWaiting); held != tc.held || (err != nil && !held) {
 				t.Fatalf("the news-only start = %v, want held %t", err, tc.held)

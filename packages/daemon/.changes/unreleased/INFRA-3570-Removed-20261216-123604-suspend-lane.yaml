@@ -10,7 +10,7 @@ body: |-
     its resume, and a start of a queued claim resumes its recorded session. A backlog move's end cuts
     the running turn, as a person's stop does; every other end answers `ErrInTurn` and is asked again
     once the turn is over. The supervise outbox op that ends a session is `end_session`, which
-    migration 20261221101037 renames a pending `suspend` row to; that migration also releases every
+    migration 20261222043500 renames a pending `suspend` row to; that migration also releases every
     claim a database holds suspended (queued, no process, its session kept), drops the two columns
     and narrows the check of `claims.state`. The routes `POST /legion/v1/agents/suspend`,
     `/agents/resume`, `/legion/v1/operator/claims/{token}/suspend`, `/resume` and `/forget-session`

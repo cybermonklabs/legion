@@ -104,13 +104,14 @@ cp -a "$work/base/." "$work/partial/"
 # seams the historical daemon lacks: the Sandbox agent options, the post-probe runtime wrapper,
 # and the image probe's stand-in under the Agent Sandbox runtime, whose overrides field it already
 # has. Their copied holds fixture's one pause-hold read is adapted to the base store's older
-# PausePodHoldsSince, which still takes a reviewer floor-wait list (passed nil). The partial-fix
-# loop deliberately leaves runtime replacements inline in unchanged reconcilePodUpdates. The H
-# mutant bypasses the preserved suspension gate shared by the new scheduling entry point; the
-# runtime's final check stays real.
-bun - "$work/base" "$work/partial" "$work/holdgate" <<'JS'
+# PausePodHoldsSince, which still takes a reviewer floor-wait list (passed nil). The standing
+# tree's copied live fixture is adapted to its token source, whose ReadToken still takes a
+# repository list. The partial-fix loop deliberately leaves runtime replacements inline in
+# unchanged reconcilePodUpdates. The H mutant bypasses the preserved suspension gate shared by the
+# new scheduling entry point; the runtime's final check stays real.
+bun - "$work/base" "$work/partial" "$work/holdgate" "$work/standing" <<'JS'
 import {readFileSync,writeFileSync} from "node:fs";
-const [base,partial,holdgate]=process.argv.slice(2);
+const [base,partial,holdgate,standing]=process.argv.slice(2);
 function replaceOne(source,needle,replacement,label){
   if(source.split(needle).length!==2)throw new Error(label+": expected exactly one mutation anchor");
   return source.replace(needle,replacement);
@@ -142,11 +143,11 @@ for(const tree of [base,partial]){
   source=readFileSync(fixture,"utf8");
   source=replaceOne(source,"r.st.PausePodHoldsSince(r.ctx, r.cfg.Project, since, now, []string{issue})","r.st.PausePodHoldsSince(r.ctx, r.cfg.Project, since, now, nil, []string{issue})","base store read signature");
   writeFileSync(fixture,source);
-  const live=tree+"/packages/daemon/internal/daemon/pod_update_scheduling_live_test.go";
-  source=readFileSync(live,"utf8");
-  source=replaceOne(source,"ReadToken(ctx context.Context, app appauth.AppRole, owner string, repositories []string) (appauth.Lease, error) {\n\treturn (outboxTokens{}).ReadToken(ctx, app, owner, repositories)","ReadToken(ctx context.Context, app appauth.AppRole, owner string) (appauth.Lease, error) {\n\treturn (outboxTokens{}).ReadToken(ctx, app, owner)","base token source signature");
-  writeFileSync(live,source);
 }
+const live=standing+"/packages/daemon/internal/daemon/pod_update_scheduling_live_test.go";
+let tokens=readFileSync(live,"utf8");
+tokens=replaceOne(tokens,"ReadToken(ctx context.Context, app appauth.AppRole, owner string) (appauth.Lease, error) {\n\treturn (outboxTokens{}).ReadToken(ctx, app, owner)","ReadToken(ctx context.Context, app appauth.AppRole, owner string, repositories []string) (appauth.Lease, error) {\n\treturn (outboxTokens{}).ReadToken(ctx, app, owner, repositories)","standing token source signature");
+writeFileSync(live,tokens);
 const daemon=partial+"/packages/daemon/internal/daemon/daemon.go";
 let source=readFileSync(daemon,"utf8");
 source=replaceOne(source,"\t\ts.reconcilePodUpdates(ctx, claims)","", "remove shared-sweep scheduling");

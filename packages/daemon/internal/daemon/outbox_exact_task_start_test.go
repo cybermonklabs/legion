@@ -137,7 +137,7 @@ func TestOutboxFinishesAnEndedPlanTasksStartBeforeRecordingIt(t *testing.T) {
 			sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 			sup.deps.Store = claims
 			sup.deps.StepStands = (&workflowRuntime{pool: pool, records: records}).stepStands
-			machine, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: key, Issue: key,
+			machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: key, Issue: key,
 				Role: role, State: supervise.StateQueued}, "")
 			if err != nil {
 				t.Fatalf("create the queued claim: %v", err)

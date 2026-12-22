@@ -37,7 +37,7 @@ func OutputLines(out string) []string {
 // dir is the directory the command runs in, which is the workspace its -R or --git-dir names: jj
 // searches upward from the directory it runs in for the closest .jj and reads that repository's
 // configuration before it applies -R, so a command left standing wherever the caller's process
-// stands would read a repository nobody named (docs/testing.md). stdin is fed to the command, and
+// stands would read a repository nobody named (docs/testing/a-test-that-starts-jj-or-git-names-a-working-directory.md). stdin is fed to the command, and
 // nil is an empty standard input. started is when the caller's budget began: a timeout's report
 // names how long ago that was and how much of it the command ran, since the commands of one
 // request share its budget and those before the command may have spent most of it. A failure's

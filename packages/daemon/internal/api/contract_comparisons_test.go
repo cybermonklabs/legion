@@ -147,14 +147,14 @@ var contractComparisonRows = []contractComparisonRow{
 	{row: "A start the store's refused write held answered with no 503 below the entry", compares: []comparisonSite{
 		comparedIn("internal/api/operator.go", "server.storeUnavailableBelow", "at.restore >= entryNumber(storeUnavailableContract)"),
 	}},
-	// The claim-words entry's row of shapeAnswer (contract_20261218142500_claim-words.go), which
+	// The claim-words entry's row of shapeAnswer (contract_20261222043510_claim-words.go), which
 	// serves the agent actions' answer the stored state in place of its word below the entry, and
 	// its serving of the state lane's claim changes (StateChangesAt), which keeps a row's stored
 	// states for a reader below it. The claim views' word rides that entry's value strip, read from
 	// the declared table.
 	{row: "The claim words below their entry", compares: []comparisonSite{
 		comparedIn("internal/api/shaping.go", "shapeAnswer", "restore < entryNumber(claimWordsContract)"),
-		comparedIn("internal/api/contract_20261218142500_claim-words.go", "StateChangesAt", "contract < entryNumber(claimWordsContract)"),
+		comparedIn("internal/api/contract_20261222043510_claim-words.go", "StateChangesAt", "contract < entryNumber(claimWordsContract)"),
 	}},
 	{row: "A plan rating is required", compares: []comparisonSite{
 		comparedIn("internal/api/handoff.go", "server.answerCompletion", "c.PluginContract >= PlanRatingContract"),
@@ -359,6 +359,9 @@ func walkContractComparisons(t *testing.T, root string) contractWalk {
 		t.Fatalf("read the Go files under %s: %v", root, err)
 	}
 	ids := entryIDConstants(files)
+	if len(ids) == 0 {
+		t.Fatal("the walk found no entry's id constant (an untyped 14-digit constant of an internal/api contract_<id>_<slug>.go file), so it would list no comparison with one whatever the code compares")
+	}
 	walk := contractWalk{declared: map[string]map[string]bool{}}
 	for _, rel := range slices.Sorted(maps.Keys(files)) {
 		walk.declared[rel] = map[string]bool{}
@@ -544,7 +547,7 @@ func entryIDOperand(e ast.Expr, ids map[string]bool) string {
 			return e.Name
 		}
 	case *ast.CallExpr:
-		if fun, isIdent := ast.Unparen(e.Fun).(*ast.Ident); len(e.Args) == 1 && !(isIdent && fun.Name == "entryNumber") {
+		if fun, isIdent := ast.Unparen(e.Fun).(*ast.Ident); len(e.Args) == 1 && (!isIdent || fun.Name != "entryNumber") {
 			return entryIDOperand(e.Args[0], ids)
 		}
 	}

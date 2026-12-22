@@ -562,6 +562,15 @@ const schemas: Record<string, z.ZodType> = {
     code: z.literal("HANDOFF_RUN_SUPERSEDED"),
     instruction: z.string().min(1),
   }),
+  // Nor this one: the code of a completion of an issue held for its plan's tasks that no task
+  // needs and the words that refusal tells the worker to act on (`PlanSinksHeldInstruction` in
+  // `internal/record/record_holds.go`), written by `internal/api`'s
+  // TestPlanSinksHeldInstructionGolden so that `packages/pi-shared/src/legion-phase-ops.test.ts`
+  // can hold the `legion` tool's description for that code to the daemon's own text, word for word.
+  "plan-sinks-held.json": z.strictObject({
+    code: z.literal("PLAN_SINKS_HELD"),
+    instruction: z.string().min(1),
+  }),
   // Nor this one: the code of a completion that is not of its task's own current run at the place
   // the task stands at and the words that refusal tells the worker to act on
   // (`NotCurrentStepInstruction` in `internal/core/workflow/words.go`), written by
@@ -1634,13 +1643,9 @@ test("a move back may go to step and name the place it returns to", () => {
   expect(LegionPhaseBackwardRequest.safeParse({ ...move, returnTo: 0 }).success).toBeFalse();
 });
 
-// The held words are the daemon's `record.HeldReasons`, in its order: dispatch://INFRA-3320 added
-// `awaiting_children`, a parent waiting on its open children, between `root_awaiting_person` and
-// `design_gate`, contract 219 added `children_before_retro` and `task_stopped` after
-// `accepted_ancestor`, and the defect-calls entry added `close_waits`, a merged issue whose close
-// waits in verifying, after `task_stopped`.
-test("the held words are the daemon's, with awaiting_children before design_gate", () => {
+test("the held words include the older daemon's accepted_ancestor reason", () => {
   expect(LEGION_HELD_REASONS).toEqual([
+    "root_merge_read",
     "tree_closed",
     "tree_parked",
     "label_off",
@@ -4195,9 +4200,9 @@ test("a reader at contract 152 parses the repositories block served below 202", 
   // `pullRequests` (`withoutPullRequests`) and leaves `pullRequest`, the task's own, else the
   // newest open one, as it is; the launch-profile entry's, entry 20261205232616's, which serves
   // each claim view without its `launchProfile` (`withoutLaunchProfile`); the
-  // claim-registration-view entry's, entry 20261218141000's, which serves each claim view without
+  // claim-registration-view entry's, entry 20261222043508's, which serves each claim view without
   // its `registrationDeadline`, `launchFailures` and `launchFailureLimit` (`withoutRegistrationView`);
-  // and the claim-words entry's, entry 20261218142500's, which serves each claim view without its
+  // and the claim-words entry's, entry 20261222043510's, which serves each claim view without its
   // `inTurn` (`withoutInTurn`), its value strip serving the state the claim is stored in in place of
   // its word (`withStoredClaimStates`).
   // So the golden's issues, rows, claim views and daemon block are compared without them. One
@@ -5585,6 +5590,34 @@ test("a state change carries a claim's word and whether it is in a turn, and may
   };
   expect(legionStateMessage.safeParse(none).error?.issues ?? []).toEqual([]);
   expect<unknown>(legionStateMessage.parse(none)).toEqual(none);
+});
+
+// A design gate's answer at one step moves as a change of `designGate`, which names the step, one
+// of the design gate's own, and goes between `open`, `closed` and `null`: the step's first
+// registration and the clear of its row. No other change names a step, and a value other than the
+// two answers is refused.
+test("a state change carries one step's design-gate answer and names that step", () => {
+  for (const change of [
+    { field: "designGate", step: "spec", old: null, new: "closed" },
+    { field: "designGate", step: "criteria", old: "closed", new: "open" },
+    { field: "designGate", step: "spec", old: "open", new: null },
+  ]) {
+    const message = changeMessage(change);
+    expect(legionStateMessage.safeParse(message).error?.issues ?? [], change.step).toEqual([]);
+    expect<unknown>(legionStateMessage.parse(message)).toEqual(message);
+  }
+  for (const change of [
+    { field: "designGate", old: "closed", new: "open" },
+    { field: "designGate", step: "decisions", old: "closed", new: "open" },
+    { field: "designGate", step: "spec", old: "closed", new: "approved" },
+    { field: "designGate", step: "spec", role: "architect", old: "closed", new: "open" },
+    { field: "phase", step: "spec", old: "planning", new: "implementing" },
+  ]) {
+    expect(
+      legionStateMessage.safeParse(changeMessage(change)).success,
+      JSON.stringify(change)
+    ).toBeFalse();
+  }
 });
 
 // A reader applies a message whose `firstSeq` follows the sequence it holds and reads a later one

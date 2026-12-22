@@ -4,6 +4,7 @@ package daemon
 
 import (
 	"context"
+	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -12,7 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // A real issue Sandbox has only one current pod. As the existing in-flight split fixtures do,
@@ -70,13 +70,10 @@ func (r *schedulingRuntime) Observe(ctx context.Context) (<-chan runtime.Observa
 	return output, nil
 }
 
-func (r *schedulingRig) splitCase(issue, round string, bound time.Time, row map[string]any) {
-	const spare = "SCHED-99"
-	setUnread := func(unread bool) {
-		r.rt.mu.Lock()
-		defer r.rt.mu.Unlock()
-		r.rt.unread[issue] = unread
-	}
+func schedulingSplitCase(t *testing.T) {
+	r := newSchedulingHoldRig(t, true)
+	h := r.openAsked()
+	const issue, spare = schedulingHoldIssue, "SCHED-99"
 	b := r.token(issue, schedulingRoles.B)
 	spareToken := r.token(spare, schedulingRoles.B)
 	r.board.show(spare, "in_progress")
@@ -90,9 +87,9 @@ func (r *schedulingRig) splitCase(issue, round string, bound time.Time, row map[
 	}
 	r.assertPod(spareToken)
 	// Keep a short unread setup barrier until the exact in-flight state is durably seeded.
-	setUnread(true)
-	r.tell(b, schedulingPlan{Answer: round, Report: true})
-	if !r.until(time.Now().Add(time.Minute), func() bool { return r.settled(issue, round, "") }) {
+	r.setUnread(true)
+	r.tell(b, schedulingPlan{Answer: h.round, Report: true})
+	if !r.until(time.Now().Add(time.Minute), func() bool { return r.settled(issue, h.round, "") }) {
 		r.t.Fatal("setup: split has unrelated answer/turn/report hold")
 	}
 	original := r.stored(b)
@@ -112,7 +109,7 @@ func (r *schedulingRig) splitCase(issue, round string, bound time.Time, row map[
 	if err := r.st.PutClaim(r.ctx, original); err != nil {
 		r.t.Fatal(err)
 	}
-	setUnread(false)
+	r.setUnread(false)
 	r.boot()
 	r.resumeAgentPosts()
 	r.snapshot(issue)
@@ -129,19 +126,7 @@ func (r *schedulingRig) splitCase(issue, round string, bound time.Time, row map[
 	if _, found, err := r.st.OpenPause(r.ctx, r.cfg.Project); err != nil || found {
 		r.t.Fatal("setup: unrelated pause masks split")
 	}
-	start := time.Now().UTC()
-	r.require("watch-before-bound/split", start.Before(bound), "split observation must start before the bound")
-	// The watch reads the log and the runtime's calls once a second until the bound and the
-	// scheduling limit have passed, and fails the moment either shows a decision or a replacement.
-	watchEnd := bound.Add(schedulingLimit + time.Second)
-	if !testwait.Holds(time.Until(watchEnd)+time.Second, time.Second, func() bool {
-		if len(r.logLines(schedulingDecisionLog, round)) > 0 || len(r.calls(issue)) > 0 {
-			r.failOnce("hold-crossed/split", "decision or replacement crossed two valid real pod records")
-		}
-		return !time.Now().Before(watchEnd)
-	}) {
-		r.t.Fatalf("the split watch did not reach its end %s", watchEnd.Format(time.RFC3339Nano))
-	}
+	start := r.watchHold(h, "split", "decision or replacement crossed two valid real pod records")
 	// Settle the same claim identity back to its real original process, as the in-flight
 	// replacement's claim writes would settle it. Startup scheduling, not a manual walk, decides.
 	r.quietAgents()
@@ -157,8 +142,9 @@ func (r *schedulingRig) splitCase(issue, round string, bound time.Time, row map[
 	cleared := time.Now().UTC()
 	r.boot()
 	r.resumeAgentPosts()
-	row["holds"] = []map[string]any{{"kind": "split", "startedAt": start, "endedAt": cleared, "evidence": "two Kubernetes UID reads, real runtime drift reads, seeded in-flight process identity"}}
-	row["dueAtBound"] = true
-	row["lastHoldClearedAt"] = cleared
-	r.decide(row, cleared, cleared.Add(schedulingLimit))
+	h.row["holds"] = []map[string]any{{"kind": "split", "startedAt": start, "endedAt": cleared, "evidence": "two Kubernetes UID reads, real runtime drift reads, seeded in-flight process identity"}}
+	h.row["dueAtBound"] = true
+	h.row["lastHoldClearedAt"] = cleared
+	r.decide(h.row, cleared, cleared.Add(schedulingLimit))
+	r.finish()
 }

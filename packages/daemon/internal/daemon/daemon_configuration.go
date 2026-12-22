@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/cipher"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	coredaemon "github.com/sjawhar/legion/daemon/internal/core/daemon"
 	"github.com/sjawhar/legion/daemon/internal/fleetalert"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -59,6 +60,11 @@ type overrides struct {
 	// outboxSweep is how often the outbox sweeps its lanes (outbox.sweepEvery, which attach hands
 	// it); zero is outboxLease.
 	outboxSweep time.Duration
+	// coreLimits are the limits the workflow core's composed step runs under
+	// (workflowcore.RunnerUnder); the zero value is coredaemon.DefaultLimits. A test that waits on
+	// the real clock for a work point to come due shortens its work limit. Production never sets
+	// it.
+	coreLimits coredaemon.Limits
 	// podLoadSettle is how long after its agent's registration a role's session load holds the
 	// next start into its issue pod (supervise.NewPodStartsSettling), for a rig whose role
 	// processes are stand-ins that load no session; zero is the gate's own (supervise.NewPodStarts).
@@ -291,6 +297,10 @@ type overrides struct {
 	// through (pause_rig_test.go). A daemon with no workflow hands nothing. nil, in production, is
 	// nothing.
 	supervising func(sup *supervisor, apply func(ctx context.Context, source, eventID string, fact intake.Fact) (intake.Result, error))
+	// bootSupervisor exposes the boot's supervisor to tests, including without a workflow.
+	bootSupervisor func(*supervisor)
+	// keepRetiredMachines disables eviction for parity tests.
+	keepRetiredMachines bool
 	// streamWaitBegan runs, naming the claim, once an agent's request has queued its mark on the
 	// worker stream and begins to wait for the claim's machine to handle what the stream read
 	// before it (supervision.awaitStreamWithin); nil, in production, is nothing. It is the seam a

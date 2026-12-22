@@ -283,8 +283,7 @@ export interface LegionDaemonClient {
    * The answer is the round, its reasons, and whether this request opened it, false for a round
    * already open over the pod. Refused for an issue of another project or with no claim the
    * daemon supervises (`NO_CLAIM`), one whose claims run no worker in a pod (`NO_POD`), one whose
-   * pod is being replaced already or whose standing replacement records the daemon is still
-   * finishing (`POD_CHANGING`), an opening a limit of the project holds back
+   * pod is being replaced already (`POD_CHANGING`), an opening a limit of the project holds back
    * (`POD_UPDATE_LIMITED`, naming the limit), and a round no claim recorded within the daemon's
    * wait (`POD_UPDATE_NOT_RECORDED`, 503): a 200 is only ever a round a claim records. A request
    * that waits more than the daemon's bound (30 s) for a sweep's walk over the project's issues

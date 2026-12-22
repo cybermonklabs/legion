@@ -91,7 +91,7 @@ func newOwnedWaitRigOn(t *testing.T, task string, wrap func(*fake.Runtime) runti
 	if wrap != nil {
 		r.sup.deps.Runtime = wrap(r.rt)
 	}
-	m, _, err := r.sup.Create(r.ctx, supervise.Claim{Token: r.token, Project: "legion", Tree: r.issue.Tree, Issue: r.issue.Key,
+	m, _, err := createPinnedForTest(t, r.sup, r.ctx, supervise.Claim{Token: r.token, Project: "legion", Tree: r.issue.Tree, Issue: r.issue.Key,
 		Role: claim.RoleImplementer, State: supervise.StateQueued}, "")
 	if err != nil {
 		t.Fatalf("create the implementer claim: %v", err)

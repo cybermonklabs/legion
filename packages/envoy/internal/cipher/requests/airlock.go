@@ -90,8 +90,8 @@ const (
 
 // GitHubSlot is the slot of a github-app secret's installation on owner: SlotGitHubPrefix and
 // owner with its ASCII letters lowered (fold.ASCII). githubAppSplit writes each installation's
-// slot with it and the proxy reads the slot of the account a request's path names with it
-// (internal/cipher/proxy's accountSlot), so the release and proxy cannot fold one owner two ways.
+// slot with it and the proxy reads the slot of the account a request names with it, so the
+// release and proxy cannot fold one owner two ways.
 func GitHubSlot(owner string) string {
 	return SlotGitHubPrefix + fold.ASCII(owner)
 }
@@ -1038,11 +1038,8 @@ type AirlockSecret struct {
 	Expires time.Time         // zero for a stored value, which no clock ends
 	Type    string
 	// GitHubValue is the profile's github.value, or empty for a name without a GitHub block.
-	// The proxy holds an App JWT to GET/HEAD under /app unless GitHubOperations selects another scope.
+	// The proxy uses it to hold an App's JSON Web Token to the GitHub API's /app routes.
 	GitHubValue string
-	// GitHubOperations is the profile's github.operations: empty for the default App scope,
-	// or githubname.OperationsWebhookDeliveries for only the delivery list and redelivery.
-	GitHubOperations string
 	// Limited says a private project's limit applies to this secret: the grant's credential names
 	// a private project and the secret carries the project-channels tag. The proxy then checks
 	// every request that spends it (proxy's slackPostAllowed). A flag, not a non-nil list:
@@ -1061,6 +1058,10 @@ type AirlockSecret struct {
 	// the federated token out (azureLoginSplit). Neither is a secret: the session is handed both
 	// in the clear.
 	Azure secrets.AzureLoginValue
+	// GitHubScopes is, by slot, the installation each slot's GitHub token is of: for a GitHub
+	// name of the installations form, GitHubSlot(account) for each account; for a value-token
+	// name, SlotValue for its one account. nil for every other name.
+	GitHubScopes map[string]secrets.TokenScope
 }
 
 // AirlockValues runs the full release checks of Values - the record chain, the policy
@@ -1075,7 +1076,7 @@ type AirlockSecret struct {
 // token the proxy swaps in is the profile's for that target and its slots are the target's. A
 // value-token profile's is its scope's token, which every release of that scope, of this grant or
 // another, is served once one of them has minted it (scope_tokens.go), after its own checks have
-// passed. The proxy calls it on a grant's first connection on its own pod, and again whenever
+// passed. The proxy calls this on a grant's first connection on its own pod, and again whenever
 // what it holds stops standing (proxy's valuesFor).
 //
 // It answers beside the values the policy version those checks ran under. The proxy holds the
@@ -1149,12 +1150,9 @@ func (m *Machine) airlockValues(ctx context.Context, set *policy.Set, grantID st
 		value := AirlockSecret{
 			Slots: released.split.values, Expires: expires, Type: released.secretType,
 			GitHubValue: released.gitHubValue, Azure: released.split.azure,
+			GitHubScopes: gitHubScopesBySlot(released.gitHubValue, released.scopes),
 		}
-		served := checked.set.Secrets[released.name]
-		if profile := served.Profile; profile != nil && profile.GitHub != nil {
-			value.GitHubOperations = profile.GitHub.Operations
-		}
-		if served.ProjectChannels == policy.ProjectChannelsSlack {
+		if checked.set.Secrets[released.name].ProjectChannels == policy.ProjectChannelsSlack {
 			if limited {
 				value.Limited, value.Channels = true, channels
 			}
@@ -1171,6 +1169,34 @@ func (m *Machine) airlockValues(ctx context.Context, set *policy.Set, grantID st
 		return nil, "", err
 	}
 	return values, checked.set.Version, nil
+}
+
+// gitHubScopesBySlot is, by slot, the installation each slot of a GitHub name's value is of
+// (AirlockSecret.GitHubScopes), from what its release minted (secrets.Minted.Scopes, by account):
+// for the installations form, GitHubSlot(account) for each account; for a value token, SlotValue
+// for its one account.
+// It is nil for every other name, the App's own JSON Web Token among them, and for a value token
+// of other than one account, which no minter answers.
+func gitHubScopesBySlot(gitHubValue string, scopes map[string]secrets.TokenScope) map[string]secrets.TokenScope {
+	if len(scopes) == 0 {
+		return nil
+	}
+	switch gitHubValue {
+	case githubname.ValueInstallations:
+		bySlot := make(map[string]secrets.TokenScope, len(scopes))
+		for account, scope := range scopes {
+			bySlot[GitHubSlot(account)] = scope
+		}
+		return bySlot
+	case githubname.ValueToken:
+		if len(scopes) != 1 {
+			return nil
+		}
+		for _, scope := range scopes {
+			return map[string]secrets.TokenScope{SlotValue: scope}
+		}
+	}
+	return nil
 }
 
 // PolicyVersion is the version of the policy snapshot this broker holds now: policy.Set.Version,

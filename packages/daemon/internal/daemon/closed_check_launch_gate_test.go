@@ -105,7 +105,7 @@ func newClosedCheckLaunchRig(t *testing.T, issue record.Issue, closeDuringSpec b
 		sup.deps.Specs = closeIssueDuringCheckLaunch{pool: pool, records: records, issue: issue}
 	}
 	id := mustClaimToken(t, issue.Key, claim.RoleImplementer)
-	if _, created, err := sup.Create(t.Context(), supervise.Claim{
+	if _, created, err := createPinnedForTest(t, sup, t.Context(), supervise.Claim{
 		Token: id, Project: "legion", Issue: issue.Key, Tree: issue.Tree, Role: claim.RoleImplementer, State: supervise.StateQueued,
 	}, ""); err != nil || !created {
 		t.Fatalf("store the unstarted claim: created=%t, err=%v", created, err)

@@ -7,7 +7,7 @@ import (
 
 // A claim suspended before 0038 carries no record of who suspended it. Migration 0038 marks those
 // rows unknown, and only them. The test migrates through 0038 alone: a later migration
-// (20261221101037) moves every suspended row to queued and drops the column.
+// (20261222043500) moves every suspended row to queued and drops the column.
 func TestSuspendedClaimsPredating0038MigrateAsUnknown(t *testing.T) {
 	t.Parallel()
 	store := emptyStore(t)

@@ -73,7 +73,7 @@ func TestOutboxKeepsTheCurrentTasksStartBehindAParkedLaunchOfAnEndedTask(t *test
 		built.Store(&c)
 		return nil
 	}}
-	machine, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: key, Issue: key,
+	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: key, Issue: key,
 		Role: role, State: supervise.StateQueued}, "")
 	if err != nil {
 		t.Fatalf("create the shared worker: %v", err)

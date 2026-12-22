@@ -862,7 +862,7 @@ func (r *loadRig) step(name string, body func()) {
 }
 
 // openDatabase creates the arm's database on the PostgreSQL LEGION_TEST_PG_DSN names, by file copy
-// and with JIT off as production's Cloud SQL database has it (docs/testing.md, "A database a Go
+// and with JIT off as production's Cloud SQL database has it (docs/testing/a-database-a-go-test-creates.md, "A database a Go
 // test creates"; the rig's server runs with jit=off too), migrates it with this build's
 // migrations, and opens the delay in front of it for the daemon.
 func (r *loadRig) openDatabase() {
@@ -1248,11 +1248,8 @@ github_apps:
 	if err := os.WriteFile(r.config, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	tmuxPath, err := hosttool.Path("tmux")
-	if err != nil {
-		t.Fatal(err)
-	}
-	r.env = append(archivedDaemonEnv(r.home, r.stateDir, tmuxOnlyDir(t, tmuxPath), r.in.legion, wrapper, proxy, ca),
+	tmuxLinkDir, tmuxPath := hosttool.LinkDir(t, "tmux")
+	r.env = append(archivedDaemonEnv(r.home, r.stateDir, tmuxLinkDir, r.in.legion, wrapper, proxy, ca),
 		loadLiveIssuesSleepDaemonEnv+"="+r.in.liveIssuesSleep.String(), loadPassReadSleepDaemonEnv+"="+r.in.passReadSleep.String(),
 		loadTurnHoldLongDaemonEnv+"="+r.in.turnHoldLong.String(), loadBurstStartDaemonEnv+"="+r.loadBurstStartFile())
 	if broker != "" {

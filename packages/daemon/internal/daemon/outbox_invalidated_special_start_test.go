@@ -38,7 +38,7 @@ func TestAnInvalidatedCheckerWakeCannotBorrowAnotherPendingTask(t *testing.T) {
 	const other = "operator-task"
 	specs := endCheckerWakeDuringSpec{pool: pool, records: records, check: check, pendingID: other}
 	sup.deps.Specs = specs
-	machine, created, err := sup.Create(ctx, supervise.Claim{
+	machine, created, err := createPinnedForTest(t, sup, ctx, supervise.Claim{
 		Token: r.claimID, Project: "legion", Issue: issue.Key, Tree: issue.Tree, Role: claim.RoleImplementer, State: supervise.StateQueued,
 	}, "")
 	if err != nil || !created {

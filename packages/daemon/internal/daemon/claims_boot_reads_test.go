@@ -153,8 +153,8 @@ func TestTheOrphanSweepReadsOnlyLiveClaimsAmongTenThousandRetired(t *testing.T) 
 	})
 }
 
-// A restart restores every project claim once, and reads no page of them. Retrying the retired
-// claim resumes its recorded session.
+// A restart restores every project claim once, and reads no page of them. A repeated stop of the
+// stopped claim after the restart answers, and the retry resumes its recorded session.
 func TestARetiredClaimIsRetriedAfterARestart(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -187,6 +187,9 @@ func TestARetiredClaimIsRetriedAfterARestart(t *testing.T) {
 	}
 	if pages := countReads(reads, "internal/store Store.ClaimsPage 1"); pages != 0 {
 		t.Errorf("the boot read %d pages of the project's claims, want none", pages)
+	}
+	if status, body := restarted.request(http.MethodPost, "/legion/v1/operator/claims/"+string(retired)+"/stop", nil, true); status != http.StatusOK {
+		t.Fatalf("the repeated stop of the stopped reviewer after the restart = %d; body %s", status, body)
 	}
 	if status, body := restarted.request(http.MethodPost, "/legion/v1/operator/claims/"+string(retired)+"/retry", nil, true); status/100 != 2 {
 		t.Fatalf("the retry of the retired reviewer after the restart = %d; body %s", status, body)

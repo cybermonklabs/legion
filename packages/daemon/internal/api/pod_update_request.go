@@ -57,9 +57,8 @@ const (
 	// in the pod the round is opened over is what is missing.
 	PodUpdateNoPod
 	// PodUpdatePodChanging: the issue's pod is changing under the request — its claims record two
-	// pods, a replacement in flight, the finish of a replacement's standing record in flight, or a
-	// round over the pod before this one is still ending — and a sweep settles it once that
-	// replacement, that finish or that round ends. 409 POD_CHANGING.
+	// pods, a replacement in flight, or a round over the pod before this one is still ending — and
+	// a sweep settles it once that replacement or that round ends. 409 POD_CHANGING.
 	PodUpdatePodChanging
 	// PodUpdateLimited: a limit of the project (`pod_update_max_open_rounds` or
 	// `pod_update_rounds_per_minute`) holds the opening back, as it holds a drift's opening back
@@ -71,11 +70,13 @@ const (
 	// find. 503 POD_UPDATE_NOT_RECORDED: the post may still land, and a later request answers the
 	// round once a claim records it. A 200 is only ever a round a claim records.
 	PodUpdateNotRecorded
-	// PodUpdateBusy: a sweep's walk over the project's issues held the turn the request waits for
-	// until the request's own context ended, or for the whole of the daemon's bound on that wait,
-	// the bound of its wait for a claim's record of the round (30 seconds), so it read nothing and
-	// opened nothing; its sentence names which of the two ended the wait, and the bound. 503
-	// POD_UPDATE_BUSY, with a Retry-After of the sweep's interval (PodUpdateRefused.RetryAfter).
+	// PodUpdateBusy: a sweep's walk over the project's issues held the turn the request waits for,
+	// or a replacement of the issue's pod or the finish of its standing replacement records stayed
+	// in flight, until the request's own context ended, or for the whole of the daemon's bound on
+	// those waits, the bound of its wait for a claim's record of the round (30 seconds), so it
+	// opened nothing; its sentence names what it waited for, which of the two ended the wait, and
+	// the bound. 503 POD_UPDATE_BUSY, with a Retry-After of the sweep's interval
+	// (PodUpdateRefused.RetryAfter).
 	PodUpdateBusy
 	// PodUpdatePauseHeld: the project is paused, so no update round opens over a claim's pod
 	// (roundClock.held), whoever asks for it. 409 POD_HELD_BY_PAUSE. The route refuses a request

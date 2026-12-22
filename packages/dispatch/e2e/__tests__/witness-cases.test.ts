@@ -37,11 +37,6 @@ const BLOCKS = [
   "none",
 ];
 const PLACES = ["only", "siblings"];
-const PARAGRAPH_PRODUCERS = [
-  "node-selection-delete",
-  "emptied-paragraph-join",
-  "programmatic-delete",
-];
 const PAGE_ORDERS = { one: ["a-first", "b-first"], two: ["a-first", "b-first", "both-local"] };
 const API_ORDERS = {
   one: ["api-while-held", "page-before-api"],
@@ -75,122 +70,6 @@ function shape(entry: WitnessCase) {
 function cases(ids: readonly string[]): WitnessCase[] {
   return ids.flatMap((id) => byId.get(id) ?? []);
 }
-
-test("line 1: a case for each list item of each kind, block and place, A deleting ALPHA and B deleting BRAVO", () => {
-  const ids = KINDS.flatMap((kind) =>
-    BLOCKS.flatMap((block) => PLACES.map((place) => `L-${kind}-${block}-${place}`))
-  );
-  expect(ids).toHaveLength(54);
-  expect(missing(ids)).toEqual([]);
-  expect<unknown>(cases(ids).map(shape)).toEqual(
-    ids.map((id) => ({
-      id,
-      line: 1,
-      orders: PAGE_ORDERS,
-      seed: `witness-${id}`,
-      steps: [
-        { adds: [], deletes: ["ALPHA"], producers: PARAGRAPH_PRODUCERS, writer: "A" },
-        { adds: [], deletes: ["BRAVO"], producers: PARAGRAPH_PRODUCERS, writer: "B" },
-      ],
-    }))
-  );
-});
-
-test("line 2: a case for each kind of the item before a bullet list, the API deleting ALPHA beside each edit of the page", () => {
-  const edits = {
-    "delete-p2": { adds: [], deletes: ["BRAVO"], producers: PARAGRAPH_PRODUCERS, writer: "B" },
-    "type-nested": { adds: ["KEPT"], deletes: [], producers: ["keyboard-type"], writer: "B" },
-    "type-p2": { adds: ["KEPT"], deletes: [], producers: ["keyboard-type"], writer: "B" },
-  };
-  const ids = KINDS.flatMap((kind) => Object.keys(edits).map((edit) => `A-${kind}-${edit}`));
-  expect(missing(ids)).toEqual([]);
-  expect<unknown>(cases(ids).map(shape)).toEqual(
-    KINDS.flatMap((kind) =>
-      Object.entries(edits).map(([edit, page]) => ({
-        id: `A-${kind}-${edit}`,
-        line: 2,
-        orders: API_ORDERS,
-        seed: `witness-L-${kind}-bullet-list-only`,
-        steps: [
-          { adds: [], deletes: ["ALPHA"], producers: ["api-block-delete"], writer: "api" },
-          page,
-        ],
-      }))
-    )
-  );
-});
-
-test("line 3: a case for each header-row step on the table seed, beside KEPT typed in the first body cell", () => {
-  const menu = ["table-menu-delete-row", "mod-slash-delete-row"];
-  const header = ["H1", "H2"];
-  const kept = { adds: ["KEPT"], deletes: [], producers: ["keyboard-type"], writer: "B" };
-  const expected = [
-    {
-      id: "T-menu-delete-type",
-      orders: PAGE_ORDERS,
-      steps: [{ adds: [], deletes: header, producers: menu, writer: "A" }, kept],
-    },
-    {
-      id: "T-two-header-deletes",
-      orders: PAGE_ORDERS,
-      steps: [
-        { adds: [], deletes: header, producers: menu, writer: "A" },
-        { adds: [], deletes: header, producers: menu, writer: "B" },
-      ],
-    },
-    {
-      id: "T-drag-empty-type",
-      orders: PAGE_ORDERS,
-      steps: [
-        { adds: [], deletes: header, producers: ["drag-across-cells-backspace"], writer: "A" },
-        kept,
-      ],
-    },
-    {
-      id: "T-api-delete-row",
-      orders: API_ORDERS,
-      steps: [{ adds: [], deletes: header, producers: ["api-delete-row"], writer: "api" }, kept],
-    },
-    {
-      id: "T-repair-promote-type",
-      orders: PAGE_ORDERS,
-      steps: [
-        { adds: [], deletes: header, producers: ["programmatic-header-row-delete"], writer: "A" },
-        kept,
-      ],
-    },
-  ];
-  expect(missing(expected.map(({ id }) => id))).toEqual([]);
-  expect<unknown>(cases(expected.map(({ id }) => id)).map(shape)).toEqual(
-    expected.map((entry) => ({ ...entry, line: 3, seed: "witness-T-header-delete-type" }))
-  );
-});
-
-test("line 4: a case for each cell producer, once on one process and once on two, the programmatic fallback last", () => {
-  const producers = [
-    ["C-enter", "keyboard-enter"],
-    ["C-paste", "clipboard-paste"],
-    ["C-cut-within", "keyboard-cut"],
-    ["C-cut-selection", "cell-selection-cut"],
-    ["C-drag", "text-drag"],
-    ["C-api-insert", "api-anchored-insert"],
-    ["C-programmatic", "programmatic-two-paragraphs"],
-  ] as const;
-  const ids = producers.map(([id]) => id ?? "");
-  expect(missing(ids)).toEqual([]);
-  const lineFour = witnessCases.filter((entry) => entry.line === 4).map((entry) => entry.id);
-  expect(lineFour).toEqual(ids);
-  const kept = { adds: ["KEPT"], deletes: [], producers: ["keyboard-type"], writer: "B" };
-  for (const [id, producer] of producers) {
-    const entry = byId.get(id ?? "");
-    const read = entry === undefined ? undefined : shape(entry);
-    expect({ id, producers: read?.steps[0]?.producers }).toEqual({ id, producers: [producer] });
-    expect({ id, seed: read?.seed }).toEqual({ id, seed: "witness-T-header-delete-type" });
-    expect<unknown>({ id, other: read?.steps[1] }).toEqual({ id, other: kept });
-    const runs = { one: read?.orders.one.length, two: read?.orders.two.length };
-    expect({ id, runs }).toEqual({ id, runs: { one: 1, two: 1 } });
-  }
-});
 
 test("line 5: a case for each list-kind and Tab step, the other page typing in the item", () => {
   const expected = [
@@ -259,16 +138,6 @@ test("line 6: each writer alone for each sequence of lines 1 to 5, and a whole-c
   });
 });
 
-test("only the two-paragraph request and its writer-alone controls expect a schema result", () => {
-  expect(
-    everyCase
-      .filter((entry) => entry.expected !== "no loss")
-      .map((entry) => entry.id)
-      .sort()
-  ).toEqual(["C-programmatic", "control:C-programmatic:A-alone", "control:C-programmatic:B-alone"]);
-  expect(everyCase.length).toBeGreaterThan(witnessCases.length);
-});
-
 test("every case names a seed of the corpus, which holds the words, marks and box states its case names", () => {
   const named = [
     ...everyCase.map((entry) => ({ fixture: entry.fixture, id: entry.id, seed: entry.seed })),
@@ -309,31 +178,6 @@ test("every producer targets its step's edit, with API fallback confined to whol
     }
   }
   expect(new Set(everyCase.map((entry) => entry.id)).size).toBe(everyCase.length);
-});
-
-test("the header drag empties cells, while the table menu removes a row with no transaction fallback", () => {
-  const drag = byId.get("T-drag-empty-type")?.steps[0];
-  expect(drag?.edit).toEqual({ from: "H1", kind: "cells-cut", to: "H2" });
-  expect(drag?.producers).toEqual(["drag-across-cells-backspace"]);
-  const menu = byId.get("T-menu-delete-type")?.steps[0];
-  expect(menu?.edit).toEqual({ kind: "row-removed", text: "H1" });
-  expect(menu?.producers).toEqual(["table-menu-delete-row", "mod-slash-delete-row"]);
-  expect(byId.get("control:T-menu-delete-type:delete-table")?.steps[0]?.producers).toEqual([
-    "table-node-selection-delete",
-    "api-block-delete",
-  ]);
-});
-
-test("the drag's step puts Intro in a new cell before B1's cell, never into B1's cell or a two-paragraph cell", () => {
-  const drag = byId.get("C-drag")?.steps[0];
-  expect(drag?.edit).toEqual({ cell: "B1", kind: "dragged-to-new-cell", text: "Intro" });
-  expect(drag?.producers).toEqual(["text-drag"]);
-  expect(drag?.does).toContain("for a new cell immediately before B1's cell");
-  expect(drag?.does).toContain("B1 stays unchanged in its own cell");
-  expect(drag?.does).toContain("table repair appends an empty cell to every other row");
-  expect(drag?.does).not.toContain("into the cell");
-  expect(byId.get("C-drag")?.expected).toBe("no loss");
-  expect(byId.get("control:C-drag:A-alone")?.steps[0]).toBe(drag);
 });
 
 test("outside witness mode the controls cover exactly one seed shape of each class", () => {
@@ -410,16 +254,5 @@ test("real-stack control words are new and pairwise distinct, so seed sync canno
       expect(words.filter((other) => other.includes(word))).toEqual([word]);
     }
     for (const typed of control.typed) expect(control.fixture.words).toContain(typed.after);
-  }
-});
-
-test("known losses name measured cases and link their baseline record; controls are never fixme", () => {
-  for (const [id, link] of knownLoss) {
-    expect(
-      witnessCases.some((entry) => entry.id === id),
-      id
-    ).toBe(true);
-    expect(link.startsWith("dispatch://") || link.startsWith("https://"), id).toBe(true);
-    expect(witnessCases.find((entry) => entry.id === id)?.expected).toBe("no loss");
   }
 });

@@ -222,7 +222,7 @@ func (r *newsReconcileRig) holder(issue string, role claim.Role, state supervise
 // with a session to resume.
 func (r *newsReconcileRig) machine(issue string, role claim.Role, state supervise.ClaimState, given int64) *supervise.Machine {
 	r.t.Helper()
-	machine, _, err := r.sup.Create(r.ctx, supervise.Claim{Token: mustClaimToken(r.t, issue, role), Project: "legion", Tree: reconcileRoot,
+	machine, _, err := createPinnedForTest(r.t, r.sup, r.ctx, supervise.Claim{Token: mustClaimToken(r.t, issue, role), Project: "legion", Tree: reconcileRoot,
 		Issue: issue, Role: role, State: state, Generation: 1, Session: "ses-" + string(role), SessionFile: "/tmp/" + string(role) + ".jsonl",
 		GivenEntry: given}, "")
 	if err != nil {

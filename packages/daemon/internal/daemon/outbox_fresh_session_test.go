@@ -68,7 +68,7 @@ func newAgentStartRigOf(t *testing.T, suspended bool, agent stepplan.AgentID) *a
 	// entry its role has left, is dropped rather than sent and records no agent (supervise's acked).
 	// The rig wires the production answer, so the rule it exercises is the one the daemon runs.
 	sup.deps.StepStands = (&workflowRuntime{pool: pool, records: records}).stepStands
-	machine, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
+	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
 		Role: claim.RoleImplementer, State: supervise.StateQueued}, "")
 	if err != nil {
 		t.Fatalf("create the claim: %v", err)

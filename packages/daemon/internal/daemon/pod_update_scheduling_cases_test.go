@@ -615,7 +615,7 @@ func (r *schedulingRig) checkDurations(issue string, through time.Time) {
 		total, totalOK := line["seconds"].(float64)
 		valid := started && ended && totalOK && total >= 1200 && total >= end.Sub(start).Seconds()-1
 		sum := 0.0
-		for _, field := range []string{"claimsSeconds", "orphansSeconds", "replacementHoldsSeconds", "pluginRefreshSeconds", "backstopSeconds", "silentWorkersSeconds"} {
+		for _, field := range []string{"claimsSeconds", "orphansSeconds", "repositoryCachesSeconds", "replacementHoldsSeconds", "pluginRefreshSeconds", "backstopSeconds", "silentWorkersSeconds"} {
 			seconds, present := line[field].(float64)
 			if !present || seconds < 0 {
 				valid = false

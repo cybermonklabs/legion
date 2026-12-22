@@ -79,6 +79,7 @@ func (s *server) stopAgent(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	defer target.release()
 	ev := supervise.RequestStop{Claim: target.token, By: target.by, Asked: true}
 	posted, err := s.postClaimEvent(w, r, target.machine, target.token, stopOp.request, ev)
 	if !posted {
@@ -106,6 +107,7 @@ func (s *server) retryAgent(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	defer target.release()
 	if s.refusedWhilePaused(w, r, "retry", target.machine.View().Claim) {
 		return
 	}

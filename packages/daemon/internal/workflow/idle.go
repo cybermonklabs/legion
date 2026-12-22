@@ -47,10 +47,10 @@ const (
 	// teardown records IdleHoldOvertaken or IdleHoldUnauthorized instead.
 	IdleHoldReleasing
 	// IdleHoldUnpushedWork: the close's check read the issue's workspace through a live role and
-	// found a commit on a working copy or a local bookmark that no branch or tag on origin holds, or
-	// a working-copy change, so the close was declined and the pod stays with the work in it. The
-	// daemon pushes nothing for a role, and the pod stays until a role of it starts a turn or a
-	// process again or the pod is replaced (pods.IdleDecline.Stands).
+	// found a commit that no branch or tag on origin holds, or a working-copy change, so the close
+	// was declined and the pod stays with the work in it. The daemon pushes nothing for a role, and
+	// the pod stays until a role of it starts a turn or a process again or the pod is replaced
+	// (pods.IdleDecline.Stands).
 	IdleHoldUnpushedWork
 	// IdleHoldWorkspaceUnread: the close's check could not read the issue's workspace, so it could
 	// not show that the workspace holds nothing unpushed, and the close was declined. The pod stays

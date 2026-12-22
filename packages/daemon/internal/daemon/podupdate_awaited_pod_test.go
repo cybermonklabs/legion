@@ -1080,7 +1080,7 @@ func TestPodUpdateNamesNothingForAnotherClaimWithNoSessionWhoseRetryFollowsTheRe
 // answered, so the message names it (workOnRoundPod). No agent of the implementer
 // registered there: it was refused for the round's pod while it had no session, so the message
 // names it nothing, although by the end it records a process in the pod that replaced the round's
-// (docs/kubernetes.md: every end of a round names a role that had not answered only where that
+// (docs/kubernetes/the-disk-dies-with-its-pod.md: every end of a round names a role that had not answered only where that
 // role's unpushed work may be on the round's pod's disk).
 func TestPodUpdateNamesNoClaimRefusedForThePodWithNoSessionWhenThePodDies(t *testing.T) {
 	t.Parallel()

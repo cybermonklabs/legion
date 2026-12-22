@@ -143,15 +143,8 @@ func newSharedReviewProof(t *testing.T, fixture, evidence, source, control strin
 		})
 	}
 	// proof.sh starts python3 by name under the rig's HOME.
-	python, err := hosttool.Path("python3")
-	if err != nil {
-		t.Fatalf("the reviewer's observations and the shared evidence verifier run python3: %v", err)
-	}
-	hostPython := t.TempDir()
-	if err := os.Symlink(python, filepath.Join(hostPython, "python3")); err != nil {
-		t.Fatal(err)
-	}
-	paneDirs := []string{hostPython, rigPathMarker}
+	pythonLinkDir, python := hosttool.LinkDir(t, "python3")
+	paneDirs := []string{pythonLinkDir, rigPathMarker}
 	// The reviewer-git-filter control puts the old reviewer's git filter there too, right behind
 	// the launcher directory, so the pane's git wrapper runs the filter as the first git it finds
 	// after itself.
@@ -166,6 +159,7 @@ func newSharedReviewProof(t *testing.T, fixture, evidence, source, control strin
 	r := newRig(t, adjust...)
 	p := &sharedReviewProof{t: t, r: r, fixture: fixture, evidence: evidence, python: python, source: source,
 		git: fixturegit.CompiledGit(t), f: fixturegit.Isolated(t, t.TempDir()), control: control}
+	var err error
 	p.ws, err = workspace.Location(r.stateDir, ghrepo.MustParse("acme/widgets"), "LEGION-15")
 	if err != nil {
 		t.Fatal(err)
@@ -315,8 +309,9 @@ func (r sharedReviewRun) ok(t *testing.T, what string) sharedReviewRun {
 	return r
 }
 
-// sharedReviewCommand runs argv in dir under env alone, in a process group killed at the test's
-// deadline. In particular, it never substitutes the test harness environment for the agent's.
+// sharedReviewCommand runs argv in dir under env alone, in a process group killed when its
+// testwait.Context ends. In particular, it never substitutes the test harness environment for the
+// agent's.
 func sharedReviewCommand(t *testing.T, dir string, env []string, argv ...string) sharedReviewRun {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -329,7 +324,7 @@ func sharedReviewCommand(t *testing.T, dir string, env []string, argv ...string)
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()
 	if ctx.Err() != nil {
-		t.Fatalf("%q in %s did not return before the test's deadline: %s", argv, dir, stderr.String())
+		t.Fatalf("%q in %s did not return before its testwait bound expired: %s", argv, dir, stderr.String())
 	}
 	code := 0
 	if err != nil {

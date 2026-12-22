@@ -1062,9 +1062,8 @@ func wantTakeBackRefused(h *harness, doubt string, generation uint64) {
 //     runs.
 //   - takeBackConfirmation from letGo, for a confirmation that rests on its own send
 //     (sendUnproven): no row, since that is a let-go's own write, made once the process is stopped
-//     or released, and the next observation recovers the claim (docs/kubernetes.md, on a claim
-//     write the store refused); TestALetGoTakesARestoredDoubtBack holds the let-go of a restored
-//     doubt.
+//     or released, and the next observation recovers the claim (docs/rollbacks/20261116165926_role_holders_publish.md);
+//     TestALetGoTakesARestoredDoubtBack holds the let-go of a restored doubt.
 //   - interrupted from replaceNow (repoint.go), the first step of replaceProcess: for a stale
 //     address (repoint), row "replaceNow: a stale address"; for a stale plugin (relaunchMarked,
 //     from relaunchStale), from refreshPlugin, row "replaceNow: the controller's stale plugin",

@@ -243,7 +243,7 @@ func TestASharedOutageIsOneControllerNotice(t *testing.T) {
 			}
 			// Another claim of the project, the architect of LEGION-2, in a run of provider-error turns.
 			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-			if _, _, err := sup.Create(ctx, supervise.Claim{Token: mustClaimToken(t, "LEGION-2", claim.RoleArchitect), Project: "legion",
+			if _, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: mustClaimToken(t, "LEGION-2", claim.RoleArchitect), Project: "legion",
 				Tree: "LEGION-1", Issue: "LEGION-2", Role: claim.RoleArchitect, Generation: 1, State: supervise.StateQueued,
 				ProviderErrorRun: tc.otherRun}, ""); err != nil {
 				t.Fatalf("create the other claim: %v", err)

@@ -41,7 +41,7 @@ func TestAHookPromptReachesItsRolesOwnTopicAndEndsTheRow(t *testing.T) {
 	publisher := &outboxPublisher{}
 	runner, _, pool := hookRunner(t, publisher)
 	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", firedHook, time.Now().Add(-time.Minute)))
-	row := noticeRowID(t, pool)
+	key := rowKey(t, pool, noticeRowID(t, pool))
 
 	if err := runner.RunOnce(ctx); err != nil {
 		t.Fatalf("drain the hook prompt: %v", err)
@@ -60,8 +60,8 @@ func TestAHookPromptReachesItsRolesOwnTopicAndEndsTheRow(t *testing.T) {
 	if !published[0].keep {
 		t.Fatalf("the prompt was published with keep: false, want keep: the listener is its keeper for a role no live session holds")
 	}
-	if want := record.OutboxKey(row); published[0].key != want {
-		t.Fatalf("the prompt went under key %q, want its row's own, %q: a retry under it while the copy is kept stores nothing new (notify.HTTPPublisher.PublishKept)", published[0].key, want)
+	if published[0].key != key {
+		t.Fatalf("the prompt went under key %q, want its row's own, %q: a retry under it while the copy is kept stores nothing new (notify.HTTPPublisher.PublishKept)", published[0].key, key)
 	}
 	if left := outboxRows(t, pool); left != 0 {
 		t.Fatalf("outbox rows left = %d, want the row finished", left)
@@ -201,7 +201,7 @@ func maybeStoredRow(t *testing.T, wrap func(outboxNotices) outboxNotices) string
 	t.Cleanup(server.Close)
 	runner, _, pool := hookRunner(t, wrap(notify.New(server.URL, "")))
 	hookRowMadeAt(t, runner, pool, firedHook, time.Now().Add(-time.Minute))
-	id := noticeRowID(t, pool)
+	key := rowKey(t, pool, noticeRowID(t, pool))
 
 	drainAt(t, runner, 0, "the first publish, which the listener stores and answers 503 maybe_stored")
 	if left := rowsOf(t, pool, record.OutboxKindHookPrompt); left != 1 {
@@ -220,15 +220,15 @@ func maybeStoredRow(t *testing.T, wrap func(outboxNotices) outboxNotices) string
 	if len(listener.stored) != 1 {
 		return fmt.Sprintf("the stream stored %d copies under keys %q, want one: the holder receives the work-back %d times", len(listener.stored), listener.keys, len(listener.stored))
 	}
-	if listener.keys[0] != record.OutboxKey(id) {
-		return fmt.Sprintf("the publishes carried %q, want the row's own key %q", listener.keys, record.OutboxKey(id))
+	if listener.keys[0] != key {
+		return fmt.Sprintf("the publishes carried %q, want the row's own key %q", listener.keys, key)
 	}
 	return ""
 }
 
 // A hook prompt whose first publish the stream stored and the listener answered 503 maybe_stored
 // is retried, as any failure that is not permanent is, and the retry carries the first publish's
-// message id, the row's own key (record.OutboxKey): the stream drops the second copy as a
+// message id, the row's own key (record.OutboxPublishKey): the stream drops the second copy as a
 // duplicate, so the holder receives the work-back once. The control is a daemon whose retry
 // carries a new id: the stream stores a second copy, and the row fails.
 func TestAHookPromptAnswered503MaybeStoredReachesItsHolderOnce(t *testing.T) {
@@ -294,7 +294,7 @@ func TestARelaunchParkedOverALiveProcessHoldsNoRow(t *testing.T) {
 			t.Fatalf("the notice's first attempt = %v, want it published: the relaunch waits over a live session", err)
 		}
 		want := architectTopic(t, "LEGION-1")
-		if _, delivered := publisher.snapshot(); len(delivered) != 1 || delivered[0].topic != want || delivered[0].key != record.OutboxKey(row.ID) {
+		if _, delivered := publisher.snapshot(); len(delivered) != 1 || delivered[0].topic != want || delivered[0].key != record.OutboxPublishKey(row.ID, row.CreatedAt) {
 			t.Fatalf("notice publishes = %+v, want one to %s under the row's key", delivered, want)
 		}
 	})
@@ -317,7 +317,7 @@ func parkedOverItsProcess(t *testing.T, sup *supervisor, issue string, role clai
 	token := mustClaimToken(t, issue, role)
 	live := liveClaim(1, token, sup.deps.PluginContract-1)
 	live.Token, live.Project, live.Tree, live.Issue, live.Role, live.State = token, "legion", issue, issue, role, supervise.StateIdle
-	machine, _, err := sup.Create(ctx, live, "")
+	machine, _, err := createPinnedForTest(t, sup, ctx, live, "")
 	if err != nil {
 		t.Fatalf("create the live %s's claim: %v", role, err)
 	}
@@ -373,7 +373,7 @@ func runnerOn(t *testing.T, pool *store.Pool, records record.Store, at phase.Pha
 // queuedClaim creates role's claim on the rig's issue, queued with its session kept.
 func queuedClaim(t *testing.T, sup *supervisor, role claim.Role) *supervise.Machine {
 	t.Helper()
-	machine, _, err := sup.Create(context.Background(), supervise.Claim{Token: mustClaimToken(t, "LEGION-208", role),
+	machine, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: mustClaimToken(t, "LEGION-208", role),
 		Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: role, Generation: 1, ServingGeneration: 1,
 		State:   supervise.StateQueued,
 		Session: "ses-" + string(role), SessionFile: t.TempDir() + "/session.jsonl"}, "")

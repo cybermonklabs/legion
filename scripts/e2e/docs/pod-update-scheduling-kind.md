@@ -79,6 +79,7 @@ The walk opens breaking-drift rounds and asks A and B.
 Both answer; A ends and reports settled while B keeps its turn open as the setup barrier.
 Every ask the driver checks must have one committed row and one publication, to its claim's own role topic and naming its round.
 The driver lists every publication of the claim's ask rows, whatever its topic, so an ask sent to another topic fails that check.
+It knows a publication of an ask row by its key, which names the row's id, alone as the control trees' daemons write it or followed by that row's own `created_at` as the head's daemon writes it.
 
 The runtime's next orphan reconciliation then blocks for at least twenty minutes.
 P's C resumes into the round's actual pod and must become ready and round-bearing at least four minutes before the effective bound.
@@ -215,7 +216,7 @@ The line is emitted only after the fresh replacement gates pass, before workspac
 
 ### Completed orphan sweep
 
-`supervise: orphan sweep completed` records `startedAt`, `completedAt`, `seconds`, `claimsSeconds`, `orphansSeconds`, `replacementHoldsSeconds`, `pluginRefreshSeconds`, `backstopSeconds` and `silentWorkersSeconds`.
+`supervise: orphan sweep completed` records `startedAt`, `completedAt`, `seconds`, `claimsSeconds`, `orphansSeconds`, `repositoryCachesSeconds`, `replacementHoldsSeconds`, `pluginRefreshSeconds`, `backstopSeconds` and `silentWorkersSeconds`.
 Each completed pass names every step's duration, including zero work.
 Pod-update scheduling is not part of this pass, so it has no pod-update step field.
 The twenty-minute barrier must be attributed to `orphansSeconds`.
