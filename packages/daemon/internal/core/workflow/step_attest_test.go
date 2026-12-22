@@ -41,10 +41,12 @@ func TestStepAttest(t *testing.T) {
 
 func TestTheAttestationHeadReadersUseTheCurrentPlan(t *testing.T) {
 	t.Parallel()
-	a := Task{ID: "a", PassedHead: "head-a", Line: []LineStep{{Implements: true}}}
-	k := Task{ID: "k", Needs: []string{"a"}, Line: []LineStep{{Attests: true}}}
-	m := Task{ID: "m", Needs: []string{"a"}, JoinedHead: "head-m",
-		JoinedInputs: []Input{{Key: "attestation:a:k:1", Head: "head-k"}}}
+	implementation := []LineStep{{Phase: Implementing, Role: Implementer, Implements: true}}
+	a := Task{ID: "a", State: TaskDone, PassedHead: "head-a", Line: implementation}
+	b := Task{ID: "b", State: TaskDone, PassedHead: "head-b", Line: implementation}
+	k := Task{ID: "k", State: TaskDone, Needs: []string{"a"}, Line: []LineStep{{Attests: true}}}
+	m := Task{ID: "m", State: TaskRunning, At: 1, Line: implementation, Needs: []string{"a"},
+		JoinedHead: "head-m", JoinedInputs: []Input{{Key: "attestation:a:k:1", Head: "head-k"}}}
 	for _, tc := range []struct {
 		name   string
 		c      Task
@@ -55,19 +57,47 @@ func TestTheAttestationHeadReadersUseTheCurrentPlan(t *testing.T) {
 			[]Input{{Key: "attestation:a:c:1", Head: "head-c"}, {Key: "attestation:a:k:1", Head: "head-k"}}, false},
 		{"dropped the step", Task{ID: "c", Needs: []string{"a"}, Line: []LineStep{{Role: "acceptance"}}},
 			[]Input{{Key: "attestation:a:k:1", Head: "head-k"}}, true},
-		{"kept the step but no longer reads a", Task{ID: "c", Line: []LineStep{{Attests: true}}},
+		{"kept the step for a different input", Task{ID: "c", Needs: []string{"b"}, Line: []LineStep{{Attests: true}}},
+			[]Input{{Key: "attestation:a:k:1", Head: "head-k"}}, true},
+		{"moved the step", Task{ID: "c", Needs: []string{"a"}, Line: []LineStep{{Role: "acceptance"}, {Attests: true}}},
 			[]Input{{Key: "attestation:a:k:1", Head: "head-k"}}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s := State{Attests: true, Tasks: []Task{a, tc.c, k, m}, Evidence: []Attestation{
+			c := tc.c
+			c.State = TaskDone
+			s := State{Issue: "LEG-7", Generation: 1, Attests: true, Tasks: []Task{a, b, c, k, m}, Evidence: []Attestation{
 				{Task: "a", Attester: "c", Position: 1, SourceHead: "head-a", ReadHead: "head-c", Verdict: VerdictPass},
 				{Task: "a", Attester: "k", Position: 1, SourceHead: "head-a", ReadHead: "head-k", Verdict: VerdictPass},
-			}}
+			}, Runs: []Run{{Task: "m", Place: 1, Role: Implementer, Claim: "impl-m", Entry: 1, Given: true}}}
 			if got := neededAttestationHeads(s, m); !slices.Equal(got, tc.needed) {
 				t.Errorf("heads the ancestry read compares = %v, want %v", got, tc.needed)
 			}
 			if got := containsAttestationHeads(s, m); got != tc.hasAll {
 				t.Errorf("the gate says the read has every required head = %t, want %t", got, tc.hasAll)
+			}
+
+			// M has just become eligible for notices. No earlier mark can hide a stale one.
+			next, effects := Step(s, NewSettle(100))
+			var notices []string
+			for _, e := range effects {
+				if e.Kind == EffectTell && e.Tell.Task == "m" {
+					notices = append(notices, e.Tell.Why)
+				}
+			}
+			if len(notices) != len(tc.needed) {
+				t.Fatalf("the settle sent M notices %q, want one for each head in %v", notices, tc.needed)
+			}
+			for _, in := range tc.needed {
+				if !slices.ContainsFunc(notices, func(body string) bool {
+					return strings.Contains(body, "attestation at head "+in.Head+" ")
+				}) {
+					t.Errorf("the settle did not tell M about %s: %q", in.Head, notices)
+				}
+			}
+			if _, effects := Step(next, NewSettle(101)); slices.ContainsFunc(effects, func(e Effect) bool {
+				return e.Kind == EffectTell && e.Tell.Task == "m"
+			}) {
+				t.Errorf("a second settle sent M another notice: %+v", effects)
 			}
 		})
 	}
