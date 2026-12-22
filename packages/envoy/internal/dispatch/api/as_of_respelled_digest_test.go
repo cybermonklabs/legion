@@ -21,7 +21,7 @@ import (
 func TestARespelledChecksDigestAtACutReadsAsItReadThen(t *testing.T) {
 	t.Parallel()
 	handler, database, served := resultsGitHubServed(t, map[string]bool{"acme/widgets": true}, nil, "main",
-		func(string, string) (int, string) { return http.StatusOK, "diverged" }, nil)
+		func(string, string) (int, string) { return http.StatusOK, "diverged" })
 	issue := issueInRepository(t, handler, "RSPD", "acme/widgets", "Respelled digest at a cut")
 	owner := "/api/v1/issues/" + issue.Key
 	uploaded := uploadDocument(t, handler, owner, "verification.md", respelledCheck)
@@ -84,7 +84,7 @@ func TestARespelledChecksDigestAtACutReadsAsItReadThen(t *testing.T) {
 func TestADigestAReindexChangedBeforeACutReadsAsItReadThenAfterALaterVersion(t *testing.T) {
 	t.Parallel()
 	handler, database, served := resultsGitHubServed(t, map[string]bool{"acme/widgets": true}, nil, "main",
-		func(string, string) (int, string) { return http.StatusOK, "diverged" }, nil)
+		func(string, string) (int, string) { return http.StatusOK, "diverged" })
 	issue := issueInRepository(t, handler, "RIDB", "acme/widgets", "Re-indexed before the cut")
 	owner := "/api/v1/issues/" + issue.Key
 	uploaded := uploadDocument(t, handler, owner, "verification.md", respelledCheck)

@@ -195,6 +195,18 @@ func (c *CIIntake) tryBind(ctx context.Context) *duty.Hold {
 		c.releaseNow(hold)
 		return nil
 	}
+	// The holder before has stopped applying, and a build before this one writes the record with no
+	// mark of its own: once the durable is bound, and before this process applies a message, mark
+	// every issue with an open head, so the settler reads those heads again. A bind that fails
+	// before here marks nothing, so a retry every bindEvery through a NATS outage writes no mark.
+	marking, cancelMark := context.WithTimeout(ctx, takeOverCallTimeout)
+	err = markOpenHeadsOwed(marking, c.pool)
+	cancelMark()
+	if err != nil {
+		c.tuning.log.Error("dispatch ci intake: mark the open heads owed", "error", err)
+		c.releaseNow(hold)
+		return nil
+	}
 	c.gone.Store(false)
 	if err := c.watch(ctx); err != nil {
 		c.tuning.log.Error("dispatch ci intake: the bind's watch", "error", err)
@@ -520,7 +532,9 @@ func (c *CIIntake) apply(ctx context.Context, epoch int64, messages []bus.CIMess
 	}
 }
 
-// commit applies raws in one transaction, writes the position by greatest, and commits.
+// commit applies raws in one transaction, marks owed the check states of the issues at each head the
+// batch changed (cievents.MarkOwed, check_states_owe_commit), writes the position by greatest, and
+// commits: the marks commit with the change they mark, and a batch rolled back marks nothing.
 func (c *CIIntake) commit(ctx context.Context, epoch int64, raws []cievents.Raw, alone bool, newestSeq uint64, newest time.Time) ([]cievents.Result, error) {
 	tx, err := c.pool.Begin(ctx)
 	if err != nil {
@@ -535,6 +549,13 @@ func (c *CIIntake) commit(ctx context.Context, epoch int64, raws []cievents.Raw,
 		}
 		results = []cievents.Result{result}
 	} else if results, err = cievents.ApplyBatch(ctx, tx, c.registry, raws); err != nil {
+		return nil, err
+	}
+	var applied []cievents.Applied
+	for _, result := range results {
+		applied = append(applied, result.Applied...)
+	}
+	if err := cievents.MarkOwed(ctx, tx, applied); err != nil {
 		return nil, err
 	}
 	if hook := c.tuning.beforeCommit.Load(); hook != nil {

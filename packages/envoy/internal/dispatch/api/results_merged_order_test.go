@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 const (
@@ -111,10 +112,11 @@ func writeMergeWithNoTime(t *testing.T, database *store.Store, number int, head,
 // mergedOrderRig is a Dispatch whose issue of acme/widgets holds mergedOrderVerification and no
 // open pull request, and two merged ones, #70 at mergedOrderF70 and #71 at mergedOrderF71, each
 // stored with no time of merge (writeMergeWithNoTime). GitHub says #71 merged at mergedOrderT1
-// and #70 at mergedOrderT2, and its check runs pass c1 at each head (runs).
+// and #70 at mergedOrderT2, and Dispatch's CI record holds a run that passes c1 at each head: run
+// 170 at #70's and run 171 at #71's. github keeps each request the server sends GitHub.
 type mergedOrderRig struct {
 	handler http.Handler
-	runs    *checkRunsFake
+	github  *githubtest.Counter
 	issue   string
 }
 
@@ -122,14 +124,15 @@ type mergedOrderRig struct {
 // for #70, so no read can learn when it merged.
 func newMergedOrderRig(t *testing.T, seventyGone bool) mergedOrderRig {
 	t.Helper()
-	runs := newCheckRunsFake()
 	pulls := &mergedOrderPulls{pulls: map[string]map[string]any{}}
-	handler, database, _ := resultsGitHubServed(t, map[string]bool{"acme/widgets": true}, nil, "main",
-		func(string, string) (int, string) { return http.StatusOK, "diverged" }, runs.serve,
+	options, github := resultsGitHubCountedOptions(t, map[string]bool{"acme/widgets": true}, nil, "main",
+		func(string, string) (int, string) { return http.StatusOK, "diverged" },
 		gitHubRoute{pattern: "GET /repos/{owner}/{repo}/pulls/{number}", handler: pulls.serve},
 		gitHubRoute{pattern: "GET /repos/{owner}/{repo}/pulls/{number}/commits", handler: func(w http.ResponseWriter, _ *http.Request) {
 			fmt.Fprint(w, `[]`)
 		}})
+	options.ciRecord = newCIRecordRig(t)
+	handler, database, _, _ := newRegisteredTestServer(t, options)
 	issue := issueInRepository(t, handler, "RESMO", "acme/widgets", "Two merges").Key
 	uploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md", mergedOrderVerification)
 	pulls.set(71, mergedPull(issue, 71, mergedOrderF71, mergedOrderM71, mergedOrderT1))
@@ -138,14 +141,17 @@ func newMergedOrderRig(t *testing.T, seventyGone bool) mergedOrderRig {
 	}
 	writeMergeWithNoTime(t, database, 70, mergedOrderF70, issue)
 	writeMergeWithNoTime(t, database, 71, mergedOrderF71, issue)
-	runs.set(mergedOrderF70, completedRun(170, ciCheckRun, "success"))
-	runs.set(mergedOrderF71, completedRun(171, ciCheckRun, "success"))
-	return mergedOrderRig{handler: handler, runs: runs, issue: issue}
+	deliverCIRuns(t, options.ciRecord, "acme/widgets", mergedOrderF70, []map[string]any{completedRun(170, ciCheckRun, "success")})
+	deliverCIRuns(t, options.ciRecord, "acme/widgets", mergedOrderF71, []map[string]any{completedRun(171, ciCheckRun, "success")})
+	return mergedOrderRig{handler: handler, github: github, issue: issue}
 }
 
 // mergedOrderCheck is one check of the results read, with only the members these tests read.
 type mergedOrderCheck struct {
-	CI           map[string]any `json:"ci"`
+	CI      map[string]any `json:"ci"`
+	Results []struct {
+		ID string `json:"id"`
+	} `json:"results"`
 	ComparedWith []struct {
 		Commit      string `json:"commit"`
 		PullRequest *int   `json:"pull_request"`
@@ -204,8 +210,8 @@ func TestTheNewestMergedSubjectIsTheLastToMerge(t *testing.T) {
 
 // TestTheCIReadWithNoOpenHeadReadsTheLastToMerge: the same two merges, and c1, a check CI proves.
 // With no open pull request, the read reads one head, the final head of the pull request that
-// merged last: c1's read names #70's final head, and GitHub was asked for the check runs there and
-// not at #71's.
+// merged last: c1's read names #70's final head, and its one result is derived from run 170 there,
+// none from run 171 at #71's, though the record holds both. GitHub is asked for no CI.
 func TestTheCIReadWithNoOpenHeadReadsTheLastToMerge(t *testing.T) {
 	t.Parallel()
 	rig := newMergedOrderRig(t, false)
@@ -213,18 +219,20 @@ func TestTheCIReadWithNoOpenHeadReadsTheLastToMerge(t *testing.T) {
 	if commit := c1.CI["commit"]; commit != mergedOrderF70 {
 		t.Fatalf("c1's read is %v, want the read at #70's final head %s: #70 merged last", c1.CI, mergedOrderF70)
 	}
-	if at70, at71 := rig.runs.reads(mergedOrderF70), rig.runs.reads(mergedOrderF71); at70 == 0 || at71 != 0 {
-		t.Fatalf("GitHub was asked for the check runs at #70's head %d times and at #71's %d times, want at #70's alone", at70, at71)
+	if len(c1.Results) != 1 || c1.Results[0].ID != "ci-run:170" {
+		t.Fatalf("c1 holds the results %+v, want ci-run:170 of #70's head alone: #71's head is not read", c1.Results)
 	}
+	requireNoCIReadOfGitHub(t, rig.github, "the read with no open head")
 }
 
 // TestAMergedSubjectThatCannotBeOrderedReadsNotKnown: the same two merges, and GitHub answers 404
 // for #70, so Dispatch learns no time of #70's merge and cannot tell which of the two merged last.
 // With no result, k1 names no subject and answers unknown for read_failed, and compares with both
-// merged heads; c1 reads no head, so its read is unread for read_failed, its answer unknown for
-// read_failed, and no check runs are read. With a pass at #71's final head, the older merge, k1
-// reads unknown for read_failed too: while the order is not known, a pass at a merged head is no
-// pass that stands. Each case has a Dispatch of its own.
+// merged heads; c1 reads no head, so its read is unread for read_failed and its answer unknown for
+// read_failed, and it holds no result, though the record holds a pass at each head. GitHub is asked
+// for no CI. With a pass at #71's final head, the older merge, k1 reads unknown for read_failed
+// too: while the order is not known, a pass at a merged head is no pass that stands. Each case has
+// a Dispatch of its own.
 func TestAMergedSubjectThatCannotBeOrderedReadsNotKnown(t *testing.T) {
 	t.Parallel()
 	t.Run("no result", func(t *testing.T) {
@@ -250,9 +258,10 @@ func TestAMergedSubjectThatCannotBeOrderedReadsNotKnown(t *testing.T) {
 			t.Fatalf("c1's read is %v and it reads %q (reason %q), want unread for read_failed, and unknown for read_failed",
 				c1.CI, c1.PassStands.Answer, c1.PassStands.Reason)
 		}
-		if reads := rig.runs.allReads(); reads != 0 {
-			t.Fatalf("GitHub was asked for %d pages of check runs, want none: no head is read while the order is not known", reads)
+		if len(c1.Results) != 0 {
+			t.Fatalf("c1 holds the results %+v, want none: no head is read while the order is not known", c1.Results)
 		}
+		requireNoCIReadOfGitHub(t, rig.github, "the read whose merges cannot be ordered")
 	})
 	t.Run("a pass at the older merged head", func(t *testing.T) {
 		t.Parallel()

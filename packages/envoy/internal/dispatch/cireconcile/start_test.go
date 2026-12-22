@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -550,42 +549,35 @@ func TestAProcessWhoseOnlyUnreadHeadIsCarriedAndWaitsOnAnEndReadsItInItsFirstPas
 	}
 }
 
-// settlerReader is a reader of the harness's CI bucket opened as the check states settler's is
-// (cmd/dispatch's ciRecordReaders): it folds every key of a head under any case of its
-// repository's name.
-func (h *harness) settlerReader() *cistore.Reader {
-	h.t.Helper()
-	reader, err := cistore.OpenReader(h.bus.Connection(), h.bus.JS(), cistore.WithSettlerLookup())
-	if err != nil {
-		h.t.Fatalf("open a settler's reader of the CI bucket: %v", err)
-	}
-	return reader
-}
-
-// wantFoldedRun fails the test unless reader, asked under the harness's repository, folds ci-ok of
-// pull's head to run runningRunID in status with conclusion.
-func wantFoldedRun(t *testing.T, h *harness, reader *cistore.Reader, pull fakePull, status, conclusion, when string) {
+// wantFoldedRun fails the test unless the fold (cistore.MergeStates) of pull's records under the
+// name GitHub gives the harness's repository and under the row's lower-cased spelling, the records
+// cistore's CarriesHead folds, holds ci-ok as run runningRunID in status with conclusion.
+func wantFoldedRun(t *testing.T, h *harness, pull fakePull, status, conclusion, when string) {
 	t.Helper()
-	st, held, err := reader.Head(h.ctx, gitHubOwner, gitHubName, strconv.FormatInt(pull.number, 10), pull.sha)
-	if check := st.Checks["ci-ok"]; err != nil || !held || check.CheckRunID != runningRunID || check.Status != status || check.Conclusion != conclusion {
-		t.Errorf("%s the settler's reader folds ci-ok of #%d to %+v, held %t (%v); want run %d %s with conclusion %q",
-			when, pull.number, check, held, err, runningRunID, status, conclusion)
+	var records []cistore.State
+	for _, repository := range []string{gitHubRepository, rowRepository} {
+		if record := h.stateAt(repository, pull.number, pull.sha); record != nil {
+			records = append(records, *record)
+		}
+	}
+	if check := cistore.MergeStates(records...).Checks["ci-ok"]; len(records) == 0 || check.CheckRunID != runningRunID || check.Status != status || check.Conclusion != conclusion {
+		t.Errorf("%s the fold of #%d's %d records holds ci-ok as %+v; want run %d %s with conclusion %q",
+			when, pull.number, len(records), check, runningRunID, status, conclusion)
 	}
 }
 
 // A new process's first pass reads a head whose marked record of a finished run hides a newer run
 // of the same check that a record no listener asks a read of holds in progress, and so repairs the
-// CI the check states settler reads once GitHub has finished that run and its end webhook was lost.
-// Beside a listener that marks records, the only head an event left unread has a marked record,
-// under the name GitHub gives the repository, of ci-ok's run 1, finished, and an unmarked record of
-// its run runningRunID in progress under the row's lower-cased spelling, which an earlier read
-// wrote, and GitHub lists that run completed. The settler's reader folds the run in progress. The
+// head's CI record once GitHub has finished that run and its end webhook was lost. Beside a
+// listener that marks records, the only head an event left unread has a marked record, under the
+// name GitHub gives the repository, of ci-ok's run 1, finished, and an unmarked record of its run
+// runningRunID in progress under the row's lower-cased spelling, which an earlier read wrote, and
+// GitHub lists that run completed. The fold of the two records holds the run in progress. The
 // first pass's start read counts records one at a time, finds the marked record carrying the head
 // and waiting on nothing, and asks GitHub for no rollup; the look before the read (cistore's
 // CarriesHead) answers the head uncarried, so the pass reads its check runs once and writes the run
-// completed, the settler's reader then folds it completed, and the head is stamped read. The
-// control is a look that folds nothing, which stamps the head with no read and leaves the settler's
-// fold in progress.
+// completed, the fold then holds it completed, and the head is stamped read. The control is a look
+// that folds nothing, which stamps the head with no read and leaves the fold in progress.
 func TestAProcessReadsAHeadWhoseFinishedMarkedRecordHidesANewerRunningRunInItsFirstPass(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
@@ -597,8 +589,7 @@ func TestAProcessReadsAHeadWhoseFinishedMarkedRecordHidesANewerRunningRunInItsFi
 	pull := head(311)
 	h.staleHead(pull, longAgo, h.marked(h.completedRecord()))
 	h.putRecordAt(rowOwner, rowName, pull, h.runningRecord())
-	settler := h.settlerReader()
-	wantFoldedRun(t, h, settler, pull, "in_progress", "", "before the first pass")
+	wantFoldedRun(t, h, pull, "in_progress", "", "before the first pass")
 
 	from := h.github.count()
 	h.pass()
@@ -609,7 +600,7 @@ func TestAProcessReadsAHeadWhoseFinishedMarkedRecordHidesANewerRunningRunInItsFi
 	if queried := len(h.github.sincePath(from, graphQLPath)); queried != 0 {
 		t.Errorf("the first pass sent GitHub %d GraphQL queries, want none: the start read finds the marked record carrying the head and waiting on nothing", queried)
 	}
-	wantFoldedRun(t, h, settler, pull, "completed", "success", "after the first pass")
+	wantFoldedRun(t, h, pull, "completed", "success", "after the first pass")
 	if read := h.ciReadSHA(gitHubRepository, pull.number); read != pull.sha {
 		t.Errorf("the head whose read repaired its CI is stamped read at %q, want %q", read, pull.sha)
 	}

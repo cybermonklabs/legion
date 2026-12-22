@@ -76,9 +76,7 @@ func (startup *startupState) startGitHubLoops() {
 	}
 
 	// cireconcile.Reconciler.Pass repairs the heads' CI records, then reads CI-results runs
-	// an event missed (cireconcile.readCIResultsRuns).
-	// buildAppContext builds the pass, before the app context, since whether it runs decides how
-	// the check states settler treats the record of a current head.
+	// an event missed (cireconcile.readCIResultsRuns). buildAppContext builds the pass.
 	if reconciler != nil {
 		slog.Info("dispatch: reconciling the CI records GitHub's webhook never delivered", "client_id", appCfg.ClientID, "interval", ciReconcileInterval)
 		if boot.VerdictAppID == "" {

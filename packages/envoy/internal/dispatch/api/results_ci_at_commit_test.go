@@ -1,6 +1,7 @@
 // results_ci_at_commit_test.go holds GET /api/v1/issues/{key}/results?at=<commit> for a check CI
 // proves: its `ci` answers about the commit the reader named and about no other commit. The issue
-// holds two open pull requests whose heads differ, and the run the check names is on one of them.
+// holds two open pull requests whose heads differ, and the run the check names is on one of them
+// in Dispatch's CI record.
 package api
 
 import (
@@ -19,7 +20,8 @@ const ciAtCommitNoHead = "d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4"
 // carries none. A read that names no commit, and a read at H2, answer H2's read, as before. A read
 // at H1 answers H1's read, which the derivation made at that head. A read at a commit that heads
 // no pull request holds no result there, names that commit and each head the check is derived
-// at, and asks GitHub nothing about that commit.
+// at, and reads nothing of the record there, though the record holds a pass of go-checks at that
+// commit: a read that derived at the commit would answer that pass. No read asks GitHub for CI.
 func TestAReadAtACommitAnswersACheckCIProvesAtThatCommitAlone(t *testing.T) {
 	t.Parallel()
 	github := newCIEachHeadGitHub()
@@ -28,10 +30,8 @@ func TestAReadAtACommitAnswersACheckCIProvesAtThatCommitAlone(t *testing.T) {
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciEachHeadVerification)
 	writeHead(t, database, "acme/widgets", 70, ciEachHeadH1, "open", issue.Key)
 	writeHead(t, database, "acme/widgets", 71, ciEachHeadH2, "open", issue.Key)
-	github.set("acme/widgets", ciEachHeadH1, completedRun(81, "go-checks", "success"))
-	github.deliver(t, "acme/widgets", 70, ciEachHeadH1)
-	github.set("acme/widgets", ciEachHeadH2, completedRun(82, "lint", "success"))
-	github.deliver(t, "acme/widgets", 71, ciEachHeadH2)
+	github.deliver(t, "acme/widgets", ciEachHeadH1, completedRun(81, "go-checks", "success"))
+	github.deliver(t, "acme/widgets", ciEachHeadH2, completedRun(82, "lint", "success"))
 
 	atNewest := checkOf(t, readResults(t, handler, issue.Key), "c1").CI
 	want := &model.CheckCI{
@@ -61,7 +61,7 @@ func TestAReadAtACommitAnswersACheckCIProvesAtThatCommitAlone(t *testing.T) {
 		t.Fatalf("the read at H1 answers pass_stands %+v, want yes from the pass derived at H1", atH1.PassStands)
 	}
 
-	asked := github.requests("acme/widgets", ciAtCommitNoHead)
+	github.deliver(t, "acme/widgets", ciAtCommitNoHead, completedRun(83, "go-checks", "success"))
 	atNoHead := checkOf(t, readResultsAt(t, handler, issue.Key, ciAtCommitNoHead), "c1")
 	want = &model.CheckCI{
 		Run: "go-checks", State: model.CIStateNoResult, Case: "not_derived_at",
@@ -76,7 +76,5 @@ func TestAReadAtACommitAnswersACheckCIProvesAtThatCommitAlone(t *testing.T) {
 	if atNoHead.PassStands.Answer == model.PassStandsYes {
 		t.Fatalf("the read at a commit no pull request heads answers pass_stands %+v, want no pass standing", atNoHead.PassStands)
 	}
-	if again := github.requests("acme/widgets", ciAtCommitNoHead); again != asked {
-		t.Fatalf("the read at %s asked GitHub for its check runs %d times, want none", ciAtCommitNoHead, again-asked)
-	}
+	github.requireNoCIRead(t, "the reads at H2, at H1 and at "+ciAtCommitNoHead)
 }

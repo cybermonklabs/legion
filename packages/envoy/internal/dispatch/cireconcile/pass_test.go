@@ -1189,7 +1189,7 @@ func (row ciRow) passedForGood() bool {
 
 // expireRecord stands for the bucket's MaxAge passing over the record of repository's pull request
 // number at sha with no put renewing it: the server removes the key, as the purge here does, and
-// the deadline a pass or the record watch put on the head's row has passed.
+// the deadline a pass put on the head's row has passed.
 func (h *harness) expireRecord(repository string, number int64, sha string) {
 	h.t.Helper()
 	owner, name, ok := strings.Cut(repository, "/")
@@ -1542,7 +1542,8 @@ func TestPassRecoversExpiredStampedHeadsWithoutPollingHealthyOnes(t *testing.T) 
 				return
 			}
 			refreshed = true
-			// The webhook of a rerun writes the record again, and the record watch its deadline.
+			// The webhook of a rerun writes the record again, and the row takes the later deadline a
+			// pass that read it would put (keepExpiry).
 			h.post("check_run", webhookFor("check_run", runAt(pull, 2, "ci-ok", "completed", "success", "2026-11-05T04:01:00Z"), pull.number), "d2")
 			h.exec(`update pull_request_heads set ci_record_expires_at = greatest(ci_record_expires_at, now() + interval '1 hour') where repo = $1 and number = $2`,
 				gitHubRepository, pull.number)
@@ -1570,8 +1571,9 @@ func TestPassRecoversExpiredStampedHeadsWithoutPollingHealthyOnes(t *testing.T) 
 	})
 
 	// An expired head whose rerun GitHub still runs is read again and its record written holding
-	// the running run, with no mark of the pass: a record that is not ready to settle marks its
-	// issues through the record watch. The control is a pass that marks the head it recovers.
+	// the running run, with no mark of the pass: the issues are marked once the listener settles
+	// the record (delivery's settlement intake). The control is a pass that marks the head it
+	// recovers.
 	t.Run("an expired head whose rerun runs is written with no mark of the pass", func(t *testing.T) {
 		t.Parallel()
 		h := newHarness(t, verdictAppID)
@@ -1678,15 +1680,13 @@ func TestPassRecoversExpiredStampedHeadsWithoutPollingHealthyOnes(t *testing.T) 
 	// record -- its read fails, or a limit on the App ends the pass before it reads -- is marked and
 	// left unread with its deadline passed for good: a webhook may make the record again before the
 	// next read, whole and holding only the runs written since, and no writer but a whole read moves
-	// that deadline on -- not the record watch, not the settle (delivery's recordWatchWrite, api's
-	// recordCIExpiry), and not a pass that binds no writer meanwhile, which marks nothing more. The
-	// harness runs no record watch, and the row after the webhook is as the watch leaves it, its
-	// deadline as it was (delivery's TestTheRecordWatchLeavesAnExpiryThatPassedBeforeThePut). So the
-	// next pass that reads reads the head whole, though that record carries it, and writes both
-	// runs. The controls are a clear that leaves the row with no deadline, under which that pass
-	// stamps the head with no read and the record lacks the run that went with the one before; and
-	// a pass with no writer that moves the passed deadline on as it moves another, under which it
-	// marks the issue again.
+	// that deadline on -- not the listener's put of the record, which writes no row, and not a pass
+	// that binds no writer meanwhile, which marks nothing more. The row after the webhook keeps its
+	// deadline, since nothing but a pass writes it. So the next pass that reads reads the head whole,
+	// though that record carries it, and writes both runs. The controls are a clear that leaves the
+	// row with no deadline, under which that pass stamps the head with no read and the record lacks
+	// the run that went with the one before; and a pass with no writer that moves the passed
+	// deadline on as it moves another, under which it marks the issue again.
 	for _, row := range []struct {
 		name  string
 		reads int
@@ -1929,7 +1929,7 @@ func TestPassRecoversExpiredStampedHeadsWithoutPollingHealthyOnes(t *testing.T) 
 					LastEventAt: h.ciClock.Now().UnixMilli(),
 				})
 			}
-			// The deadline a record watch kept for an earlier record of the head.
+			// The deadline a pass kept for an earlier record of the head.
 			h.exec(`update pull_request_heads set ci_record_expires_at = now() + interval '30 minutes' where repo = $1 and number = 7`, gitHubRepository)
 			issue := h.issueInRepository(gitHubRepository, 7)
 			h.github.answerStatus(checkRunsPath, http.StatusNotFound)

@@ -105,3 +105,20 @@ func TestAParkedRepairAnswerIsRecordedAsAReadOfItsRun(t *testing.T) {
 		t.Errorf("with a stub at the head the record reads %d runs (known %t), want the one held run", len(head.Runs), head.Known)
 	}
 }
+
+// The reader the routes and the settler are given (StoreReader) answers a head's record as Read does
+// over its database, and a head the record holds no row of as not known.
+func TestTheStoreReaderAnswersAHeadsRecord(t *testing.T) {
+	t.Parallel()
+	pool, ctx := testPool(t)
+	run := newTestRun(7201)
+	insertRun(t, pool, run, 10)
+	var reader Reader = StoreReader{Queryer: pool}
+	got, err := reader.Read(ctx, run.repo, run.sha)
+	if err != nil || !got.Known || len(got.Runs) != 1 || got.Runs[0].ID != run.id {
+		t.Fatalf("the reader answers %+v (%v); want the head known with run %d", got, err, run.id)
+	}
+	if none, err := reader.Read(ctx, run.repo, newTestRun(7202).sha); err != nil || none.Known {
+		t.Errorf("the reader answers %+v (%v) for a head with no row; want it not known", none, err)
+	}
+}
