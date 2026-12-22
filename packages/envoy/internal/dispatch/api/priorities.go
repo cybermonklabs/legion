@@ -30,7 +30,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
@@ -91,7 +90,7 @@ func priorityIDRefusal(id string) string {
 // cut to priorityIDMax apart (priorityIDFromTitle), so a title this allows never fails a create
 // for the length of the id it derives.
 func refusePriorityTitle(w http.ResponseWriter, r *http.Request, title string) bool {
-	length := itemblocks.Units16(title)
+	length := text.Units16(title)
 	if length <= contracts.IssueTitleMax {
 		return false
 	}
