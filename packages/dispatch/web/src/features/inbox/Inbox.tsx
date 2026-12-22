@@ -657,7 +657,7 @@ function AskShortRow({
     /** The signed-in person's lowercase email; "Assign to me" writes it. */
     viewer: string;
   }): ReactNode {
-  const { name, reads } = useControlName(ask, ordinal);
+  const { name, reads, questionTitle } = useControlName(ask, ordinal);
   const snoozes = useInboxWrites(AskSnoozeContext);
   const snooze = useAskSnooze(ask.id);
   const assign = useAskAssign(ask.id);
@@ -687,7 +687,7 @@ function AskShortRow({
     <MarkdownPreview
       taskComments={WHOLE_TEXT}
       className={phone ? "" : "inline"}
-      fullTitle
+      fullTitle={questionTitle ?? false}
       lines={phone ? 2 : 1}
       markdown={ask.question}
       source={textSourceOf("ask", ask.id, ask.issue_key)}

@@ -92,9 +92,8 @@ export function MarkdownPreview({
    *  second line to cut and would clip the words with no ellipsis. */
   className?: string;
   elementTiming?: string;
-  /** Whether a pointer reader sees the whole text on hover, for a surface whose text is long
-   *  enough to be cut: its plain words, as `TruncatedText`'s `title` offers, never its source. */
-  fullTitle?: boolean;
+  /** True to project the full plain-text title here, or the title a caller already projected. */
+  fullTitle?: boolean | string;
   highlightClassName?: string;
   /** The app's own words before the text, plain and never parsed: a reply quote's
    *  `Replying to Planner — `. Clamped with the text as one line. */
@@ -210,8 +209,8 @@ export function MarkdownPreview({
   // cites. A text with no tree is one Dispatch does not store, and its own source is all that
   // projection can read (`useMarkdownHeadline`).
   const { reads, text: title } = usePlainHeadline(
-    fullTitle ? tree : undefined,
-    fullTitle ? markdown : undefined,
+    fullTitle === true ? tree : undefined,
+    fullTitle === true ? markdown : undefined,
     { source, surface, taskComments }
   );
   return (
@@ -221,7 +220,7 @@ export function MarkdownPreview({
       data-markdown-pending={isPending || undefined}
       data-markdown-preview=""
       ref={root}
-      title={title?.text}
+      title={typeof fullTitle === "string" ? fullTitle : title?.text}
     >
       {reads}
       {/* Each reference drawn reads its role by the issue the record is on (`RecordIssue`). */}

@@ -19,7 +19,7 @@ import { type AskOrdinal, askIssueKey, controlName, type NamedAsk } from "./ask-
 export function useControlName(
   ask: NamedAsk & { readonly question_tree?: DisplayTree },
   ordinal: AskOrdinal | undefined
-): { name: string; reads: ReactNode } {
+): { name: string; reads: ReactNode; questionTitle: string | undefined } {
   const { reads, text } = usePlainHeadline(ask.question_tree, ask.question, {
     taskComments: WHOLE_TEXT,
     source: textSourceOf("ask", ask.id, askIssueKey(ask)),
@@ -27,5 +27,9 @@ export function useControlName(
   });
   // Until the reader's engine has answered, the name carries the question as written, which the
   // reading list's `inbox-control-name` says is a load state.
-  return { name: controlName(ask, ordinal, text?.text ?? ask.question), reads };
+  return {
+    name: controlName(ask, ordinal, text?.text ?? ask.question),
+    reads,
+    questionTitle: text?.text,
+  };
 }

@@ -73,6 +73,44 @@ beforeAll(async () => {
 
 const mocks = installInboxApiMocks();
 
+test("a short Inbox row shares one plain projection between its control and preview title", async () => {
+  const ask = inboxIssue("ask-a", "CORE-1", "Compare with CORE-2");
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([ask]);
+  const getAsk = mockAskReads([ask]);
+  const getIssue = mockIssueReads();
+  const getSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
+    documents: [],
+    key: "CORE-2",
+    project: "CORE",
+    status: "in_progress",
+    title: "The other issue",
+  });
+  const { queryClient, unmount } = renderInbox();
+  try {
+    const preview = await waitFor(() => {
+      const value = shortRow(ask.id).querySelector("[data-markdown-preview]");
+      expect(value).toHaveAttribute("title", "Compare with CORE-2");
+      expect(shortRow(ask.id).querySelector("input")?.getAttribute("aria-label")).toContain(
+        "Compare with CORE-2"
+      );
+      return value;
+    });
+    await waitFor(() =>
+      expect(preview?.querySelector('[data-dispatch-ref="dispatch://CORE-2"]')).not.toBeNull()
+    );
+    // Rendering uses the candidate and link readers; the two plain labels need only one more.
+    const summary = queryClient.getQueryCache().find({ queryKey: ["issue-summary", "CORE-2"] });
+    expect(getSummary).toHaveBeenCalledWith("CORE-2");
+    expect(summary?.getObserversCount()).toBe(3);
+  } finally {
+    unmount();
+    getSummary.mockRestore();
+    getIssue.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
 test.each(["page", "drawer"])(
   "the Inbox %s only renders the ask a refetch changes and reorders",
   async (layout) => {
