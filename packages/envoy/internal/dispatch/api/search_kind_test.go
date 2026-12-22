@@ -329,7 +329,8 @@ func TestSearchKindFilterIsLiteralSQLThatBindsNothing(t *testing.T) {
 	// runs text that filters no kind, in each of the three scopes and its bm25 read.
 	fields := every.fields()
 	for _, text := range append(fields[:], searchStatementField{"bm25Read wide", every.bm25Read[searchBM25Wide]},
-		searchStatementField{"bm25Read narrow", every.bm25Read[searchBM25Narrow]}) {
+		searchStatementField{"bm25Read narrow", every.bm25Read[searchBM25Narrow]},
+		searchStatementField{"bm25Read narrow-rescored", every.bm25Read[searchBM25NarrowRescored]}) {
 		if strings.Contains(text.text, "kind in (") {
 			t.Fatalf("every kind's %s carries a kind filter", text.name)
 		}

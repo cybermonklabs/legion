@@ -902,7 +902,7 @@ type searchStatements struct {
 	bm25ReadSeveralUntil [searchBM25Paths]string
 	// bm25ReadNames says whether the reads of each path bind the optional name-query argument
 	// (searchBM25ReadSQL's names), one flag a path: the wide read scans a kind whose own index is
-	// missing and the narrow read does not, so one search's two paths can differ.
+	// missing and the narrow reads do not, so one search's paths can differ.
 	bm25ReadNames [searchBM25Paths]bool
 	// bm25Count and its several and Until forms are the capped count each statement of the present
 	// binds the answer of (searchBM25CountSQL), run after the read in its transaction

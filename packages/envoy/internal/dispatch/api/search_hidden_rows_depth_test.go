@@ -187,12 +187,13 @@ type depthTarget struct{ target, path string }
 // depthTargets are bob's searches of query on each route, each page as long as a page may be,
 // with suffix after the query (keywords_only=true, or nothing for a full search): of every
 // project, which an open reader's search reads on the wide path, and of the items updated since
-// 2000, every item of the fixtures, which a date filter takes to the narrow path.
+// 2000, every item of the fixtures, which a date filter takes off the wide path to the
+// narrow-rescored one, since its projects, every project, hold all of search_items.
 func depthTargets(query, suffix string) []depthTarget {
 	var targets []depthTarget
 	for _, route := range []string{"/api/v1/search", "/api/v1/search/results", "/api/v2/search-results"} {
 		every := fmt.Sprintf("%s?q=%s%s&limit=%d", route, query, suffix, searchMaxLimit)
-		targets = append(targets, depthTarget{every, hiddenRowsWide}, depthTarget{every + hiddenRowsSince(route), hiddenRowsNarrow})
+		targets = append(targets, depthTarget{every, hiddenRowsWide}, depthTarget{every + hiddenRowsSince(route), hiddenRowsNarrowRescored})
 	}
 	return targets
 }
@@ -260,7 +261,7 @@ func runDepthWalk(t *testing.T, filled storetest.Filled, steps []depthStep) {
 		}
 		read(step.name+", after the search items worker takes it", below)
 	}
-	requireBothPaths(t, "the fixture's searches", fixture.paths)
+	requireEachPath(t, "the fixture's searches", fixture.paths, hiddenRowsWide, hiddenRowsNarrowRescored)
 }
 
 // seedConversationCrowd stores, on a conversation's file, depthCrowd comments of no project that
@@ -293,7 +294,7 @@ func (w *depthWorld) seedConversationCrowd(t *testing.T) {
 // the search items worker takes each step and after. Each path scans each kind through an index
 // of its own and applies the reader's access in that scan, so every read runs on both: bob's
 // search of every project on the wide path and his search of the items updated since 2000 on the
-// narrow one, each asserting the path its record names, and each subtest fails unless its
+// narrow-rescored one, each asserting the path its record names, and each subtest fails unless its
 // searches read both.
 //
 //   - Another project, no project and access taken away: REVK's crowd is readable until the step
@@ -375,7 +376,7 @@ func TestHiddenRowsTakeNoPlaceInAKindsKeywordDepth(t *testing.T) {
 				}
 			}
 		}
-		requireBothPaths(t, "the control's searches", w.paths)
+		requireEachPath(t, "the control's searches", w.paths, hiddenRowsWide, hiddenRowsNarrowRescored)
 	})
 	t.Run("deleted while readable", func(t *testing.T) {
 		t.Parallel()
@@ -409,7 +410,7 @@ func TestHiddenRowsTakeNoPlaceInAKindsKeywordDepth(t *testing.T) {
 				}
 			}
 		}
-		requireBothPaths(t, "the fixture's searches", w.paths)
+		requireEachPath(t, "the fixture's searches", w.paths, hiddenRowsWide, hiddenRowsNarrowRescored)
 	})
 }
 
@@ -450,9 +451,9 @@ func pastDepthFilled(t *testing.T) storetest.Filled {
 // while hidden issues matching the word more strongly are added and changed: issues of PRIV, and
 // author-only issues of alice's in HOME. Each read names none of them, and total and
 // total_capped are the twin's, before the search items worker takes each step and after, on the
-// wide path and on the narrow one, each read asserting the path its record names; past the depth,
-// which readable hits it reaches may follow word statistics, so the hits and reachable are not
-// held.
+// wide path and on the narrow-rescored one, each read asserting the path its record names; past the
+// depth, which readable hits it reaches may follow word statistics, so the hits and reachable are
+// not held.
 func TestHiddenRowsChangeNoCountPastAKindsKeywordDepth(t *testing.T) {
 	t.Parallel()
 	filled := pastDepthFilled(t)
@@ -515,7 +516,7 @@ func TestHiddenRowsChangeNoCountPastAKindsKeywordDepth(t *testing.T) {
 			})
 		}
 	}
-	requireBothPaths(t, "the fixture's searches", fixture.paths)
+	requireEachPath(t, "the fixture's searches", fixture.paths, hiddenRowsWide, hiddenRowsNarrowRescored)
 }
 
 // capReadable is the decided count cap, as a number here so that a change of the constant fails
@@ -528,7 +529,7 @@ const capReadable = decidedSearchCountCap
 // capReadable and total_capped false, keywords_only and with its meaning arms; with one more
 // readable match it answers total_capped true. A count that read capReadable+1 rows and then
 // applied access would answer total_capped true at the first count. The count is one statement on
-// either path of the keyword read (searchParameters.bm25Count, over the GIN index
+// every path of the keyword read (searchParameters.bm25Count, over the GIN index
 // search_items_search), so the path does not change what this holds; each search still runs on
 // both, asserting the path its record names, so that a count a later change splits by path is held
 // on each.
@@ -578,5 +579,5 @@ func TestTheCountCapCountsOnlyRowsItsReaderMayRead(t *testing.T) {
 	seedSextantMessagesBySQL(t, database, host, 1)
 	drainSearchItems(t, t.Context(), database)
 	check(fmt.Sprintf("with %d readable matches", capReadable+1), true)
-	requireBothPaths(t, "the cap fixture's searches", w.paths)
+	requireEachPath(t, "the cap fixture's searches", w.paths, hiddenRowsWide, hiddenRowsNarrowRescored)
 }

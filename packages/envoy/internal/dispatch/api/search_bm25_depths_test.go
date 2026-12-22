@@ -13,15 +13,15 @@ import (
 )
 
 // The reads the server builds (searchStatements.build) carry each of the read's depths where it
-// belongs (searchBM25ProductionDepths): the condition's candidates to one past
-// searchBM25ConditionCandidateLimit and the gate at that limit, each kind's condition-first rows to
-// one past searchBM25ConditionCutoff and their answer at that cut-off, and on the wide path the first
-// searchBM25RescoreDepth of each kind's scan scored from text. The depths are whole numbers of one
-// type, so a build that passed one in another's place would compile. The cut-off and the candidate
-// limit swapped throughout would let a condition of more than 100 candidates no condition-first
-// rows, a cost and not a wrong answer; swapped at the candidates' CTE alone, the candidates would
-// stop at 101 while the gate passed up to the limit, and each kind would read its rows from a list
-// cut short and answer wrong.
+// belongs (searchBM25ProductionDepths): on the narrow paths the condition's candidates to one past
+// searchBM25ConditionCandidateLimit and the gate at that limit, and each kind's condition-first rows
+// to one past searchBM25ConditionCutoff and their answer at that cut-off; and on the wide and
+// narrow-rescored paths the first searchBM25RescoreDepth of each kind's scan scored from text. The
+// depths are whole numbers of one type, so a build that passed one in another's place would
+// compile. The cut-off and the candidate limit swapped throughout would let a condition of more
+// than 100 candidates no condition-first rows, a cost and not a wrong answer; swapped at the
+// candidates' CTE alone, the candidates would stop at 101 while the gate passed up to the limit,
+// and each kind would read its rows from a list cut short and answer wrong.
 //
 // Control: the reads built with the cut-off and the candidate limit swapped fail the check.
 func TestTheReadsTheServerBuildsHoldEachDepthWhereItBelongs(t *testing.T) {
@@ -30,6 +30,8 @@ func TestTheReadsTheServerBuildsHoldEachDepthWhereItBelongs(t *testing.T) {
 	for path, reads := range map[searchBM25Path][]string{
 		searchBM25Narrow: {built.bm25Read[searchBM25Narrow], built.bm25ReadSeveral[searchBM25Narrow],
 			built.bm25ReadUntil[searchBM25Narrow], built.bm25ReadSeveralUntil[searchBM25Narrow]},
+		searchBM25NarrowRescored: {built.bm25Read[searchBM25NarrowRescored], built.bm25ReadSeveral[searchBM25NarrowRescored],
+			built.bm25ReadUntil[searchBM25NarrowRescored], built.bm25ReadSeveralUntil[searchBM25NarrowRescored]},
 		searchBM25Wide: {built.bm25Read[searchBM25Wide], built.bm25ReadSeveral[searchBM25Wide],
 			built.bm25ReadUntil[searchBM25Wide], built.bm25ReadSeveralUntil[searchBM25Wide]},
 	} {
@@ -121,17 +123,20 @@ func TestAConditionThatNegatesReadsTheOrderedScans(t *testing.T) {
 		})
 }
 
-// requireTheReadsDepths holds read, a bm25 read on path, to depths: on the narrow path its words
+// requireTheReadsDepths holds read, a bm25 read on path, to depths: on the narrow paths its words
 // function reads the condition's candidates to one past depths.candidates, its gate compares with
 // depths.candidates, and each kind's condition-first CTE ends at one past depths.cutoff and is
-// answered at depths.cutoff; on the wide path each kind's first depths.rescore rows are rescored.
+// answered at depths.cutoff; on the wide and narrow-rescored paths each kind's first
+// depths.rescore rows are rescored.
 func requireTheReadsDepths(tb testing.TB, name, read string, path searchBM25Path, depths searchBM25Depths) {
 	tb.Helper()
-	if path == searchBM25Wide {
+	if path != searchBM25Narrow {
 		rescore := fmt.Sprintf("<= %d\n", depths.rescore)
 		if !strings.Contains(read, rescore) {
 			tb.Errorf("%s rescores no kind's first %d rows (no %q):\n%s", name, depths.rescore, strings.TrimSpace(rescore), read)
 		}
+	}
+	if path == searchBM25Wide {
 		return
 	}
 	// limit is the limit that ends the CTE name, the first `limit N)` line after its header.

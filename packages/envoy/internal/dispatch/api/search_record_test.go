@@ -1640,9 +1640,11 @@ func TestASearchRecordListsEachStepThatRan(t *testing.T) {
 }
 
 // A search's record names, on its bm25_read step, the path its candidate read took
-// (searchBM25Path): wide for a search of every project, and narrow for one narrowed by an author or
-// by a query's condition (searchBM25PathFor). No other step names a path. The steps are read as
-// the column stores them, JSON, so a step that names no path is one whose stored object has none.
+// (searchBM25Path): wide for a search of every project, narrow-rescored for one narrowed by an
+// author or by a query's condition, whose projects, every project, hold all of search_items, and
+// narrow for a search of PATHS, which the table's statistics, never analyzed here, give no share
+// (searchBM25PathFor). No other step names a path. The steps are read as the column stores them,
+// JSON, so a step that names no path is one whose stored object has none.
 func TestASearchRecordNamesItsCandidateReadsPath(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
@@ -1654,9 +1656,10 @@ func TestASearchRecordNamesItsCandidateReadsPath(t *testing.T) {
 		want  string
 	}{
 		{"every project", url.Values{"q": {"lighthouse"}, "keywords_only": {"true"}}, "wide"},
-		{"every project, by an author", url.Values{"q": {"lighthouse"}, "keywords_only": {"true"}, "author": {"alice"}}, "narrow"},
-		{"every project, a query with a condition", url.Values{"q": {"lighthouse -ferry"}, "keywords_only": {"true"}}, "narrow"},
+		{"every project, by an author", url.Values{"q": {"lighthouse"}, "keywords_only": {"true"}, "author": {"alice"}}, "narrow-rescored"},
+		{"every project, a query with a condition", url.Values{"q": {"lighthouse -ferry"}, "keywords_only": {"true"}}, "narrow-rescored"},
 		{"every project, a word that holds a parenthesis", url.Values{"q": {"lighthouse v72(b) f(x)"}, "keywords_only": {"true"}}, "wide"},
+		{"PATHS", url.Values{"q": {"lighthouse"}, "keywords_only": {"true"}, "project": {"PATHS"}}, "narrow"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			response := serveSearch(handler, searchAs("/api/v1/search?"+row.query.Encode(), "alice", "dispatch/1.4.0 (read-path)"))

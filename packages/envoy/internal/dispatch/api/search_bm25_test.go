@@ -1232,21 +1232,22 @@ func throughSearchItemsSearch(tree searchPlanTree, at int) bool {
 // (bm25ReadPlan) to the reads of search_items that rank by BM25, one for each kind and list the
 // read takes (searchBM25ReadSQL): for each kind of kinds, the candidate kinds the search reads, an
 // index scan for the body list, of the index over every kind on the wide path and of that kind's
-// own index on the narrow path (searchBM25BodyScan), and, for a kind with a name, one of that
-// kind's name index for the title list on either path, each carrying the ordering it answers its
+// own index on the narrow paths (searchBM25BodyScan), and, for a kind with a name, one of that
+// kind's name index for the title list on every path, each carrying the ordering it answers its
 // matches in, which is the ranked top-k scan the read is a statement of its own for. Where the
 // search asks for a kind with a name, the title list's other reads are held too: the Boolean scans
 // of the name index over every kind that find the few names holding every word
 // (searchBM25EveryWordNames), each through its index condition, and the one read of those rows by
 // ctid (searchBM25FewTitlesScan). Beside them is one read of a candidate's text by its ctid (aliased
-// candidate_text), which a candidate no wide body scan scored is scored from. On the narrow path a
-// query that writes a condition reads the rows that hold the condition's words through the words
-// function (searchConditionWordsFunction), which no node of the read's own plan reads search_items
-// for, and each kind its own of them by ctid, at most one Tid Scan in that kind's CTE
-// (searchBM25ConditionFirst); a query that writes none plans those CTEs as reading nothing. There is
-// no other read of the table: on the narrow path the index over every kind's text lends its
-// statistics to the read's order and is scanned by none, and the newest items a query of conditions
-// alone reads are no read of a query with words.
+// candidate_text), which a candidate no wide or narrow-rescored body scan scored is scored from. On
+// the narrow paths a query that writes a condition reads the rows that hold the condition's words
+// through the words function (searchConditionWordsFunction), which no node of the read's own plan
+// reads search_items for, and each kind its own of them by ctid, at most one Tid Scan in that
+// kind's CTE (searchBM25ConditionFirst); a query that writes none plans those CTEs as reading
+// nothing. There is no other read of the table: on the narrow paths the index over every kind's
+// text lends its statistics to the read's order and to the rescore of each kind's first
+// candidates, and is scanned by none, and the newest items a query of conditions alone reads are
+// no read of a query with words.
 func requireBM25ReadThroughItsIndexes(t testing.TB, name string, tree searchPlanTree, kinds searchKinds, path searchBM25Path) {
 	t.Helper()
 	conditionFirst := map[string]int{}
@@ -1256,7 +1257,7 @@ func requireBM25ReadThroughItsIndexes(t testing.TB, name string, tree searchPlan
 		if kinds&(1<<index) != 0 {
 			continue
 		}
-		if path == searchBM25Narrow {
+		if path != searchBM25Wide {
 			conditionFirst[kind] = 0
 		}
 		body := searchBM25KindIndex(kind)
@@ -1288,7 +1289,7 @@ func requireBM25ReadThroughItsIndexes(t testing.TB, name string, tree searchPlan
 			byCtid++
 		default:
 			t.Errorf("%s's bm25 read reads search_items by a %s of %q under %q ordered by %q in %q, want an Index Scan ordered by its BM25 score, "+
-				"for the title list a Boolean scan of %s or a read by ctid, a read of a candidate's text by ctid, or on the narrow path a "+
+				"for the title list a Boolean scan of %s or a read by ctid, a read of a candidate's text by ctid, or on the narrow paths a "+
 				"kind's condition-first rows by ctid:\n%s",
 				name, read.Type, read.Index, read.IndexCond, read.OrderBy, read.cte, searchBM25NameIndex, explaintest.Outline(t, tree.plan))
 		}

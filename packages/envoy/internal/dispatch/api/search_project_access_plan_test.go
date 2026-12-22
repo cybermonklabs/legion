@@ -232,12 +232,13 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 		return bound
 	}
 	list := []planCorpusStatement{}
-	for path, name := range []string{searchBM25Wide: "wide", searchBM25Narrow: "narrow"} {
+	for path := range searchBM25Paths {
+		name := path.String()
 		list = append(list,
-			bm25("bm25Read "+name, statements.bm25Read[path], searchBM25Path(path), one),
-			bm25("bm25ReadSeveral "+name, statements.bm25ReadSeveral[path], searchBM25Path(path), several),
-			bm25("bm25ReadUntil "+name, statements.bm25ReadUntil[path], searchBM25Path(path), until),
-			bm25("bm25ReadSeveralUntil "+name, statements.bm25ReadSeveralUntil[path], searchBM25Path(path), severalUntil))
+			bm25("bm25Read "+name, statements.bm25Read[path], path, one),
+			bm25("bm25ReadSeveral "+name, statements.bm25ReadSeveral[path], path, several),
+			bm25("bm25ReadUntil "+name, statements.bm25ReadUntil[path], path, until),
+			bm25("bm25ReadSeveralUntil "+name, statements.bm25ReadSeveralUntil[path], path, severalUntil))
 	}
 	list = append(list,
 		count("bm25Count", statements.bm25Count, nil),
@@ -516,8 +517,8 @@ func TestTheProjectAccessTestsKeepEachStatementsPlan(t *testing.T) {
 	}
 	// The control, on each path: the one-project read with an unindexed lookup added to its owner
 	// filter, which the indexed-owner check must reject.
-	for path, pathName := range []string{searchBM25Wide: "wide", searchBM25Narrow: "narrow"} {
-		t.Run("bm25Read with an unindexed owner lookup on the "+pathName+" path", func(t *testing.T) {
+	for path := range searchBM25Paths {
+		t.Run("bm25Read with an unindexed owner lookup on the "+path.String()+" path", func(t *testing.T) {
 			parameters := searchParameters{text: projectAccessWord, project: "OPEN", limit: searchDefaultLimit, who: model.Actor{Kind: "user", ID: "alice"}, viewer: viewer}
 			engine, err := readSearchEngine(ctx, f.database.Pool, parameters.text)
 			if err != nil {
@@ -553,8 +554,8 @@ func TestTheProjectAccessTestsKeepEachStatementsPlan(t *testing.T) {
 	// must hold most of the buffers it reads beyond the read without it, and the log of the failure
 	// must name the node on issues that read most, in the run that failed and in the same read run
 	// again.
-	for path, pathName := range []string{searchBM25Wide: "wide", searchBM25Narrow: "narrow"} {
-		t.Run("the buffer bound with an unindexed lookup planted on the "+pathName+" path", func(t *testing.T) {
+	for path := range searchBM25Paths {
+		t.Run("the buffer bound with an unindexed lookup planted on the "+path.String()+" path", func(t *testing.T) {
 			parameters := searchParameters{text: projectAccessWord, project: "OPEN", limit: searchDefaultLimit, who: model.Actor{Kind: "user", ID: "alice"}, viewer: viewer}
 			engine, err := readSearchEngine(ctx, f.database.Pool, parameters.text)
 			if err != nil {

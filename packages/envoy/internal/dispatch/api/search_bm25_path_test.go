@@ -15,7 +15,9 @@ import (
 )
 
 // pathWorld is a fixture of three projects whose shares of search_items differ: BIG holds most of
-// them, MID about a fifth, and SMALL one issue, about a twentieth.
+// them, MID about a fifteenth, between searchBM25NarrowRescoreShare and searchBM25WideShare, and
+// SMALL one issue, under a hundredth. Most of BIG's and MID's issues are written in bulk, and hold
+// no word a search of this file asks for.
 func pathWorld(t *testing.T) *store.Store {
 	t.Helper()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
@@ -30,6 +32,12 @@ func pathWorld(t *testing.T) *store.Store {
 		"Odometer cable", "Plumb bob line")
 	file("MID", "Astrolabe rete", "Armillary ring", "Telescope mount", "Micrometer screw")
 	file("SMALL", "Abacus frame")
+	if _, err := database.Pool.Exec(context.Background(), `
+		insert into issues (key, project_key, number, title, created_by, rank)
+		select p.key || '-' || n, p.key, n, 'Gauge ' || n, '{"kind":"user","id":"alice"}', 'U' || n
+		  from (values ('BIG', 200), ('MID', 8)) p(key, issues), generate_series(101, 100 + p.issues) n`); err != nil {
+		t.Fatalf("write BIG's and MID's issues in bulk: %v", err)
+	}
 	awaitBackgroundWrites(t, served)
 	drainSearchItems(t, context.Background(), database)
 	return database
@@ -56,10 +64,10 @@ func projectShares(t *testing.T, database *store.Store) map[string]float64 {
 }
 
 // A search's bm25 read takes the wide path for every project and for projects that hold
-// searchBM25WideShare of search_items or more, and the narrow path for smaller projects, by the
-// share of search_items.project_key Postgres's statistics give each project (searchBM25PathFor):
-// BIG holds most of the fixture's items, MID about a fifth and SMALL about a twentieth, MID over
-// the share and SMALL under it.
+// searchBM25WideShare of search_items or more, the narrow-rescored path for projects that hold
+// searchBM25NarrowRescoreShare or more, and the narrow path for smaller projects, by the share of
+// search_items.project_key Postgres's statistics give each project (searchBM25PathFor): BIG holds
+// most of the fixture's items, MID about a fifteenth, and SMALL one issue.
 func TestASearchReadsWideOverProjectsOfTheWideShareAndNarrowOverSmallerOnes(t *testing.T) {
 	t.Parallel()
 	database := pathWorld(t)
@@ -67,8 +75,10 @@ func TestASearchReadsWideOverProjectsOfTheWideShareAndNarrowOverSmallerOnes(t *t
 		t.Fatal(err)
 	}
 	shares := projectShares(t, database)
-	if shares["BIG"] < searchBM25WideShare || shares["MID"] < searchBM25WideShare || shares["SMALL"] <= 0 || shares["SMALL"] >= searchBM25WideShare {
-		t.Fatalf("the fixture's shares are %v, want BIG and MID at %v or more and SMALL under it", shares, searchBM25WideShare)
+	if shares["BIG"] < searchBM25WideShare || shares["MID"] < searchBM25NarrowRescoreShare || shares["MID"] >= searchBM25WideShare ||
+		shares["SMALL"] <= 0 || shares["SMALL"] >= searchBM25NarrowRescoreShare {
+		t.Fatalf("the fixture's shares are %v, want BIG at %v or more, MID between %v and that, and SMALL above none and under %v",
+			shares, searchBM25WideShare, searchBM25NarrowRescoreShare, searchBM25NarrowRescoreShare)
 	}
 	for _, row := range []struct {
 		name       string
@@ -77,7 +87,8 @@ func TestASearchReadsWideOverProjectsOfTheWideShareAndNarrowOverSmallerOnes(t *t
 	}{
 		{"every project", pathSearch(""), searchBM25Wide},
 		{"BIG", pathSearch("BIG"), searchBM25Wide},
-		{"MID", pathSearch("MID"), searchBM25Wide},
+		{"MID", pathSearch("MID"), searchBM25NarrowRescored},
+		{"MID and SMALL", pathSearch("", "MID", "SMALL"), searchBM25NarrowRescored},
 		{"SMALL", pathSearch("SMALL"), searchBM25Narrow},
 		{"SMALL and BIG", pathSearch("", "SMALL", "BIG"), searchBM25Wide},
 		{"SMALL and a project with no items", pathSearch("", "SMALL", "NONE"), searchBM25Narrow},
@@ -106,27 +117,32 @@ func TestASearchOfAProjectReadsNarrowWhileSearchItemsHasNoStatistics(t *testing.
 	}
 }
 
-// A search that narrows by more than its projects reads narrow, whatever share of search_items its
-// projects hold (searchBM25PathFor): the wide path's scan of a kind walks every kind's postings of
-// the query's words, and pg_textsearch 1.5.1 tests each narrowing on the rows the scan hands back,
-// so a narrowing that keeps few of them drives the scan deep. The share is the only narrowing the
-// path reads, so a search takes the wide path only where its projects are its one strong narrowing:
-// it names no author, issue status, date window or condition (an operator query's); it is no
-// restricted member's search of every project, whose label names every project while the owner
-// tests keep only the few that member sees; and its caller can read one of the projects it names,
-// since otherwise no row passes the access tests and every kind's wide scan would walk its words'
-// postings to the end. The rows that stay wide: every project for the server's viewer, for a full
-// member and with a kind named; BIG; BIG for a restricted member who sees it, whose label holds the
-// scan to BIG; and BIG and SMALL for that member, whose readable project is BIG.
-func TestASearchNarrowedByMoreThanItsProjectsReadsNarrow(t *testing.T) {
+// A search that narrows by more than its projects does not read wide, whatever share of
+// search_items its projects hold (searchBM25PathFor): the wide path's scan of a kind walks every
+// kind's postings of the query's words, and pg_textsearch 1.5.1 tests each narrowing on the rows
+// the scan hands back, so a narrowing that keeps few of them drives the scan deep. The share is the
+// only narrowing the path reads, so a search takes the wide path only where its projects are its
+// one strong narrowing: it names no author, issue status, date window or condition (an operator
+// query's); it is no restricted member's search of every project, whose label names every project
+// while the owner tests keep only the few that member sees; and its caller can read one of the
+// projects it names, since otherwise no row passes the access tests and every kind's wide scan
+// would walk its words' postings to the end. The rows that stay wide: every project for the
+// server's viewer, for a full member and with a kind named; BIG; BIG for a restricted member who
+// sees it, whose label holds the scan to BIG; and BIG and SMALL for that member, whose readable
+// project is BIG. The others read narrow-rescored where the projects they read hold
+// searchBM25NarrowRescoreShare or more, every project's search holding all of search_items and a
+// restricted member's search of every project the projects that member sees, and narrow
+// otherwise, as a search of projects its caller can read none of does.
+func TestASearchNarrowedByMoreThanItsProjectsDoesNotReadWide(t *testing.T) {
 	t.Parallel()
 	database := pathWorld(t)
 	if _, err := database.Pool.Exec(context.Background(), "analyze search_items"); err != nil {
 		t.Fatal(err)
 	}
 	shares := projectShares(t, database)
-	if shares["BIG"] < searchBM25WideShare {
-		t.Fatalf("the fixture's shares are %v, want BIG at %v or more, so only a narrowing past the share reads it narrow", shares, searchBM25WideShare)
+	if shares["BIG"] < searchBM25WideShare || shares["SMALL"] >= searchBM25NarrowRescoreShare {
+		t.Fatalf("the fixture's shares are %v, want BIG at %v or more, so only a narrowing past the share keeps it from wide, and SMALL under %v",
+			shares, searchBM25WideShare, searchBM25NarrowRescoreShare)
 	}
 	since, until := time.Now().Add(-time.Hour), time.Now().Add(time.Hour)
 	full := model.Viewer{Person: "alice@example.com", Open: true, Sees: []string{"BIG", "MID", "SMALL"}}
@@ -147,20 +163,22 @@ func TestASearchNarrowedByMoreThanItsProjectsReadsNarrow(t *testing.T) {
 		{"every project, of issues alone", with(pathSearch(""), func(p *searchParameters) { p.kinds = issues }), searchBM25Wide},
 		{"BIG", pathSearch("BIG"), searchBM25Wide},
 		{"BIG, for a restricted member who sees it", with(pathSearch("BIG"), func(p *searchParameters) { p.viewer = seesBig }), searchBM25Wide},
-		{"every project, by an author", with(pathSearch(""), func(p *searchParameters) { p.author = "alice" }), searchBM25Narrow},
-		{"every project, of an issue status", with(pathSearch(""), func(p *searchParameters) { p.status = "triage" }), searchBM25Narrow},
-		{"every project, since a time", with(pathSearch(""), func(p *searchParameters) { p.since = &since }), searchBM25Narrow},
-		{"every project, until a time", with(pathSearch(""), func(p *searchParameters) { p.until = &until }), searchBM25Narrow},
-		{"every project, a query with a condition", with(pathSearch(""), func(p *searchParameters) { p.text = "sextant -orrery" }), searchBM25Narrow},
-		{"every project, for a restricted member", with(pathSearch(""), func(p *searchParameters) { p.viewer = restricted }), searchBM25Narrow},
-		{"BIG, by an author", with(pathSearch("BIG"), func(p *searchParameters) { p.author = "alice" }), searchBM25Narrow},
-		{"BIG, a query with a condition", with(pathSearch("BIG"), func(p *searchParameters) { p.text = `"sextant calibration"` }), searchBM25Narrow},
+		{"every project, by an author", with(pathSearch(""), func(p *searchParameters) { p.author = "alice" }), searchBM25NarrowRescored},
+		{"every project, of an issue status", with(pathSearch(""), func(p *searchParameters) { p.status = "triage" }), searchBM25NarrowRescored},
+		{"every project, since a time", with(pathSearch(""), func(p *searchParameters) { p.since = &since }), searchBM25NarrowRescored},
+		{"every project, until a time", with(pathSearch(""), func(p *searchParameters) { p.until = &until }), searchBM25NarrowRescored},
+		{"every project, a query with a condition", with(pathSearch(""), func(p *searchParameters) { p.text = "sextant -orrery" }), searchBM25NarrowRescored},
+		{"every project, for a restricted member who sees SMALL", with(pathSearch(""), func(p *searchParameters) { p.viewer = restricted }), searchBM25Narrow},
+		{"every project, for a restricted member who sees BIG", with(pathSearch(""), func(p *searchParameters) { p.viewer = seesBig }), searchBM25NarrowRescored},
+		{"BIG, by an author", with(pathSearch("BIG"), func(p *searchParameters) { p.author = "alice" }), searchBM25NarrowRescored},
+		{"BIG, a query with a condition", with(pathSearch("BIG"), func(p *searchParameters) { p.text = `"sextant calibration"` }), searchBM25NarrowRescored},
 		{"BIG, for a restricted member who sees only SMALL", with(pathSearch("BIG"), func(p *searchParameters) { p.viewer = restricted }), searchBM25Narrow},
 		{"BIG and MID, for a restricted member who sees only SMALL", with(pathSearch("", "BIG", "MID"), func(p *searchParameters) { p.viewer = restricted }), searchBM25Narrow},
 		{"BIG and SMALL, for a restricted member who sees only BIG", with(pathSearch("", "BIG", "SMALL"), func(p *searchParameters) { p.viewer = seesBig }), searchBM25Wide},
+		{"SMALL, by an author", with(pathSearch("SMALL"), func(p *searchParameters) { p.author = "alice" }), searchBM25Narrow},
 	} {
 		if got := searchPathOf(t, database, row.parameters); got != row.want {
-			t.Errorf("a search of %s reads on path %d, want %d (shares %v)", row.name, got, row.want, shares)
+			t.Errorf("a search of %s reads on path %s, want %s (shares %v)", row.name, got, row.want, shares)
 		}
 	}
 }
@@ -169,8 +187,9 @@ func TestASearchNarrowedByMoreThanItsProjectsReadsNarrow(t *testing.T) {
 // that its caller may read (searchParameters.readableProjects). For each caller and each set of
 // named projects, the list a search of several binds ($2, projectArgument) is that set where it is
 // not empty and the named list where it is, and the path is wide exactly where that set's share of
-// search_items reaches searchBM25WideShare - narrow where it is empty, and narrow where only SMALL
-// is readable even when BIG or MID, which hold more, is named.
+// search_items reaches searchBM25WideShare, narrow-rescored where it reaches
+// searchBM25NarrowRescoreShare short of that, and narrow below it - narrow where the set is empty,
+// and narrow where only SMALL is readable even when BIG or MID, which hold more, is named.
 func TestTheBM25ReadAndItsPathReadTheSameReadableProjects(t *testing.T) {
 	t.Parallel()
 	database := pathWorld(t)
@@ -211,8 +230,11 @@ func TestTheBM25ReadAndItsPathReadTheSameReadableProjects(t *testing.T) {
 			for _, project := range readable {
 				share += shares[project]
 			}
-			if share >= searchBM25WideShare {
+			switch {
+			case share >= searchBM25WideShare:
 				want = searchBM25Wide
+			case share >= searchBM25NarrowRescoreShare:
+				want = searchBM25NarrowRescored
 			}
 			if got := searchPathOf(t, database, parameters); got != want {
 				t.Errorf("%s searching %v, of which it reads %v (share %v), reads on path %s, want %s", viewerName, named, readable, share, got, want)
@@ -222,9 +244,9 @@ func TestTheBM25ReadAndItsPathReadTheSameReadableProjects(t *testing.T) {
 }
 
 // While the index over every kind is missing, every search reads narrow: each kind's scan then
-// reads the kind's own index on either path (searchBM25BodyScan), so the path the read names, as
-// a search's record does (searchStep.Path), is the narrow one it took. The control is the same
-// searches with that index built, which read wide.
+// reads the kind's own index on every path and takes its scan's score (searchBM25BodyScan), so the
+// path the read names, as a search's record does (searchStep.Path), is the narrow one it took. The
+// control is the same searches with that index built, which read wide.
 func TestASearchReadsNarrowWhileTheIndexOverEveryKindIsMissing(t *testing.T) {
 	t.Parallel()
 	database := pathWorld(t)

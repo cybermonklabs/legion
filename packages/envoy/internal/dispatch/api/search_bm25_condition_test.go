@@ -294,8 +294,8 @@ func TestAConditionWithFewMatchesReadsThemAllScoredFromTheirText(t *testing.T) {
 	}
 
 	read, path := bm25ReadOf(t, w.database, parameters)
-	if path != searchBM25Narrow {
-		t.Fatalf("a query that writes a condition reads on path %s, want narrow", path)
+	if path != searchBM25NarrowRescored {
+		t.Fatalf("a query of every project that writes a condition reads on path %s, want %s", path, searchBM25NarrowRescored)
 	}
 	kinds := parameters.kinds.candidateKinds()
 	plan := explainBM25Read(t, ctx, w.database, "explain (analyze, format json) ", read, path, parameters)
@@ -304,7 +304,7 @@ func TestAConditionWithFewMatchesReadsThemAllScoredFromTheirText(t *testing.T) {
 		t.Errorf("the read's body list is %v, want every comment that meets the phrase, scored from its text: %v", got, want)
 	}
 
-	control, _ := searchBM25ReadSQL(searchOneProject, searchSince, kinds, 0, searchBM25Narrow, searchBM25ProductionDepths.withCutoff(0))
+	control, _ := searchBM25ReadSQL(searchOneProject, searchSince, kinds, 0, path, searchBM25ProductionDepths.withCutoff(0))
 	controlPlan := explainBM25Read(t, ctx, w.database, "explain (analyze, format json) ", control, path, parameters)
 	explaintest.RequireControlFails(t, "the read with the cut-off at 0", "the control",
 		"a read that answered each kind from its condition-first rows from one that scanned the kind's index in score order",

@@ -496,6 +496,7 @@ func TestNoReadAnswersANodeTheActingPersonMayNotSee(t *testing.T) {
 		"the meaning statement of the present": present.meaningEvery,
 		"the wide bm25 read":                   present.bm25Read[searchBM25Wide],
 		"the narrow bm25 read":                 present.bm25Read[searchBM25Narrow],
+		"the narrow-rescored bm25 read":        present.bm25Read[searchBM25NarrowRescored],
 	} {
 		if !strings.Contains(statement, refs.VisibilityMarker) {
 			t.Errorf("%s binds no predicate of the registry's", name)

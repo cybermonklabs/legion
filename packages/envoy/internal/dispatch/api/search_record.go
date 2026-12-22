@@ -173,7 +173,7 @@ type searchStep struct {
 	Name    string `json:"name"`
 	US      int64  `json:"us"`
 	Outcome string `json:"outcome"`
-	// Path is the path the bm25_read step's read took, wide or narrow (searchBM25Path.String),
+	// Path is the path the bm25_read step's read took, wide, narrow or narrow-rescored (searchBM25Path.String),
 	// which says which index each kind's candidates came from and how they were scored
 	// (searchBM25PathFor). Every other step, a read that failed before it chose its path, and every
 	// step of a record an older build stored leave it out.
