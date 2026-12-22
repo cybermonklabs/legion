@@ -1,12 +1,11 @@
 import { expect, test } from "bun:test";
-import { guidanceCalls, stagedPlanTasks } from "../staging-guidance-run";
-import { agentMessages } from "../staging-order-run";
 import {
   type GuidanceObservation,
   type OrderObservation,
   requireGuidance,
   requireOrder,
 } from "./agent-workflow-observations";
+import { agentMessages, guidanceCalls, stagedPlanTasks } from "./staging-workflow-evidence";
 
 const mark = "the sorted inventory contains apples before oranges";
 const order = (

@@ -60,3 +60,54 @@ Keep these records private; attach only reviewed excerpts to shared work records
 Run `bun test scripts/e2e/staging-run.test.ts` to check the target guard.
 Set `STAGING_RUN_TEST_URL` and `STAGING_RUN_SCRATCH_TOKEN` to a private scratch Dispatch with the `STAGERUN` project to run the lifecycle test.
 It uses a real Git repository behind a local GitHub stand-in and proves ownership-scoped cleanup, not a protected GitHub merge, a real agent turn, or a staging acceptance result.
+
+## Check captured guidance and order
+
+`staging-guidance-run.ts` and `staging-order-run.ts` still create, start, capture, and clean up their runs.
+They save `case.json` in each private issue directory and use the same assertions as the standalone reader.
+Pass one issue directory, such as `<guidance-root>/guided`, not the parent directory passed to the writer.
+
+```sh
+bun --no-install scripts/e2e/staging-workflow-read.ts --run-dir DIR --case guidance-guided
+```
+
+- Guidance cases are `guidance-guided`, `guidance-unguided`, `guidance-continuation`, `guidance-custom-role`, `guidance-attestation`, and `guidance-sub-owner`.
+  The writer checks that its fixture configuration covers every applicable case.
+  For each case, `case.json` keeps the tested owner, the earlier issue, the daemon's selected artifact and version, and that case's expected behavior.
+  The reader requires the native selected plan (`snapshots/submitted/steps.json` and `plan-version.json`) and the owner's raw transcript in `sessions/`.
+  Neither the current plan nor a list of messages replaces those records.
+
+- Order cases are `order-reviewer`, `order-tester`, `order-implementer`, and `order-planner`.
+  The reader checks `snapshots/completed/steps.json` and the completed worker's raw transcript in `sessions/` against the submitted order and the inventory line saved in `case.json`.
+  For `order-implementer`, the writer also saves `snapshots/completed/implementation-file.json` with the repository, recorded commit, file path, and file contents from that commit.
+  The implementation report does not replace this file receipt.
+
+The reader uses only files under the run directory.
+It exits nonzero for missing or invalid required evidence and does not contact staging, read credentials, start helper processes, or write files.
+
+For the protected evidence Job, build from a fresh checkout of the exact reviewed commit.
+Use the dependencies in `bun.lock` (including Zod `4.3.6`) and record the full Bun revision.
+Set `REVIEWED_COMMIT` to that full commit, `BUN_REVISION` to the approved build tool revision, and `BUNDLE_DIR` to a private output directory outside the checkout:
+
+```sh
+test "$(git rev-parse HEAD)" = "$REVIEWED_COMMIT" &&
+  test -z "$(git status --porcelain --untracked-files=all)" &&
+  test "$(bun --revision)" = "$BUN_REVISION" &&
+  bun install --frozen-lockfile --ignore-scripts &&
+  bun build scripts/e2e/staging-workflow-read.ts --target=bun --format=esm \
+    --packages=bundle --reject-unresolved --minify --sourcemap=none --env=disable \
+    --outfile="$BUNDLE_DIR/staging-workflow-read.mjs" &&
+  sha256sum "$BUNDLE_DIR/staging-workflow-read.mjs"
+```
+
+Pin the bundle digest together with the reviewed source commit and the exact Bun runtime image digest.
+In the Job, run `bun --no-env-file --no-install` on that bundle with the same `--run-dir` and `--case` arguments.
+Do not install dependencies or invoke either writer in the Job.
+
+Run the source and bundle against the same local fixtures:
+
+```sh
+bun test scripts/e2e/staging-workflow-read.test.ts scripts/e2e/lib/agent-workflow-observations.test.ts
+STAGING_WORKFLOW_READ_TEST_ENTRY="$BUNDLE_DIR/staging-workflow-read.mjs" \
+  bun test scripts/e2e/staging-workflow-read.test.ts
+```
