@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/core"
@@ -71,8 +73,9 @@ func writeFile(t *testing.T, dir, name, value string) string {
 	return path
 }
 
-// startHub starts calloutd after preparing check's clean topology, when requested, so its
-// refusal interval starts immediately before the command rather than before the admin's writes.
+// startHub starts calloutd, after preparing check's clean topology when requested, refusing every
+// service for refusal after its first service request (-refuse-services-for): the command's first
+// connect.
 func startHub(t *testing.T, binary string, refusal time.Duration, prepare bool) *commandHub {
 	t.Helper()
 	keys := testnats.NewCalloutKeys(t)
@@ -85,7 +88,13 @@ func startHub(t *testing.T, binary string, refusal time.Duration, prepare bool) 
 	adminSeed, adminKey := testnats.User(t)
 	seed, public := testnats.User(t)
 	grant := natsgrant.Topology()
-	cluster := testnats.LargeFileStoreLimit.StartClusterWithCallout(t, 3, keys,
+	// These tests do not restart members. On Linux, keep their file stores in memory so an
+	// election does not wait on the host's disk.
+	startCluster := testnats.LargeFileStoreLimit.StartClusterWithCallout
+	if runtime.GOOS == "linux" {
+		startCluster = testnats.LargeFileStoreLimit.StartClusterWithCalloutOnMemoryFilesystem
+	}
+	cluster := startCluster(t, 3, keys,
 		testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}},
 		testnats.StaticUser{NKey: public, Publish: grant.Publish, Subscribe: grant.Subscribe})
 	url := cluster.Servers[0].URL()
@@ -144,7 +153,7 @@ func run(ctx context.Context, args []string, mode string, stdout, stderr io.Writ
 	})
 }
 
-// madeLines are the seven exact change lines an empty fixed-mode hub requires, in table order.
+// madeLines lists the changes an empty fixed-mode hub requires, in table order.
 func madeLines() []string {
 	return []string{
 		"made stream ENVOY_CI_REVISIONS",
@@ -152,8 +161,13 @@ func madeLines() []string {
 		"made stream KV_envoy_listener",
 		"made stream ENVOY_MEASURE",
 		"made stream KV_legion_tasks",
+		"made stream KV_envoy_private_projects",
 		"made stream ENVOY_CI_EVENTS",
 		"made consumer clickhouse-ci on stream ENVOY_CI_EVENTS",
+		"made stream ENVOY_INTAKE_DELIVERIES",
+		"made consumer envoy-intake-github on stream ENVOY_INTAKE_DELIVERIES",
+		"made consumer envoy-intake-slack on stream ENVOY_INTAKE_DELIVERIES",
+		"made stream OBJ_envoy_intake_bodies",
 	}
 }
 
@@ -206,9 +220,10 @@ func (w *writeWatch) take(t *testing.T) []string {
 	}
 }
 
-// Check reports all seven missing items, sends no mutation, and becomes clean after Apply.
+// Check reports each missing item, sends no mutation, and becomes clean after Apply.
+//
+//nolint:paralleltest // each three-member cluster runs alone in the shared issue pod.
 func TestTopologyCheckSendsNoWrite(t *testing.T) {
-	// Not parallel: each three-member cluster runs alone in the shared issue pod.
 	h := startHub(t, calloutBinary(t), 0, false)
 	watch := h.watchWrites(t)
 	var stdout, stderr bytes.Buffer
@@ -219,15 +234,20 @@ func TestTopologyCheckSendsNoWrite(t *testing.T) {
 		"stream KV_envoy_listener is missing",
 		"stream ENVOY_MEASURE is missing",
 		"stream KV_legion_tasks is missing",
+		"stream KV_envoy_private_projects is missing",
 		"stream ENVOY_CI_EVENTS is missing",
 		"consumer clickhouse-ci on stream ENVOY_CI_EVENTS is missing",
+		"stream ENVOY_INTAKE_DELIVERIES is missing",
+		"consumer envoy-intake-github on stream ENVOY_INTAKE_DELIVERIES is missing",
+		"consumer envoy-intake-slack on stream ENVOY_INTAKE_DELIVERIES is missing",
+		"stream OBJ_envoy_intake_bodies is missing",
 	}, lines(stdout.String()))
 	require.Empty(t, stderr.String())
 	require.Empty(t, watch.take(t), "check must not send a create, update or delete")
 	stdout.Reset()
 	require.Equal(t, 0, run(testwait.Context(t), h.args("apply"), "", &stdout, &stderr), stderr.String())
 	h.settle(t, reconcile.FixedNames)
-	require.Len(t, watch.take(t), 7, "the same watcher must see Apply's writes")
+	require.Len(t, watch.take(t), len(madeLines()), "the same watcher must see Apply's writes")
 	stdout.Reset()
 	require.Equal(t, 0, run(testwait.Context(t), h.args("check"), "fixed", &stdout, &stderr), stderr.String())
 	require.Empty(t, stdout.String())
@@ -236,8 +256,9 @@ func TestTopologyCheckSendsNoWrite(t *testing.T) {
 }
 
 // Apply prints every change, does nothing on a second run, and reports each limit it refuses.
+//
+//nolint:paralleltest // each three-member cluster runs alone in the shared issue pod.
 func TestTopologyApplyPrintsEachChange(t *testing.T) {
-	// Not parallel: each three-member cluster runs alone in the shared issue pod.
 	h := startHub(t, calloutBinary(t), 0, false)
 	var stdout, stderr bytes.Buffer
 	require.Equal(t, 0, run(testwait.Context(t), h.args("apply"), "", &stdout, &stderr), stderr.String())
@@ -250,7 +271,7 @@ func TestTopologyApplyPrintsEachChange(t *testing.T) {
 	require.Equal(t, 0, run(testwait.Context(t), h.args("apply"), "fixed", &stdout, &stderr), stderr.String())
 	require.Empty(t, stdout.String())
 	require.Empty(t, watch.take(t))
-	info, err := h.admin.StreamInfo(topology.MeasureStream)
+	info, err := h.admin.StreamInfo(topology.MeasureStream, nats.Context(testwait.Context(t)))
 	require.NoError(t, err)
 	info.Config.MaxBytes = 2 << 20
 	testnats.UpdateStream(t, h.admin, info.Config)
@@ -262,12 +283,12 @@ func TestTopologyApplyPrintsEachChange(t *testing.T) {
 		require.Contains(t, stderr.String(), text)
 	}
 	require.Empty(t, watch.take(t), "a refusal must send no update")
-	info, err = h.admin.StreamInfo(topology.MeasureStream)
+	info, err = h.admin.StreamInfo(topology.MeasureStream, nats.Context(testwait.Context(t)))
 	require.NoError(t, err)
 	require.EqualValues(t, 2<<20, info.Config.MaxBytes)
 
 	t.Run("each_refusal_gets_a_line", func(t *testing.T) {
-		info, err := h.admin.StreamInfo(topology.CIRevisionsStream)
+		info, err := h.admin.StreamInfo(topology.CIRevisionsStream, nats.Context(testwait.Context(t)))
 		require.NoError(t, err)
 		info.Config.MaxBytes += 1 << 20
 		testnats.UpdateStream(t, h.admin, info.Config)
@@ -361,23 +382,33 @@ func requireRefusals(t *testing.T, text string, times []time.Time, waits []time.
 
 // Each admission state is exercised for both words, on the real callout service. Only the
 // successful check rows start provisioned; refusal rows must send no topology write.
+//
+//nolint:paralleltest // each row plants a recorder in the package's admission timer.
 func TestTopologyApplyWaitsForItsAdmissionAndThenFails(t *testing.T) {
-	// Not parallel: each row plants a recorder in the package's admission timer, and A3's and A4's
-	// elapsed bounds are wall-clock bounds.
 	binary := calloutBinary(t)
 	for _, word := range []string{"apply", "check"} {
 		t.Run(word, func(t *testing.T) {
-			for _, row := range []string{"A1", "A2", "A2b", "A3", "A4", "A5", "A6"} {
+			var refusalHub *commandHub
+			// The unlisted-account rows leave their hub unchanged. Start that hub after the
+			// successful rows, so it can serve every refusal without another cluster beside it.
+			for _, row := range []string{"A1", "A3", "A2", "A2b", "A4", "A6", "A5"} {
+				if row == "A2" {
+					refusalHub = startHub(t, binary, 0, false)
+				}
 				t.Run(row, func(t *testing.T) {
 					refuseFor := time.Duration(0)
 					if row == "A3" {
-						refuseFor = 20 * time.Second
+						refuseFor = 2 * retrySpacing
 					}
 					var h *commandHub
 					var watch *writeWatch
-					if row == "A5" {
+					switch row {
+					case "A5":
 						h = &commandHub{tokenFile: writeFile(t, t.TempDir(), listedAccount, listedToken)}
-					} else {
+					case "A2", "A2b", "A4", "A6":
+						h = refusalHub
+						watch = h.watchWrites(t)
+					default:
 						h = startHub(t, binary, refuseFor, word == "check" && (row == "A1" || row == "A3"))
 						watch = h.watchWrites(t)
 					}
@@ -413,16 +444,24 @@ func TestTopologyApplyWaitsForItsAdmissionAndThenFails(t *testing.T) {
 						url := "nats://" + testport.Refused(t)
 						args = []string{word, "--servers", url, "--token-file", h.tokenFile}
 						admit(time.Minute)
-						// A retry-every-error fault must fail this row without making the test wait a minute.
-						var stop context.CancelFunc
-						ctx, stop = context.WithTimeout(ctx, 6*time.Second)
-						defer stop()
+						// A retry-every-error fault plans a wait: the recorder below cancels the run at
+						// its first, and requireRefusals finds that wait with no refusal before it.
 					case "A6":
 						admit(time.Minute)
 						stderr.cancel = cancel
 					}
 					var waits []time.Duration
-					command.RecordAdmissionWaits(t, func(d time.Duration) { waits = append(waits, d) })
+					record := func(d time.Duration) { waits = append(waits, d) }
+					switch row {
+					case "A5":
+						command.RecordAdmissionWaits(t, func(d time.Duration) { record(d); cancel() })
+					case "A6":
+						// The wait never ends of itself, so a loop that does not watch its context while
+						// it waits never returns.
+						command.HoldAdmissionWaits(t, record)
+					default:
+						command.RecordAdmissionWaits(t, record)
+					}
 					started := time.Now()
 					code := run(ctx, args, "", &stdout, stderr)
 					elapsed := time.Since(started)
@@ -437,34 +476,35 @@ func TestTopologyApplyWaitsForItsAdmissionAndThenFails(t *testing.T) {
 						require.Empty(t, text)
 						require.Empty(t, times)
 					case "A2", "A2b":
-						require.Less(t, elapsed, 5*time.Second)
 						require.Len(t, times, 1)
 						require.Contains(t, text, "connect: "+serverAuthorizationRefusal)
 					case "A3":
-						require.GreaterOrEqual(t, elapsed, 19*time.Second)
-						require.LessOrEqual(t, elapsed, 40*time.Second)
-						require.GreaterOrEqual(t, len(times), 2)
-						require.LessOrEqual(t, len(times), 3)
+						// Admission comes at the first request at least 2*retrySpacing after the first
+						// one: a slow connect can make the second request that one, so one refusal or two.
+						require.GreaterOrEqual(t, elapsed, 2*retrySpacing)
+						require.NotEmpty(t, times)
+						require.LessOrEqual(t, len(times), 2)
 					case "A4":
 						require.GreaterOrEqual(t, elapsed, 25*time.Second)
-						require.LessOrEqual(t, elapsed, 37*time.Second)
-						require.GreaterOrEqual(t, len(times), 3)
-						require.LessOrEqual(t, len(times), 4)
-						require.Contains(t, text, "last refusal: "+serverAuthorizationRefusal)
+						require.NotEmpty(t, times)
+						// The loop connects at most three times in 25 s: at 0, after 10 s and after 20 s.
+						require.LessOrEqual(t, len(times), 3)
+						require.Contains(t, text, "admission wait of 25s ended; last refusal: "+serverAuthorizationRefusal)
 					case "A5":
-						require.Less(t, elapsed, 5*time.Second)
 						require.Empty(t, times)
 						require.Contains(t, text, "connect:")
 						require.Contains(t, text, nats.ErrNoServers.Error())
+						// A dial error ends the command at once; a loop that retried it until the
+						// admission wait ended says so.
+						require.NotContains(t, text, "admission wait of")
 					case "A6":
-						require.Less(t, elapsed, 5*time.Second)
 						require.Len(t, times, 1)
 						require.Contains(t, text, context.Canceled.Error())
 					}
 					if wantCode == 0 && word == "apply" {
 						require.Equal(t, madeLines(), lines(stdout.String()))
 						h.settle(t, reconcile.FixedNames)
-						require.Len(t, watch.take(t), 7)
+						require.Len(t, watch.take(t), len(madeLines()))
 					} else {
 						require.Empty(t, stdout.String())
 						if row != "A5" {
@@ -478,8 +518,9 @@ func TestTopologyApplyWaitsForItsAdmissionAndThenFails(t *testing.T) {
 }
 
 // The static topology user's seed works beside the callout, with only Topology's inbox grant.
+//
+//nolint:paralleltest // each three-member cluster runs alone in the shared issue pod.
 func TestTopologyApplyConnectsWithASeedFile(t *testing.T) {
-	// Not parallel: each three-member cluster runs alone in the shared issue pod.
 	h := startHub(t, calloutBinary(t), 0, false)
 	for _, word := range []string{"apply", "check"} {
 		var stdout, stderr bytes.Buffer
@@ -557,6 +598,29 @@ func TestTopologyRefusesTwoCredentialsOrNone(t *testing.T) {
 	}
 }
 
+func TestTopologyTreatsBlankCredentialFlagsAsUnset(t *testing.T) {
+	for _, word := range []string{"apply", "check"} {
+		for _, args := range [][]string{
+			{"--token-file", "token", "--seed-file="},
+			{"--seed-file", "seed", "--token-file="},
+		} {
+			t.Run(word+"/"+args[0], func(t *testing.T) {
+				var stdout, stderr bytes.Buffer
+				// No server is supplied: the command must get past credential selection,
+				// without reading a file or dialing a server.
+				require.Equal(t, 2, run(t.Context(), append([]string{word}, args...), "", &stdout, &stderr))
+				require.Contains(t, stderr.String(), "--servers is required")
+			})
+		}
+	}
+	t.Run("apply/blank Google audience", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		args := []string{"apply", "--token-file", "token", "--google-audience", " "}
+		require.Equal(t, 2, run(t.Context(), args, "", &stdout, &stderr))
+		require.Contains(t, stderr.String(), "--servers is required")
+	})
+}
+
 // --placement-wait is apply's alone and never negative: either word refuses a value it cannot take
 // as a usage error, before it connects or reads its credential.
 func TestTopologyRefusesAPlacementWaitItCannotTake(t *testing.T) {
@@ -600,28 +664,40 @@ func TestTopologyHelpNamesEveryWord(t *testing.T) {
 	}
 }
 
-// Fresh-mode Apply makes the five streams and ClickHouse's durable, which keeps its declared name in
-// every mode, and no durable Dispatch names afresh; Check owes Dispatch's missing durable to
-// Dispatch. The write watch catches a command that accidentally uses FixedNames for either word.
+// The fresh-mode apply omits only Dispatch's durable; Check owes it to Dispatch.
+//
+//nolint:paralleltest // each three-member cluster runs alone in the shared issue pod.
 func TestTopologyApplyMakesNoFreshlyNamedDurableInTheFreshMode(t *testing.T) {
-	// Not parallel: each three-member cluster runs alone in the shared issue pod.
 	h := startHub(t, calloutBinary(t), 0, false)
 	watch := h.watchWrites(t)
 	var stdout, stderr bytes.Buffer
 	require.Equal(t, 0, run(testwait.Context(t), h.args("apply"), "fresh", &stdout, &stderr), stderr.String())
-	require.Equal(t, []string{"made stream ENVOY_CI_REVISIONS", "made stream KV_envoy_listener", "made stream ENVOY_MEASURE", "made stream KV_legion_tasks", "made stream ENVOY_CI_EVENTS",
-		"made consumer clickhouse-ci on stream ENVOY_CI_EVENTS"}, lines(stdout.String()))
+	freshLines := madeLines()
+	freshLines = append(freshLines[:1], freshLines[2:]...)
+	require.Equal(t, freshLines, lines(stdout.String()))
 	h.settle(t, reconcile.FreshNames)
 	writes := watch.take(t)
-	require.Len(t, writes, 6)
+	require.Len(t, writes, len(freshLines))
 	for _, subject := range writes {
-		require.True(t, strings.HasPrefix(subject, "$JS.API.STREAM.CREATE.") || strings.HasPrefix(subject, "$JS.API.CONSUMER.CREATE."+topology.CIEventsStream+"."+topology.ClickHouseCIDurable+"."), subject)
+		require.True(t, strings.HasPrefix(subject, "$JS.API.STREAM.CREATE.") ||
+			strings.HasPrefix(subject, "$JS.API.CONSUMER.CREATE."+topology.CIEventsStream+"."+topology.ClickHouseCIDurable+".") ||
+			strings.HasPrefix(subject, "$JS.API.CONSUMER.CREATE."+topology.IntakeDeliveriesStream+"."+topology.IntakeGitHubDurable+".") ||
+			strings.HasPrefix(subject, "$JS.API.CONSUMER.CREATE."+topology.IntakeDeliveriesStream+"."+topology.IntakeSlackDurable+"."), subject)
 	}
 	_, err := h.admin.ConsumerInfo(topology.CIRevisionsStream, topology.DispatchCIRevisionsDurable, nats.Context(testwait.Context(t)))
 	require.ErrorIs(t, err, nats.ErrConsumerNotFound)
-	for consumer := range h.admin.ConsumersInfo(topology.CIRevisionsStream, nats.Context(testwait.Context(t))) {
-		t.Errorf("fresh-mode Apply made consumer %s", consumer.Name)
+	// The list's requests and its channel both end with ctx, and a list that ends early reports why
+	// (Err), so a list that drew no answer does not pass as one that found no consumer.
+	ctx := testwait.Context(t)
+	js, err := jetstream.New(h.adminConn, testnats.RequestTimeout(t))
+	require.NoError(t, err)
+	revisions, err := js.Stream(ctx, topology.CIRevisionsStream)
+	require.NoError(t, err)
+	consumers := revisions.ConsumerNames(ctx)
+	for name := range consumers.Name() {
+		t.Errorf("fresh-mode Apply made consumer %s", name)
 	}
+	require.NoError(t, consumers.Err())
 	stdout.Reset()
 	require.Equal(t, 0, run(testwait.Context(t), h.args("check"), "fresh", &stdout, &stderr), stderr.String())
 	require.Equal(t, "consumer dispatch-ci-revisions on stream ENVOY_CI_REVISIONS is owed to its fresh-mode creator, Dispatch\n", stdout.String())

@@ -1,12 +1,9 @@
+load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
 load(":sdk_command.bzl", "go_sdk_command")
 
-# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
-filegroup(
-    name = "all_files",
-    srcs = glob(["**"]),
-    visibility = ["//visibility:public"],
-)
+# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
+all_files()
 
 # The status command that stamps the contract entries' order (--workspace_status_command), which
 # scripts/daemon-contract-order.test.sh tests.
@@ -18,13 +15,18 @@ exports_files(
     ],
 )
 
-# The gofmt check of a Go module's declared tree, the program of each module's gofmt target
-# (//packages/envoy:gofmt, //packages/envoy/infra/scripts:gofmt).
+# The program of each SDK-backed gofmt target.
 exports_files(
     ["gofmt-check.sh"],
     visibility = [
+        "//.github/actions:__pkg__",
+        "//.github/actions/setup-bazel:__pkg__",
+        "//packages/daemon:__pkg__",
         "//packages/envoy:__pkg__",
         "//packages/envoy/infra/scripts:__pkg__",
+        "//packages/pi-legion:__pkg__",
+        "//scripts/e2e/lib:__pkg__",
+        "//tools:__pkg__",
     ],
 )
 
@@ -51,7 +53,7 @@ exports_files(
 
 # module-proxy.sh's check of the module files around the download, with a stand-in go: in
 # workspace mode a changed go.mod, go.work or sums file refused, in released mode reported, and an
-# unchanged tree's pinned zip kept.
+# unchanged tree's pinned zip kept; released mode downloads only the modules go.work uses.
 harness_test(
     name = "module_proxy_test",
     size = "small",
@@ -63,11 +65,8 @@ harness_test(
     tags = ["block-network"],
 )
 
-# wrapper.sh over a stand-in inner test, tagged-tests and checks: a tag's tests named before the
-# inner runs, a refusal, a check that passes and one that fails, an inner that fails, a check
-# that hangs past a deadline of 2 s under deadline.sh, a checked inner whose output after the
-# deadline's TERM is kept, the seconds left of a deadline the inner reads as TEST_TIMEOUT, and an
-# inner run as one shard of its tests, with the shard refusals.
+# The wrapper preserves a checked inner's output after TERM, gives it the seconds left of its
+# deadline budget, and runs one shard of its tests or refuses invalid shard settings.
 harness_test(
     name = "wrapper_test",
     src = "wrapper.test.sh",

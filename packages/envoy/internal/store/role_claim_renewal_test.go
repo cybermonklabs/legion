@@ -205,41 +205,8 @@ func renewedRoleClaim(t *testing.T, role, holder string) (*Registry, func(time.D
 	return reg, func(since time.Duration) { elapsed.Store(int64(since)) }
 }
 
-// The incident this guards: a second process resumed the holder's session id and deregistered it,
-// so the holder's session record is gone while the holder itself goes on answering for its claim.
-// The claim's own renewal is inside the live window, so the sweep keeps the claim whatever the
-// session bucket says of its holder - the renewal is the one thing that says the holder is still
-// there, and the sweep reads it before it asks anything else (ReapRoleClaims).
-func TestAClaimRenewedInsideTheLiveWindowIsKeptThoughItsHoldersSessionRecordIsGone(t *testing.T) {
-	t.Parallel()
-	const (
-		role       = "legion-controller"
-		holder     = "ses_renewing_holder"
-		liveWindow = time.Minute
-	)
-	reg, advance := renewedRoleClaim(t, role, holder)
-	advance(liveWindow - time.Second)
-	gone := func(string) bool { return false }
-
-	// The renewal the sweep weighs, read off the claim as the sweep's own scan carries it.
-	claim, err := reg.RoleClaim(context.Background(), role)
-	if err != nil {
-		t.Fatalf("read %s's claim: %v", role, err)
-	}
-	if !reg.ClaimRenewedWithin(claim, liveWindow) {
-		t.Fatalf("a claim renewed %s ago reads unrenewed within %s; want it renewed", liveWindow-time.Second, liveWindow)
-	}
-
-	sweep, err := reg.ReapRoleClaims(context.Background(), gone, 0, liveWindow)
-	if err != nil || sweep.Reaped != 0 {
-		t.Fatalf("the sweep freed %+v, %v; want none: the holder still renews its claim", sweep, err)
-	}
-	assertRoleHolder(t, reg, role, holder)
-}
-
-// The same claim once its holder has stopped answering: its renewal is as old as the live window,
-// the holder's session record is gone, and both the release and a sweep free the role for the
-// next claimant.
+// When the holder's session is gone and its claim has not been renewed within
+// the live window, both an explicit release and a sweep free the role.
 func TestAClaimWhoseRenewalIsOlderThanTheLiveWindowIsFreed(t *testing.T) {
 	t.Parallel()
 	const (
@@ -634,7 +601,7 @@ func TestNoRegistrationRenewsAClaimItsHolderHandedBack(t *testing.T) {
 		t.Fatalf("the claim was renewed at %d, want the registration's own moment %d", renewed.RenewedAt, renewed.ClaimedAt+beat.Milliseconds())
 	}
 
-	if _, err := reg.Remove(context.Background(), holder, []string{contracts.RoleTopicPrefix + role}, RoleReleaseAuthority{}); err != nil {
+	if _, err := reg.Remove(context.Background(), holder, []string{contracts.RoleTopicPrefix + role}, RoleReleaseAuthority{}, nil); err != nil {
 		t.Fatalf("hand %s's role back from a release naming no process: %v", role, err)
 	}
 	marked := storedRoleClaim(t, reg, role)

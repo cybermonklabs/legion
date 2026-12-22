@@ -189,6 +189,82 @@ class ReportTest(unittest.TestCase):
             self.assertNotIn('| `outside_codebook` |', text)
             self.assertEqual(verify_report(text, path, START, END), {'kinds': 0, 'links': 0})
 
+    def test_frozen_predictions_remain_counts_without_proposing_uncited_labels(self):
+        from report import render_report, verify_report
+        a, b = episode(1), episode(2)
+        with TemporaryDirectory() as d:
+            path = Path(d)
+            write_rows(path / 'episodes.jsonl', [a, b])
+            frozen = {**label(a, 'failed_check'), 'labels': [], 'named_predictions': ['failed_check'],
+                      'unresolved_kinds': [], 'missing_citations': ['failed_check']}
+            open_case = {**label(b, 'failed_check'), 'labels': [], 'named_predictions': [],
+                         'unresolved_kinds': ['failed_check'], 'missing_citations': []}
+            write_rows(path / 'labels.jsonl', [frozen, open_case])
+            book = Codebook('fixture-book', (Kind('failed_check', 'Check failed', 'Error', 'Success', ()),))
+            meta = {'start': START, 'end': END, 'commit': 'fixture', 'started_at': START,
+                    'wall_seconds': 1.25, 'models': ['model-test'], 'classifier': 'frozen-opus'}
+            text = render_report(path, book, meta, {}, [])
+            self.assertIn('| `failed_check` | 1 | 1 |', text)
+            self.assertEqual(verify_report(text, path, START, END), {'kinds': 1, 'links': 0})
+            write_rows(path / 'labels.jsonl', [{**frozen, 'missing_citations': []}, open_case], replace=True)
+            with self.assertRaisesRegex(ValueError, 'frozen decisions'):
+                verify_report(text, path, START, END)
+            for omitted in ('named_predictions', 'unresolved_kinds', 'missing_citations'):
+                with self.subTest(omitted=omitted):
+                    partial = {key: value for key, value in frozen.items() if key != omitted}
+                    write_rows(path / 'labels.jsonl', [partial, open_case], replace=True)
+                    with self.assertRaisesRegex(ValueError, 'incomplete frozen'):
+                        verify_report(text, path, START, END)
+
+    def test_staged_comparison_cannot_also_audit_the_result(self):
+        from argparse import ArgumentParser
+        from unittest.mock import patch
+        from models import JEV
+        from report import _run, configure
+        parser = ArgumentParser()
+        configure(parser)
+        with TemporaryDirectory() as d:
+            result = Path(d) / 'jev-results.jsonl'
+            args = parser.parse_args(['--phase', 'finish', '--classifier', 'staged-opus',
+                                      '--start', START, '--end', END, '--output', d,
+                                      '--comparison-results', str(result)])
+            with patch.dict(os.environ, {'ANALYSIS_GATEWAY_URL': 'https://gateway.example.com',
+                                         'ANALYSIS_GATEWAY_TOKEN': 'fixture',
+                                         'ANALYSIS_GATEWAY_TOKEN_FILE': '', 'ANALYSIS_GATEWAY_IDENTITY_URL': '',
+                                         'ANALYSIS_ADJUDICATOR_MODEL': 'openai/fixture-reader',
+                                         'ANALYSIS_AUDIT_MODEL': f'openai/{JEV}', 'ANALYSIS_PAGE_LABELS': ''}):
+                with self.assertRaisesRegex(ValueError, 'audit reader must not have built'):
+                    _run(args)
+
+    def test_comparison_provenance_uses_keyed_outcomes_not_file_order(self):
+        from report import _staged_comparison
+        from classify import jev_key
+        questions = {'fixture': {}}
+        a, b = ({'key': jev_key(state, questions), 'model': 'fixture', 'probabilities': {'fixture': p}}
+                for state, p in ((1, .7), (2, .2)))
+        with TemporaryDirectory() as d:
+            path = Path(d) / 'comparison.jsonl'
+            write_rows(path, [a, b])
+            replay, digest = _staged_comparison(path, 'fixture')
+            self.assertEqual(replay(1, questions), ('fixture', {'fixture': .7}))
+            write_rows(path, [b, {**a, 'latency_s': 42}], replace=True)
+            _, same = _staged_comparison(path, 'fixture')
+            self.assertEqual(same, digest)
+            write_rows(path, [b, {**a, 'probabilities': {'fixture': .4}}], replace=True)
+            _, changed = _staged_comparison(path, 'fixture')
+            self.assertNotEqual(changed, digest)
+
+    def test_refused_classifier_has_its_own_exclusion_count(self):
+        from report import _classifier_unread_counts
+        result = _classifier_unread_counts([
+            {'status': 'classifier_unread', 'error': 'malformed_response'},
+            {'status': 'classifier_unread', 'error': 'model refusal'},
+            {'status': 'classifier_unread', 'error': 'model refusal'},
+            {'status': 'classification_unknown', 'error': 'model refusal'},
+        ])
+        self.assertEqual(result, {'classifier_unread_malformed_response': 1,
+                                  'classifier_unread_model_refusal': 2})
+
     def test_episode_outputs_leave_no_recognized_credentials(self):
         from kinds import episode_state
         from report import write_cases

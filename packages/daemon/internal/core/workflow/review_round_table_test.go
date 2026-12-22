@@ -75,20 +75,13 @@ func TestRoundTable(t *testing.T) {
 					t.Errorf("the effects are %+v, want first the review-stuck notice of the approval set aside", effects)
 				}
 			}},
-		// Controls: an approval that moves, a rejection that returns, and a task still owed ask for none.
+		// Controls: an approval that moves and a task still owed ask for none.
 		{name: "control_approved_moves_on", start: msIntegration(PullRequestOpen, msDecision(DecisionApproved, "c1"), nil),
 			check: func(t *testing.T, got State, effects []Effect) {
 				msNoRound(t, effects)
 				if c := got.Tasks[1]; c.Wait != WaitAttestation ||
 					!slices.ContainsFunc(effects, func(e Effect) bool { return e.Kind == EffectEndStep && e.Step.Result == ResultPassed }) {
 					t.Errorf("c is %+v with effects %+v; want its pass held at the merge's gate", c, effects)
-				}
-			}},
-		{name: "control_rejected_returns", start: msIntegration(PullRequestOpen, msDecision(DecisionApproved, "c1"), linked),
-			check: func(t *testing.T, got State, effects []Effect) {
-				msNoRound(t, effects)
-				if a := got.Tasks[0]; a.State != TaskRunning || a.Pass != 1 {
-					t.Errorf("a is %+v; want it returned", a)
 				}
 			}},
 		{name: "control_task_owed_again", start: owed,

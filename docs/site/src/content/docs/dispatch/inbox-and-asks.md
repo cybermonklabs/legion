@@ -284,8 +284,10 @@ Some rows in the Inbox are threads rather than open questions:
   else has written in too, whether you have read it or not. Its row has the type of the item the
   thread starts from: an ask's thread is a **Question**, a **Decision** or an **Approval**, as its
   ask is, a comment thread is a **Comment**, and a message thread on an issue is a **Message**.
-- An **Agent message** row is a one-off message you sent an agent session that the session has
-  answered.
+- An **Agent message** row is a direct message you sent an agent session that the session has
+  answered, including a message it took as a turn of its live conversation.
+  A message starting with `/` or `!` that the session took as a turn is not an Agent row:
+  its command output is in the live conversation.
 
 A thread row shows what the thread is about, who it belongs to, and when it was last written in,
 with a dot while it holds something you have not read. Open the row and the thread is drawn

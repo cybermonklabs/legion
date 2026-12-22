@@ -4,7 +4,7 @@ import {
   passFromWords,
   subjectPlace,
   subjectStateWords,
-} from "@legion/contracts";
+} from "@legion/contracts/check-results-words";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
@@ -22,12 +22,7 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { ReplacingUploadNote } from "../artifacts/ArtifactUpload";
-import {
-  NO_PULL_REQUEST_ON_BRANCHES_REASON,
-  NOT_YET_DUE_LABEL,
-  NOT_YET_DUE_REASON,
-  resultRoleWords,
-} from "../issue-page/check-facts";
+import { NO_PULL_REQUEST_ON_BRANCHES_REASON, resultRoleWords } from "../issue-page/check-facts";
 import type { RoleDocumentTabProps } from "../issue-page/role-document-tab";
 import { AgentName } from "../refs/AgentName";
 import { BlockReferences } from "../refs/ReferencedBy";
@@ -66,7 +61,6 @@ const REASON_WORDS: Record<
   (repo: string | undefined) => string
 > = {
   no_pull_request_on_branches: () => NO_PULL_REQUEST_ON_BRANCHES_REASON,
-  not_yet_due: () => NOT_YET_DUE_REASON,
   no_pull_request_or_branch: () => "This issue holds no pull request and no branch.",
   not_merged: () => "The work has no merge that Dispatch knows.",
   read_failed: (repo) =>
@@ -364,10 +358,8 @@ function Heads({ check }: { check: CheckBlock }): ReactNode {
  *  of names and values, then its results. */
 function Check({ check }: { check: CheckBlock }): ReactNode {
   const stands = check.pass_stands.answer;
-  const [label, tone] =
-    check.pass_stands.reason === "not_yet_due"
-      ? [NOT_YET_DUE_LABEL, textMutedOnSurfaceMuted]
-      : [PASS_STANDS_LABELS[stands], PASS_STANDS_TEXT[stands]];
+  const label = PASS_STANDS_LABELS[stands];
+  const tone = PASS_STANDS_TEXT[stands];
   const from = passFromWords(check.pass_stands);
   const results = check.results ?? [];
   return (

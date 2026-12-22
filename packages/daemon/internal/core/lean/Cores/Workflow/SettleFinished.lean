@@ -8,8 +8,10 @@ done each passed task whose attestation is complete, tell an input's head where 
 ancestry reads it calls for. This module proves that the finish leaves its state *finished* (`Finished`): no passed
 task's attestation complete (`Stable`), every tell of an input's head that state calls for told (`TellsDone`), and
 every ancestry read it calls for asked (`ReadsDone`), so the rounds on a finished state change nothing
-(`rounds_finished`); and that a rejoin keeps a state finished, since it only lowers what the readers read
-(`RejoinMono`). `SettleStill` builds the pass that moves no task on over these facts.
+(`rounds_finished`); and that a rejoin keeps a state finished, and so does, while a task verifies, the hold of a passed
+task, or of one that runs and waits for its attestation, waiting for that verifying (`waitVerifying`), since each only
+lowers what the readers read or leaves it (`RejoinMono`). `SettleStill` builds the pass that moves no task on over these
+facts.
 -/
 
 namespace Workflow
@@ -58,25 +60,30 @@ theorem foldl_fixed {α β : Type} (f : β → α → β) (b : β) :
     rw [h a List.mem_cons_self]
     exact foldl_fixed f b L fun c hc => h c (List.mem_cons_of_mem _ hc)
 
-/-! ## Tasks with some rejoined that implement nothing and are not done -/
+/-! ## Tasks with some rejoined that implement nothing and are not done, or held -/
 
-/-- `b` is `a` with some tasks rejoined, each implementing nothing and not done. -/
+/-- `b` is `a` with some tasks rejoined, each implementing nothing and not done, or held waiting for a verifying, each
+implementing nothing and holdable: passed, or running and waiting for its attestation (`waitVerifying`). -/
 def RejoinI (a b : List Task) : Prop :=
   a.length = b.length ∧ ∀ i, b.getD i default = a.getD i default ∨
     (implements (a.getD i default) = false ∧ isDone (a.getD i default) = false ∧
-      b.getD i default = Rejoined (a.getD i default))
+      b.getD i default = Rejoined (a.getD i default)) ∨
+    (implements (a.getD i default) = false ∧ holdable (a.getD i default) = true ∧
+      b.getD i default = Waited (a.getD i default))
 
 theorem RejoinI.le {a b : List Task} (h : RejoinI a b) : RejoinLe a b :=
-  ⟨h.1, fun i => (h.2 i).imp id fun h => h.2.2⟩
+  ⟨h.1, fun i => (h.2 i).imp id fun h => h.imp (fun h => h.2.2) fun h => h.2.2⟩
 
 theorem RejoinI.refl (a : List Task) : RejoinI a a := ⟨rfl, fun _ => Or.inl rfl⟩
 
 theorem rejoinI_of_eq {a b : List Task} (h : b = a) : RejoinI a b := h ▸ RejoinI.refl a
 
-/-- An element of `b` that is not rejoined is `a`'s at its index. -/
+/-- An element of `b` that is not rejoined or held is `a`'s at its index. -/
 theorem RejoinI.mem {a b : List Task} (h : RejoinI a b) {u : Task} (hu : u ∈ b) :
     ∃ i, i < a.length ∧ (u = a.getD i default ∨
-      implements (a.getD i default) = false ∧ isDone (a.getD i default) = false ∧ u = Rejoined (a.getD i default)) := by
+      implements (a.getD i default) = false ∧ isDone (a.getD i default) = false ∧ u = Rejoined (a.getD i default) ∨
+      implements (a.getD i default) = false ∧ holdable (a.getD i default) = true ∧
+        u = Waited (a.getD i default)) := by
   obtain ⟨i, hi, hiu⟩ := List.getElem_of_mem hu
   have hb : b.getD i default = u := by simp [List.getD_eq_getElem?_getD, hi, hiu]
   refine ⟨i, by rw [h.1]; exact hi, ?_⟩
@@ -90,7 +97,9 @@ theorem RejoinI.taskOf {a b : List Task} (h : RejoinI a b) (id : String) :
     (Workflow.taskOf b id).2 = (Workflow.taskOf a id).2 ∧
       ((Workflow.taskOf b id).1 = (Workflow.taskOf a id).1 ∨
         implements (Workflow.taskOf a id).1 = false ∧ isDone (Workflow.taskOf a id).1 = false ∧
-          (Workflow.taskOf b id).1 = Rejoined (Workflow.taskOf a id).1) := by
+          (Workflow.taskOf b id).1 = Rejoined (Workflow.taskOf a id).1 ∨
+        implements (Workflow.taskOf a id).1 = false ∧ holdable (Workflow.taskOf a id).1 = true ∧
+          (Workflow.taskOf b id).1 = Waited (Workflow.taskOf a id).1) := by
   unfold Workflow.taskOf
   rw [taskIndex_ids h.le.ids id]
   generalize taskIndex a id = p
@@ -98,6 +107,36 @@ theorem RejoinI.taskOf {a b : List Task} (h : RejoinI a b) (id : String) :
   cases ok
   · exact ⟨rfl, Or.inl rfl⟩
   · exact ⟨rfl, h.2 i⟩
+
+/-- A held task reads its attestation as the task does: the hold changes only its wait. -/
+theorem complete_waited (s : State) (t : Task) : AttestationComplete s (Waited t) ↔ AttestationComplete s t := Iff.rfl
+
+/-- The hold writes the wait alone, so it keeps the task's state. -/
+theorem held_state (t : Task) : (verifyingHeld t).state = t.state := by
+  unfold verifyingHeld; split <;> rfl
+
+/-- A verifying task is not holdable: the hold leaves it as it was. -/
+theorem held_verifying {t : Task} (h : t.state = TaskVerifying) : verifyingHeld t = t := by
+  have h1 : (TaskVerifying == TaskPassed) = false := by decide
+  have h2 : (TaskVerifying == TaskRunning) = false := by decide
+  have hnh : holdable t = false := by
+    unfold holdable
+    rw [h, h1, h2]
+    simp
+  unfold verifyingHeld
+  rw [if_neg (by rw [hnh]; exact Bool.false_ne_true)]
+
+/-- The hold writes the tasks alone: every other field of the stepping stays. -/
+theorem held_rec (st : Stepping) (ti : Nat) :
+    waitVerifying st ti = { st with s.tasks := (waitVerifying st ti).s.tasks } := by
+  rcases waitVerifying_cases st ti with h | ⟨-, h⟩ <;> rw [h]
+
+/-- The hold leaves every task but the one at its index. -/
+theorem held_getD_ne (st : Stepping) (ti j : Nat) (hj : j ≠ ti) :
+    (waitVerifying st ti).s.tasks.getD j default = st.s.tasks.getD j default := by
+  rcases waitVerifying_getD st ti j with h | ⟨h, -⟩
+  · exact h
+  · exact absurd h hj
 
 /-! ## A state whose passed tasks are none of them complete -/
 
@@ -133,18 +172,21 @@ theorem stable_of_roundOf {s : State} (h : SettleAttest.roundOf s s.tasks = s.ta
   rw [hp] at this
   exact absurd this (by decide)
 
-/-- A rejoin keeps a state stable. -/
+/-- A rejoin or a hold keeps a state stable. -/
 theorem stable_rej {sa sb : State} (h : Rej sa sb) (hs : Stable sa) : Stable sb := by
   intro T hT hp hc
   obtain ⟨i, hi, hiT⟩ := List.getElem_of_mem hT
   have hb : sb.tasks.getD i default = T := by simp [List.getD_eq_getElem?_getD, hi, hiT]
   have hil : i < sa.tasks.length := by rw [h.tasks.1]; exact hi
-  rcases h.tasks.2 i with he | he
+  rcases h.tasks.2 i with he | he | he
   · rw [hb] at he
     exact hs T (by rw [he]; exact getD_mem hil) hp (complete_rej h T hc)
   · rw [hb] at he
     rw [he] at hp
     exact absurd (show TaskRunning = TaskPassed from hp) (by decide)
+  · rw [hb] at he
+    subst he
+    exact hs _ (getD_mem hil) hp ((complete_waited _ _).mp (complete_rej h _ hc))
 
 /-- Two states whose tasks, evidence and plan agree read every task's attestation alike. -/
 theorem complete_congr {sa sb : State} (ht : sb.tasks = sa.tasks) (he : sb.evidence = sa.evidence)
@@ -341,7 +383,7 @@ theorem ReadAsked.mono {e e' : List Effect} {s s' : State} {t : Task} (h : ReadA
 /-- Every tell of an input's head that `c` calls for is told. -/
 def TellsDone (c : Stepping) : Prop :=
   ∀ t ∈ c.s.tasks, implements t = true → stepsPassed t = true → ∀ a ∈ c.s.evidence,
-    a.task = t.id → a.sourceHead = t.passedHead → a.verdict = VerdictPass →
+    a.task = t.id → a.sourceHead = t.passedHead → a.verdict = VerdictPass → attestationNamed c.s.tasks a = true →
       TellsIn c.s c.s.told t.id t.passedHead "passed" a.readHead
 
 /-- Every ancestry read of a passed task that `c` calls for is asked. -/
@@ -364,7 +406,7 @@ theorem roundTells_finished {c : Stepping} (h : TellsDone c) : roundTells c = c 
     split
     · rename_i hm
       simp only [Bool.and_eq_true, beq_iff_eq] at hm
-      exact tell_noop c _ _ _ _ (h t ht hi hp a ha hm.1.1 hm.1.2 hm.2)
+      exact tell_noop c _ _ _ _ (h t ht hi hp a ha hm.1.1.1 hm.1.1.2 hm.1.2 hm.2)
     · rfl
 
 theorem roundReads_finished {c : Stepping} (h : ReadsDone c) : roundReads c.s c = c := by
@@ -530,12 +572,12 @@ theorem tell_marks (st : Stepping) (input source verdict head : String) :
 /-- The tells of a round from `X` tell every tell `X` calls for. -/
 theorem roundTells_marks (X : Stepping) :
     Told3 X (roundTells X) ∧ ∀ t ∈ X.s.tasks, implements t = true → stepsPassed t = true → ∀ a ∈ X.s.evidence,
-      a.task = t.id → a.sourceHead = t.passedHead → a.verdict = VerdictPass →
+      a.task = t.id → a.sourceHead = t.passedHead → a.verdict = VerdictPass → attestationNamed X.s.tasks a = true →
         TellsIn X.s (roundTells X).s.told t.id t.passedHead "passed" a.readHead := by
   unfold roundTells
   refine (fun H => ⟨H.1, H.2.1⟩) (foldl_after (fun b => Told3 X b)
     (fun t b => implements t = true → stepsPassed t = true → ∀ a ∈ X.s.evidence,
-      a.task = t.id → a.sourceHead = t.passedHead → a.verdict = VerdictPass →
+      a.task = t.id → a.sourceHead = t.passedHead → a.verdict = VerdictPass → attestationNamed X.s.tasks a = true →
         TellsIn X.s b.s.told t.id t.passedHead "passed" a.readHead) _ ?step X.s.tasks X (Told3.refl X))
   case step =>
     intro t b hb
@@ -543,21 +585,22 @@ theorem roundTells_marks (X : Stepping) :
     · rename_i hc
       refine ⟨hb, fun hi hp => ?_, fun _ h => h⟩
       simp [hi, hp] at hc
-    · refine (fun G => ⟨hb.trans G.1, fun _ _ a ha h1 h2 h3 => G.2.1 a ha h1 h2 h3,
-        fun c hc hi hp a ha h1 h2 h3 => TellsIn.congr (hc hi hp a ha h1 h2 h3) rfl rfl rfl rfl G.1.2.1⟩)
+    · refine (fun G => ⟨hb.trans G.1, fun _ _ a ha h1 h2 h3 hn => G.2.1 a ha h1 h2 h3 hn,
+        fun c hc hi hp a ha h1 h2 h3 hn => TellsIn.congr (hc hi hp a ha h1 h2 h3 hn) rfl rfl rfl rfl G.1.2.1⟩)
         (foldl_after (fun b' => Told3 b b')
         (fun a b' => a.task = t.id → a.sourceHead = t.passedHead → a.verdict = VerdictPass →
+          attestationNamed X.s.tasks a = true →
           TellsIn X.s b'.s.told t.id t.passedHead "passed" a.readHead) _ ?inner X.s.evidence b (Told3.refl b))
       case inner =>
         intro a b' hb'
         split
         · obtain ⟨hT, hTi⟩ := tell_marks b' t.id t.passedHead "passed" a.readHead
           have hbb : Told3 X b' := hb.trans hb'
-          refine ⟨hb'.trans hT, fun _ _ _ => ?_, fun c hc h1 h2 h3 =>
-            TellsIn.congr (hc h1 h2 h3) rfl rfl rfl rfl hT.2.1⟩
+          refine ⟨hb'.trans hT, fun _ _ _ _ => ?_, fun c hc h1 h2 h3 hn =>
+            TellsIn.congr (hc h1 h2 h3 hn) rfl rfl rfl rfl hT.2.1⟩
           exact TellsIn.congr hTi hbb.tasks.symm hbb.runs.symm hbb.issue.symm hbb.generation.symm (fun _ h => h)
         · rename_i hm
-          refine ⟨hb', fun h1 h2 h3 => absurd (by simp [h1, h2, h3]) hm, fun _ h => h⟩
+          refine ⟨hb', fun h1 h2 h3 hn => absurd (by simp [h1, h2, h3, hn]) hm, fun _ h => h⟩
 
 /-- The reads of a round on `s` ask every read `s` calls for. -/
 theorem roundReads_marks (s : State) (Y : Stepping) :
@@ -576,10 +619,11 @@ theorem roundReads_marks (s : State) (Y : Stepping) :
 
 /-- Where `b` is `a` but for told messages and effects, `b` is finished where `a` is. -/
 theorem finished_told3 {a b : Stepping} (h : Finished a) (h3 : Told3 a b) : Finished b := by
-  refine ⟨stable_congr h3.tasks h3.evidence h3.attests h.1, fun t ht hi hp x hx h1 h2 h4 => ?_, fun t ht hp => ?_⟩
+  refine ⟨stable_congr h3.tasks h3.evidence h3.attests h.1, fun t ht hi hp x hx h1 h2 h4 hn => ?_, fun t ht hp => ?_⟩
   · rw [h3.tasks] at ht
     rw [h3.evidence] at hx
-    exact TellsIn.congr (h.2.1 t ht hi hp x hx h1 h2 h4) h3.tasks h3.runs h3.issue h3.generation h3.2.1
+    rw [h3.tasks] at hn
+    exact TellsIn.congr (h.2.1 t ht hi hp x hx h1 h2 h4 hn) h3.tasks h3.runs h3.issue h3.generation h3.2.1
   · rw [h3.tasks] at ht
     exact (h.2.2 t ht hp).mono h3.2.2 h3.runs (by rw [h3.tasks]; exact id)
       (fun _ h => by rw [← readStands_congr h3.tasks h3.evidence]; exact h)
@@ -595,10 +639,11 @@ theorem finished_roundWritten (X : Stepping) (hX : SettleAttest.roundOf X.s X.s.
     rw [hX, ← hXP.tasks]
   rw [hW]
   refine ⟨stable_congr hXP.tasks hXP.evidence hXP.attests (stable_of_roundOf hX),
-    fun t ht hi hp a ha h1 h2 h4 => ?_, fun t ht hp => ?_⟩
+    fun t ht hi hp a ha h1 h2 h4 hn => ?_, fun t ht hp => ?_⟩
   · rw [hXP.tasks] at ht
     rw [hXP.evidence] at ha
-    exact TellsIn.congr (hT t ht hi hp a ha h1 h2 h4) hXP.tasks hXP.runs hXP.issue hXP.generation hP.2.1
+    rw [hXP.tasks] at hn
+    exact TellsIn.congr (hT t ht hi hp a ha h1 h2 h4 hn) hXP.tasks hXP.runs hXP.issue hXP.generation hP.2.1
   · rw [hXP.tasks] at ht
     exact (hR t ht hp).mono ⟨[], by simp⟩ hXP.runs (by rw [hXP.tasks]; exact id)
       (fun _ h => by rw [← readStands_congr hXP.tasks hXP.evidence]; exact h)
@@ -657,7 +702,7 @@ theorem forIn_congr_map {α β : Type} (g : Task → α) {a b : List Task} (h : 
 
 theorem RejoinI.needs {a b : List Task} (h : RejoinI a b) :
     b.map (fun u => (u.id, u.needs)) = a.map (fun u => (u.id, u.needs)) :=
-  h.le.map _ fun _ => rfl
+  h.le.map _ (fun _ => rfl)
 
 theorem needingPass_rej {a b : List Task} (h : RejoinI a b) (needing : List String) :
     needingPass b needing = needingPass a needing := by
@@ -718,11 +763,12 @@ theorem waitingOn_rej {a b : List Task} (h : RejoinI a b) {task id : String}
   rw [← h.1, growNeeding_rej h] at hc
   obtain ⟨i, hi, hv⟩ := h.mem hu
   refine ⟨a.getD i default, getD_mem hi, ?_, ?_⟩
-  · rcases hv with rfl | ⟨-, -, rfl⟩ <;> rfl
-  · rcases hv with rfl | ⟨-, hd, rfl⟩
+  · rcases hv with rfl | ⟨-, -, rfl⟩ | ⟨-, -, rfl⟩ <;> rfl
+  · rcases hv with rfl | ⟨-, hd, rfl⟩ | ⟨-, -, rfl⟩
     · exact hc
     · simp only [Bool.and_eq_true] at hc ⊢
       exact ⟨hc.1, by rw [hd]; rfl⟩
+    · exact hc
 
 theorem TellsIn.rejoin {s s' : State} {told told' : List Told} {input source verdict head : String}
     (h : TellsIn s told input source verdict head) (ht : RejoinI s.tasks s'.tasks) (hr : s'.runs = s.runs)
@@ -731,7 +777,7 @@ theorem TellsIn.rejoin {s s' : State} {told told' : List Told} {input source ver
   intro id hid hh
   have hid' := waitingOn_rej ht hid
   obtain ⟨-, hv⟩ := ht.taskOf id
-  rcases hv with hv | ⟨hni, -, hv⟩
+  rcases hv with hv | ⟨hni, -, hv⟩ | ⟨hni, -, hv⟩
   · rw [hv, hr] at hh
     have := h id hid' hh
     unfold toldOf at this ⊢
@@ -741,37 +787,114 @@ theorem TellsIn.rejoin {s s' : State} {told told' : List Told} {input source ver
     have h1 := hh.1
     simp only [Bool.or_eq_false_iff, Bool.not_eq_false'] at h1
     exact absurd (h1.1.1.symm.trans hni) (by decide)
+  · rw [hv] at hh
+    have h1 := hh.1
+    simp only [Bool.or_eq_false_iff, Bool.not_eq_false'] at h1
+    exact absurd (h1.1.1.symm.trans hni) (by decide)
 
-/-- A rejoin of a task that implements nothing and is not done keeps a state finished. -/
-theorem finished_rejoin {c : Stepping} {k : Nat} (h : Finished c) (hk : k < c.s.tasks.length)
-    (hi : implements (c.s.tasks.getD k default) = false) (hd : isDone (c.s.tasks.getD k default) = false) :
-    Finished (rejoinedFrom c k) := by
-  have hR : RejoinI c.s.tasks (rejoinedFrom c k).s.tasks := by
-    refine ⟨by simp [rejoinedFrom], fun i => ?_⟩
-    by_cases hik : i = k
-    · subst hik
-      right
-      exact ⟨hi, hd, by simp [rejoinedFrom, List.getD_eq_getElem?_getD, hk]⟩
-    · left
-      simp [rejoinedFrom, List.getD_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hik)]
-  have hrej : Rej c.s (rejoinedFrom c k).s := ⟨hR.le, rfl, rfl⟩
-  refine ⟨stable_rej hrej h.1, fun t ht hit hp a ha h1 h2 h4 => ?_, fun t ht hp => ?_⟩
+/-- Where no task verifies, `rejoinedFrom` rejoins task `k` in place: it writes the tasks, the owed starts, the last
+effect, the rows and the linked pull requests, and only adds effects. -/
+theorem rejoinedFrom_quiet (X : Stepping) (k : Nat) {carried : Bool} (hv : aTaskVerifies X.s.tasks = false) :
+    (rejoinedFrom X k carried).s =
+      { X.s with
+        tasks := X.s.tasks.set k (Rejoined (X.s.tasks.getD k default)), owed := (rejoinedFrom X k carried).s.owed,
+        lastEffect := (rejoinedFrom X k carried).s.lastEffect, rows := (rejoinedFrom X k carried).s.rows,
+        linked := (rejoinedFrom X k carried).s.linked } ∧
+    ∃ l, (rejoinedFrom X k carried).effects = X.effects ++ l := by
+  unfold rejoinedFrom
+  rw [if_neg (by rw [hv]; exact Bool.false_ne_true)]
+  exact ⟨rfl, _, List.append_assoc _ _ _⟩
+
+theorem rejoinedFrom_tasks {X : Stepping} {k : Nat} {carried : Bool} (hv : aTaskVerifies X.s.tasks = false) :
+    (rejoinedFrom X k carried).s.tasks = X.s.tasks.set k (Rejoined (X.s.tasks.getD k default)) := by
+  rw [(rejoinedFrom_quiet X k (carried := carried) hv).1]
+
+/-- The hold of a holdable task that implements nothing, waiting for a verifying (`waitVerifying`), keeps a state
+finished: it changes only that task's wait, which no reader reads. -/
+theorem finished_waitVerifying {c : Stepping} {k : Nat} (h : Finished c)
+    (hi : implements (c.s.tasks.getD k default) = false) : Finished (waitVerifying c k) := by
+  have hs := congrArg Stepping.s (held_rec c k)
+  have he : (waitVerifying c k).effects = c.effects := by
+    have := congrArg Stepping.effects (held_rec c k)
+    exact this
+  have hR : RejoinI c.s.tasks (waitVerifying c k).s.tasks := by
+    refine ⟨(waitVerifying_tasks c k).1.symm, fun i => ?_⟩
+    rcases waitVerifying_getD c k i with hg | ⟨rfl, -, hh, hg⟩
+    · exact Or.inl hg
+    · exact Or.inr (Or.inr ⟨hi, hh, hg⟩)
+  have hrej : Rej c.s (waitVerifying c k).s := ⟨hR.le, by rw [hs], by rw [hs]⟩
+  have himp : ∀ j, (waitVerifying c k).s.tasks.getD j default ≠ c.s.tasks.getD j default →
+      implements (c.s.tasks.getD j default) = false := fun j hne => by
+    rcases waitVerifying_getD c k j with hg | ⟨rfl, -, -, -⟩
+    · exact absurd hg hne
+    · exact hi
+  have hev : (waitVerifying c k).s.evidence = c.s.evidence := by rw [hs]
+  refine ⟨stable_rej hrej h.1, fun t ht hit hp a ha h1 h2 h4 hn => ?_, fun t ht hp => ?_⟩
   · obtain ⟨i, hi', hv⟩ := hR.mem ht
-    rcases hv with rfl | ⟨-, -, rfl⟩
-    · exact TellsIn.rejoin (h.2.1 _ (getD_mem hi') hit hp a ha h1 h2 h4) hR rfl rfl rfl (fun _ h => h)
+    rcases hv with rfl | ⟨-, -, rfl⟩ | ⟨hni, -, rfl⟩
+    · rw [hev] at ha
+      rw [attestationNamed_rej hR.le] at hn
+      exact TellsIn.rejoin (h.2.1 _ (getD_mem hi') hit hp a ha h1 h2 h4 hn) hR (by rw [hs]) (by rw [hs])
+        (by rw [hs]) (fun _ h => by rw [hs]; exact h)
     · rw [rejoined_stepsPassed] at hp
       exact absurd hp (by decide)
+    · exact absurd (hit.symm.trans hni) (by decide)
   · obtain ⟨i, hi', hv⟩ := hR.mem ht
-    rcases hv with rfl | ⟨-, -, rfl⟩
-    · exact (h.2.2 _ (getD_mem hi') hp).mono ⟨_, List.append_assoc _ _ _⟩ rfl
-        (inputsDone_rej hR.le _) (fun hd' h' => by
-          rw [← readStands_rej_done hrej (fun j hne => by
-            by_cases hjk : j = k
-            · subst hjk; exact hi
-            · exact absurd (by simp [rejoinedFrom, List.getD_eq_getElem?_getD,
-                List.getElem?_set_ne (Ne.symm hjk)]) hne) _ hd']
-          exact h')
+    rcases hv with rfl | ⟨-, -, rfl⟩ | ⟨-, -, rfl⟩
+    · exact (h.2.2 _ (getD_mem hi') hp).mono ⟨[], by rw [he, List.append_nil]⟩ (by rw [hs])
+        (inputsDone_rej hR.le _) (fun hd' h' => by rw [← readStands_rej_done hrej himp _ hd']; exact h')
     · exact absurd (show TaskRunning = TaskPassed from hp) (by decide)
+    · have hA : ReadAsked (waitVerifying c k).effects (waitVerifying c k).s (c.s.tasks.getD i default) :=
+        (h.2.2 _ (getD_mem hi') hp).mono ⟨[], by rw [he, List.append_nil]⟩ (by rw [hs])
+        (inputsDone_rej hR.le _) (fun hd' h' => by rw [← readStands_rej_done hrej himp _ hd']; exact h')
+      exact hA
+
+/-- A rejoin of a task that implements nothing and is not done keeps a state finished, including when it only holds
+the task while another task verifies. -/
+theorem finished_rejoin {c : Stepping} {k : Nat} {carried : Bool} (h : Finished c) (hk : k < c.s.tasks.length)
+    (hi : implements (c.s.tasks.getD k default) = false) (hd : isDone (c.s.tasks.getD k default) = false) :
+    Finished (rejoinedFrom c k carried) := by
+  cases hv : aTaskVerifies c.s.tasks
+  case true =>
+    rw [rejoinedFrom_verifying c k hv]
+    exact finished_waitVerifying h hi
+  obtain ⟨hS, l, hl⟩ := rejoinedFrom_quiet c k (carried := carried) hv
+  have hR : RejoinI c.s.tasks (rejoinedFrom c k carried).s.tasks := by
+    rw [rejoinedFrom_tasks hv]
+    refine ⟨by simp, fun i => ?_⟩
+    by_cases hik : i = k
+    · subst hik
+      right; left
+      exact ⟨hi, hd, by simp [List.getD_eq_getElem?_getD, hk]⟩
+    · left
+      simp [List.getD_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hik)]
+  have hrej : Rej c.s (rejoinedFrom c k carried).s := ⟨hR.le, by rw [hS], by rw [hS]⟩
+  have himp : ∀ j, (rejoinedFrom c k carried).s.tasks.getD j default ≠ c.s.tasks.getD j default →
+      implements (c.s.tasks.getD j default) = false := fun j hne => by
+    by_cases hjk : j = k
+    · subst hjk; exact hi
+    · exact absurd (by rw [rejoinedFrom_tasks hv]; simp [List.getD_eq_getElem?_getD,
+        List.getElem?_set_ne (Ne.symm hjk)]) hne
+  have hev : (rejoinedFrom c k carried).s.evidence = c.s.evidence := by rw [hS]
+  refine ⟨stable_rej hrej h.1, fun t ht hit hp a ha h1 h2 h4 hn => ?_, fun t ht hp => ?_⟩
+  · obtain ⟨i, hi', hv'⟩ := hR.mem ht
+    rcases hv' with rfl | ⟨-, -, rfl⟩ | ⟨hni, -, rfl⟩
+    · rw [hev] at ha
+      rw [attestationNamed_rej hR.le] at hn
+      exact TellsIn.rejoin (h.2.1 _ (getD_mem hi') hit hp a ha h1 h2 h4 hn) hR (by rw [hS]) (by rw [hS])
+        (by rw [hS]) (fun _ h => by rw [hS]; exact h)
+    · rw [rejoined_stepsPassed] at hp
+      exact absurd hp (by decide)
+    · exact absurd (hit.symm.trans hni) (by decide)
+  · obtain ⟨i, hi', hv'⟩ := hR.mem ht
+    rcases hv' with rfl | ⟨-, -, rfl⟩ | ⟨-, -, rfl⟩
+    · exact (h.2.2 _ (getD_mem hi') hp).mono ⟨l, hl⟩ (by rw [hS])
+        (inputsDone_rej hR.le _) (fun hd' h' => by rw [← readStands_rej_done hrej himp _ hd']; exact h')
+    · exact absurd (show TaskRunning = TaskPassed from hp) (by decide)
+    · have hA : ReadAsked (rejoinedFrom c k carried).effects (rejoinedFrom c k carried).s (c.s.tasks.getD i default) :=
+        (h.2.2 _ (getD_mem hi') hp).mono ⟨l, hl⟩ (by rw [hS])
+        (inputsDone_rej hR.le _) (fun hd' h' => by rw [← readStands_rej_done hrej himp _ hd']; exact h')
+      exact hA
 
 end SettleStill
 

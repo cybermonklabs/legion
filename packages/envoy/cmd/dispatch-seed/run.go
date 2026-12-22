@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // seedRun is one run: the database it writes, the plan it writes, and the text source it draws
@@ -20,6 +21,13 @@ type seedRun struct {
 	sizes    sizes
 	out      io.Writer
 	started  time.Time
+
+	// form is the form the database stores a document version in, read once from its catalogue
+	// before the first write (versions.ReadForm): a database seeded with --no-migrate holds the
+	// previous release's schema, which has neither the version form's table nor its functions.
+	// Every read and write of a version's text, here and in the store passes the seed
+	// runs, is written for it.
+	form versions.Form
 
 	plan   *seedPlan
 	random *rand.Rand
@@ -60,7 +68,7 @@ type seedRun struct {
 	// it carries issue_task_progress_rules (20261209152803), read the same way: one with the table
 	// records each primary document's count with the server's own writer, which stamps it with the
 	// version it read and this build's rule (docs.TaskProgressRule), so the server's reconciliation
-	// counts no seeded issue again (docs.RecordTaskProgressMarkdown), and one without it with the
+	// counts no seeded issue again (docs.RecordTaskProgress), and one without it with the
 	// statement of the releases before it, which writes the three count columns alone, at the
 	// document's latest version (writeDocument, recordTaskProgressBeforeRules).
 	searchItems, excerptFreshness, excerptOwed, taskProgressRules bool
@@ -89,6 +97,28 @@ const (
 	batchItems     = 250
 )
 
+// startDraw lays out the rows and starts the text stream, the same for a write (do) and a search
+// plan (planSearch): the run's random source, the Legion history, the plan, and for the
+// expert-press profile its deliveries and the events they leave room for.
+func (r *seedRun) startDraw() error {
+	r.bands = map[string]int{}
+	r.random = rand.New(rand.NewPCG(randomSeed+1, randomSeed^0x5851f42d4c957f2d))
+	r.legion = newLegionPlan(r.sizes)
+	r.plan = newPlan(r.sizes, r.legion)
+	if r.sizes.inboxReader != "" {
+		if err := r.plan.planInboxReader(r.sizes.inboxReader); err != nil {
+			return err
+		}
+	}
+	if r.sizes.expertPress {
+		r.expertPressDeliveries = r.planDeliveries()
+		required := len(r.plan.asks) + len(r.expertPressDeliveries)
+		r.sizes.TotalEvents = max(r.sizes.TotalEvents, required)
+		r.sizes.Events = r.sizes.TotalEvents - required
+	}
+	return nil
+}
+
 // do writes the whole data set and reports it. It creates projects and their meaning-vector
 // partitions first, before the rows they own and their embeddings. It then writes architecture
 // and issues, then the priorities the issues of every project advance, then the documents they
@@ -100,10 +130,11 @@ const (
 // history's sessions write their events in the filler log (writeEvents), and its own tables follow
 // the log, whose filing events its stored filings record.
 func (r *seedRun) do(ctx context.Context) error {
-	r.bands = map[string]int{}
-	r.random = rand.New(rand.NewPCG(randomSeed+1, randomSeed^0x5851f42d4c957f2d))
-
-	var err error
+	form, err := versions.ReadForm(ctx, r.database.Pool)
+	if err != nil {
+		return err
+	}
+	r.form = form
 	if r.searchItems, err = schemaCarriesTable(ctx, r.database, "search_items_queue"); err != nil {
 		return err
 	}
@@ -118,13 +149,8 @@ func (r *seedRun) do(ctx context.Context) error {
 	}
 
 	planned := time.Now()
-	r.legion = newLegionPlan(r.sizes)
-	r.plan = newPlan(r.sizes, r.legion)
-	if r.sizes.expertPress {
-		r.expertPressDeliveries = r.planDeliveries()
-		required := len(r.plan.asks) + len(r.expertPressDeliveries)
-		r.sizes.TotalEvents = max(r.sizes.TotalEvents, required)
-		r.sizes.Events = r.sizes.TotalEvents - required
+	if err := r.startDraw(); err != nil {
+		return err
 	}
 	fmt.Fprintf(r.out, "planned %d issues, %d documents, %d asks, %d comments and %d messages in %s\n",
 		len(r.plan.issues), len(r.plan.documents), len(r.plan.asks), len(r.plan.comments),
@@ -155,6 +181,7 @@ func (r *seedRun) do(ctx context.Context) error {
 		{"event counters", r.settleEventCounters},
 		{"keyword fill", r.settleKeywordFill},
 		{"owed work", r.settleOwedWork},
+		{"inbox reader", r.writeInboxReader},
 		{"embeddings", r.writeEmbeddings},
 		{"term statistics", r.buildTermStatistics},
 		{"vacuum", r.vacuum},

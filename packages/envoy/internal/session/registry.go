@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -65,8 +66,10 @@ type SessionEntry struct {
 	Capabilities   []string `json:"capabilities"`
 	UpdatedAt      int64    `json:"updated_at"`
 	SelfSubscribed bool     `json:"self_subscribed,omitempty"`
-	// AdmissionToken changes only when registerPass admits a registration, unlike UpdatedAt,
-	// which a role claim or a refused edge heartbeat can renew.
+	// AdmissionToken is new at each admitted registration, on the full path (cmd/listener's
+	// registerPass) and on the unchanged path (registerUnchanged) alike, and at no other write,
+	// unlike UpdatedAt, which a role claim or a refused edge heartbeat can renew: the absence census
+	// (internal/census) reads a session whose token stops changing as absent.
 	AdmissionToken string `json:"admission_token,omitempty"`
 	// WrittenAt distinguishes this build's timestamp changes from an older build's writes.
 	// writeEntryAt stamps a changed UpdatedAt and otherwise keeps the prior stamp, so a gap-only
@@ -145,6 +148,21 @@ type SessionEntry struct {
 	// hold a send and a read to the target's projects (cmd/listener's project_scope.go). It is
 	// the registry's own record: no answer of the listener's API carries it.
 	Projects []string `json:"projects"`
+	// BrokerToken says the token that wrote this registration was a broker token, written beside
+	// Projects by the same writes, which stamp CredentialAt: a listener that is not an edge one
+	// holds such a session's frames to the private projects Projects names (cmd/listener's
+	// privateWithholds), and relays a session registered with no broker token, a service's, every
+	// frame.
+	BrokerToken bool `json:"broker_token,omitempty"`
+	// CredentialAt is the registration time (UpdatedAt) of the write that recorded BrokerToken and
+	// Projects as its own token's: a registration (stampClaim) stamps it with the UpdatedAt it
+	// writes, a role claim that landed (ClaimCredentialWithin) with the entry's UpdatedAt, and a
+	// write that keeps the record's credential - a claim's refresh (PutClearingGap) and the edge's
+	// renewal (RenewWithin) - moves it with UpdatedAt where it stood there. An entry an earlier
+	// build wrote carries none, and a write of an earlier build stamps UpdatedAt and carries this
+	// key over among those it does not know, so it is left behind UpdatedAt: CredentialRecorded
+	// reads both as an entry whose credential nobody recorded, never as one a service registered.
+	CredentialAt int64 `json:"credential_at,omitempty"`
 	// RepositoryGap is the gap mark the session is owed, "" for none: an edge listener withheld a
 	// GitHub event of the session while no fresh repository answer stood, and no frame carrying
 	// the mark has been sent since (cmd/listener's sessionRelays). It lives on the entry so the
@@ -225,6 +243,14 @@ func encodeSessionEntry(entry SessionEntry) ([]byte, error) {
 	return store.EncodeKeeping(entry, entry.unknown)
 }
 
+// CredentialRecorded reports whether e's BrokerToken is the token's of the write that stamped its
+// UpdatedAt (CredentialAt): false for an entry no write of this build recorded the credential of,
+// and for one a write of an earlier build stamped since. Projects stands either way where it names
+// projects: only a broker token lists them, and every build writes them at each registration.
+func (e SessionEntry) CredentialRecorded() bool {
+	return e.CredentialAt != 0 && e.CredentialAt == e.UpdatedAt
+}
+
 // TmuxPlace is a session's pane and the window and tmux session holding it, as the listener's
 // wire package declares it (listenerwire.TmuxPlace): a session outside tmux is a nil TmuxPlace on
 // the entry, never a place with empty members.
@@ -277,6 +303,12 @@ type sessionRegistryOpts struct {
 	// requestWait is the JetStream MaxWait OpenSessionRegistry gives its handle,
 	// sessionBucketRequestWait unless a test sets it (WithSessionRequestWait).
 	requestWait time.Duration
+	// scanIdle is how long a read of the bucket may deliver nothing before it ends as timed out,
+	// and rereadDelay how long the watcher then waits before it reads the bucket again:
+	// kvwatch's defaults unless a test build sets them (WithSessionScanIdleTimeout,
+	// WithSessionRereadDelay).
+	scanIdle    time.Duration
+	rereadDelay time.Duration
 	log         *slog.Logger
 	now         func() time.Time
 	// clock arms the expiry timer (armExpiryLocked): the wall clock (clock.Real) unless a test
@@ -378,6 +410,32 @@ func WithSessionRequestWait(d time.Duration) SessionRegistryOption {
 	return func(o *sessionRegistryOpts) {
 		if d > 0 {
 			o.requestWait = d
+		}
+	}
+}
+
+// WithSessionScanIdleTimeout sets how long a read of the session bucket may deliver nothing before
+// it ends as timed out (kvwatch.WithScanIdleTimeout), in place of kvwatch.ScanIdleTimeout (10 s).
+// A d of zero or less keeps that default. No deployment sets it: the listener's test build for
+// e2e-refill.sh's interrupt(stop) phase does (cmd/listener, sessionScanIdleBuild), so the read that
+// phase stops ends after 2 s.
+func WithSessionScanIdleTimeout(d time.Duration) SessionRegistryOption {
+	return func(o *sessionRegistryOpts) {
+		if d > 0 {
+			o.scanIdle = d
+		}
+	}
+}
+
+// WithSessionRereadDelay sets how long the session registry's watcher waits before it reads the
+// bucket again after a read that timed out (kvwatch.WithRereadDelay), in place of kvwatch's 5 s. A
+// d of zero or less keeps that default. No deployment sets it: the listener's test build for
+// e2e-refill.sh's interrupt(stop) phase does (cmd/listener, sessionRereadDelayBuild), so the read
+// again after the stopped one begins 500 ms after it timed out.
+func WithSessionRereadDelay(d time.Duration) SessionRegistryOption {
+	return func(o *sessionRegistryOpts) {
+		if d > 0 {
+			o.rereadDelay = d
 		}
 	}
 }
@@ -489,9 +547,9 @@ type SessionRegistry struct {
 	changed []string
 	lapsed  []string
 	deleted []string
-	// ownDeletes counts, by session, the deletes of this registry's own in flight, from before
-	// each one's first bucket call until it has fixed the copy or returned any other way
-	// (beginOwnDeleteLocked, endOwnDelete). Guarded by r.mu.
+	// ownDeletes counts, by session, the deletes of this registry's own in flight, from before the
+	// bucket call that can send each one's delete until it has fixed the copy or returned any other
+	// way (beginOwnDeleteLocked, endOwnDelete). Guarded by r.mu.
 	ownDeletes map[string]int
 
 	// leaderSeam is a test-only, per-session override of the leader read StoredByWriter makes
@@ -711,7 +769,14 @@ func OpenSessionRegistry(ctx context.Context, conn *nats.Conn, options ...Sessio
 		log:               opts.log,
 	}
 	r.cache = newSessionCopy(r)
-	r.watcher = kvwatch.New("session registry", kv, sessionCache{r}, kvwatch.WithLogger(opts.log), kvwatch.WithRequestWait(opts.requestWait))
+	watchOptions := []kvwatch.Option{kvwatch.WithLogger(opts.log), kvwatch.WithRequestWait(opts.requestWait)}
+	if opts.scanIdle > 0 {
+		watchOptions = append(watchOptions, kvwatch.WithScanIdleTimeout(opts.scanIdle))
+	}
+	if opts.rereadDelay > 0 {
+		watchOptions = append(watchOptions, kvwatch.WithRereadDelay(opts.rereadDelay))
+	}
+	r.watcher = kvwatch.New("session registry", kv, sessionCache{r}, watchOptions...)
 	// The watcher populates the cache asynchronously. A synchronous Keys()+per-key Get() loop
 	// blocks for seconds when the KV stream leader is on a remote node.
 	r.watcher.Start()
@@ -771,6 +836,32 @@ func (r *SessionRegistry) following() bool {
 	return r.watcher == nil || r.watcher.Following()
 }
 
+// judgedAtLocked is the moment a listing or count with AtStaleEpisodeStart judges a row's state at
+// (judgedForLocked, StateOf), for a reading taken at now. While the copy is served without
+// following its bucket - a read under way, or a disconnect before one, inside the stale bound - it
+// is the moment the copy stopped following, the start of its stale episode
+// (kvwatch.Watcher.StaleEpisode), so those two drop no row for age while a re-read runs: a row that
+// read live then still reads live to them until a read completes. The watcher says when the episode
+// began and whether the copy is served in one reading, so a disconnect during a read's completion,
+// which leaves the episode running, keeps that moment. Otherwise it is now: while the copy follows,
+// while a cold copy has completed no read yet (StaleEpisode reports it not servable), and once the
+// copy is refused past the stale bound: a caller that asks Servable first answers nothing then, but
+// one that does not, or whose listing comes after the bound passed since it asked, would otherwise
+// read a session live for as long as no read completes. A row the read delivers, or a write the
+// copy takes meanwhile, carries a later registration and reads live by its own. A registry built
+// from a struct literal, which only a test does, has no watcher and judges at now. Callers hold
+// r.mu.
+func (r *SessionRegistry) judgedAtLocked(now time.Time) time.Time {
+	if r.watcher == nil {
+		return now
+	}
+	since, servable := r.watcher.StaleEpisode()
+	if !servable || since.IsZero() || !since.Before(now) {
+		return now
+	}
+	return since
+}
+
 // logger is the logger WithSessionLogger set, or the default one.
 func (r *SessionRegistry) logger() *slog.Logger {
 	if r.log == nil {
@@ -823,7 +914,7 @@ func (c sessionCache) Apply(entry kvwatch.Entry, _ kvwatch.Read) {
 // CompleteRead removes every row and fence entry the read found no evidence of: the bucket no
 // longer holds that session. Each removed row keeps its last heartbeat and its retention deadline
 // (removedLocked), and reports one lapse as well as one change (sweptLocked), whatever its cached
-// deadline says. The copy follows its bucket from here (kvwatch.Watcher.completeRead calls this
+// deadline says. The copy follows its bucket from here (kvwatch.Watcher.finishRead calls this
 // and only then records that it does), so a row retained past its deadline while the copy did not
 // follow leaves the live view no earlier than this read (departedLocked). Rows the read keeps are
 // judged against their age again from now. A recreated bucket's first read reports the rows of
@@ -967,10 +1058,12 @@ func (r *SessionRegistry) Windows() (live, horizon time.Duration) {
 	return r.windows()
 }
 
-// EntryState is entry's state on this registry's windows, as of now, for a caller holding a
-// record this registry's cache did not answer for: a read of the bucket the copy did not take
-// (Refresh). A caller naming a session asks Lookup, which reads the record and judges it
-// together.
+// EntryState is entry's state on this registry's windows, as of now, for a caller holding a record
+// it read itself: a role resolution's holder record, from the cache or the bucket alike
+// (roles.ResolveHolder), a record a session lookup read from the bucket when the cache held none or
+// one it did not accept, a role predecessor's record read from the bucket stream's leader, and the
+// registration GET /v1/registry/<id> answers. A caller naming a session asks Lookup, which reads
+// the record and judges it together.
 func (r *SessionRegistry) EntryState(entry SessionEntry) State {
 	return r.stateOf(entry, r.now())
 }
@@ -1037,18 +1130,21 @@ func (r *SessionRegistry) CacheSize() int {
 	return r.cache.Len()
 }
 
-// LiveCount returns the number of live sessions List would answer, counted under the shared lock
-// with no allocation: the rows whose last registration is within the live window. It counts no
-// unresponsive row, whatever the bucket's maximum age is — with a maximum age far longer than the
-// live window, the rows that have not expired are every row the bucket holds, and counting those
-// would report a box full of stalled sessions as a box full of working ones.
-func (r *SessionRegistry) LiveCount() int {
+// LiveCount returns the number of live sessions List would answer under the same options, counted
+// under the shared lock with no list built: the rows that read live at the moment the options name
+// (judgedForLocked). It counts no unresponsive row, with or without IncludeUnresponsive, whatever
+// the bucket's maximum age is — with a maximum age far longer than the live window, the rows that
+// have not expired are every row the bucket holds, and counting those would report a box full of
+// stalled sessions as a box full of working ones.
+func (r *SessionRegistry) LiveCount(include ...ListOption) int {
+	opts := listOptions(include)
 	now := r.now()
 	r.mu.RLock()
 	defer r.mu.RUnlock()
+	at := r.judgedForLocked(opts, now)
 	live := 0
 	for _, cs := range r.cache.All() {
-		if r.stateOf(cs.entry, now) == Live {
+		if r.stateOf(cs.entry, at) == Live {
 			live++
 		}
 	}
@@ -1062,9 +1158,10 @@ func (r *SessionRegistry) WatchErr() error {
 }
 
 // Put is PutWithin with no deadline of its own, for a caller that answers no request and so has no
-// use for the registration time the write stamped.
+// use for the revision the write landed at or the registration time it stamped, and no series to
+// count its writes on.
 func (r *SessionRegistry) Put(sessionID string, entry SessionEntry) error {
-	_, err := r.PutWithin(context.Background(), sessionID, entry)
+	_, _, err := r.PutWithin(context.Background(), sessionID, entry, nil)
 	return err
 }
 
@@ -1091,15 +1188,17 @@ func (r *SessionRegistry) Put(sessionID string, entry SessionEntry) error {
 // refused with ErrEntryUnbound and nothing is written: every reader would read it as no record,
 // while this registry's own copy held it until its watcher delivered it (write).
 //
-// It answers updatedAt, the registration time the write that landed stamped on the entry
-// (SessionEntry.UpdatedAt, Unix milliseconds), and 0 with an error. cmd/listener's
-// subscribeHandler renews the session's role claims at that time
-// (store.Registry.RenewRoleClaims), so a claim's renewal is the very time a role lookup judges
-// its holder's registration by.
-func (r *SessionRegistry) PutWithin(ctx context.Context, sessionID string, entry SessionEntry) (updatedAt int64, err error) {
+// It answers revision, the revision the entry landed at, and updatedAt, the registration time the
+// write that landed stamped on the entry (SessionEntry.UpdatedAt, Unix milliseconds), and 0 for
+// both with an error. cmd/listener's subscribeHandler renews the session's role claims at that
+// time (store.Registry.RenewRoleClaims), so a claim's renewal is the very time a role lookup judges
+// its holder's registration by. sent is the series the caller counts this write's attempts on, nil
+// for none: each compare-and-swap it sends, a refused one and a retry after it included, counted
+// as it is sent (write, writeEntryAt).
+func (r *SessionRegistry) PutWithin(ctx context.Context, sessionID string, entry SessionEntry, sent bus.Sent) (revision uint64, updatedAt int64, err error) {
 	return r.write(ctx, sessionID, func(cur SessionEntry, found bool, now int64) SessionEntry {
 		return stampClaim(sessionID, cur, found, entry, now)
-	})
+	}, sent)
 }
 
 // write writes sessionID's registration by compare-and-set on its KV revision, so a write another
@@ -1146,7 +1245,9 @@ func (r *SessionRegistry) PutWithin(ctx context.Context, sessionID string, entry
 // read no registration and landed after a deregistration's delete would bring the entry back. The
 // write reaches the cache through the handle's epoch (kvwatch.Copy.Put), so a write made through a
 // handle on a bucket since recreated is dropped rather than fencing out the new bucket's rows.
-func (r *SessionRegistry) write(ctx context.Context, sessionID string, merge func(cur SessionEntry, found bool, now int64) SessionEntry) (int64, error) {
+// It answers the revision the write landed at beside that UpdatedAt; sent is passed to each attempt
+// (writeEntryAt).
+func (r *SessionRegistry) write(ctx context.Context, sessionID string, merge func(cur SessionEntry, found bool, now int64) SessionEntry, sent bus.Sent) (uint64, int64, error) {
 	kv, epoch := r.watcher.Handle()
 	cur, revision, found := r.cachedEntry(epoch, sessionID)
 	read, fromLeader := !found, false
@@ -1154,28 +1255,28 @@ func (r *SessionRegistry) write(ctx context.Context, sessionID string, merge fun
 		if read {
 			var err error
 			if cur, revision, found, err = r.readStored(ctx, kv, epoch, sessionID, fromLeader); err != nil {
-				return 0, err
+				return 0, 0, err
 			}
 		}
 		entry := merge(cur, found, r.now().UnixMilli())
 		entry.SessionID = sessionID
 		if entry.MachineID == "" {
-			return 0, fmt.Errorf("write session %s to the bucket: %w: the entry names no machine", sessionID, ErrEntryUnbound)
+			return 0, 0, fmt.Errorf("write session %s to the bucket: %w: the entry names no machine", sessionID, ErrEntryUnbound)
 		}
 		entry.RepositoryGap = ""
 		if found {
 			entry.RepositoryGap = cur.RepositoryGap
 		}
-		_, lost, err := r.writeEntryAt(ctx, kv, epoch, sessionID, entry, cur.UpdatedAt, cur.WrittenAt, revision)
+		written, lost, err := r.writeEntryAt(ctx, kv, epoch, sessionID, entry, cur.UpdatedAt, cur.WrittenAt, revision, sent)
 		if err != nil {
-			return 0, fmt.Errorf("write session %s to the bucket: %w", sessionID, err)
+			return 0, 0, fmt.Errorf("write session %s to the bucket: %w", sessionID, err)
 		}
 		if !lost {
-			return entry.UpdatedAt, nil
+			return written, entry.UpdatedAt, nil
 		}
 		read, fromLeader = true, true
 	}
-	return 0, fmt.Errorf("%w: session %s", ErrWriteConflict, sessionID)
+	return 0, 0, fmt.Errorf("%w: session %s", ErrWriteConflict, sessionID)
 }
 
 // cachedEntry is sessionID's live cached registration and the revision the copy's fence holds for
@@ -1195,6 +1296,14 @@ func (r *SessionRegistry) cachedEntry(epoch uint64, sessionID string) (SessionEn
 		return SessionEntry{}, 0, false
 	}
 	return cs.entry, revision, true
+}
+
+// CachedWithRevision returns the current cached writer's entry and its bucket revision without
+// a read. A caller retaining its own write checks the revision before keeping the entry's
+// immutable unknown fields and gap mark.
+func (r *SessionRegistry) CachedWithRevision(sessionID string) (SessionEntry, uint64, bool) {
+	_, epoch := r.watcher.Handle()
+	return r.cachedEntry(epoch, sessionID)
 }
 
 // readStored reads sessionID's registration from the bucket, within ctx (readLatest, from the
@@ -1285,7 +1394,9 @@ func readLatest(ctx context.Context, kv bus.KeyValue, sessionID string, fromLead
 // its change. Several processes of one session claiming and heartbeating at once, through any pod
 // of the machine, and a relay marking the session's entry beside them, each land in turn well
 // inside that bound.
-func (r *SessionRegistry) writeEntryAt(ctx context.Context, kv bus.KeyValue, epoch uint64, sessionID string, entry SessionEntry, priorUpdatedAt, priorWrittenAt int64, revision uint64) (written uint64, lost bool, err error) {
+//
+// sent is the series the caller counts this attempt on, nil for none (updateEntry).
+func (r *SessionRegistry) writeEntryAt(ctx context.Context, kv bus.KeyValue, epoch uint64, sessionID string, entry SessionEntry, priorUpdatedAt, priorWrittenAt int64, revision uint64, sent bus.Sent) (written uint64, lost bool, err error) {
 	entry.WrittenAt = priorWrittenAt
 	if entry.UpdatedAt != priorUpdatedAt {
 		entry.WrittenAt = entry.UpdatedAt
@@ -1294,17 +1405,163 @@ func (r *SessionRegistry) writeEntryAt(ctx context.Context, kv bus.KeyValue, epo
 	if err != nil {
 		return 0, false, err
 	}
-	written, _, err = bus.BoundedOn(ctx, kv, func() (uint64, error) { return kv.UpdateWithin(ctx, sessionID, buf, revision) })
+	written, _, err = r.updateEntry(ctx, kv, epoch, sessionID, entry, buf, revision, sent)
 	if err != nil {
 		if bus.IsCASConflict(err) {
 			return 0, true, nil
 		}
 		return 0, false, err
 	}
+	return written, false, nil
+}
+
+// updateEntry sends value, the bytes of entry as the bucket is to hold them, as sessionID's entry
+// by one compare-and-swap at revision through kv, waiting no longer than ctx (bus.BoundedOn) and
+// sent under it (bus.KeyValue.UpdateWithin), so no part of it is sent once ctx has ended, while the
+// lag of a deadline's timer stays under 100 ms, and puts entry in the copy through epoch once it
+// lands (kvwatch.Copy.Put). It is sent through kv counting on sent (bus.KeyValue.CountingSends),
+// so each send of it is counted the moment it goes out, each send again of one no stream took
+// included, before its answer and whether or not one comes, as kvchunk counts a record's writes;
+// a key kv refuses before sending anything counts nothing, and a nil sent counts nothing.
+// answered is bus.BoundedOn's: false for a send ctx or the loss of its connection ended before its
+// answer came, which may still land.
+func (r *SessionRegistry) updateEntry(ctx context.Context, kv bus.KeyValue, epoch uint64, sessionID string, entry SessionEntry, value []byte, revision uint64, sent bus.Sent) (written uint64, answered bool, err error) {
+	written, answered, err = bus.BoundedOn(ctx, kv, func() (uint64, error) {
+		return kv.CountingSends(sent).UpdateWithin(ctx, sessionID, value, revision)
+	})
+	if err != nil {
+		return 0, answered, err
+	}
 	r.mu.Lock()
 	r.cache.Put(r.watcher, epoch, sessionID, &cachedSession{entry: entry, expiresAt: r.expiryFor(time.Time{}, entry.UpdatedAt)}, written)
 	r.unlockAndNotify()
-	return written, false, nil
+	return written, true, nil
+}
+
+// PutAt is the one write of a registration that changed nothing since the full registration its
+// caller keeps: entry, as the caller built it with the gap mark and the unknown keys of the entry
+// it wrote carried, stamped with this moment and naming sessionID, written as sessionID's
+// registration by one compare-and-swap at revision, the revision that write landed at, with no
+// read of the cache or of the bucket, no merge and no second attempt (writeEntryAt). An entry
+// naming no machine is refused with ErrEntryUnbound and nothing is written, as PutWithin refuses
+// it. written is the revision it lands at, and lost reports a write another writer landed first,
+// which leaves the entry as that writer wrote it and is no error: the caller registers the session
+// in full. Any other failure is the error, a write whose answer did not come among them, which may
+// still land: it is fenced on revision, so it replaces only the entry the caller kept. updatedAt is
+// the registration time the write that landed stamped on the entry (SessionEntry.UpdatedAt, Unix
+// milliseconds), which the caller renews the session's role claims at as PutWithin's caller does,
+// and 0 where the write was lost or failed. sent is the series the caller counts the registration
+// on, nil for none: it is counted once for this call, on the first send of the write that goes
+// out, and never again in it, so a send again of one no stream took is not counted again, while a
+// refused one and one whose answer is lost are still counted once (firstSend, writeEntryAt). The
+// UpdatedAt and WrittenAt entry carries are the stamps writeEntryAt weighs as the prior record's,
+// so a moment that moves UpdatedAt from the one the caller kept stamps written_at beside it. The
+// write stamps that moment as the credential's too (SessionEntry.CredentialAt), as a registration's
+// write does (stampClaim): entry's Projects and BrokerToken are the registering token's, and the
+// caller writes no other (cmd/listener's registerUnchanged takes the full path for a token whose
+// projects or broker mark differ from the registration it kept).
+func (r *SessionRegistry) PutAt(ctx context.Context, sessionID string, entry SessionEntry, revision uint64, sent bus.Sent) (written uint64, updatedAt int64, lost bool, err error) {
+	entry.SessionID = sessionID
+	if entry.MachineID == "" {
+		return 0, 0, false, fmt.Errorf("write session %s to the bucket: %w: the entry names no machine", sessionID, ErrEntryUnbound)
+	}
+	priorUpdatedAt, priorWrittenAt := entry.UpdatedAt, entry.WrittenAt
+	entry.UpdatedAt = r.now().UnixMilli()
+	entry.CredentialAt = entry.UpdatedAt
+	kv, epoch := r.watcher.Handle()
+	written, lost, err = r.writeEntryAt(ctx, kv, epoch, sessionID, entry, priorUpdatedAt, priorWrittenAt, revision, countedOnce(sent))
+	if err != nil {
+		return 0, 0, false, fmt.Errorf("write session %s to the bucket: %w", sessionID, err)
+	}
+	if lost {
+		return written, 0, true, nil
+	}
+	return written, entry.UpdatedAt, false, nil
+}
+
+// firstSend is a series that counts only the first send of one write (countedOnce): its Inc moves
+// sent on its first call, and does nothing on every call after it, from any goroutine.
+type firstSend struct {
+	sent bus.Sent
+	done atomic.Bool
+}
+
+// Inc moves sent, with labels, on the first call alone.
+func (s *firstSend) Inc(labels ...[2]string) {
+	if s.done.CompareAndSwap(false, true) {
+		s.sent.Inc(labels...)
+	}
+}
+
+// countedOnce is sent counting only the first send it is given (firstSend), for one call's write.
+// A nil sent stays nil, so it counts nothing.
+func countedOnce(sent bus.Sent) bus.Sent {
+	if sent == nil {
+		return nil
+	}
+	return &firstSend{sent: sent}
+}
+
+// RewriteOutcome is how one attempt of RewriteUnchanged ended.
+type RewriteOutcome int
+
+const (
+	// RewriteLanded is a compare-and-swap the bucket took and answered.
+	RewriteLanded RewriteOutcome = iota + 1
+	// RewriteRefused is a compare-and-swap the bucket refused: another write of the entry landed
+	// between the attempt's read and its write, and nothing was stored.
+	RewriteRefused
+	// RewriteAnswerLost is a compare-and-swap sent whose answer did not come back, or came back
+	// as a failure other than a refusal: it may have landed, and bytes that do not change cannot
+	// show whether it did.
+	RewriteAnswerLost
+	// RewriteEntryGone is a leader read that found no writer's entry of the session - no
+	// message, a delete or purge marker, a put the server wrote, or a value that does not bind
+	// to the session (readEntryFromLeader) - so no write was sent.
+	RewriteEntryGone
+	// RewriteReadFailed is a leader read that failed or did not answer, so no write was sent.
+	RewriteReadFailed
+)
+
+// RewriteUnchanged makes one attempt to write sessionID's entry back as the bucket holds it, so its
+// revision moves and nothing else does: a read of the entry from the bucket's stream leader, as
+// readEntryFromLeader reads it (readLatest, which answers a put the server wrote as no entry, and
+// DecodeEntry, which binds the value to the session), and, for a writer's entry of the session, one
+// compare-and-swap of the very bytes it read at the revision it read them at (updateEntry), so
+// UpdatedAt, the gap mark, every key this build does not know and the encoding itself are written
+// back as read. The listener that answers the session's heartbeats then loses its own
+// compare-and-swap at the revision it keeps and registers the session in full. A key with no
+// message, a delete or purge marker, a put the server wrote and a value that does not bind to the
+// session are RewriteEntryGone, and nothing is sent.
+//
+// It makes one attempt and no more: each caller drives its own loop over the outcomes
+// (RewriteOutcome), and nothing here renews the session. written is the revision a landed write
+// landed at, and err is the failure of a read that failed or of a write whose answer was lost, nil
+// for every other outcome. sent is the series the caller counts the compare-and-swap on, nil for
+// none: it is counted as it is sent, before its answer, whether the bucket takes it, refuses it or
+// its answer is lost.
+func (r *SessionRegistry) RewriteUnchanged(ctx context.Context, sessionID string, sent bus.Sent) (written uint64, outcome RewriteOutcome, err error) {
+	kv, epoch := r.watcher.Handle()
+	read, err := readLatest(ctx, kv, sessionID, true)
+	switch {
+	case errors.Is(err, nats.ErrKeyNotFound):
+		return 0, RewriteEntryGone, nil
+	case err != nil:
+		return 0, RewriteReadFailed, fmt.Errorf("read session %s from the bucket's stream leader to write it back unchanged: %w", sessionID, err)
+	}
+	value := read.Entry.Value()
+	entry, decodeErr := DecodeEntry(sessionID, value)
+	if decodeErr != nil {
+		return 0, RewriteEntryGone, nil
+	}
+	written, answered, err := r.updateEntry(ctx, kv, epoch, sessionID, entry, value, read.Revision, sent)
+	switch {
+	case err == nil:
+		return written, RewriteLanded, nil
+	case answered && bus.IsCASConflict(err):
+		return 0, RewriteRefused, nil
+	}
+	return 0, RewriteAnswerLost, fmt.Errorf("write session %s back unchanged at revision %d: %w", sessionID, read.Revision, err)
 }
 
 // rewriteStoredEntry is the change of sessionID's entry as the bucket holds it that
@@ -1318,8 +1575,9 @@ func (r *SessionRegistry) writeEntryAt(ctx context.Context, kv bus.KeyValue, epo
 // on it would land. The keys of the entry this build does not know are written back as read
 // (DecodeEntry). A key the stream holds no writer's record for - absent, a marker, a record the
 // server wrote, or one that does not bind to the key - is missing, the caller's error or nil, so no
-// such record is rewritten. A read that did not answer is the error; what names the change in each.
-func (r *SessionRegistry) rewriteStoredEntry(ctx context.Context, sessionID, what string, missing error, change func(*SessionEntry) bool) error {
+// such record is rewritten. A read that did not answer is the error; what names the change in each,
+// and sent is passed to each attempt (writeEntryAt).
+func (r *SessionRegistry) rewriteStoredEntry(ctx context.Context, sessionID, what string, missing error, change func(*SessionEntry) bool, sent bus.Sent) error {
 	kv, epoch := r.watcher.Handle()
 	for range entryWriteLosses {
 		entry, revision, found, err := readEntryFromLeader(ctx, kv, sessionID)
@@ -1333,7 +1591,7 @@ func (r *SessionRegistry) rewriteStoredEntry(ctx context.Context, sessionID, wha
 		if !change(&entry) {
 			return nil
 		}
-		_, lost, err := r.writeEntryAt(ctx, kv, epoch, sessionID, entry, priorUpdatedAt, priorWrittenAt, revision)
+		_, lost, err := r.writeEntryAt(ctx, kv, epoch, sessionID, entry, priorUpdatedAt, priorWrittenAt, revision, sent)
 		if err != nil {
 			return fmt.Errorf("write session %s to %s: %w", sessionID, what, err)
 		}
@@ -1347,28 +1605,34 @@ func (r *SessionRegistry) rewriteStoredEntry(ctx context.Context, sessionID, wha
 // PutClearingGap is a role claim's refresh of sessionID's registration (cmd/listener's
 // roleSetHandler): it writes machineID and selfSubscribed, stamps UpdatedAt and writes the port
 // out, over the record the one read of each pass finds, so a forged record is cleared and the
-// session's own registration is kept. Each pass reads the stream leader (readForClear), never the
-// cache or a direct get, since neither can tell a RePublish from a registration, decides from that
-// read, and writes at that read's revision (writeEntryAt): a write the server, or any writer,
-// lands between the read and the write moves the revision, so this write loses and the next pass
-// reads and decides again, and no field of a record stored in between survives a decision made on
-// the record before it. The record a pass reads decides what it writes:
+// session's own registration is kept. It writes no credential of the claim's: the claim may yet be
+// refused, and a refused claim leaves the session's credential as it stood (ClaimCredentialWithin
+// writes the credential of a claim that landed). Each pass reads the stream leader (readForClear),
+// never the cache or a direct get, since neither can tell a RePublish from a registration, decides
+// from that read, and writes at that read's revision (writeEntryAt): a write the server, or any
+// writer, lands between the read and the write moves the revision, so this write loses and the next
+// pass reads and decides again, and no field of a record stored in between survives a decision made
+// on the record before it. The record a pass reads decides what it writes:
 //   - the session's own writer's record (DecodeEntry binds it and its SessionID is the key): that
 //     record with machineID and selfSubscribed written, UpdatedAt stamped and Port written out, and
-//     every other field kept - its projects, the gap mark, the delivery set (Delivery, Epoch,
-//     ConsumerStart, read together so the record never reads as an earlier release's), the client
-//     instance, capabilities, display fields and the keys this build does not know - so a live
-//     session's own registration is never cleared by this write.
+//     every other field kept - the gap mark, the delivery set (Delivery, Epoch, ConsumerStart, read
+//     together so the record never reads as an earlier release's), the client instance,
+//     capabilities, display fields, the keys this build does not know, and the credential, recorded
+//     as it was (CredentialAt moving with UpdatedAt where it stood there) - so a live session's own
+//     registration is never cleared by this write.
 //   - a writer's record that names no key, one an earlier build wrote: the same, except its
-//     projects, which are projects, the claim token's, and the keys this build does not know,
-//     which it drops: a record naming no key may be another session's record the server copied
-//     under this one, so its projects would be bound to sessionID, and nothing says its unknown
-//     keys are this session's (a registration carries them only from a record naming its key
-//     and a machine, stampClaim).
+//     credential, which it writes as none recorded (no projects, no broker-token mark, no
+//     CredentialAt), and the keys this build does not know, which it drops: a record naming no key
+//     may be another session's record the server copied under this one, so its projects would be
+//     bound to sessionID, and nothing says its unknown keys are this session's (a registration
+//     carries them only from a record naming its key and a machine, stampClaim).
 //   - any other - a RePublish, a copy of another key's record, a record naming another key, a
-//     marker, or no message at all: the session's key, machineID, selfSubscribed, projects and
-//     UpdatedAt, stamped, and nothing else, no gap mark, so a forged record is cleared at the
-//     sequence it is stored at.
+//     marker, or no message at all: the session's key, machineID, selfSubscribed and UpdatedAt,
+//     stamped, and nothing else - no credential recorded, no gap mark - so a forged record is
+//     cleared at the sequence it is stored at.
+//
+// A record whose credential this writes as none recorded is a session whose scope every reader
+// holds as unknown until a claim that lands, or the session's next registration, records one.
 //
 // The entry is rebuilt on every pass, so a pass that reads a forged record after one that read the
 // writer's record clears, and never writes the earlier pass's record's fields. Its write is an
@@ -1379,7 +1643,7 @@ func (r *SessionRegistry) rewriteStoredEntry(ctx context.Context, sessionID, wha
 // (machineID, selfSubscribed, no port) and a registration time no earlier than this call's start on
 // this registry's clock: such a record was refreshed while the call ran, as a refresh that landed
 // would have left it. Any other record answers ErrWriteConflict, a record stamped before the call
-// among them, since nothing refreshed it: writes that keep a record's time (SetRepositoryGap) can
+// among them, since nothing refreshed it. Writes that keep a record's time (SetRepositoryGap) can
 // make every write lose, and a claim stamped with that older time would land already lapsed. A
 // record another listener refreshed carries that listener's clock. Where that clock runs behind
 // this one by more than the time between this call's start and that refresh, a record refreshed
@@ -1397,25 +1661,28 @@ func (r *SessionRegistry) rewriteStoredEntry(ctx context.Context, sessionID, wha
 // stood before the refresh takes it from here rather than reading the record again: cmd/listener's
 // roleSetHandler takes the claimant's registered client instance id from it.
 //
-// It answers updatedAt too, the registration time (SessionEntry.UpdatedAt, Unix milliseconds) the
-// session's record carries once it returns: the one the pass whose write landed stamped, or, where
-// every write was lost, the one the record the last read found already carrying the change
-// carries; and 0 with an error. cmd/listener's roleSetHandler stamps the claim it writes next at
-// that time (store.RoleClaimRequest.RegisteredAt says why).
-func (r *SessionRegistry) PutClearingGap(ctx context.Context, sessionID, machineID string, selfSubscribed bool, projects []string) (prior SessionEntry, own bool, updatedAt int64, err error) {
+// It answers registration too, the registration the session's record carries once it returns
+// (ClaimRegistration): the admission token the record kept, none for a record written bare, and the
+// registration time (SessionEntry.UpdatedAt, Unix milliseconds) the pass whose write landed stamped,
+// or, where every write was lost, those the record the last read found already carrying the change
+// carries; and the zero registration with an error. cmd/listener's roleSetHandler stamps the claim
+// it writes next at that time (store.RoleClaimRequest.RegisteredAt says why), and fences the
+// claim's credential and scope writes to the registration (ClaimCredentialWithin,
+// KnownSessions.RecordClaimScopeWithin).
+func (r *SessionRegistry) PutClearingGap(ctx context.Context, sessionID, machineID string, selfSubscribed bool) (prior SessionEntry, own bool, registration ClaimRegistration, err error) {
 	if machineID == "" {
-		return SessionEntry{}, false, 0, fmt.Errorf("write session %s to the bucket: %w: the entry names no machine", sessionID, ErrEntryUnbound)
+		return SessionEntry{}, false, ClaimRegistration{}, fmt.Errorf("write session %s to the bucket: %w: the entry names no machine", sessionID, ErrEntryUnbound)
 	}
 	kv, epoch := r.watcher.Handle()
 	started := r.now().UnixMilli()
 	for range entryWriteLosses {
 		stored, revision, found, err := r.readForClear(ctx, kv, sessionID)
 		if err != nil {
-			return SessionEntry{}, false, 0, fmt.Errorf("read session %s from the bucket's stream leader before writing it: %w", sessionID, err)
+			return SessionEntry{}, false, ClaimRegistration{}, fmt.Errorf("read session %s from the bucket's stream leader before writing it: %w", sessionID, err)
 		}
 		// Every record but the two the switch keeps - none at all, a marker, one the server wrote -
-		// is written bare: the machine, the self-subscription, the claim token's projects and the
-		// time stamped below, and no delivery set. Until the session's next heartbeat
+		// is written bare: the machine, the self-subscription and the time stamped below, and no
+		// credential and no delivery set. Until the session's next heartbeat
 		// (contracts.SessionHeartbeat, 90 s) registers it again, its relay stops (cmd/listener's
 		// sessionRelays.wanted relays only a record on consumer delivery), and a message sent to it
 		// stays on its consumer - or, where a reap took that consumer, in the stream for the one the
@@ -1423,33 +1690,93 @@ func (r *SessionRegistry) PutClearingGap(ctx context.Context, sessionID, machine
 		// relay delivers the message then (cmd/listener's
 		// TestARoleClaimOverAMissingRecordHoldsAMessageUntilTheHeartbeat).
 		own = found && stored.SessionID == sessionID
-		entry := SessionEntry{MachineID: machineID, SelfSubscribed: selfSubscribed, Projects: projects}
+		entry := SessionEntry{MachineID: machineID, SelfSubscribed: selfSubscribed}
 		switch {
 		case own:
 			entry = stored
 			entry.MachineID, entry.SelfSubscribed, entry.Port = machineID, selfSubscribed, 0
 		case found && stored.SessionID == "":
 			entry = stored
-			entry.MachineID, entry.SelfSubscribed, entry.Projects, entry.Port, entry.unknown = machineID, selfSubscribed, projects, 0, nil
+			entry.MachineID, entry.SelfSubscribed, entry.Port, entry.unknown = machineID, selfSubscribed, 0, nil
+			entry.Projects, entry.BrokerToken, entry.CredentialAt = nil, false, 0
 		}
 		entry.SessionID = sessionID
+		recorded := own && entry.CredentialRecorded()
 		entry.UpdatedAt = r.now().UnixMilli()
-		_, lost, err := r.writeEntryAt(ctx, kv, epoch, sessionID, entry, stored.UpdatedAt, stored.WrittenAt, revision)
+		if recorded {
+			entry.CredentialAt = entry.UpdatedAt
+		}
+		_, lost, err := r.writeEntryAt(ctx, kv, epoch, sessionID, entry, stored.UpdatedAt, stored.WrittenAt, revision, nil)
 		if err != nil {
-			return SessionEntry{}, false, 0, fmt.Errorf("write session %s to the bucket: %w", sessionID, err)
+			return SessionEntry{}, false, ClaimRegistration{}, fmt.Errorf("write session %s to the bucket: %w", sessionID, err)
 		}
 		if !lost {
 			if !own {
-				return SessionEntry{}, false, entry.UpdatedAt, nil
+				return SessionEntry{}, false, claimRegistrationOf(entry), nil
 			}
-			return stored, true, entry.UpdatedAt, nil
+			return stored, true, claimRegistrationOf(entry), nil
 		}
 	}
 	if stored, _, found, err := r.readForClear(ctx, kv, sessionID); err == nil && found && stored.SessionID == sessionID &&
 		stored.MachineID == machineID && stored.SelfSubscribed == selfSubscribed && stored.Port == 0 && stored.UpdatedAt >= started {
-		return stored, true, stored.UpdatedAt, nil
+		return stored, true, claimRegistrationOf(stored), nil
 	}
-	return SessionEntry{}, false, 0, fmt.Errorf("%w: session %s", ErrWriteConflict, sessionID)
+	return SessionEntry{}, false, ClaimRegistration{}, fmt.Errorf("%w: session %s", ErrWriteConflict, sessionID)
+}
+
+// ClaimRegistration is the registration a role claim's refresh left on the session's live entry
+// (PutClearingGap), which the claim's later writes are fenced to: the admission token of the
+// registration it refreshed (SessionEntry.AdmissionToken), which only a registration's admission
+// changes and every refresh, renewal and gap mark keeps, none for an entry the refresh wrote bare,
+// and the registration time the refresh stamped (SessionEntry.UpdatedAt).
+type ClaimRegistration struct {
+	AdmissionToken string
+	UpdatedAt      int64
+}
+
+// claimRegistrationOf is the registration entry, a write's of the session's entry, names.
+func claimRegistrationOf(entry SessionEntry) ClaimRegistration {
+	return ClaimRegistration{AdmissionToken: entry.AdmissionToken, UpdatedAt: entry.UpdatedAt}
+}
+
+// Holds reports whether entry is still the registration c names: its admission token is c's, so no
+// registration was admitted since, whatever millisecond it was stamped in, and its registration
+// time is c's, so no other refresh stamped it since.
+func (c ClaimRegistration) Holds(entry SessionEntry) bool {
+	return entry.AdmissionToken == c.AdmissionToken && entry.UpdatedAt == c.UpdatedAt
+}
+
+// ClaimCredentialWithin records the credential of a role claim that landed on sessionID's entry:
+// projects, the projects the claim's token listed, and brokerToken, whether it was a broker token,
+// recorded at the entry's registration time (CredentialAt), so every reader holds the session to
+// the token that last claimed with it, the relay's private rule among them. cmd/listener's
+// roleSetHandler calls it once a claim is taken or granted, never for a refused one, and only where
+// the claim's credential is the session's: a broker token's, and any claim's over an entry the
+// refresh wrote with none recorded (PutClearingGap); a claim with no broker token over the
+// session's own registration keeps that registration's credential.
+//
+// It is fenced to the registration the claim's refresh left (registration, PutClearingGap's
+// answer): it reads the entry from the stream leader and writes at that revision
+// (rewriteStoredEntry) only while the entry still holds that registration (ClaimRegistration.Holds).
+// A registration admitted since carries an admission token of its own, so it is never mistaken for
+// the claim's, even when it was stamped in the very millisecond of the refresh: a broker
+// registration over the bare entry a service claim's refresh wrote, and a narrower registration
+// after a broader claim's refresh, keep their own credential. A write that loses to another write
+// reads the entry again and judges it again, so it is never put over a newer registration either.
+// Writes that keep the admission token and the registration time, the gap mark's, leave the fence
+// standing. An entry the bucket holds no writer's record for writes nothing and is no error, and a
+// write every pass of which lost is ErrWriteConflict.
+func (r *SessionRegistry) ClaimCredentialWithin(ctx context.Context, sessionID string, registration ClaimRegistration, projects []string, brokerToken bool) error {
+	return r.rewriteStoredEntry(ctx, sessionID, "record the claim's credential", nil, func(entry *SessionEntry) bool {
+		if !registration.Holds(*entry) {
+			return false
+		}
+		if entry.CredentialRecorded() && entry.BrokerToken == brokerToken && slices.Equal(entry.Projects, projects) {
+			return false
+		}
+		entry.Projects, entry.BrokerToken, entry.CredentialAt = projects, brokerToken, entry.UpdatedAt
+		return true
+	}, nil)
 }
 
 // readEntryFromLeader reads sessionID's newest message from the bucket's stream leader through kv
@@ -1497,8 +1824,9 @@ func (r *SessionRegistry) readForClear(ctx context.Context, kv bus.KeyValue, ses
 // the session answers. An entry that already carries mark is left as it is. An entry the bucket
 // does not hold is the error, matching nats.ErrKeyNotFound: no mark is then stored where a move
 // or a restart finds it, so its caller does not take the mark as kept (cmd/listener's
-// noteRepositoryGap gives its event back).
-func (r *SessionRegistry) SetRepositoryGap(ctx context.Context, sessionID, mark string) error {
+// noteRepositoryGap gives its event back). sent is the series the caller counts each write attempt
+// on, nil for none (rewriteStoredEntry).
+func (r *SessionRegistry) SetRepositoryGap(ctx context.Context, sessionID, mark string, sent bus.Sent) error {
 	missing := fmt.Errorf("mark session %s's repository gap: the bucket holds no entry of it: %w", sessionID, nats.ErrKeyNotFound)
 	return r.rewriteStoredEntry(ctx, sessionID, "mark its repository gap", missing, func(entry *SessionEntry) bool {
 		if entry.RepositoryGap == mark {
@@ -1506,38 +1834,46 @@ func (r *SessionRegistry) SetRepositoryGap(ctx context.Context, sessionID, mark 
 		}
 		entry.RepositoryGap = mark
 		return true
-	})
+	}, sent)
 }
 
 // ClearRepositoryGap clears sessionID's RepositoryGap while it is mark, the mark a frame carried,
 // as SetRepositoryGap writes it. Any other mark is left as it is: a relay of the session set it
 // since, for an event withheld later (each withheld event's mark is a new id), and a later frame
-// clears it. An entry the bucket does not hold carries no mark to clear, and is no error.
-func (r *SessionRegistry) ClearRepositoryGap(ctx context.Context, sessionID, mark string) error {
+// clears it. An entry the bucket does not hold carries no mark to clear, and is no error. sent is
+// the series the caller counts each write attempt on, nil for none (rewriteStoredEntry).
+func (r *SessionRegistry) ClearRepositoryGap(ctx context.Context, sessionID, mark string, sent bus.Sent) error {
 	return r.rewriteStoredEntry(ctx, sessionID, "clear its repository gap", nil, func(entry *SessionEntry) bool {
 		if entry.RepositoryGap != mark {
 			return false
 		}
 		entry.RepositoryGap = ""
 		return true
-	})
+	}, sent)
 }
 
 // RenewWithin writes sessionID's entry back as the bucket holds it, stamped now, while owns says
 // the stored entry is the caller's to renew (rewriteStoredEntry): a registration another listener
 // wrote between the read and the write is never overwritten with what was read, and owns is asked
 // again of the entry read again. Every other field is kept as read, the gap mark and the keys this
-// build does not know among them. An entry the bucket does not hold, and one owns refuses, are
+// build does not know among them, and so is the credential the entry recorded: CredentialAt moves
+// with UpdatedAt where it stood there (SessionEntry.CredentialRecorded), since a renewal registers
+// no new token. An entry the bucket does not hold, and one owns refuses, are
 // left as they are, and neither is an error. cmd/listener's edge listener renews a session so
-// through a repository outage that refuses its heartbeats.
-func (r *SessionRegistry) RenewWithin(ctx context.Context, sessionID string, owns func(SessionEntry) bool) error {
+// through a repository outage that refuses its heartbeats. sent is the series the caller counts
+// each write attempt on, nil for none (rewriteStoredEntry).
+func (r *SessionRegistry) RenewWithin(ctx context.Context, sessionID string, owns func(SessionEntry) bool, sent bus.Sent) error {
 	return r.rewriteStoredEntry(ctx, sessionID, "renew it", nil, func(entry *SessionEntry) bool {
 		if !owns(*entry) {
 			return false
 		}
+		recorded := entry.CredentialRecorded()
 		entry.UpdatedAt = r.now().UnixMilli()
+		if recorded {
+			entry.CredentialAt = entry.UpdatedAt
+		}
 		return true
-	})
+	}, sent)
 }
 
 // Get returns the entry sessionID's cached record carries, or nats.ErrKeyNotFound when the cache
@@ -1781,12 +2117,12 @@ type ListEntry struct {
 	State State `json:"state"`
 }
 
-// ListOption selects which states List and ListByIDs answer for. It is an option rather than an
-// argument so that List() stays the live-only listing every caller already writes, and only the
-// caller that wants more names what it wants.
+// ListOption selects which states List and ListByIDs answer for, and the moment they and LiveCount
+// judge each row at. It is an option rather than an argument so that List() stays the live-only
+// listing every caller already writes, and only the caller that wants more names what it wants.
 type ListOption func(*listOpts)
 
-type listOpts struct{ unresponsive bool }
+type listOpts struct{ unresponsive, atStaleEpisodeStart bool }
 
 // IncludeUnresponsive adds the unresponsive rows to the live ones List and ListByIDs answer with,
 // for a caller that must show, or route to, a session that has stopped answering but is not gone.
@@ -1794,12 +2130,23 @@ func IncludeUnresponsive() ListOption {
 	return func(o *listOpts) { o.unresponsive = true }
 }
 
+// AtStaleEpisodeStart judges each row at the moment judgedAtLocked names instead of the current
+// time: while the copy is served without following its bucket, the moment it stopped following. The
+// copy cannot see the heartbeats that renewed a session after that moment, so a listing that shows
+// the sessions answering keeps listing a session that read live then, until a read completes or the
+// copy passes its stale bound. Its cost is that a session that ended after that moment is listed
+// live too. A caller that acts on a session being live or gone now passes no such option, and
+// neither do Lookup, Get and LastSeen, which always judge at the current time.
+func AtStaleEpisodeStart() ListOption {
+	return func(o *listOpts) { o.atStaleEpisodeStart = true }
+}
+
 // List returns the sessions the in-memory cache holds that are live, each with its state and its
-// last registration, and with IncludeUnresponsive the unresponsive ones as well. A row is judged
-// by its own last registration (StateOf), never by its presence here: a row the copy kept through
-// a re-read is judged again, so a listener refilling its cache no longer leaves a working session
-// out, and a stale copy no longer holds a session live. A gone row is never listed; the expiry
-// timer and the session reaper are what remove it.
+// last registration, and with IncludeUnresponsive the unresponsive ones as well. A row is judged by
+// its own last registration (StateOf), never by its presence here: a row the copy kept through a
+// re-read is judged again. It is judged at the current time, or with AtStaleEpisodeStart at the
+// moment that option names. A gone row is never listed; the expiry timer and the session reaper are
+// what remove it.
 //
 // It takes only the shared lock and changes nothing. Cache-only: no JetStream round-trips, so it
 // can't hang on a slow KV leader the way the old Keys()+per-key Get() loop did. It never refuses:
@@ -1808,9 +2155,10 @@ func (r *SessionRegistry) List(include ...ListOption) ([]ListEntry, error) {
 	opts := listOptions(include)
 	now := r.now()
 	r.mu.RLock()
+	at := r.judgedForLocked(opts, now)
 	entries := make([]ListEntry, 0, r.cache.Len())
 	for key, cs := range r.cache.All() {
-		state := r.stateOf(cs.entry, now)
+		state := r.stateOf(cs.entry, at)
 		if !opts.includes(state) {
 			continue
 		}
@@ -1822,19 +2170,21 @@ func (r *SessionRegistry) List(include ...ListOption) ([]ListEntry, error) {
 }
 
 // ListByIDs returns the cached registrations of the given distinct ids, sorted by SessionID.
-// It looks up only those keys, leaving out missing and gone sessions. Like List, it uses the
-// shared lock, makes no bus read, and includes unresponsive sessions only when asked.
+// It looks up only those keys, leaving out missing and gone sessions. Like List, it judges each
+// row at the current time or at the moment AtStaleEpisodeStart names, uses the shared lock, makes
+// no bus read, and includes unresponsive sessions only when asked.
 func (r *SessionRegistry) ListByIDs(ids []string, include ...ListOption) ([]ListEntry, error) {
 	opts := listOptions(include)
 	now := r.now()
 	entries := make([]ListEntry, 0, len(ids))
 	r.mu.RLock()
+	at := r.judgedForLocked(opts, now)
 	for _, id := range ids {
 		cs, ok := r.cache.Get(id)
 		if !ok {
 			continue
 		}
-		state := r.stateOf(cs.entry, now)
+		state := r.stateOf(cs.entry, at)
 		if !opts.includes(state) {
 			continue
 		}
@@ -1845,7 +2195,18 @@ func (r *SessionRegistry) ListByIDs(ids []string, include ...ListOption) ([]List
 	return entries, nil
 }
 
-// listOptions applies the caller's state options to the live-only default.
+// judgedForLocked is the moment List, ListByIDs and LiveCount judge every row at under opts:
+// judgedAtLocked's with AtStaleEpisodeStart, now otherwise. Each picks it once, under the same lock
+// as its rows, so one answer never judges two rows at two moments (the watcher's episode can end
+// between two reads of it). Callers hold r.mu.
+func (r *SessionRegistry) judgedForLocked(opts listOpts, now time.Time) time.Time {
+	if opts.atStaleEpisodeStart {
+		return r.judgedAtLocked(now)
+	}
+	return now
+}
+
+// listOptions applies the caller's options to the default: live rows only, judged at now.
 func listOptions(include []ListOption) listOpts {
 	var opts listOpts
 	for _, option := range include {

@@ -1,7 +1,7 @@
 {
   "issue": "LEGION",
   "notice": {
-    "key": "legion-outbox:1",
+    "key": "legion-outbox:1:1796011200000000",
     "kind": "tick",
     "class": "wake",
     "origin": "daemon",

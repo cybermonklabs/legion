@@ -1,7 +1,7 @@
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
-from hashlib import file_digest
+from hashlib import file_digest, sha256
 import json
 import os
 from pathlib import Path
@@ -11,7 +11,7 @@ import subprocess
 import sys
 from urllib.parse import urlsplit
 
-from classify import classify_all, jev_key, questions_for, replay_jev, solve_requests
+from classify import classify_all, jev_key, questions_for, replay_probabilities, solve_file
 from episodes import build_episodes
 from kinds import OUTSIDE_CODEBOOK, Codebook, Kind, closed_read, episode_state, freeze_codebook
 from labels import read_labels, review_effects
@@ -23,8 +23,36 @@ AUDIT_SIZE = 100
 AUDIT_SEED = 60417
 PHASES = ('full', 'prepare', 'jev', 'finish')
 CASE_LINK = re.compile(r'\[episode\]\(([^()\s]+)\)')
-CLASSIFIERS = {'jev': 'Jev', 'gateway-opus': 'Claude Opus 5.5 (gateway fallback; model-estimated probabilities)'}
+CLASSIFIERS = {
+    'jev': 'Jev',
+    'gateway-opus': 'Claude Opus 5.5 (gateway fallback; model-estimated probabilities)',
+    'staged-opus': 'Claude Opus 5.5 (staged model-estimated probabilities)',
+}
 NOT_A_KIND = {'no_failure', OUTSIDE_CODEBOOK}
+FROZEN_CLASSIFIER = 'frozen-opus'
+
+
+def _named_predictions(result):
+    proposed = {label['kind'] for label in result['labels']} - NOT_A_KIND
+    fields = {'named_predictions', 'unresolved_kinds', 'missing_citations'}
+    if not fields & result.keys():
+        return proposed
+    if not fields <= result.keys():
+        raise ValueError('incomplete frozen decision fields')
+    frozen = set(result['named_predictions'])
+    unresolved = set(result['unresolved_kinds'])
+    missing = set(result['missing_citations'])
+    if (frozen & (NOT_A_KIND | unresolved) or proposed & missing or frozen != proposed | missing
+            or (frozen and any(label['kind'] in NOT_A_KIND for label in result['labels']))):
+        raise ValueError('the labels and missing citations do not match the frozen decisions')
+    return frozen
+
+
+def _counted_kinds(result, reviews):
+    # A kind whose proposal the counted reviewer dismissed leaves the counts. A named prediction
+    # with no cited proposal has no case to review, so it stays.
+    dismissed = {label['kind'] for label in result['labels'] if reviews is not None and reviews.dismisses(label)}
+    return _named_predictions(result) - dismissed
 
 
 def episode_index(out_dir):
@@ -58,14 +86,14 @@ def _rows(episodes, results, start, end, reviews=None):
         if result['status'] != 'classified' or result['episode_id'] not in in_window:
             continue
         episode = in_window[result['episode_id']]
-        for label in result['labels']:
-            if label['kind'] not in NOT_A_KIND and (reviews is None or not reviews.dismisses(label)):
-                by_kind[label['kind']].append(episode)
+        for name in _counted_kinds(result, reviews):
+            by_kind[name].append(episode)
     return by_kind
 
 
 def _audit(results, audit):
-    pipeline = {r['episode_id']: {label['kind'] for label in r['labels']} - {'no_failure'}
+    pipeline = {r['episode_id']: _named_predictions(r) | {label['kind'] for label in r['labels']
+                                                        if label['kind'] == OUTSIDE_CODEBOOK}
                 for r in results if r['status'] == 'classified'}
     cases = [row for row in audit if row['status'] == 'read' and row['episode_id'] in pipeline]
     per_kind = defaultdict(Counter)
@@ -114,13 +142,22 @@ def render_report(out_dir, book, metadata, exclusions, audit, passages=None, *, 
             f'Owner messages: {len(in_window)}. Classified: {sum(r["status"] == "classified" for r in results)}.',
             'Counts describe the messages read in this window, not a causal comparison.',
             'For each kind, a broadcast sent to several sessions counts as one correction.',
-            f'Eligible for independent reading: {sum(e["status"] == "linked" and e["id"] in in_window for e in episodes)} linked messages.']
+            f'Eligible for independent reading: {sum(e["status"] == "linked" and e["id"] in in_window for e in episodes)} linked messages.',
+            '',
+            '## Exclusions and gaps', '', '| Reason | Count |', '| --- | ---: |']
     if 'classifier' in metadata:
-        text.insert(6, f'Classifier: {CLASSIFIERS[metadata["classifier"]]}.')
+        classifier = metadata['classifier']
+        description = ('Claude Opus 5.5 with focused Fable adjudication of undecided cells'
+                       if classifier == FROZEN_CLASSIFIER else CLASSIFIERS[classifier])
+        text.insert(6, f'Classifier: {description}.')
+        if classifier == FROZEN_CLASSIFIER:
+            text.insert(text.index('## Exclusions and gaps') - 1,
+                        'Counts preserve the frozen rule’s named predictions even when a citation is unavailable. '
+                        'Unresolved cells do not emit a positive label.')
     if reviews and reviews.dismissed:
-        text.append(f'Authenticated page reviews rejected {len(reviews.dismissed)} proposed labels. '
+        text.insert(text.index('## Exclusions and gaps') - 1,
+                    f'Authenticated page reviews rejected {len(reviews.dismissed)} proposed labels. '
                     'The counts exclude them; the independent reading compares the original classifier.')
-    text += ['', '## Exclusions and gaps', '', '| Reason | Count |', '| --- | ---: |']
     if any('before_window' in episode for episode in episodes):
         text.insert(text.index('## Exclusions and gaps') - 1,
                     _before_context_count(e for e in episodes if e['id'] in in_window))
@@ -213,9 +250,8 @@ def verify_report(text, out_dir, start, end, *, link_base='', reviews=None):
         e = episodes[result['episode_id']]
         if result['status'] == 'classified' and e['status'] == 'linked' and e['id'] in in_window:
             classified += 1
-            for label in result['labels']:
-                if label['kind'] not in NOT_A_KIND and (reviews is None or not reviews.dismisses(label)):
-                    expected[label['kind']][e['id']] = e['session_id']
+            for name in _counted_kinds(result, reviews):
+                expected[name][e['id']] = e['session_id']
     lines = text.splitlines()
     if [line for line in lines if line.startswith('Owner messages:')] != [
         f'Owner messages: {len(in_window)}. Classified: {classified}.',
@@ -281,7 +317,9 @@ def configure(parser):
                         help='Resume model discovery in the same private prepared output directory')
     parser.add_argument('--workers', type=int, default=4)
     parser.add_argument('--classifier', choices=tuple(CLASSIFIERS), default='jev',
-                        help='Use Jev or, when unavailable, gateway Claude Opus 5.5')
+                        help='Use Jev, live gateway Opus 5.5, or staged Opus 5.5 results')
+    parser.add_argument('--comparison-results', type=Path,
+                        help='Probability vectors from the other staged classifier; the reader decides disagreements')
     parser.add_argument('--page-labels', default=os.environ.get('ANALYSIS_PAGE_LABELS'))
     parser.add_argument('--counted-identity', default=os.environ.get('ANALYSIS_LABEL_IDENTITY'))
     parser.add_argument('--passages', type=Path, help='Optional supporting passage evidence by kind')
@@ -378,7 +416,31 @@ def _prepare(args, output, gateway, third):
     write_json(output / 'run-inputs.json', inputs, replace=True)
 
 
-def _finish(args, output, reader, third_version, audit_version, auditor, jev):
+def _staged_comparison(path, model):
+    rows = list(read_rows(path))
+    compare = replay_probabilities(rows, model)
+    digest = sha256()
+    for row in sorted(rows, key=lambda record: record['key']):
+        if row.get('context_limit'):
+            outcome = {'context_limit': True}
+        elif 'unread_reason' in row:
+            outcome = {'unread_reason': row['unread_reason']}
+        elif 'error' in row:
+            outcome = {'error': row['error']}
+        else:
+            outcome = {'probabilities': row['probabilities']}
+        digest.update(json.dumps([row['key'], outcome], sort_keys=True, separators=(',', ':')).encode())
+        digest.update(b'\n')
+    return compare, digest.hexdigest()
+
+
+def _classifier_unread_counts(results):
+    reasons = Counter(r['error'] for r in results if r['status'] == 'classifier_unread')
+    return {'classifier_unread_malformed_response': reasons['malformed_response'],
+            'classifier_unread_model_refusal': reasons['model refusal']}
+
+
+def _finish(args, output, reader, third_version, audit_version, auditor, jev, compare=None, comparison=None):
     records = list(episode_index(output).values())
     data = json.loads((output / 'codebook.json').read_text())
     book = Codebook(data['version'], tuple(Kind(**kind) for kind in data['kinds']))
@@ -387,6 +449,8 @@ def _finish(args, output, reader, third_version, audit_version, auditor, jev):
         raise SourceError('staged run does not match the requested data window')
     classifier_path = output / 'classifier.json'
     classifier_config = {'classifier': args.classifier, 'adjudicator': os.environ['ANALYSIS_ADJUDICATOR_MODEL']}
+    if comparison:
+        classifier_config.update(comparison)
     if classifier_path.exists():
         if json.loads(classifier_path.read_text()) != classifier_config:
             raise SourceError('cannot resume a diagnosis using another classifier or adjudicator')
@@ -394,11 +458,13 @@ def _finish(args, output, reader, third_version, audit_version, auditor, jev):
         if (output / 'labels.jsonl').exists():
             raise SourceError('cannot resume a diagnosis without saved classifier provenance')
         write_json(classifier_path, classifier_config)
-    results = classify_all(records, book, jev, reader, output, args.workers)
+    results = classify_all(records, book, jev, reader, output, args.workers, compare=compare)
     calls_path = output / 'model-calls.jsonl'
     audit_purpose = 'independent held-out audit'
     built_models = {r['served_model'] for r in read_rows(calls_path) if r['purpose'] != audit_purpose}
     built_models.update(r['classifier_model'] for r in results if r['status'] == 'classified')
+    if comparison:
+        built_models.add(comparison['comparison_model'])
     held_out = set(json.loads((output / 'held-out.json').read_text()))
     audit_path = output / 'audit.jsonl'
     audit_route = os.environ['ANALYSIS_AUDIT_MODEL']
@@ -443,6 +509,8 @@ def _finish(args, output, reader, third_version, audit_version, auditor, jev):
                   'page_labels_owner_stale_or_missing': reviews.stale,
                   'page_labels_owner': len(reviews.accepted),
                   'classification_unknown': sum(r['status'] == 'classification_unknown' for r in results),
+                  'classifier_yes_disputed_by_reader': sum(len(r.get('disputed', ())) for r in results),
+                  **_classifier_unread_counts(results),
                   'episode_model_context_limit': sum(r['status'] == 'episode_model_context_limit' for r in results),
                   'audit_unknown': AUDIT_SIZE - _audit(results, checks)[1]}
     inputs['wall_seconds'] = (datetime.now(timezone.utc) - instant(inputs['started_at'])).total_seconds()
@@ -496,12 +564,14 @@ def _run(args):
         raise ValueError('--resume-prepare requires --phase prepare')
     if args.phase == 'jev' and args.classifier != 'jev':
         raise ValueError('--phase jev requires --classifier jev')
+    if args.classifier == 'staged-opus' and args.phase != 'finish':
+        raise ValueError('--classifier staged-opus requires --phase finish')
+    if args.comparison_results and (args.phase != 'finish' or args.classifier == 'gateway-opus'):
+        raise ValueError('--comparison-results requires a staged classifier in --phase finish')
     if args.phase == 'jev':
-        requests = read_rows(output / 'jev-requests.jsonl')
         jev = typesafe_jev(output / 'jev-calls.jsonl')
         path = output / 'jev-results.jsonl'
-        prior = {r['key']: r for r in read_rows(path) if 'error' not in r} if path.exists() else {}
-        write_rows(path, solve_requests(requests, jev, args.workers, prior), replace=path.exists())
+        solve_file(output / 'jev-requests.jsonl', path, jev, args.workers)
         errors = sum('error' in r for r in read_rows(path))
         if errors:
             raise SourceError(f'{errors} Jev requests are UNKNOWN; repeat this phase to retry them')
@@ -520,11 +590,17 @@ def _run(args):
     if args.phase == 'prepare':
         return 0
     audit_version, auditor = _model(gateway, 'ANALYSIS_AUDIT_MODEL')
-    if audit_version in {OPUS, SOL, third_version}:
+    compare_model = (OPUS if args.classifier == 'jev' else JEV) if args.comparison_results else None
+    if audit_version in {OPUS, SOL, third_version, compare_model}:
         raise ValueError('the audit reader must not have built the labels')
+    compare = comparison = None
+    if args.comparison_results:
+        compare, comparison_sha256 = _staged_comparison(args.comparison_results, compare_model)
+        comparison = {'comparison_sha256': comparison_sha256, 'comparison_model': compare_model}
     if args.classifier == 'gateway-opus':
         jev = gateway_opus_classifier(gateway)
     elif args.phase == 'finish':
-        jev = replay_jev(read_rows(output / 'jev-results.jsonl'), JEV)
-    _finish(args, output, third, third_version, audit_version, auditor, jev)
+        filename, model = ('opus-results.jsonl', OPUS) if args.classifier == 'staged-opus' else ('jev-results.jsonl', JEV)
+        jev = replay_probabilities(read_rows(output / filename), model)
+    _finish(args, output, third, third_version, audit_version, auditor, jev, compare=compare, comparison=comparison)
     return 0

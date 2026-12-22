@@ -173,6 +173,11 @@ func appendStoredTree(trees []ModeTree, text string, mode pmdoc.DisplayMode) []M
 // waiting at a key holds only lower ones, and the store it waits for, already past that key, waits
 // only at higher ones, so neither waits on the other in a cycle
 // (TestOverlappingStoresInOppositeOrdersBothLand).
+//
+// text_trees is partitioned by version, and a row no partition covers is refused, so the insert
+// runs through store.InsertTextTrees, which makes the version's partition before the pool's first
+// store at it - in production the boot has made it, so that is one catalog read per database - and
+// makes it again and inserts once more where retention dropped it since.
 func (t Table) StoreModeTrees(ctx context.Context, trees []ModeTree) error {
 	if t.pool == nil {
 		return errNoPool
@@ -197,17 +202,56 @@ func (t Table) StoreModeTrees(ctx context.Context, trees []ModeTree) error {
 	if len(sums) == 0 {
 		return nil
 	}
-	if _, err := t.pool.Exec(ctx, `
-		insert into text_trees (sum, mode, version, tree)
-		select stored.sum, stored.mode, $1, stored.tree
-		from unnest($2::bytea[], $3::smallint[], $4::bytea[]) as stored (sum, mode, tree)
-		order by stored.sum, stored.mode
-		on conflict do nothing
-	`, pmdoc.DisplayTreeVersionNow(), sums, modes, encoded); err != nil {
+	version := pmdoc.DisplayTreeVersionNow()
+	if err := store.InsertTextTrees(ctx, t.pool, version, func(ctx context.Context) error {
+		return t.storeTrees(ctx, version, sums, modes, encoded)
+	}); err != nil {
 		return fmt.Errorf("store %d display trees: %w", len(sums), err)
 	}
 	return nil
 }
+
+// storeTrees runs storeTreesQuery on t's pool: the one statement StoreModeTrees stores trees with,
+// a named method so keyedwrite's Allowed list names the write itself.
+func (t Table) storeTrees(ctx context.Context, version int, sums [][]byte, modes []int16, encoded [][]byte) error {
+	_, err := t.pool.Exec(ctx, storeTreesQuery, version, sums, modes, encoded)
+	return err
+}
+
+// storeTreesQuery inserts the trees $2, $3 and $4 hold at version $1, in the order of their keys,
+// keeping a row already stored. The version is bound, as ReadStatement's is: an INSERT ... ON
+// CONFLICT DO NOTHING locks only the partition it routes to, whether the version is bound or
+// written out.
+const storeTreesQuery = `
+	insert into text_trees (sum, mode, version, tree)
+	select stored.sum, stored.mode, $1, stored.tree
+	from unnest($2::bytea[], $3::smallint[], $4::bytea[]) as stored (sum, mode, tree)
+	order by stored.sum, stored.mode
+	on conflict do nothing`
+
+// ReadStatement reads the trees of the keys $2 and $3 name at version $1. ReadKeys sends it,
+// and the Inbox splices it in over the texts of its page. The version is bound, not written out:
+// text_trees is partitioned by version (store.EnsureTextTreePartition), and a generic plan of
+// this statement, cached by a pooled connection, locks every attached partition and prunes to
+// $1's at run time. Once a retention's detach of a partition has taken its first step, the same
+// cached plan locks only the attached partitions, so no read waits on the partition being dropped
+// (TestAGenericReadLocksOnlyAttachedPartitionsOnceADetachsFirstStepCommits).
+//
+// OFFSET 0 keeps the scalar-array scan separate from the exact pair match, so PostgreSQL can use a
+// bitmap scan rather than probing the table once per requested key.
+const ReadStatement = `
+	select candidate.sum, candidate.mode, candidate.tree
+	from (
+		select sum, mode, tree
+		from text_trees
+		where version = $1 and mode = any($3::smallint[]) and sum = any($2::bytea[])
+		offset 0
+	) as candidate
+	where exists (
+		select 1
+		from unnest($2::bytea[], $3::smallint[]) as requested (sum, mode)
+		where requested.sum = candidate.sum and requested.mode = candidate.mode
+	)`
 
 // ReadKeys reads the stored trees for the exact keys in one statement. It looks up each
 // distinct (sum, mode) pair at the current display parser version. A key with no matching
@@ -236,22 +280,7 @@ func (t Table) ReadKeys(ctx context.Context, keys []Key) (map[Key]json.RawMessag
 		sums = append(sums, key.Sum[:])
 		modes = append(modes, mode)
 	}
-	// OFFSET 0 keeps the scalar-array scan separate from the exact pair match, so PostgreSQL
-	// can use a bitmap scan rather than probing the table once per requested key.
-	rows, err := t.pool.Query(ctx, `
-		select candidate.sum, candidate.mode, candidate.tree
-		from (
-			select sum, mode, tree
-			from text_trees
-			where version = $1 and mode = any($3::smallint[]) and sum = any($2::bytea[])
-			offset 0
-		) as candidate
-		where exists (
-			select 1
-			from unnest($2::bytea[], $3::smallint[]) as requested (sum, mode)
-			where requested.sum = candidate.sum and requested.mode = candidate.mode
-		)
-	`, pmdoc.DisplayTreeVersionNow(), sums, modes)
+	rows, err := t.pool.Query(ctx, ReadStatement, pmdoc.DisplayTreeVersionNow(), sums, modes)
 	if err != nil {
 		return nil, fmt.Errorf("read %d display trees: %w", len(keys), err)
 	}

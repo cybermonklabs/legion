@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "browser_sessions.go",
         "chainverifier.go",
+        "github_event_subscriptions.go",
         "grantlog.go",
         "person_signin.go",
         "person_signin_approve.go",
@@ -76,7 +77,6 @@ go_test(
         "//packages/envoy/internal/cipher/identity/google",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/policyrev",
-        "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/cipher/store/storetest",
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/logtest",
@@ -100,6 +100,7 @@ filegroup(
     srcs = glob(["migrations/*"]),
     visibility = [
         "//.github/ci/jobs:__pkg__",
+        "//packages/envoy:__pkg__",
         "//packages/envoy/cmd/cipherd:__pkg__",
         "//packages/envoy/internal/cipher/enroll:__pkg__",
         "//packages/envoy/internal/cipher/store/storetest:__pkg__",

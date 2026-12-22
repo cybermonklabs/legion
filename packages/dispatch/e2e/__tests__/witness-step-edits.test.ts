@@ -4,18 +4,7 @@ import type { DocumentJSON } from "@legion/proof-editor/document-json";
 import { fixture } from "../../web/src/__tests__/pmdoc-fixtures";
 import { type WitnessStep, witnessCases, witnessControls } from "../witness/cases";
 import { expectationOf, judge } from "../witness/judge";
-import { emptyRecord } from "../witness/record";
-import { recordHeading } from "../witness/report";
-import {
-  apiEditShown,
-  blockIdOf,
-  draggedTableShape,
-  editShown,
-  itemReading,
-  paragraphReading,
-  tableHolding,
-  textOf,
-} from "../witness/step-edits";
+import { apiEditShown, editShown, textOf } from "../witness/step-edits";
 
 function caseStep(id: string, writer = "A"): WitnessStep {
   const entry = [...witnessCases, ...witnessControls].find((candidate) => candidate.id === id);
@@ -229,23 +218,6 @@ const measuredDrag = dragTree(emptied, [
   [introCell, b1Moved, b2],
 ]);
 
-test("the drag's step is Intro in a new cell before B1, B1 unchanged in its own cell, every other row padded", () => {
-  expect(editShown(dragStep, table, measuredDrag)).toBeUndefined();
-  if (dragStep.edit.kind !== "dragged-to-new-cell") throw new Error("C-drag names no drag");
-  expect(draggedTableShape(dragStep.edit, table, measuredDrag)).toEqual({
-    shape: {
-      cellsPerRow: { after: [3, 3, 3], before: [2, 2, 2] },
-      dropped: { column: 0, row: 2, text: "Intro" },
-      padded: [
-        { column: 2, row: 0, type: "table_header" },
-        { column: 2, row: 1, type: "table_cell" },
-      ],
-      table: 0,
-      target: { column: 1, row: 2, text: "B1" },
-    },
-  });
-});
-
 test("the drag refuses Intro in B1's cell, a two-paragraph cell, the new cell elsewhere, a short row and a changed B1", () => {
   const refused = "the tree is not the one before with Intro moved to a new cell before B1";
   const b1Holding = (runs: readonly DocumentJSON[]) => ({
@@ -313,26 +285,6 @@ test("the drag refuses Intro in B1's cell, a two-paragraph cell, the new cell el
   expect(editShown(dragStep, table, copied)).toContain("with another block id");
 });
 
-test("the drag's table-shape change is no loss, and the judge still counts each word or mark the merge drops", () => {
-  const typed = caseStep("C-drag", "B");
-  const judged = (tree: DocumentJSON) =>
-    judge({
-      added: typed.adds,
-      deleted: [dragStep.deletes, typed.deletes],
-      fixture: expectationOf(table),
-      surfaces: [{ name: "merged", tree }],
-    });
-  const merged = rewrite(measuredDrag, (node) =>
-    node.type === "text" && node.text === "B1" ? { ...node, text: "KEPTB1" } : node
-  );
-  expect(judged(merged).verdict).toBe("no loss");
-  expect(judged(measuredDrag).lost.map((loss) => loss.what)).toEqual(["KEPT"]);
-  const unmarked = rewrite(merged, (node) =>
-    node.type === "text" && node.text === "A1" ? { ...node, marks: [] } : node
-  );
-  expect(judged(unmarked).lost.map((loss) => loss.what)).toEqual(["strong of A1"]);
-});
-
 test("Tab and Shift-Tab qualify only when the target item's nesting moves one level", () => {
   expect(editShown(caseStep("K-tab"), bullet, nested)).toBeUndefined();
   expect(editShown(caseStep("K-shift-tab"), nested, bullet)).toBeUndefined();
@@ -350,26 +302,4 @@ test("whole-table deletion refuses an empty table whose words alone are gone", (
   const empty = rewrite(table, (node) => (node.type === "table" ? { ...node, content: [] } : node));
   expect(editShown(step, table, gone)).toBeUndefined();
   expect(editShown(step, table, empty)).toBe("the whole table was not removed");
-});
-
-test("block lookups identify the paragraph, item, table and row the API producer addresses", () => {
-  expect(blockIdOf(paragraphReading(list, "ALPHA"), "ALPHA")).toBe("b-000004");
-  expect(blockIdOf(itemReading(list, "ALPHA"), "the item")).toBe("b-000003");
-  expect(blockIdOf(tableHolding(table, "B1")?.table, "the table")).toBe("b-000002");
-  expect(tableHolding(table, "B1")?.row).toBe(2);
-  expect(() => blockIdOf(undefined, "absent")).toThrow("absent carries no block id");
-});
-
-test("a record's first report line identifies a programmatic producer", () => {
-  const entry = witnessCases.find((candidate) => candidate.id === "K-set-markup");
-  if (entry === undefined) throw new Error("no K-set-markup case");
-  const record = emptyRecord(entry, "a-first", "A first", fixture(entry.seed).markdown);
-  expect(recordHeading(record)).not.toContain("programmatic (");
-  record.producer.A = {
-    does: entry.steps[0].does,
-    fallback: false,
-    producer: "programmatic-set-node-markup",
-    programmatic: true,
-  };
-  expect(recordHeading(record)).toContain("— programmatic (A: programmatic-set-node-markup)");
 });

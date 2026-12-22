@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
@@ -48,7 +49,7 @@ func refusalWorkflow(pool *store.Pool, log *slog.Logger) *workflowRuntime {
 }
 
 // toldNew hands w the refusal r while the test holds the lock every fact applies under
-// (intake.SerializeFacts), and returns once the apply that call started has ended: the apply runs
+// (the project barrier, treelock), and returns once the apply that call started has ended: the apply runs
 // on a goroutine of its own (applySessionFact), so it waits on the held lock, the test lets the
 // lock go, and then takes it itself, which it is granted only once that apply's transaction has
 // ended. What the outbox holds after it is what the telling wrote.
@@ -134,7 +135,7 @@ func TestARefusedClaimWriteIsToldOnce(t *testing.T) {
 			// A controller notice is published only to a registered controller session that holds
 			// the controller's role live (the outbox's controllerHolds), as in
 			// TestAProviderErrorsNoticeReachesTheIssuesArchitectAndTheController.
-			st, err := store.Open(ctx, pool.Config().ConnString())
+			st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 			if err != nil {
 				t.Fatalf("open the store: %v", err)
 			}
@@ -312,7 +313,7 @@ func TestARealConstraintRefusalOfASuspendLeavesTheClaimAndItsProcessAsStored(t *
 	if !errors.As(err, &refusal) || refusal.Code != "23514" || refusal.ConstraintName != constraint {
 		t.Fatalf("the suspension answered %v, want the server's 23514 naming %s", err, constraint)
 	}
-	machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 
 	lines := loggedMessages(t, rig.logs.String(), supervise.RefusedWriteLine)
 	if len(lines) != 1 {
@@ -380,7 +381,7 @@ func TestARealConstraintRefusalOfASuspendLeavesTheClaimAndItsProcessAsStored(t *
 	if err := rig.handle(claim.RoleImplementer, supervise.RequestSuspend{Claim: token, By: supervise.SuspendedByOperator}); err != nil {
 		t.Fatalf("the second suspension answered %v", err)
 	}
-	machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	if held, stored := rig.held(claim.RoleImplementer), rig.stored(claim.RoleImplementer); held != supervise.StateSuspended || stored != supervise.StateSuspended {
 		t.Fatalf("after the second suspension memory reads %s and the row %s, want both suspended", held, stored)
 	}

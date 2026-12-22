@@ -37,24 +37,27 @@
 // Usage:
 //
 //	go run ./cmd/dispatch-seed --database-url <url> [--profile expert-press] [--scale <f>] [--no-migrate]
+//	go run ./cmd/dispatch-seed --plan [--profile expert-press] [--scale <f>]
+//
+// --plan prints the counts of searchable items as JSON without reading or writing a database.
 package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
 	"os/signal"
-	"regexp"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/pgdsn"
 )
@@ -79,22 +82,25 @@ const (
 	maxScale float64 = 1000
 )
 
-// run parses the command's arguments, seeds the database they name and reports what it wrote on
-// stdout. Every refusal is written to stderr and answers a non-zero status, so a caller script
-// reads the status and a person reads the reason.
+// run seeds the database the arguments name and reports what it wrote on stdout, or with --plan
+// prints what search coverage would count after such a seed. Every refusal is written to stderr
+// and answers a non-zero status, so a caller script reads the status and a person reads the
+// reason.
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	// Go's flag package quotes the argument it refuses (`invalid value "--database-url=<dsn>" for
 	// flag -scale`, `bad flag syntax: ---database-url=<dsn>`), so its own output is discarded and
-	// the refusal names the flag alone (flagRefusal).
+	// the refusal names the flag alone (pgdsn.FlagRefusal).
 	flags := flag.NewFlagSet("dispatch-seed", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	databaseURL := flags.String("database-url", "", "the Postgres URL of the database to fill (required)")
 	profile := flags.String("profile", "", "use expert-press instead of the default measurement corpus")
 	scale := flags.Float64("scale", 1, fmt.Sprintf("multiplier on the selected corpus, from %g to %g; 0.01 seeds about 200 issues in the default corpus", minScale, maxScale))
 	noMigrate := flags.Bool("no-migrate", false, "do not migrate the database or build its search indexes; use it as somebody else migrated it")
+	plan := flags.Bool("plan", false, "print searchable item counts as JSON without a database")
+	inboxReader := flags.String("inbox-reader", "", "with expert-press, give this login a heavy reader's Inbox: 150 open asks waiting on it, 600 Inbox threads (80 unread), 40 agent conversations (10 unread), 1,000 dismissed threads and 300 answered asks")
 	if err := flags.Parse(args); err != nil {
 		if !errors.Is(err, flag.ErrHelp) {
-			fmt.Fprintf(stderr, "dispatch-seed: %s; the argument is not printed, since it can be a database URL and its password\n", flagRefusal(err))
+			fmt.Fprintf(stderr, "dispatch-seed: %s; the argument is not printed, since it can be a database URL and its password\n", pgdsn.FlagRefusal(flags.Name(), err))
 		}
 		flags.SetOutput(stderr)
 		flags.PrintDefaults()
@@ -105,19 +111,19 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "dispatch-seed: %d unexpected argument(s), not printed, since one can be a database URL and its password; the command takes flags alone: give the database as --database-url\n", flags.NArg())
 		return 2
 	}
-	if strings.TrimSpace(*databaseURL) == "" {
-		fmt.Fprintln(stderr, "dispatch-seed: --database-url is required")
-		return 2
-	}
-	// Before the store reads it: the store's refusal and its parse error name DATABASE_URL, the
-	// server's setting, so a value given here is refused, or named as one the pool cannot parse
-	// (pgx's own settings and the pool_* ones the store's pool reads), by the flag that holds it.
-	if err := pgdsn.Refusal("--database-url", *databaseURL); err != nil {
+	if *plan {
+		forbidden := false
+		flags.Visit(func(f *flag.Flag) {
+			if f.Name == "database-url" || f.Name == "no-migrate" {
+				fmt.Fprintf(stderr, "dispatch-seed: --%s cannot be used with --plan\n", f.Name)
+				forbidden = true
+			}
+		})
+		if forbidden {
+			return 2
+		}
+	} else if err := pgdsn.CheckFlag("--database-url", *databaseURL); err != nil {
 		fmt.Fprintf(stderr, "dispatch-seed: %v\n", err)
-		return 2
-	}
-	if _, err := pgxpool.ParseConfig(*databaseURL); err != nil {
-		fmt.Fprintf(stderr, "dispatch-seed: %v\n", pgdsn.ConnectError("--database-url", *databaseURL, err))
 		return 2
 	}
 	// The negated comparison also refuses NaN, for which every comparison is false.
@@ -129,54 +135,31 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "dispatch-seed: --profile must be omitted or set to expert-press")
 		return 2
 	}
-	if err := Seed(ctx, Options{DatabaseURL: *databaseURL, Profile: *profile, Scale: *scale, Migrate: !*noMigrate, Out: stdout}); err != nil {
+	login := strings.TrimSpace(*inboxReader)
+	if login != "" && (*profile != expertPressProfile || strings.ContainsAny(login, " \t\n") || !strings.Contains(login, "@")) {
+		_, _ = fmt.Fprintln(stderr, "dispatch-seed: --inbox-reader takes a login such as reader@example.com, with --profile expert-press")
+		return 2
+	}
+	if *plan {
+		sizes := seedSizes(*profile, *scale)
+		sizes.inboxReader = model.CanonicalLogin(login)
+		counts, err := planSearch(ctx, sizes)
+		if err == nil {
+			err = json.NewEncoder(stdout).Encode(counts)
+		}
+		if err != nil {
+			fmt.Fprintf(stderr, "dispatch-seed: %v\n", err)
+			return 1
+		}
+		return 0
+	}
+	if err := Seed(ctx, Options{DatabaseURL: *databaseURL, Profile: *profile, Scale: *scale, Migrate: !*noMigrate,
+		InboxReader: login, Out: stdout}); err != nil {
 		fmt.Fprintf(stderr, "dispatch-seed: %v\n", err)
 		return 1
 	}
 	return 0
 }
-
-// flagRefusal is err, a parse error of Go's flag package, in words that name the flag and never
-// the argument it refused, which can be a database URL given to the wrong flag
-// (`--scale --database-url=<dsn>` gives -scale that URL as its value) or misspelt
-// (`---database-url=<dsn>`). A name is printed only in a flag name's shape (flagNameShape): a
-// misspelt flag can be the URL itself (`-postgres://<user>:<password>@…`).
-func flagRefusal(err error) string {
-	text := err.Error()
-	if strings.HasPrefix(text, "invalid value ") || strings.HasPrefix(text, "invalid boolean value ") {
-		// `invalid value "<value>" for flag -<name>: <why>`, `invalid boolean value "<value>" for -<name>: <why>`
-		at := strings.LastIndex(text, " for flag -")
-		skip := len(" for flag -")
-		if at < 0 {
-			at, skip = strings.LastIndex(text, " for -"), len(" for -")
-		}
-		if at >= 0 {
-			name, _, _ := strings.Cut(text[at+skip:], ":")
-			if flagNameShape.MatchString(name) {
-				return "-" + name + " was given a value it cannot read"
-			}
-		}
-		return "a flag was given a value it cannot read"
-	}
-	for prefix, why := range map[string]string{
-		"flag needs an argument: ":        "needs a value, and none follows it",
-		"flag provided but not defined: ": "is no flag dispatch-seed takes",
-		"bad flag syntax: ":               "has no flag's syntax",
-	} {
-		if word, ok := strings.CutPrefix(text, prefix); ok {
-			dashes := word[:len(word)-len(strings.TrimLeft(word, "-"))]
-			name, _, _ := strings.Cut(strings.TrimLeft(word, "-"), "=")
-			if flagNameShape.MatchString(name) {
-				return fmt.Sprintf("%q %s", dashes+name, why)
-			}
-			return "an argument beginning with \"-\" " + why
-		}
-	}
-	return "an argument cannot be read as a flag"
-}
-
-// flagNameShape is the shape of a flag's name: a letter, then letters, digits and "-".
-var flagNameShape = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9-]*$`)
 
 // Options are one run of the seed: the database it fills, how much of the full data set it writes
 // (Scale), whether it brings the database to the current schema itself, and where it reports.
@@ -186,6 +169,9 @@ type Options struct {
 	Scale       float64
 	Migrate     bool
 	Out         io.Writer
+	// InboxReader, with the expert-press profile, is the login --inbox-reader gives a heavy
+	// reader's Inbox (inbox_reader.go).
+	InboxReader string
 }
 
 // Seed fills the database Options names and reports every row count, distribution and measurement
@@ -205,11 +191,9 @@ func Seed(ctx context.Context, options Options) error {
 	if !validProfile(options.Profile) {
 		return errors.New("profile must be empty or expert-press")
 	}
-	var s sizes
-	if options.Profile == expertPressProfile {
-		s = newExpertPressSizes(options.Scale)
-	} else {
-		s = newSizes(options.Scale)
+	s := seedSizes(options.Profile, options.Scale)
+	if s.expertPress {
+		s.inboxReader = model.CanonicalLogin(options.InboxReader)
 	}
 	out := options.Out
 	if out == nil {
@@ -245,6 +229,14 @@ func Seed(ctx context.Context, options Options) error {
 	}
 	_, err = seed(ctx, database, s, out)
 	return err
+}
+
+// seedSizes is the data set of a valid profile at scale, which Seed writes and --plan counts.
+func seedSizes(profile string, scale float64) sizes {
+	if profile == expertPressProfile {
+		return newExpertPressSizes(scale)
+	}
+	return newSizes(scale)
 }
 
 // seed fills an open, migrated, empty database and answers the run, which holds the subjects the

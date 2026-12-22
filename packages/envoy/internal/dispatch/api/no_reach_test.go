@@ -735,6 +735,7 @@ var routesNoSeedAnswers = map[string]string{
 	"GET /api/v2/me/signins":                                   "the agent-secrets broker",
 	"GET /api/v2/artifacts/{id}/changes":                       "two stored versions of one document",
 	"GET /api/v2/covered-repositories":                         "a verified service-account token, or the broker token of an account entry that names no person and no project, which the probe's person is not",
+	"GET /api/v2/projects/{key}/exclusion-roster":              "a configured read-only broker service, which the probe's person is not",
 
 	// Served at both versions by one row each.
 	"GET /api/v1/definitions/{id}": "a definition of alice's, which only a Define on a model group writes",
@@ -811,6 +812,7 @@ func routeProbeQueries(owned crossProject) map[string]string {
 		"GET /api/v2/merge-bot/staging":     url.Values{"repo": {"acme/widgets"}, "day": {"2026-12-07"}}.Encode(),
 		"GET /api/v2/merge-bot/tree-checks": url.Values{"repo": {"acme/widgets"}, "day": {"2026-12-07"}}.Encode(),
 		"GET /api/v2/merge-bot/journal":     url.Values{"repo": {"acme/widgets"}, "day": {"2026-12-07"}}.Encode(),
+		"GET /api/v2/workflow-changes":      url.Values{"day": {"2026-12-07"}}.Encode(),
 		"GET /api/v2/repositories/{owner}/{repo}/forward-merge": url.Values{
 			"base": {"main"},
 			"from": {"1111111111111111111111111111111111111111"},
@@ -1532,12 +1534,13 @@ func olderBuildReadsTheGraph(t *testing.T) {
 // document (docs.ArtifactColumns) joins that row for the mark (docs.ArtifactDeletionJoin).
 // The third is artifact_retirements, which the block read's read of its document probes by its
 // primary key, the retirement read of this child (migration 20261117002045_artifact_retirements).
-// The block read also reads projects: the document check reads the project of the document its
-// path names and that project's visibility (withinSeenDocument, artifactProject), and what the
-// caller sees (access.Resolve), before the handler runs, so a hidden document answers as a missing one.
+// The block read reads no projects table of its own: it is sightPath on its document's row, so the
+// document check, which read the project of the document its path names (withinSeenDocument,
+// artifactProject), mounts nothing on it, and the sight gate reads no row for a caller that sees
+// every row, as this seed's reader does.
 var readRelations = map[string][]string{
 	"GET /api/v1/comments/{id}":         {"artifact_deletions", "comment_deliveries", "comment_mentions", "comments", "doc_updates"},
-	"GET /api/v1/artifacts/{id}/blocks": {"artifact_deletions", "artifact_retirements", "artifacts", "asks", "comments", "doc_updates", "embeddings", "projects"},
+	"GET /api/v1/artifacts/{id}/blocks": {"artifact_deletions", "artifact_retirements", "artifacts", "asks", "comments", "doc_updates", "embeddings"},
 }
 
 // readAnswerPaths are the fields each of the two reads answers for the seed readsUnchanged

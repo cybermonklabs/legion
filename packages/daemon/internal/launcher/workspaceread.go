@@ -251,17 +251,19 @@ type workspaceReadAnswer struct {
 // launcher's own Config.MicroVM, which decides the read's namespaces as it decides a role-init's.
 // allHeads is the scope the daemon asked for, which the read's own process is told on its command
 // line and affirms in its answer: an answer that does not affirm it is no read, so a binary that
-// makes the ordinary read in place of the all-head read of a disk a pause holds unused keeps the
-// pod rather than passing for that read (the daemon's unusedDiskRefusal). mergedHeads, the final
-// heads of the issue's merged pull requests that the read leaves out, cross on the same command
-// line (workspaceReadLaunch). The process is bounded by the budget and the setup's own margin
-// (workspaceReadSetup). In a gVisor pod its end ends every process of its PID namespace, so a jj or
-// a program jj started goes with it. A microVM pod's read has no PID namespace of its own, so the
-// launcher holds its user namespace from the start, as it holds a microVM role-init's, and once the
-// read has ended kills every process left in that namespace or one nested under it
-// (sweepUserNamespace) before it answers: a read whose namespace cannot be held is ended with what
-// it started and refused, and one whose processes cannot all be ended is refused, which keeps the
-// pod as any read that cannot be made does.
+// makes the ordinary read in place of the all-head read keeps the pod rather than passing for that
+// read. The daemon asks for the all-head read of a disk a pause holds unused, or of a pod in which
+// a project's pause stopped a role, and refuses to replace such a pod over anything but that read's
+// clean answer (the daemon's allHeadsRefusal). mergedHeads, the final heads of the issue's merged
+// pull requests that the read leaves out, cross on the same command line (workspaceReadLaunch).
+// The process is bounded by the budget and the setup's own margin (workspaceReadSetup). In a
+// gVisor pod its end ends every process of its PID namespace, so a jj or a program jj started goes
+// with it. A microVM pod's read has no PID namespace of its own, so the launcher holds its user
+// namespace from the start, as it holds a microVM role-init's, and once the read has ended kills
+// every process left in that namespace or one nested under it (sweepUserNamespace) before it
+// answers: a read whose namespace cannot be held is ended with what it started and refused, and
+// one whose processes cannot all be ended is refused, which keeps the pod as any read that cannot
+// be made does.
 func workspaceReadInNamespace(ctx context.Context, guard *pidGuard, microVM bool, cover RoleCover, dir, issue string, budget time.Duration, allHeads bool, mergedHeads []string) (string, bool, []string, error) {
 	attr, err := roleNamespaceAttr(microVM)
 	if err != nil {
@@ -389,12 +391,15 @@ func WorkspaceRead(cover RoleCover, microVM bool, dir, issue string, budget time
 // readWith is the read itself: the workspace guards, then the record of the working copy of each
 // task of issue (workspace.SnapshotTaskWorkingCopies) and the read of the workspace with the
 // image's jj, each command started by start, with an environment of the read's own whose home is
-// home, within budget. Where allHeads, it is the read of every head of a disk a project's pause
-// holds unused (workspace.ReadAllWork, which runs the image's git too and says what it counts),
-// and otherwise the read a role's shim makes (workspace.ReadWork); either leaves out mergedHeads,
-// the final heads of the issue's merged pull requests, and their ancestors. The read's own
-// namespace starts each command in the role's own unprivileged user namespace (nestedReadStarter,
-// in WorkspaceRead); a single-role launcher through its pid guard.
+// home, within budget. home also holds the read's empty jj configuration and, while each command
+// that takes its revision set from a file runs, that private file (workspace.ReadWork's tempDir),
+// so a growing revision set fills the home's own filesystem rather than the small one that covers
+// the role's temporary directory. Where allHeads, it is the read of every head of a disk a
+// project's pause holds unused (workspace.ReadAllWork, which runs the image's git too and says what
+// it counts), and otherwise the read a role's shim makes (workspace.ReadWork); either leaves out
+// mergedHeads, the final heads of the issue's merged pull requests, and their ancestors. The read's
+// own namespace starts each command in the role's own unprivileged user namespace
+// (nestedReadStarter, in WorkspaceRead); a single-role launcher through its pid guard.
 func readWith(ctx context.Context, start procgroup.Starter, dir, issue, home string, budget time.Duration, allHeads bool, mergedHeads []string) (string, bool, []string, error) {
 	jj, err := exec.LookPath("jj")
 	if err != nil {
@@ -417,9 +422,9 @@ func readWith(ctx context.Context, start procgroup.Starter, dir, issue, home str
 	}
 	run := func(args ...string) (string, error) { return runIn(dir, args...) }
 	if allHeads {
-		return workspace.ReadAllWork(run, jj, dir, mergedHeads, launcherReadConfig...)
+		return workspace.ReadAllWork(run, jj, dir, home, mergedHeads, launcherReadConfig...)
 	}
-	return workspace.ReadWork(run, jj, dir, mergedHeads, launcherReadConfig...)
+	return workspace.ReadWork(run, jj, dir, home, mergedHeads, launcherReadConfig...)
 }
 
 // guardRead runs the workspace guards (workspace.GuardJJ) on a working copy the read runs jj in,

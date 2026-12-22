@@ -2,7 +2,6 @@ package record
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
@@ -110,6 +109,12 @@ type ProductionCheck struct {
 	OwedCloses []OwedClose
 }
 
+// CanRecheckHold rejects a probe whose look ended its hold, or whose bound took precedence.
+func (c *ProductionCheck) CanRecheckHold(look int, now time.Time) bool {
+	return c != nil && c.Open() && !c.Last && !c.LookOpen && c.Looks == look &&
+		c.WakeAt == nil && now.Before(c.BoundAt)
+}
+
 // OwedClose is one close of a production check whose close-wait-no-result judgement is still owed
 // (ProductionCheck.OwedCloses), with the facts that judgement reads, kept apart from the check's
 // ClosedAt and Outcome, which a further look clears: when the check closed, its outcome, and the
@@ -162,16 +167,12 @@ func (c ProductionCheck) ReassessmentReasons(issue Issue) []WaitReason {
 		!c.CountsFor(issue.Generation, issue.Merge) || !sameCommit(c.MergeSHA, issue.Merge.SHA) {
 		return nil
 	}
-	// Decode only the carry: other stored-wait sections can contain many unrelated checks.
-	var wait struct {
-		NextChange *WaitChange `json:"nextChange"`
-	}
-	if json.Unmarshal(issue.CloseWait, &wait) != nil || wait.NextChange == nil ||
-		wait.NextChange.Generation != issue.NextChange {
+	change, err := DecodeWaitChange(issue.CloseWait, issue.NextChange)
+	if err != nil || change == nil {
 		return nil
 	}
-	reasons := wait.NextChange.Reasons[:0]
-	for _, reason := range wait.NextChange.Reasons {
+	reasons := change.Reasons[:0]
+	for _, reason := range change.Reasons {
 		if reason.ID > 0 && reason.Kind == DefectKindProduction && sameCommit(reason.Head, c.MergeSHA) {
 			reasons = append(reasons, reason)
 		}
@@ -185,11 +186,22 @@ func (c ProductionCheck) ReassessmentReasons(issue Issue) []WaitReason {
 // pull request: its merge predates the generation. RelookSeq proves the result trigger.
 // The row keeps its actual outcome, but nothing schedules or counts it for the new merge.
 // Both the check's pull request and the newer merge are judged against the followed merge by
-// repository and number (nextChangeFollows).
+// repository and number (nextChangeFollows). The close's production term asks the same rule over
+// its facts (replacedAssessment).
 func (c ProductionCheck) ReplacedAssessment(issue Issue) bool {
-	return c.Issue == issue.Key && c.Generation != 0 && c.Generation == issue.Generation && c.RelookSeq > 0 &&
-		issue.NextChangeFollows != 0 && issue.nextChangeFollows(c.Repo, c.Number) &&
-		issue.Merge.Number != 0 && !issue.nextChangeFollows(issue.Merge.Repo, issue.Merge.Number)
+	return c.Issue == issue.Key && replacedAssessment(c, issue.Generation, issue.Merge, issue.NextChangeFollows, issue.NextChangeFollowsRepo)
+}
+
+// replacedAssessment is ReplacedAssessment of check, of an issue at generation whose newest merge
+// is merge and whose newest next change follows the pull request number of followsRepo
+// (Issue.NextChangeFollows, 0 for none): the one rule the production term leaves an assessment out
+// by (Cores/Close/Rules.lean, Facts.replaced).
+func replacedAssessment(c ProductionCheck, generation uint64, merge Merge, follows int, followsRepo string) bool {
+	followed := func(repo string, number int) bool {
+		return follows != 0 && number == follows && strings.EqualFold(repo, followsRepo)
+	}
+	return c.Generation != 0 && c.Generation == generation && c.RelookSeq > 0 && followed(c.Repo, c.Number) &&
+		merge.Number != 0 && !followed(merge.Repo, merge.Number)
 }
 
 // nextChangeFollows says whether repo and number name the merge issue's newest next change follows
@@ -219,7 +231,7 @@ func (c ProductionCheck) NamedBy(openedAt time.Time) bool {
 // CurrentLookID is the look id of the check's current look: LookID when it was made for this look
 // of this check instance (LookIDLook is Looks, and LookIDOpenedAt is the instant OpenedAt is, as
 // NamedBy compares them), and "" otherwise. An older binary writes none of the look id's columns,
-// so after a rollback (docs/kubernetes.md, "Rolling back the release whose look report gives its
+// so after a rollback (docs/rollbacks/20261127171352_production_check_look_id.md, "Rolling back the release whose look report gives its
 // look id") the record can hold the id of a look that a later look replaced, or of the check that
 // a later merge replaced. Such an id names no look (R6 of dispatch://INFRA-3518): the look has no
 // id of its own, and workflow.Engine.RepairOpenChecks says when the boot gives it one.
@@ -244,27 +256,19 @@ const (
 	CheckNotRun CheckOutcome = "not_run"
 )
 
-// LookHolds says whether a production check look's task (look, lookID) still holds against issue
-// and check: lookFails finds no reason. It holds while the issue and check exist, the check is
-// open, it is the check look names (NamedBy), look is its current look (Looks) and is open
-// (LookOpen), the issue's work does not run again unless this is its retained-merge reassessment
-// (Reassesses), and lookID is non-empty and equal to
-// check.CurrentLookID(). A delivery carrying no look id — one an older daemon queued — never
-// holds. It is the one definition of that question: the daemon answers supervise's Deps.LookHolds
-// with it (daemon's workflowRuntime.lookHolds, through ReadLookHolds). It formats no reason.
-// Only a bound next change reads its stored failure binding.
-func LookHolds(issue *Issue, check *ProductionCheck, look supervise.CheckLook, lookID string) bool {
-	return lookFails(issue, check, look, lookID) == lookHoldsNoFailure
+// LookHolds says whether role can take this task of the current look.
+func LookHolds(issue *Issue, check *ProductionCheck, role claim.Role, look supervise.CheckLook, lookID string) bool {
+	return lookFails(issue, check, role, look, lookID) == lookHoldsNoFailure
 }
 
-// LookGivesAnotherID says whether a production check look's task (look, lookID) is a task of the
-// check's current look that gives no look id or one that is not the check's current one: lookFails
-// finds lookNoID or lookOtherID, so the task fails on its look id alone. The boot asks it of the
-// tasks of an open look (workflow.Engine.RepairOpenChecks), beside LookHolds. Like LookHolds, it
-// formats no reason.
-func LookGivesAnotherID(issue *Issue, check *ProductionCheck, look supervise.CheckLook, lookID string) bool {
-	failure := lookFails(issue, check, look, lookID)
-	return failure == lookNoID || failure == lookOtherID
+func (c *ProductionCheck) IsReportRole(role claim.Role) bool {
+	return c != nil && c.Role == role
+}
+
+// LookNeedsNewTask distinguishes a current look with an unusable task from an ended look.
+func LookNeedsNewTask(issue *Issue, check *ProductionCheck, role claim.Role, look supervise.CheckLook, lookID string) bool {
+	failure := lookFails(issue, check, role, look, lookID)
+	return failure == lookWrongRole || failure == lookNoID || failure == lookOtherID
 }
 
 // lookFailure is the first reason a look's task does not hold (lookFails), which
@@ -281,15 +285,14 @@ const (
 	lookNoLook
 	lookNotCurrent
 	lookEnded
+	lookWrongRole
 	lookNoID
 	lookOtherID
 )
 
-// lookFails is the first reason a look's task (look, lookID) does not hold against issue and
-// check, in this order: no recorded issue, no check, the issue's work running again (RunsAgain), a closed check, a
-// check look does not name, no look, a look that is not the check's current one, a look that has
-// ended, no look id, and a look id that is not the check's current one.
-func lookFails(issue *Issue, check *ProductionCheck, look supervise.CheckLook, lookID string) lookFailure {
+// Role and ID are checked after identity so the boot can distinguish a current look's bad
+// task from a task left behind by a change of look or issue run.
+func lookFails(issue *Issue, check *ProductionCheck, role claim.Role, look supervise.CheckLook, lookID string) lookFailure {
 	switch {
 	case issue == nil:
 		return lookNoIssue
@@ -307,6 +310,8 @@ func lookFails(issue *Issue, check *ProductionCheck, look supervise.CheckLook, l
 		return lookNotCurrent
 	case !check.LookOpen:
 		return lookEnded
+	case !check.IsReportRole(role):
+		return lookWrongRole
 	case lookID == "":
 		return lookNoID
 	case lookID != check.CurrentLookID():
@@ -320,8 +325,8 @@ func lookFails(issue *Issue, check *ProductionCheck, look supervise.CheckLook, l
 // not hold against issue and check (lookFails, LookHolds), and is "" for a task that holds. The
 // words are the outbox's log of a check start row that finishes without acting (daemon's
 // checkLookHolds), which passes a recorded issue and a look above 0.
-func WhyLookDoesNotHold(issue *Issue, check *ProductionCheck, look supervise.CheckLook, lookID string) string {
-	switch lookFails(issue, check, look, lookID) {
+func WhyLookDoesNotHold(issue *Issue, check *ProductionCheck, role claim.Role, look supervise.CheckLook, lookID string) string {
+	switch lookFails(issue, check, role, look, lookID) {
 	case lookNoIssue:
 		return "the issue is not recorded"
 	case lookNoCheck:
@@ -338,6 +343,8 @@ func WhyLookDoesNotHold(issue *Issue, check *ProductionCheck, look supervise.Che
 		return fmt.Sprintf("the check is at look %d", check.Looks)
 	case lookEnded:
 		return "the look has ended"
+	case lookWrongRole:
+		return "the claim's role cannot report this check"
 	case lookNoID:
 		return "the row gives no look id: an older daemon queued it"
 	case lookOtherID:
@@ -347,11 +354,9 @@ func WhyLookDoesNotHold(issue *Issue, check *ProductionCheck, look supervise.Che
 	}
 }
 
-// ReadLookHolds reads key's issue and production check in tx and answers LookHolds over them.
-// Each caller keeps its own transaction and its own wrapping of a failed read: the daemon's look
-// fence (daemon's workflowRuntime.lookHolds) and the fresh session's test of the task it owes
-// (api's owesTask).
-func ReadLookHolds(ctx context.Context, store Store, tx pgx.Tx, key string, look supervise.CheckLook, lookID string) (bool, error) {
+// ReadLookHolds answers whether the claim's role may take this look. The same role must be
+// able to report it after a saved task resumes or a fresh session starts.
+func ReadLookHolds(ctx context.Context, store Store, tx pgx.Tx, key string, role claim.Role, look supervise.CheckLook, lookID string) (bool, error) {
 	issue, err := store.Issue(ctx, tx, key)
 	if err != nil {
 		return false, err
@@ -360,5 +365,5 @@ func ReadLookHolds(ctx context.Context, store Store, tx pgx.Tx, key string, look
 	if err != nil {
 		return false, err
 	}
-	return LookHolds(issue, check, look, lookID), nil
+	return LookHolds(issue, check, role, look, lookID), nil
 }

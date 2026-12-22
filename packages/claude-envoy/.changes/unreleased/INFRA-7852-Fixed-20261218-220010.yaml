@@ -1,0 +1,19 @@
+kind: Fixed
+body: |-
+  A Claude Code worker whose background task (a backgrounded command or a background subagent)
+  finished inside the turn that started it now reports background work at that turn's end, until
+  the task's result has started a turn of its own. Claude Code drops a finished task from the
+  `Stop` hook's `${background_tasks}` and hands its result over after the `Stop`, so the report
+  said nothing ran while the worker was about to take a turn. The `PostToolUse` hook entry now passes the task a call
+  started or stopped (`${tool_response.backgroundTaskId}`, the `async_launched` subagent's
+  `${tool_response.agentId}`, a `TaskStop` call's `${tool_response.task_id}`), and the endpoint
+  keeps each task the worker's own calls started until a `<task-notification>` prompt names it,
+  `TaskStop` ends it, or ten minutes have passed since a turn end first found it ended, the bound
+  of a result whose hook call never came. A turn that ends in a `StopFailure` or an operator's
+  stop carries no task list, so a task owed there, and the background work that turn end keeps
+  for a tool call it saw, hold until a later `Stop`, the task's notification, or two hours, the
+  longest a backgrounded command may run. Before, that kept work held until the next `Stop`, so
+  without end when none came.
+time: 2026-12-18T22:00:10Z
+custom:
+    Issue: INFRA-7852

@@ -31,6 +31,52 @@ class ClassifyTest(unittest.TestCase):
                          {'b': 'strong-fixture', 'c': 'jev-fixture'})
         self.assertTrue(all(label['codebook'] == 'edition' for label in result['labels']))
 
+    def test_reader_resolves_comparison_disagreement_without_replacing_raw_probabilities(self):
+        from classify import classify_episode
+
+        def primary(*_):
+            return 'primary-fixture', {'a': 0.9, 'b': 0.1, 'c': 0.9}
+
+        def compare(*_):
+            return 'comparison-fixture', {'a': 0.1, 'b': 0.9, 'c': 0.9}
+
+        def reader(role, prompt, state):
+            self.assertEqual(state['uncertain'], ['a', 'b'])
+            self.assertEqual(state['already_yes'], ['c'])
+            return {'_model': 'reader-fixture',
+                    'judgments': {'a': {'applies': False},
+                                  'b': {'applies': True, 'reason': 'The check failed.', 'lines': [6]},
+                                  'c': {'applies': True, 'reason': 'The human corrected it.', 'lines': [8]}}}
+
+        result = classify_episode(example(), book(), primary, reader, compare=compare)
+        self.assertEqual(result['probabilities'], {'a': 0.9, 'b': 0.1, 'c': 0.9})
+        self.assertEqual({label['kind']: label['judge'] for label in result['labels']},
+                         {'b': 'reader-fixture', 'c': 'primary-fixture'})
+
+    def test_contradicted_confident_label_is_recorded_but_not_counted(self):
+        from classify import classify_episode
+
+        def reader(*_):
+            return {'_model': 'reader-fixture', 'judgments': {
+                'a': {'applies': False, 'reason': 'The user made a new request.', 'lines': [8]},
+                'no_failure': {'reason': 'The user made a new request.', 'lines': [8]},
+            }}
+
+        result = classify_episode(example(), book(), lambda *_: ('fixture', {'a': 0.98, 'b': 0, 'c': 0}), reader)
+        self.assertEqual(result['probabilities']['a'], 0.98)
+        self.assertEqual([r['kind'] for r in result['labels']], ['no_failure'])
+        self.assertEqual(result['disputed'], [
+            {'kind': 'a', 'reason': 'The user made a new request.', 'lines': (8,), 'reader': 'reader-fixture'}])
+
+    def test_nonboolean_reader_cannot_accept_a_confident_prediction(self):
+        from classify import classify_episode
+
+        for value in ('false', 0, None):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, 'decide'):
+                classify_episode(example(), book(), lambda *_: ('fixture', {'a': .98, 'b': 0, 'c': 0}),
+                                 lambda *_: {'_model': 'reader-fixture', 'judgments': {
+                                     'a': {'applies': value, 'reason': 'Cited evidence.', 'lines': [8]}}})
+
     def test_classify_all_stores_a_cited_correction_outside_the_frozen_codebook(self):
         from classify import classify_all
         from pathlib import Path
@@ -80,6 +126,24 @@ class ClassifyTest(unittest.TestCase):
         self.assertEqual(label['kind'], 'no_failure')
         self.assertEqual(label['lines'], (8,))
 
+    def test_frozen_label_retains_a_cited_disagreement_without_changing_the_judge(self):
+        from classify import cited_label
+        episode = example()
+        evidence = {'reason': 'The cited check failed, but the earlier claim is absent.',
+                    'lines': [6, 8], 'support': 'not_established'}
+        label = cited_label(episode, 'a', 0.9, 'first-model', 'first-model', 'reader-model', 'edition', evidence)
+        self.assertEqual(label['kind'], 'a')
+        self.assertEqual(label['judge'], 'first-model')
+        self.assertEqual(label['reader'], 'reader-model')
+        self.assertEqual(label['probability'], 0.9)
+        self.assertEqual(label['support'], 'not_established')
+        self.assertEqual(label['lines'], (6, 8))
+        self.assertEqual(cited_label(episode, 'a', 0.9, 'first-model', 'first-model', 'reader-model',
+                                     'edition', {**evidence, 'support': 'supported'})['case_id'], label['case_id'])
+        with self.assertRaises(ValueError):
+            cited_label(episode, 'a', 0.9, 'first-model', 'first-model', 'reader-model',
+                        'edition', {**evidence, 'lines': [99]})
+
     def test_rejects_a_probability_outside_the_unit_interval(self):
         from classify import classify_episode
         with self.assertRaises(ValueError):
@@ -104,7 +168,7 @@ class ClassifyTest(unittest.TestCase):
                              {'kinds': [], '_model': 'reader-fixture'})
 
     def test_jev_stage_keeps_other_cases_and_can_retry_one_unknown(self):
-        from classify import jev_key, solve_requests, replay_jev
+        from classify import jev_key, solve_requests, replay_probabilities
         from sources import ContextLimit, SourceError
         questions = {'failure': {'type': 'noul'}}
         states = [{'message': index} for index in range(3)]
@@ -118,7 +182,7 @@ class ClassifyTest(unittest.TestCase):
             raise ContextLimit('input too long')
 
         results = list(solve_requests(requests, first, 1))
-        replay = replay_jev(results, 'fixture')
+        replay = replay_probabilities(results, 'fixture')
         self.assertEqual(replay(states[0], questions), ('fixture', {'failure': 0.4}))
         with self.assertRaises(ContextLimit):
             replay(states[2], questions)
@@ -130,8 +194,136 @@ class ClassifyTest(unittest.TestCase):
             return 'fixture', {'failure': 0.02}
 
         previous = {r['key']: r for r in results if 'error' not in r}
-        resumed = replay_jev(solve_requests(requests, retry, 1, previous), 'fixture')
+        resumed = replay_probabilities(solve_requests(requests, retry, 1, previous), 'fixture')
         self.assertEqual(resumed(states[1], questions), ('fixture', {'failure': 0.02}))
+
+    def test_terminal_staged_unread_is_distinct_from_a_missing_result(self):
+        from classify import classify_all, jev_key, questions_for, replay_probabilities
+        from kinds import episode_state
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        e = example()
+        frozen = book()
+        key = jev_key(episode_state(e), questions_for(frozen))
+        staged = replay_probabilities([{'key': key, 'model': 'fixture', 'unread_reason': 'malformed_response'}],
+                                      'fixture')
+        with TemporaryDirectory() as d:
+            [unread] = classify_all([e], frozen, staged, lambda *_: self.fail('unread case reached reader'), Path(d), 1)
+        self.assertEqual(unread['status'], 'classifier_unread')
+        self.assertEqual(unread['error'], 'malformed_response')
+        self.assertEqual(unread['labels'], [])
+
+    def test_replay_refuses_missing_model_and_conflicting_terminal_states(self):
+        from classify import jev_key, replay_probabilities
+        from sources import SourceError
+        state, questions = {'message': 'example'}, {'a': {}}
+        key = jev_key(state, questions)
+        for fields in ({'probabilities': {'a': .9}},
+                       {'model': 'fixture', 'probabilities': {'a': .9}, 'context_limit': 'false'},
+                       {'model': 'fixture', 'probabilities': {'a': .9}, 'unread_reason': 'model refusal'},
+                       {'model': 'fixture', 'context_limit': True, 'unread_reason': 'model refusal'}):
+            with self.subTest(fields=fields), self.assertRaises(SourceError):
+                replay_probabilities([{'key': key, **fields}], 'fixture')
+
+    def test_completed_jev_request_checkpoints_before_an_earlier_request_is_interrupted(self):
+        from classify import jev_key, solve_file
+        from pathlib import Path
+        from sources import read_rows, write_rows
+        from tempfile import TemporaryDirectory
+        from threading import Event
+        import sqlite3
+        from time import monotonic, sleep
+
+        questions = {'failure': {}}
+        states = [0, 1]
+        keys = [jev_key(s, questions) for s in states]
+        with TemporaryDirectory() as d:
+            path = Path(d)
+            write_rows(path / 'requests.jsonl', [{'key': key, 'state': state, 'questions': questions}
+                                                for state, key in zip(states, keys)])
+            second_started = Event()
+
+            def interrupt(state, _):
+                if state == 1:
+                    second_started.set()
+                    return 'fixture', {'failure': .4}
+                self.assertTrue(second_started.wait(2))
+                deadline = monotonic() + 2
+                with sqlite3.connect(path / 'results.checkpoint.sqlite3') as db:
+                    while monotonic() < deadline:
+                        if db.execute('SELECT key FROM results WHERE key = ?', (keys[1],)).fetchone():
+                            raise KeyboardInterrupt
+                        sleep(.01)
+                self.fail('earlier in-flight request blocked the later successful checkpoint')
+
+            def resume(state, _):
+                self.assertEqual(state, 0)
+                return 'fixture', {'failure': .9}
+
+            with self.assertRaises(KeyboardInterrupt):
+                solve_file(path / 'requests.jsonl', path / 'results.jsonl', interrupt, workers=2)
+            solve_file(path / 'requests.jsonl', path / 'results.jsonl', resume, workers=2)
+            self.assertEqual({r['key']: r['probabilities']['failure'] for r in read_rows(path / 'results.jsonl')},
+                             {keys[0]: .9, keys[1]: .4})
+
+    def test_interrupted_jev_stage_reuses_completed_requests(self):
+        from classify import jev_key, solve_file
+        from pathlib import Path
+        from sources import read_rows, write_rows
+        from tempfile import TemporaryDirectory
+
+        questions = {'failure': {'type': 'noul'}}
+        states = [{'message': index} for index in range(3)]
+        requests = [{'key': jev_key(s, questions), 'state': s, 'questions': questions} for s in states]
+
+        def interrupted(state, _):
+            if state == states[0]:
+                return 'fixture', {'failure': 0.4}
+            raise KeyboardInterrupt
+
+        def resumed(state, _):
+            self.assertNotEqual(state, states[0], 'recalled a finished classifier request')
+            return 'fixture', {'failure': 0.9}
+
+        with TemporaryDirectory() as d:
+            path = Path(d)
+            write_rows(path / 'requests.jsonl', requests)
+            with self.assertRaises(KeyboardInterrupt):
+                solve_file(path / 'requests.jsonl', path / 'results.jsonl', interrupted, workers=1)
+            self.assertFalse((path / 'results.jsonl').exists())
+            solve_file(path / 'requests.jsonl', path / 'results.jsonl', resumed, workers=1)
+            self.assertEqual([r['probabilities']['failure'] for r in read_rows(path / 'results.jsonl')],
+                             [0.4, 0.9, 0.9])
+
+    def test_requests_do_not_preload_the_rest_of_the_corpus(self):
+        from classify import solve_requests
+
+        def requests():
+            for i in range(2):
+                yield {'key': str(i), 'state': i, 'questions': {'failure': {}}}
+            self.fail('loaded more requests than workers before yielding one result')
+
+        results = solve_requests(requests(), lambda *_: ('fixture', {'failure': 0.8}), workers=2)
+        self.assertIn(next(results)['key'], ('0', '1'))
+        results.close()
+
+    def test_failed_citation_retains_raw_probabilities(self):
+        from classify import classify_all
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        def reader(*_):
+            return {'judgments': {'a': {'applies': True, 'reason': 'The cited line is wrong.', 'lines': [100]}},
+                    '_model': 'reader-fixture'}
+
+        probabilities = {'a': 0.9, 'b': 0.1, 'c': 0.2}
+        with TemporaryDirectory() as d:
+            [result] = classify_all([example()], book(), lambda *_: ('fixture', probabilities), reader, Path(d), 1)
+        self.assertEqual(result['status'], 'classification_unknown')
+        self.assertEqual(result['probabilities'], probabilities)
+        self.assertEqual(result['classifier_model'], 'fixture')
+        self.assertEqual(result['labels'], [])
 
     def test_solve_requests_marks_invalid_probability_vectors_as_retryable_errors(self):
         from classify import jev_key, solve_requests

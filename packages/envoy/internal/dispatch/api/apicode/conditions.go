@@ -259,6 +259,9 @@ var (
 	HandoffInputInvalid = Condition{"handoff input invalid"}
 	// AgentTokenNameBlank is a personal token's name given blank.
 	AgentTokenNameBlank = Condition{"agent token name blank"}
+	// AgentTokenExpiryOutOfBounds is a personal token's expires_at given at or before the
+	// database's now, or more than 366 days after it.
+	AgentTokenExpiryOutOfBounds = Condition{"agent token expiry out of bounds"}
 	// TokenScopesInvalid is a personal token's scopes left out of a change of them, or naming a
 	// scope the deployment does not know or the caller does not hold.
 	TokenScopesInvalid = Condition{"token scopes invalid"}
@@ -500,6 +503,12 @@ var (
 	ParentLockContended        = Condition{"parent lock contended"}
 	ParentStatusRuleBroken     = Condition{"parent status would be out of line with child status"}
 	StatusChangeOptionsInvalid = Condition{"status change options or fields invalid"}
+	// StatusWriterNotPermitted is a status write the child-status rule refuses its writer: a move of
+	// a Legion child, or of a Legion root to backlog, or a reopen of a closed child in a listed tree.
+	StatusWriterNotPermitted = Condition{"status write by a writer the child status rule does not allow"}
+	// LegionLabelRemovalNotPermitted is a removal of the legion label by a writer that is neither a
+	// person nor the project's proven controller.
+	LegionLabelRemovalNotPermitted = Condition{"legion label removal by a writer that is no person or controller"}
 	// StatusWriteInputInvalid is a marked status write's body (POST
 	// /api/v2/issues/{key}/status-writes) without status or expected_sequence, or whose write_id
 	// is no UUID: the write stores write_id on its own event, so it writes nothing without the
@@ -607,6 +616,20 @@ var (
 	CredentialNamesNobody = Condition{"going credential names nobody"}
 	// GoingWordsBlank is a going request whose words are blank.
 	GoingWordsBlank = Condition{"going words blank"}
+	// GoingStreamsFull is an event stream beyond the per-process limit for a run or its author.
+	GoingStreamsFull = Condition{"going streams full"}
+	// RunCredentialNotPersonal is a run start under a credential that cannot act for the person.
+	RunCredentialNotPersonal = Condition{"run credential is not personal"}
+	// GoingRunModeUnknown is an unrecognized mode on a run start.
+	GoingRunModeUnknown = Condition{"going run mode unknown"}
+	// GoingRunMissing names a run that is missing or not the caller's.
+	GoingRunMissing = Condition{"going run missing"}
+	// GoingRunPredecessorNotLatest is a follow-up naming an older run of its conversation.
+	GoingRunPredecessorNotLatest = Condition{"going run predecessor not latest"}
+	// GoingRunPredecessorNotEnded is a follow-up whose predecessor has not ended.
+	GoingRunPredecessorNotEnded = Condition{"going run predecessor not ended"}
+	// GoingRunQueueAtLimit is a start after the person filled their queue.
+	GoingRunQueueAtLimit = Condition{"going run queue at limit"}
 	// BodyProjectMalformed is a project a request's body names that is no project key: POST
 	// /api/v2/going-requests.
 	BodyProjectMalformed = Condition{"body project malformed"}
@@ -668,7 +691,7 @@ var (
 	// ForwardMergeQueryInvalid is a forward read without a branch or two immutable commits.
 	ForwardMergeQueryInvalid = Condition{"forward merge query invalid"}
 	// CIVerificationQueryInvalid is a CI verification read whose query names no issue key, no
-	// GitHub repository, no positive pull-request number or no 40-character lowercase hex commit.
+	// GitHub repository, no positive pull-request number or no whole commit id (commitid.Valid).
 	CIVerificationQueryInvalid = Condition{"ci verification query invalid"}
 	// CIVerificationNotFound is a CI verification read of an issue the caller cannot see, of an
 	// issue whose effective repository is another one, or of a head the CI bucket holds no record of.
@@ -783,6 +806,13 @@ var (
 	PathUnknown = Condition{"path unknown"}
 	// QueryKeyUndeclared is a query key the route does not declare.
 	QueryKeyUndeclared = Condition{"query key undeclared"}
+	// AsOfUnreadable is an as_of the gate cannot read, one sent more than once, or a cut later than
+	// the database's present time (asOfGate), on the one /api/v2 row that answers as_of, GET
+	// /api/v2/me/inbox (dispatch://INFRA-1152/artifact/plan-md, decision 18).
+	AsOfUnreadable = Condition{"as_of unreadable"}
+	// QueryOwnersConflict is a query that names two owners, an issue and a document, where the
+	// route reads one (GET /api/v2/me/inbox's issue and artifact).
+	QueryOwnersConflict = Condition{"query owners conflict"}
 	// LimitOutOfBounds is a limit that is no integer within the route's bound.
 	LimitOutOfBounds = Condition{"limit out of bounds"}
 	// OffsetOutOfBounds is an offset that is no integer within the route's bound.
@@ -827,6 +857,9 @@ var (
 	// DesignGateChangesDayInvalid is GET /api/v2/design-gate-changes's day that is missing or no
 	// UTC date, YYYY-MM-DD.
 	DesignGateChangesDayInvalid = Condition{"design gate changes day invalid"}
+	// WorkflowChangesDayInvalid is GET /api/v2/workflow-changes's day that is missing or no UTC
+	// date, YYYY-MM-DD.
+	WorkflowChangesDayInvalid = Condition{"workflow changes day invalid"}
 )
 
 // The conditions of what the caller's credential covers.

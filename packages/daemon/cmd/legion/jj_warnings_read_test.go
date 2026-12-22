@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // The tests in this file read the filter of what jj prints on standard error for a command of
@@ -370,7 +372,7 @@ func TestThePodWrappersFilterOfJJsOutputIsLegionJJs(t *testing.T) {
 	program := strings.Join(slices.Concat([]string{"set -u"}, lines[start:start+end+1], []string{`once_only "$1"`}), "\n")
 	// onceOnly is what once_only prints of text, under the argument mode.
 	onceOnly := func(name, mode, text string) string {
-		cmd := exec.Command("/bin/sh", "-c", program, "once_only", mode)
+		cmd := exec.CommandContext(testwait.Context(t), "/bin/sh", "-c", program, "once_only", mode)
 		cmd.Env = []string{"PATH=/usr/bin:/bin"}
 		cmd.Stdin = strings.NewReader(text)
 		var stderr strings.Builder

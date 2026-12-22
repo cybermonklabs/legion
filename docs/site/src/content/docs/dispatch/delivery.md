@@ -324,12 +324,12 @@ left out, it is now. Any signed-in person or agent token reads it.
 
 ## Merge window
 
-The merge window posts a `merge-window` check run at the head of each open pull request it judges,
-and holds a pull request while its merge would add a conflict to a ready pull request of higher
-delivery rank. Delivery rank is the one order Dispatch ranks the issues of every project by, the
-order `POST /api/v2/delivery-rank` answers
-([HTTP API reference](/legion/dispatch/reference/api/)), and the window reads it through the same
-loader (`deliveryrank.LoadEach`, in the snapshot's transaction).
+The merge window posts a `merge-window` check at the head of each open pull request it judges.
+A merge that would add a conflict to a ready pull request of higher delivery rank must wait.
+For priority outside the queue, a pull request must not belong to an issue in Backlog.
+A standing review must approve its current head, or an earlier commit from which only verified merges of the default branch lead to the head.
+See [the merge-window check](/legion/dispatch/server/merge-window/#the-merge-window-check-run) for approved reviews, trusted approval checks, and queue protection.
+The window reads the same delivery-rank order as `POST /api/v2/delivery-rank` in the [HTTP API reference](/legion/dispatch/reference/api/).
 
 An issue's own rank is its board rank compared as bytes, the smaller higher, then its creation
 time, the earlier higher, then its key compared as bytes. Its delivery rank is the highest of its
@@ -346,17 +346,16 @@ The rank of an issue whose dependency closure holds more than 5,000 issues or a 
 not read, and so is the rank of every issue when the pull requests the pass judges name more than
 2,000 issues. The window gives no new success on a fact it did not read.
 
-A pass runs once at start, after each write of the window's facts, and after each event commit
-that can move a delivery rank: a board rank, a status to or from `done`, a `blocked_by` link, or
-any change of an issue link. Two passes run two seconds apart at least, and one runs five minutes
-after the last at most.
+A pass runs once at start, after each write of the window's facts, and after each event commit.
+An issue status change can change whether a pull request has priority, even when its board rank stays the same.
+Two passes run two seconds apart at least, and one runs five minutes after the last at most.
 
-A head that several pull requests share is judged at its ready pull requests of highest delivery
-rank, and where several share that rank the head is held only when every one of them is held.
+A shared head is judged at its ready pull requests of highest delivery rank.
+If several share that rank, the head is held only when every one of them is held.
 
-For a stack, a ready upper layer lends its rank to each open lower layer it still needs: the rank
-it lends is its issue's delivery rank, with what that issue inherits, and the lower layer counts at
-the higher of that rank and its own. Each completed pass stores the lending it computed in
+The check of a lower layer also serves the whole stack, so it is judged at the higher of its own rank and the ranks of the ready layers above it.
+Only an eligible upper layer can give the lower layer priority to hold other work.
+Each completed pass stores the lending it computed in
 `merge_window_stack_lending`, in the same transaction that records the repository's completed
 input, replacing the repository's rows with every eligible ready upper layer that lends to each
 open lower pull request. A row names the lower layer's pull request and issue, the lender's pull
@@ -373,11 +372,11 @@ verdict rules (`verdictRules`) counts the write, so the release that adds it jud
 once and stores its lending, whatever the repository's input.
 
 A configured queue cap orders pull requests only while the base branch requires `merge-window`.
-The ready pull requests take places first, in one total order: the highest delivery rank first,
-then the higher own rank of their issues, then the one whose standing approval that makes it ready
-was given first, then the lower number, and a pull request whose approval time no record holds
-after one whose time is held. A pull request that is not ready takes a place only after every ready
-one has one. Verdicts post in `CompareRank`'s order: each head at the highest effective rank of its
+The pull requests ready for priority take places first: highest delivery rank, then highest own issue rank.
+At equal rank, the earlier [recorded readiness time](/legion/dispatch/server/merge-window/#the-merge-window-check-run) goes first, with an unknown time last.
+The lower pull request number breaks a tie.
+Other pull requests take places only after every pull request ready for priority has one.
+Verdicts post in `CompareRank`'s order: each head at the highest effective rank of its
 pull requests, then the repository's name and the head.
 
 The check run's summary has one line for each pull request at the head, with its rank and its
@@ -388,5 +387,7 @@ GitHub shows the run to every reader of the repository, so it names nothing of a
 private project, neither its key nor its board rank, the pull request's own issue included, which a
 rank writes as `an issue of a private project`; where the issue a rank is inherited from is of a
 private project, the line reads `, inheriting a higher rank from an unfinished issue that waits on
-it through blocked_by`. The pass's log line, which only operators read, names each issue and its
-board rank either way.
+it through blocked_by`. On a public repository, as the reconcile's last read of the repository
+found it (or where no read recorded it), a pull request whose own issue is of a private project and
+one with no Dispatch issue both read `no public Dispatch issue`, the same text for both. The
+pass's log line, which only operators read, names each issue and its board rank either way.

@@ -147,6 +147,15 @@ func lastBody(a *replayAction) map[string]any {
 	return st[len(st)-1].Body
 }
 
+func plannedActionsJSON(t *testing.T, p *replayPlan) string {
+	t.Helper()
+	raw, err := json.Marshal(p.Actions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
+}
+
 func TestReplayAnchoredRoot(t *testing.T) {
 	quote := "Oscar papa quebec romeo sierra tango uniform."
 	p := rpPlan(t, rpOptions(), []string{rpEvent(1, "comment.created", "ACME-1", rpSession, time.Second,
@@ -261,7 +270,7 @@ func TestReplayBaseTextsMatchTheBuild(t *testing.T) {
 	if got := p.BaseDocs["D1"]; got != rpDocText {
 		t.Fatalf("the plan modelled D1 from %d bytes, not the bundle's %d", len(got), len(rpDocText))
 	}
-	want := actionDigests(t, p, nil)
+	want := plannedActionsJSON(t, p)
 
 	rr, base := rpBaseTextRun(t, o, b, p, rpDocText)
 	if err := rr.readBaseTexts(context.Background(), newAPI(base, "tok", 2)); err != nil {
@@ -270,7 +279,7 @@ func TestReplayBaseTextsMatchTheBuild(t *testing.T) {
 	if rec := rr.baseDocs; rec == nil || rec.Read != 1 || rec.Unread != 0 || rec.Differed != 0 || rec.Replanned {
 		t.Fatalf("base docs %+v", rr.baseDocs)
 	}
-	if got := actionDigests(t, rr.setup.plan, nil); !slices.Equal(got, want) {
+	if got := plannedActionsJSON(t, rr.setup.plan); got != want {
 		t.Fatal("the plan changed though the build serves the bundle's text")
 	}
 
@@ -289,7 +298,7 @@ func TestReplayBaseTextsMatchTheBuild(t *testing.T) {
 	if got := lastBody(onlyWrite(t, rr.setup.plan))["content"]; got != strings.Replace(served, "lazy dog", "lazy cat", 1) {
 		t.Fatalf("the upload does not send the build's text with the edit applied (%d bytes)", len(got.(string)))
 	}
-	if slices.Equal(actionDigests(t, rr.setup.plan, nil), want) {
+	if plannedActionsJSON(t, rr.setup.plan) == want {
 		t.Fatal("the replanned upload sends the bundle's text")
 	}
 }
@@ -306,13 +315,14 @@ func TestReplayBaseTextsUnreadable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	want := plannedActionsJSON(t, p)
 	rr, base := rpBaseTextRun(t, o, b, p, rpDocText)
 	rr.ids = map[[2]string]string{}
 	err = rr.readBaseTexts(context.Background(), newAPI(base, "tok", 2))
 	if err == nil || !strings.Contains(err.Error(), "base texts") {
 		t.Fatalf("an unmapped document: %v", err)
 	}
-	if got := actionDigests(t, rr.setup.plan, nil); !slices.Equal(got, actionDigests(t, p, nil)) {
+	if got := plannedActionsJSON(t, rr.setup.plan); got != want {
 		t.Fatal("the plan changed though no text was read")
 	}
 }
@@ -987,15 +997,23 @@ func TestReplayFlagsRefuseBadInputs(t *testing.T) {
 // from the response that created it, a write naming an unknown object is skipped, and a failed
 // creation makes its dependents skipped too.
 func TestReplaySendResolvesAndSkips(t *testing.T) {
+	type commentInput struct {
+		Body    string `json:"body"`
+		ReplyTo string `json:"reply_to"`
+	}
 	var mu sync.Mutex
-	var got []string
+	var got []commentInput
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
+		var input commentInput
+		if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+			http.Error(w, "invalid comment JSON", http.StatusBadRequest)
+			return
+		}
 		mu.Lock()
-		got = append(got, r.Method+" "+r.URL.RequestURI()+" "+string(body))
+		got = append(got, input)
 		mu.Unlock()
 		switch {
-		case strings.Contains(string(body), `"fail"`):
+		case input.Body == "fail":
 			w.WriteHeader(http.StatusConflict)
 			_, _ = w.Write([]byte(`{"code":"X"}`))
 		case r.Method == "POST":
@@ -1033,14 +1051,17 @@ func TestReplaySendResolvesAndSkips(t *testing.T) {
 		wg.Go(func() { rr.do(context.Background(), srv.URL, "tok", a, time.Now(), recs) })
 	}
 	wg.Wait()
-	reply := false
-	for _, g := range got {
-		if strings.Contains(g, `"reply_to":"local-new"`) {
-			reply = true
+	replies := 0
+	for _, input := range got {
+		if input.ReplyTo != "" {
+			replies++
+			if input.ReplyTo != "local-new" || input.Body != "b" {
+				t.Errorf("received reply %+v, want body b and parent local-new", input)
+			}
 		}
 	}
-	if !reply {
-		t.Fatalf("the reply did not name its parent's local id: %d requests", len(got))
+	if replies != 1 {
+		t.Fatalf("received %d replies in %d requests, want exactly one reply", replies, len(got))
 	}
 	if rr.skipped[rkReply] != 2 || rr.writes[rkReply].Sent != 1 || rr.writes[rkPlain].Failed != 1 || rr.writes[rkPlain].Sent != 2 {
 		t.Fatalf("skipped %v writes %+v %+v", rr.skipped, *rr.writes[rkReply], *rr.writes[rkPlain])

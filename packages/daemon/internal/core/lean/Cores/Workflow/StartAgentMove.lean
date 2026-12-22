@@ -74,9 +74,9 @@ theorem leftFrom_calm (st : Stepping) (t : Task) (d : Int64) : Calm st.s (leftFr
   · exact mootOwed_calm _ _ _
   · exact calm_of_tasks rfl rfl rfl rfl (fun _ ho => ho)
 
-theorem keeps_refuse (st : Stepping) (status : Int64) (code words : String) (h : AgentInv st.s) :
-    AgentInv (refuse st status code words).1 :=
-  (show Fixed st.s (refuse st status code words).1 from ⟨rfl, rfl, rfl, rfl, rfl⟩).keeps h
+theorem keeps_refuse (st : Stepping) (status : Int64) (code words : String) {unspent : Bool} (h : AgentInv st.s) :
+    AgentInv (refuse st status code words unspent).1 :=
+  (show Fixed st.s (refuse st status code words unspent).1 from ⟨rfl, rfl, rfl, rfl, rfl⟩).keeps h
 
 theorem keeps_refuseSpent (st : Stepping) (r : Report) (code words : String) (h : AgentInv st.s) :
     AgentInv (refuseSpent st r code words).1 :=
@@ -107,11 +107,11 @@ theorem keeps_owe_free {st : Stepping} {k : EffectKind} {o : Owe} (h : AgentInv 
   · exact Or.inl hx
   · exact Or.inr hw
 
-/-- The task `id` that `runsFreeAt` finds is the only one of its id, and it waits for nothing. -/
+/-- The task `id` that `freeTaskAt` finds is the only one of its id, and it waits for nothing. -/
 theorem runsFree_wait {tasks : List Task} {id : String} {place : Int64} (hd : (tasks.map (·.id)).Nodup)
-    (h : runsFreeAt tasks id place = true) : ∀ u ∈ tasks, u.id = id → u.wait = "" := by
+    (h : freeTaskAt tasks id place = true) : ∀ u ∈ tasks, u.id = id → u.wait = "" := by
   intro u hu hut
-  unfold runsFreeAt at h
+  unfold freeTaskAt at h
   simp only [Bool.and_eq_true, beq_iff_eq] at h
   obtain ⟨⟨⟨hf, -⟩, hw⟩, -⟩ := h
   obtain ⟨hlt, -, hid⟩ := C5Frames.taskIndex_found hf
@@ -495,7 +495,7 @@ theorem passRecorded_like (st : Stepping) (ti : Nat) :
   unfold SettleFrame.passRecorded
   dsimp only
   split
-  · split <;> split <;> split <;> exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  · split <;> exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
   · exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- What `passAttested` leaves. Held at the merge's gate: the invariant whole. Let through: the invariant but for the
@@ -689,6 +689,61 @@ theorem returnInputs_keeps (st : Stepping) (ids : List String) (base : FailedInp
   · simp only [hc, Bool.false_eq_true, ↓reduceIte]
     exact returnInput_keeps _ _ _ _ _ (index_lt_of_kept hc) hq
 
+namespace StartAgentMove
+
+/-! ## Changes that start nothing -/
+
+/-- A live start stays live where its task keeps its state, its hold, its wait, its id, its place and its line, and
+the owed starts only shrink. -/
+theorem live_of {X Y : State} {u u0 : Task} (hs : u.state = u0.state)
+    (hh : u.agentHeldByChildren = u0.agentHeldByChildren) (hw : u.wait = u0.wait) (hi : u.id = u0.id)
+    (ha : u.«at» = u0.«at») (hl : u.line = u0.line) (ho : ∀ o ∈ Y.owed, o ∈ X.owed) (h : LiveTask Y u) :
+    LiveTask X u0 := by
+  obtain ⟨h1, h2, h3⟩ := h
+  have hstep : stepAt u u.«at» = stepAt u0 u0.«at» := by unfold stepAt; rw [hl, ha]
+  refine ⟨hs ▸ h1, hh ▸ h2, ?_⟩
+  rcases h3 with h3 | ⟨o, hoY, h4, h5, h6⟩
+  · exact Or.inl (hw ▸ h3)
+  · exact Or.inr ⟨o, ho o hoY, h4.trans hi, h5.trans ha, h6.trans (by rw [hstep])⟩
+
+/-- A change that puts one task at index `i`, keeping its id, adds no occupant and owes nothing new, is calm where the
+task it puts is a live start only as the task it replaces was, read from the same line, place and owner's retro. -/
+theorem calm_set {X Y : State} {i : Nat} {T : Task} (ht : Y.tasks = X.tasks.set i T)
+    (hid : (X.tasks.getD i default).id = T.id) (hk : Y.runningAgentsKnown = X.runningAgentsKnown)
+    (ha : Y.ownArchitect = X.ownArchitect) (hr : Y.runningAgents = X.runningAgents)
+    (ho : ∀ o ∈ Y.owed, o ∈ X.owed)
+    (hT : i < X.tasks.length → LiveTask Y T → Reserves Y T → ∃ u0 ∈ X.tasks, u0.id = T.id ∧ u0.line = T.line ∧
+      u0.«at» = T.«at» ∧ u0.ownersRetro = T.ownersRetro ∧ LiveTask X u0) : Calm X Y := by
+  refine ⟨hk, ha, hr, by rw [ht]; exact SettleFrame.map_id_set hid, ?_⟩
+  intro u hu hl hres
+  have keep : u ∈ X.tasks → ∃ u0 ∈ X.tasks, u0.id = u.id ∧ u0.line = u.line ∧ u0.«at» = u.«at» ∧
+      u0.ownersRetro = u.ownersRetro ∧ LiveTask X u0 :=
+    fun hx => ⟨u, hx, rfl, rfl, rfl, rfl, live_of rfl rfl rfl rfl rfl rfl ho hl⟩
+  by_cases hi : i < X.tasks.length
+  · rw [ht] at hu
+    rcases List.mem_or_eq_of_mem_set hu with hx | rfl
+    · exact keep hx
+    · exact hT hi hl hres
+  · rw [ht, List.set_eq_of_length_le (by omega)] at hu
+    exact keep hu
+
+/-- A task held for a verifying starts nothing: it keeps its state, its hold and every start owed to it, and a held
+task that is a live start was one before the hold, since the verifying wait is no empty wait. -/
+theorem waitVerifying_calm (x : Stepping) (ti : Nat) : Calm x.s (waitVerifying x ti).s := by
+  rcases waitVerifying_cases x ti with e | ⟨-, e⟩
+  · rw [e]
+    exact Calm.refl _
+  · rw [e]
+    refine calm_set rfl rfl rfl rfl rfl (fun o h => h)
+      (fun hi hl _ => ⟨x.s.tasks.getD ti default,
+        (by rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hi, Option.getD_some]; exact List.getElem_mem hi),
+        rfl, rfl, rfl, rfl, ⟨hl.1, hl.2.1, ?_⟩⟩)
+    rcases hl.2.2 with hw | ⟨o, ho, h4, h5, h6⟩
+    · exact absurd hw (by show WaitVerifying ≠ ""; decide)
+    · exact Or.inr ⟨o, ho, h4, h5, h6⟩
+
+end StartAgentMove
+
 /-- A return of the failed inputs keeps the invariant: the task waits for its attestation, the inputs are told, and
 each failed input that is revocable returns. -/
 theorem returnAttested_keeps (st : Stepping) (ti : Nat) (carried : Handoff) (hti : ti < st.s.tasks.length)
@@ -701,12 +756,17 @@ theorem returnAttested_keeps (st : Stepping) (ti : Nat) (carried : Handoff) (hti
   obtain ⟨ha, himp, hin⟩ := hg
   by_cases hf : failedFor st ti = []
   · rw [hA.2.2 ha himp hin hf]; exact h
-  rw [returnAttested_input_trace st ti carried ha himp hin hf, returnInputTrace_loop]
   have hW : AgentInv (failedTells (waitAttestation st ti) (st.s.tasks.getD ti default) (toldFor st ti)).s := by
     unfold failedTells
     refine C5Reach.forIn_keep (fun q : Stepping => AgentInv q.s) (waitAttestation_keeps st ti hti h) ?_
     intro _ _ q hq
     exact (fixed_tellInputHead _ _ _ _ _).keeps hq
+  rcases Bool.eq_false_or_eq_true (aTaskVerifies st.s.tasks) with hv | hv
+  -- while a task verifies the failed inputs are held, each hold starting nothing
+  · rw [returnAttested_held_trace st ti carried ha himp hin hf hv]
+    exact holdInputs_inv (fun q : Stepping => AgentInv q.s)
+      (fun x ti' hx => calm_keeps (StartAgentMove.waitVerifying_calm x ti') hx) _ _ hW
+  rw [returnAttested_input_trace st ti carried ha himp hin hf hv, returnInputTrace_loop]
   refine C5Reach.forIn_keep (fun q : Stepping => AgentInv q.s) hW ?_
   intro id _ q hq
   show AgentInv (returnInputStep q _ _ carried id).s

@@ -43,8 +43,8 @@ theorem grows_holdRetro (st : Stepping) (ti : Nat) (t : Task) (hold : RetroHold)
   · exact ((grows_putTask _ _ _).trans (grows_tellEnded _ _)).trans (grows_emit _ _)
   · exact (grows_putTask _ _ _).trans (grows_tellEnded _ _)
 
-theorem grows_awaitChildren (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : Handoff) (n : Notice) :
-    Grows st (awaitChildren st ti t mb c n) := by
+theorem grows_awaitChildren (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : Handoff) (n : Notice)
+    {reason : String} : Grows st (awaitChildren st ti t mb c n reason) := by
   unfold awaitChildren
   simp only [Id.run_bind, Id.run_pure]
   split
@@ -59,8 +59,8 @@ theorem grows_rememberHeldRetroAgent (st : Stepping) (task : String) :
     | exact Grows.refl _
     | exact grows_rememberRunningAgent _ _ _ _
 
-theorem grows_holdsStart (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (n : Notice) :
-    Grows st (holdsStart st t mb c n).2 := by
+theorem grows_holdsStart (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (n : Notice) {reason : String} :
+    Grows st (holdsStart st t mb c n reason).2 := by
   unfold holdsStart
   simp only [Id.run_bind, Id.run_pure]
   repeat' split
@@ -70,12 +70,12 @@ theorem grows_holdsStart (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (n
     | exact grows_holdRetro _ _ _ _ _
     | exact grows_awaitChildren _ _ _ _ _ _
 
-theorem grows_enterRest (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice) :
-    Grows st (enterRest st t mb c reason n) := by
+theorem grows_enterRest (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice)
+    (fresh : Bool := false) : Grows st (enterRest st t mb c reason n fresh) := by
   cases ha : ((stepAt t t.«at»).1.phase == Accepting)
   · cases hb : agentBusy st.s t (stepAt t t.«at»).1 (claimOf st.s t t.«at»)
     · rw [enterRest_ready st t mb c reason n ha hb]
-      exact grows_enterReady _ _ _ _ _ _ _ _
+      exact grows_enterReady _ _ _ _ _ _ _ _ _
     · rw [enterRest_busy st t mb c reason n ha hb]
       exact ((grows_entered st t (stepAt t t.«at»).1 st.s.agentWaiters _ st.effects st.s.lastEffect
         (grows_of_eq rfl rfl)).trans (grows_waitAgent _ _ _ _ _)).trans (grows_tellEnded _ _)
@@ -83,14 +83,15 @@ theorem grows_enterRest (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (re
     exact (grows_putRun _ _).trans (grows_tellEnded _ _)
 
 /-- `enter` only adds effects, on every branch, holds included. -/
-theorem grows_enter (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice) :
-    Grows st (enter st t mb c reason n) := by
-  rw [enter_eq]
+theorem grows_enter (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice)
+    (fresh : Bool := false) : Grows st (enter st t mb c reason n fresh) := by
+  rw [enter_eq st t mb c reason n fresh]
   dsimp only
-  have h1 := (grows_forgetRunningAgent st t.id).trans (grows_holdsStart (forgetRunningAgent st t.id) t mb c n)
+  have h1 := (grows_forgetRunningAgent st t.id).trans
+    (grows_holdsStart (forgetRunningAgent st t.id) t mb c n (reason := reason))
   split
   · exact h1.trans (grows_rememberHeldRetroAgent _ _)
-  · exact h1.trans (grows_enterRest _ _ _ _ _ _)
+  · exact h1.trans (grows_enterRest _ _ _ _ _ _ _)
 
 /-- The busy read is false at a merge (`agentBusyUnder`, `Step.lean:186-187`): the core waits for no merge's agent. -/
 theorem agentBusyUnder_merging {s : State} {t : Task} {step : LineStep} {claim : String} {identity : AgentIdentity}
@@ -105,16 +106,17 @@ theorem enterRest_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keep
     (hi : i < st.s.tasks.length) {t : Task} (ht : st.s.tasks.getD i default = t) (hrun : t.state = TaskRunning)
     (hw : t.wait = "") (hstep : (stepAt t t.«at»).2 = true) (hP : (t.id, t.«at») ∈ P)
     (hocc : InvAt P st.s → ∀ o ∈ st.s.runningAgents, o.task ≠ t.id)
-    (hPQ : ∀ x ∈ P, x.1 ≠ t.id → x ∈ Q) (mb : Bool) (c : Handoff) (reason : String) (n : Notice) :
-    Keeps Q (enterRest st t mb c reason n) := by
+    (hPQ : ∀ x ∈ P, x.1 ≠ t.id → x ∈ Q) (mb : Bool) (c : Handoff) (reason : String) (n : Notice)
+    (fresh : Bool := false) :
+    Keeps Q (enterRest st t mb c reason n fresh) := by
   rcases h with hb | hI
-  · exact Or.inl (hb.grows (grows_enterRest st t mb c reason n))
+  · exact Or.inl (hb.grows (grows_enterRest st t mb c reason n fresh))
   have h : Keeps P st := Or.inr hI
   have htm : t ∈ st.s.tasks := ht ▸ getD_mem hi
   cases ha : ((stepAt t t.«at»).1.phase == Accepting)
   · cases hb : agentBusy st.s t (stepAt t t.«at»).1 (claimOf st.s t t.«at»)
     · rw [enterRest_ready st t mb c reason n ha hb]
-      exact enterReady_keeps h hi ht hrun hw hstep rfl hP (fun _ => hocc) hPQ _ mb c reason n
+      exact enterReady_keeps h hi ht hrun hw hstep rfl hP (fun _ => hocc) hPQ _ mb c reason n fresh
     · rw [enterRest_busy st t mb c reason n ha hb]
       dsimp only
       have hE := keeps_entered h (fun _ => htm) hw hP (stepAt t t.«at»).1 st.s.agentWaiters (Or.inl rfl)
@@ -137,10 +139,11 @@ theorem enterRest_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keep
 theorem enter_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P st) {i : Nat}
     (hi : i < st.s.tasks.length) {t : Task} (ht : st.s.tasks.getD i default = t) (hrun : t.state = TaskRunning)
     (hw : t.wait = "") (hstep : (stepAt t t.«at»).2 = true) (hP : (t.id, t.«at») ∈ P)
-    (hPQ : ∀ x ∈ P, x.1 ≠ t.id → x ∈ Q) (mb : Bool) (c : Handoff) (reason : String) (n : Notice) :
-    Keeps Q (enter st t mb c reason n) := by
+    (hPQ : ∀ x ∈ P, x.1 ≠ t.id → x ∈ Q) (mb : Bool) (c : Handoff) (reason : String) (n : Notice)
+    (fresh : Bool := false) :
+    Keeps Q (enter st t mb c reason n fresh) := by
   rcases h with hb | hI
-  · exact Or.inl (hb.grows (grows_enter st t mb c reason n))
+  · exact Or.inl (hb.grows (grows_enter st t mb c reason n fresh))
   have hc := (invAt_iff.mp hI).1
   have hN := hc.contract.nodup
   have hti : taskIndex st.s.tasks t.id = (i, true) := by rw [← ht]; exact C5Frames.taskIndex_nodup hN hi
@@ -149,15 +152,15 @@ theorem enter_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P 
   have hFt : (forgetRunningAgent st t.id).s.tasks = st.s.tasks := SettleFrame.forgetRunningAgent_tasks _ _
   obtain ⟨ra, hra⟩ := forgetRunningAgent_eq st t.id
   have hgone := forgetRunningAgent_gone st t.id hc.contract.parts.2.1 hc.occupants.1
-  have hH := fr_holdsStart (forgetRunningAgent st t.id) t mb c n (by rw [hra]; exact hbn) (by rw [hra]; exact hrs)
-    (by rw [hra]; exact hoc) (by rw [hFt, hti]; dsimp only; rw [ht])
-  rw [enter_eq]
+  have hH := fr_holdsStart (forgetRunningAgent st t.id) t mb c n (reason := reason) (by rw [hra]; exact hbn)
+    (by rw [hra]; exact hrs) (by rw [hra]; exact hoc) (by rw [hFt, hti]; dsimp only; rw [ht])
+  rw [enter_eq st t mb c reason n fresh]
   dsimp only
   rw [hH.1]
   simp only [Bool.false_eq_true, ↓reduceIte]
-  have hKH : Keeps P (holdsStart (forgetRunningAgent st t.id) t mb c n).2 := hF.fr hH.2
+  have hKH : Keeps P (holdsStart (forgetRunningAgent st t.id) t mb c n reason).2 := hF.fr hH.2
   have hSH := hH.2.1
-  generalize (holdsStart (forgetRunningAgent st t.id) t mb c n).2 = H at hKH hSH ⊢
+  generalize (holdsStart (forgetRunningAgent st t.id) t mb c n reason).2 = H at hKH hSH ⊢
   have hvH : H.s.tasks.map view = st.s.tasks.map view := by rw [hSH.tasks, hFt]
   have htiH : taskIndex H.s.tasks t.id = (i, true) := by
     rw [C5Frames.taskIndex_ids (ids_of_view hvH) t.id]; exact hti
@@ -169,7 +172,7 @@ theorem enter_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P 
   have hrH : H.s.runningAgents = (forgetRunningAgent st t.id).s.runningAgents := hSH.running
   refine enterRest_keeps hKH hiH rfl (by rw [hst]; exact hrun) (by rw [hwt]; exact hw)
     (by rw [Rows.stepAt_congr hl, hat]; exact hstep) (by rw [hid, hat]; exact hP) ?_ (by rw [hid]; exact hPQ)
-    mb c reason n
+    mb c reason n fresh
   intro _ o ho
   rw [hid]
   exact hgone o (hrH ▸ ho)
@@ -242,7 +245,9 @@ theorem carried_passedTask (s : State) (u : Task) (hs : u.state = TaskPassed) (h
   refine ⟨Or.inr (Or.inl hs), Or.inl hw, fun h => ?_, fun _ => hatt, fun _ => ⟨hend, hlen⟩, fun h => ?_,
     fun h => ?_, fun h => ?_, fun h => ?_⟩
   · exact absurd (hs.symm.trans h) (by decide)
-  · exact absurd (hw.symm.trans h) (by decide)
+  · rcases h with h | ⟨h, -⟩
+    · exact absurd (hw.symm.trans h) (by decide)
+    · exact absurd (hs.symm.trans h) (by decide)
   · exact absurd (hs.symm.trans h.1) (by decide)
   · exact absurd (hs.symm.trans h.1) (by decide)
   · exact absurd (hs.symm.trans h) (by decide)
@@ -854,6 +859,12 @@ theorem returnInputs_keeps {P : List (String × Int64)} {st : Stepping} (h : Kee
 
 /-! ## `returnAttested` -/
 
+/-- The hold of a task for a verifying writes its wait alone: it adds no effect. -/
+theorem grows_waitVerifying (x : Stepping) (ti : Nat) : Grows x (waitVerifying x ti) := by
+  rcases waitVerifying_cases x ti with e | ⟨-, e⟩ <;> rw [e]
+  · exact Grows.refl _
+  · exact ⟨[], by simp, Or.inl rfl⟩
+
 /-- `returnAttested` only adds effects. -/
 theorem grows_returnAttested (st : Stepping) (ti : Nat) (c : Handoff) : Grows st (returnAttested st ti c).2 := by
   unfold returnAttested
@@ -862,10 +873,16 @@ theorem grows_returnAttested (st : Stepping) (ti : Nat) (c : Handoff) : Grows st
   · exact Grows.refl _
   · split
     · exact Grows.refl _
-    · refine Grows.trans ?_ (grows_returnInputs _ _ _ _)
-      refine forIn_invariant _ _ _ (fun r => Grows st r) (grows_waitAttestation st ti) ?_
-      intro id r hr
-      exact hr.trans (fr_tellInputHead _ _ _ _ _).2
+    · split
+      -- while a task verifies the failed inputs are held, each hold adding no effect
+      · refine holdInputs_inv (Grows st) (fun x _ hx => hx.trans (grows_waitVerifying x _)) _ _ ?_
+        refine forIn_invariant _ _ _ (fun r => Grows st r) (grows_waitAttestation st ti) ?_
+        intro id r hr
+        exact hr.trans (fr_tellInputHead _ _ _ _ _).2
+      · refine Grows.trans ?_ (grows_returnInputs _ _ _ _)
+        refine forIn_invariant _ _ _ (fun r => Grows st r) (grows_waitAttestation st ti) ?_
+        intro id r hr
+        exact hr.trans (fr_tellInputHead _ _ _ _ _).2
 
 /-- Where `returnAttested` returns failed inputs, the task waits for its attestation (running at its step on a plan
 that attests, implementing nothing, so carried) and its exemptions leave the list; the tells keep every field the
@@ -891,10 +908,14 @@ theorem returnAttested_true_keeps {P Q : List (String × Int64)} {st : Stepping}
         cases hm : implements (st.s.tasks.getD ti default)
         · rfl
         · exact absurd (by simp only [hm, Bool.or_true, Bool.true_or]) hg
-      refine returnInputs_keeps ?_ _ _ _
-      refine forIn_invariant _ _ _ (Keeps Q) ?_ (fun id r hr => hr.fr (fr_tellInputHead _ _ _ _ _))
-      exact waitAttestation_keepsQ h hi hrun hstep hatt
+      have hW : Keeps Q (waitAttestation st ti) := waitAttestation_keepsQ h hi hrun hstep hatt
         (fun hm => absurd (hm.symm.trans himp) (by decide)) hPQ
+      split
+      -- while a task verifies the failed inputs are held (`waitVerifying_keeps`)
+      · refine holdInputs_inv (Keeps Q) (fun x ti' hx => waitVerifying_keeps hx ti') _ _ ?_
+        exact forIn_invariant _ _ _ (Keeps Q) hW (fun id r hr => hr.fr (fr_tellInputHead _ _ _ _ _))
+      · refine returnInputs_keeps ?_ _ _ _
+        exact forIn_invariant _ _ _ (Keeps Q) hW (fun id r hr => hr.fr (fr_tellInputHead _ _ _ _ _))
 
 /-- `returnAttested` keeps the invariant: where it returns nothing the stepping stands; where it returns the failed
 inputs, the task waits for its attestation, carried, so its exemptions leave the list. -/

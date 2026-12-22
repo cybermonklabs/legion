@@ -220,7 +220,7 @@ func (s *keptForgetStore) DropCatchUps(ctx context.Context, tx pgx.Tx, issue str
 // arming, and with the seek off nothing is armed and every mark is the store's.
 func (s *keptForgetStore) MarkProcessed(ctx context.Context, tx pgx.Tx, source, eventID string) (bool, error) {
 	if source == record.KeptToldSource && s.failsToldMark.CompareAndSwap(true, false) {
-		if telling, ok := record.ParseOutboxKey(eventID); ok {
+		if telling, _, ok := record.ParseOutboxKey(eventID); ok {
 			s.failedTellings.Store(telling, true)
 		}
 		return false, errors.New("tester: the told mark's transaction did not commit")

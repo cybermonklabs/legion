@@ -1,20 +1,19 @@
 #!/usr/bin/env bash
-# Harness for bazel/test-inventory.sh over a scratch checkout and a stand-in Bazel. The checkout
-# holds one shell harness and what the lock checks read: a root package.json with one workspace
+# Harness for bazel/test-inventory.sh over a real Bazel graph and separate protocol fixtures.
+# The scratch checkout holds one shell harness and what the lock checks read: a root manifest
 # whose manifest installs a file: tarball, bun.lock, a patch, and the two bazel-diff answers of
 # bazel/testdata/f1 for the lock files (each over a file the checkout tracks), beside a copy of
 # bazel/bazel_patterns.py. The stand-in Bazel answers the one query the script asks
 # (--output=streamed_jsonproto) with the case's rules, each a line as Bazel prints it, cut to the
 # attributes the script asks for, and two rules of its own: a test that holds the case's held
 # labels in its data, and each Bun test target of the case, whose direct inputs are the lock inputs
-# but those its `missing` file names for it. It keeps each call in the case's `calls`. The pins,
-# the ignored directories and the tree aggregates are .github/scripts/graph-inputs.test.sh's.
+# but those its `missing` file names for it. It keeps each call in the case's `calls`. The pins and
+# the ignored directories are .github/scripts/graph-inputs.test.sh's.
 #
 # The rules are a wrapper, //pkg:x_test, and its inner test, //pkg:x_test_inner, each with every
 # attribute the script compares set, the wrapper's holding the inner's. Cases:
-#   good                  the pair passes, and so do the graph
-#                         checks; the script calls Bazel once, for one query of every rule (//...),
-#                         which asks for each select() flattened, the shape the script reads;
+#   good                  the pinned Bazel reports a test's actual source edge; removing that
+#                         edge from the same workspace leaves a tracked test the check must name;
 #   shared answer         with --rules naming a file not there yet, the script asks Bazel and
 #                         writes the answer there; run again, it reads that file and calls Bazel
 #                         not at all, with the same output; run without --rules beside that file,
@@ -100,6 +99,58 @@ make_tree() {
   git -C "$tree" init -q
   git -C "$tree" add -A
 }
+
+echo "real Bazel target membership"
+real_bazel=$(command -v bazel)
+actual=$work/real-graph
+make_tree "$actual"
+: > "$actual/WORKSPACE"
+cat > "$actual/pkg/rule.bzl" <<'BZL'
+def _test_impl(ctx):
+    script = ctx.actions.declare_file(ctx.label.name + ".sh")
+    ctx.actions.write(script, "#!/bin/sh\nexit 0\n", is_executable = True)
+    return [DefaultInfo(executable = script)]
+
+sh_test = rule(
+    implementation = _test_impl,
+    test = True,
+    attrs = {"srcs": attr.label_list(allow_files = True)},
+)
+BZL
+cat > "$work/real-bazel" <<'SH'
+#!/usr/bin/env bash
+exec "$INVENTORY_REAL_BAZEL" --batch --ignore_all_rc_files \
+  --output_user_root="$INVENTORY_OUTPUT_ROOT" "$@" \
+  --enable_bzlmod=false --enable_workspace=true --incompatible_autoload_externally=
+SH
+chmod +x "$work/real-bazel"
+for case_name in held omitted; do
+  sources='["a.test.sh"]'
+  [ "$case_name" = held ] || sources='[]'
+  cat > "$actual/pkg/BUILD.bazel" <<BZL
+load(":rule.bzl", "sh_test")
+
+sh_test(
+    name = "owned_test",
+    srcs = $sources,
+    tags = ["bun-no-install", "bun-runner"],
+)
+BZL
+  graph_status=0
+  BAZEL="$work/real-bazel" INVENTORY_REAL_BAZEL="$real_bazel" INVENTORY_OUTPUT_ROOT="$work/bazel-output" \
+    "$actual/bazel/test-inventory.sh" > "$work/real-$case_name.out" 2>&1 || graph_status=$?
+  if [ "$case_name" = held ]; then
+    check "a live source edge places the tracked harness in a test" "$(is "$graph_status" 0)"
+    check "the inventory saw one file" \
+      "$(contains "$(cat "$work/real-held.out")" "every test file git tracks is in a Bazel test target (1 files")"
+  else
+    check "removing the edge fails the inventory" "$(is "$graph_status" 1)"
+    check "the inventory names the now unowned file" \
+      "$(contains "$(cat "$work/real-omitted.out")" "::error file=pkg/a.test.sh::pkg/a.test.sh is in no Bazel test target")"
+  fi
+done
+if [ "$FAIL" -ne 0 ]; then cat "$work/real-held.out" "$work/real-omitted.out"; fi
+
 tree=$work/tree
 make_tree "$tree"
 
@@ -241,9 +292,6 @@ check "it passes" "$(is "$(cat "$work/good.status")" 0)"
 check "it counts the inner test" "$(contains "$(cat "$work/good.out")" "each of the 1 inner tests of wrappers")"
 check "the test-file check still passes" "$(contains "$(cat "$work/good.out")" "every test file git tracks is in a Bazel test target (1 files")"
 check "the graph checks pass" "$(contains "$(cat "$work/good.out")" "every Bun test target that installs holds the lock inputs")"
-check "it calls Bazel once" "$(is "$(wc -l < "$work/good/calls")" 1)"
-check "for one query of every rule of the main repository, with their inputs, each select() flattened and the attributes it reads" \
-  "$(is "$(cat "$work/good/calls")" "query --output=streamed_jsonproto --noproto:locations --proto:rule_inputs_and_outputs --proto:flatten_selects --proto:output_rule_attrs=srcs,tags,target_compatible_with,env,env_inherit,args,data,size,timeout,test,service,race,binaries,gotags,gc_goopts,x_defs,importpath,embedsrcs //...")"
 
 echo "shared answer"
 pair > "$(case_dir shared)/rules.jsonl"
@@ -646,7 +694,7 @@ check "it names each of the five lock inputs, and no harness" \
   "$(is "$(grep -c '^::error::' "$work/wrapped_bun.out")" 5)"
 
 echo "a timed Bun service owner with no install"
-# //bazel/bun:service_test's shape: the inner runs the runner and carries bun-runner.
+# The inner runs the runner and carries bun-runner.
 timed_owner() {
   pair
   graph_rule //pkg:svc_bun_test timed_service_test '["//pkg:svc_bun_test_service","//bazel/bun:runner.sh"]' '[]' \

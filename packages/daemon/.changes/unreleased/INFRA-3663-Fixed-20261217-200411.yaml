@@ -1,0 +1,8 @@
+kind: Fixed
+body: >-
+  A root that leaves the workflow no longer keeps reading the ancestor's approval request its step waited on.
+  The leave drops each such read that waits to run where no step waits on the request any more, and logs `workflow: an issue that left the workflow drops the pending-basis seed no step waits on`.
+  A read of a request no step waits on is not made, with `outbox pending-basis seed finished without reading: no step waits on it`, and one that fails after the wait ended ends with `outbox pending-basis seed finishes after its failed read: no step waits on it now`.
+time: 2026-12-17T20:04:11Z
+custom:
+    Issue: INFRA-3663

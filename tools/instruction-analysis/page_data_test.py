@@ -56,6 +56,19 @@ class PageDataTest(unittest.TestCase):
         self.assertEqual(changes.stale, 1)
         self.assertFalse(changes.reopened)
 
+    def test_a_review_removes_its_kind_from_frozen_predictions_only(self):
+        # The frozen rule counts named predictions, a cited proposal or a missing citation. A signed
+        # disagreement removes only the kind of the proposal it reviewed.
+        import labels
+        import report
+        frozen = {**proposal(0), 'named_predictions': ['bad_count', 'wrong_scope'], 'unresolved_kinds': [],
+                  'missing_citations': ['wrong_scope']}
+        changes = labels.review_effects([frozen], [review(0)], LOGIN)
+        self.assertEqual(report._counted_kinds(frozen, None), {'bad_count', 'wrong_scope'})
+        self.assertEqual(report._counted_kinds(frozen, changes), {'wrong_scope'})
+        self.assertEqual(report._counted_kinds(frozen, labels.review_effects([frozen], [review(0)], 'x@example.invalid')),
+                         {'bad_count', 'wrong_scope'})
+
     def test_two_distinct_disagreements_reopen_one_definition_in_the_same_week(self):
         import labels
         results = [proposal(i) for i in range(3)]

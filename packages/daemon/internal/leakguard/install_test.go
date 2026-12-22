@@ -409,8 +409,9 @@ func TestTheServedInstallLandsTheCheckAndReplacesWhatWasThere(t *testing.T) {
 // under 002, and under 077, which a role's shell may run and under which a mkdir's mode would land
 // with no bit for group or other, though every role must read and run the check. The test sets the
 // process's umask, so it does not run beside another.
+//
+//nolint:paralleltest // syscall.Umask, which sets the mode mask of every file the process and its children make while it is set.
 func TestTheInstalledCheckHasNoGroupOrOtherWriteUnderAnyUmask(t *testing.T) {
-	// Not parallel: syscall.Umask, which sets the mode mask of every file the process and its children make while it is set.
 	const deeper = "revert-gate/fixtures/case.txt"
 	members := theCheck(answersItsHelp)
 	members[deeper] = leakguardtest.Member{Body: "a case the revert gate reads\n"}
@@ -648,13 +649,7 @@ func TestAHelpRunThatEndsWithNoExitIsRefusedNamingWhy(t *testing.T) {
 			var installErr error
 			t.Cleanup(func() {
 				cancel()
-				cleanupCtx, cleanupCancel := testwait.TeardownContext(t)
-				defer cleanupCancel()
-				select {
-				case <-done:
-				case <-cleanupCtx.Done():
-					t.Errorf("join the install during cleanup: %v", cleanupCtx.Err())
-				}
+				testwait.Receive(t, "the install to return during cleanup", done)
 			})
 			go func() {
 				_, installErr = InstallServed(ctx, ServedInstall{Dir: dir, BuildDir: build, Tag: theTag, Body: body, Start: procgroup.NoReaper, Log: func(string, ...any) {}})
@@ -1075,12 +1070,12 @@ func TestTheInstallsRunOfTheCheckStartsThroughItsStarter(t *testing.T) {
 // `gh-guard`) from `--help`'s standard output alone, never from standard error, and quotes the
 // first line of standard error when the check fails to name them.
 //
-// The fixtures under testdata/served-check-help/ were captured from the shared check's repository
-// at each tag a deployment pins (`leak-check-v15`, `leak-check-v21`, `leak-check-v33`,
-// `leak-check-v39`, `leak-check-v49` and `leak-check-v53`): `leak-check/public-leak-check.sh` and
+// The fixtures under testdata/served-check-help/ cover each tag a deployment pins.
+// For the tags with their own rows, `leak-check/public-leak-check.sh` and
 // `leak-check/public_leak_check.py` beside it were fetched at each tag with
 // `gh api "repos/<shared-check-repo>/contents/leak-check/<file>?ref=<tag>" -H "Accept: application/vnd.github.raw"`,
-// or exported with `git archive <tag> leak-check` (leak-check-v49 and leak-check-v53), and run with
+// or exported with `git archive <tag> leak-check` (leak-check-v49, leak-check-v53 and
+// leak-check-v65), and run with
 // `env -i PATH="$PATH" HOME=<dir> TMPDIR=<dir> bash ./public-leak-check.sh --help` (exit 1,
 // standard output only), as verifyServed runs it. The runs of leak-check-v39 and leak-check-v49
 // each name, on one line, a machine of the check's owner and a script named after it, which this
@@ -1091,16 +1086,19 @@ func TestTheInstallsRunOfTheCheckStartsThroughItsStarter(t *testing.T) {
 // fixture is the run's standard output byte for byte. leak-check-v40 has leak-check-v39's
 // public-leak-check.sh byte for byte, and its --help, run the same way, prints leak-check-v39's
 // standard output: the fixture of leak-check-v39 is also its help, so it has no row of its own.
-// leak-check-v54 and leak-check-v55 likewise have leak-check-v53's public-leak-check.sh byte for
-// byte, and the --help of each, exported with `git archive <tag> leak-check` and run the same way,
-// prints leak-check-v53's fixture byte for byte, so neither has a row of its own.
+// leak-check-v54, leak-check-v55, leak-check-v56 and leak-check-v57 likewise have
+// leak-check-v53's public-leak-check.sh byte for byte, and the --help of each, exported with
+// `git archive <tag> leak-check` and run the same way, prints leak-check-v53's fixture byte for
+// byte, so none has a row of its own.
+// leak-check-v65 lists the two invocation shapes on separate lines. Its fixture is the
+// signed release's standard output byte for byte.
 func TestTheServedChecksHelpIsReadFromItsStandardOutputAlone(t *testing.T) {
 	t.Parallel()
 	diagnostics := printsToStderr(
 		"* trace: starting public-leak-check.sh",
 		"> python3 -I public_leak_check.py --help",
 	)
-	for _, tag := range []string{"leak-check-v15", "leak-check-v21", "leak-check-v33", "leak-check-v39", "leak-check-v49", "leak-check-v53"} {
+	for _, tag := range []string{"leak-check-v15", "leak-check-v21", "leak-check-v33", "leak-check-v39", "leak-check-v49", "leak-check-v53", "leak-check-v65"} {
 		t.Run(tag+" on stdout with diagnostics on stderr", func(t *testing.T) {
 			usage, err := os.ReadFile(filepath.Join("testdata", "served-check-help", tag+".stdout"))
 			if err != nil {
