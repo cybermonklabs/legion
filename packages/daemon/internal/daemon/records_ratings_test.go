@@ -40,10 +40,7 @@ import (
 // Every run but the planner's ran on its issue's pull request, which the implementer opens at its
 // completion, so the planner's record names none.
 //
-// The check runs one more case where the build carries several merges (p-several-merges): an owner
-// plan with two merges, one of whose retros gives no rating. It is one more row of vRecordsRows once
-// a plan can carry it; today plan.Supported refuses a plan with more than one task that no task
-// needs, or more than one task that merges.
+// The two-merge case is TestTheTwoReadsKeepTheRatedAndUnratedRetrosOfTwoMerges.
 //
 // The control deletes the record of one step that ran, the rated tester's, from Dispatch's store,
 // its node and its tuples, and the same assertion must then fail on that issue's read, naming the

@@ -976,7 +976,8 @@ def twoMerges (known : Bool) : State :=
   { Witness.at_ 1 with
     pullRequest := { (Witness.at_ 1).pullRequest with task := "b", number := 12 },
     tasks := [{ Witness.task with line := mergeLine "ia", «at» := 2, passedHead := "a1" },
-      { Witness.task with id := "b", line := mergeLine "ib", «at» := 1,
+      { Witness.task with
+        id := "b", line := mergeLine "ib", «at» := 1
         pullState := PullRequestOpen, pullHead := "h2", pullNumber := 12 }],
     runs := [Witness.run 2 Merger "m" 1, { Witness.run 1 Implementer "ib" 1 with task := "b" }],
     lastEffect := 10,
@@ -997,7 +998,8 @@ private def startsOfB (effects : List Effect) : List (Int64 × String × String)
 identity recorded at that place, as the record can read for a task at its merge. -/
 private def atHandoff (known : Bool) : State :=
   let s := twoMerges known
-  { s with tasks := s.tasks.set 1 { s.tasks.getD 1 default with «at» := 2 },
+  { s with
+    tasks := s.tasks.set 1 { s.tasks.getD 1 default with «at» := 2 }
     runningAgents := s.runningAgents.map fun o => { o with place := 2 } }
 
 private def handB : Event := NewAwaitAgent 200 { mergerStart "b" with place := 2 }

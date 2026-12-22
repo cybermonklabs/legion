@@ -1852,7 +1852,9 @@ theorem keeps_oweStep {P Q : List (String × Int64)} {E : Stepping} (h : Keeps P
 theorem keeps_takeStep {P Q : List (String × Int64)} {E : Stepping} (h : Keeps P E) {i : Nat}
     (hi : i < E.s.tasks.length) {t : Task} (ht : E.s.tasks.getD i default = t) (hw : t.wait = "")
     (hPQ : ∀ x ∈ P, x.1 ≠ t.id → x ∈ Q) (debts : List MergerDebt) :
-    Keeps Q { E with s.mergerOwed := debts, s.runningAgents := (forgetRunningAgent E t.id).s.runningAgents,
+    Keeps Q { E with
+      s.mergerOwed := debts
+      s.runningAgents := (forgetRunningAgent E t.id).s.runningAgents
       s.tasks := putTask E.s.tasks (taskIndex E.s.tasks t.id).1
         { t with state := if lastToFinish E.s.tasks t.id then TaskVerifying else TaskDone } } := by
   rcases h with hb | hI

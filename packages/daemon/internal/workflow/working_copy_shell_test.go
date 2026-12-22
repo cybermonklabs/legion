@@ -81,7 +81,7 @@ func TestTheJoinRepairCommandsKeepTheWorkingCopyAsOneLiteralShellArgument(t *tes
 	const joinRev = `exactly(remote_bookmarks(exact:"legion/LEGION-208.d.join", exact:"origin"), 1)`
 	const need = `exactly(remote_bookmarks(exact:"legion/LEGION-208.c", exact:"origin"), 1)`
 	commandsPattern := regexp.MustCompile("`(jj [^`]*)`")
-	conflict := []joinConflict{{task: "c", branch: "legion/LEGION-208.c"}}
+	conflict := []needBranch{{task: "c", branch: "legion/LEGION-208.c"}}
 	for _, tc := range []struct {
 		name string
 		told planTold
@@ -148,7 +148,7 @@ func TestJoinRepairSelectsRemoteBranchesNotTheirTags(t *testing.T) {
 	t.Parallel()
 	const branch, join = "legion/LEGION-208.d", "legion/LEGION-208.d.join"
 	const needC, needA = "legion/LEGION-208.c", "legion/LEGION-208.a"
-	conflicts := []joinConflict{{task: "c", branch: needC}, {task: "a", branch: needA}}
+	conflicts := []needBranch{{task: "c", branch: needC}, {task: "a", branch: needA}}
 	newCommands := regexp.MustCompile("`(jj [^`]* new [^`]+)`")
 	for _, tc := range []struct {
 		name     string
@@ -202,9 +202,9 @@ func TestJoinRepairRefusesAMissingOriginParent(t *testing.T) {
 		told    planTold
 		command int
 	}{
-		{"first repair without its need", planTold{conflicts: []joinConflict{{task: "c", branch: missing}}}, 0},
+		{"first repair without its need", planTold{conflicts: []needBranch{{task: "c", branch: missing}}}, 0},
 		{"merge without its join branch", planTold{join: missing, unmerged: true}, 0},
-		{"start without its repaired join", planTold{join: missing, conflicts: []joinConflict{{task: "d", branch: join}}}, 1},
+		{"start without its repaired join", planTold{join: missing, conflicts: []needBranch{{task: "d", branch: join}}}, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

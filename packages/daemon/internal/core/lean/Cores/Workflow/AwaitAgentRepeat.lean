@@ -676,11 +676,13 @@ example :
   decide +kernel
 
 private def repeatedMergeTask : Task :=
-  { (default : Task) with id := "a", «at» := 1, state := TaskRunning, pullState := PullRequestOpen,
+  { (default : Task) with
+    id := "a", «at» := 1, state := TaskRunning, pullState := PullRequestOpen
     line := [{ (default : LineStep) with phase := Merging, role := Merger, claim := "m" }] }
 
 private def repeatedMergeState : State :=
-  { (default : State) with runningAgentsKnown := true, lastEffect := -1,
+  { (default : State) with
+    runningAgentsKnown := true, lastEffect := -1
     tasks := [repeatedMergeTask, { repeatedMergeTask with id := "b" }] }
 
 private def repeatedMergeStart : Event :=

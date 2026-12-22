@@ -1278,8 +1278,9 @@ Every other field of the taken state stays as it was, including any debt of anot
 def MergerOutcome (s : State) (t : Core.Time) (r : Report) (s' : State) (effs : List Effect) : Prop :=
   TakenBase s t r s' ∧ s'.tasks = s.tasks ∧ s'.runs = s.runs ∧ s'.rows = takenRows s t r ∧ s'.owed = owedLeft s r ∧
   s'.mergerOwed = dropMergerDebt s.mergerOwed (Case.task s r).id ∧
-  (∃ L, s' = { TakenState s t r L with mergerOwed := dropMergerDebt s.mergerOwed (Case.task s r).id,
-                                    receipts := receiptsAfter s r }) ∧
+  (∃ L, s' = { TakenState s t r L with
+    mergerOwed := dropMergerDebt s.mergerOwed (Case.task s r).id
+    receipts := receiptsAfter s r }) ∧
   Same effs (closes s r ++ [{ (default : Effect) with kind := EffectJudgeClose }] ++ reportStep s t r)
 
 /-- A report that left its phase and is no merger's completion: its row and its run's step record; nothing
@@ -9871,8 +9872,9 @@ def lastTester : Report := { tester VerdictPass with task := "c" }
 
 /-- Task `a` at verifying, waiting for its merger's completion. -/
 def verifying : State :=
-  { at_ 6 with mergerOwed := [{ task := "a", entry := 1 }],
-               tasks := [{ task with «at» := 6, state := TaskVerifying }] }
+  { at_ 6 with
+    mergerOwed := [{ task := "a", entry := 1 }]
+    tasks := [{ task with «at» := 6, state := TaskVerifying }] }
 
 /-- Task `a` at reviewing, whose owner works its retro, the owner's architect `own`. -/
 def ownersRetro : State :=

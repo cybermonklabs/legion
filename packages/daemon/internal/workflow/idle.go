@@ -940,6 +940,9 @@ func idlePhaseOpen(view pods.IdleView, open []record.RunningStep, c pods.IdleCla
 	if c.ServingGeneration != view.Generation || c.WorkTask == "" {
 		return false
 	}
+	if c.WorkAuxiliary {
+		return true
+	}
 	for _, step := range open {
 		if step.Task == c.WorkTask && step.Role == c.WorkRole && step.Phase == c.WorkPhase {
 			return true
