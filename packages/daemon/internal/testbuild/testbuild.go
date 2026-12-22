@@ -139,8 +139,9 @@ func buildEnvoy(command string) (string, error) {
 	started := time.Now()
 	args := []string{"build", "-C", module, "-o", binary}
 	if command == dispatchCommand {
-		// A Dispatch server a test starts is the testhooks build, as the Bazel server builds that tests
-		// start are (_SERVER_TAG in packages/envoy/cmd/dispatch/BUILD.bazel).
+		// Dispatch is built with testhooks, the tag of dispatch_test_plain (_SERVER_TAG in
+		// packages/envoy/cmd/dispatch/BUILD.bazel), which Bazel gives these tests in its place
+		// (LEGION_TEST_BUILD_DISPATCH).
 		args = append(args, "-tags", dispatchTestTag)
 	}
 	build := exec.Command("go", append(args, command)...)

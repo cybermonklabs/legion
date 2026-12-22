@@ -95,9 +95,9 @@ _STAMPED = {
     "dispatch_test_nats_down": ("envoy-dispatch-nats-down", "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"),
 }
 
-# The build tag of every server build the tests start, the tag serverTag (main_test.go) gives
-# cmdtest: the go_binary rules of those builds below build with it, and _TEST_BINARIES declares them
-# under its flag, so both name one tag.
+# The build tag of every server build the tests ask cmdtest for, the tag serverTag (main_test.go)
+# gives cmdtest: the go_binary rules of those builds below build with it, and _TEST_BINARIES
+# declares them under its flag, so both name one tag.
 # keep
 _SERVER_TAG = "testhooks"
 
@@ -274,11 +274,13 @@ go_binary(
     visibility = ["//visibility:public"],
 )
 
-# The builds of the server that tests start: dispatch_test_plain, unstamped, for the tests of this
-# module and of the daemon, the browser and stack bundles (//packages/envoy) and pi-legion's rows,
-# and the stamped dispatch_test_* below. Each is built with testhooks, the build that holds the test
-# hooks and the DISPATCH_TEST_* settings those tests set; :dispatch, the production build, has no
-# tag.
+# The tagged builds of the server that tests start: dispatch_test_plain, unstamped, for the tests of
+# this module and of the daemon, the browser and stack bundles (//packages/envoy) and pi-legion's
+# rows, and the stamped dispatch_test_* below. Each is built with testhooks, the build that holds the
+# test hooks and the DISPATCH_TEST_* settings those tests set. :dispatch, the production build, has
+# no tag. Two tests start an untagged build too: //docs/site:build starts :dispatch for its
+# screenshots, and //packages/dispatch:e2e_verified_github starts dispatch_test's test binary
+# (dispatch_test_inner, as dispatch-iap-e2e) as its signed-IAP server.
 # keep
 go_binary(
     name = "dispatch_test_plain",

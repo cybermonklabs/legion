@@ -7,9 +7,9 @@
 # (packages/envoy/docker/Dockerfile): `bun install --frozen-lockfile --ignore-scripts`, `bun run
 # gen:go` and `bun run build:web` (stamped with the commit, DISPATCH_BUILD=<sha>, so one commit
 # builds the same web app wherever it runs). The server is `go build -tags testhooks` of
-# ./cmd/dispatch with `-X main.buildCommit`. Its tag is the one the Bazel server builds that tests
-# start carry (_SERVER_TAG in packages/envoy/cmd/dispatch/BUILD.bazel); the image, a production
-# build, has none.
+# ./cmd/dispatch with `-X main.buildCommit`. Its tag is the one dispatch_test_plain and the stamped
+# dispatch_test_* targets build with (_SERVER_TAG in packages/envoy/cmd/dispatch/BUILD.bazel); the
+# image, a production build, has none.
 # The image does not build the `dispatch` command: the script builds the contracts bundle, then
 # runs the commit's own build-dispatch-cli.sh. `go build` runs with `GOTOOLCHAIN=auto` unless the
 # caller sets GOTOOLCHAIN, so a commit that needs another Go toolchain gets it.

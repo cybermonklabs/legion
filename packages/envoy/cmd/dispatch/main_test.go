@@ -1962,10 +1962,10 @@ var dispatchTestParallelism = 8
 
 var twoBuildCLIDir string
 
-// serverTag is the build tag of every Dispatch server these tests build, as it is of the Bazel
-// server builds that tests start (_SERVER_TAG in BUILD.bazel, which dispatch_test_plain and the
-// stamped dispatch_test_* targets build with): testhooks, the build that holds the test hooks and
-// the DISPATCH_TEST_* settings the tests start servers with.
+// serverTag is the build tag of every Dispatch server these tests build, as it is of
+// dispatch_test_plain and the stamped dispatch_test_* targets (_SERVER_TAG in BUILD.bazel):
+// testhooks, the build that holds the test hooks and the DISPATCH_TEST_* settings the tests start
+// servers with.
 const serverTag = "testhooks"
 
 // TestMain runs the package's tests, or, run by a memory test with memoryTestServeEnv set, is that
