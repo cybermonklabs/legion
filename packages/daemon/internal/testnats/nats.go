@@ -157,7 +157,7 @@ func init() {
 // server of their own, calls it from TestMain: os.Exit(testnats.Main(m)).
 func Main(m *testing.M) int {
 	mainRuns = true
-	code := m.Run()
+	code := testwait.Run(m)
 	failed := func(err error) {
 		fmt.Fprintln(os.Stderr, err)
 		if code == 0 {
