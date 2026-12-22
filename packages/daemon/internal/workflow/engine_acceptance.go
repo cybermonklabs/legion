@@ -147,14 +147,41 @@ func (e *Engine) signOff(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (i
 
 // signOffScope is the workflow core's judgement of the owner's sign-off of task, "" where the call
 // names none, on issue as the record holds it in tx (CoreEvents.JudgeSignOff, read and never
-// written), and where nothing refuses it the scope of the task the sign-off accepts.
+// written), and where nothing refuses it the scope of the task the sign-off accepts. Each refusal
+// of a task whose step waits for the join of its needs (SIGNOFF_JOIN_WAITING) writes one log line
+// naming the issue and the task once its transaction commits, the route's read-only judgement or
+// the fact's, so the refused calls can be counted (signOffJoinWaitLogged).
 func (e *Engine) signOffScope(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) (TaskScope, *intake.Refusal, error) {
 	refusal, accepted, err := e.coreEvents.JudgeSignOff(ctx, tx, issue.Key, task)
-	if err != nil || refusal != nil {
+	if err != nil {
+		return TaskScope{}, nil, err
+	}
+	if refusal != nil {
+		if refusal.Code == "SIGNOFF_JOIN_WAITING" {
+			err = e.signOffJoinWaitLogged(ctx, tx, issue, task)
+		}
 		return TaskScope{}, refusal, err
 	}
 	s, err := e.scopeOf(ctx, tx, issue, accepted)
 	return s, nil, err
+}
+
+// signOffJoinWaitLogged writes the log line of a sign-off of issue the core refused
+// SIGNOFF_JOIN_WAITING, naming task, or where the call named none the one task that stands at
+// accepting (actScopeWith), as the core's judgement chose it.
+func (e *Engine) signOffJoinWaitLogged(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) error {
+	if task == "" {
+		stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+		if err != nil {
+			return err
+		}
+		if s, ok, _ := actScopeWith(issue, stored, "", phase.Accepting); ok {
+			task = s.walk.Task
+		}
+	}
+	e.logOnCommit(ctx, "workflow: refused a sign-off of a task that waits for the join of its needs",
+		"issue", issue.Key, "tree", issue.Tree, "task", task, "code", "SIGNOFF_JOIN_WAITING")
+	return nil
 }
 
 // SignOffRefusal is the refusal the architect's sign_off fact meets as the daemon records its
