@@ -1,4 +1,4 @@
-// Package api holds the rule for which person an ask waits on, spelled once, and the eight reads
+// Package api holds the rule for which person an ask waits on, spelled once, and the seven reads
 // that name it.
 package api
 

@@ -1178,48 +1178,7 @@ type askRead struct {
 	askThread
 }
 
-// askPartyRead answers whether $1, a person's canonical login, is a party to the ask $4: the person
-// it waits on (askedOfPersonExpression), or a person whose own thread row of it the Reply list
-// reads (myRepliesOwner, of any issue and any document).
-var askPartyRead = `select exists (
-		select 1 from asks a` + askedOfPersonJoins + `
-		where a.id = $4::uuid and ` + askedOfPersonExpression + ` = $1
-	) or exists (
-		select 1 ` + myRepliesOwner + ` and u.thread_id = $4::uuid
-	)`
-
-// readsAskOwningDocument is readsOwningDocument for an ask, which also answers the ask's parties
-// where the document's project is hidden from them (askPartyRead): the asked person answers from
-// the thread, and a person with a thread row of it has already been sent it. A party is a
-// credential holding the person scope, as the Inbox's lists answer one, read as the person it acts
-// for (actorPerson) and as the ask stands today, as the caller's projects are.
-func (s *server) readsAskOwningDocument(w http.ResponseWriter, r *http.Request, ask model.Ask) bool {
-	hidden := false
-	r, ok := s.readsOwningDocument(w, r, ask.ArtifactID, func(http.ResponseWriter, *http.Request) { hidden = true })
-	if ok || !hidden {
-		return ok
-	}
-	caller, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
-		return false
-	}
-	person, acts := actorPerson(caller)
-	party := false
-	if acts && person != "" && caller.Credential.Holds(model.ScopePerson) {
-		if err := s.deps.Store.Pool.QueryRow(asof.WithoutCut(r.Context()), askPartyRead, person, "", nil, ask.ID).Scan(&party); err != nil {
-			s.writeHandlerError(w, r, fmt.Errorf("read whether the caller is a party to ask %s: %w", ask.ID, err))
-			return false
-		}
-	}
-	if !party {
-		s.writeNoRow(w, r)
-	}
-	return party
-}
-
 func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
-	r = s.withResolvedCaller(r)
 	who, ok := s.actingReader(w, r)
 	if !ok || !requireUUIDPath(w, r, "ask", apicode.AskIDInput) {
 		return
@@ -1227,9 +1186,6 @@ func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
 	ask, err := s.loadAsk(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
-		return
-	}
-	if !s.readsAskOwningDocument(w, r, ask) {
 		return
 	}
 	// The ask read is the one caller that serialises the count; the write paths load the row

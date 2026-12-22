@@ -346,13 +346,13 @@ type commentReadQuery struct {
 	DeliveryAttempt int    `query:"delivery_attempt"`
 }
 
-// readsOwningDocument holds a comment or an ask a read by id found to the rule its owner's lists
-// are held to: a row of a document to the document's project, through readsDocumentProjectOf as the
-// document's own routes are held, and a row of an issue to none. It takes the document from the
-// row the handler already read, so a row of an issue costs no statement and a row of a document
+// readsOwningDocument holds a comment a read by id found to the rule its owner's lists are held to:
+// a comment of a document to the document's project, through readsDocumentProjectOf as the
+// document's own routes are held, and a comment of an issue to none. It takes the document from the
+// row the handler already read, so a comment of an issue costs no statement and one of a document
 // only the reads of its project and the caller's access. Where the caller does not read the
-// project, it hands the request to hidden: a comment answers it as an id no row holds (writeNoRow),
-// the same bytes as a missing row, and an ask answers its parties first (readsAskOwningDocument).
+// project, it hands the request to hidden, which answers it as an id no row holds (writeNoRow), the
+// same bytes as a missing row.
 func (s *server) readsOwningDocument(w http.ResponseWriter, r *http.Request, document *string, hidden http.HandlerFunc) (*http.Request, bool) {
 	if document == nil {
 		return r, true
