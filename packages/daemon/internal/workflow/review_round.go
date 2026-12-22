@@ -29,8 +29,8 @@ import (
 // the daemon's sentence stands: a retry's reason or a title that ends with the words ` Last
 // reviewed commit: <sha>.` is followed by the daemon's own sentence, `none` where the row holds no
 // commit. A `none` changes nothing a review can move: the commit moves only for a review of the
-// reviewer's own submitted while its claim served the entry its run stands at
-// (reviewedCommitStays), which reads the run and the review's record, never the task.
+// reviewer's own submitted while its claim served the entry its run stands at (the workflow core's
+// decideEach), which reads the run and the review, never the task.
 //
 // It is one of the two places the sentence enters a task, and its two callers are the places every
 // reviewer's task this release composes passes: the queue, for every task it queues (queuedRow,
@@ -50,9 +50,10 @@ import (
 // its row holds (record.PhaseRow.ReviewedHead, written when the workflow core takes a review
 // step's report): a deployment role's row holds the commit its step's newest run read
 // (keepsOneCommit), and a plan role's row holds its own agent's newest review on the same task
-// and role, kept in the review history of the row's agent (recordReview). It gets that sentence
-// only where the commit is spelled as a head (reviewround.IsHead), and none where its row holds no
-// head, as in the step's first run of a generation. Where its row holds no commit, other is the
+// and role, kept in the review history of the row's agent (the workflow core's putReviewRead).
+// It gets that sentence only where the commit is spelled as a head (reviewround.IsHead), and none
+// where its row holds no head, as in the step's first run of a generation. Where its row holds no
+// commit, other is the
 // newest head another agent reviewed on that task and role (record.AnotherAgentsReview), the same
 // place included, named where it is spelled as a head in a sentence of its own, ` Commit another
 // agent's review read: <sha>.` (reviewround.AnotherAgentsSentence); an agent with no review of its
