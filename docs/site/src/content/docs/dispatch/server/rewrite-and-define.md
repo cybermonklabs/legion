@@ -9,7 +9,7 @@ Both are on whenever the model group is set, because a person chooses to use the
 The Rewrite and Define routes need the `person` scope; the reader's words route does not, since an agent's token reads it.
 
 The [HTTP API reference](https://cybermonklabs.github.io/legion/dispatch/reference/api/) lists the Rewrite, Define and reader's words routes.
-`internal/dispatch/api/ask_rewrite.go` and `definitions.go` describe their writes and side questions.
+`internal/dispatch/api/ask_rewrite.go` and `definitions.go` describe their writes, and `ask_rewrite_side_question.go` and `definitions.go` their side questions.
 `internal/dispatch/reviewer/preserve.go` holds the rules for what a rewrite keeps, and `internal/dispatch/api/text_rewrites.go` describes a stopped run's state.
 
 Every read of an ask carries `rewrite {state, by, at, original, reason?}` where a rewrite touched it: `rewriting`, `rewritten` or `failed`, and `original` the wording before it.
