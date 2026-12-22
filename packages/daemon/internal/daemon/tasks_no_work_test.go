@@ -37,6 +37,7 @@ func TestRegisteredAcceptanceOnlyPlanFinishesWithoutAPullRequest(t *testing.T) {
 		config.Project{ProductionCheck: claim.RoleTester})
 	r.givePlan("acceptance:owner")
 	r.openGate(phase.Accepting)
+	r.assertNoWorkTaskHasNoBranch("a")
 	if into := r.signOff(r.key); into != phase.Verifying && into != phase.Done {
 		t.Fatalf("the owner's sign-off of %s moved it into %s, want verifying or done", r.key, into)
 	}
@@ -76,6 +77,8 @@ func TestIndependentNoWorkTasksCloseOnTheIssuesChecks(t *testing.T) {
 		steps: map[string]string{"a": "acceptance:owner", "b": "acceptance:owner"},
 	})
 	r.openGate(phase.Accepting)
+	r.assertNoWorkTaskHasNoBranch("a")
+	r.assertNoWorkTaskHasNoBranch("b")
 	r.signOffMergeTask("a", 1, 1)
 	if got := r.d.state().Issues[r.key].Phase; got != phase.Accepting {
 		t.Fatalf("%s after signing off a is in %s, want accepting while b waits for sign-off", r.key, got)
@@ -105,6 +108,7 @@ func TestATaskThatNeedsANoWorkTaskStartsAfterItsPassAndJoinsNothing(t *testing.T
 	r := newTasksRig(t, false)
 	r.giveTasksPlan(noWorkNeeded)
 	r.openGate(phase.Accepting)
+	r.assertNoWorkTaskHasNoBranch("a")
 	if states := r.taskStates(); states["b"] == record.TaskRunning {
 		t.Fatalf("b runs before a's sign-off, its tasks %v: want it waiting for a", states)
 	}
@@ -120,17 +124,22 @@ func TestATaskThatNeedsANoWorkTaskStartsAfterItsPassAndJoinsNothing(t *testing.T
 	// The end of b's join writes its joined head (the base head where it merged nothing in): the
 	// join's inputs are read once it is written, so the check is not of a join not yet made.
 	var joinedHead string
+	var branch string
+	var joinAttempt int
 	var joined []string
 	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
-		if err := r.st.Pool().QueryRow(context.Background(), `select coalesce(joined_head, ''),
-			coalesce(array(select jsonb_object_keys(joined_inputs)), '{}') from plan_tasks
+		if err := r.st.Pool().QueryRow(t.Context(), `select coalesce(joined_head, ''),
+			coalesce(array(select jsonb_object_keys(joined_inputs)), '{}'), branch, join_attempt from plan_tasks
 			where issue = $1 and task = 'b' and generation = (select max(generation) from plan_tasks where issue = $1)`, r.key).
-			Scan(&joinedHead, &joined); err != nil {
+			Scan(&joinedHead, &joined, &branch, &joinAttempt); err != nil {
 			t.Fatal(err)
 		}
 		return joinedHead != ""
 	}) {
 		t.Fatalf("b's join wrote no joined head within %s", stepRecordsWait)
+	}
+	if want := claim.TaskBranch(r.key, "b"); branch != want || joinAttempt == 0 {
+		t.Errorf("work task b has branch %q and join attempt %d, want %q and a completed join", branch, joinAttempt, want)
 	}
 	if slices.Contains(joined, "a") {
 		t.Errorf("b's join holds the inputs %v, want no input of a", joined)
@@ -152,6 +161,7 @@ func TestAChildsMergeIntoAnAcceptanceOnlyParentClosesTheChildAndTheParentFinishe
 	parent := r.key
 	r.givePlan("acceptance:owner")
 	r.openGate(phase.Accepting)
+	r.assertNoWorkTaskHasNoBranch("a")
 
 	number := r.number + 1
 	child := r.seedChildAtMerging(number, "A child whose work the parent integrates")
@@ -179,6 +189,23 @@ func TestAChildsMergeIntoAnAcceptanceOnlyParentClosesTheChildAndTheParentFinishe
 	}
 	if got := recordOf(t, r.st.Pool(), r.records, parent); got.ClosedOnChecksAt == nil || got.Merge.Merged() {
 		t.Errorf("%s closed with the merge %+v, closed on its checks at %v; want no merge and a close on its checks", parent, got.Merge, got.ClosedOnChecksAt)
+	}
+}
+
+// assertNoWorkTaskHasNoBranch checks the persisted branch allocation and join attempt.
+// A completed join cannot hide a setup the task should never have owed.
+func (r *ownerStepsRig) assertNoWorkTaskHasNoBranch(task string) {
+	t := r.t
+	t.Helper()
+	var branch string
+	var attempt int
+	if err := r.st.Pool().QueryRow(t.Context(), `select branch, join_attempt from plan_tasks
+		where issue = $1 and task = $2 and generation = (select max(generation) from plan_tasks where issue = $1)`, r.key, task).
+		Scan(&branch, &attempt); err != nil {
+		t.Fatal(err)
+	}
+	if branch != "" || attempt != 0 {
+		t.Fatalf("no-work task %s has branch %q and join attempt %d, want no branch and no join", task, branch, attempt)
 	}
 }
 

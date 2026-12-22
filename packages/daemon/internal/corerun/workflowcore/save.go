@@ -274,7 +274,9 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 				return "", err
 			}
 		}
-		if task.State == workflow.TaskRunning && l.task.Branch == "" && (task.At != before.At || task.Wait != before.Wait || task.State != before.State) {
+		if task.State == workflow.TaskRunning && l.task.Branch == "" &&
+			(task.At != before.At || task.Wait != before.Wait || task.State != before.State) &&
+			!record.NoWork(l.task.Needs, l.steps) {
 			if _, err := c.store.AssignTaskBranch(ctx, tx, l.task.ID); err != nil {
 				return "", err
 			}

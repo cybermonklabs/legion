@@ -13,13 +13,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// startTaskCopy gives the task of s its branch at its first step (record.Store.AssignTaskBranch).
+// startTaskCopy gives a task with work its branch at the first step. A task with no work has no
+// task branch to prepare.
 //
 // The plan it reads after the give is s's plan from then on, and s's walk takes the branch the
 // plan's row of the task names (record.PlanTask.BranchOf), so the start's text names the task's
 // working copy (standingPart) with no read of its own, and the move that follows reads the branch
 // the wait for a join is judged by.
 func (e *Engine) startTaskCopy(ctx context.Context, tx pgx.Tx, s *TaskScope) error {
+	if record.NoWork(s.walk.Needs, s.walk.Steps) {
+		return nil
+	}
 	issue, task := s.issue, s.walk.Task
 	if _, err := e.store.AssignTaskBranch(ctx, tx, s.taskID); err != nil {
 		return err

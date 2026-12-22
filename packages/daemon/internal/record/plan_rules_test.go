@@ -55,7 +55,7 @@ func TestTheTasksThatMergeAndATaskByItsIdAreOneRuleEach(t *testing.T) {
 	}
 }
 
-// A task with no work (StoredPlan.NoWork: it implements nothing and needs no task, as the owner's
+// A task with no work (NoWork: it implements nothing and needs no task, as the owner's
 // acceptance alone) merges nowhere: MergingTasks leaves it out. A plan read without its steps holds
 // no steps of the task, which reads as work. Its control: the same task with an implementation step
 // merges, and a task with no work that another task needs leaves that task the one that merges.
@@ -79,8 +79,9 @@ func TestATaskWithNoWorkMergesNowhere(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if got := tc.stored.NoWork(tc.stored.Tasks[0]); got != tc.noWork {
-				t.Fatalf("NoWork(%s) = %t, want %t", tc.stored.Tasks[0].Task, got, tc.noWork)
+			task := tc.stored.Tasks[0]
+			if got := NoWork(task.Needs, tc.stored.Steps[task.Task]); got != tc.noWork {
+				t.Fatalf("NoWork(%s) = %t, want %t", task.Task, got, tc.noWork)
 			}
 			if got := tc.stored.MergingTasks(); !slices.Equal(got, tc.want) {
 				t.Fatalf("MergingTasks = %q, want %q", got, tc.want)

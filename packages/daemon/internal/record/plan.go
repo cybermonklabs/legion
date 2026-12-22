@@ -645,14 +645,13 @@ func sinksOf(tasks []PlanTask) []string {
 	return plan.Sinks(shape)
 }
 
-// NoWork says whether task, a task of p, implements nothing and needs no task, as an
-// `acceptance:owner` alone does: it has no pull request, so it merges nowhere (MergingTasks takes
-// only tasks that implement) and no task that needs it joins any of it (JoinsAsNothing). A plan
-// read without its steps (a pull request's reader decodes the rows alone) holds no steps of task,
-// which NoWork reads as work.
-func (p StoredPlan) NoWork(task PlanTask) bool {
-	return len(task.Needs) == 0 && OwnersRetro(p.Steps[task.Task])
+// NoWork reports whether a task implements nothing and has no needs, as an acceptance-only task
+// does. It needs neither a task branch nor a join. Missing steps do not establish that a task
+// has no work.
+func NoWork(needs []string, steps []PlanStep) bool {
+	return len(needs) == 0 && OwnersRetro(steps)
 }
+
 // VerifyingTask is the task of p the issue's verifying stands over, as the workflow core's loader
 // reads it while the issue's close waits (corerun/workflowcore's line.verifiesOver): the done task
 // the record names so (PlanTask.VerifyingOver, which every entry into verifying writes), else the
