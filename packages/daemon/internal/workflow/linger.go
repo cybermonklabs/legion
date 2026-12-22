@@ -124,18 +124,14 @@ import (
 // Closing the check does not write Dispatch status, close the issue, or suspend the pod.
 // The leave decides those as it does for an issue with no check.
 //
-// Last, once every write above is made, the leave drops in tx each read of the
-// issue that waits to run and that nothing will use (dropUnreadRows): the read of its checks where
-// neither a judge nor an open production check's look reads it (ChecksReadUsed), and the read of an
-// ancestor's approval request where no step of it waits on that request any more, which a root's
-// own leave ends (leaveBases). Left queued, such a read would run, and fail and retry while its
-// route fails, with nobody to use what it read. A row a lane runs now is left to its executor,
-// which asks the same question before and after its call.
+// A queued read with no reader can still fail and retry. A lane that already holds such a read
+// checks again before it calls out whether anything still reads it (ChecksReadUsed; for the
+// stacked carry read, whether the issue is still closed as done, StackedWaitsCanOpen).
 func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, status, by string) error {
 	if err := e.leaveSteps(ctx, tx, issue, status, by); err != nil {
 		return err
 	}
-	return e.dropUnreadRows(ctx, tx, issue.Key)
+	return e.dropUnreadRows(ctx, tx, issue.Key, status)
 }
 
 // leaveSteps is every write of the leave but its drop of the reads nothing will use (leave).
@@ -147,7 +143,7 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	if err := e.store.ClearReleasedForWait(ctx, tx, issue.Key); err != nil {
 		return fmt.Errorf("clear the slot release of %s for what it waits on: %w", issue.Key, err)
 	}
-	if status != record.DoneStatus {
+	if leaveSpendsStackedWaits(status) {
 		if err := e.store.ClearStackedCheckWaits(ctx, tx, issue.Key); err != nil {
 			return err
 		}
@@ -423,13 +419,14 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	return e.openChecksIfMerged(ctx, tx, issue, merges, paths, lingers)
 }
 
-// dropUnreadRows deletes the rows of key that wait to run and whose read nothing will use, reading
-// the issue as the leave left it: each read of its checks where nothing reads them
-// (ChecksReadUsed), and each read of an ancestor's approval request no step waits on
-// (dropUnwaitedBasisSeeds). Only a row no live lease holds is deleted (record.Store.OutboxWaiting),
-// since a deleted row's call already on the wire would go on, and its lane would log the row as one
-// another lane finished: such a row ends at its own run, whose executor asks the same question.
-func (e *Engine) dropUnreadRows(ctx context.Context, tx pgx.Tx, key string) error {
+// The production check of a close at done still needs the merge that carries its change.
+func leaveSpendsStackedWaits(status string) bool { return status != record.DoneStatus }
+
+// Admission records the observed status after the workflow. A close at done still holds its
+// earlier status here, but its production check already needs the carry read it queued.
+// Deleting a leased row would not stop a call already on the wire; its lane would log it as
+// a row another lane finished.
+func (e *Engine) dropUnreadRows(ctx context.Context, tx pgx.Tx, key, status string) error {
 	issue, err := e.store.Issue(ctx, tx, key)
 	if err != nil || issue == nil {
 		return err
@@ -439,18 +436,25 @@ func (e *Engine) dropUnreadRows(ctx context.Context, tx pgx.Tx, key string) erro
 		return err
 	}
 	if !used {
-		if err := e.dropUnreadCloseReads(ctx, tx, *issue); err != nil {
+		if err := e.dropWaitingRows(ctx, tx, *issue, status, record.OutboxKindCloseRead,
+			"workflow: an issue that left the workflow drops the read of its checks that waits to run; nothing reads it"); err != nil {
+			return err
+		}
+	}
+	if leaveSpendsStackedWaits(status) {
+		if err := e.dropWaitingRows(ctx, tx, *issue, status, record.OutboxKindStackedCarryRead,
+			"workflow: an issue that left the workflow drops the stacked carry read that waits to run; the leave spent its waits"); err != nil {
 			return err
 		}
 	}
 	return e.dropUnwaitedBasisSeeds(ctx, tx, key)
 }
 
-// dropUnreadCloseReads deletes each read of issue's checks that waits to run. It stops where the
-// store refuses a delete, since the next read would answer the same row again.
-func (e *Engine) dropUnreadCloseReads(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+// After a refused delete, the next read would return the same row. The record's and the
+// leave's statuses can differ because admission records the observation after the workflow.
+func (e *Engine) dropWaitingRows(ctx context.Context, tx pgx.Tx, issue record.Issue, status string, kind record.OutboxKind, line string) error {
 	for {
-		row, found, err := e.store.OutboxWaiting(ctx, tx, issue.Key, record.OutboxKindCloseRead)
+		row, found, err := e.store.OutboxWaiting(ctx, tx, issue.Key, kind)
 		if err != nil || !found {
 			return err
 		}
@@ -458,8 +462,8 @@ func (e *Engine) dropUnreadCloseReads(ctx context.Context, tx pgx.Tx, issue reco
 		if err != nil || !dropped {
 			return err
 		}
-		e.logOnCommit(ctx, "workflow: an issue that left the workflow drops the read of its checks that waits to run; nothing reads it",
-			"issue", issue.Key, "row", row.ID, "attempts", row.Attempts, "phase", issue.Phase, "status", issue.Status)
+		e.logOnCommit(ctx, line, "issue", issue.Key, "row", row.ID, "attempts", row.Attempts, "phase", issue.Phase, "status", issue.Status,
+			"leave", status)
 	}
 }
 
@@ -687,6 +691,10 @@ func (e *Engine) mergesOfRun(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	if err != nil {
 		return nil, nil, err
 	}
+	return e.mergesOfRunWithOwn(ctx, tx, issue, own, reader)
+}
+
+func (e *Engine) mergesOfRunWithOwn(ctx context.Context, tx pgx.Tx, issue record.Issue, own *record.PullRequest, reader string) ([]*record.PullRequest, *record.PullRequest, error) {
 	set, err := e.pullRequestSet(ctx, tx, issue.Key)
 	if err != nil {
 		return nil, nil, err
@@ -727,6 +735,10 @@ func (e *Engine) newestMergeOfRun(ctx context.Context, tx pgx.Tx, issue record.I
 	if err != nil {
 		return nil, err
 	}
+	return e.newestMerge(merges, applied, snapshot), nil
+}
+
+func (e *Engine) newestMerge(merges []*record.PullRequest, applied, snapshot *record.PullRequest) *record.PullRequest {
 	if applied == nil {
 		applied = snapshot
 	}
@@ -736,7 +748,7 @@ func (e *Engine) newestMergeOfRun(ctx context.Context, tx pgx.Tx, issue record.I
 			newest = pr
 		}
 	}
-	return newest, nil
+	return newest
 }
 
 // heldSnapshotMerge is the merged row issue's merge snapshot names, for a run where no merge counts.
@@ -846,14 +858,16 @@ func (e *Engine) mergedAfter(pr, other, applied *record.PullRequest) bool {
 // checkPathsAtClose) when the project checks production. A merge whose carrier is still owed
 // records a wait on its pull request, only when a checking role is configured: a wait comes only
 // of the issue's own merge, since mergesOfRun passes over any other merge into another issue's
-// branch. A merge with neither a carrier nor a wait records nothing, and its missing path is logged
-// where the project checks production. A path a merge into another issue's join branch strands
-// (stackedCheckPath.stranded) records nothing either: the merge notice of pr's own merge into a join
-// branch told the architect so (otherIssueBaseReason), and a later merge into one, of a base pr's
-// change went on through, is told now (strandedNotice). A stacked merge whose carrier is found here
-// also queues the close of the other tasks' open pull requests (closeOtherTasksOnceCarried), for a
-// carrier whose merge no handler applied as a carrier, such as a carrier recorded with no event
-// applied.
+// branch. A wait on a branch of another task of an issue whose task that merges already merged
+// into its default branch after the wait's time is read at once (carryIfAlreadyMerged), since that
+// merge's event came before the wait stood. A merge with neither a carrier nor a wait records
+// nothing, and its missing path is logged where the project checks production. A path a merge into
+// a join branch strands (stackedCheckPath.stranded) records nothing either: the merge notice of
+// pr's own merge into a join branch told the architect so (otherIssueBaseReason), and a later merge
+// into a join branch of a base that pr's change went on through is told now (strandedNotice). A
+// stacked merge whose carrier is found here also queues the close of the other tasks' open pull
+// requests (closeOtherTasksOnceCarried), for a carrier whose merge no handler applied as a carrier,
+// such as a carrier recorded with no event applied.
 func (e *Engine) openChecksIfMerged(ctx context.Context, tx pgx.Tx, issue record.Issue, merges []*record.PullRequest, paths []stackedCheckPath, wake bool) error {
 	for at, pr := range merges {
 		path := paths[at]
@@ -868,7 +882,11 @@ func (e *Engine) openChecksIfMerged(ctx context.Context, tx pgx.Tx, issue record
 		case path.waitFor != "" && e.checkRole() != "":
 			e.logOnCommit(ctx, "workflow: production check waits for a later merge to carry the change past other issues' branches",
 				"issue", issue.Key, "pullRequest", pr.Number, "base", path.waitFor, "defaultBranch", issue.DefaultBranch)
-			if err := e.store.SetStackedCheckWait(ctx, tx, issue.Key, pr.Branch, path.waitFor, path.after); err != nil {
+			wait := record.StackedCheckWait{Issue: issue.Key, Branch: pr.Branch, Base: path.waitFor, After: path.after}
+			if err := e.store.SetStackedCheckWait(ctx, tx, wait.Issue, wait.Branch, wait.Base, wait.After); err != nil {
+				return err
+			}
+			if err := e.carryIfAlreadyMerged(ctx, tx, issue, wait); err != nil {
 				return err
 			}
 		case path.carrier != nil:
@@ -1037,7 +1055,11 @@ func (e *Engine) reenterVerifying(ctx context.Context, tx pgx.Tx, issue record.I
 		return err
 	}
 	now := e.now()
-	view, err := e.closeWaitFrom(ctx, tx, issue, now)
+	entering, err := enteredAt(issue, now)
+	if err != nil {
+		return err
+	}
+	view, err := e.closeWaitFrom(ctx, tx, issue, entering)
 	if err != nil {
 		return err
 	}
@@ -1050,14 +1072,21 @@ func (e *Engine) reenterVerifying(ctx context.Context, tx pgx.Tx, issue record.I
 	return e.waitEntered(ctx, tx, issue, view, nil)
 }
 
-// closeAwaitingMerge takes the merge of merged, which waited on a pull request of its set.
 func (e *Engine) closeAwaitingMerge(ctx context.Context, tx pgx.Tx, merged record.Issue, applied *record.PullRequest, why string) (judgedMerge, error) {
 	pr, err := e.store.MergeRunPullRequestRow(ctx, tx, merged.Key)
-	if err != nil || pr == nil || pr.State != record.PullRequestMerged || pr.MergedIntoIssueBase {
+	if err != nil {
 		return judgedMerge{}, err
 	}
-	s, err := pullRequestScope(ctx, e.store, tx, merged, *pr)
-	if err != nil {
+	var s TaskScope
+	switch {
+	case pr == nil:
+		s, pr, err = e.linkedMergeWithoutOwn(ctx, tx, merged, applied)
+	case record.IssueMerged(pr):
+		s, err = pullRequestScope(ctx, e.store, tx, merged, *pr)
+	default:
+		return judgedMerge{}, nil
+	}
+	if err != nil || pr == nil {
 		return judgedMerge{}, err
 	}
 	holds, err := e.closeMerged(ctx, tx, s, pr, applied)
@@ -1075,6 +1104,51 @@ func (e *Engine) closeAwaitingMerge(ctx context.Context, tx pgx.Tx, merged recor
 	}
 	waits, err := e.awaitsBoot(ctx, tx)
 	return judgedMerge{waits: waits}, err
+}
+
+func (e *Engine) linkedMergeWithoutOwn(ctx context.Context, tx pgx.Tx, issue record.Issue, applied *record.PullRequest) (TaskScope, *record.PullRequest, error) {
+	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return TaskScope{}, nil, err
+	}
+	task, merges := stored.MergingTask()
+	if !merges {
+		return TaskScope{}, nil, nil
+	}
+	row, _ := stored.TaskOf(task)
+	s := scopeOfTask(issue, stored, row, task)
+	pr, err := e.linkedMergeOfTask(ctx, tx, s, applied, false)
+	if err != nil || pr == nil {
+		return TaskScope{}, nil, err
+	}
+	s, err = scopeWithRun(ctx, e.store, tx, s)
+	return s, pr, err
+}
+
+func (e *Engine) linkedMergeOfTask(ctx context.Context, tx pgx.Tx, s TaskScope, applied *record.PullRequest, ownAbsenceKnown bool) (*record.PullRequest, error) {
+	if s.plan == nil || !s.walk.Merges || !s.awaitsMerge() || s.plan.Implements(s.Task()) {
+		return nil, nil
+	}
+	// A missing row is not proof that the merge run started without a pull request.
+	named, _, err := e.store.LatestRunPullRequest(ctx, tx, s.taskID, s.walk.Place)
+	if err != nil || named != nil {
+		return nil, err
+	}
+	if !ownAbsenceKnown {
+		own, err := e.store.MergePullRequestRow(ctx, tx, s.issue.Key)
+		if err != nil || own != nil {
+			return nil, err
+		}
+	}
+	eligible, snapshot, err := e.mergesOfRunWithOwn(ctx, tx, s.issue, nil, "the merge snapshot")
+	if err != nil {
+		return nil, err
+	}
+	pr := e.newestMerge(eligible, applied, snapshot)
+	if !record.IssueMerged(pr) || !pr.Linked || pr.Task != "" {
+		return nil, nil
+	}
+	return pr, nil
 }
 
 // awaitsMerge says whether issue awaits its merge: it stands in merging (record.StandsIn), held

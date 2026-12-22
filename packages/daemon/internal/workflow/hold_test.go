@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // A tree's architect is who every notice of its tree reaches that no child's own architect takes,
@@ -31,7 +32,7 @@ func TestATreeArchitectsFailedClaimIsNoticedAndHoldsNoPhase(t *testing.T) {
 	ctx := context.Background()
 	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Planning)
 
-	if _, err := intake.ApplyFact(ctx, countedFixturePool(pool), "supervise", "architect-failed", intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleArchitect}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+	if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "supervise", "architect-failed", intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleArchitect}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact the architect's failed claim: %v", err)
 	}
 	var gotPhase phase.Phase
@@ -122,7 +123,7 @@ func TestAFinishedRolesFailedClaimIsNoticedAndHoldsNothing(t *testing.T) {
 			seedAt(t, pool, tc.root, tc.root.Phase)
 			seedAt(t, pool, tc.child, tc.child.Phase)
 
-			if _, err := intake.ApplyFact(ctx, countedFixturePool(pool), "supervise", "finished-role-failed", intake.ClaimFailed{Issue: "LEGION-209", Role: tc.role}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+			if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "supervise", "finished-role-failed", intake.ClaimFailed{Issue: "LEGION-209", Role: tc.role}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 				t.Fatalf("ApplyFact the %s's failed claim: %v", tc.role, err)
 			}
 			var gotPhase phase.Phase
@@ -152,7 +153,7 @@ func TestAClosedRootEndsItsHold(t *testing.T) {
 	if got, reason := projectedHold(t, pool, "LEGION-208"); got != phase.Held || reason != string(record.HoldTaskStopped) {
 		t.Fatalf("premise: before the backlog move the state reads phase %s hold reason %q, want held and %s", got, reason, record.HoldTaskStopped)
 	}
-	if _, err := intake.ApplyFact(ctx, countedFixturePool(pool), "dispatch", "root-backlog", intake.DispatchIssue{Key: "LEGION-208", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "backlog", Title: "root", Rank: "U"}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+	if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "dispatch", "root-backlog", intake.DispatchIssue{Key: "LEGION-208", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "backlog", Title: "root", Rank: "U"}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 		t.Fatalf("move the root to backlog: %v", err)
 	}
 	var held bool
@@ -180,7 +181,7 @@ func TestAStoppedChildOfAClosedTreeKeepsItsHoldButShowsNoReason(t *testing.T) {
 	if got, reason := projectedHold(t, pool, "LEGION-209"); got != phase.Held || reason != string(record.HoldTaskStopped) {
 		t.Fatalf("in a running tree the state reads the child's phase %s hold reason %q, want held and %s", got, reason, record.HoldTaskStopped)
 	}
-	if _, err := intake.ApplyFact(ctx, countedFixturePool(pool), "dispatch", "root-backlog", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "backlog", Title: "root", Rank: "U"}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+	if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "dispatch", "root-backlog", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "backlog", Title: "root", Rank: "U"}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 		t.Fatalf("move the root to backlog: %v", err)
 	}
 	if got, reason := projectedHold(t, pool, "LEGION-209"); got != phase.Held || reason != "" {
@@ -209,7 +210,7 @@ func TestALingeringTreesFailedClaimHoldsNothingAndItsArchitectsIsStillTold(t *te
 	seedAt(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: "root", Phase: phase.Done, Generation: 1, Status: "done", Rank: "U", LingerUntil: &until}, phase.Done)
 	seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Parent: &root, Project: "LEGION", Title: "child", Phase: phase.Testing, Generation: 1, Status: "in_progress", Rank: "V"}, phase.Testing)
 
-	if _, err := intake.ApplyFact(ctx, countedFixturePool(pool), "supervise", "tester-failed", intake.ClaimFailed{Issue: "LEGION-209", Role: claim.RoleTester}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+	if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "supervise", "tester-failed", intake.ClaimFailed{Issue: "LEGION-209", Role: claim.RoleTester}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact the tester's failed claim: %v", err)
 	}
 	var gotPhase phase.Phase
@@ -224,7 +225,7 @@ func TestALingeringTreesFailedClaimHoldsNothingAndItsArchitectsIsStillTold(t *te
 		t.Fatalf("notice rows after the child's failed claim = %+v, want none", got)
 	}
 
-	if _, err := intake.ApplyFact(ctx, countedFixturePool(pool), "supervise", "architect-failed", intake.ClaimFailed{Issue: root, Role: claim.RoleArchitect}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+	if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "supervise", "architect-failed", intake.ClaimFailed{Issue: root, Role: claim.RoleArchitect}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact the architect's failed claim: %v", err)
 	}
 	died := record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: phase.Done}
@@ -246,7 +247,7 @@ func TestARestartInALingeringTreeChangesNothing(t *testing.T) {
 	seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Parent: &root, Project: "LEGION", Title: "child", Phase: phase.Implementing,
 		Generation: 1, Status: "in_progress", Rank: "V"}, phase.Implementing)
 
-	result, err := intake.ApplyFact(ctx, countedFixturePool(pool), "api", "restart", intake.RestartPhase{Issue: "LEGION-209", Role: claim.RoleImplementer}, testEngine(config.DesignGateRootIssues, nil), admissionStub{})
+	result, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "api", "restart", intake.RestartPhase{Issue: "LEGION-209", Role: claim.RoleImplementer}, testEngine(config.DesignGateRootIssues, nil), admissionStub{})
 	if err != nil {
 		t.Fatalf("restart: %v", err)
 	}
@@ -504,7 +505,7 @@ func TestAnArchitectsClaimFailedHoldsNoIssueAndWritesNoHeldNotice(t *testing.T) 
 			}
 
 			for n := 0; n < max(tc.failures, 1); n++ {
-				if _, err := intake.ApplyFact(ctx, countedFixturePool(pool), "supervise", "architect-failed-"+strconv.Itoa(n), intake.ClaimFailed{Issue: tc.key, Role: claim.RoleArchitect},
+				if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "supervise", "architect-failed-"+strconv.Itoa(n), intake.ClaimFailed{Issue: tc.key, Role: claim.RoleArchitect},
 					testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 					t.Fatalf("ApplyFact the architect's failed claim %d: %v", n, err)
 				}

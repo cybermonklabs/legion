@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // deploymentRoles is Legion's own roles of a step and the roles these tests' plans name, as an
@@ -1524,7 +1525,7 @@ func TestARetryOfADeploymentStepRestartsItsRole(t *testing.T) {
 
 		// The general fixture helper opens uncounted runs before applying a fact. Use the
 		// same intake transaction without that boot pass to let this retry enter the step.
-		result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "api", "retry-unentered",
+		result, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "api", "retry-unentered",
 			intake.RestartPhase{Issue: root.Key, Role: "checker", Claim: token}, engine, admissionStub{})
 		if err != nil || result.Refusal != nil {
 			t.Fatalf("the checker retry = %+v, %v, want it taken", result.Refusal, err)

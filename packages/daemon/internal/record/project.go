@@ -149,6 +149,11 @@ func InWorkflow(issue Issue) bool {
 	return issue.Standing().InWorkflow(OutOfWorkflow)
 }
 
+// VerificationParked is a pause that keeps the issue in its verifying generation.
+func VerificationParked(issue Issue) bool {
+	return issue.Phase == phase.Verifying && (issue.Status == "backlog" || issue.Status == "icebox")
+}
+
 // RunsAgain says whether an issue's work runs again: it is in the workflow (InWorkflow) and not
 // waiting in verifying for the checks of its goal. It is the production check's "runs again": an
 // issue in verifying has merged its work and no role works the wait, so its looks run there, and

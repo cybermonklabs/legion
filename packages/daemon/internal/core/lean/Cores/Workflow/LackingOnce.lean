@@ -701,7 +701,9 @@ theorem reads_low {a b : List Task} (h : LowerLe a b) (fr to : String) : reads b
 
 theorem containsAttestationHeads_low {sa sb : State} (ht : LowerLe sa.tasks sb.tasks)
     (he : sb.evidence = sa.evidence) (t : Task) : containsAttestationHeads sb t = containsAttestationHeads sa t := by
-  unfold containsAttestationHeads
+  suffices hHeads : heldAttestationHeads sb t = heldAttestationHeads sa t by
+    simp only [containsAttestationHeads, hHeads]
+  unfold heldAttestationHeads
   rw [implementationInputs_low ht t, he]
   simp only [reads_low ht]
   congr 3

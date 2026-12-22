@@ -662,7 +662,7 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		b.writeHandoff(key, strings.TrimPrefix(path, "/api/v1/issues/"+key+"/handoffs/"), req, w)
 	// The read of a version of the Verification document a test gave an issue, with its blocks
 	// (verify, showVerificationVersion), which the close's read of that document's approval makes
-	// (dispatch.Client's PlanDocument). It stands before the arm of a test's markdown, which
+	// (dispatch.Client's VersionBlocks). It stands before the arm of a test's markdown, which
 	// answers no blocks.
 	case req.Method == http.MethodGet && strings.HasPrefix(path, "/api/v1/artifacts/") && strings.Contains(path, "/versions/") &&
 		b.verifies(documentOfArtifactPath(path)):
@@ -952,7 +952,7 @@ func documentOfArtifactPath(path string) string {
 
 // showVerificationVersion answers the read of version number of document, the Verification document
 // a test gave an issue (verify), with its blocks, as Dispatch answers GET
-// /api/v1/artifacts/{id}/versions/{n}?blocks=true (dispatch.Client's PlanDocument): its text is
+// /api/v1/artifacts/{id}/versions/{n}?blocks=true (dispatch.Client's VersionBlocks): its text is
 // one fenced check block of each check, in the order the results read answers them, each block
 // spanning its fence lines, its id the check's and its `when` the check's.
 func (b *liveDispatch) showVerificationVersion(document string, number int, req *http.Request, w http.ResponseWriter) {

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
@@ -85,6 +86,9 @@ func TestTheRetroThatEndsAChildrenHoldLandsOnTheBoard(t *testing.T) {
 				// so the wait holds the retro's start (run_retros.retro_beside_merge false).
 				if _, err := tx.Exec(ctx, `insert into run_retros (issue, generation, tree, started_at, retro_beside_merge) values ($1, 1, $1, $2, false)
 					on conflict (issue, generation) do update set retro_beside_merge = false`, rootKey, now.Add(-2*time.Hour)); err != nil {
+					return err
+				}
+				if err := testpg.TakeExclusive(ctx, tx); err != nil {
 					return err
 				}
 				_, err := records.OpenTreeLifecycle(ctx, tx, "legion", rootKey, treelifecycle.AuthorityWorkflow)

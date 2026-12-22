@@ -11,9 +11,10 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // rollForwardWithoutPlan runs the step-record ways back, then models the issue-plan way back's
@@ -158,7 +159,7 @@ func TestASavedTerminalStartCannotBorrowTheReplacementPlan(t *testing.T) {
 				execSQL(t, pool, "delete from "+table+" where issue = $1", root.Key)
 			}
 			seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
-			err := store.Transact(engine.OpenFact(pg.InClass(t.Context(), pg.ClassFacts)), countedFixturePool(pool), func(ctx context.Context, tx pgx.Tx) error {
+			err := store.TransactScoped(engine.OpenFact(t.Context()), testpg.ForProject(pool), "the test's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 				issue, err := engine.store.Issue(ctx, tx, root.Key)
 				if err != nil {
 					return err

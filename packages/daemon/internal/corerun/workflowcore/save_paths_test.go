@@ -35,6 +35,93 @@ func TestAMoveIntoAStepThatWaitsForItsJoinIsSavesToWrite(t *testing.T) {
 	}
 }
 
+// Save writes b's finish before a's return carrier writes a running again. The stored tasks look
+// finished at that point, but the change still has work, so its architect is not told. With no
+// return in the same settle, the same finish queues one notice.
+func TestADeferredReturnKeepsAMixedSettleFromTellingTheArchitectWorkFinished(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name        string
+		returns     bool
+		wantA       workflow.TaskState
+		wantPlace   int64
+		wantNotices int
+	}{
+		{name: "with a deferred return", returns: true, wantA: workflow.TaskRunning, wantPlace: 1, wantNotices: 0},
+		{name: "without a return", wantA: workflow.TaskPassed, wantPlace: 2, wantNotices: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t, phase.Testing)
+			r.write(func(ctx context.Context, tx pgx.Tx) error {
+				records := record.NewStore()
+				if err := records.DeletePlan(ctx, tx, issueKey, 7); err != nil {
+					return err
+				}
+				if err := putContractPlan(ctx, tx, true,
+					contractTask{id: "a", roles: []string{"implementer", "tester"}},
+					contractTask{id: "b", roles: []string{"implementer", "tester"}},
+					contractTask{id: "merge", needs: []string{"a", "b"}, roles: []string{"implementer"}},
+				); err != nil {
+					return err
+				}
+				if err := standTask(ctx, tx, "a", contractStep(2), record.TaskPassed); err != nil {
+					return err
+				}
+				if err := records.SetPassedHead(ctx, tx, issueKey, 7, "a", "head-a"); err != nil {
+					return err
+				}
+				read := record.ReadAnswered(map[string]string{record.HeadReadKey("a"): "head-a"}, "a", nil)
+				if err := records.SetJoinedHeads(ctx, tx, issueKey, 7, "a", "head-a", read); err != nil {
+					return err
+				}
+				if err := standTask(ctx, tx, "b", contractStep(2), record.TaskRunning); err != nil {
+					return err
+				}
+				if err := standTask(ctx, tx, "merge", contractMerge, record.TaskDone); err != nil {
+					return err
+				}
+				_, err := tx.Exec(ctx, `update issues set next_change = generation where key = $1`, issueKey)
+				return err
+			})
+
+			runner := r.scripted(func(s *workflow.State) {
+				if !s.Attests || len(s.Tasks) != 3 || s.Tasks[0].ID != "a" || s.Tasks[0].State != workflow.TaskPassed ||
+					s.Tasks[1].ID != "b" || s.Tasks[1].State != workflow.TaskRunning || s.Tasks[2].State != workflow.TaskDone {
+					t.Fatalf("loaded attestation mode %t and tasks %+v, want passed a, running b and a done merge", s.Attests, loadedTasks(*s))
+				}
+				if tc.returns {
+					s.Tasks[0].At, s.Tasks[0].State = 1, workflow.TaskRunning
+				}
+				s.Tasks[1].State = workflow.TaskDone
+			})
+			if _, err := runner.Apply(t.Context(), issueKey, "mixed-settle", workflowcore.Event(issueKey, workflow.NewSettle(0))); err != nil {
+				t.Fatal(err)
+			}
+
+			if got := loadedTasks(r.load(workflow.Event{})); len(got) != 3 ||
+				got[0].id != "a" || got[0].state != tc.wantA || got[0].at != tc.wantPlace ||
+				got[1].id != "b" || got[1].state != workflow.TaskDone {
+				t.Fatalf("tasks after the settle = %+v, want a %s at step %d and b done", got, tc.wantA, tc.wantPlace)
+			}
+			notices, finished := 0, 0
+			for _, notice := range payloads[record.Notice](r, record.OutboxKindNotice) {
+				if notice.Kind != "next-change" {
+					continue
+				}
+				notices++
+				if notice.Role == claim.RoleArchitect && strings.Contains(notice.Reason, "finished without opening a pull request") {
+					finished++
+				}
+			}
+			if notices != tc.wantNotices || finished != tc.wantNotices {
+				t.Errorf("next-change notices after the settle = %d, finished-work notices to the architect = %d, want %d of each",
+					notices, finished, tc.wantNotices)
+			}
+		})
+	}
+}
+
 // A report whose row names no commit and no handoff record, as the pass of a step of the type
 // implementation before the implementer is, is a completed row all the same: the step it owes
 // starts on it.

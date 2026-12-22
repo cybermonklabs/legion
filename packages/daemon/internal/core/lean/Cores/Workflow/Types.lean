@@ -336,6 +336,8 @@ structure Handoff where
   verdict : String
   summary : String
   body : String
+  /-- The handoff record that holds the report: the reporting row's `record` (Go `Handoff.Record`). -/
+  record : String
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.FailedInput` (`attest.go`). -/
@@ -567,6 +569,7 @@ structure Report where
   mustRate : Bool
   ownClaim : Bool
   read : AttestationRead
+  place : Int64
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.WorkPoint`: the obligation, opened by this core, whose work point the composed step
