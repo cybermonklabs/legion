@@ -2374,8 +2374,11 @@ The lock `dispatch-build-history.lock` is in the repository's common directory (
 with a 300-second bound per attempt. The fetch prints its exact arguments; common Git failures are
 reported by class (such as a DNS failure or a ref that origin did not provide) without printing
 Git's potentially credential-bearing diagnostic. A whole checkout whose refs match the snapshot
-fetches no objects, but still needs the remote ref read. A shallow checkout is made whole even
-when all its refs are present: `build-dispatch-build.sh` refuses a shallow checkout.
+fetches no objects, but still needs the remote ref read. A shallow checkout is fetched even when
+all its refs are present, with `--unshallow`, which brings its whole history, and with
+`--filter=blob:none`, so a checkout that was not a partial clone of origin becomes one: git records
+origin as its promisor, leaves out the files of older commits, and fetches each from origin when
+it is read.
 
 `dispatch-build-pins.txt` holds the previous-release, first-rollout, base, keyed-write rollback and
 rank-first commits, and the floor release's (`FLOOR_COMMIT`), which every fetched pin must descend
