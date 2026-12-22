@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -86,7 +87,10 @@ func (s *server) resolveCheck(ctx context.Context, q queryer, issueKey, caller, 
 	if err != nil {
 		return resolvedCheck{}, fmt.Errorf("resolve check %q of %s: %w", value, issueKey, err)
 	}
-	found = seenBy(caller, found, func(match matchedCheck) (string, bool) { return match.project, match.private })
+	found = seenBy(ctx, caller, found, func(match matchedCheck) (string, bool) { return match.project, match.private })
+	if viewer, held := viewerFrom(ctx); held && !viewerSeesEveryRow(viewer) {
+		found = slices.DeleteFunc(found, func(match matchedCheck) bool { return !slices.Contains(viewer.Sees, match.project) })
+	}
 	if len(found) == 0 {
 		return resolvedCheck{}, unknownCheck(value)
 	}

@@ -11,6 +11,8 @@
     "kind": "workflow",
     "path": ".github/workflows/release.yaml",
     "repo": "sjawhar/legion",
+    "repository_id": "1146927990",
+    "repository_node_id": "R_kgDORFy7dg",
     "run_attempt": "1",
     "run_id": "40203304600",
     "run_started_at": "2026-10-25T14:40:04Z",

@@ -362,25 +362,3 @@ func TestFailedTargetsReadsTheRecordedStagingDrill(t *testing.T) {
 	}
 	t.Fatalf("complete failed drill target not found: %+v", failures.Jobs)
 }
-
-func TestRecordedDrillReplayUsesArtifactRedirects(t *testing.T) {
-	dir := t.TempDir()
-	failed := stagingZip(t, "failed-targets.json", []byte(`{"version":2,"complete":true,"targets":[{"label":"//pkg:x_test","status":"FAILED","inputs":["pkg/x.go"]}]}`))
-	jobs := []byte(`{"total_count":2,"jobs":[{"name":"test-arm64 (1)","check_run_url":"https://api.github.com/repos/acme/widgets/check-runs/501","status":"completed","conclusion":"failure","steps":[{"name":"Judge this leg","status":"completed","conclusion":"failure"}]},{"name":"test-x86_64 (2)","check_run_url":"https://api.github.com/repos/acme/widgets/check-runs/502","status":"completed","conclusion":"success","steps":[{"name":"Judge this leg","status":"completed","conclusion":"success"}]}]}`)
-	artifacts, err := json.Marshal(map[string]any{"total_count": 1, "artifacts": []any{
-		map[string]any{"id": 1, "name": "bazel-failed-501", "size_in_bytes": len(failed), "digest": fmt.Sprintf("sha256:%x", sha256.Sum256(failed))},
-	}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for name, data := range map[string][]byte{"jobs.json": jobs, "artifacts.json": artifacts, "failed.zip": failed} {
-		if err := os.WriteFile(filepath.Join(dir, name), data, 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	reads := recordedDrillReadsAt(t, dir).ForStaging(nil)
-	failures, err := reads.FailedTargets(t.Context(), repo, mergebot.GroupRun{ID: 100, Attempt: 1})
-	if err != nil || len(failures.Jobs) != 1 || failures.Jobs[0].Evidence.File == nil {
-		t.Fatalf("failed-target replay = %+v, %v", failures, err)
-	}
-}

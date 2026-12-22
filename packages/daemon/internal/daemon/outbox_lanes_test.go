@@ -61,7 +61,7 @@ func runLanes(t *testing.T, runner *outbox, clock *heldClock, releases ...func()
 				release()
 			}
 			cancel()
-			<-done
+			testwait.Receive(t, "the outbox's Run to return", done)
 		})
 	}
 	t.Cleanup(stop)
@@ -1169,7 +1169,7 @@ func TestALaneRenewsItsRunningRowsLeaseAndNoSweepClaimsItAgain(t *testing.T) {
 	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: client, log: slog.New(slog.NewJSONHandler(logs, nil)), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-208", record.OrdinaryStatusWrite("in_progress", "todo", ""), clock.Now()))
 	runLanes(t, runner, clock, func() { released.Do(func() { close(release) }) })
-	<-entered
+	testwait.Receive(t, "the lane's status write", entered)
 
 	id := outboxIDs(t, pool)[0]
 	claimed := rowStateOf(t, pool, id)
@@ -1295,9 +1295,9 @@ func TestRunReturnsOnlyAfterItsLanesAndSettlesTheRowAStopInterrupted(t *testing.
 	defer func() {
 		released.Do(func() { close(release) })
 		cancel()
-		<-done
+		testwait.Receive(t, "Run to return", done)
 	}()
-	<-entered
+	testwait.Receive(t, "the lane's status write", entered)
 	id := outboxIDs(t, pool)[0]
 
 	cancel()
@@ -1311,7 +1311,7 @@ func TestRunReturnsOnlyAfterItsLanesAndSettlesTheRowAStopInterrupted(t *testing.
 	}
 
 	released.Do(func() { close(release) })
-	<-done
+	testwait.Receive(t, "Run to return after the block lifted", done)
 	retried := rowStateOf(t, pool, id)
 	if retried.leaseToken != "" || retried.attempts != 1 || !retried.nextAt.Equal(clock.Now().Add(fault.Backoff(0))) {
 		t.Fatalf("after Run returned the row is leased %q with %d attempts, due %v; want it retried unleased on its first backoff, due %v",
