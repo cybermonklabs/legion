@@ -9,7 +9,7 @@ import { libRowBoundMs, rowWaits } from "./row-waits";
 import { shellQuote } from "./script-functions";
 
 // refuse_leftovers (lib/leftovers.sh) is a stage driver's check that no earlier run of its stage left
-// a process running whose driver is gone: a process names its run by /tmp/<PREFIX>.<driver pid>. in
+// a process running whose driver is gone: a process names its run by <dir>/<PREFIX>.<driver pid>. in
 // its command line, its environment or its working directory. It reads the processes of
 // `${proc_root:-/proc}`; each row points proc_root at a proc root of its own processes
 // (lib/proc-root.ts), so its time is its own and not the host's process count.
@@ -108,6 +108,31 @@ host.test(
         } catch {}
       }
       Bun.spawnSync(["rm", "-rf", runDir, liveDir]);
+    }
+  }
+);
+
+host.test(
+  "names a process of an earlier run whose work directory is under another TMPDIR than /tmp",
+  async () => {
+    const gone = goneDriver();
+    const base = join(dir, "elsewhere");
+    mkdirSync(base, { recursive: true });
+    const runDir = mkdtempSync(join(base, `${prefix}.${gone}.`));
+    try {
+      const byCwd = await sleeper({ cwd: runDir });
+      const byEnv = await sleeper({ env: { RUN: `${runDir}/state` } });
+      const r = check(procRootOf(dir, [byCwd, byEnv]));
+      expect(r.err).toBe("");
+      for (const pid of [byCwd, byEnv]) expect(r.out).toContain(`process ${pid}, `);
+      expect(r.out).toEndWith("status 1\n");
+    } finally {
+      for (const pid of started.splice(0)) {
+        try {
+          process.kill(pid, "SIGKILL");
+        } catch {}
+      }
+      Bun.spawnSync(["rm", "-rf", runDir]);
     }
   }
 );

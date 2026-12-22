@@ -244,13 +244,18 @@ function same(target: Target, run: Manifest): boolean {
   );
 }
 
-function ownsBranch(run: Manifest, branch: unknown): branch is string {
+// The branches a run's issue owns, as the daemon names them (claim/branch.go): its own branch, each
+// task's branch, a later give of a task's name (`legion/<issue>.<slug>.<give>`, give 2 and up), and
+// each of those with its join branch (`.join`), which the daemon makes to merge a task's inputs.
+export function ownsBranch(run: Manifest, branch: unknown): branch is string {
   const stem = `legion/${run.issue}`;
   return (
     typeof branch === "string" &&
     (branch === stem ||
       (branch.startsWith(`${stem}.`) &&
-        /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,59}$/.test(branch.slice(stem.length + 1))))
+        /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,59}(\.([2-9]|[1-9][0-9]+))?(\.join)?$/.test(
+          branch.slice(stem.length + 1)
+        )))
   );
 }
 
@@ -880,9 +885,11 @@ async function main() {
   }
 }
 
-try {
-  await main();
-} catch (e) {
-  console.error(`staging-run: ${e instanceof Error ? e.message : "operation failed"}`);
-  process.exitCode = e instanceof InputError ? 2 : 1;
+if (import.meta.main) {
+  try {
+    await main();
+  } catch (e) {
+    console.error(`staging-run: ${e instanceof Error ? e.message : "operation failed"}`);
+    process.exitCode = e instanceof InputError ? 2 : 1;
+  }
 }

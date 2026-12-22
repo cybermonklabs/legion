@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { type Evidence, judge, Unknown } from "./several-merges-judge";
+import { checksOf, type Evidence, judge, Unknown } from "./several-merges-judge";
 
 const issue = "SN1-1";
 const step = (
@@ -46,6 +46,7 @@ function run(): Evidence {
         paths: [`runs/${issue}/combine.txt`, `runs/${issue}/right.txt`],
       },
     ],
+    combineHoldsLeft: true,
     checks: [{ check: "files-on-main", stands: true, passedAt: "2026-12-22T06:55:00Z" }],
   };
 }
@@ -53,29 +54,6 @@ function run(): Evidence {
 describe("judge", () => {
   test("two merges, each its task's own, with combine after left's merge, pass", () => {
     expect(judge(run())).toHaveLength(3);
-  });
-
-  test("a run whose issue holds no check result is UNKNOWN", () => {
-    const e = run();
-    e.checks = [];
-    expect(() => judge(e)).toThrow(Unknown);
-  });
-
-  test("a retro Legion opened at the close may end after it", () => {
-    const e = run();
-    e.steps.push({
-      ...e.steps[0],
-      kind: "retro",
-      role: "architect",
-      ended_at: "2026-12-22T07:05:00Z",
-    } as (typeof e.steps)[number]);
-    expect(judge(e)).toHaveLength(3);
-    e.steps.push({
-      ...e.steps[0],
-      role: "merger",
-      ended_at: "2026-12-22T07:05:00Z",
-    } as (typeof e.steps)[number]);
-    expect(() => judge(e)).toThrow("closed before left's merger ended");
   });
 
   test("the one-merge control: a run with left's merge alone removed fails", () => {
@@ -92,14 +70,10 @@ describe("judge", () => {
     expect(() => judge(e)).toThrow("expected two merges");
   });
 
-  test("combine starting before left's merge was on main fails", () => {
+  test("two merges that are not left's and combine's own fail", () => {
     const e = run();
-    e.steps = e.steps.map((s) =>
-      s.task === "combine" && s.role === "implementer"
-        ? { ...s, started_at: "2026-12-22T06:10:00Z" }
-        : s
-    );
-    expect(() => judge(e)).toThrow("before left's merge");
+    e.merges = e.merges.map((m) => ({ ...m, task: "left" }));
+    expect(() => judge(e)).toThrow("the merges are not left's and combine's own");
   });
 
   test("left's merge carrying right's work fails", () => {
@@ -110,18 +84,131 @@ describe("judge", () => {
     expect(() => judge(e)).toThrow("holds other work");
   });
 
-  test("a close before the last merge or a failed check fails", () => {
+  test("combine's merge with a third file, or without right's work, fails", () => {
+    for (const paths of [
+      [`runs/${issue}/combine.txt`, `runs/${issue}/right.txt`, `runs/${issue}/extra.txt`],
+      [`runs/${issue}/combine.txt`],
+    ]) {
+      const e = run();
+      e.merges = e.merges.map((m) => (m.task === "combine" ? { ...m, paths } : m));
+      expect(() => judge(e)).toThrow(
+        "combine's merge does not hold exactly right's and combine's work"
+      );
+    }
+  });
+
+  test("combine's merged head that does not hold left's merge fails, and an unread compare is UNKNOWN", () => {
+    const apart = run();
+    apart.combineHoldsLeft = false;
+    expect(() => judge(apart)).toThrow("does not hold left's merge");
+    const unread = run();
+    unread.combineHoldsLeft = undefined;
+    expect(() => judge(unread)).toThrow(Unknown);
+  });
+
+  test("combine starting before left's merge was on main fails", () => {
+    const e = run();
+    e.steps = e.steps.map((s) =>
+      s.task === "combine" && s.role === "implementer"
+        ? { ...s, started_at: "2026-12-22T06:10:00Z" }
+        : s
+    );
+    expect(() => judge(e)).toThrow("before left's merge");
+  });
+
+  test("a run missing a required task's steps fails, whatever the merges say", () => {
+    const e = run();
+    e.steps = e.steps.filter((s) => s.task !== "right");
+    expect(() => judge(e)).toThrow("task right holds no passed implementer step");
+    const unpassed = run();
+    unpassed.steps = unpassed.steps.map((s) =>
+      s.task === "combine" && s.role === "reviewer" ? { ...s, result: "failed" } : s
+    );
+    expect(() => judge(unpassed)).toThrow("task combine holds no passed reviewer step");
+  });
+
+  test("an issue that is not done fails", () => {
+    const e = run();
+    e.status = "in_progress";
+    expect(() => judge(e)).toThrow("the issue is in_progress, not done");
+  });
+
+  test("a close before the last merge, before a check passed, or under a check with no standing pass fails", () => {
     const early = run();
     early.doneAt = "2026-12-22T06:40:00Z";
     expect(() => judge(early)).toThrow("closed before #13 merged");
+    const beforeCheck = run();
+    beforeCheck.checks = [{ check: "k1", stands: true, passedAt: "2026-12-22T07:05:00Z" }];
+    expect(() => judge(beforeCheck)).toThrow("the issue closed before check k1 passed");
     const failed = run();
-    failed.checks = [{ check: "k1", stands: false, passedAt: "" }];
+    failed.checks = [{ check: "k1", stands: false, passedAt: undefined }];
     expect(() => judge(failed)).toThrow("check k1 holds no standing pass");
+  });
+
+  test("a run whose issue holds no check, or whose standing pass names no result it holds, is UNKNOWN", () => {
+    const none = run();
+    none.checks = [];
+    expect(() => judge(none)).toThrow(Unknown);
+    const unnamed = run();
+    unnamed.checks = [{ check: "k1", stands: true, passedAt: undefined }];
+    expect(() => judge(unnamed)).toThrow(Unknown);
+  });
+
+  test("a retro Legion opened at the close may end after it, and another step may not", () => {
+    const e = run();
+    e.steps.push({
+      ...step("left", "architect", "2026-12-22T07:00:00Z", "2026-12-22T07:05:00Z"),
+      kind: "retro",
+    });
+    expect(judge(e)).toHaveLength(3);
+    e.steps.push(step("left", "merger", "2026-12-22T06:50:00Z", "2026-12-22T07:05:00Z"));
+    expect(() => judge(e)).toThrow("closed before left's merger ended");
   });
 
   test("a run with no step records is UNKNOWN", () => {
     const e = run();
     e.steps = [];
     expect(() => judge(e)).toThrow(Unknown);
+  });
+});
+
+describe("checksOf", () => {
+  test("a check's pass is timed by the result its standing pass names, not by its newest pass", () => {
+    const checks = checksOf({
+      checks: [
+        {
+          block_id: "files-on-main",
+          pass_stands: { answer: "yes", results: ["r1"] },
+          results: [
+            { id: "r2", verdict: "pass", created_at: "2026-12-22T06:58:00Z" },
+            { id: "r1", verdict: "pass", created_at: "2026-12-22T06:55:00Z" },
+          ],
+        },
+      ],
+    });
+    expect(checks).toEqual([
+      { check: "files-on-main", stands: true, passedAt: "2026-12-22T06:55:00Z" },
+    ]);
+  });
+
+  test("a standing pass that names a result the record lacks gives no time, and one that does not stand gives none", () => {
+    const checks = checksOf({
+      checks: [
+        {
+          block_id: "a",
+          pass_stands: { answer: "yes", results: ["gone"] },
+          results: [{ id: "r1", verdict: "pass", created_at: "2026-12-22T06:55:00Z" }],
+        },
+        {
+          block_id: "b",
+          pass_stands: { answer: "no", results: ["r9"] },
+          results: [{ id: "r9", verdict: "fail", created_at: "2026-12-22T06:56:00Z" }],
+        },
+      ],
+    });
+    expect(checks).toEqual([
+      { check: "a", stands: true, passedAt: undefined },
+      { check: "b", stands: false, passedAt: undefined },
+    ]);
   });
 });

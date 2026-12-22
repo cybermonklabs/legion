@@ -26,17 +26,23 @@ import {
 // own functions under its shell settings and lib/rig.sh. Stand-ins record calls without reaching an
 // outside service.
 const script = join(import.meta.dir, "..", "claude-backend-tmux.sh");
+const rigServices = join(import.meta.dir, "rig-services.sh");
 const rig = join(import.meta.dir, "rig.sh");
 const workflow = join(import.meta.dir, "workflow.sh");
 const root = join(import.meta.dir, "..", "..", "..");
-const fn = scriptFunctions(script);
+// The script's own functions, and those it shares with the other scratch rig (lib/rig-services.sh).
+const fn = scriptFunctions(script, rigServices);
 const assignment = scriptAssignments(script);
 const functions = [
+  "session_environment_names",
   "drop_role_environment",
   "single_quoted",
   "route_proof_human_gh",
+  "scratch_legion_config",
+  "scratch_pane_env",
   "write_legion_config",
   "start_listener",
+  "start_scratch_dispatch",
   "start_dispatch",
   "start_daemon",
   "read_role_apps",
@@ -46,13 +52,14 @@ const functions = [
   .join("\n");
 // The globals those functions read and set, as the script assigns them before any of them runs:
 // repo among them, which a comment of legion.yaml names, and role_issue, read from LEGION_ISSUE
-// before drop_role_environment runs; and lib/workflow.sh's proof_human_login, which the proof
-// human's broker reason names.
+// before drop_role_environment runs; lib/workflow.sh's proof_human_login, which the proof
+// human's broker reason names; and lib/rig-services.sh's wait for a container.
 const globals = [
   ...["repo", "role_issue", "rig_path", "proof_human_bin", "github_route", "airlock_bundle"].map(
     assignment
   ),
   scriptAssignments(workflow)("proof_human_login"),
+  scriptAssignments(rigServices)("rig_service_wait"),
 ].join("\n");
 
 // A fixture address for the service URLs; no service listens there.
@@ -131,7 +138,7 @@ beforeAll(() => {
   standIn(
     join(dockerBin, "docker"),
     `printf '%s\\n' "$*" >>"$RECORDS/docker"
-case $1 in port) printf '127.0.0.1:15432\\n' ;; esac`
+case $1 in port) printf '127.0.0.1:15432\\n' ;; run) printf 'stand-in-container-id\\n' ;; esac`
   );
   // The pod's wrapper hands each call to `legion gh`; this one records it.
   standIn(join(wrapperBin, "gh"), `printf '%s\\n' "$*" >>"$RECORDS/gh-wrapper"`);
@@ -291,7 +298,7 @@ host.describe("the rig's PostgreSQL image", () => {
   test("starts the pg_textsearch image and keeps its password out of Docker's arguments", () => {
     const digest = "sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6";
     const oldDigest = "sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037";
-    const start = fn("start_postgres");
+    const start = [fn("start_postgres"), fn("start_docker_postgres")].join("\n");
     const oldStart = start.replace(digest, oldDigest);
     expect(oldStart).not.toBe(start);
     const launch = (definition: string) =>

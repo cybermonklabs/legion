@@ -120,35 +120,30 @@ set -Eeuo pipefail
 # (lib/subreaper.sh).
 # shellcheck source-path=SCRIPTDIR source=lib/subreaper.sh
 . "$(dirname "$0")/lib/subreaper.sh"
+# The service starts this proof shares with single-node-acceptance.sh, and the names of a session's
+# own environment (session_environment_names), which drop_role_environment reads before anything
+# else runs.
+# shellcheck source-path=SCRIPTDIR source=lib/rig-services.sh
+. "$(dirname "$0")/lib/rig-services.sh"
 
 # drop_role_environment takes a Legion role's own environment out of this shell before anything else
 # runs, when LEGION_ROLE says the script runs inside a role's process, as in an issue pod: every
 # process the run starts inherits this shell's environment, the daemon and its panes among them. It
-# drops the role's Oh My Pi session and profile (PI_*, OMP_*, OMPCODE), whose session store
-# (OMP_SESSION_SQL_DSN_FILE) holds every agent's conversation of the deployment and whose agent
-# directory (PI_CODING_AGENT_DIR) is the role's live one; its production Envoy and Dispatch (ENVOY_*,
-# DISPATCH_*); its GitHub routing (GH_CONFIG_DIR, GH_TOKEN, GH_HOST, and GIT_CONFIG_COUNT with its
-# GIT_CONFIG_KEY_<n> and GIT_CONFIG_VALUE_<n>), whose credential helper hands out the role's own
-# App tokens; and its Legion role (LEGION_*), all but the run's own
-# inputs (LEGION_E2E_*, LEGION_OMP_PATH). Everything else stays: HOME, PATH, TMPDIR, the XDG and mise
-# directories, the secrets broker's client (AGENT_SECRETS_*), which the run's agent-secrets calls
-# need, proxies and CA files, and the Go and Bun caches. role_environment_dropped holds the names it
-# dropped, which prerequisites notes, never their values; the names are read from the exported
-# environment, so a variable a later release of the role adds goes too. With LEGION_ROLE unset, as
-# in an operator's own session on a devbox, it drops nothing: the devbox's proof human is that
-# session's gh (require_proof_human).
+# drops the names session_environment_names gives (lib/rig-services.sh): the role's Oh My Pi
+# session and profile, whose session store (OMP_SESSION_SQL_DSN_FILE) holds every agent's
+# conversation of the deployment and whose agent directory (PI_CODING_AGENT_DIR) is the role's live
+# one; its production Envoy and Dispatch; its GitHub routing, whose credential helper hands out the
+# role's own App tokens; and its Legion role, all but the run's own inputs. Everything else stays:
+# HOME, PATH, TMPDIR, the XDG and mise directories, the secrets broker's client (AGENT_SECRETS_*),
+# which the run's agent-secrets calls need, proxies and CA files, and the Go and Bun caches.
+# role_environment_dropped holds the names it dropped, which prerequisites notes, never their
+# values. With LEGION_ROLE unset, as in an operator's own session on a devbox, it drops nothing: the
+# devbox's proof human is that session's gh (require_proof_human).
 drop_role_environment() {
-  local name
   role_environment_dropped=()
   [ -n "${LEGION_ROLE+set}" ] || return 0
-  for name in $(compgen -e); do
-    case $name in
-      LEGION_E2E_* | LEGION_OMP_PATH) ;;
-      PI_* | OMP_* | OMPCODE | ENVOY_* | DISPATCH_* | LEGION_*) role_environment_dropped+=("$name") ;;
-      GH_CONFIG_DIR | GH_TOKEN | GH_HOST | GIT_CONFIG_COUNT | GIT_CONFIG_KEY_* | GIT_CONFIG_VALUE_*) role_environment_dropped+=("$name") ;;
-    esac
-  done
-  unset "${role_environment_dropped[@]}"
+  mapfile -t role_environment_dropped < <(session_environment_names)
+  [ "${#role_environment_dropped[@]}" = 0 ] || unset "${role_environment_dropped[@]}"
 }
 # The Legion issue a role runs the script for, read before drop_role_environment drops LEGION_ISSUE:
 # the reason the proof human's broker calls give names it (route_proof_human_gh).
@@ -340,23 +335,13 @@ trap 'exit 143' TERM
 # ---- the rig's Postgres and NATS, and the Claude Code and Oh My Pi it runs -----------------------
 # start_postgres and start_nats start the rig's Postgres and NATS, stop_rig_services stops them, and
 # db_value reads the daemon's database; each picks its way by whether docker is on PATH. With docker
-# they are containers. With none, as in a Legion issue pod, Postgres is a private cluster of the
-# pod's legion-testpg in $work and NATS the nats-server packages/envoy pins. Either way
-# start_postgres sets pg_url, from which write_legion_config and start_dispatch build their DSNs.
+# they are containers, Postgres by lib/rig-services.sh's start_docker_postgres. With none, as in a
+# Legion issue pod, Postgres is a private cluster of the pod's legion-testpg in $work and NATS the
+# nats-server packages/envoy pins. Either way start_postgres sets pg_url, from which
+# write_legion_config and start_dispatch build their DSNs.
 start_postgres() {
   if command -v docker >/dev/null; then
-    # The password reaches the container through a file of the run's own that only its user reads
-    # (--env-file), not through docker's arguments, which every user of the machine can read until
-    # the container starts.
-    (umask 077 && printf 'POSTGRES_USER=legion\nPOSTGRES_PASSWORD=%s\nPOSTGRES_DB=dispatch\n' "$(cat "$work/postgres-password")" >"$work/postgres.env")
-    docker run -d --name "$pg_container" --cpus 2 --memory 2g --mount type=tmpfs,destination=/var/lib/postgresql \
-      --env-file "$work/postgres.env" \
-      -p "127.0.0.1::5432" ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6 -c pg_textsearch.compress_segments=off >/dev/null
-    port_pg=$(docker port "$pg_container" 5432/tcp | sed -n '1s/.*://p')
-    [ -n "$port_pg" ] || fail "docker assigned Postgres no host port"
-    until_true 60 "Postgres to accept TCP connections" docker exec "$pg_container" pg_isready -h 127.0.0.1 -p 5432 -U legion -d dispatch
-    docker exec "$pg_container" createdb -U legion legion
-    pg_url="postgres://legion:$(cat "$work/postgres-password")@127.0.0.1:$port_pg"
+    start_docker_postgres
     rig_postgres="container $pg_container"
     return 0
   fi
@@ -388,7 +373,7 @@ start_nats() {
     docker run -d --name "$nats_container" --cpus 1 --memory 512m -p "$nats_host::4222" "$nats_image" -js >/dev/null
     port_nats=$(docker port "$nats_container" 4222/tcp | sed -n '1s/.*://p')
     [ -n "$port_nats" ] || fail "docker assigned NATS no host port"
-    until_true 60 "NATS to be ready" sh -c "docker logs '$nats_container' 2>&1 | grep -q 'Server is ready'"
+    until_true "$rig_service_wait" "NATS to be ready" sh -c "docker logs '$nats_container' 2>&1 | grep -q 'Server is ready'"
     rig_nats="container $nats_container ($nats_image)"
     return 0
   fi
@@ -604,86 +589,26 @@ start_listener() {
     curl -fsS -H "@$work/envoy-auth-header" "http://127.0.0.1:$port_listener/v1/sessions"
 }
 
-start_dispatch() {
-  local dispatch_token envoy_token
-  dispatch_token=$(cat "$work/dispatch-token")
-  envoy_token=$(cat "$work/envoy-token")
-  mkdir -p "$work/dispatch-home"
-  chmod 0700 "$work/dispatch-home"
-  # HOME and XDG_CONFIG_HOME are the scratch home, so the server reads no envoy.json of the
-  # operator's. They are the server's alone, set by its env, not the held-port helper's that runs it.
-  DATABASE_URL="$pg_url/dispatch?sslmode=disable" \
-    DISPATCH_AGENT_TOKEN="$dispatch_token" ENVOY_TOKEN="$envoy_token" \
-    DISPATCH_IDENTITY=header:X-Dispatch-User DISPATCH_IDENTITY_HEADER_TRUSTED=1 \
-    DISPATCH_LISTEN_HOST=127.0.0.1 NATS_URLS="nats://$nats_host:$port_nats" \
-    ENVOY_URL="http://127.0.0.1:$port_listener" \
-    start_held dispatch port_dispatch DISPATCH_LISTEN_FD \
-    --env 'DISPATCH_PORT={port}' --env 'DISPATCH_SERVER_URL=http://127.0.0.1:{port}' -- \
-    env -u NATS_NKEY_SEED -u NATS_NKEY_SEED_FILE -u GH_PUBLIC_REPO_PAT "${app_key_unsets[@]}" \
-    HOME="$work/dispatch-home" XDG_CONFIG_HOME="$work/dispatch-home/.config" PATH="$rig_path" "${dispatch_identity_dispatch_env[@]}" \
-    "${dispatch_broker_dispatch_env[@]}" \
-    "$work/envoy-dispatch"
-  await_start dispatch "$dispatch_pid" 60 "the scratch Dispatch server" \
-    curl -fsS "http://127.0.0.1:$port_dispatch/api/v1"
-  dispatch_base="http://127.0.0.1:$port_dispatch"
-}
+start_dispatch() { start_scratch_dispatch "$work/envoy-dispatch"; }
 
-# The one setting under test is worker_backends; the design gate is off, so the architect's gate
-# registration starts planning with no human approval. One runtime.tmux.pane_env block holds every
-# plain variable the run adds to its panes. Every pane is told the run's mark (LEGION_E2E_RUN,
-# which the sweep reads the run's processes by, run_marks, lib/process-tree.sh, and which a pane
-# inherits from no LEGION_* name of the daemon's) and the four XDG base directories under the
-# state directory, where an agent's configuration, cache, data and state belong to the run rather
-# than to the operator whose environment a pane inherits. A named LEGION_E2E_MODEL_BASE_URL is
-# every pane's ANTHROPIC_BASE_URL, which the Claude Code pane calls; an Oh My Pi pane calls its
-# profile's own anthropic baseUrl, which outranks the variable. On the proxy route GIT_SSL_CAINFO
-# names airlock_bundle, the copy of the airlock run's certificate bundle start_daemon makes, so
-# each pane's git trusts the proxy at a path that outlives the airlock run's own, and the bundle
-# holds CA certificates alone. jq quotes each value as a JSON string, which YAML reads as a
-# double-quoted scalar.
+# The one setting under test is worker_backends, beside the keys every scratch rig's daemon takes
+# (lib/rig-services.sh's scratch_legion_config) and the run's App block. Beside the run's mark and
+# its XDG directories (scratch_pane_env), a named LEGION_E2E_MODEL_BASE_URL is every pane's
+# ANTHROPIC_BASE_URL, which the Claude Code pane calls; an Oh My Pi pane calls its profile's own
+# anthropic baseUrl, which outranks the variable. On the proxy route GIT_SSL_CAINFO names
+# airlock_bundle, the copy of the airlock run's certificate bundle start_daemon makes, so each
+# pane's git trusts the proxy at a path that outlives the airlock run's own, and the bundle holds CA
+# certificates alone.
 write_legion_config() {
-  cat >"$work/legion.yaml" <<EOF
-project: $project
-port: $port_daemon
-postgres_dsn: $pg_url/legion?sslmode=disable
-state_dir: $state
-operator_token_file: $work/operator-token
-omp_invocation: mise x $pin -- omp
-envoy_url: http://127.0.0.1:$port_listener
-envoy_token_file: $work/envoy-token
-nats_urls:
-  - nats://$nats_host:$port_nats
-dispatch_url: http://127.0.0.1:$port_dispatch
-# The daemon's own Dispatch calls present the token it trades at the run's broker
-# (lib/dispatch-broker.sh); dispatch_token_file is the panes' bearer alone.
-dispatch_token_broker: true
-dispatch_token_file: $work/dispatch-token
-# The project's repository is no key of legion.yaml: the PUT below sets $repo as the project's
-# default repository in Dispatch, and the daemon takes each issue's repository from Dispatch.
-projects:
-  $project: {}
-gates:
-  design: off
-admission_cap: 1
-# The wake pacing off (INFRA-976): this proof starts many roles and waits on bounded times, and at
-# the default of 8 wakes a minute every wake after the first would spend those waits queueing.
-worker_wakes_per_minute: 0
-instructions: $work/instructions.md
-worker_backends:
-  implementer: claude
-$(<"$work/github-apps.yaml")
-EOF
-  local -a pane_env=("LEGION_E2E_RUN: $(jq -n --arg value "$work" '$value')")
-  pane_env+=("XDG_CONFIG_HOME: $(jq -n --arg value "$state/home/.config" '$value')")
-  pane_env+=("XDG_CACHE_HOME: $(jq -n --arg value "$state/home/.cache" '$value')")
-  pane_env+=("XDG_DATA_HOME: $(jq -n --arg value "$state/home/.local/share" '$value')")
-  pane_env+=("XDG_STATE_HOME: $(jq -n --arg value "$state/home/.local/state" '$value')")
-  [ -z "$model_base_url" ] || pane_env+=("ANTHROPIC_BASE_URL: $(jq -n --arg value "$model_base_url" '$value')")
-  [ "$github_route" != proxy ] || pane_env+=("GIT_SSL_CAINFO: $(jq -n --arg value "$airlock_bundle" '$value')")
+  local -a pane_env=()
+  [ -z "$model_base_url" ] || pane_env+=("ANTHROPIC_BASE_URL=$model_base_url")
+  [ "$github_route" != proxy ] || pane_env+=("GIT_SSL_CAINFO=$airlock_bundle")
   {
-    printf 'runtime:\n  tmux:\n    pane_env:\n'
-    printf '      %s\n' "${pane_env[@]}"
-  } >>"$work/legion.yaml"
+    scratch_legion_config
+    printf 'worker_backends:\n  implementer: claude\n'
+    cat "$work/github-apps.yaml"
+    scratch_pane_env "${pane_env[@]}"
+  } >"$work/legion.yaml"
 }
 
 # start_daemon runs the Go daemon with the run's Claude Code launch pinned: the claude and bun it

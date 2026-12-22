@@ -22,9 +22,11 @@ Each delivery carries the objects GitHub's REST API returns for the pull request
 It reads GitHub with the driver's `gh` and writes nothing there.
 Each delivery and its answer is a line of `--log`.
 
-It posts no review.
+It posts no review, and no `push` delivery, of the head's branch or of the base's.
 A Legion reviewer's approval enters through the daemon's `submit_review` route, which posts the review and applies it itself.
 The daemon reads GitHub's merge state of a head itself, as it does in a deployment.
+The `push` deliveries a deployed listener takes (`intake/decode.go`) tell the daemon of a push before its next read of GitHub; a run on this relay meets each push at that read instead.
 
 The App installation's REST budget is shared by every session that reaches GitHub through it.
 A head whose check runs are all completed is read no more, and the relay stops, exit 3, once a call reports fewer than `--keep-calls` (5000 by default) calls left in the hour.
+The rig waits on the relay beside the runner, so a relay that stops, for the budget or for a repository it cannot read, fails the run at once with its last line.

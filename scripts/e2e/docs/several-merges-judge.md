@@ -10,19 +10,25 @@ and `combine`, which needs both and has an implementation step, so it starts onl
 bun scripts/e2e/several-merges-judge.ts --repo OWNER/REPO --capture <runner capture directory> [--drop-merge TASK]
 ```
 
-It reads the shared runner's capture ([`staging-run.ts`](staging-run.md)): `steps.json`, `issue.json` (its status and `closed_at`), `results.json` (each check's results) and `prs.json`, and the files of each merged pull request from GitHub.
+It reads the shared runner's capture ([`staging-run.ts`](staging-run.md)): `steps.json`, `issue.json` (its status and `closed_at`), `results.json` (each check's standing pass and results) and `prs.json`.
+From GitHub it reads the files of each merged pull request, and a compare of `left`'s merge commit with `combine`'s merged head.
 A pull request is a task's when that task's step records name it.
 
 A run passes when:
 
 - exactly two pull requests merged into the default branch, one `left`'s and one `combine`'s;
 
-- `left`'s merge holds only `runs/<KEY>/left.txt`, and `combine`'s holds `right.txt` and `combine.txt` and not `left.txt`;
+- `left`'s merge holds exactly `runs/<KEY>/left.txt`, and `combine`'s exactly `right.txt` and `combine.txt`;
+
+- `combine`'s merged head holds `left`'s merge commit (the compare shows it behind by none), so `combine` started from the joined work of its needs, `left`'s merge among them: the files of a pull request are a three-dot diff, which a `combine` cut from `right`'s work alone also passes;
+
+- each of the six task and role pairs, `left`, `right` and `combine` each with an `implementer` and a `reviewer`, holds a passed step;
 
 - `combine`'s first step started after `left`'s merge;
 
-- the issue is `done`, and it closed after both merges, after every step but a retro ended (Legion opens a retro at the close of a run that had none), and after each check of its Verification document had a standing pass (`pass_stands`); an issue with no check is `UNKNOWN`.
+- the issue is `done`, and it closed after both merges, after every step but a retro ended (Legion opens a retro at the close of a run that had none), and after each check of its Verification document passed: its pass stands (`pass_stands`), and the result its standing pass names (`pass_stands.results`, Dispatch's pick, not the newest raw pass) was recorded before the close.
 
+An issue with no check, a standing pass whose result the record lacks, and a compare GitHub did not answer are `UNKNOWN`.
 The last line is `PASS: …`, `FAIL: <the first rule the run broke>` (exit 1), or `UNKNOWN: <the record it could not read>` (exit 2).
 `--drop-merge TASK` takes that task's merge out of what it read: the one-merge control, which must fail on the same run's records.
-Run `bun test scripts/e2e/several-merges-judge.test.ts` for its fixture controls, each rule broken once.
+Run `bun test scripts/e2e/several-merges-judge.test.ts` for its fixture controls, each rule broken once, among them a run with no step of `right`, a third file in `combine`'s merge and a newer pass than the one that stands; `//scripts:bun_test_e2e_drivers` runs them in CI.

@@ -22,7 +22,7 @@ Use a different private directory for each issue; `create` refuses to reuse an e
 - `start` adds the Legion label and sets the issue to `todo`.
   The architect registers the plan through its own tool.
 
-- `track-branch --name BRANCH` records a branch named `legion/ISSUE` or `legion/ISSUE.task`.
+- `track-branch --name BRANCH` records a branch the run's issue owns: `legion/ISSUE`, `legion/ISSUE.task`, a later give of a task's name (`legion/ISSUE.task.N`, N from 2), or any of those with its `.join` branch, as the daemon names them.
   Use this before opening a pull request.
 
 - `track-pr --number N` records a pull request whose head and base repositories match the run and whose branch belongs to its issue.
@@ -43,7 +43,7 @@ Use a different private directory for each issue; `create` refuses to reuse an e
   It must use an authorized operator or the issue's authorized architect and verify that the daemon accepted the move before returning.
   An unrelated session's status write can be reasserted by the daemon and is not a stop.
   It discovers pull requests from native step attribution and the issue's branch family.
-  It closes owned open pull requests and deletes only owned branches.
+  It closes owned open pull requests and deletes only owned branches, the family `track-branch` names, the daemon's join branches among them.
   It does not delete Dispatch issues or touch the default branch.
   It writes `cleanup.json`.
 
@@ -67,7 +67,7 @@ In staging, `capture` fails if the controller receipt or any explicitly requeste
 An incomplete staging capture does not permit `cleanup` without `--abort`.
 Keep these records private; attach only reviewed excerpts to shared work records.
 
-Run `bun test scripts/e2e/staging-run.test.ts` to check the target guard.
+Run `bun test scripts/e2e/staging-run.test.ts` to check the target guard and the owned branch family; `//scripts:bun_test_e2e_drivers` runs it in CI.
 Set `STAGING_RUN_TEST_URL` and `STAGING_RUN_SCRATCH_TOKEN` to a private scratch Dispatch with the `STAGERUN` project to run the lifecycle test.
 It uses a real Git repository behind a local GitHub stand-in and proves ownership-scoped cleanup, not a protected GitHub merge, a real agent turn, or a staging acceptance result.
 

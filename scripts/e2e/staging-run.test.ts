@@ -2,6 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { chmod, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { ownsBranch } from "./staging-run";
 
 const roots: string[] = [];
 afterEach(async () => {
@@ -9,6 +10,29 @@ afterEach(async () => {
 }, 30_000);
 const runner = join(import.meta.dir, "staging-run.ts");
 const status = Bun.env.STAGING_RUN_TEST_URL;
+
+test("a run owns its issue's branch, each task's branch, a later give and each join branch, and no other", () => {
+  const run = { issue: "SN1-1" } as Parameters<typeof ownsBranch>[0];
+  for (const branch of [
+    "legion/SN1-1",
+    "legion/SN1-1.left",
+    "legion/SN1-1.combine.join",
+    "legion/SN1-1.left.2",
+    "legion/SN1-1.left.12.join",
+  ])
+    expect(ownsBranch(run, branch)).toBe(true);
+  for (const branch of [
+    "legion/SN1-10",
+    "legion/SN1-10.left",
+    "legion/OTHER-1.combine.join",
+    "legion/SN1-1.combine.other",
+    "legion/SN1-1.combine.join.x",
+    "legion/SN1-1..join",
+    "legion/SN1-1.left.1",
+    "legion/SN1-1.left.01",
+  ])
+    expect(ownsBranch(run, branch)).toBe(false);
+});
 
 async function launch(args: string[], overrides: Record<string, string> = {}) {
   const proc = Bun.spawn([process.execPath, runner, ...args], {
@@ -409,6 +433,7 @@ test.skipIf(!status)(
         `dispatch://${issue}/artifact/plan-md#b-left`
       );
       expect(git("branch", `${branch}.later`).exitCode).toBe(0);
+      expect(git("branch", `${branch}.later.join`).exitCode).toBe(0);
       expect((await ok("cleanup")).status).toBe("backlog");
       expect((await ok("cleanup")).status).toBe("backlog");
       expect(prState).toBe("closed");

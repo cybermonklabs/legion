@@ -1,5 +1,5 @@
 // Judges a single-node run of the two-merges plan from its own records: Dispatch's steps, results
-// and events as the shared runner captured them, and GitHub's pull requests of the issue. The plan
+// and issue as the shared runner captured them, and GitHub's pull requests of the issue. The plan
 // is single-node-acceptance.sh's: `left` merges by itself, `right` merges with `combine`, and
 // `combine` needs both. docs/several-merges-judge.md says what each rule reads.
 import { readFile } from "node:fs/promises";
@@ -24,6 +24,10 @@ export type Merge = {
   paths: string[];
 };
 
+// A check of the issue's Verification document: whether its pass stands, and the time of the
+// result its standing pass names (pass_stands.results), unset where the record lacks that result.
+export type Check = { check: string; stands: boolean; passedAt: string | undefined };
+
 export type Evidence = {
   issue: string;
   defaultBranch: string;
@@ -31,10 +35,18 @@ export type Evidence = {
   doneAt: string;
   steps: Step[];
   merges: Merge[];
-  checks: { check: string; stands: boolean; passedAt: string }[];
+  // Whether combine's merged head holds left's merge commit; unset where it was not read.
+  combineHoldsLeft: boolean | undefined;
+  checks: Check[];
 };
 
 export class Unknown extends Error {}
+
+// The tasks of the plan and the roles each must pass: every task has an implementer and a
+// reviewer.
+const required = ["left", "right", "combine"].flatMap((task) =>
+  ["implementer", "reviewer"].map((role) => ({ task, role }))
+);
 
 function at(value: string | undefined, what: string): number {
   const ms = Date.parse(value ?? "");
@@ -45,6 +57,9 @@ function at(value: string | undefined, what: string): number {
 function check(ok: unknown, message: string): asserts ok {
   if (!ok) throw new Error(message);
 }
+
+const sameFiles = (a: string[], b: string[]) =>
+  a.length === b.length && [...a].sort().every((path, i) => path === [...b].sort()[i]);
 
 // judge throws Unknown where a record it needs is missing, and Error naming the first rule the run
 // broke; it returns the lines a passing run prints.
@@ -64,17 +79,25 @@ export function judge(e: Evidence): string[] {
   );
   const file = (task: string) => `runs/${e.issue}/${task}.txt`;
   check(
-    left.paths.length === 1 && left.paths[0] === file("left"),
+    sameFiles(left.paths, [file("left")]),
     `left's merge holds other work than ${file("left")}: ${left.paths.join(", ")}`
   );
   check(
-    combine.paths.includes(file("combine")) &&
-      combine.paths.includes(file("right")) &&
-      !combine.paths.includes(file("left")),
+    sameFiles(combine.paths, [file("right"), file("combine")]),
     `combine's merge does not hold exactly right's and combine's work: ${combine.paths.join(", ")}`
   );
+  if (e.combineHoldsLeft === undefined)
+    throw new Unknown("whether combine's merged head holds left's merge was not read");
+  check(
+    e.combineHoldsLeft,
+    `combine's merged head #${combine.number} does not hold left's merge #${left.number}`
+  );
+  for (const { task, role } of required)
+    check(
+      e.steps.some((s) => s.task === task && s.role === role && s.result === "passed"),
+      `task ${task} holds no passed ${role} step`
+    );
   const combineSteps = e.steps.filter((s) => s.task === "combine");
-  if (!combineSteps.length) throw new Unknown("no step record of combine");
   const firstCombine = Math.min(...combineSteps.map((s) => at(s.started_at, "a step of combine")));
   check(
     at(left.mergedAt, "left's merge") < firstCombine,
@@ -93,6 +116,8 @@ export function judge(e: Evidence): string[] {
   if (!e.checks.length) throw new Unknown("the issue's Verification document holds no check");
   for (const c of e.checks) {
     check(c.stands, `check ${c.check} holds no standing pass`);
+    if (c.passedAt === undefined)
+      throw new Unknown(`the result check ${c.check}'s standing pass names is not in the record`);
     check(
       at(c.passedAt, `check ${c.check}'s pass`) <= done,
       `the issue closed before check ${c.check} passed`
@@ -100,9 +125,29 @@ export function judge(e: Evidence): string[] {
   }
   return [
     `left merged #${left.number} at ${left.mergedAt} holding only its own work`,
-    `combine started ${new Date(firstCombine).toISOString()}, after left's merge, and merged #${combine.number} at ${combine.mergedAt} with right's work`,
+    `combine started ${new Date(firstCombine).toISOString()}, after left's merge, and merged #${combine.number} at ${combine.mergedAt} with right's work, on a head that holds left's merge`,
     `the issue closed at ${e.doneAt}, after both merges, every step and the standing pass of ${e.checks.length} check(s)`,
   ];
+}
+
+type ResultsRecord = {
+  checks?: {
+    block_id?: string;
+    pass_stands?: { answer: string; results?: string[] };
+    results?: { id: string; verdict: string; created_at: string }[];
+  }[];
+};
+
+// checksOf reads each check of a results.json: whether its pass stands, and the time of the result
+// its standing pass names, which Dispatch picks (the newest result that counts), not the newest
+// raw pass.
+export function checksOf(record: ResultsRecord): Check[] {
+  return (record.checks ?? []).map((c) => {
+    const stands = c.pass_stands?.answer === "yes";
+    const decisive = stands ? c.pass_stands?.results?.[0] : undefined;
+    const result = (c.results ?? []).find((r) => r.id === decisive);
+    return { check: c.block_id ?? "", stands, passedAt: result?.created_at };
+  });
 }
 
 async function gh<T>(path: string): Promise<T> {
@@ -120,11 +165,18 @@ async function gh<T>(path: string): Promise<T> {
   return JSON.parse(out) as T;
 }
 
-type Pull = { number: number; merged_at: string | null; base: { ref: string } };
+type Pull = {
+  number: number;
+  merged_at: string | null;
+  merge_commit_sha: string | null;
+  head: { sha: string };
+  base: { ref: string };
+};
 
 // evidence reads the runner's capture: steps.json, issue.json (its status and closed_at),
-// results.json (each check's results, `checks[].results[]`) and prs.json, and each merged pull
-// request's files from GitHub. A pull request is a task's by the step records that name it.
+// results.json and prs.json; and from GitHub each merged pull request's files and whether
+// combine's merged head holds left's merge commit (a compare of the two). A pull request is a
+// task's by the step records that name it.
 async function evidence(repo: string, capture: string): Promise<Evidence> {
   const read = async <T>(name: string): Promise<T> => {
     try {
@@ -138,31 +190,39 @@ async function evidence(repo: string, capture: string): Promise<Evidence> {
     tasks: { task: string; steps: Omit<Step, "task">[] }[];
   }>("steps.json");
   const issue = await read<{ status: string; closed_at: string | null }>("issue.json");
-  const results = await read<{
-    checks?: {
-      block_id?: string;
-      pass_stands?: { answer: string };
-      results?: { verdict: string; created_at: string }[];
-    }[];
-  }>("results.json");
+  const results = await read<ResultsRecord>("results.json");
   const pulls = await read<Pull[]>("prs.json");
   const steps = stepsRead.tasks.flatMap((t) => t.steps.map((s) => ({ ...s, task: t.task })));
   const taskOf = new Map<number, string>();
   for (const s of steps) if (s.pull_request) taskOf.set(s.pull_request, s.task);
   const { default_branch } = await gh<{ default_branch: string }>(`repos/${repo}`);
   const merges: Merge[] = [];
+  const mergedPull = new Map<string, Pull>();
   for (const pull of pulls) {
     if (!pull.merged_at) continue;
     const files = await gh<{ filename: string }[]>(
       `repos/${repo}/pulls/${pull.number}/files?per_page=100`
     );
+    if (files.length >= 100)
+      throw new Unknown(`#${pull.number} lists 100 files or more, more than one page`);
+    const task = taskOf.get(pull.number) ?? "";
+    mergedPull.set(task, pull);
     merges.push({
       number: pull.number,
-      task: taskOf.get(pull.number) ?? "",
+      task,
       mergedAt: pull.merged_at,
       base: pull.base.ref,
       paths: files.map((f) => f.filename).sort(),
     });
+  }
+  let combineHoldsLeft: boolean | undefined;
+  const left = mergedPull.get("left");
+  const combine = mergedPull.get("combine");
+  if (left?.merge_commit_sha && combine) {
+    const compared = await gh<{ behind_by: number }>(
+      `repos/${repo}/compare/${left.merge_commit_sha}...${combine.head.sha}`
+    );
+    combineHoldsLeft = compared.behind_by === 0;
   }
   return {
     issue: stepsRead.issue,
@@ -171,11 +231,8 @@ async function evidence(repo: string, capture: string): Promise<Evidence> {
     doneAt: issue.closed_at ?? "",
     steps,
     merges,
-    checks: (results.checks ?? []).map((c) => ({
-      check: c.block_id ?? "",
-      stands: c.pass_stands?.answer === "yes",
-      passedAt: c.results?.find((r) => r.verdict === "pass")?.created_at ?? "",
-    })),
+    combineHoldsLeft,
+    checks: checksOf(results),
   };
 }
 

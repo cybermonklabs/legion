@@ -72,6 +72,17 @@ export type Input = {
   github: GitHubWrite[];
   githubError?: string;
   steps: Step[];
+  branches: TaskBranchRow[];
+};
+
+// A task's branch as the daemon's store names it (plan_tasks.branch): legion/<issue>.<slug>, a
+// later give's legion/<issue>.<slug>.<give>, or the issue's own branch, where a slug can differ
+// from the task's id.
+export type TaskBranchRow = {
+  issue: string;
+  generation: number;
+  task: string;
+  branch: string;
 };
 
 type Row = {
@@ -123,18 +134,36 @@ function branchOf(issue: string, task?: string): string {
   return task ? `legion/${issue}.${task}` : `legion/${issue}`;
 }
 
+function isPush(write: GitHubWrite): boolean {
+  return ["branch_creation", "push", "force_push"].includes(write.kind);
+}
+
+// taskBranchOf is the branch a task_branch row acts on: the task's branch the store names for its
+// issue, generation and task, else legion/<issue>.<task>.
+function taskBranchOf(row: Row, branches: TaskBranchRow[]): string {
+  const task = typeof row.payload.task === "string" ? row.payload.task : "";
+  const generation = Number(row.payload.generation);
+  const named = branches.find(
+    (b) => b.issue === row.issue && b.task === task && b.generation === generation && b.branch
+  );
+  return named?.branch ?? branchOf(row.issue, task);
+}
+
 // Whether a GitHub write is the effect of an outbox row of a GitHub write kind: a write to the
 // branch or pull request the row's action makes (issueBranch, taskBranch with its join and its
 // pull request, and the close of task pull requests with the comment it posts first).
-function madeBy(row: Row, write: GitHubWrite, prsOfIssue: Map<number, string>): boolean {
-  const refWrite = ["branch_creation", "push", "force_push"].includes(write.kind);
+function madeBy(
+  row: Row,
+  write: GitHubWrite,
+  prsOfIssue: Map<number, string>,
+  branches: TaskBranchRow[]
+): boolean {
   switch (row.kind) {
     case "issue_branch":
-      return refWrite && write.ref === branchOf(row.issue);
+      return isPush(write) && write.ref === branchOf(row.issue);
     case "task_branch": {
-      const task = typeof row.payload.task === "string" ? row.payload.task : "";
-      const branch = branchOf(row.issue, task);
-      if (refWrite) return write.ref === branch || write.ref === `${branch}.join`;
+      const branch = taskBranchOf(row, branches);
+      if (isPush(write)) return write.ref === branch || write.ref === `${branch}.join`;
       return write.kind === "pr_open" && write.ref === branch;
     }
     case "task_pull_requests_close":
@@ -239,7 +268,8 @@ export function judge(input: Input): Verdict {
     const from = ms(row.insertedAt) - slackMs;
     const to = ms(row.finishedAt) + slackMs;
     const made = [...unclaimed].filter(
-      (write) => ms(write.at) >= from && ms(write.at) <= to && madeBy(row, write, prsOfIssue)
+      (write) =>
+        ms(write.at) >= from && ms(write.at) <= to && madeBy(row, write, prsOfIssue, input.branches)
     );
     for (const write of made) unclaimed.delete(write);
     const record: DaemonWrite = {
@@ -285,12 +315,11 @@ export function judge(input: Input): Verdict {
   }
   const known = new Set([...Object.keys(writeKinds), ...exemptKinds, ...knownReadKinds]);
   verdict.otherKinds = [...kinds].filter((kind) => !known.has(kind)).sort();
+  // A step's commit identifies a push of the agent's own work; a step's pull request names only
+  // the subject of a write, not who made it, so an opening, close, review or comment no outbox row
+  // made stays unattributed.
   for (const write of unclaimed) {
-    const step = input.steps.find(
-      (s) =>
-        (write.sha && s.end_commit === write.sha) ||
-        (write.pr !== undefined && s.pull_request === write.pr)
-    );
+    const step = input.steps.find((s) => write.sha && s.end_commit === write.sha && isPush(write));
     if (step) verdict.agentWrites.push({ ...write, by: `${step.role} of task ${step.task}` });
     else verdict.unattributed.push(write);
   }
@@ -449,9 +478,36 @@ async function readReviews(dsnFile: string, issues: string[]): Promise<Submitted
   }
 }
 
-// gh answers PATH's body and, from the Link header its --include prints, the path of the next page,
-// or "" on the last.
-async function ghPage<T>(path: string): Promise<{ body: T; next: string }> {
+// readBranches reads each task's branch of the issues as the store names it (plan_tasks.branch).
+// A store with no such column is a build that names a task's branch by its id alone.
+async function readBranches(dsnFile: string, issues: string[]): Promise<TaskBranchRow[]> {
+  const db = await store(dsnFile);
+  try {
+    const [{ present }] = await db`
+      select exists (select 1 from information_schema.columns
+        where table_name = 'plan_tasks' and column_name = 'branch') as present`;
+    if (!present) return [];
+    const rows = await db`
+      select issue, generation, task, branch from plan_tasks where issue in ${db(issues)}`;
+    return rows.map(
+      (r: { issue: string; generation: string | number; task: string; branch: string }) => ({
+        issue: r.issue,
+        generation: Number(r.generation),
+        task: r.task,
+        branch: r.branch,
+      })
+    );
+  } finally {
+    await db.close();
+  }
+}
+
+export type GitHubPage<T> = { body: T; next: string };
+export type Pager = <T>(path: string) => Promise<GitHubPage<T>>;
+
+// ghPage answers PATH's body and, from the Link header gh's --include prints, the path of the next
+// page, or "" on the last.
+async function ghPage<T>(path: string): Promise<GitHubPage<T>> {
   const proc = Bun.spawn(["gh", "api", "--include", "--hostname", "github.com", path], {
     stdout: "pipe",
     stderr: "pipe",
@@ -469,8 +525,23 @@ async function ghPage<T>(path: string): Promise<{ body: T; next: string }> {
   return { body: JSON.parse(stdout.slice(split).trim()) as T, next };
 }
 
-async function gh<T>(path: string): Promise<T> {
-  return (await ghPage<T>(path)).body;
+// readPages reads PATH and each next page its Link header names, until the last page or until
+// stop says a page reaches past what the caller needs, and throws past 100 pages: a read cut
+// short throws, so it never reads as the whole.
+async function readPages<T>(
+  page: Pager,
+  path: string,
+  stop: (rows: T[]) => boolean = () => false
+): Promise<T[]> {
+  const rows: T[] = [];
+  for (let read = 0; ; read++) {
+    if (read === 100) throw new Error(`${path} runs past 100 pages`);
+    const answer = await page<T[]>(path);
+    if (!Array.isArray(answer.body)) throw new Error(`${path} answered no list`);
+    rows.push(...answer.body);
+    if (!answer.next || stop(answer.body)) return rows;
+    path = answer.next;
+  }
 }
 
 type Activity = {
@@ -505,30 +576,26 @@ type Comment = { id: number; created_at: string; user: { login: string } | null 
 // readGitHub reads every write GitHub records on the run's branches in [since, until]: the
 // repository's activity on each branch of the issues (creations, pushes, force pushes, deletions),
 // and of each pull request whose head is one of them its opening, its closes, reopens, merges and
-// head deletions, its reviews and its comments. Pages are read newest first until one ends before
-// since, so a page cut short never reads as the whole. The activity API pages by a cursor in its
-// Link header alone, and answers a `page=` with its first page again.
-async function readGitHub(
+// head deletions, its reviews and its comments. Every list is read page by page through the cursor
+// of each page's Link header (readPages); the activity and the pull requests, newest first, stop
+// at a page that ends before since.
+export async function readGitHub(
   repo: string,
   issues: string[],
   since: string,
   until: string,
-  raw: Record<string, unknown>
+  raw: Record<string, unknown>,
+  page: Pager = ghPage
 ): Promise<GitHubWrite[]> {
   const from = ms(since);
   const to = ms(until);
   const inWindow = (at: string) => ms(at) >= from && ms(at) <= to;
   const writes: GitHubWrite[] = [];
-  const activity: Activity[] = [];
-  let path = `repos/${repo}/activity?direction=desc&per_page=100`;
-  for (let pages = 0; ; pages++) {
-    if (pages === 100)
-      throw new Error(`the activity of ${repo} since ${since} runs past 100 pages`);
-    const page = await ghPage<Activity[]>(path);
-    activity.push(...page.body);
-    if (!page.next || page.body.some((row) => ms(row.timestamp) < from)) break;
-    path = page.next;
-  }
+  const activity = await readPages<Activity>(
+    page,
+    `repos/${repo}/activity?direction=desc&per_page=100`,
+    (rows) => rows.some((row) => ms(row.timestamp) < from)
+  );
   raw.activity = activity;
   for (const row of activity) {
     const ref = row.ref.replace(/^refs\/heads\//, "");
@@ -542,14 +609,13 @@ async function readGitHub(
       sha: row.after,
     });
   }
-  const pulls: Pull[] = [];
-  for (let page = 1; ; page++) {
-    const rows = await gh<Pull[]>(
-      `repos/${repo}/pulls?state=all&sort=created&direction=desc&per_page=100&page=${page}`
-    );
-    pulls.push(...rows.filter((pull) => issueOfRef(pull.head.ref, issues)));
-    if (rows.length < 100 || rows.some((row) => ms(row.created_at) < from)) break;
-  }
+  const pulls = (
+    await readPages<Pull>(
+      page,
+      `repos/${repo}/pulls?state=all&sort=created&direction=desc&per_page=100`,
+      (rows) => rows.some((row) => ms(row.created_at) < from)
+    )
+  ).filter((pull) => issueOfRef(pull.head.ref, issues));
   raw.pulls = pulls;
   for (const pull of pulls) {
     const n = pull.number;
@@ -562,9 +628,15 @@ async function readGitHub(
         ref: pull.head.ref,
         pr: n,
       });
-    const events = await gh<IssueEvent[]>(`repos/${repo}/issues/${n}/events?per_page=100`);
-    const reviews = await gh<Review[]>(`repos/${repo}/pulls/${n}/reviews?per_page=100`);
-    const comments = await gh<Comment[]>(`repos/${repo}/issues/${n}/comments?per_page=100`);
+    const events = await readPages<IssueEvent>(
+      page,
+      `repos/${repo}/issues/${n}/events?per_page=100`
+    );
+    const reviews = await readPages<Review>(page, `repos/${repo}/pulls/${n}/reviews?per_page=100`);
+    const comments = await readPages<Comment>(
+      page,
+      `repos/${repo}/issues/${n}/comments?per_page=100`
+    );
     raw[`pull-${n}`] = { events, reviews, comments };
     const kindOf: Record<string, string> = {
       closed: "pr_close",
@@ -699,6 +771,7 @@ async function main() {
     github,
     githubError,
     steps: await readSteps(v["steps-file"]),
+    branches: await readBranches(v["dsn-file"], issues),
   };
   const verdict = judge(input);
   await mkdir(v.out, { recursive: true, mode: 0o700 });
