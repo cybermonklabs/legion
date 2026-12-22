@@ -124,7 +124,11 @@ async function census(flags: readonly string[]): Promise<{
   );
 }
 
-describe("ask census --json", () => {
+function printedRow(index: number, row: object): string[] {
+  return [String(index), ...Object.values(row).map(String)];
+}
+
+describe("ask census output", () => {
   test("reports the asks in the requested window and excludes the named session", async () => {
     const json = await census(["--json"]);
     expect(json.stderr).toBe("");
@@ -180,6 +184,36 @@ describe("ask census --json", () => {
         },
       ],
     });
+  });
+
+  test("prints the census as tables without --json", async () => {
+    const text = await census([]);
+    expect(text.exitCode).toBe(0);
+    const printed = text.stdout
+      .split("\n")
+      .filter((line) => line.startsWith("│"))
+      .map((line) =>
+        line
+          .slice(1, -1)
+          .split("│")
+          .map((cell) => cell.trim())
+      );
+    expect(printed).toContainEqual(
+      printedRow(0, { asks: 4, decisionBlocks: 1, standaloneQuestions: 2, approvalRequests: 1 })
+    );
+    expect(printed).toContainEqual(
+      printedRow(1, {
+        issue: "TEST-2",
+        asks: 1,
+        decisionBlocks: 0,
+        standaloneQuestions: 1,
+        approvalRequests: 0,
+      })
+    );
+    expect(printed).toContainEqual(
+      printedRow(0, { "to-do": 0, design: 1, "may-I-proceed": 0, operations: 0, uncoded: 1 })
+    );
+    expect(text.stdout).toContain("Excluded asks from old-plugin sessions: 1");
   });
 
   test("refuses a value for --json, and keeps every other flag's refusal", async () => {
