@@ -134,6 +134,33 @@ func (q reviewPaintDepthQueue) Less(i, j int) bool {
 	return a.before(b)
 }
 
+// Date-order discovery need not find a live entry by its shortest route.
+// Compute the repair boundary using only parents the walk already verified.
+func (store *reviewObjectStore) reviewLiveDepth(tips [2]string, entries map[string]*reviewPaintEntry, limit int) int {
+	frontier := tips[:]
+	var next []string
+	seen := map[string]bool{tips[0]: true, tips[1]: true}
+	for depth := 0; depth < limit && len(frontier) != 0; depth++ {
+		for _, id := range frontier {
+			entry := entries[id]
+			if entry == nil || entry.marks&reviewDominated != 0 {
+				continue
+			}
+			if entry.marks&reviewQueued != 0 {
+				return depth
+			}
+			for _, parent := range store.commits[id].parents {
+				if !seen[parent] {
+					seen[parent] = true
+					next = append(next, parent)
+				}
+			}
+		}
+		frontier, next = next, frontier[:0]
+	}
+	return limit
+}
+
 // commonAncestors paints both tips down to common ancestors. Both sides take
 // breadth-first steps until they meet, so a backdated tip can reach the first
 // common ancestor before the other side reads behind it. Then, as in Git's
@@ -233,6 +260,10 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 		prune()
 		return err
 	}
+	// A backdated live path must advance even if the stale queue holds newer dates.
+	// Bound the extra reads by the work left on live paths, not the width of old merges.
+	const staleBurst = 32
+	credit := staleBurst
 	var probe []string
 	resolveLiveHoles := func(incomplete *reviewIncompleteObjects) error {
 		needed := incomplete.ids
@@ -241,7 +272,7 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 		if len(needed) == 0 {
 			return nil
 		}
-		if len(stale) != 0 {
+		if len(stale) != 0 && credit != 0 {
 			horizon := 0
 			for _, id := range needed {
 				horizon = max(horizon, entries[id].depth)
@@ -254,14 +285,15 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 				staleOrder = &stale
 				heap.Init(&stale)
 			}()
-			for len(stale) != 0 && stale[0].depth <= horizon && len(needed) != 0 {
+			for len(stale) != 0 && stale[0].depth <= horizon && len(needed) != 0 && credit != 0 {
 				if err := ctx.Err(); err != nil {
 					return err
 				}
 				depth := stale[0].depth
 				probe = probe[:0]
-				for len(stale) != 0 && stale[0].depth == depth && len(probe) < reviewChunkObjects {
+				for len(stale) != 0 && stale[0].depth == depth && len(probe) < reviewChunkObjects && credit != 0 {
 					entry := heap.Pop(staleOrder).(*reviewPaintEntry)
+					credit--
 					if _, verified := store.commits[entry.id]; !verified {
 						probe = append(probe, entry.id)
 					}
@@ -280,10 +312,6 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 	}
 	mark(left, reviewLeft, l.date, 0)
 	mark(right, reviewRight, r.date, 0)
-	// A backdated live path must advance even if the stale queue holds newer dates.
-	// Bound the extra reads by the work left on live paths, not the width of old merges.
-	const staleBurst = 32
-	credit := staleBurst
 	var pendingRepair *reviewIncompleteObjects
 	repairWaves := 0
 	hasLive := func() bool {
@@ -342,15 +370,9 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 				for _, id := range pendingRepair.ids {
 					deepestHole = max(deepestHole, entries[id].depth)
 				}
-				nearestLive := deepestHole
-				for _, entry := range live {
-					if entry.marks&reviewDominated == 0 {
-						nearestLive = min(nearestLive, entry.depth)
-					}
-				}
 				// A speculative stale probe can outrun several live date groups.
 				// Let the live paths catch up before requesting a repair.
-				repairWaves = deepestHole - nearestLive + 1
+				repairWaves = deepestHole - store.reviewLiveDepth(tips, entries, deepestHole) + 1
 			}
 			continue
 		}

@@ -308,6 +308,28 @@ func TestReviewMergeBaseDoesNotReadMergeDenseHistoryBehindIt(t *testing.T) {
 			t.Logf("merge base verified %d objects", store.readObjects)
 		})
 	}
+	t.Run("missing_long_side_path", func(t *testing.T) {
+		receiver := newReviewFixture(t)
+		missing := f.fixture.Run(f.ws.Clone, f.git, "rev-parse", "base")
+		receiver.fixture.Run(receiver.ws.Clone, receiver.git, "fetch", "--quiet", "--no-tags", f.ws.Clone, head)
+		receiver.checkout(head)
+		if _, err := receiver.fixture.Try(receiver.ws.Clone, receiver.git, "cat-file", "-e", missing); err == nil {
+			t.Fatal("the receiver already holds the side path")
+		}
+		store, err := openReviewRead(t.Context(), procgroup.NoReaper, receiver.git, receiver.ws.Dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(store.close)
+		origin := ReviewOrigin{URL: f.ws.Clone, credential: func() (remote, error) { return remote{}, nil }}
+		if err := store.prepare(t.Context(), head, missing, origin); err != nil {
+			t.Fatalf("prepare with a missing side path: %v after %d verified objects", err, store.readObjects)
+		}
+		if store.readObjects > 4*sideLength {
+			t.Fatalf("preparation verified %d objects for a missing %d-commit side path", store.readObjects, sideLength)
+		}
+		t.Logf("preparation with a missing side path verified %d objects", store.readObjects)
+	})
 }
 
 func TestReviewMergeBasePrunesHistoryWithEqualCommitDates(t *testing.T) {
@@ -482,6 +504,45 @@ func TestReviewProvesMissingCommitIsDominatedBeforeRequestingIt(t *testing.T) {
 				t.Errorf("review diff = %+v, %v; want the verified base %s", diff, err, fork)
 			}
 		})
+	}
+}
+
+func TestReviewUsesShorterPathWhenCheckingWhetherToRepair(t *testing.T) {
+	t.Parallel()
+	f := newReviewFixture(t)
+	old := f.at(1).commit("old", map[string]string{"notes.txt": "old\n"})
+	tree := f.fixture.Run(f.ws.Clone, f.git, "rev-parse", old+"^{tree}")
+	commit := func(date int, name string, parents ...string) string {
+		return reviewFixtureCommitTree(f.at(date), tree, name, parents...)
+	}
+	older := old
+	for range 4 {
+		older = commit(100, "older path", older)
+	}
+	fork := commit(100, "fork", older)
+	y := commit(5, "y", fork)
+	x := commit(5, "x", y)
+	long := commit(10, "long parent", x)
+	for range 4 {
+		long = commit(200, "long path", long)
+	}
+	short := commit(11, "short parent", x)
+	short = commit(150, "short path", short)
+	base := commit(201, "base", fork, long, short)
+	head := commit(202, "head", fork)
+	f.checkout(head)
+	if err := os.Remove(f.loose(old)); err != nil {
+		t.Fatal(err)
+	}
+	run, err := reviewReaderRunner(procgroup.NoReaper, f.git)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := PrepareReviewObjects(t.Context(), run, f.ws.Dir, base, head, ReviewOrigin{}); err != nil {
+		t.Errorf("prepare with only the older ancestor missing: %v", err)
+	}
+	if diff, err := ReadReviewPullDiff(t.Context(), procgroup.NoReaper, f.git, f.ws.Dir, base, head, ""); err != nil || diff.From != fork {
+		t.Errorf("review diff = %+v, %v; want the verified base %s", diff, err, fork)
 	}
 }
 
