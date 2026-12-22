@@ -168,7 +168,7 @@ func TestPlanTaskSizeLive(t *testing.T) {
 		}
 		d.binary = reader
 		d.start()
-		schema := readSizeSchema(doc)
+		schema := readLiveDispatchSchema(doc)
 		size := schema.attribute(t, "plan_task", "size")
 		proof.note("ordinary build %s, over the version-16 build's store, serves block schema version %d: plan_task.size %+v", reader, schema.Version, size)
 		if size.Kind != "minutes" || size.Default != nil {
@@ -368,13 +368,13 @@ func ordinaryReadsStoredSizes(r *ownerStepsRig, conn *pgx.Conn, issue string, st
 		created := r.document(fmt.Sprintf("taken-size-%d.md", index), sizePlan(spelling.written))
 		requireSizeDocument(r, conn, created, 1, spelling.stored)
 	}
-	count := sizeArtifactCount(t, conn, issue)
+	count := countIssueArtifacts(t, conn, issue)
 	for index, spelling := range sizeUnreadSpellings {
 		status, body := sizeRoundTrip(r, sizePlan(spelling))
 		requireSizeRefusal(r, fmt.Sprintf("the ordinary build's parse of a document holding size=%q", spelling), sizeSpellingRule, status, body)
 		status, body = sizeCreate(r, issue, fmt.Sprintf("unit-size-%d.md", index), sizePlan(spelling))
 		requireSizeRefusal(r, fmt.Sprintf("the ordinary build's creation of a document holding size=%q", spelling), sizeSpellingRule, status, body)
-		if after := sizeArtifactCount(t, conn, issue); after != count {
+		if after := countIssueArtifacts(t, conn, issue); after != count {
 			t.Fatalf("the ordinary build's refused creation holding size=%q wrote a document: %d documents, then %d", spelling, count, after)
 		}
 	}
@@ -628,7 +628,7 @@ func candidateWritesSize(r *ownerStepsRig, conn *pgx.Conn, issue, cli string) (s
 		sizes = append(sizes, size)
 		latest = requireSizeDocument(r, conn, plan, len(sizes), size)
 	}
-	count := sizeArtifactCount(t, conn, issue)
+	count := countIssueArtifacts(t, conn, issue)
 	for index, refused := range sizeRefused {
 		size := refused.size
 		for _, write := range []struct {
@@ -645,7 +645,7 @@ func candidateWritesSize(r *ownerStepsRig, conn *pgx.Conn, issue, cli string) (s
 		}
 		status, body := sizeCreate(r, issue, fmt.Sprintf("refused-size-%d.md", index), sizePlan(size))
 		requireSizeRefusal(r, fmt.Sprintf("the candidate's creation holding size %q", size), sizeRule, status, body)
-		if after := sizeArtifactCount(t, conn, issue); after != count {
+		if after := countIssueArtifacts(t, conn, issue); after != count {
 			t.Fatalf("the candidate's refused creation holding size %q wrote a document: %d documents, then %d", size, count, after)
 		}
 	}

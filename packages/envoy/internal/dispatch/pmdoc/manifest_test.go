@@ -1005,6 +1005,31 @@ func TestATestProcessCreatesAStagedElementOnlyWhenTold(t *testing.T) {
 	}
 }
 
+func TestTheTestWriterCannotCreateAnAttributeStagedByTheDeployment(t *testing.T) {
+	runsAlone(t)
+	t.Cleanup(active.Load().install)
+	var store BlockSchema
+	if err := json.Unmarshal(SchemaJSON(), &store); err != nil {
+		t.Fatal(err)
+	}
+	attribute := Element{Kind: AttributeElement, Block: "plan_task", Name: "merges"}
+	original, _ := attribute.Versions()
+	if err := (InstallOptions{StageAttribute: attribute}).Install(store); err != nil {
+		t.Fatal(err)
+	}
+	if staged, _ := attribute.Versions(); staged.Since != original.Since || staged.CreatableSince <= store.Version {
+		t.Fatalf("deployment-staged merges is %+v at schema %d, want it readable from %d and not creatable", staged, store.Version, original.Since)
+	}
+	const markdown = ":::plan_task{#work merges=\"true\"}\nShip it.\n:::\n"
+	if _, err := Parse(markdown); err != nil {
+		t.Fatalf("read plan_task.merges while creation is off: %v", err)
+	}
+	t.Cleanup(CreateStagedForTest())
+	if _, err := ParseForWrite(markdown, nil); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), "after the deployment enables its creation") {
+		t.Fatalf("test override writing deployment-staged merges = %v, want a deployment refusal", err)
+	}
+}
+
 // storeManifestAhead is the manifest a store one version ahead of this build holds: the
 // embedded one with its version raised by one and change applied to it. The build installs it
 // through Install, which reads it as asOfVersion leaves it, so each case here is a rollback -

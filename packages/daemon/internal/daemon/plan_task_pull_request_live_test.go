@@ -62,7 +62,7 @@ func TestPlanTaskPullRequestLive(t *testing.T) {
 			t.Logf("Dispatch binary %s; task pull request creation enabled: %t", r.dispatch.binary, run.enabled)
 			t.Logf("issue %s, Dispatch %s, Envoy %s, Legion %s, bot pull request %s at %s", r.key, r.dispatch.base, listener, r.d.base, r.pullRequest(), r.head)
 			r.check(run.name+"/served-schema", func() {
-				schema := readSizeSchema(r.ownerStepsRig)
+				schema := readLiveDispatchSchema(r.ownerStepsRig)
 				attr := schema.attribute(t, "plan_task", "pull_request")
 				const firstWriter = 23
 				if schema.Version < firstWriter || attr.Kind != "string" || attr.Since != 20 {
@@ -116,7 +116,7 @@ func writePullRequestPlan(r *importedRig, checkout, logs string, control bool) s
 			t.Fatalf("connect to scratch Dispatch: %v", err)
 		}
 		defer conn.Close(t.Context())
-		artifacts = sizeArtifactCount(t, conn, r.key)
+		artifacts = countIssueArtifacts(t, conn, r.key)
 		if artifacts == 0 {
 			t.Fatalf("scratch Dispatch holds no artifact rows for %s before the write, want at least its spec", r.key)
 		}
@@ -141,7 +141,7 @@ func writePullRequestPlan(r *importedRig, checkout, logs string, control bool) s
 	if slices.ContainsFunc(documents, func(document issueDocument) bool { return document.Slug == "plan-md" }) {
 		t.Fatalf("the refused write left a plan.md among the documents of %s: %+v", r.key, documents)
 	}
-	if after := sizeArtifactCount(t, conn, r.key); after != artifacts {
+	if after := countIssueArtifacts(t, conn, r.key); after != artifacts {
 		t.Fatalf("the refused write changed the Dispatch artifact count for %s from %d to %d", r.key, artifacts, after)
 	}
 	if rows := r.planRows(); rows != 0 {

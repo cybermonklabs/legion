@@ -54,7 +54,12 @@ func openServerStore(ctx context.Context, boot bootConfig) (*store.Store, error)
 }
 
 func (boot bootConfig) blockSchemaOptions() pmdoc.InstallOptions {
-	return pmdoc.InstallOptions{StageTaskPullRequest: !boot.CreateTaskPullRequest}
+	if boot.CreateTaskPullRequest {
+		return pmdoc.InstallOptions{}
+	}
+	return pmdoc.InstallOptions{
+		StageAttribute: pmdoc.Element{Kind: pmdoc.AttributeElement, Block: "plan_task", Name: "pull_request"},
+	}
 }
 
 func (startup *startupState) openDatabase() {

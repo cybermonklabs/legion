@@ -18,53 +18,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
 
-// sizeAttribute is one attribute of a typed block as GET /api/v1/schema/blocks declares it.
-type sizeAttribute struct {
-	Kind           string `json:"kind"`
-	Since          int    `json:"since"`
-	CreatableSince int    `json:"creatable_since"`
-	Default        any    `json:"default"`
-}
-
-// sizeSchema is the block schema GET /api/v1/schema/blocks serves: its version and each typed
-// block's attributes.
-type sizeSchema struct {
-	Version int `json:"version"`
-	Types   []struct {
-		Name       string                   `json:"name"`
-		Attributes map[string]sizeAttribute `json:"attributes"`
-	} `json:"types"`
-}
-
-// attribute is the attribute name of the typed block block, which the schema must declare.
-func (s sizeSchema) attribute(t *testing.T, block, name string) sizeAttribute {
-	t.Helper()
-	for _, typ := range s.Types {
-		if typ.Name == block {
-			if attr, ok := typ.Attributes[name]; ok {
-				return attr
-			}
-		}
-	}
-	t.Fatalf("schema %d declares no %s.%s", s.Version, block, name)
-	return sizeAttribute{}
-}
-
-// readSizeSchema is the block schema the running Dispatch serves.
-func readSizeSchema(r *ownerStepsRig) sizeSchema {
-	r.t.Helper()
-	var schema sizeSchema
-	if err := r.personRead("/api/v1/schema/blocks", &schema); err != nil {
-		r.t.Fatal(err)
-	}
-	return schema
-}
-
 // requireSizeSchema checks the schema Dispatch actually serves from the migrated store,
 // which need not be the schema embedded in the executable.
 func requireSizeSchema(r *ownerStepsRig, version int) {
 	r.t.Helper()
-	if got := readSizeSchema(r).Version; got != version {
+	if got := readLiveDispatchSchema(r).Version; got != version {
 		r.t.Fatalf("Dispatch %s serves block schema version %d, want %d", r.dispatch.binary, got, version)
 	}
 }
@@ -507,14 +465,4 @@ func requireRefusedUnchanged(r *ownerStepsRig, conn *pgx.Conn, what, rule, artif
 	if after := readSizeDocument(r, conn, artifact, held.Stored.Number); !reflect.DeepEqual(after, held) {
 		r.t.Fatalf("%s changed the live text, its token or version, the stored versions or the attributes: before %+v, after %+v", what, held, after)
 	}
-}
-
-// sizeArtifactCount is how many documents issue holds in Dispatch's store.
-func sizeArtifactCount(t *testing.T, conn *pgx.Conn, issue string) int {
-	t.Helper()
-	var count int
-	if err := conn.QueryRow(t.Context(), `select count(*) from artifacts where issue_key = $1`, issue).Scan(&count); err != nil {
-		t.Fatal(err)
-	}
-	return count
 }
