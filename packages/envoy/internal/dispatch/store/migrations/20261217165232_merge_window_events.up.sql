@@ -35,9 +35,11 @@
 --                                  not depend on the window's other tables, and a Dispatch whose
 --                                  window never ran, which runs no evaluator to take the rows,
 --                                  records none; each pass of the evaluator turns the rows into
---                                  journal rows and deletes them
---                                  (merge_window_journal_dispatch_changes) before it reads the
---                                  journal. Each insert wakes the evaluator.
+--                                  journal rows and deletes them before it reads the journal.
+--                                  This migration's merge_window_journal_dispatch_changes did
+--                                  that; since 20261221220000 the pass calls that migration's
+--                                  merge_window_journal_claimed_dispatch_changes, and the older
+--                                  function only calls it. Each insert wakes the evaluator.
 --
 -- Rollout: new tables, and triggers that write only them, which no released build reads; a
 -- release before this one keeps posting as it does. Such a release, after a rollback, neither

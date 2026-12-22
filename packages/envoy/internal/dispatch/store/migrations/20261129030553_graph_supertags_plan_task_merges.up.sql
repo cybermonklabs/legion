@@ -1,5 +1,6 @@
 -- 20261129030553_graph_supertags_plan_task_merges.up.sql
 -- replaces: 20261129030553_graph_supertags_plan_task_merges.up.sql sha256:0c196ced25490536ee5e2c851d847ad93cbe3d2aba7555deb19c352f552c6ddc
+-- replaces: 20261129030553_graph_supertags_plan_task_merges.up.sql sha256:42def8fdccdf2924cec4d1d3980deeeae99f07a82c6216dd63487c63458987b2
 --
 -- Move the stored block schema from 8 to 11. In version 11 Dispatch reads plan_task.merges,
 -- an enum of "true" and "false", but cannot create it until version 12.
@@ -11,7 +12,9 @@
 -- Like 20261127114415, this migration writes literal rows after the graph backfill, and its
 -- updates name a primary key, so it reads no row to write one. The runner applies the file once
 -- in one transaction, and the type-node triggers announce the change at commit. A second
--- manual application stops at the attribute node's primary key and writes nothing.
+-- manual application fails at the attribute node's primary key. Under psql's ON_ERROR_STOP or
+-- its --single-transaction it writes nothing; with neither, psql runs each statement after the
+-- failure, which adds its tuples again and sets each type node back to this file's values.
 --
 -- Rollback changes the image alone. The older build installs the newer store at its own
 -- version. A document holding an attribute that build does not read answers DOC_NEWER_CONTENT.

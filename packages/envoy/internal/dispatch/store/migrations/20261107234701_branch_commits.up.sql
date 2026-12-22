@@ -23,7 +23,7 @@
 --                (delivery.UpsertPullRequestHead).
 --   checked_at   when it was read, which is what the five minutes are measured from.
 --
--- A new table rather than a branch column on default_branch_commits, whose primary key is (repo,
+-- A new table rather than a branch column on default_branch_commits, whose primary key was (repo,
 -- sha). The release before this one writes `insert ... on conflict (repo, sha) do update` and
 -- reads `where repo = $1 and sha = $2`, and a Dispatch release rolls, so both builds run against
 -- one schema (`internal/dispatch/store/README.md`). Widening that key
@@ -32,9 +32,9 @@
 -- branch's. Nothing in this release reads or writes default_branch_commits, which is left exactly
 -- as it is; its drop is a contracting migration of a later release (dispatch://INFRA-1700).
 --
--- This table starts empty, with no backfill: the rows default_branch_commits holds carry no
--- branch name, and the default branch they were asked about may since have been renamed, so no
--- backfill could be faithful. Every answer is earned again with one GitHub read.
+-- This table started empty, with no backfill: the rows default_branch_commits held carried no
+-- branch name, and the default branch they were asked about might since have been renamed, so no
+-- backfill could be faithful. Every answer was earned again with one GitHub read.
 --
 -- A new table: nothing existing is read, locked or rewritten, and the release before this one
 -- neither reads nor writes it, so it rolls beside this one

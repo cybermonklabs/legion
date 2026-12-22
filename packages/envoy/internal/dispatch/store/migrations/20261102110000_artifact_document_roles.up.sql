@@ -5,7 +5,9 @@
 -- an issue holds under one of two reserved names is the issue's Verification document or its
 -- Plan, and the tabs that show each find it by this column rather than by reading names back:
 --   role  'verification' for the document created as verification.md, 'plan' for the one created
---         as plan.md, null for every other document. The upload route sets it from the slug the
+--         as plan.md, null for every other document this release writes (20261105232931 later
+--         admitted 'decisions', which a later release wrote on an issue's decisions document).
+--         The upload route sets it from the slug the
 --         name gives when it creates the row (api/artifacts.go), and a later upload sets it from
 --         the row's slug where the row holds none; it never replaces a role a row holds, as
 --         is_primary never changes: a second upload of the same name is that document's next

@@ -134,7 +134,8 @@
 -- issue_facts_cursor holds one row per named cursor: where the consumer of several feeds stopped
 -- in each, so a restart takes up where the last pass left off rather than reading a feed again
 -- from its start. updated_at is, on the `events` row, the moment the pass that last wrote the row
--- ran at, which every pass stamps whether or not its feed held anything new. On the
+-- ran at, which every pass that reads a page stamps whether or not its feed held anything new; an
+-- idle pass (idlePass) writes nothing. On the
 -- `legion_observations` row it is the moment the last page of the last pass that ended holding no
 -- observation back read the observations at, so it stands still while a pass holds one. On the
 -- `legion_observations_ahead` row it is the moment the last page read the observations at, which

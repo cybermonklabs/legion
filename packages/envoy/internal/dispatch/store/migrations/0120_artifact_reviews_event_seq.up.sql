@@ -30,9 +30,12 @@
 -- `ACCESS EXCLUSIVE` lock while reading the rows and refuses and rewrites none.
 -- `artifact_reviews_by_artifact` (`0014`, `created_at desc, id desc`) remains for the
 -- earlier release.
--- The body's comment above the index's `create index` says the build reads the table's rows,
+-- The body's comment above the index's `create index` says "the runner applies each migration
+-- inside one transaction"; the runner does so for an unmarked migration such as this one, and runs
+-- one whose first line is the `pgmigrate:non-transactional` marker outside a transaction. That
+-- comment says the build reads the table's rows,
 -- "which the census holds to its size limit"; no census checks this migration now. The runner
--- bounds the build as it bounds each statement of a migration, by
+-- bounds the build as it bounds each statement of an unmarked migration, by
 -- `pgmigrate.MigrationStatementTimeout` (`pgmigrate.Pin`), and a build cut there rolls the
 -- migration back and fails the boot. That comment also names "latestReviewBy" among the index's
 -- reads; no function of that name exists now, and the reads are the two named above.

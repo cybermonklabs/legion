@@ -21,9 +21,10 @@
 -- is the newest row all the same: the readers leave such a row out where they want a value, and
 -- legion.ReadCurrent says which issues the rows report.
 --
--- - The primary key is the row's identity and the readers' one index: each read takes one
+-- - The primary key is the row's identity and the readers' index: each read takes one
 --   project's rows, except legion.ListAdmissionBlocks, which takes the admission row of each
---   configured project.
+--   configured project. It was their one index until 20261221211037_legion_current_tree_above
+--   added one for the scope walk of a Legion facts pass: a hash index on each `tree` row's value.
 -- - No row is deleted but by the project's cascade: a row is an issue's last word, which
 --   legion_observations keeps too.
 --

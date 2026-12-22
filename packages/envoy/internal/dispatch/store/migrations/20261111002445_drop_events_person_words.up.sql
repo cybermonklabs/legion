@@ -5,7 +5,8 @@
 -- built for the one read that lists what people wrote to a session
 -- (sessionanswers.List). From 20261111002444 on, that read named five types and read
 -- events_person_words_with_declines instead, so this index served nothing and was write cost on
--- every event Dispatch appends, on the largest table it holds. Since 20261125131000 the read finds
+-- each of a person's events of its four types that Dispatch appended, on the largest table it
+-- holds. Since 20261125131000 the read finds
 -- a session's events through events_person_words_destinations; where a window holds far fewer of
 -- a person's events, the planner can take events_person_words_with_declines instead
 -- (sessionanswers' query).

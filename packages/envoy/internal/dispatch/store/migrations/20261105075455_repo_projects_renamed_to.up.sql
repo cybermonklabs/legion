@@ -32,9 +32,9 @@
 -- repo_projects' ACCESS EXCLUSIVE lock for milliseconds and rewrites no row; the check is
 -- satisfied by every one of them, since each takes the null. repo_projects holds one row per
 -- mapped repository — tens, not millions — so even a verifying scan of it is immaterial. The
--- release before this one neither reads nor writes the column and names its columns in every
--- insert (api/repo_projects.go), so it keeps writing mappings against this schema while it still
--- serves (`internal/dispatch/store/README.md`). Its identifier is the
+-- release before this one neither read nor wrote the column and named its columns in every
+-- insert (api/repo_projects.go in that release), so it kept writing mappings against this schema
+-- while it still served (`internal/dispatch/store/README.md`). Its identifier is the
 -- UTC moment it was written, as `migrationid` requires of every migration past the numbered
 -- series, which closed at 0161.
 --

@@ -5,8 +5,9 @@
 -- The last step of the assignee chain an issue create walks (api.defaultAssignee): the create's
 -- own assignee, the person who created it, the person the creating session acts for, the parent's
 -- assignee, and then this. It holds a person's lowercase email, the name `people` and
--- `issues.assignee` use, with the same check `people.email` carries (0068) so a stored default is
--- always canonical.
+-- `issues.assignee` use, with the same check `people.email` carries (0068): not empty and equal
+-- to its own lower(). The check does not trim, so a direct write can store a default that
+-- `model.CanonicalLogin` would change.
 --
 -- No foreign key to `people`, as `issues.assignee` has none, so a restore or a direct write can
 -- leave a stored default that names nobody who has signed in. The chain does not check the stored

@@ -42,8 +42,9 @@
 -- `project_key` or `number` (api/issue_patch.go's sets name none of them, nor does any other
 -- update of the table); and every row lock it takes on `issues` is `for no key update`
 -- (events/broker.go's lockEventOwner, 20261125144002's backfill and 20261209083726's
--- embeddings_enqueue_issue_spec) or `for share` (api/issue_create.go's createIssueFrom on the new
--- issue's parent). The owner lock (store.LockOwner) is an advisory lock and locks no row. Its Go
+-- embeddings_enqueue_issue_spec). At this release api/issue_create.go's createIssueFrom also read
+-- the new issue's parent `for share`; it now takes no row lock on it (readCreateParent). The
+-- owner lock (store.LockOwner) is an advisory lock and locks no row. Its Go
 -- code outside its tests takes a row lock on `issues` only at the sites
 -- ownerlocks.OwnerRowLockSites names, and the code-rule analyzer ownerlocks
 -- (internal/lint/ownerlocks) refuses any other row lock on `issues` and every `for update` of it.

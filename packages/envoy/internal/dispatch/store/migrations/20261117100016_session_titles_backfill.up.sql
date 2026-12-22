@@ -29,6 +29,7 @@
 -- Boot runs `store.FillSessionTitles` after `store.FillDocumentSearch`.
 -- replaces: 20261117100016_session_titles_backfill.up.sql sha256:359e4c142db455a1cc4b1fc5879018f6210f68a39c787ac69f424a18687d3fea
 -- replaces: 20261117100016_session_titles_backfill.up.sql sha256:107e1c15b5c4ad8dd9ff0a36e3d07948142d5c4459ba0bf1f58c8f5d5c99e7c8
+-- replaces: 20261117100016_session_titles_backfill.up.sql sha256:ca5ba8caaa69a3183d2374747b2d4d5254ed28b579a1aae69675cba14a8eb27f
 --
 -- Production used two replicas under `strategy: RollingUpdate` for this release. A new pod listens
 -- only after migrating and filling, so the old pods serve during that work. The old build read
@@ -39,7 +40,7 @@
 -- writes the newest title under the trigger's own guard: a row it wrote in the meantime is never
 -- replaced by an older one. The batch moves the cursor and commits.
 --
--- The operator waits for migrations and fill at first boot.
+-- At this release's first boot, a process serves only after the migrations and the fill finish.
 -- `packages/envoy/scripts/session-titles-scale.sh` times the four migrations and the fill on at
 -- least 1.5 million titled session events. The run used more than 1.25 times
 -- production's newest event id on 2026-11-24 and finished within 60 s, leaving the rest of the

@@ -14,7 +14,7 @@
 -- ts_filter(search, '{a}') || strip(av.search) in its place (the key and the title with their
 -- positions, and the spec's lexemes without positions, which the GIN index still holds) and marks
 -- the row 'version'; any other replaced issue version it marks 'row' and leaves whole, but one
--- whose spec version has markdown and no vector, which it leaves whole and unmarked for a later
+-- whose spec version has text and no vector, which it leaves whole and unmarked for a later
 -- sweep. store.TextVersions.SQL() gives a 'version' row's whole vector back as its search column,
 -- ts_filter(search, '{a}') || setweight(av.search, 'C'), the value the pass proved equal, and the
 -- stored vector as its match_search column.
@@ -29,7 +29,7 @@
 -- trigger.
 --
 -- search_text_versions_spec holds one row for each issue version the pass decided, and none for
--- one it left for a later sweep (its spec version has markdown and no vector):
+-- one it left for a later sweep (its spec version has text and no vector):
 --
 --   id                 the issue's key, as the version's row of search_text_versions holds it.
 --   event_seq          the version's event_seq: with id, it names that row, whose kind is 'issue'.
@@ -38,7 +38,7 @@
 --                      left whole: its vector does not recompose, its spec version's vector holds
 --                      no lexeme, its parts reach the pass's size guard (specVectorBoundSQL in
 --                      textversions/specvectors.go), or its version names no spec version or one
---                      with no markdown. The check below holds the column to those two values.
+--                      with no text. The check below holds the column to those two values.
 --   spec_vector_bytes  for a 'version' row, the bytes of the av.search it was compared with
 --                      (pg_column_size, which reads the TOAST pointer and no TOAST value), which
 --                      a later sweep reads again to name a row whose spec vector changed or went.

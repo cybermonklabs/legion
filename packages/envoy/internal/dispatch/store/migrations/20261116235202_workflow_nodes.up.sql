@@ -21,8 +21,11 @@
 -- tuples: `attributes` holds each field of the step, written once, and the tuples hold who wrote
 -- each and when. One transaction moves both (internal/dispatch/workflowstore, the one writer).
 --
--- `source_event` is 0 on every row, `NoEvent`: a step write appends no event, since an event would
--- feed the daemon's intake with facts it caused. `events.id` is a `bigserial`, so no event carries 0.
+-- `source_event` is 0 on every row, `NoEvent`: no event of Dispatch's log causes a step write.
+-- When this migration shipped, a step write appended no event, since an event would have fed the
+-- daemon's intake with facts it caused. A step write that sets a field now appends one
+-- `step.recorded` event in its own transaction, which no Legion daemon receives (api/steps.go,
+-- commitRecordWrite). `events.id` is a `bigserial`, so no event carries 0.
 --
 -- `to_kind = 'value'` marks an attribute: `to_id` then holds the value itself. The two indexes that
 -- carry `to_id` are partial on `to_kind <> 'value'`, so no index keys a value, whose length nothing

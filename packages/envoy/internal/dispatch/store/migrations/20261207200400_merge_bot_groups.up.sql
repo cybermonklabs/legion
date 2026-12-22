@@ -11,8 +11,9 @@
 --   base_sha      the head of the default branch the group is built on.
 --   members       the pull requests the group holds, in the order it applies them, as a JSON
 --                 array: each one's number, the head the group holds it at and its delivery rank
---                 as the window read it, and, where set, the member it is stacked on (lower), its
---                 order link and its order holders.
+--                 as the window read it, and, where set, the member it is stacked on (lower). A
+--                 member an earlier release wrote can also hold its order link and its order
+--                 holders, which no read uses now.
 --   size          the configured maximum group size at that pass (N).
 --   left_out      the pull requests of the window's admission list the group does not hold, as a
 --                 JSON array (mergebot.LeftOut): each one's number; its head as judged; its

@@ -30,8 +30,11 @@
 -- Locks are ROW EXCLUSIVE on graph_nodes and graph_tuples, and row locks on the
 -- nine updated nodes. No request writes a type node, and reads are not blocked.
 -- The runner applies this file once in one transaction; the type-node triggers
--- announce the change at commit. A manual second run fails at the new nodes'
--- primary keys and rolls back. Roll back the image alone: an older build installs
+-- announce the change at commit. A manual second run fails at its first statement,
+-- the insert into graph_nodes, on that table's primary key (kind, id). Under psql's
+-- ON_ERROR_STOP or --single-transaction it writes nothing; without them psql runs the
+-- later statements, which append the tuples again and set the nine nodes' attributes
+-- again. Roll back the image alone: an older build installs
 -- the newer store at its own version and refuses documents with unknown elements
 -- as DOC_NEWER_CONTENT. Returning to this image finds the migration recorded.
 

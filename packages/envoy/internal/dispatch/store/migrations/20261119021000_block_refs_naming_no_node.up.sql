@@ -11,8 +11,9 @@
 -- This index holds the rows the walk reads and keys them in its order, so each batch reads its own
 -- 200 rows from the cursor on. Its predicate is the walk's own three clauses, as the walk writes
 -- them, so they prove it. The bound is the store's address bound (graphstore.MaxAddressBytes, 1024
--- bytes) on each end, which also keeps every key inside what a B-tree entry holds: an address past
--- it, which 0121 hashes for that reason, is no row of this index. A row leaves the index when its
+-- bytes) on each end, which also keeps every key inside what a B-tree entry holds: a row whose
+-- from_node or to_id is past it is not in this index. 0121 hash-indexes from_node, since a node
+-- id can pass what a B-tree entry holds. A row leaves the index when its
 -- node is named. After a complete backfill the index still holds the rows of retired documents,
 -- which the backfill neither writes nor counts (refs.DocumentRetired), and the rows a release
 -- before the store writes.
