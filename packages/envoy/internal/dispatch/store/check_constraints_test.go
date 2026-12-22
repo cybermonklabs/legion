@@ -229,6 +229,7 @@ var checkKinds = map[string]checkClass{
 	"broker_revocations.broker_revocations_issuer_check":                              canonicalText,
 	"broker_revocations.broker_revocations_subject_check":                             canonicalText,
 	"check_result_retractions.check_result_retractions_reason_check":                  canonicalText,
+	"check_results.check_results_check1":                                              onlySQL("Go writes supersession only to CI-absence rows but has no predicate to validate the stored state and flag together"),
 	"check_state_serials.check_state_serials_serial_check":                            numericInvariant,
 	"check_state_sets.check_state_sets_head_sha_check":                                onlySQL("the check states settler stores the head of a pull_request_heads or pull_request_former_heads row it read (subjectsOf, upsertCheckStateSet); no Go predicate checks the stored commit"),
 	"check_states.check_states_check_block_id_check":                                  canonicalText,
