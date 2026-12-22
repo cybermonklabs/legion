@@ -103,10 +103,10 @@ func (b *rankBuilds) fullHistory(t *testing.T) {
 	}
 	fetch := []string{"env", "GIT_ALLOW_PROTOCOL=https:file", "git", "fetch", "--quiet", "--no-tags", "--filter=blob:none"}
 	if rankRun(t, b.root, "git", "rev-parse", "--is-shallow-repository") == "true" {
-		rankRun(t, b.root, append(fetch, "--unshallow", "origin", rankRun(t, b.root, "git", "rev-parse", "HEAD"))...)
+		rankRunLong(t, b.root, append(fetch, "--unshallow", "origin", rankRun(t, b.root, "git", "rev-parse", "HEAD"))...)
 	}
 	if exec.Command("git", "-C", b.root, "rev-parse", "--verify", "--quiet", "refs/tags/"+rankFloorTag).Run() != nil {
-		rankRun(t, b.root, append(fetch, "origin", "refs/tags/"+rankFloorTag+":refs/tags/"+rankFloorTag)...)
+		rankRunLong(t, b.root, append(fetch, "origin", "refs/tags/"+rankFloorTag+":refs/tags/"+rankFloorTag)...)
 	}
 	b.history = true
 }
@@ -139,7 +139,7 @@ func (p *deliveryRankProof) earlierDaemon() rankDaemonBuild {
 			t.Fatal(err)
 		}
 		legion := filepath.Join(bin, "legion")
-		rankRun(t, filepath.Join(tree, "packages/daemon"), "go", "build", "-o", legion, "./cmd/legion")
+		rankRunLong(t, filepath.Join(tree, "packages/daemon"), "go", "build", "-o", legion, "./cmd/legion")
 		contract := rankRun(t, tree, "bash", "scripts/daemon-contract.sh")
 		standin, seedRepo, seedSHA := rankStandinAndSeed(t, b.root, filepath.Join(b.work, "daemon-earlier-fixtures"))
 		b.daemon = &rankDaemonBuild{legion: legion, contract: contract, standin: standin, seedRepo: seedRepo, seedSHA: seedSHA}
@@ -163,7 +163,7 @@ func (p *deliveryRankProof) earlierBuild() string {
 		if dir == "" {
 			dir = filepath.Join(b.work, "dispatch-earlier")
 		}
-		rankRun(t, b.root, "env", "GIT_ALLOW_PROTOCOL=https:file", "bash", "packages/envoy/scripts/build-dispatch-build.sh", "--commit", commit, "--out", dir)
+		rankRunLong(t, b.root, "env", "GIT_ALLOW_PROTOCOL=https:file", "bash", "packages/envoy/scripts/build-dispatch-build.sh", "--commit", commit, "--out", dir)
 		if built, err := os.ReadFile(filepath.Join(dir, "COMMIT")); err != nil || strings.TrimSpace(string(built)) != commit {
 			t.Fatalf("%s holds no complete build of %s: COMMIT %q (%v)", dir, commit, built, err)
 		}
@@ -231,7 +231,7 @@ func (p *deliveryRankProof) earlierHeld() string {
 		rankPatch(t, filepath.Join(tree, "packages/envoy/internal/dispatch/mergewindow/evaluator.go"), "", rankWindowHoldFunc,
 			"import (\n", "import (\n\t\"os\"\n\t\"path/filepath\"\n", rankWindowHoldAnchor, rankWindowHoldCall)
 		b.held = filepath.Join(b.work, "dispatch-earlier-held", "envoy-dispatch")
-		rankRun(t, filepath.Join(tree, "packages/envoy"), "go", "build", "-tags", "testhooks", "-ldflags", "-X main.buildCommit="+commit, "-o", b.held, "./cmd/dispatch")
+		rankRunLong(t, filepath.Join(tree, "packages/envoy"), "go", "build", "-tags", "testhooks", "-ldflags", "-X main.buildCommit="+commit, "-o", b.held, "./cmd/dispatch")
 		p.note("built %s with the proof's window hold in its evaluator in %s", commit, time.Since(started).Round(time.Millisecond))
 	}
 	return b.held
@@ -284,7 +284,7 @@ func (p *deliveryRankProof) branchStamped() string {
 	if b.branch == "" {
 		started := time.Now()
 		b.branch = filepath.Join(b.work, "dispatch-branch")
-		rankRun(t, filepath.Join(b.root, "packages/envoy"), "go", "build", "-tags", "testhooks", "-ldflags", "-X main.buildCommit="+p.branchStamp(), "-o", b.branch, "./cmd/dispatch")
+		rankRunLong(t, filepath.Join(b.root, "packages/envoy"), "go", "build", "-tags", "testhooks", "-ldflags", "-X main.buildCommit="+p.branchStamp(), "-o", b.branch, "./cmd/dispatch")
 		p.note("built the branch's Dispatch stamped %s in %s", b.stamp, time.Since(started).Round(time.Millisecond))
 	}
 	return b.branch
@@ -335,7 +335,7 @@ func (p *deliveryRankProof) branchHooked() string {
 		}
 		path := rankWriteFile(t, "overlay.json", string(overlay))
 		b.hooked = filepath.Join(b.work, "dispatch-branch-hooked")
-		rankRun(t, filepath.Join(b.root, "packages/envoy"), "go", "build", "-tags", "testhooks", "-overlay", path, "-ldflags", "-X main.buildCommit="+p.branchStamp(), "-o", b.hooked, "./cmd/dispatch")
+		rankRunLong(t, filepath.Join(b.root, "packages/envoy"), "go", "build", "-tags", "testhooks", "-overlay", path, "-ldflags", "-X main.buildCommit="+p.branchStamp(), "-o", b.hooked, "./cmd/dispatch")
 		p.note("built the branch's Dispatch stamped %s with the proof's cutover hold in %s", b.stamp, time.Since(started).Round(time.Millisecond))
 	}
 	return b.hooked

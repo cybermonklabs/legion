@@ -312,7 +312,7 @@ func TestGrantLogLogsEveryDecisionAndEveryGrantEndAndNothingElse(t *testing.T) {
 	if err != nil || cancelled.RecordID == nil {
 		t.Fatalf("Create(DEEL_API_KEY) = %+v, %v; want pending", cancelled, err)
 	}
-	if err := m.Cancel(ctx, cancelled.ID, enr); err != nil {
+	if err := m.Cancel(ctx, cancelled.ID, enr, nil); err != nil {
 		t.Fatalf("Cancel: %v", err)
 	}
 	approved, err := m.Create(ctx, enr, signRequest(t, m, key, "share it", "SHARED_KEY"), "")
@@ -333,7 +333,7 @@ func TestGrantLogLogsEveryDecisionAndEveryGrantEndAndNothingElse(t *testing.T) {
 	if ended, err := m.ExpirePending(ctx, time.Now()); err != nil || ended != 1 {
 		t.Fatalf("ExpirePending = %d, %v; want the one aged request", ended, err)
 	}
-	if err := m.RevokeGrant(ctx, *automatic.GrantID, enr); err != nil {
+	if err := m.RevokeGrant(ctx, *automatic.GrantID, enr, nil); err != nil {
 		t.Fatalf("RevokeGrant: %v", err)
 	}
 	// A max-grant below the approved grant's own lifetime ends that grant at its next release,
@@ -448,7 +448,7 @@ func TestACancelByAnotherEnrollmentOfTheOwnerNamesTheRequestsEnrollment(t *testi
 		if err != nil || req.RecordID == nil {
 			t.Fatalf("Create(DEEL_API_KEY) = %+v, %v; want pending", req, err)
 		}
-		if err := m.Cancel(ctx, req.ID, caller); err != nil {
+		if err := m.Cancel(ctx, req.ID, caller, nil); err != nil {
 			t.Fatalf("Cancel as %s: %v", caller, err)
 		}
 		var audited, actor, detail string

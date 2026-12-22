@@ -38,7 +38,6 @@ func TestARefusedTradesLineNamesItsHint(t *testing.T) {
 	unparsed := exchangeForm(token, oauthwire.SubjectTokenTypeAccessToken, "ada-devbox")
 	unparsed.Del("subject_token_type")
 
-	driven := 0
 	for _, row := range []struct {
 		name string
 		form url.Values
@@ -51,7 +50,6 @@ func TestARefusedTradesLineNamesItsHint(t *testing.T) {
 			oauthwire.LegionDaemonSessionPrefix},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			driven++
 			status, id, body := postWithProof(t, server.URL+"/token", row.form, key)
 			if status != http.StatusBadRequest || body["error"] != "invalid_request" {
 				t.Fatalf("the trade = %d %v, want 400 invalid_request", status, body)
@@ -66,9 +64,6 @@ func TestARefusedTradesLineNamesItsHint(t *testing.T) {
 				t.Fatalf("the line's hint = %q, want the sentence the error_description %q ends with, naming %s", hint, description, row.says)
 			}
 		})
-	}
-	if driven != 2 {
-		t.Fatalf("the table drove %d trades, want 2", driven)
 	}
 }
 

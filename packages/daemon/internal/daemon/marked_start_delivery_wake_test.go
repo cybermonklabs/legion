@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -257,7 +258,7 @@ func TestADeliveryWakeWaitsForTheMarkedMergerStart(t *testing.T) {
 			awaitSent(t, m)
 			takeHeldTask(t.Context(), t, m, token)
 			endTurn(t.Context(), t, m, token)
-			m.Wait()
+			testwait.Returns(t, "the machine's decisions in flight to end", m.Wait)
 			if held := m.Claim(); held.State != supervise.StateIdle || held.Pending != nil {
 				t.Fatalf("the marked start's turn did not finish: %+v", held)
 			}
@@ -424,7 +425,7 @@ func TestADeliveryWakeWaitsForTheMarkedMergerStart(t *testing.T) {
 			awaitSent(t, m)
 			takeHeldTask(t.Context(), t, m, token)
 			endTurn(t.Context(), t, m, token)
-			m.Wait()
+			testwait.Returns(t, "the machine's decisions in flight to end", m.Wait)
 			if held := m.Claim(); held.State != supervise.StateIdle || held.Pending != nil {
 				t.Fatalf("the restored marked start's turn did not finish: %+v", held)
 			}

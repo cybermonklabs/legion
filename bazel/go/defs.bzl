@@ -114,6 +114,7 @@ load("//bazel/go:services.bzl", "JOB_URLS", "SERVICES", "service_data", "service
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_of", "deadline_test", "docker_images_check", "service_deadline_test", "step_test", "test_tags", "without_docker")
 load("//bazel/tools:defs.bzl", "image_attributes", "merge_data", "race_memory_attributes", "tool_attributes", "with_tools_test")
+load("//packages/envoy:source_checks.bzl", "envoy_source_checks")
 
 # The services a go_test may name (bazel/go/services.bzl, which harness_test and deadline_test
 # read too).
@@ -247,6 +248,8 @@ def all_files():
         _aggregates()
     if not native.existing_rule("sleep_rule"):
         sleep_rule_test()
+    if (native.package_name() == "packages/envoy" or native.package_name().startswith("packages/envoy/")) and not native.existing_rule("envoy_gofmt_subtree"):
+        envoy_source_checks()
 
 def _aggregates():
     """The package's aggregates. Each holds the package's own filegroup and the aggregate of the

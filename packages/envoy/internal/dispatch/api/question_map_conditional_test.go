@@ -119,27 +119,25 @@ func (s conditionalQuestionMapServer) pollAsAgent(t *testing.T, kind, id string,
 
 var qmSQLTablePattern = regexp.MustCompile(`(?i)\b(?:from|join)\s+([a-z_][a-z0-9_]*)`)
 
-// requireOnlyRevisionTablesSQL: a 304 reads the three revision tables in one statement, and
-// nothing else of the question map. Beside it the read makes the one access read every question
-// map makes now, the caller's own projects (access.VisibleProjectsSQL), which decides whether the
-// caller may see the document the tag seals (checkQuestionMapNotModified): a tag of a document
-// whose project the caller no longer reads answers as a missing document, not 304.
+// requireOnlyRevisionTablesSQL holds a 304 to the sight gate's one resolve of its caller's viewer
+// (access.VisibleProjectsSQL, which the gate sends before any handler, since the route answers a
+// restricted member RESTRICTED_MEMBER: holdUntilPrivate) and one statement over the three revision
+// tables, and nothing else: no row of the map is read. Whether the caller may see the document the
+// tag seals (checkQuestionMapNotModified) is read from that same viewer, carried on the request
+// (callerReads), with no statement of its own: a tag of a document whose project the caller no
+// longer reads answers as a missing document, not 304.
 func requireOnlyRevisionTablesSQL(t *testing.T, stmts []storetest.SentStatement, what string) {
 	t.Helper()
-	var revisions []storetest.SentStatement
+	var sqls []string
 	for _, st := range stmts {
-		if !strings.Contains(st.SQL, "visible_projects") && !strings.Contains(st.SQL, "from public.projects") {
-			revisions = append(revisions, st)
-		}
+		sqls = append(sqls, st.SQL)
 	}
-	if len(stmts)-len(revisions) > 1 || len(revisions) != 1 {
-		var sqls []string
-		for _, st := range stmts {
-			sqls = append(sqls, st.SQL)
-		}
-		t.Fatalf("%s: 304 sent %d statements, want the revisions read and at most the caller's project read: %q", what, len(stmts), sqls)
+	resolves := slices.DeleteFunc(slices.Clone(stmts), func(st storetest.SentStatement) bool { return !isViewerResolve(st.SQL) })
+	stmts = slices.DeleteFunc(slices.Clone(stmts), func(st storetest.SentStatement) bool { return isViewerResolve(st.SQL) })
+	if len(resolves) != 1 || len(stmts) != 1 {
+		t.Fatalf("%s: 304 sent %d resolves of the caller's viewer and %d other statements, want the gate's 1 and 1 over the revision tables: %q",
+			what, len(resolves), len(stmts), sqls)
 	}
-	stmts = revisions
 	allowed := map[string]bool{
 		"question_document_revisions": true,
 		"question_owner_revisions":    true,
@@ -793,7 +791,10 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 		// no longer sees the project, so their tag of its document answers as a document that does
 		// not exist does, with no 304 (readQuestionMapWithTag,
 		// TestAQuestionMapTagAnswersAsAMissingDocumentOnceItsReaderLeavesTheProject). The owner's
-		// own tag still answers 304, so the removal moved no revision a tag seals.
+		// own tag still answers 304, so the removal moved no revision a tag seals. STAY1 goes to
+		// alice, the caller of 3d and 3e: 3d uploads a document onto STAY1's issue, and the sight
+		// gate holds a write to the issue its path names to what its caller sees (sightPath), which
+		// a private project gives its owner and the people its list names.
 		seedPeople(t, db, "alice@example.com", "bob@example.com")
 		seedExec(t, db, "private project STAY1", `update projects set visibility = 'private', owner = 'alice' where key = 'STAY1'`)
 		ctx := context.Background()

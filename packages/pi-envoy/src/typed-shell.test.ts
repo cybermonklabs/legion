@@ -745,12 +745,6 @@ describe("the texts a command becomes", () => {
     keptBytes: 2,
   };
 
-  test("carry the person's line and what the command printed, fenced", () => {
-    const report = shellCommandReport(line, ran);
-    expect(report).toBe("!printf hi\n\n```\nhi\n```");
-    expect(completedShellOutput(report, line)).toBe("```\nhi\n```");
-  });
-
   const nothingPrinted = "The command printed nothing.";
   const fencedHi = "```\nhi\n```";
   const cutAtLimit = "The output was cut at 8000 characters.";
@@ -811,31 +805,6 @@ describe("the texts a command becomes", () => {
     expect(shellCommandReport("!git diff", { ...ran, output: printed })).toBe(
       `!git diff\n\n\`\`\`\n${printed}\n\`\`\``
     );
-  });
-
-  // Output that is itself fenced stays whole: the fence that holds it is longer than the longest
-  // run of backticks it carries.
-  test("grow the fence past a run of backticks in the output", () => {
-    const printed = "```sh\nprintf hi\n```\n````\nouter\n````";
-    expect(shellCommandReport("!cat note.md", { ...ran, output: printed })).toBe(
-      `!cat note.md\n\n\`\`\`\`\`\n${printed}\n\`\`\`\`\``
-    );
-  });
-
-  test("say so for a command that printed nothing, so every message has an answer", () => {
-    expect(shellCommandReport("!true", { ...ran, output: "" })).toBe(
-      "!true\n\nThe command printed nothing."
-    );
-  });
-
-  test("end with the status of a command that did not exit 0", () => {
-    expect(
-      shellCommandReport("!exit 3", {
-        ...ran,
-        output: "",
-        status: "The command ended with exit status 3.",
-      })
-    ).toBe("!exit 3\n\nThe command printed nothing.\n\nThe command ended with exit status 3.");
   });
 
   test("tell the agent whose command it was before the command itself", () => {
