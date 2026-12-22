@@ -137,7 +137,7 @@ func (d *discovery[T]) join(ctx context.Context, bound bool) (T, error) {
 			if value, err, settled := d.settled(); settled {
 				return value, err
 			}
-			base := context.WithoutCancel(ctx)
+			base := ctx
 			if bound {
 				if ctx.Err() != nil {
 					return zero, fmt.Errorf("%w: %w", errLoopEnded, d.ended(ctx, nil))
