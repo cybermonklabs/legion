@@ -250,6 +250,13 @@ type Task struct {
 	// MergeNoticePhase is the phase the event task stood at before the implementing gate, as the
 	// record holds it (the engine's TaskScope.at()). Only the words of the early merge notice read it.
 	MergeNoticePhase Phase
+	// WasOnMain says that the task's work was on main by a fact that has since fallen: a write of its
+	// passed head at another head than the one the loader read PassedHeadOnMain at drops the fact
+	// and sets it (passedAt: a pass, passAttested, or the end of a hold as work on main,
+	// applyOnMain). Nothing clears it, since main only grows; the record keeps it on the task's row
+	// (record.PlanTask.WasOnMain). Only the return rule reads it (neverReturns, R7): no move back and
+	// no failure returns work that was on main.
+	WasOnMain bool
 }
 
 // MergeEntryPull is the pull request a run selected for its task's merge (Task.DepartingPull): its

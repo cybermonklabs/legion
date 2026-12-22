@@ -11,7 +11,10 @@ import (
 // open, whose last passed head the loader found on the issue's base branch (PassedHeadOnMain), stands
 // as every rule of merged work reads it. Each case runs with the fact and again without it, the
 // control: the case and its control differ in that field alone. The copy is Cores/Workflow (onMain,
-// Types.lean's passedHeadOnMain).
+// Types.lean's passedHeadOnMain). Each case runs a third time with the fact clear and the task's
+// observation that its work was on main (WasOnMain) alone: only the return rule reads it
+// (neverReturns), so a case of that rule (returnRule) answers as with the fact, and every other
+// case as its control.
 
 // onMainFact sets, or clears, the fact on each task of s named in ids.
 func onMainFact(s State, on bool, ids ...string) State {
@@ -19,6 +22,18 @@ func onMainFact(s State, on bool, ids ...string) State {
 	for i := range s.Tasks {
 		if slices.Contains(ids, s.Tasks[i].ID) {
 			s.Tasks[i].PassedHeadOnMain = on
+		}
+	}
+	return s
+}
+
+// wasOnMain is s with the fact clear and the observation that its work was on main set on each
+// task of s named in ids.
+func wasOnMain(s State, ids ...string) State {
+	s = onMainFact(s, false, ids...)
+	for i := range s.Tasks {
+		if slices.Contains(ids, s.Tasks[i].ID) {
+			s.Tasks[i].WasOnMain = true
 		}
 	}
 	return s
@@ -33,12 +48,14 @@ func TestOnMainTable(t *testing.T) {
 		start State
 		on    []string
 		event Event
-		// want is the dump with the fact, control the dump without it.
-		want    []string
-		control []string
+		// want is the dump with the fact, control the dump without it; returnRule says the case is
+		// of the return rule, which alone reads WasOnMain.
+		want       []string
+		control    []string
+		returnRule bool
 	}{
 		// Row 7: an attester fails a done input whose work a person merged to main.
-		{name: "a_failure_naming_only_work_on_main_is_refused",
+		{name: "a_failure_naming_only_work_on_main_is_refused", returnRule: true,
 			start: msNoFailed(PullRequestOpen, PullRequestOpen), on: []string{"a", "c"},
 			event: NewReport(200, msTReport()),
 			want: []string{"task a: at=1 state=done wait= pass=0 pull=open joinAttempt=0",
@@ -53,7 +70,7 @@ func TestOnMainTable(t *testing.T) {
 				"effect owe_task task=t place=1", "effect open", "effect notice",
 				"effect end_step task=t result=failed returnedTo=1"}},
 		// Sites 2a and 3: a task's own tester fails it where its work is on main.
-		{name: "an_own_testers_failure_of_work_on_main_is_refused",
+		{name: "an_own_testers_failure_of_work_on_main_is_refused", returnRule: true,
 			start: msImplementing(PullRequestOpen, implTest, 2, Tester, "t", ReviewDecision{}, nil, true), on: []string{"m"},
 			event: NewReport(200, msTesterReport("m", "m1", nil)),
 			want: []string{"task m: at=2 state=running wait= pass=0 pull=open joinAttempt=0",
@@ -64,7 +81,7 @@ func TestOnMainTable(t *testing.T) {
 				"effect end_step task=m result=failed returnedTo=1"}},
 		// Row 8: a linked request for changes that names only work on main writes no fail and tells
 		// the reviewer once.
-		{name: "a_linked_rejection_of_work_on_main_tells_the_reviewer",
+		{name: "a_linked_rejection_of_work_on_main_tells_the_reviewer", returnRule: true,
 			start: msIntegration(PullRequestOpen, msDecision(DecisionApproved, "c1"), []PullRequest{msLinkedRejected}),
 			on:    []string{"a"},
 			event: NewReport(200, msReviewerReport("c", "c1", "rev-1")),
@@ -137,6 +154,14 @@ func TestOnMainTable(t *testing.T) {
 			got, effects = Step(onMainFact(c.start, false, c.on...), c.event)
 			if dump := mergedStandsDump(got, effects); !slices.Equal(dump, c.control) {
 				t.Errorf("the control (no fact) answered\n  %s\nwant\n  %s", strings.Join(dump, "\n  "), strings.Join(c.control, "\n  "))
+			}
+			want := c.control
+			if c.returnRule {
+				want = c.want
+			}
+			got, effects = Step(wasOnMain(c.start, c.on...), c.event)
+			if dump := mergedStandsDump(got, effects); !slices.Equal(dump, want) {
+				t.Errorf("with WasOnMain alone (return rule %t) the step answered\n  %s\nwant\n  %s", c.returnRule, strings.Join(dump, "\n  "), strings.Join(want, "\n  "))
 			}
 		})
 	}
