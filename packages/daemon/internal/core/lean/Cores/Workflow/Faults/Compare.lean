@@ -15,7 +15,7 @@ original's definitions for the rest.
 
 namespace Workflow.Faults.Compare
 
-private def reportWith (writeMovedAt : Bool)
+private def reportWith (writeMovedAt checkPlacement : Bool)
     (move : Stepping → Nat → Handoff → Notice → StepRecord → Stepping)
     (rework : Stepping → Nat → Int64 → Handoff → String → Notice → StepRecord → Stepping)
     (round : Stepping → Nat → Row → String → Core.Time → Handoff → Notice → StepRecord → Int64 → Stepping)
@@ -78,7 +78,9 @@ private def reportWith (writeMovedAt : Bool)
   let reported := reportedPhase s r stands
   let rerun := stands == Merging && t.state == TaskRunning && place != t.«at» && t.reruns.head? == some place && ran &&
     entry.given
-  let current := reported == stands && (stands != StepPhase || runsAt s StepPhase r.role) || rerun
+  if checkPlacement && !rerun && reported == stands && !reportPlaced s t place r then
+    return refuse st 409 "HANDOFF_NOT_CURRENT_STEP" (notCurrentStepWords r.role t.id s.issue t.«at» stands)
+  let current := reported == stands || rerun
   if !current && !leftItsPhase s t row entry r then
     return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (notCurrentPhaseWords r.role stands s.issue)
   if s.lingers then
@@ -210,11 +212,18 @@ where
     (st.s, st.effects)
 
 def reportMovedAt : State → Core.Time → Report → State × List Effect :=
-  reportWith false moveOn returnWork (fun st ti row by_ at_ c n w rt => settleRound st ti row by_ at_ c n w rt)
+  reportWith false true moveOn returnWork (fun st ti row by_ at_ c n w rt => settleRound st ti row by_ at_ c n w rt)
     settleAttestations
 
 def stepMovedAt (s : State) (e : Event) : State × List Effect :=
   if e.kind == EventReport then reportMovedAt s e.«at» e.report
+  else step s e
+
+/-- The report with the placement fence omitted. -/
+def stepWithoutPlacement (s : State) (e : Event) : State × List Effect :=
+  if e.kind == EventReport then
+    reportWith true false moveOn returnWork (fun st ti row by_ at_ c n w rt => settleRound st ti row by_ at_ c n w rt)
+      settleAttestations s e.«at» e.report
   else step s e
 
 def enterReadyMovedBack (st : Stepping) (t : Task) (step : LineStep) (claim : String) (movedBack : Bool)
@@ -253,7 +262,8 @@ def enterMovedBack (st : Stepping) (t : Task) (movedBack : Bool) (carried : Hand
   let (holds, st) := holdsStart st t movedBack carried reason ended
   if holds then return rememberHeldRetroAgent st t.id
   let mut st := st
-  let t := st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default
+  let ti := (taskIndex st.s.tasks t.id).1
+  let t := st.s.tasks.getD ti default
   let step := (stepAt t t.«at»).1
   let claim := claimOf st.s t t.«at»
   if step.phase == Accepting then
@@ -265,7 +275,8 @@ def enterMovedBack (st : Stepping) (t : Task) (movedBack : Bool) (carried : Hand
     st := mootOwed st (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role) Core.EntrySuperseded
     st := waitAgent st t step { (default : Owe) with claim, movedBack, report := carried, reason } st.«at»
     return tellEnded st ended
-  return afterEntry (enterReadyMovedBack st t step claim movedBack carried reason ended false default) t step
+  let (prepared, ready) := if step.phase == Merging then prepareDeferredApprovalRerun st ti t else (t, st)
+  return afterEntry (enterReadyMovedBack ready prepared step claim movedBack carried reason ended false default) prepared step
 
 def moveOnMovedBackWithApproval (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice)
     (worked : StepRecord) (approvedHead : String) (approvedPull : Int64) : Stepping := Id.run do
@@ -486,7 +497,7 @@ def pullRequestEventMovedBack (s : State) («at» : Core.Time) (p : PullRequestE
   return (st.s, st.effects)
 
 def reportMovedBack : State → Core.Time → Report → State × List Effect :=
-  reportWith true moveOnMovedBack returnWorkMovedBack settleRoundMovedBack settleAttestationsMovedBack
+  reportWith true true moveOnMovedBack returnWorkMovedBack settleRoundMovedBack settleAttestationsMovedBack
 
 def startPassMovedBack (st : Stepping) (generation : Int64) (point : Option WorkPoint) : Stepping := Id.run do
   let mut st := st

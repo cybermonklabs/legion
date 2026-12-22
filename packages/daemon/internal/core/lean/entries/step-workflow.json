@@ -795,6 +795,11 @@
       "test": "TestLean_ReviewReturnControls/ordinary_recovery_owes_reviewer"
     },
     {
+      "name": "Workflow.Witnesses.Round.deferred_recovery_queues_at_merge",
+      "module": "Cores.Workflow.Witnesses.Round",
+      "test": "TestLean_ReviewReturnControls/deferred_recovery_queues_at_merge"
+    },
+    {
       "name": "Workflow.Witnesses.Round.old_owner_recovery_queues",
       "module": "Cores.Workflow.Witnesses.Round",
       "test": "TestLean_ReviewReturnControls/old_owner_recovery_queues"
@@ -11420,6 +11425,15 @@
       "valid_test": "TestOwnerReviewRecoveryAgreesWithLean"
     },
     {
+      "id": "approval-recovery-queues-before-merge",
+      "kind": "lean",
+      "module": "Cores.Workflow.Witnesses.Round",
+      "refutes": "Workflow.Witnesses.Round.deferred_recovery_queues_at_merge",
+      "witness": "Workflow.Witnesses.Round.early_deferred_recovery_plant_refuted",
+      "test": "TestLean_ReviewReturnControls/early_deferred_recovery_plant_refuted",
+      "valid_test": "TestDeferredApprovalRecoveryAgreesWithLean"
+    },
+    {
       "id": "review-rerun-attests-at-merge",
       "kind": "lean",
       "module": "Cores.Workflow.Witnesses.Round",
@@ -11478,6 +11492,12 @@
       "kind": "go",
       "test": "TestStepAgreesWithLean_PlantedFault/go_started_waiter_kept",
       "refutes": "TestStepAgreesWithLean"
+    },
+    {
+      "id": "lean-report-without-placement",
+      "kind": "go",
+      "test": "TestBusyRetroReportPlacementAgreesWithLean/without_placement",
+      "refutes": "TestBusyRetroReportPlacementAgreesWithLean/placed"
     },
     {
       "id": "open-on-resend-open-once",

@@ -806,6 +806,47 @@ theorem broad_recovery_clear_plant_refuted : ¬ CarryClearsOnlyForUnavailable cl
   unfold CarryClearsOnlyForUnavailable
   decide +kernel
 
+def deferredRecoveryAtRetro : State :=
+  let retro := lineStep Retro Implementer false false ""
+  let t := { task "a" [reviewer, retro, merger] 2 with
+    pullState := PullRequestOpen, pullRepo := "acme/app", pullNumber := 7 }
+  { issue [t] [run "a" 2 Implementer 2] with
+    pullRequest := { pull "h2" MergeStateClean with approval := { yes := true, head := "h2" } } }
+
+def deferredReviewerStarts (effects : List Effect) : Nat :=
+  (effects.filter fun f => f.kind == EffectOweTask && f.owe.role == Reviewer && f.owe.place == 1).length
+
+def DeferredRecoveryQueuesAtMerge (next : State → Event → State × List Effect) : Prop :=
+  let (retro, effects) := next deferredRecoveryAtRetro forwardHead
+  let t := retro.tasks.getD 0 default
+  let entered (state : String) := next
+    { retro with pullRequest.state := state, tasks := [{ t with pullState := state }] }
+    { retroEnteringMerge with report.commit := "h3" }
+  let onlyReviewer (out : State × List Effect) : Prop :=
+    let u := out.1.tasks.getD 0 default
+    u.«at» = 3 ∧ u.state = TaskRunning ∧ u.reruns = [1] ∧
+      deferredReviewerStarts out.2 = 1 ∧ out.2.all (·.kind != EffectTakeMerge) = true
+  t.«at» = 2 ∧ t.reruns = [] ∧ deferredReviewerStarts effects = 0 ∧
+    retro.pullRequest.approval.yes = false ∧ retro.pullRequest.resetWhy = "no recorded approval names the prior head" ∧
+    onlyReviewer (entered PullRequestOpen) ∧ onlyReviewer (entered PullRequestMerged)
+
+theorem deferred_recovery_queues_at_merge : DeferredRecoveryQueuesAtMerge step := by
+  unfold DeferredRecoveryQueuesAtMerge
+  decide +kernel
+
+/-- Reproduce the old write: put the deferred reviewer directly on the task while it is still at retro. -/
+def queuesDeferredReviewEarly (s : State) (e : Event) : State × List Effect :=
+  let out := step s e
+  let t := out.1.tasks.getD 0 default
+  let (place, eligible) := legacyReviewPlace t (mergePlace t)
+  if standing t != Merging && eligible && out.1.pullRequest.resetWhy == missingPriorApproval then
+    ({ out.1 with tasks := putTask out.1.tasks 0 { t with reruns := [place] } }, out.2)
+  else out
+
+theorem early_deferred_recovery_plant_refuted : ¬ DeferredRecoveryQueuesAtMerge queuesDeferredReviewEarly := by
+  unfold DeferredRecoveryQueuesAtMerge
+  decide +kernel
+
 #print axioms github_review_inert
 #print axioms github_approval_refuted
 #print axioms github_dismissal_refuted
@@ -847,5 +888,7 @@ theorem broad_recovery_clear_plant_refuted : ¬ CarryClearsOnlyForUnavailable cl
 #print axioms raw_review_return_uses_rerun_place
 #print axioms review_return_does_not_use_merge_place
 #print axioms broad_recovery_clear_plant_refuted
+#print axioms deferred_recovery_queues_at_merge
+#print axioms early_deferred_recovery_plant_refuted
 
 end Workflow.Witnesses.Round

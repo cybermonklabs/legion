@@ -368,6 +368,7 @@ def oweRerun (st : Stepping) (ti : Nat) (why : String) : Stepping :=
     else st
 
 def approvalRerunUnavailable : String := "no reviewer step can run again before this merge"
+def missingPriorApproval : String := "no recorded approval names the prior head"
 
 /-- Give the exact hold reason when no reviewer can run; otherwise explain how to regain approval. -/
 def holdWhy (pr : PullRequest) (t : Task) : String :=
@@ -417,30 +418,36 @@ def rerunAgain (st : Stepping) (ti : Nat) (why : String) (stale : List Int64) (n
   let st := { st with s.tasks := putTask st.s.tasks ti { before with reruns := joined } }
   if newCommit || !delivered then oweRerun st ti why else st
 
+def legacyReviewPlace (t : Task) (merge : Int64) : Int64 × Bool :=
+  let place := rolePlace t Reviewer
+  if !isStepPlace t place || place >= t.«at» then (0, false)
+  else (place, place < merge && typedStaleStep (stepAt t place).1 false)
+
+def markApprovalRerunUnavailable (st : Stepping) : Stepping :=
+  if st.s.pullRequest.resetWhy == approvalRerunUnavailable then st
+  else { st with s.pullRequest.resetWhy := approvalRerunUnavailable, s.pullRequest.mergerTold := "" }
+
 /-- An older record can recover approval at a forward merge only from an approving completion at the prior head. -/
 def carryLegacyApproval (st : Stepping) (ti : Nat) (fromHead : String) (discarded : Bool := false) : Stepping := Id.run do
   let t := st.s.tasks.getD ti default
   let pr := st.s.pullRequest
   if pr.task != t.id || pr.state != PullRequestOpen || pr.approval.yes then
     return st
-  let place := rolePlace t Reviewer
   let atMerge := standing t == Merging
   let merge := mergePlace t
-  if !isStepPlace t place || place >= t.«at» || !atMerge && (!discarded || t.«at» >= merge) then
+  let (place, eligible) := legacyReviewPlace t merge
+  if place == 0 || !atMerge && (!discarded || t.«at» >= merge) then
     return st
-  if place >= merge || !typedStaleStep (stepAt t place).1 false then
-    if pr.resetWhy == approvalRerunUnavailable then return st
-    return { st with s.pullRequest.resetWhy := approvalRerunUnavailable, s.pullRequest.mergerTold := "" }
+  if !eligible then
+    return markApprovalRerunUnavailable st
   if !discarded && (pr.resetWhy != "" || !t.reruns.isEmpty) then
     return st
   if completionApproves (rowAt st.s.rows t.id place Reviewer) fromHead then
     return { st with s.pullRequest.approval := { yes := true, head := fromHead } }
   if t.reruns.contains place then
     return st
-  let why := "no recorded approval names the prior head"
-  let st := { st with s.pullRequest.resetWhy := why }
-  if atMerge then return rerunAgain st ti why [place] false
-  return { st with s.tasks := putTask st.s.tasks ti { t with reruns := joinReruns t [place] } }
+  let st := { st with s.pullRequest.resetWhy := missingPriorApproval }
+  return if atMerge then rerunAgain st ti missingPriorApproval [place] false else st
 
 def discardUnbackedApproval (st : Stepping) (t : Task) : Bool × Stepping :=
   let a := st.s.pullRequest.approval
@@ -490,6 +497,19 @@ def tellMergerApproval (st : Stepping) (ti : Nat) : Stepping := Id.run do
 def tellMerger (st : Stepping) (ti : Nat) : Stepping :=
   tellMergerApproval (checkMergerApproval st ti).2 ti
 
+/-- Materialize deferred approval recovery at the merge, before the entry decides whether to take it. -/
+def prepareDeferredApprovalRerun (st : Stepping) (ti : Nat) (t : Task) : Task × Stepping := Id.run do
+  let pr := st.s.pullRequest
+  if t.state != TaskRunning || standing t != Merging || !t.reruns.isEmpty ||
+      pr.task != t.id || pr.approval.yes || pr.resetWhy != missingPriorApproval ||
+      (pr.state != PullRequestOpen && pr.state != PullRequestMerged) then
+    return (t, st)
+  let (place, eligible) := legacyReviewPlace t (mergePlace t)
+  if place == 0 then return (t, st)
+  if !eligible then return (t, markApprovalRerunUnavailable st)
+  let t := { t with reruns := [place] }
+  return (t, { st with s.tasks := putTask st.s.tasks ti t })
+
 /-- S3: after a task's entry at `step`, a task that reaches its merge with steps whose pass went stale on the way runs
 the first of them again in place there, and its merger holds (INFRA-3570 R24: "once the last step of the task passed";
 R13; A8). -/
@@ -508,7 +528,8 @@ def enter (st : Stepping) (t : Task) (movedBack : Bool) (carried : Handoff) (rea
   let (holds, st) := holdsStart st t movedBack carried reason ended
   if holds then return rememberHeldRetroAgent st t.id
   let mut st := st
-  let t := st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default
+  let ti := (taskIndex st.s.tasks t.id).1
+  let t := st.s.tasks.getD ti default
   let step := (stepAt t t.«at»).1
   let claim := claimOf st.s t t.«at»
   if step.phase == Accepting then
@@ -520,7 +541,8 @@ def enter (st : Stepping) (t : Task) (movedBack : Bool) (carried : Handoff) (rea
     st := mootOwed st (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role) Core.EntrySuperseded
     st := waitAgent st t step { (default : Owe) with claim, movedBack, report := carried, reason } st.«at»
     return tellEnded st ended
-  return afterEntry (enterReady st t step claim movedBack carried reason ended false default) t step
+  let (prepared, ready) := if step.phase == Merging then prepareDeferredApprovalRerun st ti t else (t, st)
+  return afterEntry (enterReady ready prepared step claim movedBack carried reason ended false default) prepared step
 
 /-- Go's `moveOn`: the run of the step it left ends as `worked` says, passed unless the caller named
 another result. A task that moves on, or finishes past its last place, leaves its place: each start still owed to it
@@ -1421,6 +1443,15 @@ def runsStep (s : State) (t : Task) (step : LineStep) : Bool :=
   let entry := (entryRun s.runs t.id t.«at» step.role).1.entry
   t.wait != WaitAgent && supersedingEntry s.owed t.id t.«at» step.role entry == entry
 
+/-- The phase alone does not authorize completion at a different place or against another task's run
+(`core/workflow/step.go:883–891,936–964`). -/
+def reportPlaced (s : State) (t : Task) (place : Int64) (r : Report) : Bool :=
+  let (line, valid) := stepAt t place
+  let (run, found) := reportedRun s r
+  let active (task : String) (atPlace : Int64) := task == t.id && 1 ≤ atPlace && atPlace == t.«at»
+  !active t.id t.«at» || active t.id place && (!valid || runsStep s t line) &&
+    (!(found && run.role == r.role) || active run.task run.place)
+
 /-- Go's `runsAt` (doc.go): some running task stands at `p` with `role` on its place and runs that step (`runsStep`). -/
 def runsAt (s : State) (p : Phase) (role : String) : Bool := Id.run do
   for t in s.tasks do
@@ -1585,7 +1616,9 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   -- at its merge is taken at its own place.
   let rerun := stands == Merging && t.state == TaskRunning && place != t.«at» && t.reruns.head? == some place && ran &&
     entry.given
-  let current := reported == stands && (stands != StepPhase || runsAt s StepPhase r.role) || rerun
+  if !rerun && reported == stands && !reportPlaced s t place r then
+    return refuse st 409 "HANDOFF_NOT_CURRENT_STEP" (notCurrentStepWords r.role t.id s.issue t.«at» stands)
+  let current := reported == stands || rerun
   if !current && !leftItsPhase s t row entry r then
     return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (notCurrentPhaseWords r.role stands s.issue)
   if s.lingers then

@@ -375,6 +375,86 @@ func seedRuns(seed uint64) []seedRun {
 		seedRun{"linked review", linkedStart, linkedEvents})
 }
 
+func TestBusyRetroReportPlacementAgreesWithLean(t *testing.T) {
+	t.Parallel()
+	requireLean(t)
+	trace := seedRuns(1797898262)[1]
+	if trace.family != "busy retro" || len(trace.events) == 0 || trace.events[0].Report.Task != "m" {
+		t.Fatalf("seed no longer exercises the busy-retro sibling completion: %+v", trace)
+	}
+	events := trace.events[:1]
+	states, effects := goAnswers(trace.start, events)
+	if states[0].MovedAt != 100 || len(effects[0]) != 1 || effects[0][0].Kind != workflow.EffectRefuse ||
+		effects[0][0].Refuse.Code != "HANDOFF_NOT_CURRENT_STEP" {
+		t.Fatalf("Go must refuse before moving: moved at %d, effects %+v", states[0].MovedAt, effects[0])
+	}
+	t.Run("placed", func(t *testing.T) {
+		if d, err := compareWithLean(leancopy.Copy, goWorkflow, trace.start, events, nil); err != nil || d != nil {
+			t.Fatalf("placement differs: %v %v", d, err)
+		}
+	})
+	t.Run("without_placement", func(t *testing.T) {
+		d, err := compareWithLean(leancopy.FaultWithoutPlacement, goWorkflow, trace.start, events, nil)
+		if err != nil || d == nil || d.event != 0 || d.field != "State.MovedAt" {
+			t.Fatalf("removing the fence must move at the event time: %v %v", d, err)
+		}
+	})
+}
+
+func TestDeferredApprovalRecoveryAgreesWithLean(t *testing.T) {
+	t.Parallel()
+	requireLean(t)
+	for _, state := range []string{workflow.PullRequestOpen, workflow.PullRequestMerged} {
+		t.Run(state, func(t *testing.T) {
+			pr := workflow.PullRequest{Task: "a", State: workflow.PullRequestOpen, Repo: "o/r", Number: 7, Head: "h2",
+				Approval: workflow.Approval{Yes: true, Head: "h2"}}
+			start := workflow.State{Issue: genIssue, Tree: genTree, Generation: 3, Owner: genOwner, PullRequest: pr,
+				Tasks: []workflow.Task{{ID: "a", At: 2, State: workflow.TaskRunning, PullState: pr.State,
+					PullRepo: pr.Repo, PullNumber: pr.Number, Line: []workflow.LineStep{
+						{Phase: workflow.Reviewing, Type: workflow.TypeReview, Role: workflow.Reviewer, Claim: genClaim(workflow.Reviewer)},
+						{Phase: workflow.Retro, Role: workflow.Implementer, Claim: genClaim(workflow.Implementer)},
+						{Phase: workflow.Merging, Role: workflow.Merger, Claim: genClaim(workflow.Merger)},
+					}}}, Runs: []workflow.Run{caseRun("a", 2, workflow.Implementer, 2)}}
+			p := pr
+			p.Head, p.Approval = "h3", workflow.Approval{}
+			change := []workflow.Event{workflow.NewPullRequest(300, workflow.PullRequestEvent{
+				Task: "a", Cause: "synchronize", PullRequest: p,
+			})}
+			states, effects := goAnswers(start, change)
+			mid := states[0]
+			if task := mid.Tasks[0]; task.At != 2 || len(task.Reruns) != 0 || mid.PullRequest.Approval.Yes ||
+				mid.PullRequest.ResetWhy != "no recorded approval names the prior head" ||
+				slices.ContainsFunc(effects[0], func(e workflow.Effect) bool { return e.Kind == workflow.EffectOweTask && e.Owe.Role == workflow.Reviewer }) {
+				t.Fatalf("want no reviewer rerun before merge entry: %+v, effects %+v", mid, effects[0])
+			}
+			if d, err := compareWithLean(leancopy.Copy, goWorkflow, start, change, nil); err != nil || d != nil {
+				t.Fatalf("compare before merge: %v %v", d, err)
+			}
+			mid.Tasks[0].PullState, mid.PullRequest.State = state, state
+			retro := caseReport("deferred-approval-retro", workflow.Implementer, 2, "", "retro", "")
+			retro.Task, retro.Rating, retro.Reason, retro.MustRate, retro.Commit = "a", 4, "reviewed the plan", true, p.Head
+			enter := []workflow.Event{workflow.NewReport(400, retro)}
+			states, effects = goAnswers(mid, enter)
+			count := 0
+			for _, effect := range effects[0] {
+				if effect.Kind == workflow.EffectOweTask && effect.Owe.Role == workflow.Reviewer && effect.Owe.Place == 1 {
+					count++
+				}
+				if effect.Kind == workflow.EffectTakeMerge {
+					t.Fatal("took the merge before the reviewer reran")
+				}
+			}
+			if task := states[0].Tasks[0]; task.At != 3 || task.State != workflow.TaskRunning ||
+				!slices.Equal(task.Reruns, []int64{1}) || count != 1 {
+				t.Fatalf("want exactly one reviewer rerun at merge: %+v, effects %+v", task, effects[0])
+			}
+			if d, err := compareWithLean(leancopy.Copy, goWorkflow, mid, enter, nil); err != nil || d != nil {
+				t.Fatalf("compare at merge entry: %v %v", d, err)
+			}
+		})
+	}
+}
+
 // Exercise children holds on both kinds of review completion, without seeding a decision the report did not make.
 func generateChildrenHold(seed uint64) (workflow.State, []workflow.Event) {
 	r := rand.New(rand.NewPCG(seed, 6546))

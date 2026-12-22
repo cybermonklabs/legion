@@ -515,6 +515,7 @@ var reviewReturnControls = [...]string{
 	"old_owner_recovery_queues", "owner_recovery_plant_refuted",
 	"carry_clears_only_for_unavailable", "checked_owner_recovery_changes_old_mark", "broad_recovery_clear_plant_refuted",
 	"raw_review_return_uses_rerun_place", "review_return_does_not_use_merge_place",
+	"deferred_recovery_queues_at_merge", "early_deferred_recovery_plant_refuted",
 }
 
 var reviewReturnProofs = func() *leanlink.Theorems {
