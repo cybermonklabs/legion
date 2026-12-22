@@ -254,6 +254,13 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		installation, err := strconv.ParseInt(in["installation"], 10, 64)
 		must(t, err)
 		return LockGitHubGraphQLSlot(installation, in["bulk"] == "true")
+	case &GoingAgent:
+		return LockGoingAgent(in["instance"])
+	case &GoingRuns:
+		if mode == Tried {
+			return TryGoingRuns(in["login"])
+		}
+		return LockGoingRuns(in["login"])
 	case &PriorityMembers:
 		return LockPriorityMembers()
 	case &MeaningVectorIndexBuild:
@@ -275,6 +282,8 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		return LockHNSWFreezeWork(mode)
 	case &ClickHouseMigration:
 		return LockClickHouseMigration()
+	case &DeferredIndexBuild:
+		return LockDeferredIndexBuild()
 	case &BacklinkCountsExpansion:
 		return TryBacklinkCountsExpansion()
 	case &BacklinkCountsAsk:

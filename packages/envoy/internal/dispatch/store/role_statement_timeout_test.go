@@ -142,8 +142,9 @@ func TestTheServersRoleStartsEverySessionAtAThirtySecondStatementTimeout(t *test
 // transaction applies, since a build runs with no statement bound (pgmigrate's indexBuildSettings).
 // After each row every connection of the store's pool of four answers 200ms: the runner leaves
 // no bound of its own on a pooled connection. The real half-second waits make this test serial.
+//
+//nolint:paralleltest // each row runs the migration runner's statements under a 200 ms role default (testdb.WithRoleStatementTimeout) beside half-second waits (pg_sleep, a held lock), and its bound must end only the statements it names: parallel tests' load could push another statement past that 200 ms.
 func TestAMigrationUsesItsOwnBoundAndRestoresTheRolesDefault(t *testing.T) {
-	// Not parallel: each row waits half a second of real time past a role default of 200 ms (pg_sleep, a held lock), and its bound must end only the statements it names.
 	ctx := context.Background()
 	const (
 		roleDefault = 200 * time.Millisecond

@@ -473,10 +473,11 @@ func ReadRecords(dir string) ([]Record, map[string]bool, error) {
 // take it, shared, and the fill's batch only tries it; a merge bot staging's start, the snippet
 // cache's publication, the write of a merged head's kept CI runs, the meaning vector partition's
 // attach, the display tree partitions' ensure and repair, the meaning vector index build, the index
-// retirement and the ClickHouse migration runner take their lock with no other; the kept backlink
-// counts' worker tries the expansion's key, or the keys of the asks it counts, with no other lock;
-// an HNSW freeze pass tries its work guard under its duty lease, on a connection of its own; a move
-// between equal neighbours tries its issue rank keys after its owner locks (boardrank.TryRankKeys),
+// retirement, the optional index builds and the ClickHouse migration runner take their lock with no
+// other; the kept backlink counts' worker tries the expansion's key, or the keys of the asks it
+// counts, with no other lock; an HNSW freeze pass tries its work guard under its duty lease, on a
+// connection of its own; a move between equal neighbours tries its issue rank keys after its owner
+// locks (boardrank.TryRankKeys),
 // which a try may do, since it waits for nothing; and the priority members' lock comes after every
 // lock a transaction takes, since the deferred triggers of priority_members and issue_resolved take
 // it at the commit and each boot fill's batch takes no other. A duty lease and a deploy program's
@@ -485,13 +486,17 @@ func ReadRecords(dir string) ([]Record, map[string]bool, error) {
 // transaction of its own (delivery.RecordDeploy, delivery.RecordProductionDeploys). A GitHub
 // installation's GraphQL slot comes last: a query holds it on a connection of its lane's pool
 // across its send and the record of GitHub's answer, and takes no other lock while it does
-// (store.Pool.TakeGraphQLSlot).
+// (store.Pool.TakeGraphQLSlot). A command-bar run's claim and renewal take its worker instance's
+// lock before the lock of a person's runs, which a create takes first in a transaction of its own
+// (goingrun).
 // This package's README.md states it between its order markers
 // (TestTheREADMEStatesThePublishedOrder).
 var Order = []string{
 	DutyLease.Name,
 	DeployProgram.Name,
 	LensKind.Name,
+	GoingAgent.Name,
+	GoingRuns.Name,
 	ProjectIssueDependencies.Name,
 	DeploymentIssueDependencies.Name,
 	PersonMarks.Name,
@@ -546,5 +551,6 @@ var Order = []string{
 	PriorityMembers.Name,
 	ClickHouseMigration.Name,
 	Migration.Name,
+	DeferredIndexBuild.Name,
 	GitHubGraphQLSlot.Name,
 }

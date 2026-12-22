@@ -92,6 +92,8 @@ hnsw-freeze-work|exclusive|session||advisory|1179802181|0|2|ExclusiveLock
 issue-rank|tried|transaction|project=ACME|advisory|4294967295|4189522129|1|ExclusiveLock
 # captured at 055ea888 (internal/dispatch/store/store.go:611)
 clickhouse-migration|tried|session||advisory|1128813379|1212501313|1|ExclusiveLock
+# captured at eebcf0e7 (internal/dispatch/store/store.go:1087)
+deferred-index-build|tried|session||advisory|1229865551|1481196632|1|ExclusiveLock
 # captured at c610ad92 (internal/dispatch/store/search_indexes.go:258)
 index-retirement|tried|session||advisory|1380275273|1380272472|1|ExclusiveLock
 # captured at 848e8ab9 (internal/dispatch/refs/kept_counts_worker.go:197)
@@ -103,3 +105,8 @@ text-tree-partition|exclusive|transaction||advisory|1414812229|1346458196|1|Excl
 text-tree-partition|tried|session||advisory|1414812229|1346458196|1|ExclusiveLock
 # captured at f4e9cc8c (internal/dispatch/store/pool.go:1072)
 github-graphql-slot|exclusive|session|installation=4711;bulk=true|advisory|2734363212|2585720141|1|ExclusiveLock
+# captured at 676475de (internal/dispatch/goingrun/lease.go:48)
+going-agent|exclusive|transaction|instance=worker|advisory|1156820588|2151800917|1|ExclusiveLock
+# captured at 676475de (internal/dispatch/goingrun/run.go:103)
+going-runs|exclusive|transaction|login=alice|advisory|2142091799|3004485781|1|ExclusiveLock
+going-runs|tried|transaction|login=alice|advisory|2142091799|3004485781|1|ExclusiveLock

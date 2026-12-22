@@ -150,6 +150,7 @@ const (
 	TextTreePartitionLockKey       int64 = 0x5454524550415254
 	MigrationKey                   int64 = 8150001
 	ClickHouseMigrationKey         int64 = 0x4348534348454D41
+	DeferredIndexKey               int64 = 0x494e424f58494458
 	SessionOwnerName                     = "dispatch-session-owner"
 	DashboardAssetsName                  = "dispatch-dashboard-assets"
 )
@@ -223,6 +224,8 @@ const (
 	migrationUnlock          = "select pg_advisory_unlock($1)"
 	clickHouseKeySQL         = "select pg_try_advisory_lock($1)"
 	clickHouseKeyUnlock      = "select pg_advisory_unlock($1)"
+	deferredIndexSQL         = "select pg_try_advisory_lock($1)"
+	deferredIndexUnlock      = "select pg_advisory_unlock($1)"
 	deliveryChangeLogSQL     = `select pg_advisory_xact_lock(6900, 0)`
 	deliveryChangesDrainSQL  = `select delivery_changes_drain($1)`
 	legionObservationsSQL    = `select pg_advisory_xact_lock($1, 0)`
@@ -252,6 +255,9 @@ const (
 	gitHubGraphQLSlotKey          = `hashtextextended('dispatch/github/graphql:' || $1::bigint::text || ':' || $2::boolean::text, 0)`
 	gitHubGraphQLSlotSQL          = `select pg_advisory_lock(` + gitHubGraphQLSlotKey + `)`
 	gitHubGraphQLSlotUnlock       = `select pg_advisory_unlock(` + gitHubGraphQLSlotKey + `)`
+	goingAgentSQL                 = `select pg_advisory_xact_lock(hashtextextended('going_agent:' || $1, 0))`
+	goingRunsSQL                  = `select pg_advisory_xact_lock(hashtextextended('going_runs:' || $1, 0))`
+	goingRunsTry                  = `select pg_try_advisory_xact_lock(hashtextextended('going_runs:' || $1, 0))`
 	priorityMembersSQL            = `select public.priority_members_lock()`
 	meaningVectorIndexBuildSQL    = `select pg_try_advisory_lock($1)`
 	meaningVectorIndexBuildUnlock = `select pg_advisory_unlock($1)`
@@ -482,7 +488,7 @@ var (
 	}
 	ProcessRegistry = Row{
 		Name: "process-registry", Key: single(literal(ProcessRegistryKey)), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
-		Guards:     "Admission of a process into the live registry and return of a lapsed heartbeat.",
+		Guards:     "Admission of a process into the live registry and return of a lapsed heartbeat, against the reads that must see them: the dashboard prune's read of the live builds (dashboard.Prune) and of the live command-bar run capability (processes.LiveGoingRunShape).",
 		Why:        "Two boots, or a boot and a returning process, must take turns so the second observes the first's live row.",
 		Statements: []Statement{{Exclusive, Transaction, processRegistrySQL}},
 	}
@@ -507,6 +513,13 @@ var (
 		Why:           "Two replicas that boot at once must not apply ClickHouse's migrations together, and a key apart from Migration's keeps a ClickHouse that is slow or down from holding the Postgres migrations behind it.",
 		KeyCapturedAt: "055ea888",
 		Statements:    []Statement{{Tried, Session, clickHouseKeySQL}}, unlockSQL: clickHouseKeyUnlock,
+	}
+	DeferredIndexBuild = Row{
+		Name: "deferred-index-build", Key: single(literal(DeferredIndexKey)), Modes: Tried, Scopes: Session, Extent: Deployment,
+		Guards:        "The optional index migrations a serving process builds once it has started (store.MigrateDeferredIndexes): each concurrent build and the record of its version.",
+		Why:           "Two processes must not build one optional index together, and a key apart from Migration's lets another server prepare the version table and start while a build runs.",
+		KeyCapturedAt: "eebcf0e7",
+		Statements:    []Statement{{Tried, Session, deferredIndexSQL}}, unlockSQL: deferredIndexUnlock,
 	}
 	// The change log's SQL functions take DeliveryChangeLog's key (SQLFunctions), and so does Go,
 	// ahead of a session-group write (delivery's queueLockChanges): it is a row with a take, and
@@ -567,6 +580,20 @@ var (
 		ChanceMeeting: chance64,
 		KeyCapturedAt: "f4e9cc8c",
 		Statements:    []Statement{{Exclusive, Session, gitHubGraphQLSlotSQL}}, unlockSQL: gitHubGraphQLSlotUnlock,
+	}
+	GoingAgent = Row{
+		Name: "going-agent", Key: single(extendedHash("going_agent:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
+		Guards:        "A command-bar run worker instance's working runs: its claim (goingrun.Claim) and each renewal of its lease (goingrun.Renew) read and change them under it.",
+		ChanceMeeting: chance64,
+		KeyCapturedAt: "676475de",
+		Statements:    []Statement{{Exclusive, Transaction, goingAgentSQL}},
+	}
+	GoingRuns = Row{
+		Name: "going-runs", Key: single(extendedHash("going_runs:")), Modes: Exclusive | Tried, Scopes: Transaction, Extent: PerEntity,
+		Guards:        "One person's command-bar runs: a create counts the person's queued runs before it admits one (goingrun.Create), and a renewal takes it after its instance's lock (goingrun.Renew); a claim and the conversation sweep only try it, before they lock run rows (goingrun.Claim, sweepGoingConversation).",
+		ChanceMeeting: chance64,
+		KeyCapturedAt: "676475de",
+		Statements:    []Statement{{Exclusive, Transaction, goingRunsSQL}, {Tried, Transaction, goingRunsTry}},
 	}
 	// Go takes PriorityMembers exclusive (LockPriorityMembers, through priority_members_lock), and
 	// only the SQL function priority_members_lock_shared (migration 20261206010100) takes it
@@ -675,6 +702,7 @@ var Rows = []*Row{
 	&LegionObservations, &SearchItems, &SearchIndexBuild, &PullRequestLinkRead, &MergeWindowPostBudget, &PriorityMembers,
 	&MeaningVectorIndexBuild, &MeaningVectorPartition, &TextTreePartition, &MeaningVectorsOwner, &GitHubSnippetCache, &MergeBotStagingStart,
 	&CIMergedHead, &HNSWFreezeWork, &ClickHouseMigration, &IndexRetirement, &BacklinkCountsExpansion, &BacklinkCountsAsk, &GitHubGraphQLSlot,
+	&DeferredIndexBuild, &GoingAgent, &GoingRuns,
 }
 
 // SQLFunctions names every live migration function that directly takes an advisory lock.

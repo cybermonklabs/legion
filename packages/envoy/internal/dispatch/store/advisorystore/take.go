@@ -341,6 +341,10 @@ func LockClickHouseMigration() Take {
 	return take(&ClickHouseMigration, Tried, Session, "", ClickHouseMigrationKey)
 }
 
+func LockDeferredIndexBuild() Take {
+	return take(&DeferredIndexBuild, Tried, Session, "", DeferredIndexKey)
+}
+
 // LockPullRequestLinkRead takes the link-read lock of pull request number of repo, as its head
 // write does before it reads the head's row.
 func LockPullRequestLinkRead(repo string, number int) Take {
@@ -384,6 +388,21 @@ func LockMergeWindowPostBudget(installation string) Take {
 // of that lane's connection it is taken on.
 func LockGitHubGraphQLSlot(installation int64, bulk bool) Take {
 	return take(&GitHubGraphQLSlot, Exclusive, Session, strconv.FormatInt(installation, 10)+":"+strconv.FormatBool(bulk), installation, bulk)
+}
+
+// LockGoingAgent takes the lock of instance's working command-bar runs.
+func LockGoingAgent(instance string) Take {
+	return take(&GoingAgent, Exclusive, Transaction, instance, instance)
+}
+
+// LockGoingRuns takes the lock of login's command-bar runs.
+func LockGoingRuns(login string) Take {
+	return take(&GoingRuns, Exclusive, Transaction, login, login)
+}
+
+// TryGoingRuns tries the lock of login's command-bar runs.
+func TryGoingRuns(login string) Take {
+	return take(&GoingRuns, Tried, Transaction, login, login)
 }
 
 // LockMeaningVectorIndexBuild tries the session key of the meaning vector index build.

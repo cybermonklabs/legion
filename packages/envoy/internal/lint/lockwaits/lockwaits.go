@@ -202,6 +202,7 @@ var HelperSites = map[string][]string{
 	"internal/dispatch/api/message_delivery.go":             {"lockDeliveredMessage", "lockWithdrawnMessages"},
 	"internal/dispatch/api/own_dismiss.go":                  {"ownAgentReplyLockRoot", "queueOwnAgentReplyRootLock"},
 	"internal/dispatch/api/reply_blocks.go":                 {"queueReplyParentMessageLock"},
+	"internal/dispatch/cievents/runs.go":                    {"lockCheckRunRows"},
 	"internal/dispatch/delivery/window_reconcile.go":        {"lockWindowFacts", "windowFactsLock"},
 	"internal/dispatch/docs/settlement.go":                  {"lockSettlementFence"},
 	"internal/dispatch/graphcensus/backfill_asks.go":        {"askRowsLock", "lockOwedAsks"},
@@ -267,6 +268,12 @@ var Exemptions = map[string]map[string][]exemption{
 		"lockSourceRow":      {{"from architecture_sources where project_key = $1 and id = $2 for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/asks/settle.go": {
 		"heldAnswerStatement": {{"from asks k where k.id = $1::uuid for no key update of k", rowLockReadsItsAnswer}}},
+	"internal/dispatch/cievents/runs.go": {
+		"lockRun": {{"from ci_check_runs where check_run_id = $1 for update", rowLockReadsItsAnswer}}},
+	"internal/dispatch/delivery/ci_event_intake_gaps.go": {
+		"ciPositionReadForUpdate": {{"from ci_event_positions where durable = $1 and worker = 0 for update", rowLockReadsItsAnswer}},
+		"readCIPosition":          {{"from ci_event_positions where durable = $1 and worker = 0 for update", rowLockReadsItsAnswer}},
+		"storeCIGaps":             {{"order by id desc limit 1 for update) returning id", rowLockReadsItsAnswer}}},
 	"internal/dispatch/delivery/pull_request_heads.go": {
 		"dropMoveEvents":  {{"select repo, issue_key, attribution_source, url from pull_request_heads", rowLockReadsItsAnswer}},
 		"headIssueBefore": {{"select issue_key from pull_request_heads where repo = $1 and number = $2 for no key update", rowLockReadsItsAnswer}}},
@@ -294,6 +301,10 @@ var Exemptions = map[string]map[string][]exemption{
 		"catchUpAsk": {{"from asks where id = $1::uuid for no key update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/embedqueue/counts.go": {
 		"countsTransaction": {{statementTimeoutSpelled + ";", lockUnderItsOwnStatementTimeout}}},
+	"internal/dispatch/goingrun/lease.go": {
+		"lockLease": {{"with lease as materialized ( select lease_ends_at from going_runs", lockInsideALargerStatement}}},
+	"internal/dispatch/goingrun/terminal.go": {
+		"Stop": {{"select r.state from going_runs r where", rowLockReadsItsAnswer}}},
 	"internal/dispatch/graphcensus/backfill_asks.go": {
 		"askFollowerRowsRead":   {{"select f.ask_id::text, f.session_id, f.since from ask_followers f", rowLockReadsItsAnswer}},
 		"writeAskFollowerBatch": {{"select f.ask_id::text, f.session_id, f.since from ask_followers f", rowLockReadsItsAnswer}}},
@@ -382,7 +393,7 @@ var Exemptions = map[string]map[string][]exemption{
 		"lockCursor":      {{"from public.search_text_versions_fill where id = 1 for update", rowLockReadsItsAnswer}},
 		"lockCursorQuery": {{"from public.search_text_versions_fill where id = 1 for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/workflowstore/write.go": {
-		"putNode": {{"select attributes, made_by from workflow_nodes where kind = $1 and id = $2 for update", rowLockReadsItsAnswer}}},
+		"putNode": {{"select attributes, made_by, made_at from workflow_nodes where kind = $1 and id = $2 for update", rowLockReadsItsAnswer}}},
 	"internal/pgmigrate/lock.go": {
 		"takeFirstLocks": {{"lock table , in share update exclusive mode", migrationLockWait}}},
 }

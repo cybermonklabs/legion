@@ -62,6 +62,8 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `duty-lease`
 - `deploy-program`
 - `lens-kind`
+- `going-agent`
+- `going-runs`
 - `project-issue-dependencies`
 - `deployment-issue-dependencies`
 - `person-marks`
@@ -116,6 +118,7 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `priority-members`
 - `clickhouse-migration`
 - `migration`
+- `deferred-index-build`
 - `github-graphql-slot`
 <!-- end of advisory lock order -->
 

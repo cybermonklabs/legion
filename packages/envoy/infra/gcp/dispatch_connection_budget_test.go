@@ -145,6 +145,44 @@ func TestTheConnectionBudgetRefusesARollWhoseTerminatingPodsPassIt(t *testing.T)
 	}
 }
 
+// With migrateStep the migrate Job runs beside the earlier build's pods during every roll, so the
+// server's roll counts it as one process more, at perPod connections. A roles.server that holds
+// the five pods of a two-replica roll and not the Job is refused at preview, naming the Job's term
+// after the pods' and the least roles.server that fits, before anything registers; the control
+// is the same block without migrateStep, which drops the Job's term and is taken with five
+// processes. A roles.server that holds the Job too is taken, and the app renders six processes.
+// The instance's budget holds six pods with the lock watch's 1 and the census Job's 2 in every row.
+func TestTheConnectionBudgetCountsTheMigrateJobInTheRoll(t *testing.T) {
+	t.Parallel()
+	otherDatabases := 800 - 3 - (6*perPod + 3)
+	args := func(migrateStep bool, server int) *gcp.DispatchArgs {
+		args := connectionBudgetArgs(2, false, exampleConnectionBudget(server, otherDatabases))
+		args.MigrateStep = migrateStep
+		return args
+	}
+
+	settings, err := gcp.ResolveDispatch(args(false, 5*perPod))
+	require.NoError(t, err, "without migrateStep the five pods fill roles.server")
+	require.Equal(t, 5, settings.ConnectionProcesses)
+
+	_, err = gcp.ResolveDispatch(args(true, 5*perPod))
+	require.ErrorContains(t, err, fmt.Sprintf("connectionBudget.roles.server %[1]d is under the %[2]d connections the server's pods can hold at one time: "+
+		"the server's new pods 2 × %[3]d + surge pods 1 × %[3]d + terminating pods 2 × %[3]d + migrate Job 1 × %[3]d = %[2]d against roles.server %[1]d;",
+		5*perPod, 6*perPod, perPod))
+	require.ErrorContains(t, err, fmt.Sprintf("raise roles.server to at least %d", 6*perPod))
+	requireInputError(t, err, "connectionBudget.roles")
+	m, err := runDispatch(t, args(true, 5*perPod), true)
+	require.ErrorContains(t, err, "migrate Job 1 × "+strconv.Itoa(perPod))
+	require.ElementsMatch(t, dispatchProvidersOnly, m.Types(), "nothing registered beyond the test's providers")
+
+	settings, err = gcp.ResolveDispatch(args(true, 6*perPod))
+	require.NoError(t, err, "roles.server holds the five pods and the migrate Job")
+	require.Equal(t, 6, settings.ConnectionProcesses)
+	m, err = runDispatch(t, args(true, 6*perPod), true)
+	require.NoError(t, err)
+	requireOptionalEnv(t, appEnv(t, m), "DISPATCH_CONNECTION_PROCESSES", "6")
+}
+
 // roles takes a role beside server that the component runs no Deployment for, as the split of
 // Dispatch's processes into roles gives each role a budget of its own: the render is every object
 // roles.server alone renders, and the role's budget counts in the instance's check, so a block the

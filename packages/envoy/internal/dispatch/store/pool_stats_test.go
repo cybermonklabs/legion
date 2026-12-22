@@ -6,8 +6,8 @@ import (
 )
 
 // TestStatsNamesEveryPoolOfTheStore holds Pool.Stats to reporting only opened pools and, once
-// every separate pool has been opened, naming all ten pools of the store in one fixed order, each
-// with its own configured MaxConns.
+// every separate pool has been opened, naming all twelve pools of the store in one fixed order,
+// each with its own configured MaxConns.
 func TestStatsNamesEveryPoolOfTheStore(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -50,6 +50,12 @@ func TestStatsNamesEveryPoolOfTheStore(t *testing.T) {
 	if _, err := database.Pool.Rooms(); err != nil {
 		t.Fatalf("open rooms pool: %v", err)
 	}
+	if _, err := database.Pool.githubGraphQLPool(false); err != nil {
+		t.Fatalf("open the targeted GitHub GraphQL pool: %v", err)
+	}
+	if _, err := database.Pool.githubGraphQLPool(true); err != nil {
+		t.Fatalf("open the bulk GitHub GraphQL pool: %v", err)
+	}
 
 	want := []struct {
 		name     string
@@ -65,6 +71,8 @@ func TestStatsNamesEveryPoolOfTheStore(t *testing.T) {
 		{"compaction", compactionPoolSize},
 		{"horizon", horizonPoolSize},
 		{"text-trees", textTreePoolSize},
+		{"github-graphql-bulk", githubGraphQLLanePoolSize},
+		{"github-graphql-targeted", githubGraphQLLanePoolSize},
 	}
 
 	got := database.Pool.Stats()

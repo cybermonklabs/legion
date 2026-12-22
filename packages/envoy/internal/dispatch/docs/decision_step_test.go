@@ -402,9 +402,9 @@ func TestABootWaitsForNoPassOfTheThirdPhase(t *testing.T) {
 // storetest.LockWaitPastTheDefault after the boot queued, and the boot has still not answered, so
 // that default ended no wait. Once the lock is let go, the boot answers nil, the ask names its
 // node, and phase 1 owes nothing.
+//
+//nolint:paralleltest // the waiting boot runs on a pool at the 200 ms role default atRoleDefault sets (storetest.SetRoleDefault), a wall-clock bound parallel tests' load could push one of its statements past.
 func TestABootWaitsForTheStepsLockOnlyWhilePhaseOneOwesARow(t *testing.T) {
-	// Not parallel: the waiting boot runs on a pool at the role's default of 200 ms, a wall-clock
-	// bound the parallel tests' load could push one of its statements past.
 	database := storetest.Open(t)
 	ctx := context.Background()
 	conn, err := database.Pool.Dedicated(ctx, "test-stalled-decision-step")

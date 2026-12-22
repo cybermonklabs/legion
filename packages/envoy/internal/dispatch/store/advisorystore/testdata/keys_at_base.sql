@@ -506,6 +506,12 @@ select pg_try_advisory_lock(0x4348534348454D41) \g /dev/null
 select 'clickhouse-migration', 'tried', 'session', '', * from fixture_advisory_locks;
 select pg_advisory_unlock_all() \g /dev/null
 
+-- eebcf0e7 internal/dispatch/store/store.go:374,1087, the try of the optional index builds' key
+select pg_try_advisory_lock(0x494e424f58494458) \g /dev/null
+\echo '# captured at eebcf0e7 (internal/dispatch/store/store.go:1087)'
+select 'deferred-index-build', 'tried', 'session', '', * from fixture_advisory_locks;
+select pg_advisory_unlock_all() \g /dev/null
+
 -- c610ad92 internal/dispatch/store/retired_indexes.go:98,160 and search_indexes.go:258, the try of
 -- the index retirement's key
 select pg_try_advisory_lock(0x5245544952454958) \g /dev/null
@@ -547,4 +553,22 @@ select pg_advisory_lock(hashtextextended('dispatch/github/graphql:' || :'install
 \echo '# captured at f4e9cc8c (internal/dispatch/store/pool.go:1072)'
 select 'github-graphql-slot', 'exclusive', 'session', 'installation=' || :'installation' || ';bulk=true', * from fixture_advisory_locks;
 select pg_advisory_unlock_all() \g /dev/null
+
+-- 676475de internal/dispatch/goingrun/lease.go:19,48,139, a worker instance's lock, and run.go:26-27,103
+-- and lease.go:88, a person's runs' lock and its try
+\set instance worker
+begin;
+select pg_advisory_xact_lock(hashtextextended('going_agent:' || :'instance', 0)) \g /dev/null
+\echo '# captured at 676475de (internal/dispatch/goingrun/lease.go:48)'
+select 'going-agent', 'exclusive', 'transaction', 'instance=' || :'instance', * from fixture_advisory_locks;
+rollback;
+begin;
+select pg_advisory_xact_lock(hashtextextended('going_runs:' || :'login', 0)) \g /dev/null
+\echo '# captured at 676475de (internal/dispatch/goingrun/run.go:103)'
+select 'going-runs', 'exclusive', 'transaction', 'login=' || :'login', * from fixture_advisory_locks;
+rollback;
+begin;
+select pg_try_advisory_xact_lock(hashtextextended('going_runs:' || :'login', 0)) \g /dev/null
+select 'going-runs', 'tried', 'transaction', 'login=' || :'login', * from fixture_advisory_locks;
+rollback;
 \endif

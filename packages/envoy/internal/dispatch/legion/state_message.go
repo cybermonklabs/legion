@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // part is one held message of a transaction the daemon split over several (legion_event_parts,
@@ -107,6 +108,34 @@ func recordEvents(ctx context.Context, tx pgx.Tx, project string, at time.Time, 
 		return 0, fmt.Errorf("store the Legion observations of %s's state events: %w", project, err)
 	}
 	return written, nil
+}
+
+// clearBootGenerations keeps the old run's generation starts without treating them as evidence
+// about what the new run reports. A null row also lets the next boot know to refresh generations
+// after a rollback, when none are current.
+func clearBootGenerations(ctx context.Context, tx pgx.Tx, project string, at time.Time) (bool, error) {
+	batch := &pgx.Batch{}
+	var locks advisorystore.Batch
+	QueueLockObservations(batch, &locks)
+	var tracked bool
+	batch.Queue(`
+		with generations as (
+			select issue_key, value, observed_at
+			from legion_current where project = $1 and field = $2
+		), cleared as (
+			insert into legion_observations (project, issue_key, field, value, observed_at)
+			select $1, issue_key, $2, 'null'::jsonb,
+				greatest($3::timestamptz, observed_at + interval '1 microsecond')
+			from generations where value <> 'null'::jsonb
+		)
+		select exists (select 1 from generations)
+	`, project, FieldGeneration, at).QueryRow(func(row pgx.Row) error {
+		return row.Scan(&tracked)
+	})
+	if err := locks.Send(ctx, tx, batch).Close(); err != nil {
+		return false, fmt.Errorf("clear %s's previous run's generations: %w", project, err)
+	}
+	return tracked, nil
 }
 
 // lastValues is each field the events name at its last value, in sequence order: one fact can
@@ -202,12 +231,13 @@ type stateChange struct {
 
 // The fields a change event names (packages/contracts' legionStateChange).
 const (
-	changePhase     = "phase"
-	changeTree      = "tree"
-	changeSlot      = "slot"
-	changeWaitingOn = "waitingOn"
-	changeClaim     = "claim"
-	changeStepRole  = "stepRole"
+	changePhase      = "phase"
+	changeTree       = "tree"
+	changeSlot       = "slot"
+	changeWaitingOn  = "waitingOn"
+	changeClaim      = "claim"
+	changeStepRole   = "stepRole"
+	changeGeneration = "generation"
 )
 
 // decodeStateMessage decodes one message's envelope, unless keying decoded it already, and its
@@ -359,6 +389,12 @@ func changeObservation(issue string, change stateChange) (observation Observatio
 			stepRole = *role
 		}
 		observation.Field, observation.Value = FieldStepRole, stepRoleValue(stepRole)
+	case changeGeneration:
+		var generation int64
+		if err := decodeNew(change.New, &generation); err != nil {
+			return Observation{}, false, err
+		}
+		observation.Field, observation.Value = FieldGeneration, generationValue(generation)
 	default:
 		return Observation{}, false, nil
 	}
