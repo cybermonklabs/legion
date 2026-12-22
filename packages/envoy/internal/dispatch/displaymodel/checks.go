@@ -13,22 +13,16 @@ import (
 // that held no role of its recording issue (CheckResult.Role "") names no role: NoRole says
 // that such a pass stands, and no role "" is ever in Roles.
 //
-// A `before_merge` check compared with heads has subjects, the heads a pass must stand at: each
-// open pull request's head in the check's scope, or if none is open, the final head of the one
-// that merged last. A check that names branches includes only pull requests on those branches.
-// A pass stands only when one stands at each subject, and Subjects says the state of each. Reason
-// is model.PassStandsReasonPassAndFail where the answer is unknown because a pass and a fail that count
-// at one commit, from any role, make that commit's state unknown (R4), and
-// model.PassStandsReasonReadFailed where it is unknown because a read Dispatch makes did not answer:
-// the check runs of a check CI proves that has no subject, or the time a pull request in scope
-// merged, so Dispatch cannot tell which merged last. Reason is not_yet_due where the check names
-// no branch and a pull request on a branch another check names is open. A check that names a
-// repository in `ci_repo` is a check of that repository alone: its scope holds only that
-// repository's heads, and it is not yet due only while such a pull request is open there. It is
-// no_pull_request_on_branches where no open or merged pull request matches the check's branches.
+// A `before_merge` check has as subjects the open pull request heads it applies to, or if none
+// is open, the final head of the applicable pull request that merged last. A check that names
+// branches applies to those branches; one that names none applies to branches no check names.
+// A check with `ci_repo` applies only within that repository. A pass stands only when one stands
+// at each subject. Reason is no_pull_request_on_branches when a branch-named check matches no
+// head, or an unnamed check has heads in scope but none apply. A failed read or unknown merge
+// order leaves the answer unknown.
 //
-// At a named commit (`?at=`), a `before_merge` check has no subjects and ignores branch scope
-// and whether a part is open. It answers as a subject at that commit does, with Results and
+// At a named commit (`?at=`), a `before_merge` check has no subjects and ignores branch scope.
+// It answers as a subject at that commit does, with Results and
 // Commit as below. Reason is model.PassStandsReasonFail if only a fail stands,
 // model.PassStandsReasonNoResult if nothing stands, and model.PassStandsReasonPassAndFail if both count.
 // Dispatch reads CI at that commit in each repository where it heads an open or merged pull
@@ -48,7 +42,7 @@ type CheckPassStands struct {
 	Answer   string                    `json:"answer" enum:"yes,no,unknown"`
 	Roles    []string                  `json:"roles,omitempty"`
 	NoRole   bool                      `json:"no_role,omitempty"`
-	Reason   string                    `json:"reason,omitempty" enum:"pass_and_fail,fail,no_result,not_placed,read_failed,program_not_named,no_deploy,deploy_not_merged,no_result_from_deploy,no_pull_request_on_branches,not_yet_due"`
+	Reason   string                    `json:"reason,omitempty" enum:"pass_and_fail,fail,no_result,not_placed,read_failed,program_not_named,no_deploy,deploy_not_merged,no_result_from_deploy,no_pull_request_on_branches"`
 	Subjects []model.PassStandsSubject `json:"subjects,omitempty"`
 	Results  []string                  `json:"results,omitempty"`
 	Commit   string                    `json:"commit,omitempty"`
@@ -172,12 +166,10 @@ type CheckBlock struct {
 	SHA256   string         `json:"sha256"`
 	Results  []CheckResult  `json:"results"`
 	// ComparedWith is every commit and branch this check's results are compared with, in the
-	// order they are asked about, and ComparedNothing is why there are none where it is empty
-	// (model.ReasonNoPullRequestOrBranch, model.ReasonRepositoryUnreadable, model.ReasonReadFailed,
-	// model.ReasonNotMerged, model.ReasonNoPullRequestOnBranches, model.ReasonNotYetDue).
+	// order they are asked about, and ComparedNothing is why there are none where it is empty.
+	// no_pull_request_on_branches means no open or merged pull request is on a branch the
+	// check applies to: one it names, or, when it names none, one no check names.
 	ComparedWith    []model.CheckBasis `json:"compared_with"`
-	ComparedNothing string             `json:"compared_nothing,omitempty" enum:"no_pull_request_or_branch,repository_unreadable,read_failed,not_merged,no_pull_request_on_branches,not_yet_due"`
+	ComparedNothing string             `json:"compared_nothing,omitempty" enum:"no_pull_request_or_branch,repository_unreadable,read_failed,not_merged,no_pull_request_on_branches"`
 	PassStands      CheckPassStands    `json:"pass_stands"`
-	// BranchScope is parsed from Branches once by the results comparison; other readers leave it nil.
-	BranchScope model.CheckBranchSet `json:"-"`
 }
