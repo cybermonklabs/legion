@@ -141,10 +141,9 @@ var registerGateSent = []string{"POST /legion/v1/grants", "POST /legion/v1/gates
 
 // TestRegisterGateBasisToolLive drives the proof's steps against one booted daemon and one
 // Dispatch; across projects, two more.
+//
+//nolint:paralleltest // a live proof whose daemon and scratch Dispatch run on the one NATS server LEGION_E2E_NATS_URL names, and which writes the file LEGION_E2E_DAEMON_LOG names and the dispatch.log beside it, which a proof beside it would share.
 func TestRegisterGateBasisToolLive(t *testing.T) {
-	// Not parallel: a live proof whose daemon and scratch Dispatch run on the one NATS server
-	// LEGION_E2E_NATS_URL names, and which writes the file LEGION_E2E_DAEMON_LOG names and the
-	// dispatch.log beside it, which a proof beside it would share.
 	r := newRegisterGateBasisLive(t)
 	r.step("world", "P is approved with requirement blocks, and R is a view under it", r.world)
 	r.step("registration", "the tool registers R's spec step on P's approval, and the daemon records the basis", r.registers)
@@ -478,7 +477,7 @@ func (r *registerGateBasisLive) refusedOnAnAcceptedBasis() {
 		"spec": requirementsMarkdown("Uplink", "u1", "u2")}))
 	r.setStatus(ancestor.Key, "in_progress")
 	approved := r.approve(ancestor.PrimaryArtifactID).Version
-	client := dispatch.New(r.baseURL, dispatch.BearerTransport(r.scratch.token, nil))
+	client := dispatch.New(r.baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(r.scratch.token, nil))
 	read, err := client.IssueRow(t.Context(), ancestor.Key)
 	if err != nil {
 		t.Fatalf("read %s before its acceptance: %v", ancestor.Key, err)

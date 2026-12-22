@@ -162,7 +162,7 @@ func TestARouteWritesEventTakesItsAskerAgainstScratchDispatch(t *testing.T) {
 	issue := createScratchDispatchIssue(t, baseURL)
 	dispatchCallAs(t, baseURL, http.MethodPost, "/api/v1/issues/"+issue+"/asks", map[string]any{"question": "Which export keeps its header?"}, nil, asPerson)
 	dispatchCallAs(t, baseURL, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "done"}, nil, asPerson)
-	client := dispatch.New(baseURL, dispatch.BearerTransport(token, nil))
+	client := dispatch.New(baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil))
 	ctx := context.Background()
 	closed, err := client.IssueRow(ctx, issue)
 	if err != nil || closed.Status != "done" {
@@ -256,7 +256,7 @@ func TestAHandOverAfterACommentTakesNoStaleAskerAgainstScratchDispatch(t *testin
 	records := record.NewStore()
 	issue := createScratchDispatchIssue(t, baseURL)
 	dispatchCallAs(t, baseURL, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "in_progress", "labels": []string{"repo:x"}}, nil, asPerson)
-	client := dispatch.New(baseURL, dispatch.BearerTransport(token, nil))
+	client := dispatch.New(baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil))
 	ctx := context.Background()
 	seedClosedTreeOf(t, pool, records, issue)
 
@@ -436,7 +436,7 @@ func TestABootListingKeepsTheAskerOfAnUnpublishedCommittedWrite(t *testing.T) {
 	dispatchCall(t, d.server.base, http.MethodPut, "/api/v1/projects/"+mnwProject+"/default-repository",
 		map[string]string{"repo": liveRepo}, nil)
 	closedSeq := d.patch(mnwRoot, map[string]any{"status": "done", "labels": []string{"legion"}})
-	client := dispatch.New(d.server.base, dispatch.BearerTransport(d.server.token, nil))
+	client := dispatch.New(d.server.base, api.DaemonAPIVersion(), dispatch.BearerTransport(d.server.token, nil))
 	r := newMNWRig(t, client, "")
 	r.transact(func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := recordtest.SeedAt(ctx, tx, r.records, mnwIssue(mnwRoot, mnwRoot, nil, phase.Done, "done", closedSeq), phase.Done); err != nil {

@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/sjawhar/envoy/testexec"
 )
 
 // envelope is a token file as its minter writes it: one line of JSON whose other fields hold
@@ -180,7 +182,7 @@ func TestCodeSurvivalReadsTheTokenFileBeforeEachRepository(t *testing.T) {
 		script := "#!/bin/sh\nprintf '%s\\t%s\\n' \"$GIT_CONFIG_VALUE_0\" \"$*\" >> '" + log + "'\n" +
 			"case \"$*\" in clone*" + first + ".git*) printf 'new-token\\n' > '" + tokenFile + "' ;; esac\n" +
 			"exec '" + real + "' \"$@\"\n"
-		if err := os.WriteFile(wrapper, []byte(script), 0o755); err != nil {
+		if err := testexec.WriteFile(wrapper, []byte(script), 0o755); err != nil {
 			t.Fatal(err)
 		}
 		job := survivalJobAt(t, store, h.remote, github, at(80))
