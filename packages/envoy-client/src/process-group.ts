@@ -1,9 +1,8 @@
 // The process group a command runs in, and how it ends: an envoy.json `!` command (`fileValue`,
-// ./envoy-config), a person's `!command` answered through Dispatch (pi-envoy's typed-shell),
-// AskGate's dry run (pi-envoy's askgate-core) and jj's attribution read (pi-shared's
-// jj-attribution). Each starts its command detached, in a group of its own, so only a kill of the
-// group reaches every process the command started. Both host plugins depend on this package, so
-// the one copy lives here.
+// ./envoy-config), a person's `!command` answered through Dispatch (pi-envoy's typed-shell) and
+// jj's attribution read (pi-shared's jj-attribution). Each starts its command detached, in a group
+// of its own, so only a kill of the group reaches every process the command started. Both host
+// plugins depend on this package, so the one copy lives here.
 import type { Spawn, Subprocess } from "bun";
 
 /** Kills every process of the group `pid` leads, if any is left. */

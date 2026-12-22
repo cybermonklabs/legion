@@ -38,7 +38,7 @@ func seedLiveTree(t *testing.T, pool *pgxpool.Pool) {
 		}
 		root.Phase, root.LastDispatchSeq = phase.Implementing, 1
 		for _, put := range []error{
-			records.PutIssue(ctx, tx, *root),
+			seedPut(ctx, tx, records, *root),
 			records.PutGate(ctx, tx, record.DesignGate{Issue: bootRoot, ArtifactID: "7d1e3a5c-9b2f-4c6e-8a40-3f5d7b9e1c26", LatestVersion: 1, ApprovedVersion: &approved}),
 		} {
 			if put != nil {

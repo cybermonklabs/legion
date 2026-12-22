@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // captureRequestLines sends the default logger's lines to a buffer for the test's lifetime, as
@@ -52,8 +53,9 @@ func requestTimingsOf(t *testing.T, logged *logtest.Buffer) [4]int64 {
 // so db_ms is at least 140 however fast the machine is: each of the two concurrent reads adds its
 // own time. A statement on a context that carries no line, a background one or one detached from
 // the line, counts nowhere, and a request that reads no roster has a roster_wait_ms of 0.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestARequestsLineCountsEveryStatementItRanAndTheirTime(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault).
 	database := openEmptyTestStore(t)
 	logged := captureRequestLines(t)
 	serveLogged(func(_ http.ResponseWriter, r *http.Request) {
@@ -99,7 +101,7 @@ func TestARequestsLineCountsEveryStatementItRanAndTheirTime(t *testing.T) {
 			_, err := database.Pool.Exec(ctx, `select pg_sleep(0.05)`)
 			return err
 		}
-		must("sleep 50 ms twice side by side", ReadSideBySide(ctx, sleep, sleep))
+		must("sleep 50 ms twice side by side", poolguard.ReadSideBySide(ctx, sleep, sleep))
 
 		_, err = database.Pool.Exec(context.Background(), `select 1`)
 		must("run a statement on a background context", err)
@@ -146,8 +148,9 @@ func (requestAcquires) TraceAcquireEnd(context.Context, *pgxpool.Pool, pgxpool.T
 // it does 30 ms after the request began to wait, as a tracer of the test's own, run after the
 // store's, reports; so db_wait_ms is at least 30, and the request's one statement is its db_calls.
 // The other caller's acquire, on a context that carries no line, counts nowhere.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestARequestsLineCountsItsWaitForAPooledConnection(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault).
 	const held = 30 * time.Millisecond
 	opened := openEmptyTestStore(t)
 	config := opened.Pool.Config()

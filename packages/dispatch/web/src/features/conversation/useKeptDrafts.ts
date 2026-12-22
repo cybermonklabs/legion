@@ -28,14 +28,15 @@ import {
   type ReplyTarget,
 } from "./composer-model";
 import { WRITTEN_ELSEWHERE_WORDS } from "./composer-words";
-import type { HeldSend } from "./held-sends";
+import { type HeldSend, heldText } from "./held-sends";
 import {
   type Address,
   addressWords,
+  EDIT_TRIMS_BODY,
   heldSeeds,
   movedSendNote,
   offeredBesideComment,
-  readsAs,
+  readsAsSent,
   type SentDraft,
   type SentRequest,
   sameAddress,
@@ -118,11 +119,16 @@ function writtenElsewhere(
   return `${WRITTEN_ELSEWHERE_WORDS.address.before}${addressWords(held, "for")}${WRITTEN_ELSEWHERE_WORDS.address.after}`;
 }
 
-/** Whether an edit whose draft is `draft`, written over the comment's body `base`, waits beside
- *  the comment rather than going in the field, now that the comment reads `body` (`changed`): the
- *  comment changed since the edit was written, and not to what the edit would save (`readsAs`). */
-function changedUnder(draft: SentDraft, base: string | undefined, body: string): boolean {
-  return base !== body && !readsAs(body, draft.body);
+/** Whether an edit whose text is `sent`, read by its trim rule and written over the comment's body
+ *  `base`, waits beside the comment rather than going in the field, now that the comment reads
+ *  `body` (`changed`): the comment changed since the edit was written, and not to what the edit
+ *  would save (`readsAsSent`). */
+function changedUnder(
+  sent: Pick<SentRequest, "draft" | "trimsBody">,
+  base: string | undefined,
+  body: string
+): boolean {
+  return base !== body && !readsAsSent(body, sent);
 }
 
 /** What the composer's field opens with (`mountDraft`). */
@@ -198,8 +204,8 @@ export function mountDraft({
       held.status === "refused" &&
       edit !== undefined &&
       (offeredBesideComment(held.request, held.refusal)
-        ? !readsAs(edit.body, held.draft.draft.body)
-        : changedUnder(held.draft.draft, held.request.edit?.base, edit.body))
+        ? !readsAsSent(edit.body, heldText(held))
+        : changedUnder(heldText(held), held.request.edit?.base, edit.body))
     ) {
       return { ...fresh, changed: held.draft.draft };
     }
@@ -213,7 +219,11 @@ export function mountDraft({
     };
   }
   if (kept !== undefined) {
-    if (edit !== undefined && changedUnder(kept.draft, kept.base, edit.body)) {
+    // A draft this editor kept goes, once saved, by this build's trim rule for edits.
+    if (
+      edit !== undefined &&
+      changedUnder({ draft: kept.draft, trimsBody: EDIT_TRIMS_BODY }, kept.base, edit.body)
+    ) {
       return { ...fresh, changed: kept.draft };
     }
     return {
@@ -359,13 +369,13 @@ export interface KeptDrafts {
    *  draft, and Discard drops it with that. A stopped send, which the composer's host hands it
    *  (`stoppedAside`), is offered first, then the newest draft (`keptForOtherWords`). */
   readonly offered: OfferedDraft | undefined;
-  /** Offers `draft` beside the comment's body, which the field takes (`changed`): an edit's save
-   *  Dispatch refused because another save, or an index of its blocks, changed the comment after
-   *  the editor read it (409 `PRECONDITION_FAILED`), or an edit an older build kept that the
-   *  comment does not hold, which the composer's read of the comment brings up to date, or whose
-   *  read failed or was stopped. An edit that would save what the comment reads offers nothing,
-   *  and goes back in the field. */
-  readonly offerRefused: (draft: SentDraft) => void;
+  /** Offers `held`'s draft beside the comment's body, which the field takes (`changed`): the text
+   *  of an edit whose save Dispatch refused because another save, or an index of its blocks,
+   *  changed the comment after the editor read it (409 `PRECONDITION_FAILED`), or of an edit an
+   *  older build kept that the comment does not hold, which the composer's read of the comment
+   *  brings up to date, or whose read failed or was stopped (`heldText`). A draft whose save would
+   *  save what the comment reads (`readsAsSent`) offers nothing, and goes back in the field. */
+  readonly offerRefused: (held: Pick<SentRequest, "draft" | "trimsBody">) => void;
   /** Use it here for a draft kept for another reply (`goneAway`), while `awayTakes` says
    *  `"here"`: puts it in the field, under the channel's own seed as a draft that arrives at this
    *  address takes it, and forgets it where it was kept. From here on it is the draft of the
@@ -701,7 +711,16 @@ export function useKeptDrafts({
       changed === undefined &&
       !(holdsSend && heldRefusal === undefined) &&
       body !== writtenOver &&
-      changedUnder(written, writtenOver, editBody)
+      // The reader's text is read by the trim rule of the save it goes in: a held refusal's own,
+      // else this build's for an edit (`EDIT_TRIMS_BODY`), which its next save of it goes by.
+      changedUnder(
+        {
+          draft: written,
+          trimsBody: heldRefusal === undefined ? EDIT_TRIMS_BODY : heldRefusal.request.trimsBody,
+        },
+        writtenOver,
+        editBody
+      )
     ) {
       if (heldRefusal !== undefined) keepDraft.current();
       else if (awayName !== undefined) {
@@ -885,14 +904,14 @@ export function useKeptDrafts({
     },
     keptAway,
     offered,
-    offerRefused: (draft) => {
-      if (edit === undefined || readsAs(edit.body, draft.body)) {
-        replaceDraft(draft);
+    offerRefused: (held) => {
+      if (edit === undefined || readsAsSent(edit.body, held)) {
+        replaceDraft(held.draft);
         return;
       }
       // The refused send keeps the edit, as it keeps any refusal's draft, and the field shows the
       // comment as the page has it until its read of the comment brings the newer body.
-      setChanged(draft);
+      setChanged(held.draft);
       replaceDraft({ body: edit.body });
     },
     takeAway: (away) => {

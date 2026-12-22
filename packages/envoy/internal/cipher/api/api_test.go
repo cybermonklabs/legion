@@ -145,7 +145,11 @@ func newProfiledTestServer(t *testing.T, file string, adjust func(*api.Deps), pr
 // newTestServerOf is newProfiledTestServer on clk: the clock the answer recorder reads each
 // request's arrival on (answer.MiddlewareOn) and the server counts a held read's wait on
 // (api.Deps.Clock), nil for clock.Real(). A test of the hold hands it a clocktest.Fake
-// (newHoldServer). providerOptions configure its OAuth provider, as newProfiledTestServer's do.
+// (newHoldServer). The policy and the request machine keep the real clock, so the 600-second
+// fence (requests.PolicyAgeLimit) reads the policy's validation on the clock its loads stamp it
+// with, and the policy's reload ticker is no timer of clk's, whose armed timers a hold or a
+// route-bound test reads as the server's own. providerOptions configure its OAuth provider, as
+// newProfiledTestServer's do.
 func newTestServerOf(t *testing.T, file string, clk clock.Clock, adjust func(*api.Deps), providerOptions ...ciphertest.ProviderOption) *testServer {
 	t.Helper()
 	st := storetest.Open(t)
@@ -155,12 +159,11 @@ func newTestServerOf(t *testing.T, file string, clk clock.Clock, adjust func(*ap
 		policytest.Secret("WORKER_TOKEN", policy.OwnerShared, policy.TierAgent, "worker-v1"),
 		policytest.Secret("SHARED_KEY", policy.OwnerShared, policy.TierHuman, "shared-v1"),
 	)
-	var cur *policy.Current
-	if file == "" {
-		cur = policytest.Current(t, local)
-	} else {
-		cur = policytest.ProfiledCurrent(t, local, file)
+	loader := policytest.Loader(local)
+	if file != "" {
+		loader.Profiles = policytest.Profiles(t, file)
 	}
+	cur := policytest.Bound(t, loader, st, nil)
 
 	mux := http.NewServeMux()
 	// Behind the answer recorder (answer.Middleware), which cmd/cipherd wraps the mux in, inside
@@ -186,8 +189,11 @@ func newTestServerOf(t *testing.T, file string, clk clock.Clock, adjust func(*ap
 	// outside it is a pod no login here launches (POD_NOT_LAUNCHED).
 	servicesByAccount := map[string]string{workerAccount: "legion-daemon", otherAccount: "legion-daemon"}
 	subjects := identities(t)
-	enr := &enroll.Service{Store: st, Lease: time.Hour, Pod: pods.PodVerifier([]string{podAudience}), Issuers: []oidc.NamedIssuer{{URL: issuer.URL()}},
-		ServiceLogins: serviceLogins, ServicesByAccount: servicesByAccount, Subjects: subjects, Policy: subjects.Policy()}
+	enr, err := enroll.New(&enroll.Service{Store: st, Lease: time.Hour, Pod: pods.PodVerifier([]string{podAudience}), Issuers: []oidc.NamedIssuer{{URL: issuer.URL()}},
+		ServiceLogins: serviceLogins, ServicesByAccount: servicesByAccount, Subjects: subjects, Policy: subjects.Policy()}, requests.PendingEnder{})
+	if err != nil {
+		t.Fatalf("enroll.New: %v", err)
+	}
 	enr.Chain = enroll.NewChainVerifier(st, srv.URL, time.Minute)
 	// Wired as cmd/cipherd/main.go wires the enrollment route, so the route refuses a name another
 	// principal holds, unless a test pairs that principal's account with the enrolling pod's
@@ -218,11 +224,14 @@ func newTestServerOf(t *testing.T, file string, clk clock.Clock, adjust func(*ap
 	}
 	reqMachine.Chain = requests.NewChainVerifier(st, srv.URL, time.Minute, reqMachine.Policy)
 	provider := ciphertest.NewOAuthProvider(t, st, issuer, providerOptions...)
-	mach := &machine.Service{
+	mach, err := machine.New(machine.Service{
 		Store: st, Enroll: enr, Policy: cur,
 		Audience: srv.URL, Skew: time.Minute, PendingTTL: 15 * time.Minute, CredentialLifetime: 7 * 24 * time.Hour,
 		OAuth: provider, Replay: enr.Replay,
 		ApprovalsWithoutGeneration: machine.NewApprovalsWithoutGeneration(registry),
+	}, requests.RecordWriter{})
+	if err != nil {
+		t.Fatalf("machine.New: %v", err)
 	}
 
 	deps := api.Deps{
@@ -1182,6 +1191,55 @@ func TestCreateRequestForASecretWaitingForItsValueIs400PendingValue(t *testing.T
 	}
 }
 
+func TestAnAutomaticGrantReturnedNearExpiryStillReleases(t *testing.T) {
+	t.Parallel()
+	ts := newTestServer(t)
+	enrollmentID, key := ts.newSessionEnrollment(t, "session-"+t.Name(), testApprover)
+	ask := func(lifetime int) string {
+		t.Helper()
+		compact := signAgentSecretRequestFor(t, key, ts.URL, "read the worker token", lifetime, "WORKER_TOKEN")
+		status, body := ts.session(t, key, enrollmentID, http.MethodPost, "/v1/requests", map[string]any{"request": compact})
+		answer := decode[wireCreateRequestResponse](t, body)
+		if (status != http.StatusOK && status != http.StatusCreated) || answer.State != "granted" || answer.GrantID == nil {
+			t.Fatalf("POST /v1/requests = %d %s; want a granted request", status, body)
+		}
+		return *answer.GrantID
+	}
+	read := func(id string) (int, []byte) {
+		return ts.session(t, key, enrollmentID, http.MethodPost, "/v1/grants/"+id+"/values", nil)
+	}
+	setExpiry := func(id, remaining string) {
+		t.Helper()
+		if _, err := ts.Store.Pool.Exec(t.Context(), `update grants set expires_at=clock_timestamp()+$2::interval where id=$1`, id, remaining); err != nil {
+			t.Fatalf("move grant's expiry: %v", err)
+		}
+	}
+	first := ask(60)
+	if got := ask(60); got != first {
+		t.Fatalf("new request with a fresh grant = %s; want reuse of %s", got, first)
+	}
+	setExpiry(first, "5 seconds")
+	if status, body := read(first); status != http.StatusOK {
+		t.Fatalf("read the old grant before expiry = %d %s; want 200", status, body)
+	}
+
+	got := ask(60)
+	setExpiry(first, "-1 second") // The first grant crosses its expiry between the two requests.
+	if status, body := read(got); status != http.StatusOK {
+		t.Fatalf("read the returned grant = %d %s; want 200 after the original grant expires", status, body)
+	} else if values := decode[struct{ Values map[string]string }](t, body).Values; values["WORKER_TOKEN"] != "worker-v1" {
+		t.Fatal("the returned grant did not release WORKER_TOKEN")
+	}
+	if status, body := read(first); status != http.StatusForbidden || decode[wireError](t, body).Code != "GRANT_NOT_LIVE" {
+		t.Fatalf("read the expired original grant = %d %s; want 403 GRANT_NOT_LIVE", status, body)
+	}
+
+	short := ask(10)
+	if got := ask(10); got != short {
+		t.Fatalf("new request with a fresh 10-second grant = %s; want reuse of %s", got, short)
+	}
+}
+
 func TestCreateRequestWithMaxGrantNeedsLifetime(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -1209,8 +1267,9 @@ func TestCreateRequestWithMaxGrantNeedsLifetime(t *testing.T) {
 // its person what to fix, rather than an opaque 500; and the broker logs it at ERROR for its
 // operator, naming the secret and the error's class, never the stored value: the refresh token
 // it holds, a canary no JSON or log quoting changes, is in neither.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
 func TestAFailedMintIs502MintFailed(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
 	logged := policytest.CaptureLog(t)
 	ts := newTestServerWith(t, func(d *api.Deps) {
 		d.Machine.Minters = map[string]requests.Minter{

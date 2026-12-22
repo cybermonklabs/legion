@@ -28,6 +28,7 @@ import {
   isRetryableQueryError,
   isSearchTimeout,
 } from "./client";
+import { firstAttemptFunction } from "./first-attempt-function";
 import type { DispatchEvent } from "./types";
 
 /** The wait before a failed read's retry when the server asked for none. */
@@ -215,11 +216,12 @@ export class DispatchQueryClient extends QueryClient {
   /** TanStack's defaults, with the query's function wrapped so that each call of it tells
    *  `onAttempt`'s listeners first, and then waits while a write holds the query's reads
    *  (`holdBackReads`); the wrapper hands the function its context and returns what the function
-   *  returns, and a listener that throws fails no read. `skipToken`, an absent function and a
-   *  wrapped one are left as they are. Each observer's render passes a function of its own, so a
-   *  wrapper is made for each call rather than kept. The query's `refetchOnWindowFocus`,
-   *  `refetchOnReconnect` and `refetchInterval` answer `false` for a search that ran past its
-   *  bound (`heldAfterSearchTimeout`). */
+   *  returns, and a listener that throws fails no read. Each attempt runs the function
+   *  `firstAttemptFunction` gives it. `skipToken`, an absent function and a wrapped one are left as
+   *  they are. Each observer's render passes a function of its own, so a wrapper is made for each
+   *  call rather than kept. The query's `refetchOnWindowFocus`, `refetchOnReconnect` and
+   *  `refetchInterval` answer `false` for a search that ran past its bound
+   *  (`heldAfterSearchTimeout`). */
   override defaultQueryOptions<
     TQueryFnData = unknown,
     TError = DefaultError,
@@ -256,9 +258,10 @@ export class DispatchQueryClient extends QueryClient {
           });
         }
       }
+      const run = firstAttemptFunction(this.getQueryCache().get(queryHash), queryFn);
       const holds = readHolds.get(this);
-      if (holds === undefined || !holdsRead(holds, context.queryKey)) return queryFn(context);
-      return holdEnded(holds, context).then(() => queryFn(context));
+      if (holds === undefined || !holdsRead(holds, context.queryKey)) return run(context);
+      return holdEnded(holds, context).then(() => run(context));
     };
     this.#told.add(telling);
     // A fresh object is the parent's own copy, which no caller holds yet.

@@ -125,6 +125,12 @@ artifact.digest has no pair here: no Dispatch at the head writes it. Its row bui
 in Go from packages/contracts/fixtures/hash-gate/artifact-digest.json through hashGateEvent
 (hash_gate_test.go), and serves that event as both the envelope and the feed's answer; that row is
 no capture.
+check.state_changed has no pair here either: no Dispatch of this source writes it. Its row builds
+the whole event in Go from the check form of
+packages/contracts/fixtures/dispatch-events/check-state-changed.json through checkStateEvent
+(decode_check_state_test.go), in an Envoy envelope of the digest's shape (checkStatePair,
+dispatch_readback_rig_test.go), and serves that event as both the envelope and the feed's answer;
+that row is no capture either.
 
 The key each divergent stored row changes: the stored event is the captured feed answer with its
 `seq` changed and with this one key changed, which decodes to one more field of the fact:
@@ -133,6 +139,7 @@ The key each divergent stored row changes: the stored event is the captured feed
   artifact.changes_requested                   payload.reason         DispatchArtifact.Reason
   artifact.version                             payload.version.number DispatchArtifact.Version
   artifact.digest (Go-built)                   payload.version        DispatchArtifact.Version
+  check.state_changed (Go-built)               payload.head           DispatchCheckState.Head
   ask.opened                                   payload.author         DispatchAskOpened.AuthorSession
   ask.opened, ask.answered, ask.resolved restored
                                                payload.id             DispatchAskRestored.Ask
@@ -195,12 +202,16 @@ legion_test w1capture_<run>_<epoch>), each NATS server one of the capture's own
               DISPATCH_APP_CLIENT_ID=Iv1.scratch
               DISPATCH_APP_PEM_B64=<the base64 of a PEM RSA key made for the run (openssl genrsa
                 -traditional 2048), kept under $CAP and never written down>
-            No Dispatch with no App key writes issue.pull_request_attribution_changed: its one
-            writer is a head row's change of issue (delivery/pull_request_heads.go,
-            UpsertPullRequestHead), and each writer of a head row reads GitHub: the `pull_request`
-            envelope's intake, idle with no App key (delivery/intakes.go, startIntakes), the
-            reconcile's read of a pull request, and the read-through a recorded result makes for its
-            commit (api/results.go, readThroughPullRequests), the one write 83 makes.
+            No Dispatch with no App key wrote issue.pull_request_attribution_changed at this
+            capture: its one writer then was a head row's change of issue
+            (delivery/pull_request_heads.go, UpsertPullRequestHead), and each writer of a head row
+            reads GitHub: the `pull_request` envelope's intake, idle with no App key
+            (delivery/intakes.go, startIntakes), the reconcile's read of a pull request, and the
+            read-through a recorded result makes for its commit (api/results.go,
+            readThroughPullRequests), the one write 83 makes. A later release added a second
+            writer, the reconcile's walk of the stored merged pull requests
+            (delivery/stored_attribution.go, AttributePullRequests), which reads no GitHub but moves
+            only pull requests whose attribution inputs a read of GitHub stored.
 
 The subscriber, started on each NATS server before the run's first write, kept each message's raw
 body, one envelope a line:

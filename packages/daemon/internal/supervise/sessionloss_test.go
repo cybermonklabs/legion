@@ -21,6 +21,7 @@ import (
 // workflow, and builds that spawn for a claim that knows its session was lost, so the new agent is
 // told in its own prompt.
 func TestAResumeOfAMissingSessionStartsFreshUnchargedAndReportsTheLoss(t *testing.T) {
+	t.Parallel()
 	h := newBareHarness(t)
 	var reported []Claim
 	var details []string
@@ -60,6 +61,7 @@ func TestAResumeOfAMissingSessionStartsFreshUnchargedAndReportsTheLoss(t *testin
 // keeps its session, nothing is charged, the same session is started again a minute later, and the
 // issue and the controller are told at once and then hourly rather than every minute.
 func TestAStartTheSessionStoreCannotAnswerWaitsAndIsReportedHourly(t *testing.T) {
+	t.Parallel()
 	h := newBareHarness(t)
 	var faults []string
 	h.deps.SessionStoreFault = func(_ Claim, detail string) { faults = append(faults, detail) }
@@ -113,6 +115,7 @@ func TestAStartTheSessionStoreCannotAnswerWaitsAndIsReportedHourly(t *testing.T)
 // A suspension of a claim whose start is still running stops that start and suspends the claim,
 // rather than waiting out a launch that can take minutes; the stopped start is charged nothing.
 func TestASuspendOfAStartingWorkerStopsTheStartAndChargesNothing(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateIdle)
 	started, cut := make(chan struct{}), make(chan error, 1)

@@ -8,11 +8,11 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// step_starts holds one row for each place of a task where a step runs, which the record's id is
-// built from (workflow's StepID): a step at its place from 1, a retro or a merge at 0, which no
-// plan names, and a count that starts at 0 and only rises. The table refuses any other row itself,
-// as the outbox refuses a kind it does not name, so no caller can write a place no step has; the
-// places today's phases run at are taken.
+// step_starts holds one row for each run of a place of a task where a step runs, which the
+// record's id is built from (workflow's StepID): a step at its place from 1, a retro or a merge at
+// 0, which no plan names, a count that starts at 0 and only rises, and the claim that runs it. The
+// table refuses any other row itself, as the outbox refuses a kind it does not name, so no caller
+// can write a place no step has, or a run of no claim; the places today's phases run at are taken.
 func TestStepStartsRefusesAPlaceNoStepHas(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -21,8 +21,8 @@ func TestStepStartsRefusesAPlaceNoStepHas(t *testing.T) {
 		t.Fatalf("migrate: %v", err)
 	}
 	insert := func(task, kind string, place, starts int) error {
-		_, err := store.Pool().Exec(ctx, `insert into step_starts (issue, task, kind, place, starts, agent, run)
-			values ('LEGION-208', $1, $2, $3, $4, '', 'ended')`, task, kind, place, starts)
+		_, err := store.Pool().Exec(ctx, `insert into step_starts (issue, generation, task, kind, place, starts, claim, run, entry, branch, role)
+			values ('LEGION-208', 1, $1, $2, $3, $4, 'legion-legion-legion-208-implementer', 'ended', 0, 'legion/LEGION-208', 'implementer')`, task, kind, place, starts)
 		return err
 	}
 	for _, taken := range []struct {
@@ -49,5 +49,9 @@ func TestStepStartsRefusesAPlaceNoStepHas(t *testing.T) {
 		if err := insert(refused.task, refused.kind, refused.place, refused.starts); !errors.As(err, &pgErr) || pgErr.Code != "23514" {
 			t.Errorf("a row of %s = %v; want the table's check to refuse it (23514)", refused.name, err)
 		}
+	}
+	if _, err := store.Pool().Exec(ctx, `insert into step_starts (issue, generation, task, kind, place, starts, claim, run, entry, branch, role)
+		values ('LEGION-208', 1, 'default', 'step', 2, 1, '', 'ended', 0, 'legion/LEGION-208', 'implementer')`); !refusedBy(err, "23514", "step_starts_claim_check") {
+		t.Errorf("a run of no claim = %v; want step_starts_claim_check to refuse it (23514)", err)
 	}
 }

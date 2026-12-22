@@ -28,6 +28,7 @@ import { referenceTriggerProps } from "./reference-trigger";
 import type { DispatchReferenceRoute } from "./routes";
 import { parseNodeReference, referenceHref } from "./routes";
 import { Timestamp } from "./Timestamp";
+import { EMPTY_CUT } from "./task-comments";
 import { type TextSource, textSourceKind, textSourceOf } from "./text-references";
 
 /** Every node kind a read of the graph answers, which `GraphNode.kind` names, each with the
@@ -326,7 +327,10 @@ function Excerpt({
   source: TextSource | undefined;
   text: string;
   tokens: { readonly excerpt: string; readonly link: string };
-  /** The server's reading of the head as it cut it, so the page parses none of it. */
+  /** The server's reading of the head as it cut it, so the page parses none of it. The head is a
+   *  cut of its text, so each mount draws it with the cut's scope: the server reads the tree with
+   *  the task form's comment already left out where it can tell, and names none to hide, so the
+   *  page hides none of its own (`EMPTY_CUT`). */
   tree: DisplayTree | undefined;
   /** Whether the excerpt is drawn whole, as the new page's Details draws each one (`page`): with
    *  no clamp and no Show more, a long word broken where it must be rather than run past its row.
@@ -344,6 +348,7 @@ function Excerpt({
           markdown={text}
           source={source}
           surface="referenced-by-excerpt"
+          taskComments={EMPTY_CUT}
           tree={tree}
           wholeText={wholeText}
         />
@@ -372,6 +377,7 @@ function Excerpt({
               markdown={text}
               source={source}
               surface="referenced-by-excerpt"
+              taskComments={EMPTY_CUT}
               tree={tree}
               wholeText={wholeText}
             />
@@ -382,6 +388,7 @@ function Excerpt({
               markdown={text}
               source={source}
               surface="referenced-by-excerpt"
+              taskComments={EMPTY_CUT}
               tree={tree}
               wholeText={wholeText}
             />

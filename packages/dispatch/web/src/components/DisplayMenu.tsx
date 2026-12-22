@@ -217,9 +217,7 @@ export function DisplayMenu({
         sections.map((section) => (
           <fieldset className="py-1" key={section.id}>
             {section.label === undefined ? null : (
-              <legend
-                className={`px-2 pb-1 text-xs font-semibold tracking-wide uppercase ${textMutedOnCanvas}`}
-              >
+              <legend className={`px-2 pb-1 text-xs font-semibold ${textMutedOnCanvas}`}>
                 {section.label}
               </legend>
             )}

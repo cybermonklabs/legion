@@ -17,7 +17,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -118,7 +117,7 @@ func newCopiesRig(t *testing.T) *copiesRig {
 	}
 	t.Cleanup(client.Close)
 	sessionClock := &stateClock{}
-	consumers := newSessionConsumerRigOn(t, client, url, session.WithSessionTTL(2*session.GoneHorizon), session.WithSessionClock(sessionClock.Now))
+	consumers := newSessionConsumerRigAt(t, client, url, sessionClock.Now, session.WithSessionTTL(2*session.GoneHorizon))
 	listenerClock := &copiesClock{}
 	// The routes read the deps they were built over at each request, so the clocks and the
 	// publish route's confirmation record set here are the ones they use. Their bounds hold on a
@@ -474,35 +473,6 @@ func copiesRequireNone(t *testing.T, received copiesReceived, who string, eventI
 	}
 }
 
-// copiesHeldForward is the role lane's handler over a copy of the listener's delivery
-// configuration whose forward of one event waits, once its publish has started (forwardRole),
-// until the row releases it: a forward that resolved the role's holder and that the stream stores
-// later.
-type copiesHeldForward struct {
-	deliver natsgo.MsgHandler
-	started chan struct{}
-	release func()
-}
-
-func (rig *copiesRig) holdRoleLaneForward(t *testing.T, eventID string) copiesHeldForward {
-	t.Helper()
-	cfg := *rig.deps.delivery
-	forward := cfg.forwardRole
-	started, released := make(chan struct{}), make(chan struct{})
-	var start, release sync.Once
-	cfg.forwardRole = func(subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
-		if item.EventID == eventID {
-			start.Do(func() { close(started) })
-			<-released
-		}
-		return forward(subject, item, msgID, timeout, keep)
-	}
-	cfg = wireTestRoleForwarder(t, cfg)
-	releaseForward := func() { release.Do(func() { close(released) }) }
-	t.Cleanup(releaseForward)
-	return copiesHeldForward{deliver: coreNATSDeliveryHandler(cfg), started: started, release: releaseForward}
-}
-
 // A holder of role R crashes inside its live window, and a different session B takes R. Each
 // role message of R stored for the holder that its consumer had not acknowledged reaches B at
 // least once, counted by event id over a watch that outlasts the claim's handover; B receives no
@@ -536,55 +506,6 @@ func TestADifferentSessionThatTakesARoleReceivesTheUnreadRoleMessages(t *testing
 	t.Run("2 a soft claim by a different session after the holder's renewal lapsed", func(t *testing.T) {
 		t.Parallel()
 		copiesUnreadRoleMessagesRow(t, true)
-	})
-
-	t.Run("3 a forward that resolved the previous holder before the claim moved and was stored after the claim's pass", func(t *testing.T) {
-		t.Parallel()
-		rig := newCopiesRig(t)
-		passWrote := make(chan struct{}, 1)
-		setTakeoverFaults(t, rig.harness.config, takeoverFaultSet{
-			relayCopy: copiesRelayCopyHeld(copiesRole),
-			beforeRecordWrite: func(role, previous string, _ uint64, _ bool) {
-				if role == copiesRole && previous == copiesHolder {
-					copiesSignal(passWrote)
-				}
-			},
-		})
-		holder := rig.startHolder(t, copiesHolder)
-		rig.claim(t, copiesHolder, copiesRole, false)
-		rig.crash(t, copiesHolder, holder)
-
-		// The role lane resolves the holder, which is live, and starts its forward; the forward
-		// waits there until the claim's pass and its handover have ended.
-		late := listenerTestEnvelope(contracts.RoleTopicPrefix+copiesRole, "copies-late-"+id.New())
-		lane := rig.holdRoleLaneForward(t, late.EventID)
-		lane.deliver(&natsgo.Msg{Data: marshalListenerEnvelope(t, late)})
-		testwait.Receive(t, fmt.Sprintf("the role lane to start its forward of %s to %s", late.EventID, copiesHolder), lane.started)
-
-		taker := rig.startTaker(t, copiesTaker)
-		rig.claim(t, copiesTaker, copiesRole, false)
-		testwait.Receive(t, fmt.Sprintf("a takeover pass of %s from %s to write its record once the claim landed", copiesRole, copiesHolder), passWrote)
-		rig.awaitHandoverIdle(t, copiesRole)
-		lane.release()
-		agent := contracts.LegacyAgentSubject(copiesHolder)
-		testwait.Eventually(t, fmt.Sprintf("the stream to hold the forward of %s on %s once the role lane went on", late.EventID, agent), func() bool {
-			_, ok := copiesStoredEvent(rig.stored(t, agent), late.EventID)
-			return ok
-		})
-		// The new holder has received everything the claim's handover sent it once a message to
-		// itself, stored after that handover ended, has arrived (throughHandover).
-		before := copiesReceived{}
-		rig.throughHandover(t, taker, copiesTaker, copiesRole, before)
-		if before[late.EventID] != 0 {
-			t.Fatalf("%s received %s before the sweep's next pass ran, %v: the row's order did not hold", copiesTaker, late.EventID, before)
-		}
-
-		rig.sweepPass()
-		received := rig.watch(t, taker, copiesTaker, copiesRole, late.EventID)
-
-		t.Run("case: it reaches the new holder by the sweep's next pass", func(t *testing.T) {
-			copiesRequireEach(t, received, copiesTaker, late.EventID)
-		})
 	})
 
 	t.Run("4 more than roleKeepScanMax messages to the session with role messages of the role behind them", func(t *testing.T) {

@@ -7,6 +7,7 @@ import (
 	"iter"
 	"maps"
 	"slices"
+	"strings"
 	"sync/atomic"
 )
 
@@ -298,12 +299,46 @@ func WaitingTypes() []string {
 	return active.Load().waitingOrder
 }
 
+// waitingOpenerMark is the part of a typed block's opening line that names its type: the last
+// colon of the fence, the type's name and the opening brace of its attributes. The colon keeps a
+// name from matching the end of another name.
+func waitingOpenerMark(typeName string) string { return ":" + typeName + "{" }
+
+// HoldsWaitingOpener reports whether markdown might hold the opening line of a block of a type
+// that waits on a person (WaitingTypes). A match elsewhere, such as in a code block or a sentence,
+// counts too: a caller that must know reads the markdown through the parser.
+func HoldsWaitingOpener(markdown string) bool {
+	return slices.ContainsFunc(WaitingTypes(), func(name string) bool {
+		return strings.Contains(markdown, waitingOpenerMark(name))
+	})
+}
+
+// WaitingOpeners is how the opening line of a block that holds id, of each type that waits on a
+// person (WaitingTypes, in manifest order), starts from the fence's last colon: the type's mark
+// (waitingOpenerMark), the id as the markdown writes it (TypedBlockIDAttribute), then a space
+// before another attribute or the closing brace. The last character keeps a longer id from
+// matching. As in HoldsWaitingOpener, a match outside an opening line counts too.
+func WaitingOpeners(id string) []string {
+	written := TypedBlockIDAttribute(id)
+	waiting := WaitingTypes()
+	openers := make([]string, 0, 2*len(waiting))
+	for _, typeName := range waiting {
+		opener := waitingOpenerMark(typeName) + written
+		openers = append(openers, opener+" ", opener+"}")
+	}
+	return openers
+}
+
 // EmbeddedWaitingTypes returns the waiting types this build's migrations will flag on
 // a store that has not yet recorded which types wait on a person's answer.
 // Callers must not modify the returned slice.
 func EmbeddedWaitingTypes() []string {
 	return embedded.waitingOrder
 }
+
+// readingType is the typed block that holds a reading of a decision, which stands in a decision
+// block and in a block that waits on a person.
+const readingType = "reading"
 
 func compileManifest(raw []byte) (*compiledManifest, error) {
 	var value BlockSchema
@@ -439,6 +474,15 @@ func compileManifest(raw []byte) (*compiledManifest, error) {
 			compiled.markdownServerAttributes[typ.Name] = markdownServer
 		}
 	}
+	// Checked once every type is read, since reading and a waiting type come in either order. A
+	// manifest that declares no reading has no place to write one, and so nothing to refuse.
+	if _, declared := compiled.types[readingType]; declared {
+		for _, name := range compiled.waitingOrder {
+			if !compiled.admitted[name][readingType] {
+				return nil, fmt.Errorf("invalid: waiting type %q must be a parent of %q, since a reading stands in a block that waits on a person", name, readingType)
+			}
+		}
+	}
 	compiled.linkKinds = slices.Sorted(maps.Keys(linkKinds))
 	if len(compiled.nodes) == 0 {
 		return nil, fmt.Errorf("invalid: must declare its nodes")
@@ -553,6 +597,20 @@ func SchemaVersion() int {
 	return active.Load().schema.Version
 }
 
+// AdmitDeclared admits a stored document version by the schema version it declares, before any
+// parse of its text: nil for a declaration of 0, which a version written before the record makes
+// and which leaves the version to its parse, and for one this build reads, at most SchemaVersion.
+// A declaration above it is a version a newer build wrote while two builds serve one database, and
+// its error is a schema refusal of an element this build does not know (ErrSchema and
+// ErrUnknownElement), naming both versions, so a reader answers it as it answers such an element.
+func AdmitDeclared(declared int) error {
+	if reads := SchemaVersion(); declared > reads {
+		return fmt.Errorf("%w: %w: the version declares schema version %d, and this build reads schema version %d and below",
+			ErrSchema, ErrUnknownElement, declared, reads)
+	}
+	return nil
+}
+
 // SchemaCreatable returns R, the highest since among the elements this build may create: a build
 // whose SchemaVersion is R or more reads everything this build writes.
 func SchemaCreatable() int {
@@ -561,6 +619,22 @@ func SchemaCreatable() int {
 
 func creatable(element Element) bool {
 	return !active.Load().uncreatable[element]
+}
+
+// createsElement reports whether this build may write element now: one its manifest creates, or
+// one it stages while this test process creates what it stages (CreateStagedForTest).
+func createsElement(element Element) bool {
+	return creatable(element) || createStaged.Load()
+}
+
+// bridgesMinutes reports whether this build writes element, a `minutes` attribute of a typed block
+// it reads but cannot create yet (createsElement), as the version-16 build that stored the `m`
+// form writes it: a write reads its value in that build's grammar (parseUncreatedMinutesAttribute)
+// and sets, changes and gives a document a first value with none of the creating build's checks
+// (refuseSetMinutes, refuseUncreatableIn), and the writer writes the value as its count followed by
+// one `m` (encodeTypedAttribute), the one form that build reads.
+func bridgesMinutes(element Element) bool {
+	return active.Load().minutesAttribute(element) && !createsElement(element)
 }
 
 // DocumentSince returns D, the highest since among the declared elements doc holds: a client
@@ -642,17 +716,41 @@ func unknownBeside(doc *Node, err error) error {
 	return unknownElement(fmt.Errorf("%w: %s, in a tree also refused as %v", ErrSchema, unknown, err), unknown.unknownName())
 }
 
-// refuseUncreatable is the refusal of a write that makes nodes holding an element this build reads
-// but may not create yet (creatable_since above SchemaVersion), naming the first one in document
-// order, or nil. The validation of every tree a write produces runs it: markdown parsed for a
-// write, Update, and the transforms that add content (Splice, InsertTableRows, RetypeBlock,
-// SetBlockAttributes, SetBlockBody). A transform that only deletes or moves blocks adds no
-// element, and reading a stored tree or stored markdown never refuses one. held is the document
-// the write starts from, nil for a write that starts from nothing: an element held already holds
-// is not created by the write, which keeps what a newer build wrote and edits beside it. held is
-// called only when nodes hold such an element. A test process told to (CreateStagedForTest)
-// refuses none.
+// refuseUncreatable is the refusal of a write that makes nodes, the whole document it stores,
+// holding an element this build reads but may not create yet (creatable_since above
+// SchemaVersion), naming the first one in document order, or nil. It and refuseUncreatableFragment
+// run in the validation of every tree a write produces: markdown parsed for a write, Update, and
+// the transforms that add content (Splice, InsertTableRows, RetypeBlock, SetBlockAttributes,
+// SetBlockBody, InsertInto). A transform that only deletes or moves blocks adds no element, and
+// reading a stored tree or stored markdown never refuses one. held is the document the write
+// starts from, nil for a write that starts from nothing: an element held already holds is not
+// created by the write, which keeps what a newer build wrote and edits beside it. A `minutes`
+// attribute this build reads but cannot create yet is no such element: a write sets and changes it
+// as the version-16 build that stored its `m` form does, and every rendering writes it in that form
+// (refuseSetMinutes). A `minutes` value is judged first, on the block it stands on
+// (refuseSetMinutes): where this build creates the attribute, one the block may keep (heldMinutes)
+// is kept, and any other outside the bound is refused. That judgement runs in a test process told
+// to create what the manifest stages (CreateStagedForTest), which refuses no other element. held is
+// called only when nodes hold an element or a value to compare; the one that reads a document
+// (heldInFragment) reads it once.
 func refuseUncreatable(nodes []*Node, held func() *Node) error {
+	return refuseUncreatableIn(nodes, held, true)
+}
+
+// refuseUncreatableFragment is refuseUncreatable of nodes, a fragment a write puts into held's
+// document beside the blocks it keeps: markdown parsed to be written into a document
+// (ParseFragmentHolding, ParseFragmentInto, ParseInline), Splice's `with`, InsertInto's blocks
+// and InsertTableRows' rows. Its blocks have no place in held's order (heldMinutes).
+func refuseUncreatableFragment(nodes []*Node, held func() *Node) error {
+	return refuseUncreatableIn(nodes, held, false)
+}
+
+// refuseUncreatableIn is refuseUncreatable of nodes, the whole document a write stores where whole
+// is true, and refuseUncreatableFragment otherwise.
+func refuseUncreatableIn(nodes []*Node, held func() *Node, whole bool) error {
+	if err := refuseSetMinutes(nodes, held, whole); err != nil {
+		return err
+	}
 	manifest := active.Load()
 	if len(manifest.uncreatable) == 0 || createStaged.Load() {
 		return nil
@@ -660,7 +758,9 @@ func refuseUncreatable(nodes []*Node, held func() *Node) error {
 	var made []Element
 	seen := make(map[Element]bool)
 	manifest.eachElement(nodes, func(element Element) bool {
-		if manifest.uncreatable[element] && !seen[element] {
+		// A `minutes` attribute this build cannot create is one it bridges (bridgesMinutes), read
+		// off the snapshot loaded above.
+		if manifest.uncreatable[element] && !seen[element] && !manifest.minutesAttribute(element) {
 			seen[element] = true
 			made = append(made, element)
 		}
@@ -682,8 +782,21 @@ func refuseUncreatable(nodes []*Node, held func() *Node) error {
 	}
 	for _, element := range made {
 		if !present[element] {
-			return fmt.Errorf("%w: this Dispatch build reads %s but cannot write it yet. Remove it from your markdown, or write it again after the next release", ErrSchema, element)
+			return uncreatableRefusal(element)
 		}
 	}
 	return nil
+}
+
+// uncreatableRefusal is the refusal of a write that makes element, one this build reads but may not
+// create yet.
+func uncreatableRefusal(element Element) error {
+	return fmt.Errorf("%w: this Dispatch build reads %s but cannot write it yet. Remove it from your markdown, or write it again after the next release", ErrSchema, element)
+}
+
+// minutesAttribute reports whether element is an attribute of a typed block whose kind is
+// `minutes` (bridgesMinutes).
+func (m *compiledManifest) minutesAttribute(element Element) bool {
+	typ, typed := m.types[element.Block]
+	return element.Kind == AttributeElement && typed && typ.Attributes.Get(element.Name).Kind == BlockAttributeMinutes
 }

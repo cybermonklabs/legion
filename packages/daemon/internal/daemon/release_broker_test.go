@@ -3,8 +3,8 @@
 // the real secrets broker (packages/envoy's ciphertest rig, which holds POST
 // /v1/oauth/exchange/pod-sessions/release) through a proxy, with the daemon's store on the test
 // database and the operator's route wired as the daemon wires it. Each test skips without
-// BROKER_TEST_DATABASE_URL (the rig's own skip), except on GitHub Actions, where the daemon's test
-// job sets it and a skip would hide that it stopped (newBrokerRig).
+// BROKER_TEST_DATABASE_URL (the rig's own skip), except on GitHub Actions, where the target's own
+// Postgres service sets it and a skip would hide that it stopped (newBrokerRig).
 package daemon
 
 import (
@@ -64,13 +64,13 @@ const (
 )
 
 // newBrokerRig is ciphertest.NewRig with options, failing rather than skipping on GitHub Actions
-// when BROKER_TEST_DATABASE_URL is unset: the daemon-go-race-legs job of
-// .github/workflows/ci-job-daemon-go.yaml, whose race legs run internal/daemon, names its Postgres
-// service there, and a silent skip would let these tests stop running unnoticed.
+// when BROKER_TEST_DATABASE_URL is unset: each Bazel target that runs internal/daemon's tests starts
+// a Postgres of its own (services = ["postgres"]), which sets it, and a silent skip would let these
+// tests stop running unnoticed.
 func newBrokerRig(t *testing.T, options ...ciphertest.Option) *ciphertest.Rig {
 	t.Helper()
 	if os.Getenv("BROKER_TEST_DATABASE_URL") == "" && os.Getenv("GITHUB_ACTIONS") == "true" {
-		t.Fatal("BROKER_TEST_DATABASE_URL is unset on GitHub Actions: the daemon-go-race-legs job of .github/workflows/ci-job-daemon-go.yaml names its Postgres service")
+		t.Fatal("BROKER_TEST_DATABASE_URL is unset on GitHub Actions: the target's postgres service (services = [\"postgres\"] in its BUILD.bazel) sets it")
 	}
 	return ciphertest.NewRig(t, options...)
 }
@@ -222,7 +222,7 @@ func newReleaseRig(t *testing.T, exchange bool) *releaseRig {
 
 	logs, clock := &syncBuffer{}, &sleepClock{}
 	rt, conns := fake.NewRuntime(), fake.NewConns()
-	sup := newSupervisor(ctx, st, "legion", t.TempDir(), quietLogger())
+	sup := newSupervisor(ctx, st, "legion", "LEGION", t.TempDir(), quietLogger())
 	sup.deps = supervise.Deps{
 		Runtime: rt, Conns: conns, Store: st, Specs: outboxSpecs{}, Clock: clock, Log: slog.New(slog.NewTextHandler(logs, nil)),
 		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
@@ -237,7 +237,7 @@ func newReleaseRig(t *testing.T, exchange bool) *releaseRig {
 		Runtime: runtime.RuntimeSandbox, Claim: token, Incarnation: runtime.SandboxIncarnation(releasePod, 1),
 		Sandbox: &runtime.SandboxLocator{Namespace: "legion", Name: "legion-legion-450", PodUID: releasePod, Container: runtime.IssuePodContainer, Generation: 1},
 	}})
-	machine, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: releaseIssue, Issue: releaseIssue,
+	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: releaseIssue, Issue: releaseIssue,
 		Role: claim.RoleTester, State: supervise.StateQueued}, "")
 	if err != nil {
 		t.Fatalf("create %s: %v", token, err)

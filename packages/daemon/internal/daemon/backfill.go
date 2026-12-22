@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -196,7 +197,7 @@ func fillRepositories(ctx context.Context, b repositoryBackfill) (left bool, err
 			if err := b.records.FillIssueRepository(ctx, tx, fill.key, fill.repo, fill.branch, fill.github.String()); err != nil {
 				return err
 			}
-			store.OnCommit(ctx, func() {
+			pg.OnCommit(ctx, func() {
 				b.log.Info("legion workflow backfill filled "+fill.key+" with "+fill.repo+"@"+fill.branch, "issue", fill.key, "repo", fill.repo,
 					"defaultBranch", fill.branch, "githubRepo", fill.github.String())
 			})
@@ -262,7 +263,7 @@ func fillOf(ctx context.Context, issue record.Issue, repo ghrepo.Repository, pul
 // the issue in between is prepared against a record that holds no repository, so its
 // preparation reads nothing, stamps no repository and owes no follow (correctionMoves). Applied
 // before the fill commits, the event cannot commit: the observation it writes refuses a record
-// with no repository (record.Store.PutIssue), so the event is delivered again and prepared again.
+// with no repository (record.Store.PutStanding), so the event is delivered again and prepared again.
 // Applied after the fill commits, it carries no read of GitHub to correct the record from, so its
 // correction writes nothing, and, as for every fact no preparation stamped against a record's
 // repository, the engine asks for a follow of the issue at that apply's commit
@@ -293,7 +294,7 @@ func (w *workflowRuntime) backfillLater(ctx context.Context) {
 // heard set pending only where JetStream refuses the update, and the other name of a configured
 // pair that holds it as well, as heardRepositories hears it beside a record's own. It also asks
 // the refresher to read the live records again (refreshLive), so a live record it wrote joins the
-// live set and the cache set. Both are hooks of the write's commit (store.OnCommit): a write whose
+// live set and the cache set. Both are hooks of the write's commit (pg.OnCommit): a write whose
 // reply is lost and that the store says committed is heard, and its retry, which finds no record
 // left to write, hears nothing twice. Neither asks for a follow of the record it wrote: a name
 // moves no record, and a change Dispatch made while a fill ran is followed by the engine where it
@@ -327,7 +328,7 @@ func (w *workflowRuntime) hearBackfilled(ctx context.Context, spelled string) er
 	if err != nil {
 		return err
 	}
-	store.OnCommit(ctx, func() {
+	pg.OnCommit(ctx, func() {
 		w.hearOrPend(ctx, repo)
 		if partner, paired := w.repositories.renames.Partner(repo.String()); paired {
 			w.hearOrPend(ctx, partner)
@@ -451,7 +452,7 @@ func nameRepositories(ctx context.Context, pool *store.Pool, records record.Stor
 			if err := records.NameIssueRepository(ctx, tx, issue.Key, issue.Repo, name.String()); err != nil {
 				return err
 			}
-			store.OnCommit(ctx, func() {
+			pg.OnCommit(ctx, func() {
 				log.Info("legion workflow backfill named "+issue.Key+"'s repository "+issue.Repo+" as GitHub spells it, "+name.String(),
 					"issue", issue.Key, "repo", issue.Repo, "githubRepo", name.String())
 			})

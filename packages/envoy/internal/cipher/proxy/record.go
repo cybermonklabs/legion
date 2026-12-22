@@ -99,6 +99,9 @@ const (
 	codeChannelNotAllowed = "CHANNEL_NOT_ALLOWED"
 	// serveBound: a request carrying an App token's placeholder outside its GitHub API routes.
 	codeAppTokenRefused = "APP_TOKEN_REFUSED"
+	// serveBound: a request to /installation/token, GitHub's revoke of the installation token a
+	// placeholder stands for, which other grants may spend too.
+	codeTokenRevokeRefused = "TOKEN_REVOKE_REFUSED"
 )
 
 // answerWriter is one answer of the proxy port as it is written: its id, which it sets in the

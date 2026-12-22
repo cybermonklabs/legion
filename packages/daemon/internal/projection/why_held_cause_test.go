@@ -3,7 +3,6 @@ package projection
 import (
 	"context"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -62,6 +61,12 @@ func TestEveryEntryOfTheHeldSentenceTableIsServedThroughTheWholePass(t *testing.
 		return store
 	}
 
+	// A member of a tree whose root, closed and then asked new work of, waits at done with the
+	// status todo for the read of its earlier merge, under the linger its close armed.
+	readingRoot := treeRoot("LEGION-100", "todo", phase.Done)
+	readingRoot.LingerUntil, readingRoot.MergeReadWaits = &opened, true
+	mergeRead := projectionStore{issues: []record.Issue{readingRoot,
+		treeMember("LEGION-101", "LEGION-100", "LEGION-100", "todo", phase.Admitted)}}
 	// A member of a tree whose root has finished.
 	closedTree := projectionStore{issues: []record.Issue{treeRoot("LEGION-100", "done", phase.Done),
 		treeMember("LEGION-101", "LEGION-100", "LEGION-100", "todo", phase.Admitted)}}
@@ -105,26 +110,6 @@ func TestEveryEntryOfTheHeldSentenceTableIsServedThroughTheWholePass(t *testing.
 		lifecycles: []string{"LEGION-100"},
 		gates:      map[string]map[record.DesignStep]record.DesignGate{"LEGION-100": shutGate("LEGION-100")},
 	}
-	// An issue beneath an ancestor the daemon has accepted, in a running tree under an open
-	// gate, with the rows the admission pass leaves such a tree. The ancestor, LEGION-101,
-	// stands in merging without a live binding, so it needs no slot (record.KeepsSlot).
-	// Dispatch shows it as an open child of the root, so the root's first phase waits for it
-	// (the children-first wait): the root gave its row back for that wait and carries the mark of
-	// the release (ReleasedForWaitAt), as LEGION-170 does in held_test.go. No issue of the tree
-	// holds a row.
-	releasedRoot := treeRoot("LEGION-100", "todo", phase.Admitted)
-	releasedRoot.ReleasedForWaitAt = &opened
-	acceptedAncestor := projectionStore{
-		issues: []record.Issue{releasedRoot,
-			treeMember("LEGION-101", "LEGION-100", "LEGION-100", "needs_review", phase.Merging),
-			treeMember("LEGION-102", "LEGION-100", "LEGION-101", "todo", phase.Admitted)},
-		lifecycles: []string{"LEGION-100"},
-		gates:      map[string]map[record.DesignStep]record.DesignGate{"LEGION-100": openGate("LEGION-100", opened)},
-		mirror: []record.DispatchIssueRow{
-			{Key: "LEGION-101", Project: "LEGION", Status: "needs_review", Parent: "LEGION-100"},
-			{Key: "LEGION-102", Project: "LEGION", Status: "todo", Parent: "LEGION-101"},
-		},
-	}
 	// A member of a tree whose root stands out of the workflow at triage, at phase done and
 	// under a gate a person approved, so no word above unclassified is true of it.
 	unclassified := projectionStore{
@@ -140,9 +125,10 @@ func TestEveryEntryOfTheHeldSentenceTableIsServedThroughTheWholePass(t *testing.
 	// (blockers.ChildRows), so it is walked under blocked. The unlisted fixture is the same parent
 	// once its last open child has gone, here done, which no row of blocked names: it stands there
 	// until the admission pass takes it back to the start it held, and its held row names nothing.
+	waitingParent := treeMember("LEGION-101", "LEGION-100", "LEGION-100", "in_progress", phase.AwaitingChildren)
+	waitingParent.ChildrenWait = &record.ChildrenWait{Start: phase.Reviewing, Since: opened}
 	awaitingChildren := projectionStore{
-		issues: []record.Issue{treeRoot("LEGION-100", "todo", phase.Admitted),
-			treeMember("LEGION-101", "LEGION-100", "LEGION-100", "in_progress", phase.AwaitingChildren)},
+		issues:     []record.Issue{treeRoot("LEGION-100", "todo", phase.Admitted), waitingParent},
 		slots:      []record.Slot{{Issue: "LEGION-100", Index: 0, AdmittedAt: projectedAt}},
 		lifecycles: []string{"LEGION-100"},
 		gates:      map[string]map[record.DesignStep]record.DesignGate{"LEGION-100": openGate("LEGION-100", opened)},
@@ -174,6 +160,12 @@ func TestEveryEntryOfTheHeldSentenceTableIsServedThroughTheWholePass(t *testing.
 
 	byRoot := []string{"LEGION-100"}
 	fixtures := map[heldEntry]heldFixture{
+		{record.HeldRootMergeRead, api.WhyBlocked}: {linked(mergeRead),
+			api.HeldIssue{Issue: "LEGION-101", Reason: record.HeldRootMergeRead, HeldBy: byRoot},
+			"Its tree's root, LEGION-100, has a request for new work that waits for the daemon's read of its earlier merge, and the daemon starts no issue of that tree until that read places the root, or, where Legion cannot tell whether that merge happened, until a person ends the wait."},
+		{record.HeldRootMergeRead, api.WhyUnlisted}: {mergeRead,
+			api.HeldIssue{Issue: "LEGION-101", Reason: record.HeldRootMergeRead, HeldBy: byRoot},
+			"Its tree's root, LEGION-100, has a request for new work that waits for the daemon's read of its earlier merge, and the daemon starts no issue of that tree until that read places the root, or, where Legion cannot tell whether that merge happened, until a person ends the wait."},
 		{record.HeldTreeClosed, api.WhyBlocked}: {linked(closedTree),
 			api.HeldIssue{Issue: "LEGION-101", Reason: record.HeldTreeClosed, HeldBy: byRoot},
 			"Its tree is closed: LEGION-100 has finished, or lingers after leaving the workflow, or waits in the line for the promotion that opens its tree again, and the daemon starts no issue of that tree; in the last case that root's promotion ends this hold."},
@@ -210,9 +202,6 @@ func TestEveryEntryOfTheHeldSentenceTableIsServedThroughTheWholePass(t *testing.
 		{record.HeldDesignGate, api.WhyUnlisted}: {shutTree,
 			api.HeldIssue{Issue: "LEGION-101", Reason: record.HeldDesignGate, HeldBy: byRoot},
 			"The design gate of its tree stands shut: LEGION-100 waits for a person's approval of each gated step's document at its current version, and the daemon starts no issue of that tree until it opens."},
-		{record.HeldAcceptedAncestor, api.WhyUnlisted}: {acceptedAncestor,
-			api.HeldIssue{Issue: "LEGION-102", Reason: record.HeldAcceptedAncestor, HeldBy: []string{"LEGION-101"}},
-			"The daemon has accepted the head of LEGION-101 that the last step of its task passed, and LEGION-101 stands above it, so nothing of its own work starts while that issue stands in retro or merging."},
 		{record.HeldAwaitingChildren, api.WhyBlocked}: {awaitingChildren,
 			api.HeldIssue{Issue: "LEGION-101", Reason: record.HeldAwaitingChildren, HeldBy: []string{"LEGION-102"}},
 			"It waits on its open children: the daemon runs no phase of its own work, and holds the start it had, while a child of it is open."},
@@ -323,28 +312,6 @@ func TestTheHeldSentenceTableServesTheWordsTheLadderSendsToEachArm(t *testing.T)
 		_, unlisted := heldWordReason(api.WhyUnlisted, record.HeldIssue{Reason: word})
 		if want := word != record.HeldDispatchBlocker && word != record.HeldChildrenFirst && word != record.HeldCloseWaits; unlisted != want {
 			t.Errorf("heldSentences serves %s under unlisted = %t, want %t", word, unlisted, want)
-		}
-	}
-}
-
-// The sentence rule heldSentences states: every sentence says what is true of the issue now and
-// what does not start it, and never promises what will start it. The phrases below are some of
-// the ways such a promise has been written, so a sentence that carries one breaks the rule; the
-// literal-text walk above (TestEveryEntryOfTheHeldSentenceTableIsServedThroughTheWholePass) is
-// what holds each sentence to its approved text.
-//
-// The last phrase is a claim the rule forbids for another reason: "nothing of that tree runs" or
-// "starts" is false while a done member's production check is open, since a check look is the
-// one start an issue out of the workflow still runs. What is true of such a tree is that the
-// daemon starts no issue of it, which is what the sentences say.
-func TestNoHeldSentencePromisesAStart(t *testing.T) {
-	for word, entry := range heldSentences {
-		sentence := entry.sentence("LEGION-1")
-		for _, promise := range []string{"starts when", "start when", "will start", "is started",
-			"nothing of that tree", "nothing of the tree", "nothing of this tree"} {
-			if strings.Contains(sentence, promise) {
-				t.Errorf("the sentence of %s breaks the sentence rule (%q): %s", word, promise, sentence)
-			}
 		}
 	}
 }

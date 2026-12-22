@@ -180,6 +180,26 @@ check "does not read into the nested module's subtree" \
 check "counts the module's own command" \
   "$(contains "$out" '^nestedmod: 1 of 1 binaries link no testcontainers-go')"
 
+echo "case: a testdata src directory is an analysistest GOPATH tree, pruned with its subtree"
+# An analysistest fixture puts fake packages under testdata/src/ or testdata/<case>/src/ with
+# imports resolved against that GOPATH root rather than the enclosing module: `go list` of this
+# module cannot load them (packages/envoy/internal/lint's testdata trees). The walk prunes any
+# `src` directory under testdata and its whole subtree before go list sees it. Without the prune
+# this case refuses on the missing package imports inside the fixture's main packages.
+shapes "$work" gopathfixture
+gofile "$work/gopathfixture/internal/client/testdata/src/example.com/gopathfixture/internal/fake/fake.go" \
+  'package fake' '' 'func V() int { return 1 }'
+gofile "$work/gopathfixture/internal/client/testdata/src/example.com/gopathfixture/cmd/server/main.go" \
+  'package main' '' 'import "example.com/gopathfixture/internal/fake"' '' 'func main() { _ = fake.V() }'
+gofile "$work/gopathfixture/internal/client/testdata/case1/src/example.com/gopathfixture/cmd/tool/main.go" \
+  'package main' '' 'import "example.com/gopathfixture/internal/other"' '' 'func main() { _ = other.V() }'
+run_check gopathfixture
+check "exits 0" "$(is "$status" 0)"
+check "does not read into a testdata src subtree" \
+  "$(is "$(contains "$out" 'testdata/.*src')" false)"
+check "counts the module's own command" \
+  "$(contains "$out" '^gopathfixture: 1 of 1 binaries link no testcontainers-go')"
+
 echo "case: a module with no main package has not passed"
 module "$work" nomain
 gofile "$work/nomain/lib/lib.go" 'package lib'
@@ -210,5 +230,30 @@ run_check clean command
 check "exits 1" "$(is "$status" 1)"
 check "passes the clean one" "$(contains "$out" '^clean: 2 of 2 binaries link no testcontainers-go')"
 check "fails the other" "$(contains "$out" '^::error::command: the command example.com/command/cmd/seed links')"
+
+echo "case: the image helpers, which a test binary starts at most once, may link the stand-in; another command may not"
+gofile "$work/envoy/go.mod" 'module github.com/sjawhar/envoy' '' 'go 1.22' '' \
+  'require github.com/testcontainers/testcontainers-go v0.0.0' '' \
+  'replace github.com/testcontainers/testcontainers-go => ../tc'
+gofile "$work/envoy/internal/testpg/testpg.go" 'package testpg' '' \
+  'import testcontainers "github.com/testcontainers/testcontainers-go"' '' \
+  'func Count() int { return testcontainers.Processes }'
+gofile "$work/envoy/internal/testnats/cmd/natsimage/main.go" 'package main' '' \
+  'import "github.com/sjawhar/envoy/internal/testpg"' '' 'func main() { println(testpg.Count()) }'
+gofile "$work/envoy/internal/eventstoreimage/main.go" 'package main' '' \
+  'import "github.com/sjawhar/envoy/internal/testpg"' '' 'func main() { println(testpg.Count()) }'
+gofile "$work/envoy/cmd/other/main.go" 'package main' '' \
+  'import "github.com/sjawhar/envoy/internal/testpg"' '' 'func main() { println(testpg.Count()) }'
+run_check envoy
+check "exits 1, for the other command" "$(is "$status" 1)"
+check "says the NATS image helper is exempt" \
+  "$(contains "$out" '^envoy: github.com/sjawhar/envoy/internal/testnats/cmd/natsimage is exempt: a test binary starts it at most once')"
+check "says the store image helper is exempt" \
+  "$(contains "$out" '^envoy: github.com/sjawhar/envoy/internal/eventstoreimage is exempt: a test binary starts it at most once')"
+check "names the other command" "$(contains "$out" '^::error::envoy: the command github.com/sjawhar/envoy/cmd/other links testcontainers-go')"
+check "does not name the NATS image helper as an offender" \
+  "$(is "$(contains "$out" '::error::envoy: the command github.com/sjawhar/envoy/internal/testnats/cmd/natsimage')" false)"
+check "does not name the store image helper as an offender" \
+  "$(is "$(contains "$out" '::error::envoy: the command github.com/sjawhar/envoy/internal/eventstoreimage')" false)"
 
 summary "testcontainers_links.py"

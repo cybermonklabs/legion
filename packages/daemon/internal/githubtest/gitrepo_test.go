@@ -103,7 +103,8 @@ const capturePrefix = "legion-capture/20261128T185413Z"
 // the message of a refusal, and no body for a 204. The fake makes commits of its own, so a SHA is
 // read as the relation the capture shows: a create names the SHA the request gave, and a merge
 // names the base's new head, whose parents are the base's and the head's heads before it, in that
-// order.
+// order. The World's rows follow, on a World in the state of their own captures
+// (testTheWorldAnswersEachShapeAsGitHubAnswered).
 func TestTheFakeAnswersEachShapeAsGitHubAnswered(t *testing.T) {
 	g := GitRepository(t, "sjawhar", "legion-smoke", "main")
 	api := serveRepo(t, g) + "/repos/sjawhar/legion-smoke"
@@ -231,6 +232,7 @@ func TestTheFakeAnswersEachShapeAsGitHubAnswered(t *testing.T) {
 			}
 		})
 	}
+	t.Run("World", testTheWorldAnswersEachShapeAsGitHubAnswered)
 }
 
 // The fake answers the reads and the create of a ref as GitHub's REST does: the repository names
@@ -304,6 +306,29 @@ func TestTheFakeMergesTwoBranchesAsGitHubDoes(t *testing.T) {
 	}
 	if status, _ := send(t, http.MethodPost, api+"/repos/acme/widgets/merges", map[string]string{"base": "a", "head": "missing", "commit_message": "x"}); status != http.StatusNotFound {
 		t.Fatalf("merge of a head the repository lacks = %d, want 404", status)
+	}
+}
+
+// A merge's head may be a full commit id, as GitHub's merge API takes one: that commit is merged,
+// not the newer head of a branch that holds it, and a commit id the repository lacks is 404.
+func TestTheFakeMergesACommitIdAsGitHubDoes(t *testing.T) {
+	g := GitRepository(t, "acme", "widgets", "main")
+	api := serveRepo(t, g)
+	a := g.Commit(t, "a", map[string]string{"a.txt": "a\n"}, "a")
+	c := g.Commit(t, "c", map[string]string{"c.txt": "c\n"}, "c")
+	g.Commit(t, "c", map[string]string{"c2.txt": "c2\n"}, "c2")
+	status, body := send(t, http.MethodPost, api+"/repos/acme/widgets/merges", map[string]string{"base": "a", "head": c, "commit_message": "ACME-1: join the work of task c"})
+	var merged struct {
+		SHA string `json:"sha"`
+	}
+	if status != http.StatusCreated || json.Unmarshal([]byte(body), &merged) != nil || merged.SHA == "" {
+		t.Fatalf("merge of c's first commit into a = %d %s, want 201 with the merge commit's sha", status, body)
+	}
+	if parents := gitIn(t, g.Dir(), "rev-list", "--parents", "-n", "1", merged.SHA); parents != merged.SHA+" "+a+" "+c {
+		t.Fatalf("the merge commit and its parents = %q, want %s %s %s", parents, merged.SHA, a, c)
+	}
+	if status, _ := send(t, http.MethodPost, api+"/repos/acme/widgets/merges", map[string]string{"base": "a", "head": strings.Repeat("0", 40), "commit_message": "x"}); status != http.StatusNotFound {
+		t.Fatalf("merge of a commit the repository lacks = %d, want 404", status)
 	}
 }
 

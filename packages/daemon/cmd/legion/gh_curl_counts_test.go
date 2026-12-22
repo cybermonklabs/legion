@@ -1,9 +1,7 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -13,12 +11,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 )
 
-func TestGhCurlCountsUseTheObservedStatusRatherThanExitOrError(t *testing.T) {
+func TestGhCurlCountsUseTheObservedStatusRatherThanTheExit(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name        string
 		response    leakguard.CurlResponse
-		err         error
 		attempts    int
 		charged     int
 		revalidated int
@@ -27,11 +24,11 @@ func TestGhCurlCountsUseTheObservedStatusRatherThanExitOrError(t *testing.T) {
 		{name: "HTTP failure", response: leakguard.CurlResponse{Stdout: "HTTP/2 404\r\n\r\n"}, attempts: 1, charged: 1},
 		{name: "revalidation", response: leakguard.CurlResponse{Stdout: "HTTP/2 304\r\n\r\n"}, attempts: 1, revalidated: 1},
 		{name: "body failure", response: leakguard.CurlResponse{Exit: 56, Stdout: "HTTP/2 200\r\n\r\n"}, attempts: 1, charged: 1},
-		{name: "cancel after answer", response: leakguard.CurlResponse{Exit: 143, Stdout: "HTTP/2 200\r\n\r\n"}, err: context.Canceled, attempts: 1, charged: 1},
-		{name: "cancel after 304", response: leakguard.CurlResponse{Exit: 143, Stdout: "HTTP/2 304\r\n\r\n"}, err: context.Canceled, attempts: 1, revalidated: 1},
+		{name: "cancel after answer", response: leakguard.CurlResponse{Exit: 143, Stdout: "HTTP/2 200\r\n\r\n"}, attempts: 1, charged: 1},
+		{name: "cancel after 304", response: leakguard.CurlResponse{Exit: 143, Stdout: "HTTP/2 304\r\n\r\n"}, attempts: 1, revalidated: 1},
 		{name: "no answer", response: leakguard.CurlResponse{Exit: 28}, attempts: 1},
 		{name: "exit zero without answer", attempts: 1},
-		{name: "never started", response: leakguard.CurlResponse{Exit: -1}, err: errors.New("start failed")},
+		{name: "never started", response: leakguard.CurlResponse{Exit: -1}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -54,11 +51,7 @@ func TestGhCurlCountsUseTheObservedStatusRatherThanExitOrError(t *testing.T) {
 					if owner.parent {
 						record.guardAnswered(leakguard.VisibilityFromGitHub)
 					}
-					finish, err := record.curlRead(owner.request)(context.Background(), "repos/acme/widgets")
-					if err != nil {
-						t.Fatal(err)
-					}
-					finish(row.response, row.err)
+					record.curlRead(owner.request)("repos/acme/widgets", row.response)
 					if !owner.parent {
 						record.guardAnswered(leakguard.VisibilityFromCurl)
 					}
@@ -85,7 +78,7 @@ func TestGhCurlCountsUseTheObservedStatusRatherThanExitOrError(t *testing.T) {
 
 func TestDirectCurlReadsKeepTheirProcessOwnerAndSession(t *testing.T) {
 	t.Parallel()
-	for _, kind := range []string{"shared visibility", "pre-push visibility", "pre-push parent", "credential"} {
+	for _, kind := range []string{"shared visibility", "pre-push visibility", "pre-push parent", "credential", "direct credential helper"} {
 		t.Run(kind, func(t *testing.T) {
 			t.Parallel()
 			env, proxy := ghRelayRig(t)
@@ -114,6 +107,23 @@ func TestDirectCurlReadsKeepTheirProcessOwnerAndSession(t *testing.T) {
 				proxy.relayReplies("api.github.com", "GET", "/repos/outside-author/sample-project", ghRelayReply{Body: ghRelayForkBody})
 				_, wait := ghShim(t, t.TempDir(), "", env, forkRequest("outside-author/sample-project.git"), "auth", "git-credential", "get")
 				run = wait()
+			case "direct credential helper":
+				// A git child of gh runs its !legion helper itself, in the environment gh hands that
+				// git (ghChildEnviron), so the helper's fork read has no enclosing call's record.
+				environ := make([]string, 0, len(env))
+				for name, value := range env {
+					environ = append(environ, name+"="+value)
+				}
+				child := environmentOf(ghChildEnviron(environ, map[string]string{"GH_CONFIG_DIR": env["GH_CONFIG_DIR"]}))
+				child[ghRoutedDirVar], child["GH_CONFIG_DIR"] = env["GH_CONFIG_DIR"], t.TempDir()
+				child[testCurlEnv] = env[testCurlEnv]
+				child["LEGION_TEST_SHIM_CREDENTIAL"] = "1"
+				proxy.relayReplies("api.github.com", "GET", "/repos/outside-author/sample-project", ghRelayReply{Body: ghRelayForkBody})
+				_, wait := ghShim(t, t.TempDir(), "", child, forkRequest("outside-author/sample-project.git"), "get")
+				run = wait()
+				if run.stdout != "username=x-access-token\npassword=ghs_acme_write\n" {
+					t.Errorf("the direct helper answered %q, want acme's token", run.stdout)
+				}
 			}
 			if run.code != 0 {
 				t.Fatalf("exit %d, stderr %q", run.code, run.stderr)
@@ -129,8 +139,11 @@ func TestDirectCurlReadsKeepTheirProcessOwnerAndSession(t *testing.T) {
 			if got := ghRelaySum(lines, "guard_rest"); got != guardREST {
 				t.Errorf("guard_rest=%d, want %d: %v", got, guardREST, lines)
 			}
-			ghRelayWantTotals(t, lines, charged, 0, 0)
+			ghRelayWantTotals(t, lines, charged, 0)
 			wantRouteCounts(t, line, map[string]ghRouteCounts{"repo": {Charged: charged}})
+			if kind == "direct credential helper" && (line["command"] != "git-credential" || line["repository"] != "outside-author/sample-project") {
+				t.Errorf("the direct helper's line lost its command or repository: %v", line)
+			}
 			if got := len(proxy.relayTake()); got != charged {
 				t.Errorf("proxy received %d requests, want %d", got, charged)
 			}

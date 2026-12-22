@@ -34,7 +34,7 @@ func heldServed(t *testing.T, body []byte) (rows []HeldIssue, carried bool) {
 	return rows, true
 }
 
-// The route authenticates nobody, so it knows a plugin by the pod the request came from: a pod
+// A credential shapes no answer, so it knows a plugin by the pod the request came from: a pod
 // whose claims record a contract below heldContract is served a state with no `admission.held`
 // at all, since that pod's plugin reads the state with a strict schema that refuses the whole
 // body for a key it does not name, and refuses `held` emptied as surely as filled. A pod at this

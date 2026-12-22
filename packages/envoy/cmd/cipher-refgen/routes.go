@@ -27,7 +27,7 @@ const varies = "(varies)"
 // …), with the type of the body it answers when that body carries more than code and error. The
 // NATS writer hold's routes answer every refusal through writeHoldRefusal, whose body names its
 // code in error, as the operator's client reads it.
-var refusalWriters = map[string]string{"writeError": "", "writePageRefusal": "pageRefusal", "writeHoldRefusal": "holdRefusal", "writeLifetimeRefusal": "lifetimeRefusal", "writeSuccessorRefusal": "successorRefusal"}
+var refusalWriters = map[string]string{"writeError": "", "writePageRefusal": "pageRefusal", "writeHoldRefusal": "holdRefusal", "writeLifetimeRefusal": "lifetimeRefusal", "writeSuccessorRefusal": "successorRefusal", "writeSessionRefusal": "sessionRefusal"}
 
 // pageAnswerers is each method of another of the broker's packages that answers a request the
 // API package is serving, with the directory of the package declaring it. A table is needed
@@ -93,9 +93,9 @@ func readRoutes(src *source, funcs funcTable) ([]route, error) {
 			}
 			call = inner
 		}
-		// The handler is the adapter's last argument: the two account adapters take the power
-		// the row declares before it (routes_table.go), and every other adapter takes the
-		// handler alone.
+		// The handler is the adapter's last argument: the two account adapters, accountAuth and
+		// introspectorAuth, take the power the row declares before it (routes_table.go), and every
+		// other adapter takes the handler alone.
 		wrapper, ok := call.Fun.(*ast.Ident)
 		handler, ok2 := call.Args[len(call.Args)-1].(*ast.SelectorExpr)
 		if !ok || !ok2 {
@@ -151,17 +151,19 @@ type authClass struct {
 // credentialLabels names, for a reader, the credential each adapter accepts. refgen refuses an
 // adapter missing here, so a new one cannot reach the page under its Go name.
 var credentialLabels = map[string]string{
-	"public":           "None",
-	"sessionAuth":      "Session proof",
-	"sessionEndAuth":   "Session proof, a held person's too",
-	"renewAuth":        "Renewal session proof",
-	"launcherAuth":     "Machine credential",
-	"launcherEndAuth":  "Machine credential, a held person's too",
-	"accountAuth":      "Caller ServiceAccount token",
-	"serviceAuth":      "Service login ServiceAccount token",
-	"edgeListenerAuth": "Edge listener identity token",
-	"signInAuth":       "Broker sign-in session",
-	"operatorAuth":     "NATS writer hold operator's platform token",
+	"public":            "None",
+	"sessionAuth":       "Session proof",
+	"sessionEndAuth":    "Session proof, a held person's too",
+	"renewAuth":         "Renewal session proof",
+	"launcherAuth":      "Machine credential",
+	"launcherEndAuth":   "Machine credential, a held person's too",
+	"accountAuth":       "Caller ServiceAccount token",
+	"accountScopedAuth": "Caller ServiceAccount token",
+	"introspectorAuth":  "Caller ServiceAccount token, answered for its account",
+	"serviceAuth":       "Service login ServiceAccount token",
+	"edgeListenerAuth":  "Edge listener identity token",
+	"signInAuth":        "Broker sign-in session",
+	"operatorAuth":      "NATS writer hold operator's platform token",
 }
 
 // readAuthClasses reads each adapter a route uses: its doc comment, the routeAuth constant it
@@ -406,9 +408,13 @@ func siteGuards(stack []ast.Node) []guard {
 }
 
 // live reports whether a site can run under env: false when one of its guards' variables holds
-// exactly one boolean, and not the one the guard needs.
-func live(guards []guard, env map[string][]string) bool {
+// exactly one boolean, and not the one the guard needs. A variable of unknown, one some assignment
+// of which refgen cannot read, can hold either, so no guard of it ends a site.
+func live(guards []guard, env map[string][]string, unknown map[string]bool) bool {
 	for _, g := range guards {
+		if unknown[g.name] {
+			continue
+		}
 		if v := env[g.name]; len(v) == 1 && (v[0] == "true" || v[0] == "false") && (v[0] == "true") != g.want {
 			return false
 		}
@@ -420,8 +426,13 @@ type funcInfo struct {
 	params []string
 	sites  []site
 	// assigned is every value each local variable is assigned, so a status chosen at run time
-	// (status := http.StatusCreated; if … { status = http.StatusOK }) reads as both.
+	// (status := http.StatusCreated; if … { status = http.StatusOK }) reads as both. A bool
+	// declared with no value (var stale bool) is assigned false there, the value it holds until
+	// an assignment, so one assigned only true elsewhere still reads as either.
 	assigned map[string][]ast.Expr
+	// opaque is each local variable a multi-value assignment sets (outcome, ended = p.decide(…)),
+	// whose values refgen does not read.
+	opaque map[string]bool
 	// declared is each local variable declared with a type of another package, by name, as
 	// pkg.Type, a pointer to one included (var none *identity.NoAccountError).
 	declared map[string]string
@@ -430,7 +441,7 @@ type funcInfo struct {
 // collect lists the sites in body, a function whose parameters are params, refusing a call of the
 // package's own whose name more than one declaration shares (funcTable.decl).
 func (g *graph) collect(file *ast.File, body ast.Node, params *ast.FieldList) (funcInfo, error) {
-	info := funcInfo{assigned: map[string][]ast.Expr{}, declared: map[string]string{}}
+	info := funcInfo{assigned: map[string][]ast.Expr{}, opaque: map[string]bool{}, declared: map[string]string{}}
 	if params != nil {
 		for _, field := range params.List {
 			for _, n := range field.Names {
@@ -442,22 +453,28 @@ func (g *graph) collect(file *ast.File, body ast.Node, params *ast.FieldList) (f
 	ast.Inspect(body, func(n ast.Node) bool {
 		switch x := n.(type) {
 		case *ast.ValueSpec:
-			if t, ok := x.Type.(*ast.Ident); ok {
-				for _, name := range x.Names {
-					locals[name.Name] = t.Name
-				}
-			}
 			if t := qualifiedType(x.Type); t != "" {
 				for _, name := range x.Names {
 					info.declared[name.Name] = t
 				}
 			}
-		case *ast.AssignStmt:
-			if len(x.Lhs) == len(x.Rhs) {
-				for i, lhs := range x.Lhs {
-					if id, ok := lhs.(*ast.Ident); ok {
-						info.assigned[id.Name] = append(info.assigned[id.Name], x.Rhs[i])
+			if t, ok := x.Type.(*ast.Ident); ok {
+				for _, name := range x.Names {
+					locals[name.Name] = t.Name
+					if t.Name == "bool" && len(x.Values) == 0 {
+						info.assigned[name.Name] = append(info.assigned[name.Name], ast.NewIdent("false"))
 					}
+				}
+			}
+		case *ast.AssignStmt:
+			for i, lhs := range x.Lhs {
+				id, ok := lhs.(*ast.Ident)
+				switch {
+				case !ok:
+				case len(x.Lhs) == len(x.Rhs):
+					info.assigned[id.Name] = append(info.assigned[id.Name], x.Rhs[i])
+				default:
+					info.opaque[id.Name] = true
 				}
 			}
 		}
@@ -682,17 +699,29 @@ func (g *graph) resolve(info funcInfo, params map[string][]string, visiting map[
 	for name, values := range params {
 		env[name] = values
 	}
+	// unknown is each local variable refgen cannot read every value of: one a multi-value
+	// assignment sets, or one assigned an expression eval cannot read (decided = decided || made).
+	unknown := map[string]bool{}
+	for name := range info.opaque {
+		if _, isParam := params[name]; !isParam {
+			unknown[name] = true
+		}
+	}
 	for name, exprs := range info.assigned {
 		if _, isParam := params[name]; isParam {
 			continue
 		}
 		for _, e := range exprs {
-			env[name] = union(env[name], g.eval(e, params, nil))
+			values := g.eval(e, params, nil)
+			if len(values) == 0 {
+				unknown[name] = true
+			}
+			env[name] = union(env[name], values)
 		}
 	}
 	var out []outcome
 	for _, s := range info.sites {
-		if !live(s.guards, env) {
+		if !live(s.guards, env, unknown) {
 			continue // a branch the caller's boolean argument never takes
 		}
 		switch s.kind {

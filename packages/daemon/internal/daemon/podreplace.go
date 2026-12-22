@@ -514,7 +514,8 @@ func (s *supervision) endTakenRound(ctx context.Context, group []supervise.Claim
 //   - A turn another holds, a read that fails, and an act the runtime cannot say was made leave
 //     the record standing.
 //   - An act not made — its target still in use: the issue's Sandbox runs the pod as its own, or
-//     the Sandbox of the volume runs a live pod of its own on it — is forgotten, and the round
+//     the Sandbox of the volume runs a live pod of its own on it — is forgotten, the holds a
+//     round's last word put on its members are released (releaseRoundMembers), and the round
 //     decides again in this sweep's walk, from a new read.
 //   - An act made was made by the recorded replacement: its suspension landed, whether or not the
 //     call answered so. The round ends as that replacement, from the read made before it
@@ -724,6 +725,9 @@ func (s *supervision) readAct(ctx context.Context, r store.PodReplacement) (runt
 		state = read
 		if read != runtime.ActNotMade {
 			return nil
+		}
+		if err := s.releaseRoundMembers(ctx, r.Issue, r.Operation); err != nil {
+			return err
 		}
 		return s.supervisor.store.ForgetPodReplacement(ctx, s.plan.project, r.Issue, r.Operation)
 	})

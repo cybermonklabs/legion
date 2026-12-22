@@ -77,13 +77,13 @@ const parseCpuBudgetMs = 12_000;
  * of the rows of the first two files, "the default mode parses 49 items nested by indentation then
  * blank lines", took 64.4 s of wall time, and the next three took 61.3 s, 54.8 s and 52.4 s, so
  * this ceiling is about 4.7 times the slowest (bun's junit reporter, one loaded run of the two
- * files, 2026-11-09). In CI it decides a row only when that one row runs past 5 minutes while the
- * `dispatch-ui` job is still inside its `timeout-minutes: 15` in
- * .github/workflows/ci-job-dispatch-ui.yaml. The 24 rows that carry it, 16 in
- * tests/heavy-bodies.test.ts, 4 in tests/nested-directive.test.ts, 3 in
- * tests/parser-patches-cost.test.ts and 1 in tests/parse-order.test.ts, hold 120 minutes of it
- * between them, so a slowdown spread over many rows, or a real hang, ends the job first. The rows
- * of those files that read no cost take the script's `--timeout`.
+ * files, 2026-11-09). In CI it decides a row only when that one row runs past 5 minutes while
+ * //packages/proof-editor:bun_test_main is still inside Bazel's
+ * `long` timeout of 900 s. The 24 rows that carry it, 16 in tests/heavy-bodies.test.ts, 4 in
+ * tests/nested-directive.test.ts, 3 in tests/parser-patches-cost.test.ts and 1 in
+ * tests/parse-order.test.ts, hold 120 minutes of it between them, so a slowdown spread over many
+ * rows, or a real hang, ends the target first. The rows of those files that read no cost take the
+ * script's `--timeout`.
  */
 export const measuredRowCeilingMs = 300_000;
 
@@ -232,19 +232,11 @@ function fastestCpuTimeOf(work: () => unknown): CostReading {
 }
 
 /**
- * Whether `full`, the cost at the full size, grew more than `slack` times faster than the input
- * did at `step`. Both costs are in milliseconds.
- *
- * The step and the slack are arguments, defaulting to this module's own, so that
- * tests/cpu-time.test.ts can run this arithmetic at another step and read what it decides there.
+ * Whether `full`, the cost at the full size, grew more than `linearSlack` times faster than the
+ * input did at `step`. Both costs are in milliseconds.
  */
-export function costGrewTooFast(
-  small: number,
-  full: number,
-  step = growthStep,
-  slack = linearSlack
-): boolean {
-  return full > slack * step * small;
+export function costGrewTooFast(small: number, full: number, step = growthStep): boolean {
+  return full > linearSlack * step * small;
 }
 
 /**
@@ -252,7 +244,7 @@ export function costGrewTooFast(
  * shape's growing dimension did at `growthStep`. It reports what `costGrewTooFast` decided. Both
  * costs are in milliseconds.
  */
-export function expectCostGrowsLinearly(name: string, small: number, full: number): void {
+function expectCostGrowsLinearly(name: string, small: number, full: number): void {
   const bound = linearSlack * growthStep;
   const ratio = full / small;
   const reading = `${Math.round(full)} ms at the full size against ${Math.round(small)} ms`;

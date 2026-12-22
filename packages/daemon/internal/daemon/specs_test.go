@@ -447,15 +447,11 @@ func TestAClaimsBackendIsItsRolesAndAClaudeRoleIsToldClaudeCodesTools(t *testing
 	}
 }
 
-// A worker's addressing ends naming its issue's repository and default branch, then the reach
-// its role's own GitHub App gives it: the owner accounts that App is installed on, and that its
-// token reaches every repository of those owners. It names no repository list, since the
-// installation decides where the project may work (INFRA-2543 R6), and the owners are the App's
-// own and not the owners of the repositories the project's records name, which the daemon
-// answers per role (plan.appOwners). A daemon that runs no workflow resolves no
-// repository for its claims: the whole sentence is left off, not just the issue's own
-// repository. A deployment whose Apps are installed nowhere is told the App is installed on
-// none, as the controller's addressing is.
+// A worker's addressing carries the issue's repository and default branch, then the reach its
+// role's own GitHub App gives it, composed by RepositoriesClause from the owner accounts that App
+// is installed on as the daemon answers them per role (plan.appOwners), not from the owners of the
+// repositories the project's records name. A daemon that runs no workflow resolves no repository
+// for its claims, so the whole sentence is left off, not just the issue's own repository.
 func TestAWorkersAddressingNamesItsRepositoryAndItsAppsReach(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())
@@ -482,46 +478,39 @@ func TestAWorkersAddressingNamesItsRepositoryAndItsAppsReach(t *testing.T) {
 		}
 		return spec.Prompt.Addressing
 	}
-	const own = "Your issue's repository is acme/widgets (default branch release/v7.1); "
 	for _, tc := range []struct {
 		name   string
 		owners []string
 		want   string
 	}{
-		{"two owners", owners, own + "your role's GitHub App is installed on the owners acme, sjawhar, and its token reaches every repository of those owners."},
-		{
-			"one owner",
-			[]string{"acme"},
-			own + "your role's GitHub App is installed on the owner acme, and its token reaches every repository of that owner.",
-		},
-		{"no installation", nil, own + "your role's GitHub App is installed on no owner, so you have no GitHub owner and its token reaches no repository."},
+		{"two owners", owners, "your role's GitHub App is installed on the owners acme, sjawhar, and its token reaches every repository its installation holds there."},
+		{"one owner", []string{"acme"}, "your role's GitHub App is installed on the owner acme, and its token reaches every repository its installation holds there."},
+		{"no installation", nil, "your role's GitHub App is installed on no owner, so you have no GitHub owner and its token reaches no repository."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s.appOwners = func(appauth.AppRole, claim.Role) []string { return tc.owners }
 			got := launch()
-			if !strings.HasSuffix(got, tc.want) {
-				t.Fatalf("addressing = %q, want it to end with %q", got, tc.want)
-			}
-			if strings.Contains(got, "the project's repositories") {
-				t.Fatalf("addressing = %q, want no list of the project's repositories", got)
+			for _, value := range []string{"acme/widgets", "release/v7.1", tc.want} {
+				if !strings.Contains(got, value) {
+					t.Fatalf("addressing = %q, want it to carry %q", got, value)
+				}
 			}
 		})
 	}
 
-	// The owners named are the role's own App's: an implementer's and a reviewer's addressing
-	// differ where their Apps' installations do, which is what the clause promises and what the
-	// owners of the repositories the project's records name could not say (INFRA-2543 R6).
+	// The owners composed are the role's own App's: an implementer's and a reviewer's addressing
+	// differ where their Apps' installations do.
 	s.appOwners = func(app appauth.AppRole, _ claim.Role) []string {
 		return []string{string(app) + "-owner"}
 	}
-	if got, want := launch(), own+"your role's GitHub App is installed on the owner implement-owner, and its token reaches every repository of that owner."; !strings.HasSuffix(got, want) {
-		t.Fatalf("the implementer's addressing = %q, want it to end with %q", got, want)
+	if got := launch(); !strings.Contains(got, RepositoriesClause([]string{"implement-owner"})) || strings.Contains(got, "review-owner") {
+		t.Fatalf("the implementer's addressing = %q, want the reach of the implement App's owner alone", got)
 	}
 
 	s.appOwners = func(appauth.AppRole, claim.Role) []string { return owners }
 	s.repository = nil
-	if got := launch(); strings.Contains(got, "GitHub App is installed") || strings.Contains(got, "repository is") {
-		t.Fatalf("addressing with no repository resolved (a daemon with no workflow) = %q, want no repository sentence", got)
+	if got := launch(); strings.Contains(got, "acme/widgets") || strings.Contains(got, RepositoriesClause(owners)) {
+		t.Fatalf("addressing with no repository resolved (a daemon with no workflow) = %q, want no repository and no reach", got)
 	}
 }
 
@@ -563,7 +552,7 @@ func TestAWorkersAddressingNamesARepositoryCorrection(t *testing.T) {
 		}
 		return spec.Prompt.Addressing
 	}
-	const reach = "your role's GitHub App is installed on the owners acme, zeta, and its token reaches every repository of those owners."
+	reach := RepositoriesClause([]string{"acme", "zeta"})
 	const sentences = "The daemon changed your issue's repository from acme/widgets at 2026-11-12T07:30:00Z. " +
 		"Your issue's branch and your issue's pull request are on acme/widgets. " +
 		"Your work on this issue is on zeta/tools now."
@@ -611,8 +600,9 @@ func TestAWorkersAddressingNamesARepositoryCorrection(t *testing.T) {
 // controller is, with the deployment's instructions and launch secrets, and with no repository,
 // no git identity and neither App login: it works Dispatch, never a checkout or GitHub, and
 // commits nothing.
+//
+//nolint:paralleltest // it unsets environment variables of the whole process (Unset).
 func TestTheControllersLaunchIsItsHeadlessPromptAndNoCheckout(t *testing.T) {
-	// Not parallel: it unsets environment variables of the whole process (Unset).
 	composer, err := prompts.New(t.TempDir())
 	if err != nil {
 		t.Fatalf("compose the shipped prompts: %v", err)
@@ -715,16 +705,8 @@ func TestTheControllersAddressingGainsTheReachItsAppGives(t *testing.T) {
 		owners []string
 		want   string
 	}{
-		{
-			"two owners",
-			[]string{"acme", "sjawhar"},
-			"Your role's GitHub App is installed on the owners acme, sjawhar, and its token reaches every repository of those owners.",
-		},
-		{
-			"one owner",
-			[]string{"acme"},
-			"Your role's GitHub App is installed on the owner acme, and its token reaches every repository of that owner.",
-		},
+		{"two owners", []string{"acme", "sjawhar"}, "Your role's GitHub App is installed on the owners acme, sjawhar, and its token reaches every repository its installation holds there."},
+		{"one owner", []string{"acme"}, "Your role's GitHub App is installed on the owner acme, and its token reaches every repository its installation holds there."},
 		// A deployment with no installation is a state a running project reaches, never a
 		// refusal to launch.
 		{"no installation", nil, "Your role's GitHub App is installed on no owner, so you have no GitHub owner and its token reaches no repository."},
@@ -1222,7 +1204,8 @@ func TestSpawnSpecPluginsCoversTheDaemonsControllerToo(t *testing.T) {
 // are merged after SpawnSpec's fork, so the controller's launch is told them as a phase worker's
 // is. Both runtimes forward Env verbatim, so this is where they reach a pane and a pod alike. The
 // plugin keeps no model cooldown of its own (Oh My Pi's router keeps every one), so the
-// LEGION_REFUSAL_COOLDOWN_* variables an earlier plugin read reach no launch either.
+// LEGION_REFUSAL_COOLDOWN_* variables an earlier plugin read reach no launch either, and it reads
+// no WAITING line, so neither does LEGION_STALL_WAITING_MS, the wait such a line bought.
 func TestSpawnSpecCarriesThePassthroughVariablesTheDaemonHolds(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process; it unsets environment variables of the whole process (Unset).
 	composer, err := prompts.New(t.TempDir())
@@ -1235,7 +1218,6 @@ func TestSpawnSpecCarriesThePassthroughVariablesTheDaemonHolds(t *testing.T) {
 		"LEGION_STALL_REMINDER_MS":   "45000",
 		"LEGION_STALL_RESUME_MS":     "15000",
 		"LEGION_STALL_STEP_MS":       "120000",
-		"LEGION_STALL_WAITING_MS":    "900000",
 	}
 	for name, value := range held {
 		t.Setenv(name, value)
@@ -1245,7 +1227,8 @@ func TestSpawnSpecCarriesThePassthroughVariablesTheDaemonHolds(t *testing.T) {
 	t.Setenv("LEGION_STALL_NOT_A_LIMIT_MS", "7")
 	t.Setenv("LEGION_REFUSAL_COOLDOWN_MS", "5000")
 	t.Setenv("LEGION_REFUSAL_COOLDOWN_MAX_MS", "20000")
-	// The seventh stall limit is one this daemon does not hold: fixtureenv.Unset takes it out of
+	t.Setenv("LEGION_STALL_WAITING_MS", "900000")
+	// The sixth stall limit is one this daemon does not hold: fixtureenv.Unset takes it out of
 	// this process and puts the shell's own value, if it had one, back after the test.
 	fixtureenv.Unset(t, "LEGION_STALL_ARCHITECT_AFTER")
 
@@ -1273,7 +1256,7 @@ func TestSpawnSpecCarriesThePassthroughVariablesTheDaemonHolds(t *testing.T) {
 		claim.RoleTester: bot, claim.RoleReviewer: bot, claim.RoleMerger: bot,
 	})
 	if !maps.Equal(spec.Env, want) {
-		t.Errorf("the worker's Env = %v, want the six stall limits the daemon holds beside the git identity and the role identities, %v", spec.Env, want)
+		t.Errorf("the worker's Env = %v, want the five stall limits the daemon holds beside the git identity and the role identities, %v", spec.Env, want)
 	}
 	// One identity per App, the claim's own first: the implement App's, then the review App's for
 	// its four roles (specs.roleIdentities).
@@ -1281,14 +1264,14 @@ func TestSpawnSpecCarriesThePassthroughVariablesTheDaemonHolds(t *testing.T) {
 		t.Errorf("identity asked for the Apps %q, want %q: the claim's own App, then the other App", asked, want)
 	}
 
-	// The controller's launch is told the same six, after the fork, and nothing of a worker's git
+	// The controller's launch is told the same five, after the fork, and nothing of a worker's git
 	// identity: it works no repository and commits nothing (controllerSpawnSpec).
 	controller, err := s.SpawnSpec(context.Background(), supervise.Claim{Token: claim.ControllerToken("s1"), Project: "s1", Role: claim.RoleController})
 	if err != nil {
 		t.Fatalf("the controller's SpawnSpec: %v", err)
 	}
 	if !maps.Equal(controller.Env, held) {
-		t.Errorf("the controller's Env = %v, want the six stall limits the daemon holds, %v", controller.Env, held)
+		t.Errorf("the controller's Env = %v, want the five stall limits the daemon holds, %v", controller.Env, held)
 	}
 
 	// A daemon with no GitHub Apps builds no identity, and the variables still reach the launch.
@@ -1297,7 +1280,7 @@ func TestSpawnSpecCarriesThePassthroughVariablesTheDaemonHolds(t *testing.T) {
 		t.Fatalf("SpawnSpec with no identity: %v", err)
 	}
 	if !maps.Equal(spec.Env, held) {
-		t.Errorf("the worker's Env with no identity = %v, want the six stall limits the daemon holds, %v", spec.Env, held)
+		t.Errorf("the worker's Env with no identity = %v, want the five stall limits the daemon holds, %v", spec.Env, held)
 	}
 }
 

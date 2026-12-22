@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"math/rand/v2"
 	"os"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,6 +18,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -176,8 +180,9 @@ var readRuleInvariants = map[int]string{
 //     back, fails the sequence. Its cheap form, after each step: where the intake is idle, a cursor
 //     that follows the setting's URL and owes no read holds a store, and is not behind a delivered
 //     message of it (checkIdleCursor).
-//  3. No hold goes back to the stream more than stateMaxHolds times: each handBack heldLine logs is
-//     stateMaxHolds at the most, and a message's count starts again only once its hold ended
+//  3. No hold goes back to the stream more than stateMaxHolds times: each count the cursor counts a
+//     hold to, and each handBack heldLine logs, is stateMaxHolds at the most, a message's count
+//     starts again only once its hold ended, and no message goes back on a count that did not move
 //     (checkHandBacks); and the durable's ack floor reaches the last message (finishedThrough):
 //     within readRuleSettle, or within readRuleFloor of a take-over that brings back at once each
 //     message handed back with a delay. The take-over comes after invariant 2 is checked, so it
@@ -315,6 +320,8 @@ type modelDaemon struct {
 // only what the steps since added.
 type readRuleModel struct {
 	t          *testing.T
+	trace      *holdDecisionTrace
+	tracePool  *store.Pool
 	rig        *intakeRig
 	random     *rand.Rand
 	heldRandom *rand.Rand
@@ -337,30 +344,31 @@ type readRuleModel struct {
 	lastRead   *readRuleRead
 }
 
-// handBackLog is what checkHandBacks has read of the rig's log so far (read, in bytes, complete
-// lines only) and carries to the next step: the handBack each message logged last (last) and when
-// (lastAt), whether its hold has ended since (ended), the message that logged heldLine last
-// (holder), and when each good whole read of INFRA was recorded (recorded), through the newest
-// legion_reads row read (goodRead).
+// handBackLog carries the committed cursor decisions checked by the previous step.
 type handBackLog struct {
-	read     int
-	last     map[uint64]float64
-	lastAt   map[uint64]time.Time
-	ended    map[uint64]bool
-	holder   uint64
-	recorded []time.Time
-	goodRead int64
+	read   int
+	change int64
+	holder int64
+	holds  int
+	last   map[int64]int
+	ended  map[int64]bool
 }
 
 // newReadRuleModel opens row's rig with INFRA's setting naming daemon A, in store s0 at 10, starts
 // the intake and waits for its good starting read.
 func newReadRuleModel(t *testing.T, row readRuleRow) *readRuleModel {
 	t.Helper()
+	return newReadRuleModelOn(t, row, newIntakeRig(t))
+}
+
+// newReadRuleModelOn is newReadRuleModel on rig, which a test may set up before its intake starts.
+func newReadRuleModelOn(t *testing.T, row readRuleRow, rig *intakeRig) *readRuleModel {
+	t.Helper()
 	seed := row.seed
 	m := &readRuleModel{
 		t: t, seed: seed, total: row.steps, random: rand.New(rand.NewPCG(seed, seed^0x9e3779b97f4a7c15)),
 		behind: map[*modelStore]bool{}, values: map[string]*modelStore{},
-		handBacks: handBackLog{last: map[uint64]float64{}, lastAt: map[uint64]time.Time{}, ended: map[uint64]bool{}},
+		handBacks: handBackLog{last: map[int64]int{}, ended: map[int64]bool{}},
 	}
 	if row.heldStarts {
 		m.heldRandom = rand.New(rand.NewPCG(seed^0xd1b54a32d192ed03, seed))
@@ -370,16 +378,152 @@ func newReadRuleModel(t *testing.T, row readRuleRow) *readRuleModel {
 			t.Logf("seed %d failed outside its invariants; reproduce it alone with %s\n%s", seed, m.alone(), m.stepList())
 		}
 	})
-	m.rig = newIntakeRig(t)
+	m.rig = rig
+	m.trace = newHoldDecisionTrace()
+	m.tracePool = storetest.Traced(t, rig.database.Pool, m.trace, nil)
+	m.holdDecisionTrigger()
 	m.rig.windowed(readRuleWindow)
 	m.readStartsTrigger()
 	first := m.newStore(false, 10)
 	a := m.newDaemon(first)
 	seedLegionProject(t, m.rig.database, "INFRA", a.fake.URL)
 	a.named, m.setting, m.behind[first] = true, a, true
-	m.rig.start()
+	m.startIntake()
 	m.rig.awaitStartingRead("INFRA")
 	return m
+}
+
+// startIntake gives each intake the traced test pool; the rig's control queries use its own pool.
+func (m *readRuleModel) startIntake() {
+	m.rig.startWith(func(in *Intake) { in.pool = m.tracePool })
+}
+
+type holdTraceKey struct{}
+
+type holdTraceStatement struct {
+	pid     uint32
+	kind    string
+	inTx    bool
+	counted bool
+	count   int
+}
+
+type holdTraceConnection struct {
+	pending                    []holdTraceStatement
+	ready                      []holdTraceStatement
+	begins, commits, rollbacks int
+}
+
+// holdDecisionTrace captures the bound hold count of each owe statement. It publishes statements
+// only after commit and drops rolled-back statements, so they pair with committed trigger rows.
+type holdDecisionTrace struct {
+	mu      sync.Mutex
+	conns   map[uint32]*holdTraceConnection
+	err     error
+	counted int
+}
+
+func newHoldDecisionTrace() *holdDecisionTrace {
+	return &holdDecisionTrace{conns: map[uint32]*holdTraceConnection{}}
+}
+
+func (tr *holdDecisionTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	sql := strings.TrimSpace(strings.ToLower(data.SQL))
+	stmt := holdTraceStatement{pid: conn.PgConn().PID(), inTx: conn.PgConn().TxStatus() != 'I'}
+	switch {
+	case strings.Contains(sql, "set read_reasons = read_reasons ||"):
+		stmt.kind = "owe"
+		if len(data.Args) != 5 {
+			tr.mu.Lock()
+			tr.err = fmt.Errorf("owe has %d arguments, want 5", len(data.Args))
+			tr.mu.Unlock()
+		} else if count, ok := data.Args[4].(*int); ok && count != nil {
+			stmt.counted, stmt.count = true, *count
+		}
+	case sql == "begin":
+		stmt.kind = "begin"
+	case sql == "commit":
+		stmt.kind = "commit"
+	case sql == "rollback":
+		stmt.kind = "rollback"
+	case strings.HasPrefix(sql, "rollback to") || strings.HasPrefix(sql, "savepoint"):
+		stmt.kind = "savepoint"
+	default:
+		return ctx
+	}
+	return context.WithValue(ctx, holdTraceKey{}, stmt)
+}
+
+func (tr *holdDecisionTrace) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	stmt, ok := ctx.Value(holdTraceKey{}).(holdTraceStatement)
+	if !ok {
+		return
+	}
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	state := tr.conns[stmt.pid]
+	if state == nil {
+		state = &holdTraceConnection{}
+		tr.conns[stmt.pid] = state
+	}
+	if stmt.kind == "savepoint" || (stmt.kind == "commit" && data.Err != nil) {
+		tr.err = fmt.Errorf("cannot pair decisions after %s: %v", stmt.kind, data.Err)
+		return
+	}
+	if data.Err != nil {
+		return
+	}
+	switch stmt.kind {
+	case "begin":
+		state.begins++
+	case "owe":
+		if stmt.inTx {
+			state.pending = append(state.pending, stmt)
+		} else {
+			state.ready = append(state.ready, stmt)
+		}
+	case "commit":
+		state.commits++
+		if data.CommandTag.String() == "ROLLBACK" {
+			state.pending = nil
+		} else {
+			state.ready = append(state.ready, state.pending...)
+			state.pending = nil
+		}
+	case "rollback":
+		state.rollbacks++
+		state.pending = nil
+	}
+}
+
+func (m *readRuleModel) holdDecisionTrigger() {
+	for _, statement := range []string{
+		`create table read_rule_decisions (id bigserial primary key, pid integer not null, xact bigint not null,
+			is_owe boolean not null, query_text text not null, old_holder bigint, old_holds integer not null,
+			holder bigint, holds integer not null, released bigint[] not null)`,
+		`create table read_rule_good_reads (xact bigint primary key)`,
+		`create function read_rule_decision() returns trigger language plpgsql as $$
+		begin
+			insert into read_rule_decisions (pid, xact, is_owe, query_text, old_holder, old_holds, holder, holds, released)
+			values (pg_backend_pid(), txid_current(),
+				position('set read_reasons = read_reasons ||' in current_query()) > 0, current_query(),
+				old.read_holder, old.read_holds, new.read_holder, new.read_holds, new.released_holders);
+			return null;
+		end $$`,
+		`create trigger read_rule_decision after update on legion_event_cursors
+			for each row when (new.project = 'INFRA') execute function read_rule_decision()`,
+		`create function read_rule_good_read() returns trigger language plpgsql as $$
+		begin
+			insert into read_rule_good_reads (xact) values (txid_current()) on conflict do nothing;
+			return null;
+		end $$`,
+		`create trigger read_rule_good_read after insert on legion_reads
+			for each row when (new.project = 'INFRA' and new.kind = 'read' and new.ok) execute function read_rule_good_read()`,
+	} {
+		if _, err := m.rig.database.Pool.Exec(context.Background(), statement); err != nil {
+			m.t.Fatalf("record hold decisions: %v", err)
+		}
+	}
 }
 
 // readStartsTrigger records in the rig's database the start of each whole read beside its
@@ -796,7 +940,7 @@ func (m *readRuleModel) burstStep() {
 		before = held.fake.served()
 		m.rig.stop()
 		withheld.release()
-		m.rig.start()
+		m.startIntake()
 	default:
 		m.write(held)
 	}
@@ -980,7 +1124,7 @@ func (m *readRuleModel) redeployStep() {
 func (m *readRuleModel) takeOverStep() {
 	m.record("take-over")
 	m.rig.stop()
-	m.rig.start()
+	m.startIntake()
 }
 
 // clockStep: the intake's clock moves on 5 to 70 seconds.
@@ -1010,7 +1154,7 @@ func (m *readRuleModel) heldStartStep() bool {
 		m.rig.clock.advance(ReadRetryAfter + time.Second)
 		m.rig.stop()
 		withheld.release()
-		m.rig.start()
+		m.startIntake()
 	default:
 		return false
 	}
@@ -1079,7 +1223,7 @@ func (m *readRuleModel) finish() {
 	if !m.rig.runUntil(m.rig.finishedThrough(last), readRuleSettle, readRuleSettle) {
 		m.record("end: take-over, so each message handed back with a delay comes back at once")
 		m.rig.stop()
-		m.rig.start()
+		m.startIntake()
 		if !m.rig.runUntil(m.rig.finishedThrough(last), readRuleFloor, readRuleFloor) {
 			m.fail(index, 3, "%s after a take-over once INFRA caught up, the durable has not acknowledged every message through stream sequence %d: %+v; hand-backs by stream sequence %v",
 				readRuleFloor, last, m.rig.consumerInfo(), m.rig.handBacksOf())
@@ -1292,116 +1436,108 @@ func (m *readRuleModel) checkValues(index int) {
 	}
 }
 
-// checkHandBacks fails invariant 3 when a hold goes back to the stream more than stateMaxHolds
-// times. The cursor counts the hand-backs of each hold (read_holds), and heldLine logs that count
-// as handBack, so the bound is per hold, not per stream sequence: each handBack is stateMaxHolds at
-// the most, and one message's count may start again (a handBack at or below the one it logged
-// before) only once its hold has ended - its release after stateMaxHolds hand-backs (releasedLine),
-// a write that ended it (writeReleasedLine), a heldLine of another message, since a cursor names
-// one holder at a time, or a good whole read while it held the read - for example when a take-over
-// replays it from the durable's ack floor. The holder is the message that logged heldLine last. A
-// good read ends, for this check, the hold of that message: such a read clears the holder unless
-// the skipped record keeps a read owed (cursor.afterRead), and the log cannot show which, so the
-// check lets that holder's count start again. A good read also ends the hold of a message whose two
-// hand-backs its record lands between, by its legion_reads row's recorded_at against each
-// heldLine's time, whatever the log's order: the read's own line comes only after its record
-// commits, and a message judged beside the project's runner in that gap (judgeCrowded, row 8.1)
-// can go back first, on the cursor the read left.
-//
-// It reads only the complete lines logged since the step before, carrying what it read of the
-// lines before in handBacks, and only the good reads recorded since, after it took those lines: a
-// heldLine a crowded judgement logged on the cursor a read left comes after that read's record
-// committed, so the reads it reads then hold every record a line it took lands after.
+// checkHandBacks checks cursor transitions in commit order and pairs each owed update with the
+// pgx trace of its bound count. The trigger includes unchanged updates, so a repeated count is
+// detected even when an earlier refused hand-back left an unlogged cursor transition.
 func (m *readRuleModel) checkHandBacks(index int) {
+	m.rig.drained("INFRA")
+	m.rig.drained(crowdedKey("INFRA"))
 	h := &m.handBacks
 	added := m.rig.logs.String()[h.read:]
 	added = added[:strings.LastIndexByte(added, '\n')+1]
 	h.read += len(added)
-	h.recorded = append(h.recorded, m.goodReadsRecorded()...)
 	for line := range strings.Lines(added) {
 		var record map[string]any
 		if json.Unmarshal([]byte(line), &record) != nil {
 			continue
 		}
-		streamSeq, _ := record["streamSeq"].(float64)
-		seq := uint64(streamSeq)
 		switch record["msg"] {
 		case heldLine:
-			handBack, _ := record["handBack"].(float64)
-			if handBack > stateMaxHolds {
-				m.fail(index, 3, "the message at stream sequence %d went back to the stream as hand-back %v of its hold, want %d at the most: %s",
-					seq, handBack, stateMaxHolds, strings.TrimSpace(line))
+			if count, _ := record["handBack"].(float64); count > stateMaxHolds {
+				m.fail(index, 3, "hand-back %v exceeds %d: %s", count, stateMaxHolds, strings.TrimSpace(line))
 			}
-			at := logTime(record)
-			if before, held := h.last[seq]; held && handBack <= before && !h.ended[seq] && !recordedBetween(h.recorded, h.lastAt[seq], at) {
-				m.fail(index, 3, "the message at stream sequence %d went back to the stream as hand-back %v after hand-back %v, and nothing ended its hold between: %s",
-					seq, handBack, before, strings.TrimSpace(line))
-			}
-			if h.holder != 0 && h.holder != seq {
-				h.ended[h.holder] = true
-			}
-			h.last[seq], h.ended[seq], h.lastAt[seq], h.holder = handBack, false, at, seq
 		case releasedLine:
-			if handBacks, _ := record["handBacks"].(float64); handBacks > stateMaxHolds {
-				m.fail(index, 3, "the message at stream sequence %d was released after %v hand-backs, want %d at the most: %s",
-					seq, handBacks, stateMaxHolds, strings.TrimSpace(line))
-			}
-			h.ended[seq] = true
-		case writeReleasedLine:
-			h.ended[seq] = true
-		case wholeReadLine:
-			if record["ok"] == true && h.holder != 0 {
-				h.ended[h.holder] = true
+			if count, _ := record["handBacks"].(float64); count > stateMaxHolds {
+				m.fail(index, 3, "release after %v hand-backs exceeds %d: %s", count, stateMaxHolds, strings.TrimSpace(line))
 			}
 		}
 	}
+	for _, change := range m.holdDecisions() {
+		h.change = change.id
+		if change.owe {
+			m.trace.mu.Lock()
+			state := m.trace.conns[uint32(change.pid)]
+			if m.trace.err != nil || state == nil || len(state.ready) == 0 {
+				err := m.trace.err
+				m.trace.mu.Unlock()
+				m.fail(index, 3, "cannot pair cursor update %d on backend %d with a committed owe trace: %v", change.id, change.pid, err)
+			}
+			stmt := state.ready[0]
+			state.ready = state.ready[1:]
+			if stmt.counted {
+				m.trace.counted++
+			}
+			m.trace.mu.Unlock()
+			if stmt.counted {
+				want := 1
+				if change.oldHolder == change.holder {
+					want = change.oldHolds + 1
+				}
+				if change.holder == 0 || stmt.count != change.holds || change.holds != want || change.holds > stateMaxHolds {
+					m.fail(index, 3, "owed hand-back count %d moved cursor from (%d,%d) to (%d,%d), want count %d",
+						stmt.count, change.oldHolder, change.oldHolds, change.holder, change.holds, want)
+				}
+			}
+		}
+		if change.oldHolder != 0 && change.oldHolder != change.holder {
+			h.ended[change.oldHolder] = change.holder != 0 || change.oldHolds >= stateMaxHolds ||
+				change.goodRead || slices.Contains(change.released, change.oldHolder)
+		}
+		if change.holder != 0 && (change.oldHolder != change.holder || change.oldHolds != change.holds) {
+			if before, held := h.last[change.holder]; held && change.holds <= before && !h.ended[change.holder] {
+				m.fail(index, 3, "the cursor counted the hold of message %d as hand-back %d after %d without ending it",
+					change.holder, change.holds, before)
+			}
+			h.last[change.holder], h.ended[change.holder] = change.holds, false
+		}
+		h.holder, h.holds = change.holder, change.holds
+	}
+	m.trace.mu.Lock()
+	var pending int
+	for _, state := range m.trace.conns {
+		pending += len(state.ready) + len(state.pending)
+	}
+	traceErr := m.trace.err
+	m.trace.mu.Unlock()
+	if traceErr != nil || pending != 0 {
+		m.fail(index, 3, "cannot account for %d owed statements in the trace: %v", pending, traceErr)
+	}
 }
 
-// goodReadsRecorded is when Dispatch recorded each good whole read of INFRA recorded since the step
-// before (legion_reads' recorded_at, Postgres's clock at the start of the record's transaction), in
-// the order recorded, and it moves handBacks.goodRead to the newest of them. INFRA's reads are
-// recorded one at a time, on its runner.
-func (m *readRuleModel) goodReadsRecorded() []time.Time {
-	type recorded struct {
-		id int64
-		at time.Time
-	}
+type holdDecision struct {
+	id, pid, oldHolder, holder int64
+	oldHolds, holds            int
+	owe, goodRead              bool
+	released                   []int64
+}
+
+func (m *readRuleModel) holdDecisions() []holdDecision {
 	rows, err := m.rig.database.Pool.Query(context.Background(), `
-		select id, recorded_at from legion_reads where project = 'INFRA' and kind = $1 and ok and id > $2 order by id
-	`, readKindRead, m.handBacks.goodRead)
+		select d.id, d.pid, coalesce(d.old_holder, 0), d.old_holds, coalesce(d.holder, 0), d.holds,
+			d.is_owe, d.released, exists(select 1 from read_rule_good_reads r where r.xact = d.xact)
+		from read_rule_decisions d where d.id > $1 order by d.id
+	`, m.handBacks.change)
 	if err != nil {
-		m.t.Fatalf("read when INFRA's good whole reads were recorded: %v", err)
+		m.t.Fatalf("read hold decisions: %v", err)
 	}
-	reads, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (recorded, error) {
-		var r recorded
-		return r, row.Scan(&r.id, &r.at)
+	decisions, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (holdDecision, error) {
+		var d holdDecision
+		return d, row.Scan(&d.id, &d.pid, &d.oldHolder, &d.oldHolds, &d.holder, &d.holds, &d.owe, &d.released, &d.goodRead)
 	})
 	if err != nil {
-		m.t.Fatalf("read when INFRA's good whole reads were recorded: %v", err)
+		m.t.Fatalf("read hold decisions: %v", err)
 	}
-	times := make([]time.Time, 0, len(reads))
-	for _, r := range reads {
-		m.handBacks.goodRead = r.id
-		times = append(times, r.at)
-	}
-	return times
-}
-
-// recordedBetween reports whether a time of recorded falls after from and at or before to. A zero
-// from or to, a log line with no time, is no span.
-func recordedBetween(recorded []time.Time, from, to time.Time) bool {
-	if from.IsZero() || to.IsZero() {
-		return false
-	}
-	return slices.ContainsFunc(recorded, func(at time.Time) bool { return at.After(from) && !at.After(to) })
-}
-
-// logTime is the time a JSON log record carries (slog's "time"), and the zero time for a record
-// with none.
-func logTime(record map[string]any) time.Time {
-	text, _ := record["time"].(string)
-	at, _ := time.Parse(time.RFC3339Nano, text)
-	return at
+	return decisions
 }
 
 // readRuleRead is one whole read of INFRA: its legion_reads row and its start on the intake's
@@ -1539,4 +1675,332 @@ func (m *readRuleModel) logDigest() string {
 		fmt.Fprintf(&digest, "  %s %s\n", strings.TrimPrefix(message, "legion intake: "), encoded)
 	}
 	return digest.String()
+}
+
+// TestAHandBackLoggedAfterItsRedelivery holds delivery 1's log line until delivery 2's line is
+// written, then checks that the oracle accepts the cursor's committed hand-back order.
+func TestAHandBackLoggedAfterItsRedelivery(t *testing.T) {
+	t.Parallel()
+	rig := newIntakeRig(t)
+	hold := holdHeldLine(rig)
+	m := newReadRuleModelOn(t, readRuleRow{steps: 1}, rig)
+	// Registered after the rig's stop, so it runs before it: a held line is let go before the stop
+	// waits for the delivery that logs it.
+	t.Cleanup(hold.letGo)
+
+	b := m.newDaemon(m.newStore(false, 9))
+	m.record("write naming another daemon %s in store %s at %d, whose wake reads it", b.name, b.store.name, b.store.seq)
+	m.write(b)
+	m.idleAfterWake()
+	c := m.newDaemon(m.newStore(false, 9))
+	m.record("write naming another daemon %s in store %s at %d inside the minute of %s's read, so its starting read is not due",
+		c.name, c.store.name, c.store.seq, b.name)
+	m.write(c)
+	m.idleAfterWake()
+	if served := c.fake.served(); b.fake.served() != 1 || served != 0 {
+		t.Fatalf("the writes' wakes read %s %d times and %s %d times, want once and none: %s's starting read is due ReadRetryAfter after %s's\n%s",
+			b.name, b.fake.served(), c.name, served, c.name, b.name, m.logDigest())
+	}
+
+	first := m.rig.lastStreamSeq() + 1
+	hold.seq.Store(first)
+	m.record("%s publishes %d messages, the heldLine of the first one's first delivery held until its second delivery logs one",
+		c.name, stateMaxWaiting)
+	for range stateMaxWaiting {
+		m.publish(c.store, false, m.commit(c.store, 1)...)
+	}
+	// The wait ends where the message is acknowledged instead: no hand-back of it is then held.
+	held := testwait.Until(t, fmt.Sprintf("the heldLine of the first delivery of the message at stream sequence %d to be held", first),
+		func() (bool, bool) {
+			select {
+			case <-hold.held:
+				return true, true
+			default:
+				return false, m.rig.consumerInfo().AckFloor.Stream >= first
+			}
+		})
+	_, parked := m.rig.parked()[first]
+	if !held || !parked {
+		t.Fatalf("the message at stream sequence %d logged no hand-back to hold (held %t), or one the rig holds no parked hand-back of: %v\n%s",
+			first, held, m.rig.parked(), m.logDigest())
+	}
+	testwait.Until(t, fmt.Sprintf("every message delivered and %d of INFRA's waiting on its runner, the held one included", stateMaxWaiting),
+		func() (string, bool) {
+			info, stored, waiting := m.rig.consumerInfo(), m.rig.storedSeq(), m.rig.waitingOn("INFRA")
+			read := fmt.Sprintf("%d not delivered, delivered through stream sequence %d of %d stored, %d waiting on INFRA's runner",
+				info.NumPending, info.Delivered.Stream, stored, waiting)
+			return read, info.NumPending == 0 && info.Delivered.Stream >= stored && waiting >= stateMaxWaiting
+		})
+	m.rig.clock.advance(ReadRetryAfter + time.Second)
+	testwait.Receive(t, "the second delivery's held line", hold.released)
+	m.settle()
+	var lines []string
+	for _, record := range m.rig.logRecords(heldLine) {
+		if record["streamSeq"] == float64(first) {
+			lines = append(lines, fmt.Sprintf("delivery %v hand-back %v", record["delivery"], record["handBack"]))
+		}
+	}
+	if want := []string{"delivery 2 hand-back 2", "delivery 1 hand-back 1"}; !slices.Equal(lines, want) {
+		t.Fatalf("the message's lines are %q, want %q", lines, want)
+	}
+	var counts []int
+	for _, decision := range m.holdDecisions() {
+		if decision.owe && decision.holder == int64(first) {
+			counts = append(counts, decision.holds)
+		}
+	}
+	if want := []int{1, 2}; !slices.Equal(counts, want) {
+		t.Fatalf("the committed cursor counts are %v, want %v", counts, want)
+	}
+	m.checkHandBacks(0)
+	m.trace.mu.Lock()
+	counted := m.trace.counted
+	m.trace.mu.Unlock()
+	if counted < 2 {
+		t.Fatalf("only %d hand-back decisions were matched, want at least 2", counted)
+	}
+}
+
+// heldLineHold is a handler of the rig's log in front of the rig's own (holdHeldLine): it holds the
+// heldLine of the first delivery of the message at stream sequence seq until that message's second
+// delivery has logged its own heldLine (released), or until the test lets it go (letGo), and closes
+// held once it holds the line. deliver logs heldLine on the delivery's own goroutine once
+// handBackAfter has parked the message, so the line it holds is of a hand-back made, by a delivery
+// that has not returned. Every other record goes straight to the rig's handler.
+type heldLineHold struct {
+	slog.Handler
+	seq      atomic.Uint64
+	held     chan struct{}
+	released chan struct{}
+	gone     chan struct{}
+	hold     func()
+	release  func()
+	letGo    func()
+}
+
+// holdHeldLine puts a heldLineHold in front of rig's log for every intake the rig starts from here
+// on. It holds no line until its seq is set.
+func holdHeldLine(rig *intakeRig) *heldLineHold {
+	h := &heldLineHold{Handler: rig.logger.Handler(), held: make(chan struct{}), released: make(chan struct{}), gone: make(chan struct{})}
+	h.hold = sync.OnceFunc(func() {
+		close(h.held)
+		select {
+		case <-h.released:
+		case <-h.gone:
+		}
+	})
+	h.release = sync.OnceFunc(func() { close(h.released) })
+	h.letGo = sync.OnceFunc(func() { close(h.gone) })
+	rig.logger = slog.New(h)
+	return h
+}
+
+func (h *heldLineHold) Handle(ctx context.Context, record slog.Record) error {
+	var seq, delivery uint64
+	if record.Message == heldLine {
+		record.Attrs(func(attr slog.Attr) bool {
+			switch attr.Key {
+			case "streamSeq":
+				seq = logCount(attr.Value)
+			case "delivery":
+				delivery = logCount(attr.Value)
+			}
+			return true
+		})
+	}
+	switch {
+	case seq == 0 || seq != h.seq.Load():
+	case delivery == 1:
+		h.hold()
+	case delivery == 2:
+		defer h.release()
+	}
+	return h.Handler.Handle(ctx, record)
+}
+
+// logCount is a count a log record carries as a signed or an unsigned integer, and 0 for any other
+// value.
+func logCount(value slog.Value) uint64 {
+	switch value.Kind() {
+	case slog.KindInt64:
+		return uint64(value.Int64())
+	case slog.KindUint64:
+		return value.Uint64()
+	}
+	return 0
+}
+
+// TestARefusedHandBackCannotPayForARepeatedCount holds the oracle to a refused decision,
+// followed by a new hold and a defective redelivery that repeats its count.
+func TestARefusedHandBackCannotPayForARepeatedCount(t *testing.T) {
+	const child = "LEGION_HOLD_TRACE_CHILD"
+	if os.Getenv(child) != "1" {
+		out, stderr, err := testwait.RunChild(t, os.Args[0], 2*time.Minute,
+			"^TestARefusedHandBackCannotPayForARepeatedCount$", child+"=1")
+		if err == nil || !strings.Contains(out, "owed hand-back count 1 moved cursor from (42,1) to (42,1)") {
+			t.Fatalf("child did not reject the repeated count: %v\n%s\n%s", err, out, stderr)
+		}
+		return
+	}
+	m := newReadRuleModel(t, readRuleRow{steps: 1})
+	m.settle()
+	back := readAnswer{back: time.Second, hold: true, holds: 1}
+	if err := owe(t.Context(), m.tracePool, "INFRA", back, 42); err != nil {
+		t.Fatal(err)
+	}
+	// A write of another URL releases the original hold in its own transaction.
+	tx, err := m.rig.database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := resetCursor(t.Context(), tx, "INFRA", m.setting.fake.URL, "https://another-daemon.invalid"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := owe(t.Context(), m.tracePool, "INFRA", back, 42); err != nil {
+		t.Fatal(err)
+	}
+	back.hold = false
+	if err := owe(t.Context(), m.tracePool, "INFRA", back, 42); err != nil {
+		t.Fatal(err)
+	}
+	m.checkHandBacks(0)
+	t.Fatal("the oracle accepted the repeated hand-back")
+}
+
+// TestHoldDecisionTraceDiscardsRolledBackStatements checks that an aborted owe does not shift the
+// next committed decision's pairing.
+func TestHoldDecisionTraceDiscardsRolledBackStatements(t *testing.T) {
+	m := newReadRuleModel(t, readRuleRow{steps: 1})
+	m.settle()
+	back := readAnswer{back: time.Second, hold: true, holds: 1}
+	conn, err := m.tracePool.Acquire(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	pid := conn.Conn().PgConn().PID()
+	tx, err := conn.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := owe(t.Context(), tx, "INFRA", back, 42); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	tx, err = conn.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := owe(t.Context(), tx, "INFRA", back, 42); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	back.hold, back.holds = false, 2
+	if err := owe(t.Context(), conn, "INFRA", back, 42); err != nil {
+		t.Fatal(err)
+	}
+	var matched int
+	if err := m.rig.database.Pool.QueryRow(t.Context(), `
+		select count(*) from read_rule_decisions
+		where pid = $1 and is_owe and position('set read_reasons = read_reasons ||' in query_text) > 0
+	`, pid).Scan(&matched); err != nil {
+		t.Fatal(err)
+	}
+	if matched != 2 {
+		t.Fatalf("backend %d recorded %d committed owed UPDATE texts, want 2", pid, matched)
+	}
+	m.checkHandBacks(0)
+	m.trace.mu.Lock()
+	counted := m.trace.counted
+	state := m.trace.conns[pid]
+	if state == nil {
+		m.trace.mu.Unlock()
+		t.Fatalf("backend %d has no trace", pid)
+	}
+	begins, commits, rollbacks := state.begins, state.commits, state.rollbacks
+	m.trace.mu.Unlock()
+	if counted != 2 || begins < 2 || commits < 1 || rollbacks < 1 {
+		t.Fatalf("matched %d committed hand-backs; traced begin=%d commit=%d rollback=%d, want 2, >=2, >=1, >=1",
+			counted, begins, commits, rollbacks)
+	}
+	t.Logf("backend %d: current_query recorded %d committed owed UPDATEs; pgx traced begin=%d commit=%d rollback=%d; paired=%d",
+		pid, matched, begins, commits, rollbacks, counted)
+}
+
+// ambiguousCommitTrace simulates losing the COMMIT answer after PostgreSQL committed it. The real
+// connection still receives the answer; only the oracle's query-end callback sees the injected
+// error. The test confirms the cursor update committed and that the tracer refuses to pair it.
+type ambiguousCommitTrace struct {
+	trace    *holdDecisionTrace
+	armed    atomic.Bool
+	injected atomic.Bool
+}
+
+func (tr *ambiguousCommitTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	return tr.trace.TraceQueryStart(ctx, conn, data)
+}
+
+func (tr *ambiguousCommitTrace) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
+	stmt, ok := ctx.Value(holdTraceKey{}).(holdTraceStatement)
+	if ok && stmt.kind == "commit" && data.Err == nil && tr.armed.CompareAndSwap(true, false) {
+		tr.injected.Store(true)
+		data.Err = fmt.Errorf("injected loss of COMMIT answer")
+	}
+	tr.trace.TraceQueryEnd(ctx, conn, data)
+}
+
+func TestHoldDecisionTraceRefusesAnAmbiguousCommit(t *testing.T) {
+	t.Parallel()
+	m := newReadRuleModel(t, readRuleRow{steps: 1})
+	m.settle()
+	m.checkHandBacks(0)
+
+	injection := &ambiguousCommitTrace{trace: m.trace}
+	pool := storetest.Traced(t, m.rig.database.Pool, injection, nil)
+	conn, err := pool.Acquire(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	pid := conn.Conn().PgConn().PID()
+	tx, err := conn.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := owe(t.Context(), tx, "INFRA", readAnswer{back: time.Second, hold: true, holds: 1}, 42); err != nil {
+		t.Fatal(err)
+	}
+	injection.armed.Store(true)
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if !injection.injected.Load() {
+		t.Fatal("the COMMIT did not reach the injected query-end callback")
+	}
+	var committed int
+	if err := m.rig.database.Pool.QueryRow(t.Context(),
+		`select count(*) from read_rule_decisions where pid = $1 and is_owe`, pid).Scan(&committed); err != nil {
+		t.Fatal(err)
+	}
+	if committed != 1 {
+		t.Fatalf("the database recorded %d owed updates, want one committed before the simulated lost answer", committed)
+	}
+	m.trace.mu.Lock()
+	traceErr := m.trace.err
+	state := m.trace.conns[pid]
+	var ready int
+	if state != nil {
+		ready = len(state.ready)
+	}
+	m.trace.mu.Unlock()
+	if traceErr == nil || !strings.Contains(traceErr.Error(), "cannot pair decisions after commit: injected loss of COMMIT answer") || ready != 0 {
+		t.Fatalf("after the ambiguous COMMIT the tracer reports %v and %d ready decisions, want a pairing error and none ready", traceErr, ready)
+	}
 }

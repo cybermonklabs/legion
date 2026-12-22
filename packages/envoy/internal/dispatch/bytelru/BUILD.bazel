@@ -9,6 +9,9 @@ go_library(
 
 go_test(
     name = "bytelru_test",
-    srcs = ["bytelru_test.go"],
+    srcs = [
+        "bytelru_test.go",
+        "github_authority_event_test.go",
+    ],
     embed = [":bytelru"],
 )

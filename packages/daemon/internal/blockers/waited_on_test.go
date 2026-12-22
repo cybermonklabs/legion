@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // WaitedOn judges the line over the project's own slots: a slot another project's issue holds in
@@ -31,7 +32,7 @@ func TestWaitedOnJudgesTheLineOverTheProjectsOwnSlots(t *testing.T) {
 			issue(second, testProject, "todo", phase.Admitted),
 			issue(other, "OTHER", "in_progress", phase.Implementing),
 		} {
-			if err := records.PutIssue(ctx, tx, put); err != nil {
+			if err := recordtest.WriteIssue(ctx, tx, records, put); err != nil {
 				t.Fatalf("put %s: %v", put.Key, err)
 			}
 		}

@@ -18,6 +18,13 @@
 // must serve it are read from the contract its own tree declares, never from a contract this file
 // names for it.
 //
+// Each host's own `legion` tool and phase reminder finish a step with one call and declare a wait
+// on CI, over an issue of the host's own (hostChecks): Oh My Pi's (createLegionTool,
+// packages/pi-legion/src/tools.ts, with pi-shared's createPhaseReminder) and Claude Code's
+// (answerLegionTool, packages/claude-envoy/src/legion-tool.ts, with createPhaseHookEndpoint). Both
+// run the same phase op, and differ in their tool entry and in how their reminder keeps the wait
+// and reports news on it, so owner-steps-client.ts runs either by its host argument.
+//
 // Each check prints `== <name>`, what the client answered, and `ok <name>`; each control runs the
 // same check's predicate on an answer it must refuse, and fails the run unless it does.
 package daemon
@@ -35,39 +42,59 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/hosttool"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
+	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // clientPlan is the plan every issue of the run is given: one task a, the implementer then the
 // tester, so a failed tester's returnTo has an earlier step to name.
 var clientPlan = []string{"implementer", "tester"}
 
-// ownerStepsClientLive is one run: the rig over four issues, the checkout the client runs from,
-// and the tree and contract of the release before, which older-client-tree builds.
+// ownerStepsClientLive is one run: the rig over its issues, the person's CLI over the same rig
+// (reads), the checkout the client runs from and the bun that runs it, the tree and contract of
+// the release before, which older-client-tree builds, and the home, the git and jj runner and, by
+// issue, the working copy of the clones each completion reports from.
 type ownerStepsClientLive struct {
 	*ownerStepsRig
+	reads       *stepRecordsLive
 	root        string
+	bun         string
 	oldTree     string
 	oldContract int
+	home        string
+	fixture     fixturegit.Runner
+	workspaces  map[string]string
 }
 
+// clientHosts are the hosts whose own `legion` tool and phase reminder the run drives, each over
+// an issue of its own, after the four the plugin's client walks.
+var clientHosts = []string{"omp", "claude"}
+
 // clientOutcome is what one run of owner-steps-client.ts printed: the client's answer, or the
-// class, status, code and message of what it threw, and the client's own calls.
+// class, status, code and message of what it threw, the client's own calls, and each answer the
+// daemon gave the host's wait-news reports (Told).
 type clientOutcome struct {
-	OK      bool            `json:"ok"`
-	Answer  json.RawMessage `json:"answer"`
-	Error   string          `json:"error"`
-	Status  int             `json:"status"`
-	Code    string          `json:"code"`
-	Message string          `json:"message"`
-	Methods []string        `json:"methods"`
+	OK      bool              `json:"ok"`
+	Answer  json.RawMessage   `json:"answer"`
+	Error   string            `json:"error"`
+	Status  int               `json:"status"`
+	Code    string            `json:"code"`
+	Message string            `json:"message"`
+	Methods []string          `json:"methods"`
+	Told    []json.RawMessage `json:"told"`
 }
 
 func (o clientOutcome) String() string {
@@ -116,12 +143,33 @@ func heldOlder(outcome clientOutcome, contract int) error {
 	return nil
 }
 
+// stoppedReportRefused is nil when outcome is the refusal of a report of a task its owner stopped:
+// the stop holds issue, and the workflow core keeps no stopped state and reads a held task as a
+// phase no role works, so the report is refused 409 HANDOFF_NOT_CURRENT_PHASE naming the phase
+// held of issue (api's OwnerPlanContract entry).
+func stoppedReportRefused(outcome clientOutcome, issue string) error {
+	if err := refused(outcome, http.StatusConflict, "HANDOFF_NOT_CURRENT_PHASE"); err != nil {
+		return err
+	}
+	if want := fmt.Sprintf("does not run phase %s of %s", phase.Held, issue); !strings.Contains(outcome.Message, want) {
+		return fmt.Errorf("the client %s, want the refusal to say it %s", outcome, want)
+	}
+	return nil
+}
+
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestOwnerStepsClientLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, in newOwnerStepsClientLive).
-	l := newOwnerStepsClientLive(t)
+	fixtureenv.Live(t)
+	steps, err := planwords.ParseSteps(strings.Join(ownerStepsDefault, " "))
+	if err != nil {
+		t.Fatal(err)
+	}
+	proof := newLiveProof(t, "scripts/e2e/owner-steps-client.sh")
+	l := newOwnerStepsClientLive(t, proof, 4+len(clientHosts), config.Project{DefaultSteps: steps})
 	planned, returnRefused, stopped, older := l.issues[0].key, l.issues[1].key, l.issues[2].key, l.issues[3].key
-	l.note("Dispatch %s, project %s, issues %s, %s, %s and %s; daemon at %s (contract %d); client of %s",
-		l.dispatch.base, l.cfg.Project, planned, returnRefused, stopped, older, l.d.base, api.DaemonAPIVersion(), l.root)
+	l.note("Dispatch %s, project %s, issues %s, %s, %s and %s, and for the hosts %v %s and %s; daemon at %s (contract %d); client of %s",
+		l.dispatch.base, l.cfg.Project, planned, returnRefused, stopped, older, clientHosts, l.issues[4].key, l.issues[5].key,
+		l.d.base, api.DaemonAPIVersion(), l.root)
 	l.check("older-client-tree", l.olderClient)
 
 	// register_plan with the architect's grant, and its control: the same call naming a version
@@ -169,10 +217,10 @@ func TestOwnerStepsClientLive(t *testing.T) {
 
 	// handoff_complete with returnTo from a failed tester returns the task to that step.
 	l.check("client-return-to", func() {
-		l.runStep("implementer", answerPass, phase.Testing)
+		l.implement()
 		tester := l.worker(claim.RoleTester)
 		tester.take()
-		outcome := l.client(l.root, tester, "handoff_complete", map[string]any{"summary": "a criterion fails", "verdict": "fail", "return_to": 1}, l.report(tester))
+		outcome := l.client(l.root, tester, "handoff_complete", map[string]any{"summary": "a criterion fails", "verdict": "fail", "return_to": 1, "report": l.report(tester)}, nil)
 		if !outcome.OK {
 			t.Fatalf("the tester's handoff_complete with verdict fail and return_to 1 %s, want it taken", outcome)
 		}
@@ -193,10 +241,10 @@ func TestOwnerStepsClientLive(t *testing.T) {
 		l.on(returnRefused)
 		l.givePlan(clientPlan...)
 		l.openGate(phase.Implementing)
-		l.runStep("implementer", answerPass, phase.Testing)
+		l.implement()
 		tester := l.worker(claim.RoleTester)
 		tester.take()
-		outcome := l.client(l.root, tester, "handoff_complete", map[string]any{"summary": "a criterion fails", "verdict": "fail", "return_to": 2}, l.report(tester))
+		outcome := l.client(l.root, tester, "handoff_complete", map[string]any{"summary": "a criterion fails", "verdict": "fail", "return_to": 2, "report": l.report(tester)}, nil)
 		if err := refused(outcome, http.StatusConflict, "RETURN_REFUSED"); err != nil {
 			t.Fatalf("return_to 2, the tester's own place: %v", err)
 		}
@@ -204,7 +252,7 @@ func TestOwnerStepsClientLive(t *testing.T) {
 			t.Fatalf("%s stands in %s after the refused return, want testing", returnRefused, got)
 		}
 		l.note("control: handoff_complete {verdict fail, return_to 2} %s; %s still stands in testing, so the check of client-return-to fails on it", outcome, returnRefused)
-		taken = l.client(l.root, tester, "handoff_complete", map[string]any{"summary": "every criterion holds", "verdict": "pass"}, l.report(tester))
+		taken = l.client(l.root, tester, "handoff_complete", map[string]any{"summary": "every criterion holds", "verdict": "pass", "report": l.report(tester)}, nil)
 		if !taken.OK {
 			t.Fatalf("the tester's pass after the refused return %s, want it taken", taken)
 		}
@@ -230,7 +278,7 @@ func TestOwnerStepsClientLive(t *testing.T) {
 		l.on(older)
 		l.givePlan(clientPlan...)
 		l.openGate(phase.Implementing)
-		l.runStep("implementer", answerPass, phase.Testing)
+		l.implement()
 		tester := l.worker(claim.RoleTester)
 		tester.take()
 		l.restartWith(func() {
@@ -240,6 +288,26 @@ func TestOwnerStepsClientLive(t *testing.T) {
 			t.Fatalf("the older tester's claim records plugin contract %d after the restart, want %d", got, l.oldContract)
 		}
 		l.note("%s's tester registered, and its claim's plugin_contract set to %d before a restart: the daemon holds contract %d for it", older, l.oldContract, l.oldContract)
+		// A plugin before contract entry 20261130025255 presents no credential on its state read,
+		// which this daemon refuses: such a plugin moves onto this one's, an Oh My Pi role's by a
+		// relaunch and a Claude Code role's by the floor's round over its pod. A plugin from that
+		// entry on presents its claim's own credential itself. So whether the release before's read,
+		// as its own client makes it, is refused or served follows from that release's contract.
+		// The driver lays the claim's own credential on the reads below where the client presents
+		// none, so that release's schemas still read what this daemon serves its contract.
+		credential := contractEntryNumber(t, "state-read-credential")
+		bare := l.client(l.oldTree, tester, "state", map[string]any{"issue": older, "project": l.cfg.Project, "bare": true}, nil)
+		if l.oldContract >= credential {
+			if !bare.OK {
+				t.Fatalf("the contract %d client's state read as it makes it %s, want it served: a client from contract %d on presents its claim's credential", l.oldContract, bare, credential)
+			}
+			l.note("contract %d client state() as it makes it, presenting its claim's credential (contract %d on): %s", l.oldContract, credential, bare)
+		} else {
+			if err := refused(bare, http.StatusForbidden, ""); err != nil {
+				t.Fatalf("the older client's state read with no credential: %v", err)
+			}
+			l.note("contract %d client state() with no credential: %s", l.oldContract, bare)
+		}
 		state := l.client(l.oldTree, tester, "state", map[string]any{"issue": older, "project": l.cfg.Project}, nil)
 		if !state.OK {
 			t.Fatalf("the older client's state read of %s, which stands on plan rows in testing, %s", older, state)
@@ -257,9 +325,15 @@ func TestOwnerStepsClientLive(t *testing.T) {
 			t.Fatal(err)
 		}
 		l.waitHeld(older, "task-stopped")
-		late := l.client(l.oldTree, tester, "complete", map[string]any{"summary": "every criterion holds", "verdict": "pass"}, l.report(tester))
-		if err := refused(late, http.StatusConflict, "TASK_STOPPED"); err != nil {
-			t.Fatalf("the older tester's report of its stopped task: %v", err)
+		// A plugin below the one-call completion names the record its worker wrote, which this
+		// daemon refuses before it reads the task; from that entry on, the report goes in the call.
+		late := l.client(l.oldTree, tester, "complete", map[string]any{"summary": "every criterion holds", "verdict": "pass"}, l.olderReport(tester))
+		lateErr := stoppedReportRefused(late, older)
+		if l.oldContract < api.DaemonAPIOneCallCompletion() {
+			lateErr = refused(late, http.StatusBadRequest, "HANDOFF_RECORD_RETIRED")
+		}
+		if lateErr != nil {
+			t.Fatalf("the older tester's report of its stopped task: %v", lateErr)
 		}
 		l.note("contract %d client handoffComplete after the owner's stop: %s", l.oldContract, late)
 		head := l.client(l.root, tester, "state", map[string]any{"issue": older, "project": l.cfg.Project}, nil)
@@ -282,12 +356,13 @@ func TestOwnerStepsClientLive(t *testing.T) {
 	})
 
 	// stop_task with the architect's grant, its control (a task the plan does not hold), and the
-	// stopped task's report refused TASK_STOPPED, whose control is the pass just taken.
+	// stopped task's report refused as a report of the phase held, whose control is the pass just
+	// taken.
 	l.check("client-stop-task", func() {
 		l.on(stopped)
 		l.givePlan(clientPlan...)
 		l.openGate(phase.Implementing)
-		l.runStep("implementer", answerPass, phase.Testing)
+		l.implement()
 		l.worker(claim.RoleTester).take()
 		absent := l.client(l.root, l.worker(claim.RoleArchitect), "stop_task", map[string]any{"issue": stopped, "task": "zz"}, nil)
 		if err := stopTaken(absent); err == nil {
@@ -304,36 +379,294 @@ func TestOwnerStepsClientLive(t *testing.T) {
 	})
 	l.check("client-stopped-report-refused", func() {
 		tester := l.worker(claim.RoleTester)
-		outcome := l.client(l.root, tester, "handoff_complete", map[string]any{"summary": "every criterion holds", "verdict": "pass"}, l.report(tester))
-		if err := refused(outcome, http.StatusConflict, "TASK_STOPPED"); err != nil {
+		outcome := l.client(l.root, tester, "handoff_complete", map[string]any{"summary": "every criterion holds", "verdict": "pass", "report": l.report(tester)}, nil)
+		if err := stoppedReportRefused(outcome, stopped); err != nil {
 			t.Fatalf("the stopped task's report: %v", err)
 		}
 		l.note("executePhaseOp handoff_complete of the stopped task's tester: %s", outcome)
-		if err := refused(taken, http.StatusConflict, "TASK_STOPPED"); err == nil {
-			t.Fatalf("control: the check of TASK_STOPPED passed on a report of a task nobody stopped, %s", taken)
+		if err := stoppedReportRefused(taken, returnRefused); err == nil {
+			t.Fatalf("control: the check of the stopped task's report passed on a report of a task nobody stopped, %s", taken)
 		} else {
 			l.note("control: the same check on %s's taken pass fails: %v", returnRefused, err)
 		}
 	})
+
+	for place, host := range clientHosts {
+		l.hostChecks(host, l.issues[4+place].key)
+	}
 }
 
-// newOwnerStepsClientLive boots the rig over four issues, as newOwnerStepsLive does, with the
-// project's default_steps named so the served settings carry the key.
-func newOwnerStepsClientLive(t *testing.T) *ownerStepsClientLive {
+// newOwnerStepsClientLive boots the owner's rig of proof over issues issues of one project, which
+// runs as project says, on a Dispatch this checkout builds and a GitHub that serves liveRepo as a
+// real bare repository (serveRepository), with the person's CLI over the same rig (reads). Before
+// the boot each issue gets a commit on its branch there and a colocated jj clone at the path
+// workspace.Location gives it, standing on that branch, so each pull request, handoff and
+// completion of the run names that real commit.
+func newOwnerStepsClientLive(t *testing.T, proof liveProof, issues int, project config.Project) *ownerStepsClientLive {
 	t.Helper()
-	fixtureenv.Live(t)
-	steps, err := planwords.ParseSteps(strings.Join(ownerStepsDefault, " "))
+	root := liveCLICheckout(t)
+	owner, name, _ := strings.Cut(liveRepo, "/")
+	home := t.TempDir()
+	origin := githubtest.GitRepository(t, owner, name, "main")
+	bun, err := hosttool.Path("bun")
 	if err != nil {
 		t.Fatal(err)
 	}
-	proof := newLiveProof(t, "scripts/e2e/owner-steps-client.sh")
-	// The plugin's client reads the state's settings with review_round_cap above 0, which the
-	// loader's default always gives a deployment; the package's test config leaves the field 0, so
-	// the run names the default the loader would.
-	proof.cfg.ReviewRoundCap = config.DefaultReviewRoundCap
-	root := liveCLICheckout(t)
-	rig := newOwnerStepsRig(t, proof, startHandoffDispatch(t, root).scratchDispatch, 4, config.Project{DefaultSteps: steps})
-	return &ownerStepsClientLive{ownerStepsRig: rig, root: root}
+	l := &ownerStepsClientLive{
+		root: root, bun: bun, home: home, fixture: fixturegit.Isolated(t, home),
+		workspaces: map[string]string{},
+	}
+	rig := seededOwnerStepsRig(t, proof, startHandoffDispatch(t, root).scratchDispatch, issues, project, newStepRecordsGitHub(t))
+	l.ownerStepsRig = rig
+	rig.github.serveRepository(origin)
+	for _, issue := range rig.issues {
+		branch := claim.IssueBranch(issue.key)
+		head := origin.Commit(t, branch, map[string]string{"implementation.txt": issue.key + "\n"}, "implement "+issue.key)
+		located, err := workspace.Location(rig.cfg.StateDir, ghrepo.MustParse(liveRepo), issue.key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Dir(located.Dir), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		l.fixture.Run(home, "jj", "git", "clone", "--colocate", origin.Dir(), located.Dir)
+		l.fixture.Run(located.Dir, "jj", "bookmark", "track", branch+"@origin")
+		l.fixture.Run(located.Dir, "jj", "new", branch+"@origin")
+		l.workspaces[issue.key] = located.Dir
+		l.note("%s's isolated working copy %s stands on %s at %s@origin", issue.key, located.Dir, head, branch)
+	}
+	rig.boot()
+	rig.registerArchitects()
+	l.reads = &stepRecordsLive{stepRecordsRig: rig.stepRecordsRig, root: root, cliHome: t.TempDir()}
+	l.reads.mintReader("owner-steps-client-reader")
+	return l
+}
+
+// implement is the implementer of the walk's issue taking its task, opening its pull request and
+// finishing its step with one completion carrying its report.
+func (l *ownerStepsClientLive) implement() {
+	t := l.t
+	t.Helper()
+	c := l.worker(claim.RoleImplementer)
+	c.take()
+	l.openPullRequest(c.issue)
+	head := l.standing(c.issue)
+	if status, answer := l.complete(c, api.HandoffCompleteRequest{
+		Summary: "implemented", Commit: head, Report: string(headBody(c.issue, "implement", head)),
+	}); status != http.StatusOK {
+		t.Fatalf("the implementer's completion of %s = %d %s, want 200", c.issue, status, answer)
+	}
+	c.endTurn()
+	l.waitPhase(phase.Testing)
+}
+
+// openPullRequest opens issue's pull request from its branch onto main on the served repository,
+// as the implementer opens it, and answers its number.
+func (l *ownerStepsClientLive) openPullRequest(issue string) int {
+	t := l.t
+	t.Helper()
+	body, err := json.Marshal(map[string]string{"title": issue, "head": claim.IssueBranch(issue), "base": "main", "body": "Dispatch: " + issue})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request, err := http.NewRequest(http.MethodPost, l.github.url+"/repos/"+liveRepo+"/pulls", bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	status, answer := l.send(request)
+	if status != http.StatusCreated {
+		t.Fatalf("open %s's pull request = %d %s, want 201", issue, status, answer)
+	}
+	var opened struct {
+		Number int `json:"number"`
+	}
+	if err := json.Unmarshal(answer, &opened); err != nil || opened.Number == 0 {
+		t.Fatalf("GitHub answered the pull request of %s with %s, no number (%v)", issue, answer, err)
+	}
+	return opened.Number
+}
+
+// standing is the commit issue's working copy stands on, `@-`, which its branch carries at origin.
+func (l *ownerStepsClientLive) standing(issue string) string {
+	l.t.Helper()
+	return l.fixture.Run(l.workspaces[issue], "jj", "log", "-r", "@-", "--no-graph", "-T", "commit_id")
+}
+
+// hostChecks drives issue through host's own `legion` tool and phase reminder
+// (owner-steps-client.ts's `tool` and `news`): its implementer finishes its step with one call
+// carrying its report, and its tester declares a wait on CI. Each check stands beside the control
+// that must fail it:
+//   - control-<host>-report-required: the implementer's handoff_complete with no report is refused
+//     for want of it, the issue stands in implementing, no tester is launched, and the record check
+//     of <host>-one-call-completion fails;
+//   - <host>-one-call-completion: the same call with its report is taken; Dispatch holds one
+//     implement record, written under the implementer's session, whose body is that report byte for
+//     byte, `dispatch handoff-read` prints it to the person, and the tester's task carries it with
+//     its author, the record's version and the head;
+//   - control-<host>-retry-changed: the same call again is refused 409 HANDOFF_ALREADY_RECORDED,
+//     with another report 409 HANDOFF_RETRY_CHANGED, and the one record stands;
+//   - control-<host>-slot-held-without-wait: before the tester's wait the slot check fails;
+//   - <host>-declared-wait-gives-slot: the tester's declare_wait on the pull request's checks, with
+//     a wake time two hours out, gives the admission slot back while the state names the wait;
+//   - control-<host>-ci-unsettled-keeps-the-wait: for liveSettle with CI unsettled the tester is
+//     told nothing, its wait stands, the issue holds no slot and the wake time is ahead;
+//   - <host>-ci-settles-the-wait: the fake GitHub's settlement is told on the tester's role topic,
+//     the host's reminder reports that news on the wait, the daemon answers it ended, and the issue
+//     takes its slot back before the wake time.
+func (l *ownerStepsClientLive) hostChecks(host, issue string) {
+	t := l.t
+	t.Helper()
+	tool := func(c *stepClaimant, input map[string]any) clientOutcome {
+		t.Helper()
+		return l.client(l.root, c, "tool", map[string]any{"host": host, "input": input}, nil)
+	}
+	completion := func(report string) map[string]any {
+		input := map[string]any{"op": "handoff_complete", "summary": "implemented"}
+		if report != "" {
+			input["report"] = report
+		}
+		return input
+	}
+	var implementer, tester *stepClaimant
+	var number int
+	var head, report string
+	l.check("control-"+host+"-report-required", func() {
+		l.on(issue)
+		l.givePlan(clientPlan...)
+		l.openGate(phase.Implementing)
+		implementer = l.worker(claim.RoleImplementer)
+		implementer.take()
+		number = l.openPullRequest(issue)
+		head = l.standing(issue)
+		report = ownerStepsReport(issue, head, "finished through the "+host+" tool")
+		outcome := tool(implementer, completion(""))
+		if outcome.OK || (outcome.Code != "HANDOFF_REPORT_REQUIRED" && !strings.Contains(outcome.Message, "call handoff_complete again with `report`")) {
+			t.Fatalf("control: the %s tool's handoff_complete of %s with no report %s, want it refused for want of its report", host, issue, outcome)
+		}
+		if got := phase.Phase(l.d.state().Issues[issue].Phase); got != phase.Implementing {
+			t.Fatalf("control: %s stands in %s after the refused completion, want implementing", issue, got)
+		}
+		if launches := l.launchesOfRole(claim.RoleTester); len(launches) != 0 {
+			t.Fatalf("control: %s's tester was launched %v on a refused completion, want never", issue, launches)
+		}
+		_, err := l.handoffRecorded(issue, "implement", implementer.session, report)
+		if err == nil {
+			t.Fatalf("control: the check of the record passed on %s, whose completion was refused", issue)
+		}
+		l.note("control: the %s tool's handoff_complete of %s with no report %s; it stands in implementing, no tester was launched, and the record check fails: %v",
+			host, issue, outcome, err)
+	})
+	l.check(host+"-one-call-completion", func() {
+		outcome := tool(implementer, completion(report))
+		if !outcome.OK {
+			t.Fatalf("the %s tool's one handoff_complete finishing %s's implementing step %s, want it taken", host, issue, outcome)
+		}
+		implementer.endTurn()
+		l.waitPhase(phase.Testing)
+		record, err := l.handoffRecorded(issue, "implement", implementer.session, report)
+		if err != nil {
+			t.Fatal(err)
+		}
+		printed, code := l.reads.cli("handoff-read", "--issue", issue, "--phase", "implement")
+		if code != 0 {
+			t.Fatalf("`dispatch handoff-read --issue %s --phase implement` as the person exited %d: %s", issue, code, printed)
+		}
+		for _, want := range []string{fmt.Sprintf("version %d (id %s)", record.Version, record.ID), "session " + implementer.session, report} {
+			if !strings.Contains(printed, want) {
+				t.Fatalf("`dispatch handoff-read --issue %s --phase implement` printed\n%s\nwant it to hold %q", issue, printed, want)
+			}
+		}
+		tester = l.worker(claim.RoleTester)
+		prompt := tester.take()
+		for _, want := range []string{report, fmt.Sprintf("implement version %d", record.Version),
+			string(claim.RoleImplementer), implementer.session, "Handoff commit: " + head} {
+			if !strings.Contains(prompt.Message, want) {
+				t.Fatalf("the task %s's tester was given is\n%s\nwant it to carry %q", issue, prompt.Message, want)
+			}
+		}
+		l.note("the %s tool's one handoff_complete carrying its report %s: the daemon wrote %s's implement record %s version %d under the implementer's session %s with that report byte for byte, `dispatch handoff-read` prints it to the person, and the tester's task carries it with its author, version and head %s",
+			host, outcome, issue, record.ID, record.Version, implementer.session, head)
+	})
+	l.check("control-"+host+"-retry-changed", func() {
+		again := tool(implementer, completion(report))
+		if err := toolRefused(again, http.StatusConflict, "HANDOFF_ALREADY_RECORDED"); err != nil {
+			t.Fatalf("the %s tool's completion of %s sent again: %v", host, issue, err)
+		}
+		changed := ownerStepsReport(issue, head, "reworded through the "+host+" tool")
+		other := tool(implementer, completion(changed))
+		if err := toolRefused(other, http.StatusConflict, "HANDOFF_RETRY_CHANGED"); err != nil {
+			t.Fatalf("the %s tool's completion of %s sent again with another report: %v", host, issue, err)
+		}
+		if _, err := l.handoffRecorded(issue, "implement", implementer.session, report); err != nil {
+			t.Fatalf("after the two retries, %s's implement record is not the one the first call wrote: %v", issue, err)
+		}
+		if _, err := l.handoffRecorded(issue, "implement", implementer.session, changed); err == nil {
+			t.Fatalf("control: the check of the record passed on the changed report, which Dispatch refused")
+		}
+		l.note("control: the %s tool's same completion again %s; with another report %s; %s holds the one record the first call wrote", host, again, other, issue)
+	})
+	var declared api.WaitView
+	l.check("control-"+host+"-slot-held-without-wait", func() {
+		if err := l.holdsNoSlot(issue); err == nil {
+			t.Fatalf("control: the check of the slot passed on %s before its tester declared a wait", issue)
+		} else {
+			l.note("control: %s holds its admission slot before the wait: %v", issue, err)
+		}
+	})
+	l.check(host+"-declared-wait-gives-slot", func() {
+		outcome := tool(tester, map[string]any{"op": "declare_wait", "waiting_on": ownerStepsWaitingOn,
+			"wake_at": time.Now().UTC().Add(ownerStepsWakeAhead).Format(time.RFC3339)})
+		if !outcome.OK {
+			t.Fatalf("the %s tool's declare_wait of %s's tester %s, want it taken", host, issue, outcome)
+		}
+		var answer api.WaitResponse
+		decodeInto(t, "the "+host+" tool's answer of declare_wait", string(outcome.Answer), &answer)
+		if answer.Wait == nil || answer.Wait.ID == "" || answer.Wait.WaitingOn != ownerStepsWaitingOn {
+			t.Fatalf("the %s tool's declare_wait answered %s, want the declaration recorded on %q", host, outcome.Answer, ownerStepsWaitingOn)
+		}
+		declared = *answer.Wait
+		tester.endTurn()
+		l.awaitNoSlot(issue, declared)
+		l.note("%s's tester declared through the %s tool the wait %s on %q until %s: %s holds no admission slot, and the state names that wait",
+			issue, host, declared.ID, declared.WaitingOn, declared.WakeAt.Format(time.RFC3339), issue)
+	})
+	l.check("control-"+host+"-ci-unsettled-keeps-the-wait", func() {
+		time.Sleep(liveSettle)
+		if told := l.settlementTold(tester, number); len(told) != 0 {
+			t.Fatalf("control: %s's tester was told %v while its CI has not settled, want nothing", issue, told)
+		}
+		if stands := l.standingWait(issue); stands == nil || stands.ID != declared.ID {
+			t.Fatalf("control: the wait of %s reads %+v, want %s standing while its CI has not settled", issue, stands, declared.ID)
+		}
+		if err := l.holdsNoSlot(issue); err != nil {
+			t.Fatalf("control: %s holds an admission slot while its worker's wait stands: %v", issue, err)
+		}
+		if !time.Now().Before(declared.WakeAt) {
+			t.Fatalf("control: the run reached the wake time %s of %s's wait, so the case says nothing of a worker woken before it", declared.WakeAt.Format(time.RFC3339), issue)
+		}
+		l.note("control: %s's tester, whose CI has not settled, was told nothing in %s and is not woken before its wake time %s: its wait %s stands and %s holds no admission slot",
+			issue, liveSettle, declared.WakeAt.Format(time.RFC3339), declared.ID, issue)
+	})
+	l.check(host+"-ci-settles-the-wait", func() {
+		l.publishSettlementOf(number, head, 1, []string{"unit"}, nil)
+		told := l.awaitSettlementTold(tester, number)
+		news := l.client(l.root, tester, "news", map[string]any{"host": host, "deliveryKey": told.DedupeKey}, nil)
+		if !news.OK || len(news.Told) != 1 {
+			t.Fatalf("the %s reminder's report of the news %q on %s's wait %s, want one answer of the daemon's", host, told.DedupeKey, issue, news)
+		}
+		var ended api.WaitNewsResponse
+		decodeInto(t, "the daemon's answer to the "+host+" reminder's news report", string(news.Told[0]), &ended)
+		if !ended.Ended {
+			t.Fatalf("the daemon answered the %s reminder's news report on %s's wait %s with %s, want the wait ended", host, issue, declared.ID, news.Told[0])
+		}
+		l.awaitSlot(issue)
+		if !time.Now().Before(declared.WakeAt) {
+			t.Fatalf("the wait of %s ended at or after its wake time %s, so its end says nothing of CI", issue, declared.WakeAt.Format(time.RFC3339))
+		}
+		l.note("CI settled on %s's pull request %s#%d and its tester was told %q (key %s); the %s reminder reported that news on the wait %s, the daemon answered %s, well before the wait's time %s, and %s holds its admission slot again",
+			issue, liveRepo, number, told.Payload, told.DedupeKey, host, declared.ID, news.Told[0], declared.WakeAt.Format(time.RFC3339), issue)
+	})
 }
 
 // contractScript prints a commit's daemon API contract: the `const DaemonAPIVersion` of version.go
@@ -410,9 +743,10 @@ func (l *ownerStepsClientLive) run(dir, name string, args ...string) string {
 }
 
 // client runs owner-steps-client.ts once: call with args as c's session, the client imported from
-// tree, report as the pane's handoff record answers it. It answers what the script printed. The
-// run, and with it the client's requests to the daemon, ends at replyContext's moment, so a daemon
-// that never answers fails the test by name before Go's alarm.
+// tree, report the fields `complete` sends beside its summary, and the host's reminder record kept
+// in a directory of c's session alone. It answers what the script printed. The run, and with it
+// the client's requests to the daemon, ends at replyContext's moment, so a daemon that never
+// answers fails the test by name before Go's alarm.
 func (l *ownerStepsClientLive) client(tree string, c *stepClaimant, call string, args, report map[string]any) clientOutcome {
 	t := l.t
 	t.Helper()
@@ -420,8 +754,9 @@ func (l *ownerStepsClientLive) client(tree string, c *stepClaimant, call string,
 		"daemon": l.d.base,
 		"claim": map[string]any{"sessionID": c.session, "tree": c.issue, "issue": c.issue, "role": string(c.role),
 			"secret": c.secret, "claimToken": string(c.token), "generation": 1},
-		"call": call,
-		"args": args,
+		"call":  call,
+		"args":  args,
+		"state": filepath.Join(l.home, "hosts", c.session),
 	}
 	if report != nil {
 		request["report"] = report
@@ -432,9 +767,15 @@ func (l *ownerStepsClientLive) client(tree string, c *stepClaimant, call string,
 	}
 	ctx, cancel := replyContext(t)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "bun", filepath.Join(l.root, "scripts/e2e/owner-steps-client.ts"))
-	cmd.Dir = l.root
-	cmd.Env = append(os.Environ(), "OWNER_STEPS_CLIENT_REQUEST="+string(encoded), "OWNER_STEPS_CLIENT_ROOT="+tree)
+	cmd := exec.CommandContext(ctx, l.bun, filepath.Join(l.root, "scripts/e2e/owner-steps-client.ts"))
+	cmd.Dir = l.workspaces[c.issue]
+	cmd.Env = append(slices.Clone(l.fixture.Env),
+		"ENVOY_CONFIG_FILE="+filepath.Join(l.home, "envoy.json"),
+		"DISPATCH_STATE_DIR="+filepath.Join(l.home, "dispatch-state"),
+		"DISPATCH_HOST=omp", "DISPATCH_SESSION_ID="+c.session,
+		"DISPATCH_URL="+l.dispatch.base, "DISPATCH_TOKEN="+l.dispatch.token,
+		"LEGION_ISSUE="+c.issue, "LEGION_WORKSPACE="+l.workspaces[c.issue],
+		"OWNER_STEPS_CLIENT_REQUEST="+string(encoded), "OWNER_STEPS_CLIENT_ROOT="+tree)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
@@ -454,13 +795,26 @@ func (l *ownerStepsClientLive) client(tree string, c *stepClaimant, call string,
 	return outcome
 }
 
-// report is what c's pane's handoff record answers for its completion: a record of its phase
-// written to Dispatch under its own session now.
-func (l *ownerStepsClientLive) report(c *stepClaimant) map[string]any {
+// report is c's handoff report of its phase, naming the commit its working copy stands on as its
+// head, which its completion carries.
+func (l *ownerStepsClientLive) report(c *stepClaimant) string {
 	l.t.Helper()
 	word := map[claim.Role]string{claim.RoleTester: "test", claim.RoleImplementer: "implement"}[c.role]
-	id, version := l.writeHandoff(c.session, word)
-	return map[string]any{"handoffId": id, "handoffVersion": version}
+	return string(headBody(c.issue, word, l.standing(c.issue)))
+}
+
+// olderReport is what the client of the release before sends beside its summary: below
+// api.DaemonAPIOneCallCompletion the record its worker wrote to Dispatch under its own session,
+// by id and version, and from that entry on the report itself.
+func (l *ownerStepsClientLive) olderReport(c *stepClaimant) map[string]any {
+	l.t.Helper()
+	head := l.standing(c.issue)
+	if l.oldContract >= api.DaemonAPIOneCallCompletion() {
+		return map[string]any{"commit": head, "report": l.report(c)}
+	}
+	word := map[claim.Role]string{claim.RoleTester: "test", claim.RoleImplementer: "implement"}[c.role]
+	id, version := l.writeHandoffBodyOf(c.issue, c.session, word, string(headBody(c.issue, word, head)))
+	return map[string]any{"commit": head, "handoffId": id, "handoffVersion": version}
 }
 
 // waitHeld waits for key to stand held with holdReason reason in the state this contract serves.
@@ -499,6 +853,17 @@ func stopTaken(outcome clientOutcome) error {
 func refused(outcome clientOutcome, status int, code string) error {
 	if outcome.OK || outcome.Error != "LegionDaemonApiError" || outcome.Status != status || outcome.Code != code {
 		return fmt.Errorf("the client %s, want LegionDaemonApiError %d %s", outcome, status, code)
+	}
+	return nil
+}
+
+// toolRefused says whether outcome is a host tool's refusal with the daemon's status and code. The
+// Claude Code tool throws the client's LegionDaemonApiError; the Oh My Pi tool answers the refusal
+// as its result's text, whose status and code owner-steps-client.ts reads back, so the class is
+// not held here.
+func toolRefused(outcome clientOutcome, status int, code string) error {
+	if outcome.OK || outcome.Status != status || outcome.Code != code {
+		return fmt.Errorf("the tool %s, want a refusal %d %s", outcome, status, code)
 	}
 	return nil
 }

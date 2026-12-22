@@ -3,12 +3,15 @@
 package requests
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
+	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
@@ -91,4 +94,51 @@ func TestAJudgeTagLoweredBelowAJudgedGrantOrTakenOffEndsItForGood(t *testing.T) 
 			}
 		})
 	}
+}
+
+// TestAValueRefusedBetweenTheCaptureAndTheChainCheckPausesAJudgedGrant: the judge granted
+// LOGIN_KEY, a google-login type secret whose judge tag gives the judge 900 seconds, for 600. A
+// release captures its set, which serves LOGIN_KEY, and while its chain check reads the grant's
+// record (armedFetch) a mint elsewhere on the pod refuses LOGIN_KEY's stored value
+// (Current.RefuseValue), which publishes a set of the same revision that serves LOGIN_KEY no
+// longer. The chain is held to the judge tags of the set the release captured, as every other
+// check of the release is, so the refusal ends nothing: the release goes on under that set, and its
+// own mint is refused as the other was (ErrMintFailed). The next release captures the set that
+// withholds LOGIN_KEY and is refused as a key no longer served. Neither writes a broken-chain line
+// or a grant.revoked row, and the grant stays live: a value the policy cannot read pauses a judged
+// grant, as it pauses a person's.
+func TestAValueRefusedBetweenTheCaptureAndTheChainCheckPausesAJudgedGrant(t *testing.T) {
+	t.Parallel()
+	m, session, key := newJudgeFixture(t)
+	retag(t, m, policytest.Judged(requestTypeSecret("LOGIN_KEY", policy.TypeGoogleLogin, policy.TierHuman, ""), 900, ""))
+	m.Minters = map[string]Minter{policy.TypeGoogleLogin: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
+		return secrets.Minted{}, fmt.Errorf("%w: the fixture's minter refuses it", secrets.ErrMintStoredValue)
+	}}
+	judged := judgedGrant(t, m, session, key, 600, "LOGIN_KEY")
+	capture := captureRecords(m)
+	arm := armedFetch(m, func(ctx context.Context) {
+		m.Policy.RefuseValue(ctx, "LOGIN_KEY", m.Policy.Get().ValueVersion("LOGIN_KEY"), policy.TypeGoogleLogin, errors.New("the stored value does not parse"))
+	})
+	arm()
+	release, err := m.Values(t.Context(), judged, session, ReleaseCall{})
+	if _, served := m.Policy.Get().Secrets["LOGIN_KEY"]; served {
+		t.Fatal("the refusal during the chain check left LOGIN_KEY served; this test needs it withheld")
+	}
+	if by, audits := endedForGood(t, m, judged); by != "" || audits != 0 {
+		t.Fatalf("grant revoked by %q with %d grant.revoked rows after the release whose chain check met the refusal; want neither: a value the policy cannot read pauses the grant", by, audits)
+	}
+	if !errors.Is(err, ErrMintFailed) || release.Values != nil {
+		t.Fatalf("the release whose chain check met the refusal = %+v, %v; want its own mint refused (ErrMintFailed) under the set it captured", release, err)
+	}
+	release, err = m.Values(t.Context(), judged, session, ReleaseCall{})
+	if !errors.Is(err, ErrGrantNotLive) || !strings.Contains(err.Error(), "LOGIN_KEY is no longer an agent secret") || release.Values != nil {
+		t.Fatalf("the release under the set that withholds LOGIN_KEY = %+v, %v; want the grant paused as a key no longer served", release, err)
+	}
+	if lines := loggedLines(t, capture, GrantChainInvalidMessage); len(lines) != 0 {
+		t.Fatalf("the refused value wrote %d %q lines: %v; want none, since no chain failed", len(lines), GrantChainInvalidMessage, lines)
+	}
+	if by, audits := endedForGood(t, m, judged); by != "" || audits != 0 {
+		t.Fatalf("grant revoked by %q with %d grant.revoked rows; want neither", by, audits)
+	}
+	requireGrantLive(t, m, judged)
 }

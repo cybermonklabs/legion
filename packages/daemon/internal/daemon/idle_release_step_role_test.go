@@ -16,12 +16,8 @@ import (
 // An idle release, and the close of a pod whose issue left the workflow, read the workspace through
 // the live claim that works the issue's open step, and a decline tells that claim (checkClaim, which
 // idleReleaseRows and leftPodCloseRows both read through checkOf). At step that claim is the one of
-// the role of the running step (the running steps the view reads with the issue,
-// workflow.IdleOpenSteps), which the phase alone does not name: phase.RoleFor answers none for
-// step. So an issue at step whose checker runs it has its workspace
-// read through the checker, and the checker is the role told that the release waits for its push,
-// not the first live role. The control is an issue at implementing, whose implementer the phase
-// names.
+// the role of the running step, projected from its stored run into the idle view.
+// Both a custom step and a built-in step select their worker rather than the first live claim.
 func TestAnIdleReleaseAtAStepReadsThroughTheRoleOfTheStep(t *testing.T) {
 	t.Parallel()
 	const checker = claim.Role("checker")
@@ -43,7 +39,8 @@ func TestAnIdleReleaseAtAStepReadsThroughTheRoleOfTheStep(t *testing.T) {
 			{name: "a step of the checker", view: pods.IdleView{StepStanding: pods.StepStanding{Phase: phase.Step, Planned: true,
 				Running: []pods.RunningRow{{Task: "a", Kind: "step", Position: 2, Role: string(checker), At: 2}}}},
 				live: []claim.Role{claim.RoleArchitect, checker}, want: checker},
-			{name: "implementing (control)", view: pods.IdleView{StepStanding: pods.StepStanding{Phase: phase.Implementing}},
+			{name: "implementing (control)", view: pods.IdleView{StepStanding: pods.StepStanding{Phase: phase.Implementing, Planned: true,
+				Running: []pods.RunningRow{{Task: "a", Kind: "step", Position: 1, Role: string(claim.RoleImplementer), At: 1}}}},
 				live: []claim.Role{claim.RoleArchitect, claim.RoleImplementer}, want: claim.RoleImplementer},
 		} {
 			t.Run(w.name+"/"+c.name, func(t *testing.T) {
@@ -55,7 +52,11 @@ func TestAnIdleReleaseAtAStepReadsThroughTheRoleOfTheStep(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					c.view.Claims = append(c.view.Claims, pods.IdleClaim{Token: token, Role: role, State: supervise.StateIdle})
+					held := pods.IdleClaim{Token: token, Role: role, State: supervise.StateIdle}
+					if role == c.want {
+						held.WorkTask, held.WorkRole, held.WorkPhase = "a", role, c.view.Phase
+					}
+					c.view.Claims = append(c.view.Claims, held)
 					decision.Claims = append(decision.Claims, store.ReleasedClaim{Token: token, Role: role})
 				}
 				mark, err := w.write(c.view, decision, time.Now())

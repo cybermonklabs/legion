@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A request the daemon answers `500 FACT_APPLY_FAILED` logs the apply's error at error level, with the fact's event or issue, so the daemon's log names the cause, such as a PostgreSQL constraint that refused the fact. This covers `register_plan` and the other fact routes, release_children's record and adoption of children, and the completion, check report and retro report of `POST /legion/v1/handoff/complete`. The answer is unchanged.
+time: 2026-12-14T18:59:58Z
+custom:
+  Issue: pr6106

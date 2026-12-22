@@ -402,11 +402,12 @@ func TestRelatedTermsQueryCastsAndMatchesTheItemsHoldingTheChosenWords(t *testin
 		t.Fatalf("walrus's surface = %q, want the text's own 'Walruses'", term.Surface)
 	}
 	// The related q binds nothing of its own but the viewer, so the body's own eight parameters
-	// are followed by the acting credential at $9 and the viewer at $10.
+	// are followed by the acting credential at $9, the viewer at $10 and the snippet-origin flag
+	// and cut at $11 and $12.
 	const seen = 9
 	rows, err := database.Pool.Query(context.Background(), relatedQOpener(seen)+searchQueryBody(searchKeywordLegsSQL, searchFusedSQL, "", seen),
 		picked.TSQuery, "CAST", searchMaxLimit, "", headlineOptions, 0, contracts.SearchKindDepth, searchFusionK,
-		refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(everyProjectViewer))
+		refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(everyProjectViewer), false, nil)
 	if err != nil {
 		t.Fatalf("run the keyword body under the related q: %v", err)
 	}

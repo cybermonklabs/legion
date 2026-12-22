@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Reading one of the merge job: the rows each leg's log printed beside the rows the merged report
 # holds, the legs that owed a blob report and uploaded none, the two counts held against each
-# other once every owed blob arrived, and the shard legs' row lists held against each other, so a
-# row of the selection that no leg ran, or that two ran, fails by name.
+# other once every owed blob arrived, and the shard legs' groups' row lists held against each
+# other, so a row of a selection that no group ran, or that two ran, fails by name.
 #
 # Who runs it, and what it takes:
 #
@@ -19,16 +19,13 @@
 # the read of this run's jobs. It is never an argument: an argument is on the process's command
 # line, which every process of the runner can read in /proc while the step runs.
 #
-# The conclusions and the job are arguments rather than keys of the step's `env:`, for the reason
-# .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget
-# gives. The token is a key of the step's `env:`, never an argument, as said above.
-#
-# It reads $RUNNER_TEMP/selected-blobs, which holds one blob report and one row count per leg and
-# each shard leg's two row lists, and $RUNNER_TEMP/report.json, the merged report; it writes $RUNNER_TEMP/jobs.json, which
-# reading three reads, and the table and the figures it adds to $GITHUB_STEP_SUMMARY. The step
-# keeps its own `timeout-minutes`, which
-# .github/ci-notes/dispatch-browser.md#the-merge-jobs-measured-steps-and-its-budget sizes against
-# the ladder the read goes through.
+# It reads $RUNNER_TEMP/selected-blobs. Each alone leg has a blob report and a row count named for
+# the leg. Each shard leg has a manifest, rows/shard-<k>.targets, naming the group targets it ran,
+# one identity (full-shard-<n>) a line, and each group has a blob report, a row count and its
+# two row lists, named for its identity. It also reads $RUNNER_TEMP/report.json, the merged
+# report. It writes $RUNNER_TEMP/jobs.json for reading three, and adds its table and figures to
+# $GITHUB_STEP_SUMMARY.
+# The step keeps its own `timeout-minutes`, sized against the ladder the read goes through.
 #
 # The step runs it from the repository root and carries no working directory of its own: the
 # call to .github/scripts/dispatch-browser-run-reads.sh below is relative to that root.
@@ -58,10 +55,7 @@ counts="$RUNNER_TEMP/selected-blobs/rows"
 report="$RUNNER_TEMP/report.json"
 jobs="$RUNNER_TEMP/jobs.json"
 # What the steps "Download every leg's blob report" and "Take the newest attempt of each leg's
-# blob report" concluded. They are read here, in the body, rather than in a step `env:` block,
-# for the reason
-# .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget gives
-# and which the step's `GH_TOKEN` need not follow, that key being in ENV_ALLOWED.
+# blob report" concluded.
 #
 # This reading reads only what the selection wrote. The selection runs only after a download
 # that succeeded, and the step "Merge the legs' blob reports into one report" only after the
@@ -101,7 +95,7 @@ how_ended() {
 # that both readings take. The jobs API also lists the jobs of the run's other callers and of
 # the outer workflow's own. The script therefore holds the
 # name to `<caller> / `, or `<outer> / <caller> / ` under one outer caller, and to this lane's jobs. Only shard
-# and alone matrix rows have a leg; a failed producer remains identifiable by its job name.
+# and alone matrix rows and the layout job have a leg; a failed producer remains identifiable by its job name.
 #
 # The route is `.../runs/<id>/attempts/<n>/jobs?per_page=30` and not `filter=all`.
 # `filter=all` lists every attempt's jobs, so each re-run made the read heavier:
@@ -113,11 +107,10 @@ how_ended() {
 # 502 on each try in attempts 2, 3 and 4, with every browser row passed.
 # dispatch-browser-run-reads.sh's head gives the times measured at each size.
 #
-# Nor the default filter, `latest`, which gives the same rows today and is what
-# .github/scripts/ci-ok-report.sh reads: a run re-run while this job is running moves
-# `latest` on, so the merge job of attempt N would report the legs of attempt N+1,
-# which it never joined, where the attempt endpoint is pinned to the attempt whose
-# blobs this job merged.
+# Nor the default filter, `latest`, which gives the same rows today: a run re-run while
+# this job is running moves `latest` on, so the merge job of attempt N would report the
+# legs of attempt N+1, which it never joined, where the attempt endpoint is pinned to the
+# attempt whose blobs this job merged.
 #
 # There is no grouping left. One attempt's snapshot holds one job per name, so the
 # `group_by(.name) | map(max_by(.run_attempt) | …)` this read carried is a no-op, and
@@ -139,30 +132,96 @@ how_ended() {
 # and runs the filter as a second `jq`, gh refusing `--slurp` beside `--jq`; the
 # script's head says the rest.
 .github/scripts/dispatch-browser-run-reads.sh jobs "$jobs" "$caller"
-# The legs this lane owed, read from those jobs rather than written out a second time
-# here. A leg the lane does not run is skipped by its job's own `if:` - the alone,
-# multiprocess and visual jobs on the pull-request lane - and owes nothing. A leg that failed before it
-# could upload is in the list and still owes its blob.
+# The legs this run owed, read from those jobs rather than written out a second time
+# here. No job of this workflow but the merge job, which runs this script, carries an
+# `if:`, so every shard, alone and layout leg runs and owes its blob; a skipped one owes nothing. A
+# leg that failed before it could upload is in the list and still owes its blob.
 # A read that fails leaves the list empty, and the check below says so: `|| true` keeps
 # pipefail and `set -e` from ending the script on jq's status first.
 legs=$(jq -r '.[] | select(.leg != null and .conclusion != "skipped") | .leg' "$jobs" |
   sort) || true
 if [ -z "$legs" ]; then
-  echo "::error::this run's jobs hold no shard or alone leg, so there is nothing to" \
+  echo "::error::this run's jobs hold no shard, alone or layout leg, so there is nothing to" \
     "hold the merged report against"
   exit 1
 fi
+# Each shard leg's manifest names the groups the leg ran: dispatch-browser-shard-outputs.sh writes
+# it from the labels the leg recorded before Bazel ran, so a group that left nothing is still
+# named. Below, each group stands in its leg's place, with its own blob report, row count and row
+# lists; an alone leg stands for itself. A shard leg with no manifest stays under its own name and
+# is read as having sent nothing, since its manifest travels with its reports: no file named for
+# the leg is read as its own, and where both input steps succeeded the check of the missing blobs
+# below names it.
+#
+# Where both input steps succeeded, the selection is whole, so a manifest that names no group, a
+# manifest line that is no group's identity, or a group two manifests name (which leg ran it is
+# then unknown) fails the step here, and so does a blob report this run owes no leg or group: its
+# rows would be in the merged report and in no count. Where either step did not succeed, a
+# manifest is read as far as it reads, for what the table can say of the legs.
+shard_leg='^shard-[1-9][0-9]*$'
+identity_pattern='^full-shard-[1-9][0-9]*$'
+manifest_fault() {
+  [ "$input" = read ] || return 0
+  echo "::error::$1"
+  exit 1
+}
+declare -A named_by=()
+owed=()
+groups=()
+while IFS= read -r leg; do
+  [ -n "$leg" ] || continue
+  manifest="$counts/$leg.targets"
+  if [[ ! $leg =~ $shard_leg ]] || [ ! -f "$manifest" ]; then
+    owed+=("$leg")
+    continue
+  fi
+  named=0
+  while IFS= read -r identity || [ -n "$identity" ]; do
+    if [[ ! $identity =~ $identity_pattern ]]; then
+      manifest_fault "$manifest names '$identity', which is no group's identity (full-shard-<n>)"
+    elif [ -n "${named_by[$identity]:-}" ]; then
+      manifest_fault "$identity is named by both ${named_by[$identity]} and $manifest, so which leg ran it is unknown"
+    else
+      named_by[$identity]=$manifest
+      owed+=("$identity")
+      groups+=("$identity")
+      named=$((named + 1))
+    fi
+  done < "$manifest"
+  if [ "$named" -eq 0 ]; then
+    manifest_fault "$manifest names no group, so what $leg ran is unknown"
+    owed+=("$leg")
+  fi
+done <<< "$legs"
+if [ "$input" = read ]; then
+  declare -A reported=()
+  for each in "${owed[@]}"; do
+    [[ $each =~ $shard_leg ]] || reported[$each]=1
+  done
+  shopt -s nullglob
+  reports=("$blobs"/report-*.zip)
+  shopt -u nullglob
+  for file in "${reports[@]}"; do
+    owner=${file##*/report-}
+    owner=${owner%.zip}
+    if [ -z "$owner" ] || [ -z "${reported[$owner]:-}" ]; then
+      manifest_fault "$file is the blob report of '$owner', which no shard leg's manifest names and which is no leg this run owes, so its rows would be in the merged report and in no count"
+    fi
+  done
+fi
+legs=$(printf '%s\n' "${owed[@]}")
 missing=""
 printed_total=0
-# The legs whose row count this job read, and those whose count it did not: a leg with no count
-# file, or a count file that holds no whole number, is shown as not read rather than counted as 0.
+# The legs and groups whose row count this job read, and those whose count it did not: one with no
+# count file, or a count file that holds no whole number, is shown as not read rather than
+# counted as 0. A shard leg listed here under its own name has no manifest, so no file is its own.
 counted=0
 unread_legs=""
 line=""
 {
   echo "### The rows"
   echo
-  echo "| leg | rows its log printed | blob report |"
+  echo "| leg or group | rows its log printed | blob report |"
   echo "| --- | --- | --- |"
 } >> "$GITHUB_STEP_SUMMARY"
 # One leg per line, not `for leg in $legs`: a matrix value may hold a space, and the
@@ -172,7 +231,7 @@ line=""
 while IFS= read -r leg; do
   [ -n "$leg" ] || continue
   printed=""
-  if [ -f "$counts/$leg.txt" ]; then
+  if [[ ! $leg =~ $shard_leg ]] && [ -f "$counts/$leg.txt" ]; then
     printed=$(cat "$counts/$leg.txt")
   fi
   case "$printed" in
@@ -186,7 +245,7 @@ while IFS= read -r leg; do
       cell=$printed
       ;;
   esac
-  if [ -f "$blobs/report-$leg.zip" ]; then
+  if [[ ! $leg =~ $shard_leg ]] && [ -s "$blobs/report-$leg.zip" ]; then
     held=yes
   else
     missing="${missing:+$missing, }$leg"
@@ -304,17 +363,40 @@ if [ -n "$missing" ]; then
   echo "::error::no blob report arrived from: $missing; $said"
   exit 1
 fi
-# The shard legs' row lists, held against each other: every row of the selection the legs read
-# must have run on exactly one of them. The counts below cannot see a row no leg ran - it is
-# missing from the legs' count and from the merged report alike - nor a file two legs ran, which
-# both count twice. packages/dispatch/e2e/tools/leg-rows.ts says why and prints one line per
-# fault, naming the rows and legs; the alone legs are not sharded and write no list. It runs
-# before the counts so both readings print, and the step fails on either: each way out below
-# carries its status.
-mapfile -t shard_legs < <(grep -E '^shard-[0-9]+$' <<< "$legs" || true)
+# The groups' row lists, held against each other: every row of a selection must have run in
+# exactly one of the groups whose selections hold it. The counts below cannot see a row no group
+# ran - it is missing from the groups' count and from the merged report alike - nor a file two
+# groups ran, which both count twice. One call takes every group:
+# packages/dispatch/e2e/tools/leg-rows.ts clusters the groups whose selections share a row, checks
+# each cluster alone, says why and prints one line per fault, naming the rows and groups. Each
+# group's two lists must exist and hold a row, since its runner fails a group that selects none;
+# the alone legs write no list. It runs before the counts so both readings print, and the step
+# fails on either: each way out below carries its status.
 lists=0
-if [ "${#shard_legs[@]}" -gt 0 ]; then
-  bun packages/dispatch/e2e/tools/leg-rows.ts "$counts" "${shard_legs[@]}" || lists=$?
+for group in "${groups[@]}"; do
+  for list in selection ran; do
+    if [ ! -s "$counts/$group.$list.jsonl" ]; then
+      echo "::error::$group wrote no nonempty $list row list, so what it ran cannot be read"
+      lists=1
+    fi
+  done
+done
+if [ "${#groups[@]}" -gt 0 ] && [ "$lists" -eq 0 ]; then
+  bun packages/dispatch/e2e/tools/leg-rows.ts "$counts" "${groups[@]}" || lists=$?
+fi
+# A required count is missing even when the merge produced no report. Refuse it here
+# rather than letting the no-merged-report branch return success first.
+if [ -n "$unread_legs" ]; then
+  if [ "$report_state" = read ]; then
+    comparison="the merged report's $merged rows cannot be held against the legs' counts."
+  else
+    comparison="this reading cannot compare the legs' row counts."
+  fi
+  echo "::error::every leg's blob report is present, but this job read no row count of:" \
+    "$unread_legs, so $comparison" \
+    "A leg's count is the N of the last \"Running N tests\" line its own log printed;" \
+    "the log of each leg named here shows whether it printed one."
+  exit 1
 fi
 # Every owed blob arrived.
 case "$report_state" in
@@ -339,15 +421,6 @@ case "$report_state" in
     exit 1
     ;;
 esac
-# A leg whose count was not read leaves nothing to compare its rows with, so the comparison
-# below would read a short total as rows the merge dropped. It is named for what it is.
-if [ -n "$unread_legs" ]; then
-  echo "::error::every leg's blob report is present, but this job read no row count of:" \
-    "$unread_legs, so the merged report's $merged rows cannot be held against the legs'" \
-    "counts. A leg's count is the N of the last \"Running N tests\" line its own log printed;" \
-    "the log of each leg named here shows whether it printed one."
-  exit 1
-fi
 # Every owed blob arrived and every count was read, so the two counts are of the same rows and
 # must be equal: both count every row the legs ran, skipped rows included. A merged total under
 # the legs' is rows the merge dropped, and nothing else here would catch that - reading two and

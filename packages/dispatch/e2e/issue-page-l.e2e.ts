@@ -4,7 +4,6 @@
 import type { Locator, Page } from "@playwright/test";
 
 import type { ArtifactBlock } from "../web/src/api/types";
-import { PROPERTY_LABELS } from "../web/src/features/issue-page/page-structure";
 import {
   ANSWER_LINES,
   CONTROL_LABELS,
@@ -12,6 +11,7 @@ import {
   NODE_TYPE_NAMES,
   PRESET_NAMES,
 } from "../web/src/features/issue-page/page-words";
+import { PROPERTY_LABELS } from "../web/src/features/issue-page/property-labels";
 import { DWELL_MS } from "../web/src/features/shell/useDwell";
 import {
   answerAsk,
@@ -94,7 +94,9 @@ import { daemonOf, focusedNodeFacts, historyItem, historyPanel } from "./issue-p
 import { withIssuePage } from "./issue-page-option";
 import { runClockUntil, watchWrites } from "./keyed-writes";
 import { commentWithBody } from "./margin-helpers";
+import { spendPageClock } from "./round-trips";
 import { expect, test } from "./test";
+import { type ApiRequests, watchApiRequests } from "./traffic";
 import { asUser } from "./users";
 
 /**
@@ -1150,8 +1152,8 @@ test("the box at the foot is one line at rest, and says where a reply goes @phon
   test.setTimeout(120_000);
   await phase(browser, seedReplyNesting, async (page, seeded) => {
     // Every live process serves a build the page does not run, so each load shows the update
-    // banner, the float that the foot's page layer publishes for (`routeFloats` in
-    // `e2e/foot-floats.ts`).
+    // banner (`routeFloats` in `e2e/foot-floats.ts`). The banner's own `--foot-layer-inset` lets
+    // this test read how far the composer lifts it.
     await page.route("**/api/v1/dashboard/builds", (route) =>
       route.fulfill({
         json: { live: ["/assets/index-next.js"], serving: "/assets/index-next.js" },
@@ -1182,9 +1184,8 @@ test("the box at the foot is one line at rest, and says where a reply goes @phon
         Math.round((foot?.y ?? 0) + (foot?.height ?? 0)),
         `the box does not stand at the foot of the screen at ${at}`
       ).toBe(size.height);
-      // Standing there, it is an element of the foot's page layer, which publishes how far up from
-      // the screen's foot it reaches for the update banner to ride above (`--foot-page-inset`,
-      // `useFootInset`): the reach of its wrapper, the box's parent.
+      // The update banner must ride above the composer's wrapper, which registers as a page
+      // obstacle (`useFootInset`).
       await page.evaluate(() => window.dispatchEvent(new Event("focus")));
       await expect(updateBanner(page), `the update banner does not show at ${at}`).toBeVisible();
       const wrapper = await composer(page).locator("..").boundingBox();
@@ -1193,13 +1194,20 @@ test("the box at the foot is one line at rest, and says where a reply goes @phon
         .poll(
           async () =>
             Number.parseFloat(
-              await page.evaluate(() =>
-                getComputedStyle(document.documentElement).getPropertyValue("--foot-page-inset")
+              await updateBanner(page).evaluate((banner) =>
+                getComputedStyle(banner).getPropertyValue("--foot-layer-inset")
               )
             ),
           { message: `the box does not publish its reach of ${reach.toFixed(1)} px at ${at}` }
         )
         .toBeCloseTo(reach, 0);
+      const bannerText = updateBanner(page).locator("p");
+      expect(
+        await bannerText.evaluate((text) =>
+          getComputedStyle(text).getPropertyValue("--foot-layer-inset")
+        ),
+        "the inset must not reach descendants of the float"
+      ).toBe("0px");
 
       // While it replies, its placeholder says where the words go.
       await focusRow(page, seeded.head);
@@ -1767,14 +1775,53 @@ async function seedReadMarks() {
   };
 }
 
+/**
+ * Spends two dwells (`DWELL_MS`) of the page's own clock, as a reader who stays two seconds
+ * does, and answers once each request the page sent in them has reached the row's watches and
+ * ended. A mark that must not be written leaves nothing to wait for, so this span is the check:
+ * the page's clock runs the dwell's own timer rather than the row waiting it out. The reads a
+ * dwell waits on (`IssueReadMark`: the issue's head and the outline's reads) have ended first,
+ * and each dwell is spent after an update of the browser's rendering, so a dwell the layout the
+ * span starts on arms fires in its first half, and one that what that half drew arms - a write's
+ * answer, say - fires in its second, as two dwells of the wall clock see both.
+ */
+async function spendTwoDwells(page: Page, traffic: ApiRequests): Promise<void> {
+  const ended = () => traffic.quietFor(0);
+  await expect
+    .poll(ended, { intervals: [20], message: "a request of the page never ended" })
+    .toBe(true);
+  for (const half of ["first", "second"] as const) {
+    // A fresh IntersectionObserver reports its first entry in the browser's next update of its
+    // rendering, in the one task that hands each observer of the page its entries - the shared
+    // one every dwell is armed from (`useDwell`) among them - so a dwell the layout as it stands
+    // arms is armed once this answers. Under the page's clock `requestAnimationFrame` follows
+    // that clock rather than the browser's frames (`nextFrames`); an observer does not.
+    await page.evaluate(() => {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      const probe = new IntersectionObserver(() => {
+        probe.disconnect();
+        resolve();
+      });
+      probe.observe(document.documentElement);
+      return promise;
+    });
+    if (half === "first") await page.clock.runFor(DWELL_MS);
+    else await spendPageClock(page, DWELL_MS, ended, true, "a request the span sent never ended");
+  }
+}
+
 // c-mark (7). R9: the end of the outline, three quarters on screen for a second, marks the issue
 // read through its newest event, once; nothing else does - not an outline whose end is off
 // screen or under the box, and not a view, whose end is not the conversation's. An outline
 // shorter than the screen has its end on screen at load, and is marked with no scroll.
-// SLOW(>=2s): five waits of two dwells each for a write that must not come, and two marks polled.
+// SLOW(>=2s): forty comments seeded and three issues opened, each mark read from the server.
 test("the end of the outline on screen for a second marks the issue read", async ({ browser }) => {
   test.setTimeout(120_000);
   await phase(browser, seedReadMarks, async (page, seeded) => {
+    // The dwell is a page timer (`DWELL_MS`), so the page's own clock spends it, installed
+    // before the first load; it runs at the wall clock's pace between the row's jumps.
+    await page.clock.install();
+    const traffic = watchApiRequests(page);
     // The read mark's write of each issue the row reads (`IssueReadMark.tsx`).
     const stateWrites = (key: string) => watchWrites(page, "PUT", `/api/v1/me/issues/${key}/state`);
     const fortyWrites = stateWrites(seeded.forty.key);
@@ -1799,9 +1846,8 @@ test("the end of the outline on screen for a second marks the issue read", async
       "the outline's end is on screen at load, so its absence proves nothing"
     ).toBe(false);
     // The read mark must not be written while the outline's end is off screen, and a write that
-    // never comes leaves nothing to poll for, so this span is the check: two dwells long, so a
-    // dwell begun even as it starts ends at its middle, and its write leaves before its end.
-    await page.waitForTimeout(2 * DWELL_MS);
+    // never comes leaves nothing to poll for, so this span is the check.
+    await spendTwoDwells(page, traffic);
     expect(fortyWrites, "the end of the outline off screen wrote the read mark").toEqual([]);
     expect(await mark(key), "the end of the outline off screen marked the issue read").toBeLessThan(
       head
@@ -1815,9 +1861,8 @@ test("the end of the outline on screen for a second marks the issue read", async
       `the outline's last row does not end under the box: ${JSON.stringify(under)}`
     ).toBe(true);
     // Nor while the end is under the box, which hides it from the reader though the window holds
-    // it: the span is the check again, two dwells long, so a dwell begun by the scroll above ends
-    // by its middle, and its write leaves before its end.
-    await page.waitForTimeout(2 * DWELL_MS);
+    // it: the span is the check again.
+    await spendTwoDwells(page, traffic);
     expect(fortyWrites, "the end of the outline under the box wrote the read mark").toEqual([]);
     expect(
       await mark(key),
@@ -1826,15 +1871,20 @@ test("the end of the outline on screen for a second marks the issue read", async
 
     await page.keyboard.press("End");
     await expect
-      .poll(() => mark(key), {
-        message: "the end of the outline on screen did not mark the issue read",
-        timeout: 3_000,
-      })
+      .poll(
+        async () => {
+          // The jump repeats, since the dwell is armed only once the observer has reported the
+          // end on screen.
+          await page.clock.runFor(DWELL_MS);
+          return mark(key);
+        },
+        { message: "the end of the outline on screen did not mark the issue read", timeout: 3_000 }
+      )
       .toBe(head);
     // The mark goes out once and never again, and a write that never comes leaves nothing to poll
     // for, so this span is the check: a repeat would leave as the first write's answer is drawn,
     // and a second dwell begun then would write one dwell later, so two dwells see either.
-    await page.waitForTimeout(2 * DWELL_MS);
+    await spendTwoDwells(page, traffic);
     expect(
       fortyWrites.map((write) => write.input),
       "the end of the outline on screen did not write the mark once"
@@ -1849,10 +1899,16 @@ test("the end of the outline on screen for a second marks the issue read", async
     await gotoIssue(page, `/issues/${short}/conversation`);
     await expectIssuePageDrawn(page);
     await expect
-      .poll(() => mark(short), {
-        message: "the end of an outline shorter than the screen did not mark the issue read",
-        timeout: 3_000,
-      })
+      .poll(
+        async () => {
+          await page.clock.runFor(DWELL_MS);
+          return mark(short);
+        },
+        {
+          message: "the end of an outline shorter than the screen did not mark the issue read",
+          timeout: 3_000,
+        }
+      )
       .toBe(shortHead);
     expect(
       await page.evaluate(() => window.scrollY),
@@ -1860,7 +1916,7 @@ test("the end of the outline on screen for a second marks the issue read", async
     ).toBe(0);
     // Once and never again here too: a repeat would leave as the first write's answer is drawn,
     // and a second dwell begun then would write one dwell later, so two dwells see either.
-    await page.waitForTimeout(2 * DWELL_MS);
+    await spendTwoDwells(page, traffic);
     expect(shortWrites, "the short outline's end did not write the mark once").toHaveLength(1);
 
     // A view's end is not the conversation's: the Spec view, whole on screen, marks nothing.
@@ -1881,9 +1937,9 @@ test("the end of the outline on screen for a second marks the issue read", async
       "the Spec view is not whole on screen"
     ).toBe(true);
     // The Spec view must not write the read mark, and a write that never comes leaves nothing to
-    // poll for, so this span is the check: two dwells long, so a mark drawn at the view's end, on
-    // screen since the scroll above, would dwell by its middle and be sent before its end.
-    await page.waitForTimeout(2 * DWELL_MS);
+    // poll for, so this span is the check: a mark drawn at the view's end, on screen since the
+    // scroll above, would dwell in it and be sent.
+    await spendTwoDwells(page, traffic);
     expect(specWrites, "the Spec view wrote the read mark").toEqual([]);
     expect(await mark(spec), "the Spec view marked the issue read").toBe(before);
   });
@@ -2262,8 +2318,8 @@ test("today's docked composer lifts nothing at the foot of a short wide window",
   try {
     const page = await context.newPage();
     // Every live process serves a build the page does not run, so the load shows the update
-    // banner, the float that the foot's page layer publishes for (`routeFloats` in
-    // `e2e/foot-floats.ts`).
+    // banner (`routeFloats` in `e2e/foot-floats.ts`). Checking the banner's own `--foot-layer-inset`
+    // lets this test detect an inset even when there is no visible overlap.
     await page.route("**/api/v1/dashboard/builds", (route) =>
       route.fulfill({
         json: { live: ["/assets/index-next.js"], serving: "/assets/index-next.js" },
@@ -2306,8 +2362,8 @@ test("today's docked composer lifts nothing at the foot of a short wide window",
       "the window's foot never met the docked composer's bottom edge"
     ).toBeLessThanOrEqual(1);
     const inset = () =>
-      page.evaluate(() =>
-        getComputedStyle(document.documentElement).getPropertyValue("--foot-page-inset")
+      updateBanner(page).evaluate((banner) =>
+        getComputedStyle(banner).getPropertyValue("--foot-layer-inset")
       );
     // Two frames after the window met it: the resize and the composer's size observer have both
     // run by then, so the inset read is the one the shell draws its update banner by.
@@ -2317,7 +2373,7 @@ test("today's docked composer lifts nothing at the foot of a short wide window",
     expect(
       await inset(),
       `today's docked composer published a foot inset at ${DESKTOP.width}x${bottom}`
-    ).toMatch(/^(0px)?$/);
+    ).toBe("0px");
   } finally {
     await context.close();
   }

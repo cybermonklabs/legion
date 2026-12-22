@@ -133,7 +133,7 @@ func TestASkippedRunDecidesAsASucceededOne(t *testing.T) {
 			green := GreenContexts(pr)
 			rules := &record.BaseRules{Required: []string{"ci", "deploy", "pr-title"}}
 			return greenView{Green: green,
-				Why: ConflictNeedsMerge(record.Issue{Key: "LEGION-208", Phase: phase.Reviewing}, phase.Order, &pr, nil, rules, green)}
+				Why: ConflictNeedsMerge(phase.Reviewing, nil, false, phase.Order, &pr, nil, rules, green)}
 		}},
 	} {
 		t.Run(tc.reader, func(t *testing.T) {

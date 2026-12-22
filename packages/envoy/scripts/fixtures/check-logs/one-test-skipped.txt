@@ -1,0 +1,5 @@
+=== RUN   TestPlantedOne
+    planted_test.go:33: the planted skip of the one test
+--- SKIP: TestPlantedOne (0.00s)
+=== NAME  
+PASS

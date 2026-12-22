@@ -54,7 +54,7 @@ function reads(page: Page, path: string): { asked: () => number; refused: () => 
   return { asked: () => asked, refused: () => refused };
 }
 
-test("issue tabs are URL-driven and keyboard-navigable, and titles follow direct issue routes @pr", async ({
+test("issue tabs are URL-driven and keyboard-navigable, and titles follow direct issue routes", async ({
   page,
   scene,
 }) => {
@@ -129,7 +129,7 @@ test("issue tabs are URL-driven and keyboard-navigable, and titles follow direct
   await expect(page.getByRole("link", { name: "Back to inbox" })).toBeVisible();
 });
 
-test("the rail's New issue button opens the create dialog, preselecting the page's project @pr", async ({
+test("the rail's New issue button opens the create dialog, preselecting the page's project", async ({
   page,
   scene,
 }) => {
@@ -150,7 +150,7 @@ test("the rail's New issue button opens the create dialog, preselecting the page
 // in the drawer must recognise it in the top bar. On a phone the Inbox page's top bar is its own
 // one bar, which draws the count as a badge after the page's name.
 badgeTest(
-  "the Inbox count is the same badge in the phone top bar and the drawer @phone @phone-only @pr",
+  "the Inbox count is the same badge in the phone top bar and the drawer @phone @phone-only",
   async ({ page, scene }) => {
     await page.goto("/");
     const fill = (locator: ReturnType<Page["getByText"]>) =>

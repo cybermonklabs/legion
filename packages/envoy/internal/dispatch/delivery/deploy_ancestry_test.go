@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -15,11 +13,12 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 // compareAnswers is a GitHub stand-in for the compare a deploy's attribution reads: for each pair of
 // a deploy's commit and a merge commit, the answer GitHub gave that the pair stands for
-// (githubapp/testdata/compare-*.json, captured for cybermonklabs/legion, and for
+// (internal/githubtest/testdata/compare-*.json, captured for cybermonklabs/legion, and for
 // google/material-design-icons where GitHub could not build the diff), or one of GitHub's failures.
 // It counts each pair it is asked.
 type compareAnswers struct {
@@ -52,6 +51,12 @@ const (
 
 func newCompareAnswers(t *testing.T, fake *fakeGitHub) *compareAnswers {
 	answers := &compareAnswers{t: t, answers: map[[2]string]string{}, asked: map[[2]string]int{}}
+	// The test reads each captured answer here, so the handler, which runs on the server's own
+	// goroutine, never stops a test that is not its own.
+	bodies := map[string][]byte{}
+	for _, name := range []string{answerBehind, answerIdentical, answerAhead, answerDiverged, answerNotAvailable} {
+		bodies[name] = githubtest.ReadFixture(t, name)
+	}
 	fake.handle("GET /repos/{owner}/{repo}/compare/{basehead}", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("page") != "2" || r.URL.Query().Get("per_page") != "1" {
 			t.Errorf("the compare was asked for %s, want page 2 of one commit", r.URL.RawQuery)
@@ -83,9 +88,9 @@ func newCompareAnswers(t *testing.T, fake *fakeGitHub) *compareAnswers {
 			w.WriteHeader(http.StatusUnprocessableEntity)
 			_, _ = io.WriteString(w, `{"message":"Validation failed, or the endpoint has been spammed."}`)
 		default:
-			body, err := os.ReadFile(filepath.Join("..", "githubapp", "testdata", answer))
-			if err != nil {
-				t.Errorf("read %s: %v", answer, err)
+			body, captured := bodies[answer]
+			if !captured {
+				t.Errorf("the compare of deploy %s with merge %s answers %q, which no captured answer holds", base, head, answer)
 			}
 			// compare-not-available.json holds GitHub's body alone, as every compare-*.json holds
 			// its own, so its 422 is sent here, as GitHub sent it.

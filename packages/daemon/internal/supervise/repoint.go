@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
@@ -148,6 +149,84 @@ func (m *Machine) recordDisplaced(ctx context.Context, observation runtime.Obser
 // displacedMidTurn is the sentence the replacement of a displaced process logs the take-back of
 // the task whose turn the displacement cut off under (replaceProcess, interrupted).
 const displacedMidTurn = "the process was displaced mid-turn, its pod replaced by the daemon, its pod ended by something outside it, or it another runtime's process this daemon takes over"
+
+// ErrPodReplacementStale is HoldForPodReplacement finding that the claim no longer records the
+// process, or the round's opening, that the replacement's last word read: the claim moved on, and
+// that read is no word of it now.
+var ErrPodReplacementStale = errors.New("the claim no longer records the process or the round the pod replacement read")
+
+type PodReplacementHold struct {
+	Operation   string
+	Incarnation string
+	PodUID      string
+}
+
+func (h PodReplacementHold) Matches(loc *runtime.Locator) bool {
+	return h.Operation != "" && h.Incarnation != "" && h.PodUID != "" && loc != nil &&
+		loc.Incarnation == h.Incarnation && loc.Sandbox != nil && loc.Sandbox.PodUID == h.PodUID
+}
+
+// HoldForPodReplacement holds incarnation, the claim's process in round's pod, for the update
+// round's replacement whose record is operation. Until the replacement's end lets that process go
+// (letGo, which the displacement reaches) or the daemon releases the hold (RoundHoldReleased), a
+// confirmed task outlives the end of its turn (settle) and nothing is sent (sendPending). The
+// suspension ends the process with a signal, and the dying agent reports the end of the turn it was
+// in before the runtime reports the process gone: retired at that end, the task would be lost,
+// where held it is the displacement's to take back for the relaunch (displaced, interrupted). The
+// hold takes nothing back itself, so a replacement that takes nothing leaves the task exactly as
+// its turn left it.
+//
+// The runtime holds the pod's launch turn, so waiting on a machine's launch would deadlock.
+// A missing write acknowledgement refuses suspension but retains a conservative memory hold.
+func (m *Machine) HoldForPodReplacement(ctx context.Context, round string, opened time.Time, incarnation, operation string) error {
+	if !m.mu.TryLock() {
+		return ErrMachineBusy
+	}
+	defer m.mu.Unlock()
+	loc := m.claim.Locator
+	if loc == nil || loc.Incarnation != incarnation || loc.Sandbox == nil || PodRound(loc.Sandbox.PodUID) != round || operation == "" {
+		return ErrPodReplacementStale
+	}
+	if !opened.IsZero() && (m.claim.UpdateRound != round || m.claim.UpdateOpenedAt == nil || !m.claim.UpdateOpenedAt.Equal(opened)) {
+		return ErrPodReplacementStale
+	}
+	hold := PodReplacementHold{Operation: operation, Incarnation: incarnation, PodUID: loc.Sandbox.PodUID}
+	if m.claim.PodReplacement != (PodReplacementHold{}) && m.claim.PodReplacement != hold {
+		return ErrPodReplacementStale
+	}
+	m.claim.PodReplacement = hold
+	m.publish()
+	held, err := m.deps.Store.HoldPodReplacement(ctx, m.claim.Token, round, opened, hold)
+	if err != nil {
+		return err
+	}
+	if !held {
+		return ErrPodReplacementStale
+	}
+	return nil
+}
+
+// podReplacementHolds is whether an update round's replacement holds the process the claim records
+// (HoldForPodReplacement).
+func (m *Machine) podReplacementHolds() bool {
+	return m.claim.PodReplacement.Matches(m.claim.Locator)
+}
+
+// roundHoldReleased is the daemon's word that the replacement which held the claim's process took
+// nothing (RoundHoldReleased). The hold goes, and what it kept waits no more: a task whose turn
+// ended under it is retired as that end would have retired it (settle), and a task still owed is
+// sent (sendPending). A release of another replacement, or of another process, decides nothing.
+func roundHoldReleased(m *Machine, ctx context.Context, ev Event) error {
+	released := ev.(RoundHoldReleased)
+	if m.claim.PodReplacement != released.Hold {
+		return nil
+	}
+	m.claim.PodReplacement = PodReplacementHold{}
+	if err := m.settle(ctx); err != nil {
+		return err
+	}
+	return m.sendPending(ctx)
+}
 
 // endedFromOutside is the claim's process gone with a pod the runtime read as ended by something
 // outside it (runtime.PodEndNotOurs): an eviction the cluster marked a disruption target, a
@@ -540,10 +619,9 @@ const (
 
 // ProcessEnds is every value of ProcessEnd, in the order they are declared. A value added to the
 // type is added here: TestProcessEndsListsEveryEndDeclared reads this package's own source and
-// fails until it is, and the walks that keep the owner's notice total over the type read this
-// list (TestEveryProcessEndTellsItsOwnerExactlyOnce, the daemon's
-// TestTheNoticeHasWordsForEveryEndThatTellsItsOwner). A fresh slice is returned so that no
-// caller can edit the one the next reads.
+// fails until it is, and the walk that keeps the owner's notice total over the type reads this
+// list (the daemon's TestTheNoticeHasWordsForEveryEndThatTellsItsOwner). A fresh slice is returned
+// so that no caller can edit the one the next reads.
 func ProcessEnds() []ProcessEnd {
 	return []ProcessEnd{EndNotMade, EndRelaunched, EndRelaunchParked, EndRelaunchWaitsForPod, EndRelaunchPending, EndSuspended, EndFailed}
 }
@@ -577,8 +655,9 @@ func (e ProcessEnd) TellsOwner() bool { return e != EndNotMade }
 // recovery is logged with, and outOfMemory says whether the end that cut that turn off was the
 // pod running out of memory: only an end of a pod can carry one, since the other callers replace
 // a process that is still running. ending is why the process is let go, in the daemon's words,
-// which the launch records with what that process ended (launch, letGo); a held suspension's
-// stop records its own (endHeld).
+// which the launch records with what that process ended (launch, letGo), and by which it decides
+// whether it stops that process before its start (stopsFirst); a held suspension's stop records
+// its own (endHeld).
 //
 // It answers the end it reached beside its error, for the caller that has somebody to tell
 // (ProcessEnd): every one of these recoveries can end the process and still fail — the launch's

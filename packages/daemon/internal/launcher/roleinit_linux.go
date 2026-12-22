@@ -19,7 +19,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/programfile"
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -120,7 +119,7 @@ func roleInit(stop context.Context, cfg RoleInitConfig) error {
 	if err := prepareRoleNamespace(cfg); err != nil {
 		return fmt.Errorf("role-init: %w", err)
 	}
-	if err := roleWorkspace(stop, cfg); err != nil {
+	if err := roleWorkspace(stop); err != nil {
 		return endFailedSetup(cfg, fmt.Errorf("role-init: %w", err))
 	}
 	if err := runRoleShim(stop, cfg, exits); err != nil {
@@ -130,18 +129,24 @@ func roleInit(stop context.Context, cfg RoleInitConfig) error {
 }
 
 // roleWorkspace readies the issue workspace that LEGION_WORKSPACE names and starts each role
-// there, in the role's own namespace once it is built. Before a reviewer with a recorded head
+// there, in the role's own namespace once it is built. Before a review role with a recorded head
 // starts, its read credential fills any launch commit the shared object store lacks
 // (prepareReviewObjects), each git of that fetch in the role's own unprivileged user namespace, as
-// the role's shim runs (enterRoleUserNamespace), where the covers role-init made are locked. This
-// runs as the reviewer's role-init, after the launcher has answered the start, so the wait counts
-// against the registration deadline a launching role is given, which holds the pod's provisioning
-// bound. The fetch makes its own Git directory under the role's own /tmp (the review reader's
-// staging root), never under TMPDIR, so a reviewer that is the first role a new pod starts needs
-// no scratch directory made before it (podsafety.EnsureScratch, which the shim calls). Every
-// role's namespace covers the volume's reviews directory (coverReviews), where an earlier build
-// kept the reviewer's own clone. A role told no workspace, the controller, has none to ready.
-func roleWorkspace(ctx context.Context, cfg RoleInitConfig) error {
+// the role's shim runs (enterRoleUserNamespace), where the covers role-init made are locked. A
+// review role is the reviewer or each role of type review that the deployment or the issue's plan
+// defines (the plan's type decides for a name both define): the runtime tells such a role alone
+// the recorded head (internal/runtime/sandbox's agentEnv), a variable no operator or
+// spec sets, and role-init reads that, not RoleInitConfig.Role, which is the pod slot: an agent
+// such as reviewer-2, or one running another role's step, need not have the step's role as its
+// name (manager.command, claim.Token.Slot). This runs as the review role's role-init, after the
+// launcher has answered the start, so the wait counts against the registration deadline a
+// launching role is given, which holds the pod's provisioning bound. The fetch makes its own Git
+// directory under the role's own /tmp (the review reader's staging root), never under TMPDIR, so
+// a review role that is the first role a new pod starts needs no scratch directory made before it
+// (podsafety.EnsureScratch, which the shim calls). Every role's namespace covers the volume's
+// reviews directory (coverReviews), where an earlier build kept the reviewer's own clone. A role
+// told no workspace, the controller, has none to ready.
+func roleWorkspace(ctx context.Context) error {
 	dir := os.Getenv("LEGION_WORKSPACE")
 	if dir == "" {
 		return nil
@@ -151,10 +156,8 @@ func roleWorkspace(ctx context.Context, cfg RoleInitConfig) error {
 			return err
 		}
 	}
-	if cfg.Role == string(claim.RoleReviewer) {
-		if err := prepareReviewObjects(ctx, dir); err != nil {
-			return err
-		}
+	if err := prepareReviewObjects(ctx, dir); err != nil {
+		return err
 	}
 	if err := os.Chdir(dir); err != nil {
 		return fmt.Errorf("start the role in %s: %w", dir, err)
@@ -162,11 +165,12 @@ func roleWorkspace(ctx context.Context, cfg RoleInitConfig) error {
 	return nil
 }
 
-// prepareReviewObjects fills, for a reviewer told a recorded head (workspace.ReviewHeadEnv), the
-// launch commits the shared object store of the workspace dir lacks, through the first compiled
-// git on PATH in the role's own unprivileged user namespace, from the git origin the daemon tells
-// it (workspace.GitBaseURLVariable, GitHub where it tells none), and tells the reviewer that git
-// (workspace.ReviewGitExecEnv). A reviewer told no head prepares nothing.
+// prepareReviewObjects fills, for a review role told a recorded head (workspace.ReviewHeadEnv),
+// the launch commits the shared object store of the workspace dir lacks, through the first
+// compiled git on PATH in the role's own unprivileged user namespace, from the git origin the
+// daemon tells it (workspace.GitBaseURLVariable, GitHub where it tells none), and tells the role
+// that git (workspace.ReviewGitExecEnv). A role told no head, every role but a review role among
+// them, prepares nothing.
 func prepareReviewObjects(ctx context.Context, dir string) error {
 	head := os.Getenv(workspace.ReviewHeadEnv)
 	if head == "" {
@@ -176,7 +180,7 @@ func prepareReviewObjects(ctx context.Context, dir string) error {
 	if git == "" {
 		return errors.New("review requires a compiled Git executable")
 	}
-	run := workspace.NewRunnerEntering(roleSetupStarter, workspace.CommandTimeout, map[string]string{"git": git}, enterRoleUserNamespace(0))
+	run := workspace.NewPodRunnerEntering(roleSetupStarter, workspace.CommandTimeout, map[string]string{"git": git}, enterRoleUserNamespace(0))
 	base := os.Getenv(workspace.ReviewBaseEnv)
 	if err := workspace.PreparePodReviewObjects(ctx, run, dir, base, head, os.Getenv(workspace.GitBaseURLVariable)); err != nil {
 		return fmt.Errorf("prepare the recorded review commits: %w", err)
@@ -716,7 +720,7 @@ func carryOver(cfg RoleInitConfig, dir, stage string, place func() error) error 
 // child holds no capability outside that namespace, so every mount the init made — the covers over
 // the roles directory, the home mounts and the reviews directory — is locked to it: it can neither
 // unmount nor remount one. The role's shim starts in it (runRoleShim), and so do every git of the
-// reviewer's launch-commit fetch (prepareReviewObjects), every jj of the workspace read
+// review role's launch-commit fetch (prepareReviewObjects), every jj of the workspace read
 // (nestedReadStarter), and the git of the sweep's ref pack (PackRefs).
 func enterRoleUserNamespace(host int) func(*syscall.SysProcAttr) {
 	return func(attr *syscall.SysProcAttr) {
@@ -1377,29 +1381,40 @@ func containEveryRoleCover(cover RoleCover, reviews string, microVM bool) error 
 // containWorkspaceRead is the launcher's workspace read of dir put where it sees no directory any
 // role's namespace covers (containEveryRoleCover: every path a role's namespace replaces, plus the
 // volume's reviews directory beside dir, with the /proc its sandbox allows), with a home of the
-// read's own on an empty filesystem of its own (workspaceReadHome), which it answers. Every jj of
-// the read then starts in the role's own unprivileged user namespace (nestedReadStarter), where
-// these covers are locked.
-func containWorkspaceRead(cover RoleCover, dir string, microVM bool) (string, error) {
+// read's own on an empty filesystem of its own (workspaceReadHome), which it answers with release,
+// which unmounts that filesystem and removes the home and which the caller defers: the home is
+// made under TMPDIR, which a pod's namespace covers but a namespace whose TMPDIR is elsewhere does
+// not, and there an empty directory would outlive each read. Every jj of the read then starts in the
+// role's own unprivileged user namespace (nestedReadStarter), where these covers are locked. The init
+// of the pod's watchman is contained the same way over the workspace it watches (Watchman), and
+// starts watchman and every command of its first steps there.
+func containWorkspaceRead(cover RoleCover, dir string, microVM bool) (home string, release func(), err error) {
 	// A workspace outside a state directory's layout has no reviews directory beside it, and the
 	// read's guards refuse it (workspace.GuardJJ).
 	reviews, _ := workspace.ReviewRootOf(dir)
 	if err := containEveryRoleCover(cover, reviews, microVM); err != nil {
-		return "", err
+		return "", nil, err
 	}
-	home, err := os.MkdirTemp("", "legion-workspace-read-")
+	home, err = os.MkdirTemp("", "legion-workspace-read-")
 	if err != nil {
-		return "", fmt.Errorf("make the read's own home: %w", err)
+		return "", nil, fmt.Errorf("make the read's own home: %w", err)
 	}
 	if err := mountTmpfs(home, workspaceReadHome); err != nil {
-		return "", fmt.Errorf("give the read's home a filesystem of its own: %w", err)
+		_ = os.Remove(home)
+		return "", nil, fmt.Errorf("give the read's home a filesystem of its own: %w", err)
 	}
-	return home, nil
+	return home, func() {
+		// Best effort, as the process ends right after: its mount namespace takes the filesystem
+		// with it, and only the empty directory would be left.
+		_ = unix.Unmount(home, unix.MNT_DETACH)
+		_ = os.Remove(home)
+	}, nil
 }
 
 // workspaceReadHome is the options of the read's home's own filesystem: room for the repository
-// and workspace configuration jj generates there and its state, which the covers' 1 MiB filesystem
-// would not hold, and no one but the read's own user.
+// and workspace configuration jj generates there and its state, and for the revision-set file of
+// each command of the read that takes one (readWith), which the covers' 1 MiB filesystem would not
+// hold, and no one but the read's own user.
 const workspaceReadHome = "size=64m,mode=0700"
 
 // nestedReadStarter starts each jj of the launcher's workspace read in the role's own unprivileged

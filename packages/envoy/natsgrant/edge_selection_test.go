@@ -53,7 +53,7 @@ func TestTheEdgeWritesSessionRecordsAndItsOwnDurablesAlone(t *testing.T) {
 			_, uri := testnats.StartConfig(t, config, []string{"-js"}, true)
 			adminConn := testnats.Connect(t, uri)
 			t.Cleanup(adminConn.Close)
-			if _, err := consumernames.CreateSessionBucket(ctx, adminConn, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1, ReplayFrom: 4}); err != nil {
+			if _, err := consumernames.CreateSessionBucket(ctx, adminConn, bus.ConnRequester{Conn: adminConn}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1, ReplayFrom: 4}); err != nil {
 				t.Fatal(err)
 			}
 			violations := make(chan error, 16)
@@ -64,7 +64,7 @@ func TestTheEdgeWritesSessionRecordsAndItsOwnDurablesAlone(t *testing.T) {
 			conn, err := testnats.ConnectSeed(t, uri, seed, options...)
 			require.NoError(t, err)
 			t.Cleanup(conn.Close)
-			store := consumernames.NewKVStore(consumernames.ConnRequester{Conn: conn})
+			store := consumernames.NewKVStore(bus.ConnRequester{Conn: conn})
 			within := func() (context.Context, context.CancelFunc) { return context.WithTimeout(ctx, 3*time.Second) }
 
 			own, durable := "ses_edge_selection", consumernames.DurableKey(bus.ListenerDurable(machine))
@@ -82,7 +82,7 @@ func TestTheEdgeWritesSessionRecordsAndItsOwnDurablesAlone(t *testing.T) {
 			callCtx, cancel = within()
 			over, replayErr := store.EndReplay(callCtx, func(string) bool { return false })
 			cancel()
-			state, err := consumernames.NewKVStore(consumernames.ConnRequester{Conn: adminConn}).State(ctx)
+			state, err := consumernames.NewKVStore(bus.ConnRequester{Conn: adminConn}).State(ctx)
 			require.NoError(t, err)
 			if !tc.edge {
 				require.NoError(t, otherErr, "control: the listener's write of %s", other)

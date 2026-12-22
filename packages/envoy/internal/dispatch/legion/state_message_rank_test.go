@@ -15,8 +15,10 @@ const readAdmissionRank = `{"setting":"priority_first","order":["INFRA-2","INFRA
 const firstAdmissionRank = `{"order":[],"readAt":null,"unread":{"reason":"no decision yet","since":"2026-12-01T13:00:00Z"}}`
 
 func TestAdmissionRankSurvivesBothRecordedPaths(t *testing.T) {
+	t.Parallel()
 	for _, path := range []string{"whole read", "state message"} {
 		t.Run(path, func(t *testing.T) {
+			t.Parallel()
 			daemon := newFakeDaemon(t, "")
 			database, setting := configured(t, daemon.URL)
 			for index, test := range []struct{ name, rank string }{

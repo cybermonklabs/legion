@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	dispatchstore "github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	dispatchstoretest "github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/id"
@@ -317,7 +318,7 @@ func startListenerDelivery(t *testing.T, d *listenerDeps, configureRelay ...func
 	relays.setOwned(true)
 	d.consumers = delivery
 	durable := "listener-dispatch-" + id.New()
-	subscription, err := startListenerSubscription(d.client, durable, jetStreamDeliveryHandler(config))
+	subscription, err := startListenerSubscription(t.Context(), d.client, durable, jetStreamDeliveryHandler(config))
 	if err != nil {
 		t.Fatalf("bind the listener's durable consumer: %v", err)
 	}
@@ -333,12 +334,13 @@ func startListenerDelivery(t *testing.T, d *listenerDeps, configureRelay ...func
 // every process on the machine before any test of this binary runs (internal/testpg/testdb), and
 // every leg that runs this package would pay it.
 // Without the variable the row skips, as every Postgres-backed Dispatch test does, and storetest's
-// skip says what to set; CI's envoy-go-race job sets it for the step that runs this package.
+// skip says what to set; the postgres service that listener_test and its parts start (services,
+// BUILD.bazel) sets it.
 func migratedDispatchDatabase(t *testing.T) *dispatchstore.Store {
 	t.Helper()
 	ctx := context.Background()
 	database := dispatchstoretest.Open(t)
-	people := dispatchstore.NewPgPeopleStore(database.Pool, auth.SingleSigningKey("signing-key"), nil)
+	people := peoplestore.NewPgPeopleStore(database.Pool, auth.SingleSigningKey("signing-key"), nil)
 	if err := people.Record(ctx, rigHuman); err != nil {
 		t.Fatalf("record %s as having signed in: %v", rigHuman, err)
 	}
@@ -359,7 +361,7 @@ func queueingDispatchMux(
 	if err != nil {
 		t.Fatalf("parse the shared agent token: %v", err)
 	}
-	people := dispatchstore.NewPgPeopleStore(database.Pool, auth.SingleSigningKey("signing-key"), nil)
+	people := peoplestore.NewPgPeopleStore(database.Pool, auth.SingleSigningKey("signing-key"), nil)
 	broker := events.NewBroker()
 	caller := identity.HeaderIdentity{People: people}
 	// The test shuts the document service NewDeps requires down: an issue's spec schedules a

@@ -12,6 +12,7 @@ import (
 // confirmed on a suspended claim, where settle would retire it as a finished turn. A daemon
 // restarted after the stop still holds the interrupted task for the operator's resume.
 func TestAForcedStopWhoseTaskWriteFailsKeepsTheTaskForTheResume(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: testToken, Task: "Continue testing.", ID: "outbox:7", Phase: phase.Testing, Generation: 1})

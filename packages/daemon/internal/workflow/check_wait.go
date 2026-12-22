@@ -21,19 +21,11 @@ func CheckWakeOf(ctx context.Context, records record.Store, tx pgx.Tx, issue rec
 	if err != nil || len(checks) == 0 {
 		return nil, err
 	}
-	project, err := claim.ProjectToken(issue.Project)
-	if err != nil {
-		return nil, err
-	}
-	rows, err := records.Phases(ctx, tx, issue.Key)
-	if err != nil {
-		return nil, err
-	}
 	for _, check := range checks {
 		if check.LookOpen || ranAgain(issue, check) || !openedAt.IsZero() && !check.OpenedAt.Equal(openedAt) {
 			continue
 		}
-		worker, err := record.WorkerClaim(project, issue.Key, check.Role, rows)
+		worker, err := checkWorker(ctx, records, tx, issue, check)
 		if err != nil {
 			return nil, err
 		}

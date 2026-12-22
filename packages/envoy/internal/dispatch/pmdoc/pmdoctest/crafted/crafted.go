@@ -83,6 +83,19 @@ func NestedValue(depth int) any {
 	return value
 }
 
+// NestedEmptyArrays is depth arrays, each nested inside the next, the innermost empty: a value
+// whose nesting, as pmdoc's attribute bound counts it, is depth, as NestedValue(depth)'s is, with
+// no scalar inside. ygo's decoder counts the elements it reads and the read every container, so as
+// a node attribute at a depth of 101, one past the read's bound, ygo decodes it, where it fails on
+// NestedValue(101), and the read refuses it.
+func NestedEmptyArrays(depth int) any {
+	var value any = []any{}
+	for range depth - 1 {
+		value = []any{value}
+	}
+	return value
+}
+
 // WriteDeepChain writes, as the fragment's first child, blockquotes nested one inside another
 // around a paragraph whose text, text, stands textLevel levels below the document: the document is
 // level 0, the blockquotes levels 1 through textLevel-2, and the paragraph level textLevel-1.

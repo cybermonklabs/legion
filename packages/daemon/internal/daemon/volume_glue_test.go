@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // The daemon's own glue between an issue pod's launcher and the issue's architect: a sweep the
@@ -52,14 +53,14 @@ func TestAVolumeReportThroughTheDaemonsGlueReachesTheArchitectEverySweep(t *test
 	clock := func() time.Time { return now }
 	records := record.NewStore()
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(),
-		Pods: pods, Linger: time.Hour, Clock: clock}, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)))
+		Pods: pods, Linger: time.Hour, Clock: clock}, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)), workflowtest.Core)
 	tx, err := raw.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the seed: %v", err)
 	}
-	if err := records.PutIssue(ctx, tx, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main",
+	if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main",
 		GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing,
-		Generation: 7, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}); err != nil {
+		Generation: 7, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}, phase.Implementing); err != nil {
 		t.Fatalf("seed the issue: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {

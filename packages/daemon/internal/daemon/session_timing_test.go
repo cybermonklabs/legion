@@ -121,7 +121,8 @@ func TestDAEMONTESTTheSessionTimingRuleHoldsAtTheValuesTheBuildUses(t *testing.T
 
 	// The numbers this build weighed, logged only where the check above held, so no line here
 	// can read as "strictly inside" a live window the rule has just reported it outside of. They
-	// appear under `go test -v` alone, which is why CI's own step is unaffected by them.
+	// appear under `go test -v` alone, as in CI's test.log (each Go test runs with -test.v=test2json
+	// under --config=ci), and they change no result.
 	if t.Failed() {
 		return
 	}

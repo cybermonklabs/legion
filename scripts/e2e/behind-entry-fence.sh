@@ -13,11 +13,11 @@
 # completion naming the head it tested is answered 409 HANDOFF_STALE_ENTRY naming both heads
 # (`stale head refused`), the same completion naming no commit is answered 409 HANDOFF_STALE_ENTRY
 # (`behind with no head`), and the same completion naming the head the record holds is answered 200,
-# which puts the issue in reviewing (`behind at the head`). From reviewing, a phase the tester no
-# longer works, the same completion sent again and one naming a newer record of the phase are each
-# answered 409 HANDOFF_NOT_CURRENT_PHASE in the engine's words, naming no task as owed, recording
-# nothing and leaving the issue in reviewing (`after a taken behind completion`). The registered
-# reviewer then requests the move back to testing, with nothing pushed between, and the same
+# which puts the issue in reviewing (`behind at the head`). From reviewing, the same completion
+# sent again is answered 409 HANDOFF_ALREADY_RECORDED and one carrying a corrected report 409
+# HANDOFF_RETRY_CHANGED, as retries of the completion taken, each naming no task as owed,
+# recording nothing and leaving the issue in reviewing (`after a taken behind completion`). The
+# registered reviewer then requests the move back to testing, with nothing pushed between, and the same
 # completion at that same head is answered 409 HANDOFF_STALE_ENTRY, naming the move back (`behind
 # after a backward move`). Each HANDOFF_STALE_ENTRY refusal records nothing and leaves the issue in
 # testing. The move back is the real one, over POST
@@ -47,8 +47,8 @@
 # must be this machine's: prerequisites reads the DSN with lib/loopback-dsn.sh's
 # require_loopback_dsn and refuses a host that is not 127.0.0.1, localhost or ::1 with exit 2,
 # before it builds or starts anything. The broker is the run's own: a nats-server from
-# LEGION_E2E_NATS_BIN, or the pinned one this script installs with `go install` into a GOBIN of its
-# own, started with JetStream on a port of the run's own and stopped on any exit.
+# LEGION_E2E_NATS_BIN, or the pinned one this script builds into a directory of its own, started
+# with JetStream on a port of the run's own and stopped on any exit.
 # BEHIND_ENTRY_FENCE_EVIDENCE_DIR (default a fresh directory under TMPDIR, or /tmp when it is
 # unset, kept and printed) keeps the transcript, the nats-server's log and the daemon's own; the
 # run's work directory, the driver binary among it, is under TMPDIR too, since a pod's own disk is

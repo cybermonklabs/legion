@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Samples the daemon's durable consumers for INFRA-9065's c-production check (reading 4): from now
 # until --until, every --every seconds (60 by default), it runs `legion state --json` with the
-# arguments after `--` (the daemon to read, as `legion state` takes it) and appends one JSON line to
+# arguments after `--` (the daemon to read and the operator's bearer every state read presents, as
+# `legion state` takes them: `--config <the pod's legion.yaml>`, whose operator_token_file it reads,
+# or `--port <port> --operator-token-file <file>`; `--port` alone is answered 403) and appends one JSON line to
 # --out: the sample's time `at`, the daemon's `project`, `startedAt` and `boots`, for each consumer
 # its `name`, `waiting`, `oldestAgeSeconds`, `lastHandledAt` (when the daemon last acknowledged a
 # message of it, or terminated one after a give-up), `stalled` and `unavailable`, which the daemon

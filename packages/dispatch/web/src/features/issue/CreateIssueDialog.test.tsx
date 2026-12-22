@@ -67,6 +67,13 @@ function CurrentRoute(): ReactNode {
   return <output data-testid="current-route">{location.pathname}</output>;
 }
 
+/** What `renderDialog` hands a row: the query client, the row's user and its teardown. */
+interface RenderedDialog {
+  queryClient: QueryClient;
+  user: UserEvent;
+  unmount: () => void;
+}
+
 /** The dialog, its project list and its related-item check answered here; `readProjects` answers
  *  the project list, at once by default. */
 function renderDialog(
@@ -75,7 +82,7 @@ function renderDialog(
   path = "/",
   onClose = () => {},
   readProjects: () => Promise<Project[]> = () => Promise.resolve(projects)
-) {
+): RenderedDialog {
   const listProjects = spyOn(api, "listProjects").mockImplementation(readProjects);
   // Answer the dialog's related-item check here instead of reaching the network.
   const relatedItems = spyOn(api, "relatedItems").mockResolvedValue({
@@ -164,6 +171,62 @@ test("preselects the route's project, submits title and spec, and opens the crea
   }
 });
 
+// The spec is Markdown, so Create sends it as the reader wrote it: a trim would read the opening
+// indented code as a paragraph and nest the indented list's second item under its first. A spec
+// of whitespace alone is no spec.
+test("Create sends the spec as written, and no spec for whitespace alone", async () => {
+  for (const [spec, sent] of [
+    ["\n    code\n1) b  \n", { spec: "\n    code\n1) b  \n" }],
+    ["   - a\n   - b", { spec: "   - a\n   - b" }],
+    [" \n\t\n ", {}],
+  ] as const) {
+    const calls: CreateIssueInput[] = [];
+    const view = renderDialog(userEvent.setup(), async (input) => {
+      calls.push(input);
+      return issue(input, "CORE-4");
+    });
+    try {
+      await projectPicked();
+      await view.user.click(screen.getByRole("textbox", { name: "Title" }));
+      await view.user.paste("Keep the spec");
+      await view.user.click(screen.getByRole("textbox", { name: /Spec/ }));
+      await view.user.paste(spec);
+      await view.user.click(screen.getByRole("button", { name: "Create" }));
+      await waitFor(() =>
+        expect(screen.getByTestId("current-route").textContent).toBe("/issues/CORE-4")
+      );
+      expect(calls).toEqual([{ project: "CORE", title: "Keep the spec", ...sent }]);
+    } finally {
+      view.unmount();
+    }
+  }
+});
+
+// Create issue names its Title as the field it opens on (`useDialog`'s `initialFocusRef`), and a
+// field that takes text takes the focus in the commit that opens the dialog, so the keys a reader
+// types straight after `c` are the title's. A loaded machine draws the dialog's first frame late,
+// so the row holds the frames while it types: a title that waited for that frame, as a named
+// button does, would leave those keys on the dialog itself, and the title empty.
+test("a key typed in the dialog's first frame lands in its title", async () => {
+  const frames = spyOn(window, "requestAnimationFrame").mockImplementation(() => 0);
+  let view: RenderedDialog | undefined;
+  try {
+    view = renderDialog(userEvent.setup(), () =>
+      Promise.reject(new Error("this row creates no issue"))
+    );
+    const title = screen.getByRole<HTMLInputElement>("textbox", { name: "Title" });
+    expect(document.activeElement, "the title took no focus as the dialog opened").toBe(title);
+    await view.user.keyboard("Fix it");
+    expect(title.value, "the keys typed in the dialog's first frame missed its title").toBe(
+      "Fix it"
+    );
+    await projectPicked();
+  } finally {
+    frames.mockRestore();
+    view?.unmount();
+  }
+});
+
 // A 5xx is no verdict: the write is tried again under its key on its own. Dispatch's refusal is
 // one, so the dialog keeps the draft, says why, and Retry asks again.
 test("a refused create keeps the dialog and draft, shows the server message, and retries", async () => {
@@ -239,6 +302,34 @@ test("a create answered KEY_COMMITTED drops the draft, says the issue was made, 
     expect(closed).toBe(0);
   } finally {
     realClock();
+    view.unmount();
+  }
+});
+
+// The spec box stays as the dialog drops a made create's draft, and the write that empties it
+// replaces the whole draft: words typed into it and taken back with Ctrl+Z before the create do
+// not come back on Ctrl+Shift+Z after it.
+test("a create answered KEY_COMMITTED leaves nothing to redo in the spec box", async () => {
+  const view = renderDialog(userEvent.setup(), async () => {
+    throw new ApiError(409, { code: "KEY_COMMITTED", error: "already made" });
+  });
+  try {
+    await projectPicked();
+    await view.user.click(screen.getByRole("textbox", { name: "Title" }));
+    await view.user.paste("Made once");
+    const spec = screen.getByRole<HTMLTextAreaElement>("textbox", { name: /Spec/ });
+    await view.user.click(spec);
+    await view.user.keyboard("abc");
+    await view.user.keyboard("{Control>}z{/Control}");
+    expect(spec.value).toBe("");
+    // The form's own submit: user-event has no form for it.
+    fireEvent.submit(screen.getByRole("dialog", { name: "Create issue" }));
+    await screen.findByTestId("landed-without-answer");
+
+    await view.user.click(spec);
+    await view.user.keyboard("{Control>}{Shift>}z{/Shift}{/Control}");
+    expect(spec.value).toBe("");
+  } finally {
     view.unmount();
   }
 });

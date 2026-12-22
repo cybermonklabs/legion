@@ -19,6 +19,18 @@ go_binary(
     visibility = ["//visibility:public"],
 )
 
+# keep
+go_binary(
+    name = "dev-oidc-issuer_test_plain",
+    basename = "dev-oidc-issuer",
+    embed = [":dev-oidc-issuer_lib"],
+    race = "off",
+    visibility = [
+        "//packages/daemon/internal/daemon:__pkg__",
+        "//packages/daemon/internal/testbuild:__pkg__",
+    ],
+)
+
 go_test(
     name = "dev-oidc-issuer_test",
     srcs = ["main_test.go"],

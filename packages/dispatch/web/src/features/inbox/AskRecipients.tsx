@@ -401,7 +401,7 @@ export function AskRecipients({
 
   return (
     <section aria-label="Recipients">
-      <h3 className={`text-xs font-semibold tracking-wide uppercase ${textMutedOnSurface}`}>
+      <h3 className={`text-xs font-semibold ${textMutedOnSurface}`}>
         {counted ? reachLabel({ count, unknownRoute }) : "Recipients"}
       </h3>
       {followers.length === 0 ? null : (

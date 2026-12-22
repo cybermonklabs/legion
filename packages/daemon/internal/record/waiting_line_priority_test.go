@@ -17,9 +17,9 @@ func openGate(root string, opened time.Time) TreeGate {
 		ApprovedVersion: &approved, ApprovedMark: EventMark{Seq: 7, At: opened}, EverOpened: true}}}
 }
 
-// Waiting returns work that came back first. OrderLine can put a starting issue in a higher
+// Waiting returns work that came back first. RankLine can put a starting issue in a higher
 // band ahead of it, whichever priorities and board ranks the issue records hold.
-func TestOrderLineUsesDispatchBandsAcrossParts(t *testing.T) {
+func TestRankLineUsesDispatchBandsAcrossParts(t *testing.T) {
 	base := time.Date(2026, 11, 24, 6, 0, 0, 0, time.UTC)
 	opened, owedAt := base.Add(-3*time.Hour), base.Add(-time.Hour)
 	// A running P1 tree, its gate open, its root holding the row of its run and waiting on its
@@ -50,13 +50,13 @@ func TestOrderLineUsesDispatchBandsAcrossParts(t *testing.T) {
 	if got, want := keysOf(WaitingIssues(line)), []string{"LEGION-20", "LEGION-11", "LEGION-30"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("Waiting = %v, want age order then key order %v", got, want)
 	}
-	line, ok := OrderLine(line, RankDecision{Setting: PriorityFirst, Bands: []RankBand{
+	line, ranked, ok := RankLine(line, RankDecision{Setting: PriorityFirst, Bands: []RankBand{
 		{Band: "P0", Starting: []string{"LEGION-30"}},
 		{Band: "P1", Returned: []string{"LEGION-20"}},
 		{Band: "P2", Starting: []string{"LEGION-11"}},
 	}})
-	if !ok {
-		t.Fatal("OrderLine refused a decision that covered the line")
+	if !ok || ranked != 3 {
+		t.Fatalf("RankLine ranked %d of a decision that covered the line, ok %t; want all 3", ranked, ok)
 	}
 	if got, want := keysOf(WaitingIssues(line)), []string{"LEGION-30", "LEGION-20", "LEGION-11"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("ordered line = %v, want Dispatch's band order %v", got, want)
@@ -83,7 +83,7 @@ func TestOrderLineUsesDispatchBandsAcrossParts(t *testing.T) {
 
 // A child with no priority can take any band Dispatch assigns. Two starts in one band
 // use the decision's order, even when it contradicts the board ranks on their records.
-func TestOrderLineUsesDispatchOrderWithinAStartingBand(t *testing.T) {
+func TestRankLineUsesDispatchOrderWithinAStartingBand(t *testing.T) {
 	opened := time.Date(2026, 11, 24, 3, 0, 0, 0, time.UTC)
 	// A running P0 tree ranked in the middle of the board, its root waiting on its open child,
 	// and that child, released with no priority of its own.
@@ -108,14 +108,14 @@ func TestOrderLineUsesDispatchOrderWithinAStartingBand(t *testing.T) {
 	slots := []Slot{{Issue: "LEGION-40", Index: 0, AdmittedAt: opened}}
 
 	line, _ := Waiting(issues, slots, facts)
-	line, ok := OrderLine(line, RankDecision{Setting: PriorityFirst, Bands: []RankBand{
+	line, ranked, ok := RankLine(line, RankDecision{Setting: PriorityFirst, Bands: []RankBand{
 		{Band: "P0", Starting: []string{"LEGION-41"}},
 		{Band: "P1", Starting: []string{"LEGION-50", "LEGION-80"}},
 		{Band: "P3", Starting: []string{"LEGION-70"}},
 		{Band: "none", Starting: []string{"LEGION-60"}},
 	}})
-	if !ok {
-		t.Fatal("OrderLine refused a decision that covered the line")
+	if !ok || ranked != 5 {
+		t.Fatalf("RankLine ranked %d of a decision that covered the line, ok %t; want all 5", ranked, ok)
 	}
 	want := []string{"LEGION-41", "LEGION-50", "LEGION-80", "LEGION-70", "LEGION-60"}
 	if got := keysOf(WaitingIssues(line)); !reflect.DeepEqual(got, want) {

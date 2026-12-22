@@ -30,6 +30,11 @@ deploy/compose/nats/nats-*.conf
 # Its dev OIDC issuer's, under DISPATCH_E2E_SIGNIN=oidc (packages/dispatch/e2e/run-signin-issuer.sh)
 /dev-oidc-issuer-e2e
 /.dev-oidc-issuer-e2e.lock
+# The probe file go build makes beside each of those two binaries while it writes it, as
+# <output>-go-tmp-umask (cmd/go/internal/work/shell.go), which the harness's out-of-sandbox build
+# leaves in the checkout for a moment.
+/dispatch-e2e-go-tmp-umask
+/dev-oidc-issuer-e2e-go-tmp-umask
 
 # Host deployment settings (secrets) — see deploy/README.md
 deploy/compose/.env

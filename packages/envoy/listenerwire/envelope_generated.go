@@ -3,31 +3,38 @@
 package listenerwire
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
+	"math"
+	"strconv"
 	"strings"
 )
 
 type Envelope struct {
-	EventID           string            `json:"event_id"`
-	Source            string            `json:"source"`
-	SourceEventID     string            `json:"source_event_id"`
-	SourceSession     string            `json:"source_session,omitempty"`
-	Topic             string            `json:"topic"`
-	DedupeKey         string            `json:"dedupe_key"`
-	IssuedAt          int64             `json:"issued_at"`
-	ExpiresAt         *int64            `json:"expires_at,omitempty"`
-	KeptAt            *int64            `json:"kept_at,omitempty"`
-	MentionDedupeKeys map[string]string `json:"mention_dedupe_keys,omitempty"`
-	Role              string            `json:"role,omitempty"`
-	PayloadSummary    string            `json:"payload_summary"`
-	PayloadRef        string            `json:"payload_ref,omitempty"`
-	Payload           string            `json:"payload,omitempty"`
-	TraceID           string            `json:"trace_id"`
-	Sender            *EnvelopeSender   `json:"sender,omitempty"`
-	InReplyTo         string            `json:"in_reply_to,omitempty"`
-	Supersedes        string            `json:"supersedes,omitempty"`
-	Urgency           string            `json:"urgency,omitempty"`
-	ExpectsReply      ExpectsReply      `json:"expects_reply,omitempty"`
+	IgnoredFormat     ignoredEnvelopeFormat `json:"FORMAT,omitzero"`
+	Format            EnvelopeFormat        `json:"format,omitempty"`
+	EventID           string                `json:"event_id"`
+	Source            string                `json:"source"`
+	SourceEventID     string                `json:"source_event_id"`
+	SourceSession     string                `json:"source_session,omitempty"`
+	SourceDedupeKey   string                `json:"source_dedupe_key,omitempty"`
+	Topic             string                `json:"topic"`
+	DedupeKey         string                `json:"dedupe_key"`
+	IssuedAt          int64                 `json:"issued_at"`
+	ExpiresAt         *int64                `json:"expires_at,omitempty"`
+	KeptAt            *int64                `json:"kept_at,omitempty"`
+	MentionDedupeKeys map[string]string     `json:"mention_dedupe_keys,omitempty"`
+	Role              string                `json:"role,omitempty"`
+	PayloadSummary    string                `json:"payload_summary"`
+	PayloadRef        string                `json:"payload_ref,omitempty"`
+	Payload           string                `json:"payload,omitempty"`
+	TraceID           string                `json:"trace_id"`
+	Sender            *EnvelopeSender       `json:"sender,omitempty"`
+	InReplyTo         string                `json:"in_reply_to,omitempty"`
+	Supersedes        string                `json:"supersedes,omitempty"`
+	Urgency           string                `json:"urgency,omitempty"`
+	ExpectsReply      ExpectsReply          `json:"expects_reply,omitempty"`
 }
 
 type EnvelopeSender struct {
@@ -63,6 +70,9 @@ func (e Envelope) Validate() error {
 	if strings.TrimSpace(e.TraceID) == "" {
 		return fmt.Errorf("trace_id is required")
 	}
+	if e.SourceDedupeKey != "" && strings.TrimSpace(e.SourceDedupeKey) == "" {
+		return fmt.Errorf("source_dedupe_key must not be empty")
+	}
 	if e.Role != "" && strings.TrimSpace(e.Role) == "" {
 		return fmt.Errorf("role must not be empty")
 	}
@@ -71,6 +81,9 @@ func (e Envelope) Validate() error {
 	}
 	if e.Supersedes != "" && strings.TrimSpace(e.Supersedes) == "" {
 		return fmt.Errorf("supersedes must not be empty")
+	}
+	if err := e.Format.Validate(); err != nil {
+		return err
 	}
 	switch e.Source {
 	case "agent", "human", "envoy", "github", "slack", "whatsapp", "ghostwispr", "dispatch":
@@ -93,6 +106,207 @@ func (e Envelope) Validate() error {
 		}
 	}
 	return nil
+}
+
+// EnvelopeFormat is a JSON integer of at least one; zero represents an omitted field in a typed envelope.
+type EnvelopeFormat float64
+
+func (f EnvelopeFormat) Validate() error {
+	if f != 0 && (f < 1 || math.IsNaN(float64(f)) || math.IsInf(float64(f), 0) || math.Trunc(float64(f)) != float64(f)) {
+		return fmt.Errorf("envelope format must be a JSON integer of at least 1")
+	}
+	return nil
+}
+
+func (f *EnvelopeFormat) UnmarshalJSON(raw []byte) error {
+	var value float64
+	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) || json.Unmarshal(raw, &value) != nil || value < 1 || math.Trunc(value) != value {
+		return fmt.Errorf("envelope format must be a JSON integer of at least 1")
+	}
+	*f = EnvelopeFormat(value)
+	return nil
+}
+
+// encoding/json chooses the first case-insensitive match when there is no exact match.
+// This zero-sized sink precedes Format, so unknown case variants stay ignored without
+// an Envelope.UnmarshalJSON method that would also take over its embedding response types.
+type ignoredEnvelopeFormat struct{}
+
+func (*ignoredEnvelopeFormat) UnmarshalJSON([]byte) error { return nil }
+
+// UnsupportedEnvelopeFormatError means the body waits for a reader of Format, not a dead letter.
+type UnsupportedEnvelopeFormatError struct{ Format float64 }
+
+func (e *UnsupportedEnvelopeFormatError) Error() string {
+	return fmt.Sprintf("unsupported envelope format %v", e.Format)
+}
+
+// DecodeEnvelope reads format before validating a supported body's remaining fields. Unknown keys are ignored.
+func DecodeEnvelope(body []byte) (Envelope, error) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(body, &fields); err != nil || fields == nil {
+		return Envelope{}, fmt.Errorf("envelope must be a JSON object")
+	}
+	format := EnvelopeFormat(1)
+	if raw, present := fields["format"]; present {
+		if err := json.Unmarshal(raw, &format); err != nil {
+			return Envelope{}, err
+		}
+		// format has its own rule, EnvelopeFormat's, which takes any JSON spelling of a whole number
+		// such as 1.0; the shape judges the remaining fields, whose integers are decimal.
+		delete(fields, "format")
+	}
+	if format > 1 {
+		return Envelope{}, &UnsupportedEnvelopeFormatError{Format: float64(format)}
+	}
+	if !envelopeWireShape.holdsFields(fields) {
+		return Envelope{}, fmt.Errorf("malformed envelope")
+	}
+	var item Envelope
+	if err := json.Unmarshal(body, &item); err != nil {
+		return Envelope{}, err
+	}
+	item.Format = format
+	if err := item.Validate(); err != nil {
+		return Envelope{}, err
+	}
+	return item, nil
+}
+
+type envelopeShape struct {
+	kind       string
+	minLength  int
+	minimum    float64
+	required   []string
+	properties map[string]envelopeShape
+	items      *envelopeShape
+	values     []string
+}
+
+var envelopeWireShape = envelopeShape{kind: "object",
+	required: []string{"event_id", "source", "source_event_id", "topic", "dedupe_key", "issued_at", "payload_summary", "trace_id"},
+	properties: map[string]envelopeShape{"format": {kind: "integer",
+		minimum: 1},
+		"event_id": {kind: "string",
+			minLength: 1},
+		"source": {kind: "string",
+			values: []string{"agent", "human", "envoy", "github", "slack", "whatsapp", "ghostwispr", "dispatch"}},
+		"source_event_id": {kind: "string",
+			minLength: 1},
+		"source_session": {kind: "string"},
+		"source_dedupe_key": {kind: "string",
+			minLength: 1},
+		"topic": {kind: "string",
+			minLength: 1},
+		"dedupe_key": {kind: "string",
+			minLength: 1},
+		"issued_at":  {kind: "integer"},
+		"expires_at": {kind: "integer"},
+		"kept_at":    {kind: "integer"},
+		"mention_dedupe_keys": {kind: "object",
+			items: &envelopeShape{kind: "string"}},
+		"role": {kind: "string",
+			minLength: 1},
+		"payload_summary": {kind: "string",
+			minLength: 1},
+		"payload_ref": {kind: "string"},
+		"payload":     {kind: "string"},
+		"trace_id": {kind: "string",
+			minLength: 1},
+		"sender": {kind: "object",
+			required: []string{"session_id"},
+			properties: map[string]envelopeShape{"session_id": {kind: "string",
+				minLength: 1},
+				"machine": {kind: "string"},
+				"cwd":     {kind: "string"},
+				"title":   {kind: "string"},
+				"roles": {kind: "array",
+					items: &envelopeShape{kind: "string"}}}},
+		"in_reply_to": {kind: "string",
+			minLength: 1},
+		"supersedes": {kind: "string",
+			minLength: 1},
+		"urgency": {kind: "string",
+			values: []string{"low", "med", "high", "blocking"}},
+		"expects_reply": {kind: "enum",
+			values: []string{"false", "\"optional\"", "\"required\""}}}}
+
+func (s envelopeShape) holds(raw json.RawMessage) bool {
+	raw = bytes.TrimSpace(raw)
+	if s.kind == "enum" {
+		// Go readers retain the reply field's deployed legacy and null forms.
+		var text string
+		if string(raw) != "null" && json.Unmarshal(raw, &text) == nil {
+			raw = []byte(strconv.Quote(text))
+		}
+		if string(raw) == "null" || string(raw) == "\"none\"" {
+			return true
+		}
+		for _, value := range s.values {
+			if string(raw) == value {
+				return true
+			}
+		}
+		return false
+	}
+	if len(raw) == 0 || string(raw) == "null" {
+		return false
+	}
+	switch s.kind {
+	case "string":
+		var value string
+		if json.Unmarshal(raw, &value) != nil || len(value) < s.minLength {
+			return false
+		}
+		if len(s.values) > 0 {
+			for _, allowed := range s.values {
+				if allowed == value {
+					return true
+				}
+			}
+			return false
+		}
+		return true
+	case "integer":
+		_, err := strconv.ParseInt(string(raw), 10, 64)
+		return err == nil
+	case "array":
+		var values []json.RawMessage
+		if json.Unmarshal(raw, &values) != nil || values == nil {
+			return false
+		}
+		for _, value := range values {
+			if !s.items.holds(value) {
+				return false
+			}
+		}
+		return true
+	case "object":
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(raw, &fields) != nil || fields == nil {
+			return false
+		}
+		return s.holdsFields(fields)
+	}
+	return false
+}
+
+func (s envelopeShape) holdsFields(fields map[string]json.RawMessage) bool {
+	for _, key := range s.required {
+		if _, ok := fields[key]; !ok {
+			return false
+		}
+	}
+	for key, value := range fields {
+		if shape, ok := s.properties[key]; ok {
+			if !shape.holds(value) {
+				return false
+			}
+		} else if s.items != nil && !s.items.holds(value) {
+			return false
+		}
+	}
+	return true
 }
 
 // UncapturedTopicWarning is the warning POST /v1/interests/subscribe answers for topic, a

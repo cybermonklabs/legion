@@ -105,8 +105,8 @@ func TestTheRecordIsShapedAsTheIssueInsideTheStateIs(t *testing.T) {
 	}
 }
 
-// The route answers any issue the caller names, not the caller's own alone: it authenticates
-// nobody, and the pod it places the caller in decides the shape of the answer and nothing about
+// The route answers any issue the caller names, not the caller's own alone: every credential of
+// the daemon reads every issue, and the pod it places the caller in decides the shape of the answer and nothing about
 // which issue may be read. The caller here is the pod running LEGION-208's workers, and it reads
 // LEGION-210, an issue of another tree whose claims run elsewhere.
 func TestTheRecordRouteAnswersAnIssueThatIsNotTheCallersOwn(t *testing.T) {
@@ -153,9 +153,10 @@ func TestTheRecordRouteRefusesAnIssueItHoldsNoRecordFor(t *testing.T) {
 	}
 }
 
-// The route is reached with no credential from an address no pod of the project claims — the
-// operator's own command, a pane under the tmux runtime, anything else that reaches the API port
-// — and is answered the body this contract writes, as the state route answers such a caller.
+// The route is reached with the operator's bearer (asked) from an address no pod of the project
+// claims — the operator's own command, a pane under the tmux runtime, anything else that reaches
+// the API port with a credential of this daemon — and is answered the body this contract writes,
+// as the state route answers such a caller.
 func TestTheRecordRouteAnswersACallerNoPodClaims(t *testing.T) {
 	handler := stateServer(t, populatedState(t), podClaims(ServingFloor))
 

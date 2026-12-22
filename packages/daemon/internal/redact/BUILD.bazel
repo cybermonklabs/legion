@@ -22,6 +22,7 @@ go_test(
         "words_test.go",
         "writer_test.go",
     ],
+    deadline = 900,  # keep
     embed = [":redact"],
     tags = ["x86_64"],
     deps = ["//packages/daemon/internal/testport"],

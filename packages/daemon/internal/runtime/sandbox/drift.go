@@ -5,16 +5,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
-	"strconv"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -409,11 +408,14 @@ func podImageDrift(s *sandbox, want string) bool {
 // reads — the operator's volume and mount holding its role's overlays, the secrets broker's
 // enrollment, the exchange identity, the session store, and the GitHub owners its gh volume
 // projects a directory for. Beside them is the contract of the daemon that made the pod, read
-// against the floor (floorDrift). The daemon opens an update round over the pod for a kind that
-// breaks (runtime.DriftReasons.Breaks), and for the roles of a claim the pod was built without,
-// which a start waits on (runtime.DriftKind.StartWaits, runtime.DriftReasons.OpensRound); a pod
-// whose drift only drains otherwise keeps working until a release of it. The two facets whose
-// worker cannot be reached at all stay a launch's business and are never a round's (movedInPod).
+// against the floor (Contracts.Below). The daemon opens an update round over the pod for a kind
+// that breaks (runtime.DriftReasons.Breaks), and for the roles of a claim the pod was built
+// without, which a start waits on (runtime.DriftKind.StartWaits, runtime.DriftReasons.OpensRound);
+// a pod whose drift only drains otherwise keeps working until a release of it. The two facets
+// whose worker cannot be reached at all stay a launch's business and are never a round's
+// (movedInPod). No reason of it says that a review role's pod lacks the role-init that prepares
+// its recorded review commits: the daemon judges that by the claim's role and the plan in force
+// (PodLacksReviewCommits, internal/daemon's groupDrift), which a slot's name does not show.
 //
 // It answers nothing for a claim with no process — such a claim records no pod, so no pod of it
 // is gone — and nothing for a pod no round covers (roundCovers), today the project controller's:
@@ -443,7 +445,7 @@ func podImageDrift(s *sandbox, want string) bool {
 // the stored template records, against the shape the runtime holds for an issue pod in that
 // issue's sandbox (r.podShapes, storedShapeKey), all strings of the object this call already
 // holds. The Sandbox itself is decoded only where the two shapes differ.
-func (r *Runtime) PodDrift(_ context.Context, k runtime.Known) (runtime.DriftReasons, error) {
+func (r *Runtime) PodDrift(ctx context.Context, k runtime.Known) (runtime.DriftReasons, error) {
 	if err := k.Validate(); err != nil {
 		return nil, fmt.Errorf("sandbox runtime: pod drift: %w", err)
 	}
@@ -466,25 +468,31 @@ func (r *Runtime) PodDrift(_ context.Context, k runtime.Known) (runtime.DriftRea
 	if base, ok := claim.NumberedAgentRole(string(slot), r.issueRoles); ok {
 		roles = append(roles, base)
 	}
-	return r.drift(k.Locator.Sandbox.Name, k.Locator.Sandbox.PodUID, roles, string(k.Claim))
+	return r.drift(ctx, k.Locator.Sandbox.Name, k.Locator.Sandbox.PodUID, roles, string(k.Claim))
 }
 
 // IssuePodDrift satisfies runtime.IssuePodDriftReader: PodDrift's reading of the pod podUID of
 // issue's Sandbox, asked by the issue alone, with the facets driftedFacets reads for each of
 // roles. It answers runtime.ErrPodGone as PodDrift does, and an error for an issue key no Sandbox
 // name can be built from.
-func (r *Runtime) IssuePodDrift(_ context.Context, issue, podUID string, roles []claim.Role) (runtime.DriftReasons, error) {
+func (r *Runtime) IssuePodDrift(ctx context.Context, issue, podUID string, roles []claim.Role) (runtime.DriftReasons, error) {
 	name, err := issueSandboxName(r.project, issue)
 	if err != nil {
 		return nil, fmt.Errorf("sandbox runtime: pod drift of %s: %w", issue, err)
 	}
-	return r.drift(name, podUID, roles, issue)
+	return r.drift(ctx, name, podUID, roles, issue)
 }
 
 // drift is PodDrift's reading of the issue pod podUID of the Sandbox named name, the facets
-// driftedFacets reads for each of roles, each reason once. of names what the caller reads it for,
-// a claim or an issue, in an error.
-func (r *Runtime) drift(name, podUID string, roles []claim.Role, of string) (runtime.DriftReasons, error) {
+// driftedFacets reads for each of roles, each reason once. of names what the caller reads it for, a
+// claim or an issue, in an error.
+//
+// A pod made under the narrowed-github-credentials window (Contracts.NarrowedGitHub) is also read
+// for each role's own App's owners (narrowedGhOwners), which reads the slot's Secret, the stored
+// claims of the pod's issue once, and a plan where the role is one; a slot that lacks one of them
+// gives that kind, which breaks, in place of the owner kind its facets read. Every other pod costs
+// no read beyond the stored objects, as before.
+func (r *Runtime) drift(ctx context.Context, name, podUID string, roles []claim.Role, of string) (runtime.DriftReasons, error) {
 	u, err := r.storedObject(name)
 	if err != nil {
 		return nil, fmt.Errorf("sandbox runtime: pod drift %s: %w", of, err)
@@ -540,123 +548,44 @@ func (r *Runtime) drift(name, podUID string, roles []claim.Role, of string) (run
 	if account, accountDrifted := accountDrift(pod, r.pod.ServiceAccount); accountDrifted {
 		drifted = append(drifted, runtime.DriftReason{Kind: runtime.DriftAccount, Text: "account " + account + ", now " + serviceAccountOr(r.pod.ServiceAccount)})
 	}
+	contract := templateContract(annotations)
+	narrowed := r.contracts.NarrowedGitHub(contract)
+	var holders map[slotKey]slotHolder
+	readHolders := func() (map[slotKey]slotHolder, error) {
+		if holders != nil {
+			return holders, nil
+		}
+		var issues []string
+		if issue, provisioned := provisionedIssue(pod.Spec); provisioned {
+			issues = []string{issue}
+		}
+		read, err := r.slotHolders(ctx, issues)
+		holders = read
+		return read, err
+	}
 	// The facets of the pod for each role, lacked where the live pod was built without it
 	// (driftedFacets).
 	for _, role := range roles {
-		for _, facet := range r.driftedFacets(pod, role, slices.Contains(lacking, role)) {
+		lacked := slices.Contains(lacking, role)
+		facets := r.driftedFacets(pod, role, lacked)
+		if narrowed && !lacked {
+			dirs, lacks, err := r.narrowedGhOwners(ctx, pod, u.GetUID(), role, readHolders)
+			if err != nil {
+				return nil, fmt.Errorf("sandbox runtime: pod drift %s: %w", of, err)
+			}
+			if lacks {
+				facets = slices.DeleteFunc(facets, func(f driftedFacet) bool { return f.kind == runtime.DriftGhOwner })
+				facets = append(facets, driftedFacet{runtime.DriftGhNarrowedOwner, dirs})
+			}
+		}
+		for _, facet := range facets {
 			drifted = drifted.Union(runtime.DriftReason{Kind: facet.kind, Text: facet.moved.String()})
 		}
 	}
-	if floor, below := r.floorDrift(annotations); below {
+	if floor, below := r.contracts.Below(contract); below {
 		drifted = append(drifted, floor)
 	}
 	return drifted, nil
-}
-
-// contractAnnotation records on a pod template's metadata the daemon API contract of the daemon
-// that made the pod (Contracts.Daemon, api.DaemonAPIVersion()). It is written where the template is
-// built (podTemplate), so every pod this release makes carries it, and read against the floor
-// (floorDrift). A template that carries none was made by a daemon before the record existed.
-const contractAnnotation = "legion.dev/daemon-api-version"
-
-// Contracts is what a pod's record of its maker is read against (floorDrift). Daemon is the
-// contract this daemon speaks (api.DaemonAPIVersion()), which each pod it makes records
-// (contractAnnotation). Floor is the oldest contract whose pods it can still run roles in
-// (api.DaemonAPIFloor). FirstFloor is the contract a pod that records none counts as made at
-// (api.DaemonAPIFirstFloor): it stands for every daemon before the record existed. TaskBranch is
-// the first contract whose pods' shim adopts a task's own branch (api.DaemonAPITaskBranchAdoption,
-// BelowTaskBranch), MergedHeads the first whose pods' shim and launcher leave a workspace read's
-// merged heads out of the work they count (api.DaemonAPIWorkspaceMergedHeads, BelowMergedHeads),
-// and ResumeInCWD the task-branch entry, from which pods' Oh My Pi is known to take --resume-in-cwd
-// (api.DaemonAPITaskBranchAdoption, BelowResumeInCWD); zero holds no pod below any of them.
-type Contracts struct{ Daemon, Floor, FirstFloor, TaskBranch, MergedHeads, ResumeInCWD int }
-
-// floorDrift is the floor's reason for a pod whose template's annotations are annotations, and
-// whether the pod was made below the floor, by the floor rule (Contracts.Below) under this
-// runtime's contracts.
-func (r *Runtime) floorDrift(annotations map[string]string) (runtime.DriftReason, bool) {
-	raw, recorded := annotations[contractAnnotation]
-	return r.contracts.Below(PodContract{Recorded: raw, Present: recorded})
-}
-
-// PodContract is the contract a pod's template records its maker at (contractAnnotation): Pod is
-// the pod's uid, where the reading names one; Recorded is the value as the template holds it, and
-// Present whether the template holds one at all.
-type PodContract struct {
-	Pod      string
-	Recorded string
-	Present  bool
-}
-
-// Below is the floor's reason for pod, whose template records its maker's contract, and whether
-// the pod was made below c's floor, as the drift read (floorDrift) checks for every role.
-// A pod that records no contract counts as made at the first floor, so
-// the move onto the release that began the record replaces no pod, and a later floor above the
-// first replaces such a pod. A pod recorded above this daemon's own contract, after a pin moved
-// back, is above the floor and gets no reason: a newer daemon's pod is no pod this one has
-// declared it cannot serve. A record this daemon cannot read as a number is read as below the
-// floor, since nothing shows the pod's maker is one this daemon can serve.
-func (c Contracts) Below(pod PodContract) (runtime.DriftReason, bool) {
-	floor := c.Floor
-	if !pod.Present {
-		if c.FirstFloor >= floor {
-			return runtime.DriftReason{}, false
-		}
-		return runtime.DriftReason{Kind: runtime.DriftFloor, Text: fmt.Sprintf("contract (no record, read as the first floor %d), below the floor %d",
-			c.FirstFloor, floor)}, true
-	}
-	made, err := strconv.Atoi(pod.Recorded)
-	if err != nil {
-		return runtime.DriftReason{Kind: runtime.DriftFloor, Text: fmt.Sprintf("contract %q (cannot be read), below the floor %d", pod.Recorded, floor)}, true
-	}
-	if made >= floor {
-		return runtime.DriftReason{}, false
-	}
-	return runtime.DriftReason{Kind: runtime.DriftFloor, Text: fmt.Sprintf("contract %d, below the floor %d", made, floor)}, true
-}
-
-// BelowTaskBranch is whether pod, whose template records its maker's contract, was made below c's
-// TaskBranch, so its shim cannot adopt the working copy of a task's own branch: the rule a start of
-// a step on such a branch waits by (Runtime.PodLacksTaskBranch), read by belowEntry.
-func (c Contracts) BelowTaskBranch(pod PodContract) bool {
-	return c.belowEntry(c.TaskBranch, pod)
-}
-
-// BelowMergedHeads is whether pod, whose template records its maker's contract, was made below c's
-// MergedHeads, so its shim and launcher ignore a workspace read's merged heads and count a
-// squash-merged pull request's final head as work: the rule the daemon's drift read of such a pod
-// takes (Runtime.PodLacksMergedHeads), read by belowEntry.
-func (c Contracts) BelowMergedHeads(pod PodContract) bool {
-	return c.belowEntry(c.MergedHeads, pod)
-}
-
-// BelowResumeInCWD is whether pod, whose template records its maker's contract, was made below c's
-// ResumeInCWD, the task-branch adoption entry, read by belowEntry. That entry's image already pins
-// an Oh My Pi that takes --resume-in-cwd, and the image probe requires the image's plugin to declare
-// the daemon's own contract (ImageProbe.Contract). Later image pins also take the flag, so a pod
-// alive at rollout recorded at or above that entry resumes with it, even on another image.
-// A pod below it, or recording none, may run an Oh My Pi without the flag, so an Oh My Pi resume
-// into it is refused unless it runs the configured image this daemon's own probe passed
-// (resumeDirectoryUnknown), and the claim starts a fresh agent there instead.
-func (c Contracts) BelowResumeInCWD(pod PodContract) bool {
-	return c.belowEntry(c.ResumeInCWD, pod)
-}
-
-// belowEntry is whether pod was made below entry, the number of a contract entry from which a
-// pod's own binaries do something an older pod's cannot. It reads the record as Below does: a pod
-// that records no contract counts as made at the first floor, which stands below every entry since
-// the record began, and a record this daemon cannot read as a number is below, since nothing shows
-// the pod's maker is at the entry. A pod recorded at or above entry is not below, whatever image
-// it runs. A zero entry holds no pod below it.
-func (c Contracts) belowEntry(entry int, pod PodContract) bool {
-	if entry <= 0 {
-		return false
-	}
-	if !pod.Present {
-		return c.FirstFloor < entry
-	}
-	made, err := strconv.Atoi(pod.Recorded)
-	return err != nil || made < entry
 }
 
 // PodRepository satisfies runtime.Runtime: the repository the pod k's process runs in was built
@@ -849,7 +778,7 @@ func podTaken(s *sandbox, pod *corev1.Pod, uid string) bool {
 // apiPod is the pod named name as the API server holds it now, nil where it holds none.
 func (r *Runtime) apiPod(ctx context.Context, name string) (*corev1.Pod, error) {
 	pod, err := r.kube.CoreV1().Pods(r.namespace).Get(ctx, name, metav1.GetOptions{})
-	if apierrors.IsNotFound(err) {
+	if fault.Kubernetes(fault.KubePodGet, err).Class == fault.Gone {
 		return nil, nil
 	}
 	if err != nil {
@@ -945,7 +874,7 @@ func (r *Runtime) livePodOf(issue string) (*corev1.Pod, error) {
 
 // PodSlotsDrift satisfies runtime.PlanSlotsDrift: why the issue's live pod drifts from the slots
 // its plan in force names (slotsDrift), from one read of that plan's agents (Store.PlanAgents),
-// and a read of the App of each agent's first step whose name no role has (agentSlots). It
+// and a read of the App of each agent's own role whose name no runtime role has (agentSlots). It
 // reads the live pod's own spec once (livePodOf), as PodLacks does, so it and the launch's wait
 // judge one pod, and binds its answer to the pod the round reads: it answers nothing where the
 // issue has no live pod or where that pod's uid is not podUID, so a replacement between the round's
@@ -979,10 +908,9 @@ func (r *Runtime) PodSlotsDrift(ctx context.Context, issue, podUID string) (runt
 // longer names is no reason, since the pod still runs every agent there is, and neither is a pod no
 // launcher of this layout wrote, which binds none. Where the plan names no agent beside the
 // runtime's roles, as a plan of roles alone does, it reads nothing of the pod. Its slots are the
-// ones a launch builds (agentSlots, as issueSlots takes them), so an agent whose first step's role
-// names no App on issue, which no build gives a slot, is no reason either: a round over it would
-// build the same pod again, and the next sweep would open another. A read of the plan that fails
-// there is returned, as PodSlotsDrift returns its own.
+// ones a launch builds (agentSlots, as issueSlots takes them), so an agent whose own role names
+// no App on issue gets no slot and causes no drift: rebuilding would produce the same pod.
+// A failed plan read is returned, as PodSlotsDrift returns its own.
 func (r *Runtime) slotsDrift(ctx context.Context, issue string, agents map[claim.Agent]claim.Role, pod *corev1.Pod) (runtime.DriftReasons, error) {
 	agentSlots, err := r.agentSlots(ctx, issue, r.issueRoles, agents)
 	if err != nil {

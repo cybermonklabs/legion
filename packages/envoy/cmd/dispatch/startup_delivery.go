@@ -45,9 +45,11 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 	if boot.DeliveryReconcileInterval > 0 {
 		reconcile.TickEvery(boot.DeliveryReconcileInterval)
 	}
+	// Timer that stays.
 	go reconcile.Run(ctx, deliveryReconcileLeases)
 	// Every process announces the recorded deploys on their open issues, in batches after each
 	// deploy's own write commits; the route, the intake and the reconcile write deploys alike.
+	// Woken loop with a recurring missed-notification scan; each batch claims its own work.
 	go delivery.RunDeployFanOut(ctx, database.Pool, broker, deployFanOutWake)
 	// waitIntakes waits for the three intakes to stop once ctx is cancelled: the two delivery
 	// intakes and the Legion state intake. StartIntakes and legion.StartIntake each return their
@@ -84,8 +86,12 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 		}
 		// The intake records each merge group event of a repository DISPATCH_MERGE_GROUP_CANCELS
 		// lists, apart from the merge window's list, before it acknowledges the message, for the
-		// merge-group cancel (mergecancel.RecordEvent).
-		stopIntakes, err := delivery.StartIntakes(ctx, connectIntake, database.Pool, intakeLeases, appCtx.GitHub(), broker, settingsWake, appCtx.Architecture(), attributor, boot.MergeWindowRepos, boot.MergeGroupCancels)
+		// merge-group cancel (mergecancel.RecordEvent). The window's journal needs the plain
+		// CI reader because it does not retry and uses the incoming message's deadline.
+		// Held duties with a woken settings cache. A test process ends each intake's try to
+		// take its durable at its own give-up (DISPATCH_TEST_INTAKE_TAKE_DEADLINE).
+		takeDeadline := delivery.WithTakeDeadline(boot.IntakeTakeDeadline)
+		stopIntakes, err := delivery.StartIntakes(ctx, connectIntake, database.Pool, intakeLeases, appCtx.GitHub(), broker, settingsWake, appCtx.Architecture(), attributor, boot.MergeWindowRepos, state.windowRecords, boot.MergeGroupCancels, takeDeadline)
 		if err != nil {
 			slog.Error("dispatch delivery: connect NATS", "error", err)
 			os.Exit(1)
@@ -97,7 +103,9 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 		// name, a project's reads at least legion.ReadRetryAfter apart, and no recurring timer
 		// reads one. A connect that fails stops the delivery intakes before the exit, since they
 		// may hold their durables already.
-		stopLegionIntake, err := legion.StartIntake(ctx, connectIntake, database.Pool, legionIntakeLeases, legionSettingsWake)
+		readers := legion.StateReaders{TokenDir: boot.LegionStateTokenDir, URLs: boot.LegionStateTokenURLs}
+		// Held duty with a woken settings worker.
+		stopLegionIntake, err := legion.StartIntake(ctx, connectIntake, database.Pool, legionIntakeLeases, legionSettingsWake, readers, takeDeadline)
 		if err != nil {
 			slog.Error("dispatch: connect the Legion state intake to NATS", "error", err)
 			cancel()

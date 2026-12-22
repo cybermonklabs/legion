@@ -21,10 +21,11 @@
 # --- The pin of rows (cy) and (cz). Their items that set REVIEW_WORKERS=4 have review start its
 # kubectl calls at once, one for each chunk, and wait on each, which is what they test (the chunks,
 # the wait on each call's pid, the first refusal in the order asked, the order of the answers), so
-# the calls overlap. CI runs each part as a pool entry of its own, which the pool counts as one
-# slot, so each such item pins its own process to one CPU before its first run (pin_one_cpu): the
-# check, the fakes and the calls inherit the pin, and still start at once and overlap, time-sliced
-# on that one core. The pin is proved during the overlap: the item marks its world
+# the calls overlap. CI runs each part in a process of its own under OPERATOR_MINTERS_TEST_SLOTS=1
+# (bazel/sh/harness.sh, packages/envoy/infra/scripts/BUILD.bazel), so each such item pins its own
+# process to one CPU before its first run (pin_one_cpu): the check, the fakes and the calls inherit
+# the pin, and still start at once and overlap, time-sliced on that one core. The pin is proved
+# during the overlap: the item marks its world
 # review-record-cpus, on which the fake kubectl writes each review call's own Cpus_allowed_list
 # beside it (review-call-<n>.cpus), and after each run want_one_cpu_calls holds every call to one
 # CPU. ---

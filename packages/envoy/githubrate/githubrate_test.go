@@ -97,6 +97,19 @@ func send(t *testing.T, client *http.Client, url string, header http.Header, cal
 	if caller != "" {
 		ctx = WithCaller(ctx, caller)
 	}
+	return sendIn(t, client, ctx, url, header)
+}
+
+// callIn is call within ctx, for a request whose context carries more than a caller kind.
+func callIn(t *testing.T, client *http.Client, ctx context.Context, url, authorization string) http.Header {
+	t.Helper()
+	return sendIn(t, client, ctx, url, http.Header{"Authorization": {authorization}})
+}
+
+// sendIn sends GET url through client within ctx with every header of header, and reads the
+// answer whole.
+func sendIn(t *testing.T, client *http.Client, ctx context.Context, url string, header http.Header) http.Header {
+	t.Helper()
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -787,11 +800,11 @@ func refusingServer(t *testing.T, status int, header http.Header, body string) s
 // A secondary limit GitHub answers a registered token with is noted for that token's installation
 // until the end GitHub asked for, from the answer alone: a 403 or 429 whose message names the
 // secondary limit, whatever X-RateLimit-Remaining says, or, with requests remaining, one that
-// carries Retry-After, is a 429, or whose message names a rate limit. The wait is Retry-After's
-// seconds, else a minute. A primary limit, no requests remaining and no secondary wording, is not
-// noted, since its refusal still names the spent counter; neither is a 403 that is a refusal and
-// no limit, nor an answer to a token nobody registered. A body the noting read is still the
-// caller's to read whole.
+// carries Retry-After, is a 429, or whose message names a rate limit. The wait is Retry-After,
+// else the reset when no requests remain, else a minute. A primary limit, no requests remaining
+// and no secondary wording, is not noted, since its refusal still names the spent counter;
+// neither is a 403 that is a refusal and no limit, nor an answer to a token nobody registered.
+// A body the noting read is still the caller's to read whole.
 func TestASecondaryLimitIsNotedForItsInstallationFromGitHubsAnswer(t *testing.T) {
 	now := time.Unix(measuredReset, 0).UTC().Add(-30 * time.Minute)
 	secondary := `{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`

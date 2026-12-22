@@ -33,6 +33,7 @@ func TestTheCheckAtALeaveWithNoMergeAppliedIsOfTheMergeThatLandedLast(t *testing
 	eight := time.Date(2026, 11, 25, 8, 0, 0, 0, time.UTC)
 	nine, ten := eight.Add(time.Hour), eight.Add(2*time.Hour)
 	root := stepRoot(t, pool, phase.Merging)
+	seedAt(t, pool, root, phase.Merging)
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 42,
 		Branch: claim.IssueBranch(root.Key), HeadSHA: "head", HeadUpdatedAt: eight, Failing: []string{}})
 	child := stepChild(t, pool, "LEGION-209", phase.Implementing, nil)

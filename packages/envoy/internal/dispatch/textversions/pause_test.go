@@ -19,12 +19,12 @@ import (
 // TestThePauseFollowsTheAnswersReadsThisProcessServes holds the fill's pause to each state the
 // fill is in, filling or paused, with the answers reads that move it or leave it, one row each. A
 // row writes two events and runs a fill of one event a batch, its pause the one a serving process
-// sets (pauser.waitUntilFast) on answers reads a sessionanswers.Latency records, on a fake clock
-// that moves only where the row moves it and as the paused fill waits. The row's reads before the
-// fill, while its first batch runs and while it is paused bring the state and the event the row
-// names. The row reads each pause: how many batches had begun when it paused, every one of them
-// committed and none begun while it lasted; how long it lasted; and the lines it logged among the
-// batches'.
+// sets (sessionanswers.Pause, with keywordPauseLines) on answers reads a sessionanswers.Latency
+// records, on a fake clock that moves only where the row moves it and as the paused fill waits.
+// The row's reads before the fill, while its first batch runs and while it is paused bring the
+// state and the event the row names. The row reads each pause: how many batches had begun when it
+// paused, every one of them committed and none begun while it lasted; how long it lasted; and the
+// lines it logged among the batches'.
 func TestThePauseFollowsTheAnswersReadsThisProcessServes(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -95,12 +95,10 @@ func TestThePauseFollowsTheAnswersReadsThisProcessServes(t *testing.T) {
 			var logs logtest.Buffer
 			fill := testFiller(database, events.NewHorizon(database.Pool), &logs)
 			fill.maxEvents = 1
-			pause := newPauser(rig.latency, fill.logger, fill.clock)
-			pause.now = rig.clock
 			pending := row.whilePaused
-			pause.wait = func(ctx context.Context, d time.Duration) error {
-				if d != pauseAskEvery {
-					t.Errorf("the paused fill waited %v to ask again; want pauseAskEvery, %v", d, pauseAskEvery)
+			wait := func(ctx context.Context, d time.Duration) error {
+				if d != sessionanswers.PauseAskEvery {
+					t.Errorf("the paused fill waited %v to ask again; want sessionanswers.PauseAskEvery, %v", d, sessionanswers.PauseAskEvery)
 				}
 				if !rig.paused {
 					rig.paused, rig.pausedAt, rig.pausedAfter = true, rig.now, rig.begun
@@ -121,7 +119,7 @@ func TestThePauseFollowsTheAnswersReadsThisProcessServes(t *testing.T) {
 				}
 				return ctx.Err()
 			}
-			fill.pause = pause.waitUntilFast
+			fill.pause = sessionanswers.Pause(rig.latency, rig.clock, wait, fill.logger, keywordPauseLines)
 			fill.pool = batchStarts{txBeginner: database.Pool, begins: func() {
 				if rig.paused {
 					rig.pauses = append(rig.pauses, observedPause{after: rig.pausedAfter, lasted: rig.now.Sub(rig.pausedAt)})

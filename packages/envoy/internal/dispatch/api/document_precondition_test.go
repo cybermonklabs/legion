@@ -396,8 +396,8 @@ func TestDocumentEditPreconditionRejectsWriterAfterDurableAppendRace(t *testing.
 	issue := createInteractionIssue(t, handler, "TEST", "Precondition race", "before")
 	stale := readDocumentPrecondition(t, handler, issue.PrimaryArtifactID)
 
-	// The browser connects and authenticates before blocker takes the room lock, because the token
-	// step reads the document's delete count under that lock (docs.Service.roomAtRowsCount).
+	// The browser connects and authenticates before blocker takes the room lock, so the one thing of
+	// the browser's the lock holds back is its edit's durable append.
 	peer := connectBrowserPeer(t, service, issue.PrimaryArtifactID)
 	testcleanup.Add(t, peer.close)
 	written, err := pmdoc.Parse("writer")

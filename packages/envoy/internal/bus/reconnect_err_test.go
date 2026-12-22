@@ -51,16 +51,18 @@ func (c *reconnectErrClock) Reads() int {
 // minute, and that no line carries the client's seed. The regression it catches is the one this
 // test was written for: no ReconnectErrCB set at all, so every attempt was silent.
 //
-// nats.go runs ReconnectErrCB only for an attempt whose dial failed, so the outage is made by
-// stopping the server and closing the gate its address belongs to: nothing listens there, and
-// every reconnect dial is refused rather than accepted and dropped.
+// nats.go runs ReconnectErrCB for an attempt whose dial failed, and since v1.56.0 for one whose
+// handshake failed after the dial (testnats.Gate says more), so the outage is made by stopping the
+// server and closing the gate its address belongs to: nothing listens there, and every reconnect
+// dial is refused rather than accepted and dropped.
 //
 // Each attempt the row waits on is one it has the client make (attempt): once the client is
 // reconnecting, nats.go's ForceReconnect cuts its wait between two attempts short, so the attempt
 // comes at once rather than after that wait. The client reads its seed from an environment of its
 // own (WithEnvironment) and logs to a logger of its own (WithLogger).
+//
+//nolint:paralleltest // its quiet check reads every goroutine of the process (callbackLinesWritten).
 func TestAFailedReconnectAttemptLogsOneWarnAMinute(t *testing.T) {
-	// Not parallel: its quiet check reads every goroutine of the process (callbackLinesWritten).
 	seed, public := testnats.User(t)
 	srv, _ := testnats.StartNkeyAuthorizedServer(t, public)
 	gate := testnats.StartGate(t, srv)

@@ -960,10 +960,11 @@ func (g pluginGate) verifySessionStorage(ctx context.Context) error {
 // held exactly as the pod lane holds pi-legion's (readDeclaredContract) — claude-envoy ships in the
 // image alone, so the remedy is always a rebuilt image, never an install. Second, a pod can fetch
 // and verify the binary: the pin is readable, names one exact version, and locks that release and
-// its linux-x64 package, the one whose binary the install runs, with the sha512 integrity `npm ci`
-// holds each tarball to (capabilities.ReadClaudeCodePin) — the pin a Claude role's start script
-// installs from and then holds the installed binary's --version to (claudeCodeBlock,
-// internal/runtime/sandbox/plugins.go).
+// the per-platform package whose binary the install runs on this machine — linux-x64 on amd64,
+// linux-arm64 on arm64, as each architecture's image runs its own build of this binary — with the
+// sha512 integrity `npm ci` holds each tarball to (capabilities.ReadClaudeCodePin), the pin a
+// Claude role's start script installs from and then holds the installed binary's --version to
+// (claudeCodeBlock, internal/runtime/sandbox/plugins.go).
 //
 // The lane reads the pin and does not perform the install. Performing it once would prove the
 // fetch end to end, but it would make the image's publish depend on the npm registry, and it would

@@ -81,8 +81,8 @@ func TestARetryAfterIsCappedAtAMinute(t *testing.T) {
 	}
 }
 
-// TestARetryAfterIsReadByTheOneBound: retryAfter reads the wait a 429 names by the one rule every
-// reader of a server's wait in this module keeps (internal/serverwait), and the schedule clamps
+// TestARetryAfterIsReadByTheOneBound: retryAfter reads the wait a 429 names by the rule of
+// internal/serverwait, and the schedule clamps
 // what it reads. A Retry-After of 9999999999 seconds and an X-RateLimit-Reset of math.MaxInt64
 // with no requests left are past what a Duration holds and read as one hour, so the schedule
 // waits its cap, a minute: converted as it came, the count read as a negative wait, which the
@@ -92,7 +92,6 @@ func TestARetryAfterIsCappedAtAMinute(t *testing.T) {
 func TestARetryAfterIsReadByTheOneBound(t *testing.T) {
 	t.Parallel()
 	const rowsToDrive = 5
-	now := time.Now()
 	limited := func(header http.Header) error {
 		return &oauth2.RetrieveError{Response: &http.Response{StatusCode: http.StatusTooManyRequests, Header: header}, ErrorCode: "invalid_request"}
 	}
@@ -100,29 +99,44 @@ func TestARetryAfterIsReadByTheOneBound(t *testing.T) {
 		return http.Header{"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {reset}}
 	}
 	rows := []struct {
-		name     string
-		header   http.Header
+		name   string
+		header http.Header
+		// resetIn, when set, stands for header: an X-RateLimit-Reset this far past the moment the
+		// row reads the clock, with no requests left, and the row bounds the read by readings of
+		// its own rather than by min and max.
+		resetIn  time.Duration
 		min, max time.Duration
 		// waits is the schedule's wait after the 429: its read held to 15 s at least and a minute
 		// at most.
 		waits time.Duration
 	}{
-		{"a Retry-After of 9999999999 seconds", http.Header{"Retry-After": {"9999999999"}}, time.Hour, time.Hour, maxRetryAfter},
-		{"an X-RateLimit-Reset of math.MaxInt64 with no requests left", exhausted(strconv.FormatInt(math.MaxInt64, 10)), time.Hour, time.Hour, maxRetryAfter},
-		{"a negative Retry-After", http.Header{"Retry-After": {"-30"}}, 0, 0, defaultRefreshRetry},
-		{"a Retry-After of 30 seconds", http.Header{"Retry-After": {"30"}}, 30 * time.Second, 30 * time.Second, 30 * time.Second},
-		// The reset is whole seconds, and retryAfter reads it against its own clock a moment
-		// later, so the wait is up to two seconds short of the 90 it names, and the schedule
-		// waits its cap.
-		{"an X-RateLimit-Reset 90 seconds out with no requests left", exhausted(strconv.FormatInt(now.Add(90*time.Second).Unix(), 10)), 88 * time.Second, 90 * time.Second, maxRetryAfter},
+		{"a Retry-After of 9999999999 seconds", http.Header{"Retry-After": {"9999999999"}}, 0, time.Hour, time.Hour, maxRetryAfter},
+		{"an X-RateLimit-Reset of math.MaxInt64 with no requests left", exhausted(strconv.FormatInt(math.MaxInt64, 10)), 0, time.Hour, time.Hour, maxRetryAfter},
+		{"a negative Retry-After", http.Header{"Retry-After": {"-30"}}, 0, 0, 0, defaultRefreshRetry},
+		{"a Retry-After of 30 seconds", http.Header{"Retry-After": {"30"}}, 0, 30 * time.Second, 30 * time.Second, 30 * time.Second},
+		// The reset is whole seconds, so it names up to a second less than 90 past the row's
+		// reading, and the schedule waits its cap.
+		{"an X-RateLimit-Reset 90 seconds out with no requests left", nil, 90 * time.Second, 0, 0, maxRetryAfter},
 	}
 	driven := 0
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			driven++
-			err := limited(row.header)
-			if read := retryAfter(err); read < row.min || read > row.max {
-				t.Errorf("retryAfter = %s, want %s to %s", read, row.min, row.max)
+			header, low, high := row.header, row.min, row.max
+			before := time.Now()
+			reset := time.Unix(before.Add(row.resetIn).Unix(), 0)
+			if row.resetIn != 0 {
+				header = exhausted(strconv.FormatInt(reset.Unix(), 10))
+			}
+			err := limited(header)
+			read := retryAfter(err)
+			if row.resetIn != 0 {
+				// retryAfter reads its own clock between before and now, so no stall of the
+				// runner's decides the row.
+				low, high = reset.Sub(time.Now()), reset.Sub(before)
+			}
+			if read < low || read > high {
+				t.Errorf("retryAfter = %s, want %s to %s", read, low, high)
 			}
 			s := (&Broker{}).newRetrySchedule()
 			if wait := s.next(err); wait != row.waits {

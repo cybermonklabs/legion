@@ -1,11 +1,11 @@
 import { beforeAll, expect, test } from "bun:test";
 import { waitFor } from "@testing-library/react";
 import { createElement } from "react";
-
 import { displayTree } from "../../__tests__/display-trees";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { joinSplitLinks } from "./joined-links";
 
 /**
@@ -37,6 +37,7 @@ async function painted(markdown: string): Promise<{ body: HTMLElement; unmount: 
           if (element !== null) joinSplitLinks(element);
         },
         referenceText: "",
+        taskComments: WHOLE_TEXT,
         tree: displayTree(markdown),
       })
     )

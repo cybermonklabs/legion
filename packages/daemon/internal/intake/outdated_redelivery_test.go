@@ -210,7 +210,7 @@ func runOutdatedPrepared(t *testing.T, prepare func(context.Context, intake.Disp
 		}
 	})
 
-	consumer, err := stream.Consumer(requestContext(t), "legion-go-"+outdatedProject+"-dispatch")
+	consumer, err := stream.Consumer(testwait.Context(t), "legion-go-"+outdatedProject+"-dispatch")
 	if err != nil {
 		t.Fatalf("read the Dispatch consumer: %v", err)
 	}
@@ -222,7 +222,7 @@ func runOutdatedPrepared(t *testing.T, prepare func(context.Context, intake.Disp
 			if err != nil {
 				t.Fatal(err)
 			}
-			sent, err := js.Publish(requestContext(t), subject, drainJSON(map[string]any{
+			sent, err := js.Publish(testwait.Context(t), subject, drainJSON(map[string]any{
 				"event_id": event.mark(), "source": "dispatch", "source_event_id": fmt.Sprint(event.id), "topic": subject,
 				"dedupe_key": event.mark(), "issued_at": int64(1_796_115_600_000), "payload_summary": outdatedIssue + " " + event.typ,
 				"payload": string(raw), "trace_id": event.mark(),
@@ -234,7 +234,7 @@ func runOutdatedPrepared(t *testing.T, prepare func(context.Context, intake.Disp
 		}
 		var info *jetstream.ConsumerInfo
 		if !testwait.Holds(testwait.Remaining(t), 50*time.Millisecond, func() bool {
-			info, err = consumer.Info(requestContext(t))
+			info, err = consumer.Info(testwait.Context(t))
 			return err == nil && info.AckFloor.Stream >= last && info.NumAckPending == 0
 		}) {
 			t.Fatalf("the Dispatch consumer did not acknowledge every event through stream sequence %d (%+v, %v); it logged:\n%s", last, info, err, r.logs.String())
@@ -508,7 +508,7 @@ func applyThroughTheDaemonsHandlers(t *testing.T, pool *pgxpool.Pool, project st
 	_, _, _, handlers := daemonHandlers(project, 10, slog.New(slog.NewTextHandler(&testlog.Buffer{}, nil)))
 	var answers []int64
 	for i, fact := range facts {
-		result, err := intake.ApplyFact(context.Background(), pool, "dispatch", fmt.Sprintf("fact-%d", i), fact, handlers...)
+		result, err := intake.ApplyFact(context.Background(), testpg.Counted(pool), "dispatch", fmt.Sprintf("fact-%d", i), fact, handlers...)
 		if err != nil {
 			t.Fatalf("apply fact %d: %v", i, err)
 		}
@@ -531,7 +531,7 @@ func TestAMarkSentWithAnIssueEventIsNotTrusted(t *testing.T) {
 	recorder := markRecorder(func(fact intake.DispatchIssue) { marks = append(marks, fact.OutdatedBy) })
 	event := intake.DispatchIssue{Key: key, Seq: 5, Type: "issue.updated", Status: "todo", Title: key, Rank: "M",
 		Labels: []string{dispatch.LegionLabel}, HandedOver: true, ResolvedRepo: drainRepo, OutdatedBy: 99}
-	result, err := intake.ApplyFact(context.Background(), pool, "dispatch", "marked-by-its-sender", event, append(handlers, recorder)...)
+	result, err := intake.ApplyFact(context.Background(), testpg.Counted(pool), "dispatch", "marked-by-its-sender", event, append(handlers, recorder)...)
 	if err != nil {
 		t.Fatalf("ApplyFact: %v", err)
 	}

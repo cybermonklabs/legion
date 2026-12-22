@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The `legion` tool lets a root architect's `handoff_complete` through to the daemon when it carries `plan_rating` and `plan_reason`: the report of the retro it does as the owner of a task that merges with no implementation step, which the daemon takes as that retro's completion. Every other `handoff_complete` of a root architect is still refused before any call.
+time: 2026-12-05T18:00:00Z
+custom:
+    Issue: pr6145

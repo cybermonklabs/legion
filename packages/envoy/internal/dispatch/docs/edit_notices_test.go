@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // editNoticeRow is a document's pending edit notice as document_edit_notices holds it, with the
@@ -670,7 +672,7 @@ func TestEditNoticeSweepOfTwoServicesSendsEachNoticeOnce(t *testing.T) {
 		wg.Go(func() {
 			<-start
 			for range 3 {
-				sent, err := service.sendDueEditNotices(store.WithTransactionTracking(context.Background()))
+				sent, err := service.sendDueEditNotices(poolguard.WithTransactionTracking(context.Background()))
 				if err != nil {
 					t.Errorf("sweep: %v", err)
 				}
@@ -724,7 +726,7 @@ func TestEditNoticeSweepDuringSettlement(t *testing.T) {
 		}
 		held = true
 		go func() {
-			sent, err := service.sendDueEditNotices(store.WithTransactionTracking(context.Background()))
+			sent, err := service.sendDueEditNotices(poolguard.WithTransactionTracking(context.Background()))
 			swept <- sweepResult{sent, err}
 		}()
 		deadline := time.Now().Add(10 * time.Second)
@@ -767,7 +769,7 @@ func TestEditNoticeSweepDuringSettlement(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatal("no notice went once the quiet time passed")
 		}
-		if _, err := service.sendDueEditNotices(store.WithTransactionTracking(context.Background())); err != nil {
+		if _, err := service.sendDueEditNotices(poolguard.WithTransactionTracking(context.Background())); err != nil {
 			t.Fatalf("sweep after the quiet time: %v", err)
 		}
 		time.Sleep(50 * time.Millisecond)
@@ -787,10 +789,8 @@ func TestEditNoticeSweepDuringSettlement(t *testing.T) {
 	if !slices.Equal(edits[0].payload.Editors, []string{alice.ID, bob.ID}) || !edits[0].actor.SameAs(bob) {
 		t.Errorf("the notice names %v, by %+v; want alice and bob, by bob", edits[0].payload.Editors, edits[0].actor)
 	}
-	for _, failure := range []string{"40P01", "deadlock detected"} {
-		if strings.Contains(logs.String(), failure) {
-			t.Fatalf("the settlement and the sweep logged %q:\n%s", failure, logs.String())
-		}
+	if logged := logs.String(); store.TextNamesSQLState(logged, pgerrcode.DeadlockDetected) || strings.Contains(logged, "deadlock detected") {
+		t.Fatalf("the settlement and the sweep logged a deadlock:\n%s", logged)
 	}
 }
 

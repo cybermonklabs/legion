@@ -33,8 +33,10 @@
  * `time` and the script of .github/scripts that runs the command it is given. A run is
  * only the program `bun` with the arguments `run <name>`, or a runner (`bun`, `bash`, `sh`,
  * `node` or `python3`) with the item's path as its first argument. The group follows no variable
- * and evaluates no value: a word that holds an expansion names nothing, and after a `cd` to such
- * a word a command's relative paths name nothing either.
+ * and evaluates one value only: in a shell file it reads, `$(dirname "${BASH_SOURCE[0]}")` at the
+ * start of a word, before the file's first `cd`, is the file's own directory, so the word is a
+ * path from the repository root. Any other word that holds an expansion names nothing, and after
+ * a `cd` to such a word a command's relative paths name nothing either.
  */
 import { readFileSync } from "node:fs";
 import { join, posix } from "node:path";
@@ -83,6 +85,8 @@ const KEYWORDS = new Set([
   "esac",
 ]);
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*\+?=/;
+/** A shell file's own directory: `$(dirname "${BASH_SOURCE[0]}")`, perhaps with `--`. */
+const OWN_DIRECTORY = /\$\(dirname (?:-- )?"\$\{BASH_SOURCE\[0\]\}"\)/y;
 const REDIRECT = /\d*(<<<|<<-|<<|<>|<&|>>|>&|>\||<|>)/y;
 /** A word that names a path below the workspace, which is the repository root in CI. */
 const WORKSPACE_PATH = /^"?\$\{?GITHUB_WORKSPACE\}?\/([^"$`\\\s]+)"?$/;
@@ -103,11 +107,13 @@ const NO_PLACE =
   "no CI step or test target runs it, no item with a place runs it, no test names it, and no guide of its package names its command";
 
 /** A word of a command: its text as written, and its value with the quotes taken off, or null
- *  where it holds an expansion. */
-type Word = { raw: string; text: string | null };
+ *  where it holds an expansion. `fromRoot` marks a value that starts with the directory of the
+ *  shell file the word is in, so it is a path from the repository root. */
+type Word = { raw: string; text: string | null; fromRoot?: true };
 /** A simple command: the `NAME=value` words before it, its other words, and the directory a
- *  `cd` before it moved to, from where its text runs: null where that directory is no literal
- *  path, so the command's relative paths name nothing. */
+ *  `cd` before it moved to, from where its text runs, or from the repository root where it starts
+ *  with `/` (a `cd` from the file's own directory moved there): null where that directory is no
+ *  literal path, so the command's relative paths name nothing. */
 type Command = { assigns: string[]; words: Word[]; moved: string | null };
 
 /** The index just past the bracket that closes the one at `at`. */
@@ -125,13 +131,43 @@ function closingIndex(source: string, at: number, open: string, close: string): 
   return source.length;
 }
 
+/** `path`, from the repository root, with its `.` and `..` parts resolved: "" for the root, null
+ *  where it leaves the repository. */
+function inRepository(path: string): string | null {
+  const normal = posix.normalize(path).replace(/(.)\/$/, "$1");
+  if (normal === ".") return "";
+  return normal === ".." || normal.startsWith("../") || normal.startsWith("/") ? null : normal;
+}
+
+/** Where a `cd` to `target` moves a shell that is at `moved`, in the form of `Command.moved`. */
+function movedTo(moved: string | null, target: Word | undefined): string | null {
+  const text = target?.text;
+  if (text === undefined || text === null) return null;
+  if (target?.fromRoot) {
+    const path = inRepository(text);
+    return path === null ? null : `/${path}`;
+  }
+  if (moved === null || !/^[^/~]/.test(text)) return null;
+  if (!moved.startsWith("/")) return posix.join(moved, text);
+  const path = inRepository(posix.join(moved.slice(1), text));
+  return path === null ? null : `/${path}`;
+}
+
 /** The simple commands of a shell text, the commands of its substitutions included. `start` is
- *  where the text runs, from the directory its outermost text runs in. */
-function shellCommands(source: string, start: string | null = ""): Command[] {
+ *  where the text runs, from the directory its outermost text runs in. `own` is the directory,
+ *  from the repository root, of the shell file the text is in, or null for a text of no file. */
+function shellCommands(
+  source: string,
+  start: string | null = "",
+  own: string | null = null
+): Command[] {
   const commands: Command[] = [];
   let words: Word[] = [];
   let heredocs: { delimiter: string; tabs: boolean }[] = [];
   let moved = start;
+  // The file's own directory names a path only until the shell moves: a relative BASH_SOURCE is
+  // from the directory the file was started in.
+  let ownDir = own;
   let at = 0;
 
   const endCommand = (): void => {
@@ -144,9 +180,11 @@ function shellCommands(source: string, start: string | null = ""): Command[] {
       commands.push({ assigns, words: words.slice(program), moved });
     }
     if (DIRECTORY_CHANGES.has(words[program]?.raw ?? "")) {
-      const target = words.slice(program + 1).find((word) => !word.raw.startsWith("-"))?.text;
-      const relative = target !== undefined && target !== null && /^[^/~]/.test(target);
-      moved = moved !== null && relative ? posix.join(moved, target) : null;
+      moved = movedTo(
+        moved,
+        words.slice(program + 1).find((word) => !word.raw.startsWith("-"))
+      );
+      ownDir = null;
     }
     words = [];
   };
@@ -171,11 +209,11 @@ function shellCommands(source: string, start: string | null = ""): Command[] {
     if (source[at] === "`") {
       const end = source.indexOf("`", at + 1);
       const stop = end < 0 ? source.length : end;
-      commands.push(...shellCommands(source.slice(at + 1, stop), moved));
+      commands.push(...shellCommands(source.slice(at + 1, stop), moved, ownDir));
       at = stop + 1;
     } else if (next === "(") {
       const end = closingIndex(source, at + 1, "(", ")");
-      commands.push(...shellCommands(source.slice(at + 2, end - 1), moved));
+      commands.push(...shellCommands(source.slice(at + 2, end - 1), moved, ownDir));
       at = end;
     } else if (next === "{") {
       at = closingIndex(source, at + 1, "{", "}");
@@ -191,6 +229,18 @@ function shellCommands(source: string, start: string | null = ""): Command[] {
     const start = at;
     let text = "";
     let literal = true;
+    let fromRoot = false;
+    /** Moves past `$(dirname "${BASH_SOURCE[0]}")` at `at`, where it starts the word's value and
+     *  the file's own directory still names a path, and takes that directory as the value. */
+    const readOwnDirectory = (): boolean => {
+      if (ownDir === null || text !== "" || !literal) return false;
+      OWN_DIRECTORY.lastIndex = at;
+      if (!OWN_DIRECTORY.test(source)) return false;
+      at = OWN_DIRECTORY.lastIndex;
+      text = ownDir;
+      fromRoot = true;
+      return true;
+    };
     while (at < source.length) {
       const char = source[at];
       const next = source[at + 1];
@@ -211,8 +261,10 @@ function shellCommands(source: string, start: string | null = ""): Command[] {
             if (escaped !== "\n") text += escaped;
             at += 2;
           } else if (inner === "$" || inner === "`") {
-            literal = false;
-            skipExpansion();
+            if (inner === "`" || !readOwnDirectory()) {
+              literal = false;
+              skipExpansion();
+            }
           } else {
             text += inner;
             at++;
@@ -220,8 +272,10 @@ function shellCommands(source: string, start: string | null = ""): Command[] {
         }
         at++;
       } else if (char === "$" || char === "`" || ((char === "<" || char === ">") && next === "(")) {
-        literal = false;
-        skipExpansion();
+        if (char !== "$" || !readOwnDirectory()) {
+          literal = false;
+          skipExpansion();
+        }
       } else if (/[ \t\r\n;&|()<>]/.test(char)) {
         // A word ends only where the loop below moves on: at a space, a tab, a carriage return, a
         // newline, `;&|()`, or a `<` or `>`, which it reads as a redirect. Bash ends a word at no
@@ -233,7 +287,9 @@ function shellCommands(source: string, start: string | null = ""): Command[] {
         at++;
       }
     }
-    return { raw: source.slice(start, at), text: literal ? text : null };
+    const raw = source.slice(start, at);
+    if (!literal) return { raw, text: null };
+    return fromRoot ? { raw, text, fromRoot: true } : { raw, text };
   };
 
   while (at < source.length) {
@@ -283,6 +339,10 @@ function namedPaths(word: Word, dirs: readonly string[]): string[] {
   if (workspace) return [posix.normalize(workspace[1])];
   const text = word.text;
   if (text === null || text === "" || text.startsWith("/")) return [];
+  if (word.fromRoot) {
+    const path = inRepository(text);
+    return path === null ? [] : [path];
+  }
   return dirs.map((dir) => posix.join(dir, text));
 }
 
@@ -291,6 +351,7 @@ function namedPaths(word: Word, dirs: readonly string[]): string[] {
 function commandDirs(command: Command, dirs: readonly string[]): string[] {
   const moved = command.moved;
   if (moved === null) return [];
+  if (moved.startsWith("/")) return [moved.slice(1)];
   return dirs.map((dir) => (moved === "" ? dir : posix.join(dir, moved)));
 }
 
@@ -653,7 +714,8 @@ const group: CensusGroup = {
     const scriptCommands = new Map<string, Command[]>();
     const commandsOf = (path: string, moved: string | null): Command[] => {
       const key = `${moved ?? "\0"}\n${path}`;
-      const found = scriptCommands.get(key) ?? shellCommands(read(path), moved);
+      const found =
+        scriptCommands.get(key) ?? shellCommands(read(path), moved, posix.dirname(path));
       scriptCommands.set(key, found);
       return found;
     };
@@ -744,7 +806,7 @@ const group: CensusGroup = {
         for (const target of loaded) if (fileItemSet.has(target)) addRun(path, target);
         commands.push(...reads.commands);
       } else if (isShellFile(path)) {
-        commands.push(...shellCommands(read(path)));
+        commands.push(...shellCommands(read(path), "", posix.dirname(path)));
       }
       for (const command of commands) {
         for (const target of ran(command, dirs, dirs)) addRun(path, target);

@@ -17,8 +17,8 @@ import (
 )
 
 // A member that stands at a step of a role the deployment defines is told the news of the approved
-// design as a member in a phase of Legion's own workers is: the role of the running step holds the
-// member's step (record.Issue.WorkerAt), where phase.RoleFor names no role for step. With the tree's
+// design as a member in a phase of Legion's own workers is: the claim of its stored run holds
+// the member's step, which the phase alone cannot name. With the tree's
 // gate open and the checker's step behind the approved version of the spec, OwedNews owes the
 // member that version (record's untold), the reconcile queues a news-only start for the checker's
 // claim, which holds the step (phaseHolder), and the root architect's summary says a task tells its
@@ -30,7 +30,7 @@ func TestDesignNewsReachesTheRoleOfARunningDeploymentStep(t *testing.T) {
 	r := newNewsReconcileRig(t)
 	r.member(reconcileRoot, "", phase.Implementing)
 	r.told(reconcileRoot, record.AudienceHolder, 5)
-	r.member(reconcileChild, reconcileRoot, phase.Step)
+	child := r.member(reconcileChild, reconcileRoot, phase.Admitted)
 	r.inTx(func(tx pgx.Tx) error {
 		v := record.PlanVersion{Issue: reconcileChild, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
 			GivenBy: mustClaimToken(t, reconcileChild, claim.RoleArchitect), GivenAt: time.Now().UTC()}
@@ -39,10 +39,11 @@ func TestDesignNewsReachesTheRoleOfARunningDeploymentStep(t *testing.T) {
 			{Issue: reconcileChild, Generation: 1, Task: "a", Position: 1, Role: string(claim.RoleImplementer), Type: "implementation"},
 			{Issue: reconcileChild, Generation: 1, Task: "a", Position: 2, Role: "checker", Type: "testing"},
 		}
-		if err := r.records.PutPlan(r.ctx, tx, v, []record.PlanTask{task}, steps); err != nil {
+		if err := r.records.PutPlan(r.ctx, tx, v, []record.PlanTask{task}, record.NameAgents(nil, nil, nil, steps)); err != nil {
 			return err
 		}
-		return r.records.MoveTask(r.ctx, tx, reconcileChild, 1, "a", record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning)
+		_, err := seedIssueAt(r.ctx, tx, r.records, child, phase.Step)
+		return err
 	})
 	r.told(reconcileChild, record.AudienceHolder, 4)
 	r.holder(reconcileChild, "checker", supervise.StateIdle, "", 1)

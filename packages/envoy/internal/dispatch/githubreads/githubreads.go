@@ -376,18 +376,19 @@ type Recorded struct {
 	Cause string
 }
 
-// Copy is this process's copy of the record, which GET /healthz reads so that the probe sends
-// nothing to the database and a failure of that read cannot change its answer. Run keeps it; its
-// zero value holds nothing until Run's first load succeeds.
+// Copy holds the last successful load of github_read_attempts in each process with a GitHub App.
+// The github field of GET /healthz reads it without querying the database. The zero value holds
+// nothing until Run first loads the record.
 type Copy struct {
 	rows atomic.Pointer[map[Read]Recorded]
 }
 
-// Run loads the record at start and again after each wake, until ctx ends. wake is the
-// notification of Channel (pglisten.Hub.Wake signals it after each notification and after each
-// LISTEN that succeeds, so a write made while the hub had no connection is caught up on). Each
-// load is bounded by loadTimeout. A failed load is logged at WARN on logger, or slog.Default()
-// when it is nil, and keeps the copy the last good load made.
+// Run loads at startup and on Channel (dispatch_github_read_attempts). The row trigger in
+// migration 20261118020802 notifies with the read's name on insert or update. The leased delivery
+// reconcile, architecture import, webhook redelivery and CI reconcile record through Finish if
+// they made a GitHub request or noted a failure and shutdown did not cut the pass short.
+// Each load is bounded by loadTimeout. A failure logs at WARN and retains the copy until the
+// next notification or successful LISTEN; the copy has no periodic reload.
 func (c *Copy) Run(ctx context.Context, load func(context.Context) ([]Recorded, error), wake <-chan struct{}, logger *slog.Logger) {
 	if logger == nil {
 		logger = slog.Default()

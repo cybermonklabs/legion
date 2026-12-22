@@ -8,8 +8,10 @@
 package githubtest
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
 )
 
@@ -55,4 +57,16 @@ func Unexpected(t *testing.T, w http.ResponseWriter, r *http.Request) {
 	t.Helper()
 	t.Errorf("unexpected GitHub request %s %s", r.Method, r.URL.Path)
 	w.WriteHeader(http.StatusNotFound)
+}
+
+// LinkNextPage adds the next-page link for the request's path and filters.
+// Server requests use the HTTP fake's host. A fake transport gets an absolute URL.
+func LinkNextPage(w http.ResponseWriter, r *http.Request, page int) {
+	scheme, host := r.URL.Scheme, r.URL.Host
+	if host == "" {
+		scheme, host = "http", r.Host
+	}
+	q := r.URL.Query()
+	q.Set("page", strconv.Itoa(page))
+	w.Header().Set("Link", fmt.Sprintf(`<%s://%s%s?%s>; rel="next"`, scheme, host, r.URL.EscapedPath(), q.Encode()))
 }

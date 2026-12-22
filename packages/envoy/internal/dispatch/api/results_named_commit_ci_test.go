@@ -27,7 +27,7 @@ const (
 
 // TestACheckCIProvesReadAtANamedCommitAnswersFromTheRunsThere: a merged head A whose CI passed,
 // beside an open pull request at B. A read at A, the final head of a merged pull request, reads
-// the runs at A though no read naming no commit selects it (ciHeadsOf), and answers yes from A's
+// the runs at A though no read naming no commit selects it (issueCIHeads), and answers yes from A's
 // run with A's derived result, whether B's runs could not be read or B's run failed: B's state
 // never reaches A's. A fail at A is no/fail with A's result. A read at C, a commit that heads no
 // pull request of the issue, answers not_derived_at and reads no run there, and a read at B, an

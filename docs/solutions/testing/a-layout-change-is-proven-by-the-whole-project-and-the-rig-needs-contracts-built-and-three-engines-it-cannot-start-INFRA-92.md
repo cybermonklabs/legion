@@ -45,7 +45,7 @@ it: what to run, what a pod cannot run at all, and what the run costs.
   so nothing in the suite's own documentation says it.
 - **A run killed by a deadline leaves its five listeners holding their ports.** The next run is
   refused at config load naming all five. Kill them; do not move the ports, which points
-  `e2e/seed.ts`'s truncation at another database.
+  `e2e/reset.ts`'s truncation at another database.
 - **Three of the seven Playwright projects cannot start in a worker pod at all.** `webkit`,
   `webkit-iphone`, `firefox` and `firefox-download-navigation` fail host validation on system
   libraries no agent can install (`libgtk-4`, the gstreamer set, `libflite`), and there is no

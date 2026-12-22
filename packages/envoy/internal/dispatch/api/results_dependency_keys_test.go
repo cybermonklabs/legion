@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -98,7 +99,7 @@ var dependencyKeys = []dependencyRow{
 	{
 		name: onBranchRow, route: parityCompare,
 		pages: 1, attempts: 1,
-		applies: func(r *http.Request) bool { base, _ := compareSides(r); return !isCommitSHA(base) },
+		applies: func(r *http.Request) bool { base, _ := compareSides(r); return !commitid.Valid(base) },
 		key: func(r *http.Request) string {
 			base, head := compareSides(r)
 			return onBranchKey(standInRepo(r), base, head)
@@ -109,7 +110,7 @@ var dependencyKeys = []dependencyRow{
 	{
 		name: holdsRow, route: parityCompare,
 		pages: 1, attempts: 1,
-		applies: func(r *http.Request) bool { base, _ := compareSides(r); return isCommitSHA(base) },
+		applies: func(r *http.Request) bool { base, _ := compareSides(r); return commitid.Valid(base) },
 		key: func(r *http.Request) string {
 			commit, merge := compareSides(r)
 			return holdsKey(standInRepo(r), commit, merge)
@@ -194,11 +195,6 @@ func tokenKey(installation string) string {
 // standInRepo is the repository a request to the stand-in names.
 func standInRepo(r *http.Request) string {
 	return r.PathValue("owner") + "/" + r.PathValue("repo")
-}
-
-// isCommitSHA is whether name is a commit, as a result's commit is spelled, and not a branch.
-func isCommitSHA(name string) bool {
-	return resultCommitSHA.MatchString(name)
 }
 
 // compareSides is the base and the head a compare read names.

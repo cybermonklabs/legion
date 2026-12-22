@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 const (
@@ -153,8 +154,8 @@ func withoutReadTime(fact intake.GateRegistered) intake.GateRegistered {
 //     it (intake.ReadApproval, R3's "A read"), and no verdict, and the gate stays closed at
 //     version 2; the fill's digest of version 2 that then opens it, before the gate seed runs, is
 //     told as the approval of version 1 that Dispatch reports current for version 2, never as an
-//     approval of version 2; from a Dispatch that sends no digest field it is today's
-//     registration, approving nothing.
+//     approval of version 2; from a Dispatch that sends no digest field the registration keeps
+//     the older approval without opening the step or recording a hash verdict.
 //     The fact's id names what the read found of the digest, so a read whose only change is the
 //     filled digest is a fact of its own, while a version-mode read keeps today's id.
 //   - A standing approval of the root's own document below its latest version opens the step as
@@ -234,7 +235,7 @@ func TestHashGateRegistrationsTakeDispatchVerdict(t *testing.T) {
 		h, facts, architect := basisEngineHarness(t, hashGateRoot(approval), nil)
 		registerHashGate(t, h, facts, architect)
 		engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Steps: config.DesignGateRootIssues.Steps(), Repositories: testRepositories},
-			slog.New(slog.NewTextHandler(io.Discard, nil)))
+			slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)
 		digest := intake.DispatchArtifact{Key: basisR, ArtifactID: hashGateDocument, Kind: intake.DispatchArtifactDigest, Version: 2,
 			Mark: record.EventMark{Seq: hashGateSince + 1, At: reviewedAt.Add(time.Hour)}, Actor: dispatch.Actor{Kind: "system", ID: "digest-fill"},
 			Verdict: new(true), ContentSHA256: standingSHA256, ApprovedSHA256: standingSHA256}
@@ -266,7 +267,7 @@ func TestHashGateRegistrationsTakeDispatchVerdict(t *testing.T) {
 		}
 	})
 
-	t.Run("register_gate from a Dispatch that sends no digest field is today's registration", func(t *testing.T) {
+	t.Run("register_gate with no digest field keeps the older approval without opening the step", func(t *testing.T) {
 		approval := hashGateApproval(t, "artifact.json", basisR, func(approval map[string]any) {
 			reviewedBy(person, 5, reviewedAt)(approval)
 			delete(approval, "content_sha256")
@@ -277,14 +278,15 @@ func TestHashGateRegistrationsTakeDispatchVerdict(t *testing.T) {
 		for range 2 {
 			registerHashGate(t, h, facts, architect)
 		}
+		older := &record.PersonApproval{Version: 1, Mark: record.EventMark{Seq: 5, At: reviewedAt}}
 		want := []intake.Fact{intake.GateRegistered{Issue: basisR, Step: record.DesignStepSpec, ArtifactID: hashGateDocument, Version: 2, DispatchVersion: 2,
-			Since: record.EventMark{Seq: hashGateSince}, By: architect.token, Generation: 1}}
+			Since: record.EventMark{Seq: hashGateSince}, OlderApproval: older, By: architect.token, Generation: 1}}
 		if got := facts.recorded(); !reflect.DeepEqual(got, want) {
-			t.Fatalf("register_gate facts of a read and its retry = %#v, want today's one fact, approving nothing: %#v", got, want)
+			t.Fatalf("register_gate facts of a read and its retry = %#v, want one fact keeping the approval of version 1: %#v", got, want)
 		}
 		assertProcessedEvent(t, h, fmt.Sprintf("gate:%s:1:spec:%s:2:%d", basisR, hashGateDocument, hashGateSince))
-		if gate := specGateOf(t, h); gate == nil || record.GateOpen(*gate) || gate.Verdict != nil || gate.ApprovedVersion != nil {
-			t.Fatalf("the spec step = %+v, want it closed in version mode with no approval", gate)
+		if gate := specGateOf(t, h); gate == nil || record.GateOpen(*gate) || gate.Verdict != nil || !reflect.DeepEqual(gate.ApprovedByPerson(), older) {
+			t.Fatalf("the spec step = %+v, want it closed in version mode with no hash verdict, keeping exactly %+v", gate, older)
 		}
 	})
 
@@ -321,7 +323,7 @@ func TestHashGateRegistrationsTakeDispatchVerdict(t *testing.T) {
 		if got := onlyRegistration(t, facts.recorded()); !reflect.DeepEqual(withoutReadTime(got), want) {
 			t.Fatalf("registration fact = %#v, want the person's approval of version 3 and no basis: %#v", got, want)
 		}
-		assertProcessedEvent(t, h, fmt.Sprintf("gate:%s:0:spec:%s:4:%d:digest-owed:false:current:%s:view-of:%s", basisR, rSpec, seq, standingSHA256, basisP))
+		assertProcessedEvent(t, h, fmt.Sprintf("gate:%s:%d:spec:%s:4:%d:digest-owed:false:current:%s:view-of:%s", basisR, treeGeneration, rSpec, seq, standingSHA256, basisP))
 	})
 
 	pStanding := func(t *testing.T, by dispatch.Actor) dispatch.Approval {
@@ -339,7 +341,7 @@ func TestHashGateRegistrationsTakeDispatchVerdict(t *testing.T) {
 		if got, want := facts.recorded(), basisFact(seq, architect); len(got) != 1 || !reflect.DeepEqual(got[0], want) {
 			t.Fatalf("registration facts = %#v, want the basis at P's latest version 3, on the approval Dispatch recorded at sequence 21: %#v", got, want)
 		}
-		assertProcessedEvent(t, h, fmt.Sprintf("gate:%s:0:spec:%s:4:%d:basis:%s:3:view-of:%s", basisR, rSpec, seq, pSpec, basisP))
+		assertProcessedEvent(t, h, fmt.Sprintf("gate:%s:%d:spec:%s:4:%d:basis:%s:3:view-of:%s", basisR, treeGeneration, rSpec, seq, pSpec, basisP))
 	})
 
 	for index, tc := range []struct {

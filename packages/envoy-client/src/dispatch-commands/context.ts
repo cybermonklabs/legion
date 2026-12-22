@@ -58,13 +58,14 @@ export interface ExecuteDispatchToolInput {
   readonly args: ToolArguments;
   readonly cwd: string;
   /**
-   * The bytes of an upload's `--path` file the CLI already read, sent in place of a read: those
-   * AskGate's check digested where it read them, so the upload sends exactly those bytes, and
-   * otherwise those of a Markdown file as the CLI read and checked them once the flags were read
-   * (`documentFileRead`), so the call reads the file no second time.
+   * The bytes of an upload's Markdown `--path` file as the CLI read and checked them once the
+   * flags were read (`documentFileRead`), sent in place of a read, so the call reads the file no
+   * second time.
    */
   readonly uploadBytes?: Uint8Array;
-  readonly host: DispatchHost;
+  /** The host the call runs under; none for a `dispatch` command run where no host is found
+   *  (`DispatchCommand.hostless`), whose writes then name no host. */
+  readonly host: DispatchHost | undefined;
   readonly sessionId?: string;
   readonly sessionTitle?: string;
   /** The resolved Dispatch (`activeDispatchSettings`): the server, the credential every request
@@ -146,12 +147,10 @@ export interface DryRunContext {
   readonly deadlineMs: number;
 }
 
-/** How long a dry run waits on Dispatch for its step's answer (`DispatchCommand.dryRun`): well
- *  inside the 20 s an AskGate older than DISPATCH_DRY_RUN_LOCAL gives a dry run, so a slow Dispatch
- *  passes that gate's dry run with a warning rather than failing it. AskGate now sets the
- *  variable, under which no step runs. The call of `dispatch artifact` asks its check of a
- *  Markdown file within the same bound, through the same client options as its dry run
- *  (`askOnceWithinDryRun`). */
+/** How long a dry run waits on Dispatch for its step's answer (`DispatchCommand.dryRun`): a dry
+ *  run whose step gets no answer within it passes with a warning rather than failing. The call of
+ *  `dispatch artifact` asks its check of a Markdown file within the same bound, through the same
+ *  client options as its dry run (`askOnceWithinDryRun`). */
 export const DRY_RUN_DEADLINE_MS = 5_000;
 
 /**

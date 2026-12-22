@@ -8,7 +8,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/http/httptrace"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,6 +17,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -74,11 +74,11 @@ func newHeldRounds(t *testing.T) *heldRounds {
 	return h
 }
 
-// runRound asks requests.MaySeeAtOnce questions at once through ask, releases them once all have
+// round asks requests.MaySeeAtOnce questions at once through ask, releases them once all have
 // arrived or an ask fails early, keeps the release channel closed until every goroutine finishes so
-// late-starting handlers never block on the next round, and answers how many connections the round
-// opened alongside the joined errors.
-func (h *heldRounds) runRound(t *testing.T, ask func(i int) error) (int, error) {
+// late-starting handlers never block on the next round, fails t if any ask returned an error, and
+// answers how many connections the round opened.
+func (h *heldRounds) round(t *testing.T, ask func(i int) error) int {
 	t.Helper()
 	before := h.opened.Load()
 	var (
@@ -116,96 +116,10 @@ func (h *heldRounds) runRound(t *testing.T, ask func(i int) error) (int, error) 
 	h.mu.Lock()
 	h.release = make(chan struct{})
 	h.mu.Unlock()
-	return int(h.opened.Load() - before), errors.Join(errs...)
-}
-
-// round asks requests.MaySeeAtOnce questions at once through ask, releases them once all have
-// arrived, fails t if any ask returned an error, and answers how many connections the round opened.
-func (h *heldRounds) round(t *testing.T, ask func(i int) error) int {
-	t.Helper()
-	n, err := h.runRound(t, ask)
-	if err != nil {
+	if err := errors.Join(errs...); err != nil {
 		t.Fatal(err)
 	}
-	return n
-}
-
-// TestHeldRoundsDoesNotDeadlockOnEarlyError proves that heldRounds.runRound does not hang when one
-// ask fails before reaching the server while another handler is arriving and a late request starts
-// only after the early-error release has fired: the closed release unblocks both stages and stays
-// closed until wg.Wait completes, so the late request completes cleanly and server.Close never hangs.
-func TestHeldRoundsDoesNotDeadlockOnEarlyError(t *testing.T) {
-	t.Parallel()
-	dispatch := newHeldRounds(t)
-	client := projectAccessHTTPClient()
-	t.Cleanup(client.CloseIdleConnections)
-
-	dispatch.mu.Lock()
-	release := dispatch.release
-	dispatch.mu.Unlock()
-
-	ctx := testwait.Context(t)
-	errEarly := errors.New("early ask failure before reaching server")
-	sent := make(chan struct{})
-	var sentOnce sync.Once
-	var lateCompleted atomic.Bool
-
-	_, err := dispatch.runRound(t, func(i int) error {
-		switch i {
-		case 0:
-			select {
-			case <-sent:
-				return errEarly
-			case <-ctx.Done():
-				return ctx.Err()
-			}
-		case requests.MaySeeAtOnce - 1:
-			select {
-			case <-release:
-			case <-ctx.Done():
-				return ctx.Err()
-			}
-			req, err := http.NewRequestWithContext(ctx, http.MethodGet, dispatch.server.URL+"/late", nil)
-			if err != nil {
-				return err
-			}
-			res, err := client.Do(req)
-			if err != nil {
-				return err
-			}
-			_, _ = io.Copy(io.Discard, res.Body)
-			if err := res.Body.Close(); err != nil {
-				return err
-			}
-			lateCompleted.Store(true)
-			return nil
-		default:
-			reqCtx := ctx
-			if i == 1 {
-				reqCtx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
-					WroteRequest: func(httptrace.WroteRequestInfo) {
-						sentOnce.Do(func() { close(sent) })
-					},
-				})
-			}
-			req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, dispatch.server.URL+"/arriving", nil)
-			if err != nil {
-				return err
-			}
-			res, err := client.Do(req)
-			if err != nil {
-				return err
-			}
-			_, _ = io.Copy(io.Discard, res.Body)
-			return res.Body.Close()
-		}
-	})
-	if !errors.Is(err, errEarly) {
-		t.Fatalf("runRound error = %v, want %v", err, errEarly)
-	}
-	if !lateCompleted.Load() {
-		t.Fatal("late request started after early-error release did not complete cleanly")
-	}
+	return int(h.opened.Load() - before)
 }
 
 // TestTheProjectAccessClientReusesItsConnectionsRoundAfterRound: the client the broker reads
@@ -245,31 +159,31 @@ func TestTheProjectAccessClientReusesItsConnectionsRoundAfterRound(t *testing.T)
 }
 
 // TestTheBrokerAsksProjectAccessOnTheClientThatKeepsItsConnections: main's project access is the
-// one projectAccessClients builds, and its questions go over projectAccessHTTPClient: two rounds
+// one projectAccessClient builds, and its questions go over projectAccessHTTPClient: two rounds
 // of requests.MaySeeAtOnce questions at once, each about projects the client has not asked about,
 // and the second round opens no connection. Built on Go's default client, as a nil client would
 // build it, the second round opens all but two again, and this test fails. With no
-// BROKER_PROJECT_ACCESS_URL there is neither client: a nil *projectaccess.Client and a nil reader.
+// BROKER_PROJECT_ACCESS_URL there is no client: a nil *projectaccess.Client.
 func TestTheBrokerAsksProjectAccessOnTheClientThatKeepsItsConnections(t *testing.T) {
 	t.Parallel()
 	tokenFile := filepath.Join(t.TempDir(), "token")
 	if err := os.WriteFile(tokenFile, []byte("the-broker-account-token\n"), 0o600); err != nil {
 		t.Fatalf("write the token file: %v", err)
 	}
-	if access, repositories := projectAccessClients("", tokenFile, 0); access != nil || repositories != nil {
-		t.Fatalf("projectAccessClients with no URL = %v, %v; want nil, nil", access, repositories)
+	if access := projectAccessClient("", tokenFile, 0); access != nil {
+		t.Fatalf("projectAccessClient with no URL = %v; want nil", access)
 	}
 
 	dispatch := newHeldRounds(t)
-	if custom, _ := projectAccessClients(dispatch.server.URL, tokenFile, 50*time.Millisecond); custom == nil || custom.FailureTTL != 50*time.Millisecond {
-		t.Fatalf("projectAccessClients(..., 50ms) FailureTTL = %v, want 50ms", custom)
+	if custom := projectAccessClient(dispatch.server.URL, tokenFile, 50*time.Millisecond); custom == nil || custom.FailureTTL != 50*time.Millisecond {
+		t.Fatalf("projectAccessClient(..., 50ms) FailureTTL = %v, want 50ms", custom)
 	}
-	access, repositories := projectAccessClients(dispatch.server.URL, tokenFile, 0)
-	if access == nil || repositories == nil {
-		t.Fatalf("projectAccessClients(%s) = %v, %v; want both clients", dispatch.server.URL, access, repositories)
+	access := projectAccessClient(dispatch.server.URL, tokenFile, 0)
+	if access == nil {
+		t.Fatalf("projectAccessClient(%s) = nil; want the client", dispatch.server.URL)
 	}
 	if access.FailureTTL != 0 {
-		t.Fatalf("projectAccessClients(..., 0) FailureTTL = %s, want 0", access.FailureTTL)
+		t.Fatalf("projectAccessClient(..., 0) FailureTTL = %s, want 0", access.FailureTTL)
 	}
 	ask := func(round int) func(i int) error {
 		return func(i int) error {
@@ -286,6 +200,43 @@ func TestTheBrokerAsksProjectAccessOnTheClientThatKeepsItsConnections(t *testing
 	}
 	if second := dispatch.round(t, ask(2)); second != 0 {
 		t.Errorf("the second round opened %d connections; want 0: main's project access must keep requests.MaySeeAtOnce idle connections (projectAccessHTTPClient), where Go's default client keeps two", second)
+	}
+}
+
+// TestTheRepositoriesReaderIsBuiltFromItsOwnSettings: main's reader of a project's repositories is
+// the one projectRepositoriesClient builds from BROKER_PROJECT_REPOSITORIES_URL and its token file
+// alone: none with no URL, and with one a reader that asks that Dispatch, presenting the bearer
+// the file holds, for the list the project's issues resolve to. A file holding another bearer is
+// refused by the stand-in, and the reader answers an error and no list; a file it cannot read is an
+// error naming BROKER_PROJECT_REPOSITORIES_TOKEN_FILE, and not the project access setting.
+func TestTheRepositoriesReaderIsBuiltFromItsOwnSettings(t *testing.T) {
+	t.Parallel()
+	dispatch := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{
+		"PRIV": {Visibility: "private", Resolved: []string{"acme/gadgets", "acme/widgets"}},
+	}, nil)
+	dir := t.TempDir()
+	tokenFile, wrongFile := filepath.Join(dir, "token"), filepath.Join(dir, "wrong-token")
+	for path, body := range map[string]string{tokenFile: dispatch.Token + "\n", wrongFile: "another-account-token\n"} {
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatalf("write %s: %v", path, err)
+		}
+	}
+	if reader := projectRepositoriesClient("", tokenFile); reader != nil {
+		t.Fatalf("projectRepositoriesClient with no URL = %v; want nil", reader)
+	}
+	reader := projectRepositoriesClient(dispatch.URL, tokenFile)
+	if reader == nil {
+		t.Fatalf("projectRepositoriesClient(%s) = nil; want a reader", dispatch.URL)
+	}
+	if repositories, err := reader.Repositories(t.Context(), "PRIV"); err != nil || strings.Join(repositories, " ") != "acme/gadgets acme/widgets" {
+		t.Fatalf("the reader's answer about PRIV = %v, %v; want acme/gadgets and acme/widgets", repositories, err)
+	}
+	if repositories, err := projectRepositoriesClient(dispatch.URL, wrongFile).Repositories(t.Context(), "PRIV"); err == nil || repositories != nil {
+		t.Fatalf("a reader presenting another bearer answered %v, %v; want an error and no list", repositories, err)
+	}
+	_, err := projectRepositoriesClient(dispatch.URL, filepath.Join(dir, "no-such-token")).Repositories(t.Context(), "PRIV")
+	if err == nil || !strings.Contains(err.Error(), "BROKER_PROJECT_REPOSITORIES_TOKEN_FILE") || strings.Contains(err.Error(), "BROKER_PROJECT_ACCESS_TOKEN_FILE") {
+		t.Fatalf("a reader of a token file it cannot read answered %v; want an error naming BROKER_PROJECT_REPOSITORIES_TOKEN_FILE and not BROKER_PROJECT_ACCESS_TOKEN_FILE", err)
 	}
 }
 

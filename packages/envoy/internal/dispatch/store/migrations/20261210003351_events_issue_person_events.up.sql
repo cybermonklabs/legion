@@ -1,4 +1,5 @@
 -- pgmigrate:non-transactional
+-- replaces: 20261210003351_events_issue_person_events.up.sql sha256:c5f84a6220f1143e0589f128f76ef573e45b5b301ab586025ddfd14a4b07cbe2
 -- 20261210003351_events_issue_person_events.up.sql
 --
 -- Serves the first half of a session write's advice, session_writes_since_human
@@ -23,12 +24,13 @@
 -- update writes a second entry for the event's new row version until vacuum removes the dead
 -- version.
 --
--- Built concurrently outside the runner's transaction because events is past
--- pgmigrate.CensusTableLimit: the census exempts a migration whose whole body is one such build
--- from its size limit, and the build takes SHARE UPDATE EXCLUSIVE, which holds off no ordinary read
--- or write of events. A failed build leaves an INVALID index of this name, which the runner drops
+-- Built concurrently outside the runner's transaction: the build takes SHARE UPDATE EXCLUSIVE,
+-- which holds off no ordinary read or write of events.
+-- A failed build leaves an INVALID index of this name, which the runner drops
 -- with DROP INDEX CONCURRENTLY and builds again on the next attempt. The count stays correct
 -- until then, and slower.
+-- The combined insert-cost measurement and dated production population for this and
+-- 20261210003352 are in that migration's header. Boot applies both before serving.
 create index concurrently if not exists events_issue_person_events
     on events (issue_key, id)
     where actor->>'kind' = 'user' and issue_key is not null;

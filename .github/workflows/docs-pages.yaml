@@ -1,10 +1,13 @@
 name: Docs (main)
+# A dispatch's request_id, which `legion gh` sends and finds this run by after a lost answer
+# (docs/deployment.md); a run of any other start keeps GitHub's own title.
+run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.request_id) || '' }}
 
 # Builds the documentation site (docs/site) on each push to main, and
 # publishes it to GitHub Pages, at the address .github/scripts/repo-paths.sh derives from the
 # repository this runs in (https://cybermonklabs.github.io/legion/ today). The build is docs-site.yaml's,
-# which holds those steps once. Pull requests and merge groups call the same workflow from
-# ci.yaml's docs job; this workflow is main's half.
+# which holds those steps once. In merge groups and trains ci.yaml's test legs run the site's
+# Bazel targets (//docs/site:typecheck and //docs/site:build); this workflow is main's half.
 #
 # A `workflow_dispatch` run starts this workflow on any branch. The build job runs as it does on
 # main, with the `upload-pages-artifact` step that no other caller of docs-site.yaml asks for, so
@@ -12,7 +15,7 @@ name: Docs (main)
 # `ref` job's exact test of the ref), so a dispatch of a branch deploys nothing to the live site.
 #
 # A workflow of its own, so a push to main builds and deploys the site at all: ci.yaml has no
-# `push:` trigger, and its docs job runs on pull requests and merge groups alone. Of the pushes
+# `push:` trigger, and its test legs build the site without publishing it. Of the pushes
 # waiting in the group below only the newest builds, and the site loses nothing by that: each
 # build covers the whole tree, so the site still ends at the newest commit.
 #
@@ -22,6 +25,12 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      request_id:
+        description: The id `legion gh` gives a dispatch, which this run's title carries; leave it empty
+        type: string
+        required: false
+        default: ""
 
 # One run at a time per ref, and only the newest waiting push builds: the default queue (no
 # `queue:` key) keeps one run waiting in the group and replaces it with the next arrival
@@ -55,8 +64,7 @@ jobs:
     # "Supported keywords for jobs that call a reusable workflow"), so the scopes docs-site.yaml
     # needs are declared here. `contents: read` is its `actions/checkout` step's, and that step
     # is the whole of what this call asks the token for: every other step reads the checkout,
-    # the Actions cache or the artifact service, and the ci-ok report step skips because this
-    # call passes no `ci-ok-changes`.
+    # the Actions cache or the artifact service.
     permissions:
       contents: read
     uses: ./.github/workflows/docs-site.yaml
@@ -66,8 +74,7 @@ jobs:
 
   # Says whether the run is on main, for deploy's `if:`, which cannot test that itself: GitHub
   # compares `github.ref` with a string ignoring case, so a branch named `Main` would deploy.
-  # .github/ci-notes/release.md#why-the-ref-job-and-not-githubref-decides-main says more. It holds
-  # no permission and checks nothing out.
+  # It holds no permission and checks nothing out.
   ref:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 5

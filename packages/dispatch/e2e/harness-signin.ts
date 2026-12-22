@@ -5,8 +5,11 @@
  * `oidc` is the production sign-in, through `packages/envoy/cmd/dev-oidc-issuer` as the issuer:
  * the harness starts that issuer (`e2e/run-signin-issuer.sh`), and both servers of two-process
  * mode take it as `DISPATCH_SIGNIN_ISSUER` under one `DISPATCH_SIGNING_KEY` with dev sign-in off,
- * so a browser signs in at `/auth/start` and `/auth/callback` as it does in a deployment. Only
- * `e2e/signin.multiprocess.e2e.ts` runs then, since every other spec signs in through dev sign-in.
+ * so a browser signs in at `/auth/start` and `/auth/callback` as it does in a deployment. The
+ * specs that run then are `e2e/signin.multiprocess.e2e.ts` and the verified GitHub profile
+ * (`verifiedGithubSpecs`, e2e/configurations.ts), whose people each sign in through the issuer as
+ * a verified issuer and subject of their own, queued at the issuer's `/_dev/sign-in-as`
+ * (`e2e/verified-identity.ts`): the subject is the fixture's, never one derived from the email.
  * `oidc` needs `DISPATCH_E2E_PROCESSES=2`: what it proves is that a sign-in started on one process
  * completes on the other. Any other value is refused naming the allowed ones, as
  * `e2e/harness-processes.ts` refuses its own, and `e2e/run-server.sh` refuses it the same way.

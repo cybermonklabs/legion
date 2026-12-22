@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The Codex `dispatch` tool's description no longer names AskGate among what can refuse a command:
+  AskGate is removed.
+time: 2026-12-15T19:34:10Z
+custom:
+  Issue: pr9729

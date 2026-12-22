@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
@@ -146,10 +147,16 @@ func TestEvaluatorPassCountsEachRequest(t *testing.T) {
 			arrange: func(x *pair) {
 				h := x.h
 				h.Approve(2, x.q)
+				h.Pass()
 				// A create whose answer is lost leaves an unresolved write, so the measured pass
 				// reads the App's identity and the head's check runs before it writes anything.
-				h.GitHub.FaultNextCheckCreate(mergewindowtest.CheckCreateFault{Head: x.p, Conclusion: "failure", LoseResponse: true})
+				// That read finds the lost success by its external_id, and P is held again after
+				// it, so the measured pass still creates at P.
+				h.GitHub.FaultNextCheckCreate(mergewindowtest.CheckCreateFault{Head: x.p, Conclusion: "success", LoseResponse: true})
+				h.Settle(2, x.q, "ci-ok")
 				h.Pass()
+				// P is read once GitHub can no longer be making a run of the lost create.
+				h.Clock.Advance(mergewindow.CreateLands)
 				// Q at a new head gives the measured pass a create GitHub takes beside the one
 				// it refuses.
 				q2 := h.Commit(x.q, "q edits s again", map[string]string{"s.txt": "q2\n"})

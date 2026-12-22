@@ -1,7 +1,5 @@
 package main
 
-//ci:reads packages/envoy/scripts/fixtures/slack/** TestTheSlackPayloadUsesTheListenersKind loads Slack's published body through loadPayload
-
 import (
 	"bytes"
 	"encoding/json"

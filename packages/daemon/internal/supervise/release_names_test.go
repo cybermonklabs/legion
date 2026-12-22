@@ -30,6 +30,7 @@ import (
 // the old session while the broker carries it; releasable keeping no current name frees the
 // claim's own current session, which it still resumes.
 func TestAReleaseFreesAClaimsOtherNamesOnlyOnceTheBrokerCarriesNothingOfThem(t *testing.T) {
+	t.Parallel()
 	ends := epoch.Add(12 * time.Hour)
 
 	t.Run("the recovery of a claim at the cap", func(t *testing.T) {
@@ -238,6 +239,7 @@ func TestAReleaseFreesAClaimsOtherNamesOnlyOnceTheBrokerCarriesNothingOfThem(t *
 // before the write leaves memory marked after the refusal; the store freeing the names before it
 // writes the claim (two commits) leaves the claim holding none of them after the refusal.
 func TestARefusedClaimWriteFreesNoNameOfARelease(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.withSecrets()
 	h.reach(StateReady)
@@ -310,6 +312,7 @@ func (s lostAnswerStore) ReleaseHolds(ctx context.Context, c Claim, holds []Hold
 // drops the names: "the re-registration of /state/sessions/implementer.jsonl, whose name
 // legion-legion-LEGION-209-tester now holds, = <nil>, want the hold's refusal" in the lost row.
 func TestAReleaseWhoseAnswerIsLostLeavesNoFreedNameCached(t *testing.T) {
+	t.Parallel()
 	const other = claim.Token("legion-legion-LEGION-209-tester")
 	const second = "/state/sessions/second.jsonl"
 	earlier := Hold{Kind: HoldFileName, Name: "implementer.jsonl"}
@@ -369,6 +372,7 @@ func TestAReleaseWhoseAnswerIsLostLeavesNoFreedNameCached(t *testing.T) {
 // records: "the release freed [{session ses_chosen}], the session the claim's live pod-session
 // registration names".
 func TestAReleaseKeepsTheSessionALaunchChoseAndRegistered(t *testing.T) {
+	t.Parallel()
 	const pod = "pod-uid-54"
 	h := newHarness(t)
 	h.withSecrets()
@@ -408,6 +412,7 @@ func TestAReleaseKeepsTheSessionALaunchChoseAndRegistered(t *testing.T) {
 // The control (the pull request records the run): releaseSessions reading every permanent refusal
 // as one for good fails the 404 row, which answers ErrReleaseRefused.
 func TestAReleaseFreesNoNameTheBrokerHasNotReleased(t *testing.T) {
+	t.Parallel()
 	unavailable := &cipher.APIError{Status: http.StatusServiceUnavailable, Code: "UNKNOWN", Message: "no healthy upstream"}
 	unserved := &cipher.APIError{Status: http.StatusNotFound, Code: "UNKNOWN", Message: "404 page not found"}
 	unlisted := &cipher.APIError{Status: http.StatusForbidden, Code: "ACCOUNT_NOT_LISTED", Message: "the account is not listed"}

@@ -24,6 +24,7 @@ import {
   withinFive,
   withPeer,
 } from "./document-pages";
+import { watchDocumentWrites } from "./document-writes";
 import {
   copy,
   documentEditor,
@@ -33,6 +34,8 @@ import {
   placeCaret,
   selectTextIn,
 } from "./editor";
+import { watchWritesUnder } from "./keyed-writes";
+import { requestRoundTrip } from "./round-trips";
 import { answeredPost, holdPosts } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
 import { GIF, JPEG, PNG_BLUE, PNG_RED, WEBP } from "./tiny-pictures";
@@ -90,6 +93,8 @@ async function moveToParagraph(source: Locator, target: Locator) {
   await source.dragTo(target);
 }
 
+// The row that calls this must listen for the file chooser before its page loads (the GIF row
+// says why): the wait below, made beside the press, can otherwise miss the chooser.
 async function pickFile(page: Page, after: string, file: DocumentFile, touch = false) {
   await placeCaret(page, "after", after);
   await page.keyboard.press("Enter");
@@ -172,6 +177,10 @@ test("adds a picture: drops a JPEG at the pointer and a PDF as a link", async ({
 // SLOW(>=2s): the real file chooser uploads two formats and Dispatch saves both edits.
 test("adds a picture: picks a GIF and a WebP on empty lines", async ({ page }) => {
   const document = await spec.seed("Before GIF.\n\nBefore WebP.\n\nAfter WebP.\n");
+  // Playwright reports a file chooser only while its interception is on, and the listener
+  // `pickFile` makes beside its press races the call that turns it on. This listener, made before
+  // the load, turns the interception on first (`e2e/agent-attach-file.e2e.ts`, its first row).
+  page.on("filechooser", () => {});
   await openSpec(page, document.owner.issue, "Before GIF.");
   const gif = { name: "motion.gif", mimeType: "image/gif", base64: GIF };
   const webp = { name: "still.webp", mimeType: "image/webp", base64: WEBP };
@@ -191,6 +200,8 @@ test("adds a picture: picks a GIF and a WebP on empty lines", async ({ page }) =
 // SLOW(>=2s): touch controls open a real file chooser, then Dispatch stores the upload and edit.
 test("adds a picture: picks a PNG with taps @phone @phone-only", async ({ page }) => {
   const document = await spec.seed("Before.\n\nAfter.\n");
+  // This row listens for the chooser before the load for the reason the row above gives.
+  page.on("filechooser", () => {});
   await openSpec(page, document.owner.issue, "Before.");
   await pickFile(page, "Before.", shot, true);
   const pic = await uploaded(page, document, shot);
@@ -544,6 +555,8 @@ test("pending picture: closing the issue keeps it and the closed spec accepts no
   page,
 }) => {
   const tail = "\n\nDrop here.\n";
+  // Every frame the page sends its document, from the load on, so the closed spec's can be read.
+  const sent = await watchDocumentWrites(page);
   const { document, path, uploads } = await openPendingSpec(page, `catXhat${tail}`);
   await pastePending(page);
   await expect.poll(uploads.posts).toBe(1);
@@ -562,13 +575,23 @@ test("pending picture: closing the issue keeps it and the closed spec accepts no
   await expect(page.getByRole("button", { name: "Retry", exact: true })).toHaveCount(0);
   await expectSaved(page, document, pending);
 
+  // What the page sent before the files is read first, so what is read after them is theirs.
+  await sent.heard();
+  const before = sent.writes.length;
+  const posted = watchWritesUnder(page, [path]);
   await pasteFiles(editor, [shot]);
   await dropFilesAt(page, await pointInText(paragraph(page, "Drop here."), 4), [photo]);
   await editor.press("/");
   await expect(insertButton(page)).toHaveCount(0);
   await expect(page.getByRole("menu", { name: "Insert" })).toHaveCount(0);
-  // An absence window: an accepted file could start a POST after the event handler returns.
-  await page.waitForTimeout(1_000);
+  // An absence window: an accepted file goes into the document in the event's own handler, whose
+  // transaction sends the document its frame, and starts a POST after the handler returns. Once
+  // every frame the page sent is read, and a read the page made after the files has come back,
+  // both have had every chance to show.
+  await sent.heard();
+  await requestRoundTrip(page);
+  expect(sent.writes.slice(before), "the closed spec sent its document a write").toEqual([]);
+  expect(posted, "the closed spec started an upload").toEqual([]);
   expect(await savedDocument(page, document)).toBe(pending);
   expect(uploads.posts()).toBe(1);
 });

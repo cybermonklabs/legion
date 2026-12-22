@@ -56,11 +56,11 @@ type ReleasedName struct {
 // process of the claim runs.
 func (s *server) releaseNames(w http.ResponseWriter, r *http.Request) {
 	token := claim.Token(r.PathValue("token"))
-	m, ok := s.supervisor.Machine(token)
+	m, release, ok := s.operatorMachine(w, r, token)
 	if !ok {
-		s.refuse(w, r, http.StatusNotFound, "no claim "+string(token))
 		return
 	}
+	defer release()
 	ctx, decided := s.decision(r, token)
 	defer decided()
 	if s.stopped(w, r, "release-names") {

@@ -55,6 +55,60 @@ func (m Migration) acceptsText(checksum string) bool {
 	return checksum == m.Checksum || slices.ContainsFunc(m.Replaces, func(replaced Identity) bool { return replaced.Checksum == checksum })
 }
 
+// AppliedChecksum is the checksum a runner records as the text it applied of the migration
+// (Recorded.Applied): AppliedAs where a store set it, else the file's own.
+func (m Migration) AppliedChecksum() string {
+	if m.AppliedAs != "" {
+		return m.AppliedAs
+	}
+	return m.Checksum
+}
+
+// EarlierTexts says which earlier text of a version a store's runner records as the one it applied
+// (Migration.AppliedAs) when its file was edited after it shipped. A comment changes no statement,
+// so a database that applied the edited file holds what one that applied the earlier text holds.
+// Recording the earlier text keeps each release whose file is that text, or names it, booting on a
+// database this runner created from empty: a release cannot name a text written after it, so it
+// refuses a row that records the edit's own text. A runner holds only the checksums its replaces
+// lines name, not those texts, so it cannot compare the statements itself: the store says which.
+type EarlierTexts struct {
+	// FirstText records, for each file that declares replaces lines and is not in Versions, the
+	// checksum its first replaces line names, the version's first text. It holds only for a set whose
+	// every edit of a landed file kept its statements, as CheckEdits under StatementRule refuses any
+	// other edit; Versions holds each file edited otherwise before that rule.
+	FirstText bool
+	// Versions maps a version to the checksum recorded for its file: the earliest text of its chain
+	// whose statements are the file's, its own checksum where no earlier text's are.
+	Versions map[int]string
+}
+
+// RecordEarlierTexts sets AppliedAs on each migration of set as texts says. It refuses an entry of
+// texts.Versions whose version set holds no file of, and one whose checksum the file neither is nor
+// names in a replaces line, since a runner would record a text no build of the version accepts.
+func RecordEarlierTexts(set []Migration, texts EarlierTexts) error {
+	var problems []error
+	listed := make(map[int]bool, len(texts.Versions))
+	for i := range set {
+		m := &set[i]
+		checksum, ok := texts.Versions[m.Version]
+		switch {
+		case ok && !m.acceptsText(checksum):
+			problems = append(problems, fmt.Errorf("version %d is to record the applied text sha256:%s, which %s neither is nor names in a replaces line", m.Version, checksum, m.Identity()))
+		case ok:
+			m.AppliedAs = checksum
+		case texts.FirstText && len(m.Replaces) > 0:
+			m.AppliedAs = m.Replaces[0].Checksum
+		}
+		listed[m.Version] = ok
+	}
+	for version := range texts.Versions {
+		if !listed[version] {
+			problems = append(problems, fmt.Errorf("version %d is to record an earlier applied text, and the set holds no file of it", version))
+		}
+	}
+	return errors.Join(problems...)
+}
+
 // Checksum is the sha256 of text in lower-case hex: a migration file's, as a runner records it.
 func Checksum(text []byte) string {
 	sum := sha256.Sum256(text)
@@ -405,7 +459,8 @@ type versionTable interface {
 // the runner creates its tables in (VersionTableColumns). A table without an identity column, as
 // every runner before identities left it, reads null for that column, so its rows record no name,
 // and a table that does not exist reads as no row, so a read-only check can read any database; the
-// runners add the columns before they read (each store's migrate).
+// runners add the columns before they read (each store's migrate), and judge the rows with
+// ReconcileRecorded, which reads no column list.
 func ReadRecorded(ctx context.Context, q Querier, table string) ([]Recorded, error) {
 	columns, err := VersionTableColumns(ctx, q, table)
 	if err != nil || len(columns) == 0 {
@@ -445,10 +500,16 @@ func readRecorded(ctx context.Context, q Querier, table string, selected []strin
 }
 
 // ReconcileRecorded is a runner's judgment of its version table table before it applies anything,
-// on q, which holds the runner's advisory lock: it reads every row (ReadRecorded), judges them
-// against migrations (Reconcile) and, where it refuses none, writes each fix. It answers the rows
-// the table recorded before the fixes, and the fixes it wrote, for LogFixes once that
-// transaction commits. A refusal writes nothing.
+// on q, which holds the runner's advisory lock: it reads every row, judges them against
+// migrations (Reconcile) and, where it refuses none, writes each fix. It answers the rows the
+// table recorded before the fixes, and the fixes it wrote, for LogFixes once that transaction
+// commits. A refusal writes nothing.
+//
+// It reads the rows with the identity columns named (IdentityColumnNames), not through
+// ReadRecorded's read of the table's columns from information_schema.columns: each runner creates
+// the table and gives it the columns it lacks (EnsureIdentityColumns) in the same transaction
+// before it calls this, so every column it names is one the table holds, as RecheckRecorded's
+// reads name them too.
 //
 // The rows it answers have two uses. A runner that applies its whole set in the same transaction
 // reads them there. A runner that applies each migration in a transaction of its own, as
@@ -459,7 +520,7 @@ func readRecorded(ctx context.Context, q Querier, table string, selected []strin
 // of a null name, both under the advisory lock. A row an operator deletes by hand, as a `.down`
 // file's text does, is applied again at the next boot, which is what that text promises.
 func ReconcileRecorded(ctx context.Context, q versionTable, table string, migrations []Migration) ([]Recorded, []Fix, error) {
-	recorded, err := ReadRecorded(ctx, q, table)
+	recorded, err := readRecorded(ctx, q, table, IdentityColumnNames)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -543,12 +604,13 @@ func writeFixes(ctx context.Context, q versionTable, table string, fixes []Fix) 
 }
 
 // Record inserts into table on q, once the runner has applied migration, its version, the identity
-// a runner records of it (RecordedIdentity) and the checksum of the text it applied. The insert
-// is sent as RecheckRecorded sends its statements, the version cast as they cast it.
+// a runner records of it (RecordedIdentity) and the checksum of the text it applied
+// (AppliedChecksum). The insert is sent as RecheckRecorded sends its statements, the version cast
+// as they cast it.
 func Record(ctx context.Context, q versionTable, table string, migration Migration) error {
 	recorded := migration.RecordedIdentity()
 	if _, err := q.Exec(ctx, "insert into "+pgx.Identifier{table}.Sanitize()+" (version, name, checksum, applied_checksum) values ($1::bigint, $2, $3, $4)",
-		pgx.QueryExecModeExec, migration.Version, recorded.Name, recorded.Checksum, migration.Checksum); err != nil {
+		pgx.QueryExecModeExec, migration.Version, recorded.Name, recorded.Checksum, migration.AppliedChecksum()); err != nil {
 		return fmt.Errorf("record migration %s: %w", migration.Name, err)
 	}
 	return nil

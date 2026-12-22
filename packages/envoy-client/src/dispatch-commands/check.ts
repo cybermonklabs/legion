@@ -69,6 +69,7 @@ const issueFreeTools: Readonly<Record<string, true>> = {
   dispatch_unfollow: true,
   dispatch_search: true,
   dispatch_related: true,
+  dispatch_next_issue: true,
   dispatch_delivery_rank: true,
   dispatch_issues: true,
   dispatch_plans: true,
@@ -85,6 +86,7 @@ const issueFreeTools: Readonly<Record<string, true>> = {
   dispatch_deploy: true,
   dispatch_deploys: true,
   dispatch_merge_bot_shadow: true,
+  dispatch_merge_bot_staging: true,
   // A session's own conversation belongs to no issue, so the call names the session instead.
   dispatch_send_to_agent: true,
   dispatch_architecture_sync: true,

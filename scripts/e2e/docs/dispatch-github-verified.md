@@ -29,7 +29,8 @@ Needs:
 
 - the network to GitHub and to the Go and npm registries
 
-- ports 18333, 9333, 8888 and 8080 of `127.0.0.1` free, which the file store binds as CI starts it, and their gRPC ports 28333, 19333, 18888 and 18080, which `weed server` binds at each HTTP port + 10000 when no `-*.port.grpc` is given, and the Go tests' PostgreSQL port
+- ports 15092 to 15099 of `127.0.0.1` free, which the file store binds (S3 and its gRPC port, then the master's, the filer's and the volume server's), and the Go tests' PostgreSQL port.
+  Neither PostgreSQL nor `weed server` can serve on a socket the run holds or report a port 0 bind, so these ports are fixed, belong to this proof alone, and must lie below the machine's ephemeral port range ([`lib/port-range.sh`](lib/port-range.md)): a gVisor pod's range is 16000–65535, and a port inside it can be held by a client socket of the run itself.
 
 - 8 CPUs, 24 GiB of memory, 45 GiB of disk under `TMPDIR` and a 2 GiB `/dev/shm` (or `--ipc=host`, as CI's container jobs run).
   CI makes these builds and runs its browser suite on GitHub-hosted `ubuntu-24.04` runners of 4 CPUs and 16 GB, split over several jobs.
@@ -57,30 +58,33 @@ Each item below names an input and its default, then what it means.
   `provenance.txt` (the merged-commit rule's reads), `logs/<step>.log` (each step's whole output, and `postgres-server.log`), `playwright/<name>.listed` (the row count the spec's list step writes and its run step reads), `playwright/<name>.json` and `playwright/<name>/` (the JSON report and the traces of the spec `ui`, `account`, `cache`, `places` or `sublist` runs), `file-store/weed.log`, `steps.tsv` (a row a step: its name, its checks, its exit, the exit it wanted, its seconds and its reason) and `summary.md`.
   A directory given here must be empty, so the summary is the run's alone.
 
-- `DISPATCH_GITHUB_VERIFIED_PG_PORT` — `19091`
+- `DISPATCH_GITHUB_VERIFIED_PG_PORT` — `15091`
 
-  the loopback port of the PostgreSQL the Go tests run on, refused when something already answers on it.
+  the loopback port of the PostgreSQL the Go tests run on, refused when something already answers on it, when it is one of the file store's ports, or when it lies inside the machine's ephemeral port range.
 
 ## What it builds
 
 The run fetches each commit from `origin` into the repository it runs from (`git fetch origin <commit>`) and checks it out in a worktree of its own under `TMPDIR`, so the checkout's own files are never touched.
-At the Dispatch commit it builds what CI's jobs build, with their commands:
+At the Dispatch commit it builds what CI's browser jobs run:
 
 - `bun install --frozen-lockfile --ignore-scripts` at the root, as CI's browser jobs install
 
 - the contracts, `bun run build:dispatch` in `packages/contracts`
 
-- the dashboard, `bun run build:web` in `packages/dispatch`, as the `dashboard` job builds it, into the `web/dist` the harness serves
+- the dashboard, `DISPATCH_TEST_HOOKS=1 bun run build:web` in `packages/dispatch` (the test build, `build:web:test` spelled out, since the Dispatch commit may predate that script), the build CI makes as `//packages/dispatch:web_dist`, into the `web/dist` the harness serves
 
-- the verified profile's binaries into `packages/envoy/out/dispatch-verified-github`:
-  `dispatch`, `listener`, `dev-oidc-issuer` and `natsd` with `go build`, and `dispatch-iap-e2e`, the test-only signed-IAP server, with `go test -c ./cmd/dispatch`.
-  Where the commit holds `.github/scripts/dispatch-browser-verified-github-binaries.sh`, the script that builds them for the verified GitHub rows' CI job, the run builds them with it; where it does not, with that script's two lines
+- the verified profile's binaries into `packages/envoy/out/dispatch-verified-github`, each with cgo off by a `CGO_ENABLED=0` line with `-ldflags='-s -w'`, as `//packages/envoy:dispatch_e2e_binaries` and `//packages/envoy:dispatch_e2e_verified_github_binaries` build them:
+  `dispatch` with `go build -tags testhooks`, the test server, as `//packages/envoy/cmd/dispatch:dispatch_test_plain` is built; `dev-oidc-issuer` and `natsd` with `go build`, untagged as Bazel builds them; `dispatch-iap-e2e`, the test-only signed-IAP server, with `go test -c -tags testhooks ./cmd/dispatch`; and `fixturebuckets` where the commit holds `internal/testnats/cmd/fixturebuckets`.
+  A commit without it predates `e2e/run-github-listener.sh`'s provisioning of the stack's bus, and the run builds none there.
 
-- the ordinary profile's binaries, the `binaries` job's two `CGO_ENABLED=0 go build -ldflags='-s -w'` lines (`dispatch`, `dev-oidc-issuer`, `requestseed` and `natsd`, then `cipherd` as `broker`), into `packages/envoy/out/dispatch-e2e-broker`, where the `shard` job places them and the only directory `e2e/run-broker.sh` serves its broker from
+- the ordinary profile's binaries, with cgo off as `//packages/envoy:dispatch_e2e_binaries` builds them, by three `CGO_ENABLED=0 go build -ldflags='-s -w'` lines (`dispatch` with `-tags testhooks`, then `dev-oidc-issuer`, `requestseed` and `natsd` untagged, then `cipherd` as `broker`), into `packages/envoy/out/dispatch-e2e-broker`, the one directory a commit's `e2e/run-broker.sh` may serve its broker from
 
-- the connection limit of each browser stack's PostgreSQL, `go run ./internal/dispatch/store/cmd/connections`, as the `binaries` job reads it, which the specs get as `DISPATCH_E2E_PG_CONNECTIONS`
+- the connection limit of each browser stack's PostgreSQL, `go run ./internal/dispatch/store/cmd/connections`, the number `.github/scripts/dispatch-browser-built-inputs.sh` reads from the `connections` program of `//packages/envoy:dispatch_e2e_binaries`, which the specs get as `DISPATCH_E2E_PG_CONNECTIONS`
 
-At the listener commit it builds `packages/envoy/cmd/listener` with `go build`, the cache profile's `DISPATCH_E2E_LISTENER_BIN`, so the listener the snippet cache's rows run against is the one production serves even where the two commits differ.
+At the listener commit it builds `packages/envoy/cmd/listener`, the cache profile's `DISPATCH_E2E_LISTENER_BIN`, with cgo off as `//packages/envoy:dispatch_e2e_verified_github_binaries` builds it, so the snippet cache's rows run against the listener code production serves even where the two commits differ.
+Where the Dispatch commit's `e2e/run-github-listener.sh` provisions the stack's bus, since no listener creates a key-value bucket it copies, the `fixturebuckets` it runs goes beside that listener.
+It is the listener commit's own where that commit holds `internal/testnats/cmd/fixturebuckets`, else a copy of the Dispatch commit's from the verified binaries, which the step's log names; the step fails, naming why, where neither exists.
+Where that script provisions nothing, the step places no `fixturebuckets`.
 The Go builds, `verified-binaries`, `listener` and `static-binaries`, print the SHA-256 of each binary they made.
 
 ## Everything the run takes is its own
@@ -90,14 +94,20 @@ The run reaches no production database, bus, listener or secret, and uses no cre
 - the worktrees, the builds, the Go tests' PostgreSQL and the file store's data are under a work directory of the run's own in `TMPDIR`, which the teardown removes with the worktrees, whatever the run did
 
 - the Go tests run on a PostgreSQL 18 the run starts with the image's `initdb` in its work directory, on `127.0.0.1` at `DISPATCH_GITHUB_VERIFIED_PG_PORT`, as `DISPATCH_TEST_DATABASE_URL`.
+  Its unix socket is in a short directory of its own under `/tmp` (`mktemp -d /tmp/dgv-pg.XXXXXXXX`, made with `umask 077`), which the teardown removes with the work directory: a unix socket's path holds at most 107 bytes, and a long `TMPDIR` puts the work directory past it.
   Its settings are the words after `postgres` in what `.github/scripts/postgres-service-settings.sh --command` prints at the Dispatch commit, the file every CI PostgreSQL service's command line is held to; at `main` 8d2eb382 it prints `postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10`.
   At a commit without that file the run uses those five settings, and its `postgres` step's log says so.
   The image holds no `en_US.utf8` locale, and `TestTheMigrationRefusesADatabaseItCannotRead` creates databases in it, as production's database uses it.
   So the run compiles that locale with `localedef` into its work directory, names it to the server with `LOCPATH` beside the image's own `C.utf8`, and creates and drops a database in it before any test runs
 
-- each browser spec's stacks are the harness's own: their PostgreSQL from `DISPATCH_E2E_PG_BIN` (`/usr/lib/postgresql/18/bin`), their NATS bus, their fake GitHub and their issuer, all on loopback ports the harness picks
+- each browser spec's stacks are the harness's own: their PostgreSQL from `DISPATCH_E2E_PG_BIN` (`/usr/lib/postgresql/18/bin`), their NATS bus, their fake GitHub and their issuer, all on loopback ports the harness picks.
+  The harness puts its PostgreSQL sockets under `TMPDIR` and refuses a socket path past 107 bytes ("run it with a shorter TMPDIR", `packages/dispatch/e2e/harness-postgres.ts`), so each browser step runs it with `TMPDIR` a fresh directory under one the run makes in `/tmp` (`mktemp -d /tmp/dgv-pw.XXXXXXXX`, made with `umask 077`), which the teardown removes.
+  Every browser step runs the harness with one stack, and a one-stack harness removes its whole run directory when it stops its stack, its `postgres.log` files included, whether the run passed or failed (`clearRunDir` in `packages/dispatch/e2e/harness-pool.ts`), so the step's directory holds no log once the harness has stopped.
+  A step the run KILLs ([How it fails](#how-it-fails)) leaves its run directory, PostgreSQL's log included, until the teardown removes it: the TERM before the KILL ends the step's shell, so its `pw_run` never reaches its own removal.
+  A failed step's kept evidence is its step log (`logs/<step>.log`: the output of every server but PostgreSQL, which writes only to its `postgres.log`; the failure; and any line the harness printed when it refused to start), its Playwright JSON report (`playwright/<step>.json`), and the error context, screenshot and trace under `playwright/<step>/`
 
-- the file store is `weed server` with the `shard` job's command on `127.0.0.1:18333`, waited for with `.github/scripts/dispatch-browser-wait-for-store.sh` from the Dispatch commit
+- the file store is `weed server` with the `shard` job's command on this run's ports (`-s3.port=15092` and the other seven flags) and the filer's own collection (`-filer.collection=dispatch-e2e-objects`), waited for with the driver's own `.github/scripts/dispatch-browser-wait-for-store.sh`, called as `dispatch-browser-shard-suite.sh` calls it: under `bash`, the store's pid and its collections (the filer's own, then the bucket) as its arguments, the driver's checkout as `GITHUB_WORKSPACE`, the endpoint and bucket, and the master and filer ports as `SEAWEED_*_PORT`.
+  Its ports, its start and its readiness are [`lib/github-verified-store.sh`](lib/github-verified-store.md), which the driver sources
 
 - every step runs in the run's own environment: every variable the shell inherited is dropped but `PATH`, the locale (`LANG`, `LANGUAGE` and `LC_*`), `TMPDIR`, `TZ`, `TERM`, the shell's own `USER`, `LOGNAME`, `SHELL`, `HOSTNAME`, `PWD`, `OLDPWD` and `SHLVL`, `GOROOT`, `GOTOOLCHAIN`, the Go module proxy settings (`GOPROXY`, `GOSUMDB`, `GONOSUMDB`, `GOPRIVATE`, `GONOPROXY` and `GOINSECURE`), the HTTP proxies (`http_proxy`, `https_proxy` and `no_proxy`, in either case) and `SSL_CERT_FILE` and `SSL_CERT_DIR`, and `HOME` is a directory of the run's own.
   The Go build and module caches, Bun's package cache and Playwright's browsers are the caller's, named by path, so no step reads a configuration file or a credential under the caller's `HOME` (an `.npmrc`, a `.netrc`, a `.config`).
@@ -126,7 +136,7 @@ Each spec runs under its check's profile:
 
 - cache, the verified profile with `DISPATCH_E2E_GITHUB_EVENTS=1`, under which the harness gives both Dispatch processes the stack's own JetStream and starts the listener on it
 
-- ordinary, the `shard` job's profile: the static `dispatch` and `dev-oidc-issuer`, `DISPATCH_E2E_BROKER_BIN_DIR` naming `packages/envoy/out/dispatch-e2e-broker`, and the file store as `DISPATCH_E2E_FILE_STORE_ENDPOINT` (`http://127.0.0.1:18333`) and `DISPATCH_E2E_FILE_STORE_BUCKET` (`dispatch-e2e-files`)
+- ordinary, the `shard` job's profile: the static `dispatch` and `dev-oidc-issuer`, `DISPATCH_E2E_BROKER_BIN_DIR` naming `packages/envoy/out/dispatch-e2e-broker`, and the file store as `DISPATCH_E2E_FILE_STORE_ENDPOINT` (`http://127.0.0.1:15092`) and `DISPATCH_E2E_FILE_STORE_BUCKET` (`dispatch-e2e-files`)
 
 Every browser spec also gets `DISPATCH_E2E_PG_BIN` and `DISPATCH_E2E_PG_CONNECTIONS`.
 The steps, by check:
@@ -176,7 +186,7 @@ A check's line counts the steps whose checks name it:
 ```
 
 A step's reason is the last line its own judge printed, else its log's last non-empty line, else `its log holds no line`.
-The judges' lines are a Go step's one line, its counts (`go tests: top level <n> passed, ...`) followed, where there are any, by `not built or set up: <packages>`, `no test ran in <packages>` and `skipped: <tests>`; a list's `the list selects no row of <spec> under the <profile> profile` or `listed <n> rows`; a run's `rows: <n> expected, <n> unexpected, <n> flaky, <n> skipped; <n> listed` or `Playwright wrote no JSON report to <file>`; a list's or a run's `node finds no @playwright/test/cli from packages/dispatch, which the install step installs`; and the line `toolchain`, a worktree's step, `connections` or `postgres` prints for the check of its own that failed.
+The judges' lines are a Go step's one line, its counts (`go tests: top level <n> passed, ...`) followed, where there are any, by `not built or set up: <packages>`, `no test ran in <packages>` and `skipped: <tests>`; a list's `the list selects no row of <spec> under the <profile> profile` or `listed <n> rows`; a run's `rows: <n> expected, <n> unexpected, <n> flaky, <n> skipped; <n> listed`, `Playwright wrote no JSON report to <file>` or `could not make the browser harness's TMPDIR under <directory>`; a list's or a run's `node finds no @playwright/test/cli from packages/dispatch, which the install step installs`; and the line `toolchain`, a worktree's step, `connections` or `postgres` prints for the check of its own that failed.
 A Go step's line names what fails it before its skipped tests, since a reason is cut at 400 characters and a skipped test fails nothing.
 A step that printed no judge line, such as a build, or one whose command failed before its judge ran, gives its log's last non-empty line, as a rule the failed command's own error.
 So a run shows, check by check, what passed, what failed and why, even when the merged-commit rule makes its exit 3.
@@ -204,7 +214,7 @@ It then prints `this run is no evidence: the driver is not at a merged commit of
 
 - exit 1: the driver is at a merged commit of `main` and a step missed its wanted exit, or the run stopped before its end; the table names each step, and its log under `logs/` holds the whole output
 
-- exit 2: the run refused to start, before it fetched or built anything: an argument that is not a 40-hex commit, a tool the run needs not on `PATH` (`git`, `go`, `bun`, `node`, `curl`, `wget`, `weed`, `jq`, `timeout`, `localedef` or `sha256sum`), `go` or `bun` that does not run without the caller's `HOME`, no PostgreSQL 18 in `/usr/lib/postgresql/18/bin`, root, a `DISPATCH_GITHUB_VERIFIED_PG_PORT` that is not a port, a port something already answers on, a directory that is no clone with an `origin`, or an evidence directory that cannot be made or holds files
+- exit 2: the run refused to start, before it fetched or built anything: an argument that is not a 40-hex commit, a tool the run needs not on `PATH` (`git`, `go`, `bun`, `node`, `curl`, `wget`, `weed`, `jq`, `timeout`, `localedef` or `sha256sum`), `go` or `bun` that does not run without the caller's `HOME`, no PostgreSQL 18 in `/usr/lib/postgresql/18/bin`, root, a `DISPATCH_GITHUB_VERIFIED_PG_PORT` that is not a port or is one of the file store's, a port it binds that lies inside the machine's ephemeral port range, a port something already answers on, a directory that is no clone with an `origin`, or an evidence directory that cannot be made or holds files
 
 - exit 3: the driver is not at a merged commit of `main`, so the run is no evidence, whatever its steps did
 

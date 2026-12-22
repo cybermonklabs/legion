@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  A confirmed request on a bus client (a role forward, a stored-message read, `RequestCore`) whose
+  connection drops after its publish and before its flush now answers `ErrRequestLostWithConnection`
+  at the drop. nats.go keeps a flush sent while it reconnects for the connection that comes back,
+  so such a request waited until its own window ended; under a role's keep guard that held the
+  guard for the whole window (60 s for a kept lane's head read) while the connection was down. A
+  flush the drop clears and a flush the connection's watch ends now give the same answer. A
+  request whose connection was lost after it began and before its publish, and came back by then,
+  now sends nothing on the lost connection's watch: a read or a `RequestCore` makes itself again on
+  the connection that came back, and a role forward answers that it sent nothing, rather than
+  being sent and answered as a loss that may have reached the server.
+time: 2026-12-15T13:49:27Z
+custom:
+    Issue: flush-at-drop

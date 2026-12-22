@@ -492,6 +492,7 @@ func (h *harness) wantNoTaskSentInterruptedWithoutItsRecord(cause string, letGo 
 // retry that follows lets nothing go (revive's noEnd), so the retried process, holding no task,
 // is sent the stop's record alone: of a turn cut off, the turn it was in and never the task's.
 func TestARelaunchRecordsEveryLetGoKindInEveryClaimState(t *testing.T) {
+	t.Parallel()
 	subagent := []string{"subagent"}
 	var (
 		noTurn            = claimState{name: "no turn", kinds: subagent, setup: claimInNoTurn}

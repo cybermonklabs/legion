@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -124,11 +125,11 @@ func requireAnsweredCreate(t *testing.T, response *httptest.ResponseRecorder) mo
 }
 
 // createdSuggestions is a create's advice.suggestions, as a client reads them.
-func createdSuggestions(t *testing.T, response *httptest.ResponseRecorder) model.Suggestions {
+func createdSuggestions(t *testing.T, response *httptest.ResponseRecorder) displaymodel.Suggestions {
 	t.Helper()
 	return decodeBody[struct {
 		Advice struct {
-			Suggestions model.Suggestions `json:"suggestions"`
+			Suggestions displaymodel.Suggestions `json:"suggestions"`
 		} `json:"advice"`
 	}](t, response).Advice.Suggestions
 }
@@ -759,9 +760,10 @@ func (s gateBoundStandIn) read(ctx context.Context) error {
 // was made in that time, and the server logs the bound it ran out of. The test moves the
 // server's clock once the read has begun and the production bound is armed.
 func TestCreateIssueGoesInUncheckedWhenTheGateRunsPastItsBound(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLogs, logtest.SetDefault).
+	t.Parallel()
 	fake := clocktest.New(fakeClockEpoch)
-	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{clock: fake})
+	logs, logger := serverLog()
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{clock: fake, logger: logger})
 	createDuplicateTestProject(t, handler, "BOUND")
 	const title = "Astrolabe calibration drifts after a reseat"
 	requireCreatedIssue(t, createIssueRequest(t, handler, map[string]any{
@@ -769,7 +771,6 @@ func TestCreateIssueGoesInUncheckedWhenTheGateRunsPastItsBound(t *testing.T) {
 	}))
 	standIn := gateBoundStandIn{began: make(chan context.Context, 1)}
 	served.beforeDuplicateRead = standIn.read
-	logs := captureLogs(t)
 
 	bound := fake.Now().Add(duplicateGateTimeout)
 	answered := createIssueOnTheSide(t, handler, map[string]any{

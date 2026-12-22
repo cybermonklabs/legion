@@ -18,7 +18,7 @@
 -- checkExperimentPlans holds such an experiment to unit issue).
 --
 -- Rolling back onto a release before this migration takes `plan` out of `legion.yaml` first, with
--- the daemon stopped and before the earlier image is pinned (docs/kubernetes.md, "Rolling back the
+-- the daemon stopped and before the earlier image is pinned (docs/rollbacks/20261123165139_experiment_assignment_plan.md, "Rolling back the
 -- release whose experiment sets how each issue is done"). That release's loader knows no `plan`
 -- of a variant and refuses the file naming it (`unknown key
 -- projects.<KEY>.experiments.<name>.variants.<arm>.plan`, its config's describedMembers), so its

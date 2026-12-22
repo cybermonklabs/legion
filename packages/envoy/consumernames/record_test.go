@@ -152,10 +152,10 @@ func TestASentinelsFamilyRoundTrips(t *testing.T) {
 	_, uri := testnats.Start(t)
 	conn := testnats.Connect(t, uri)
 	t.Cleanup(conn.Close)
-	if _, err := CreateSessionBucket(ctx, conn, 1, StoreState{Family: DispatchFamily, Cutover: CutoverDone}); err == nil || !strings.Contains(err.Error(), SessionFamily) {
+	if _, err := CreateSessionBucket(ctx, conn, connRequester{conn}, 1, StoreState{Family: DispatchFamily, Cutover: CutoverDone}); err == nil || !strings.Contains(err.Error(), SessionFamily) {
 		t.Fatalf("CreateSessionBucket with the family %s = %v, want a refusal naming %s", DispatchFamily, err, SessionFamily)
 	}
-	kv, err := CreateSessionBucket(ctx, conn, 1, StoreState{Cutover: CutoverDone, Boundary: 1})
+	kv, err := CreateSessionBucket(ctx, conn, connRequester{conn}, 1, StoreState{Cutover: CutoverDone, Boundary: 1})
 	if err != nil {
 		t.Fatal(err)
 	}

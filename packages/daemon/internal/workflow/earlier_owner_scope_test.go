@@ -102,9 +102,9 @@ func TestTheGiveAndTheFirstStepJudgeAnEarlierOwnerByOneRead(t *testing.T) {
 			engine := returnEngine()
 			recordedAt(t, pool, "LEGION-208", "LEGION-208")
 			parent := "LEGION-208"
-			seedIssue(t, pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+			seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 				Tree: "LEGION-208", Parent: &parent, Project: "OTHER", Title: "LEGION-209", Phase: phase.Implementing, Generation: 1,
-				Status: "in_progress", Rank: "U", LastDispatchSeq: 1})
+				Status: "in_progress", Rank: "U", LastDispatchSeq: 1}, phase.Implementing)
 			recordedAt(t, pool, "LEGION-210", "LEGION-208")
 			given := ownersPlan(t, "LEGION-210", 1, 1, givenTask(t, "Build the widget.", "implementer", "reviewer"))
 			given.GivenBy = other

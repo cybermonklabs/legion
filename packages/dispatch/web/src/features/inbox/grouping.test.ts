@@ -14,7 +14,7 @@ import { issueAsk } from "./inbox-fixture";
 import type { InboxListRow } from "./list-row";
 
 const viewer = "alice";
-const titles = { agent: "Waiting on agents", human: "Waiting on you", later: "Later" };
+const titles = { agent: "Waiting on agents", human: "Waiting on you", later: "Snoozed" };
 /** Every test here reads the clock once, so a snooze is either ahead of it or behind it. */
 const now = Date.parse("2026-10-12T12:00:00Z");
 
@@ -73,7 +73,8 @@ test("a sort puts its field first, none last, and orders a tie newest first", ()
 });
 
 function rowKey(row: InboxListRow): string {
-  return row.kind === "ask" ? row.ask.id : row.thread.thread_id;
+  if (row.kind === "ask") return row.ask.id;
+  return row.kind === "answered" ? row.answered.id : row.thread.thread_id;
 }
 
 test("grouping bands by the chosen field, each field in its own order", () => {
@@ -161,7 +162,7 @@ test("Waiting on bands by whose turn it is, and a thread waits on the reader", (
   expect(bands[0]?.rows.map(rowKey)).toEqual(["t1", "human"]);
 });
 
-test("None is one unheaded band, and a snoozed ask folds into Later under every grouping", () => {
+test("None is one unheaded band, and a snoozed ask folds into Snoozed under every grouping", () => {
   const rows = [
     ask({ id: "open" }),
     ask({ id: "deferred", snoozed_until: "2026-10-13T00:00:00Z" }),
@@ -171,7 +172,7 @@ test("None is one unheaded band, and a snoozed ask folds into Later under every 
     const bands = group(rows, by, { now, titles, viewer });
     const later = bands.at(-1);
     expect(later?.key).toBe("later");
-    expect(later?.label).toBe("Later");
+    expect(later?.label).toBe("Snoozed");
     expect(later?.rows.map(rowKey)).toEqual(["deferred"]);
   }
   const ungrouped = group(rows, "none", { now, titles, viewer });

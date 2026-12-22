@@ -75,7 +75,6 @@ export function artifactSlug(name: string): string {
 const ROLE_SLUGS: Readonly<Record<string, string>> = Object.assign(Object.create(null), {
   "plan-md": "plan",
   "verification-md": "verification",
-  "decisions-md": "decisions",
 });
 
 /** The part `artifact`, an issue's document, plays beside the issue's spec, as documentPlays reads
@@ -94,3 +93,12 @@ export const ROLE_MEMBERS: Readonly<Record<string, string>> = Object.assign(Obje
 
 /** The members of `model.Issue`, which a write of an issue answers (IssueDetails carries more). */
 export const ISSUE_MEMBERS = Object.keys(issueFields);
+
+/** The members of `model.Issue` that Dispatch leaves out when it holds no value, rather than
+ *  answering null: those whose contract takes no value and refuses null (an `omitempty` pointer
+ *  such as `rank_revision`, which a Dispatch older than the field never answers). */
+export const OMITTED_ISSUE_MEMBERS: ReadonlySet<string> = new Set(
+  Object.entries(issueFields)
+    .filter(([, field]) => field.safeParse(undefined).success && !field.safeParse(null).success)
+    .map(([member]) => member)
+);

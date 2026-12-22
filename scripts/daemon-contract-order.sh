@@ -32,8 +32,9 @@
 # fails naming the commit it lacks, so a shallow clone never gives a short list.
 #
 # Run from anywhere in the clone: bash scripts/daemon-contract-order.sh --stamp HEAD
-# CI runs it in release.yaml's legion_build, worker-image.yaml's build and
-# ci-job-daemon-go.yaml's daemon-go jobs; scripts/daemon-contract-order.test.sh tests it.
+# CI runs it in release.yaml's legion_build, worker-image.yaml's build and, through
+# bazel/go/contract-order-status.sh, the stamped test runs of ci.yaml's test legs;
+# scripts/daemon-contract-order.test.sh tests it.
 set -euo pipefail
 export LC_ALL=C
 
@@ -74,8 +75,8 @@ done
 
 # The paths below are the repository's, from the top of its working tree, while ls-tree and
 # diff-tree take a pathspec, and ls-tree prints names, relative to the directory git runs in. So
-# the script reads from the top wherever it is started: ci-job-daemon-go.yaml starts it in
-# packages/daemon, where those reads would find no entry and print `v1:` alone.
+# the script reads from the top wherever it is started: started in packages/daemon, those reads
+# would find no entry and print `v1:` alone.
 top=$(git rev-parse --show-toplevel) || die "not in a git checkout"
 cd "$top"
 

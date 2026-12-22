@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -22,6 +23,8 @@ type forwardMergesQuery struct {
 
 // forwardMergesResponse distinguishes a negative worker answer from a failed read. Base is the
 // immutable commit resolved for this request, never the supplied branch or a cached window head.
+// ForwardMergeOnly and BaseMergesOnly are the worker's two rules (conflicts.ForwardMergeAnswer);
+// a worker built before base_merges_only was added sends none, which reads as false.
 // A read answer always includes the worker's complete conflict inventory, even when it is empty.
 type forwardMergesResponse struct {
 	Read             bool     `json:"read"`
@@ -29,6 +32,7 @@ type forwardMergesResponse struct {
 	From             string   `json:"from"`
 	To               string   `json:"to"`
 	ForwardMergeOnly bool     `json:"forward_merge_only"`
+	BaseMergesOnly   bool     `json:"base_merges_only"`
 	ConflictMerges   []string `json:"conflict_merges"`
 	Reason           string   `json:"reason,omitempty"`
 }
@@ -43,8 +47,8 @@ func (s *server) getForwardMerges(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := v2Query[forwardMergesQuery](r)
-	if strings.TrimSpace(query.Base) == "" || !resultCommitSHA.MatchString(query.From) || !resultCommitSHA.MatchString(query.To) {
-		writeError(w, r, apicode.InvalidQuery, "base must name a branch and from and to must each name a full lowercase 40-hex commit")
+	if strings.TrimSpace(query.Base) == "" || !commitid.Valid(query.From) || !commitid.Valid(query.To) {
+		writeError(w, r, apicode.InvalidQuery, "base must name a branch and from and to must each name a commit of "+commitid.Words)
 		return
 	}
 	answer := forwardMergesResponse{From: query.From, To: query.To}
@@ -96,6 +100,7 @@ func (s *server) getForwardMerges(w http.ResponseWriter, r *http.Request) {
 	}
 	answer.Read = true
 	answer.ForwardMergeOnly = got.ForwardMergeOnly
+	answer.BaseMergesOnly = got.BaseMergesOnly
 	answer.ConflictMerges = got.ConflictMerges
 	WriteJSON(w, http.StatusOK, answer)
 }

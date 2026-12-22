@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  A session whose listener calls carry no credential now logs one line saying why: its broker
+  trade failed, or this machine names neither a bearer nor a broker route. Codex's `dispatch`
+  tool refuses `dispatch envoy-credential`, which prints a live credential.
+time: 2026-12-16T18:22:31Z
+custom:
+    Issue: INFRA-7414

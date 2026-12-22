@@ -1,0 +1,121 @@
+{
+  "cursor": {
+    "at": "2026-01-15T10:01:00Z",
+    "indexed": true
+  },
+  "guid.10000000-0000-4000-8000-000000000001": {
+    "attempts": 0,
+    "delivery": {
+      "action": "submitted",
+      "delivered_at": "2026-01-15T09:59:30Z",
+      "event": "pull_request_review",
+      "guid": "10000000-0000-4000-8000-000000000001",
+      "id": 3844000000000000017,
+      "redelivery": false,
+      "repository_id": 7,
+      "status": "Invalid HTTP Response: 503",
+      "status_code": 503
+    },
+    "pending": "pending.20260115.10.02.10000000-0000-4000-8000-000000000001",
+    "refusals": 0
+  },
+  "guid.20000000-0000-4000-8000-000000000002": {
+    "attempts": 1,
+    "delivery": {
+      "action": "submitted",
+      "delivered_at": "2026-01-15T09:59:40Z",
+      "event": "pull_request_review",
+      "guid": "20000000-0000-4000-8000-000000000002",
+      "id": 3844000000000000068,
+      "redelivery": false,
+      "repository_id": 7,
+      "status": "Invalid HTTP Response: 503",
+      "status_code": 503
+    },
+    "first_delivered_at": "2026-01-15T09:59:40Z",
+    "last_attempt_at": "2026-01-15T10:00:40Z",
+    "next_attempt_at": "2026-01-15T10:02:28Z",
+    "pending": "pending.20260115.10.02.20000000-0000-4000-8000-000000000002",
+    "refusals": 0
+  },
+  "guid.30000000-0000-4000-8000-000000000003": {
+    "attempts": 0,
+    "claimed_at": "2026-01-15T10:00:50Z",
+    "delivery": {
+      "action": "submitted",
+      "delivered_at": "2026-01-15T10:00:45Z",
+      "event": "pull_request_review",
+      "guid": "30000000-0000-4000-8000-000000000003",
+      "id": 3844000000000000119,
+      "redelivery": false,
+      "repository_id": 7,
+      "status": "Invalid HTTP Response: 503",
+      "status_code": 503
+    },
+    "in_flight": true,
+    "pending": "pending.20260115.10.01.30000000-0000-4000-8000-000000000003",
+    "refusals": 0
+  },
+  "guid.40000000-0000-4000-8000-000000000004": {
+    "attempts": 1,
+    "delivered": true,
+    "delivery": {
+      "action": "submitted",
+      "delivered_at": "2026-01-15T09:59:40Z",
+      "event": "pull_request_review",
+      "guid": "40000000-0000-4000-8000-000000000004",
+      "id": 3844000000000000051,
+      "redelivery": false,
+      "repository_id": 7,
+      "status": "Invalid HTTP Response: 503",
+      "status_code": 503
+    },
+    "first_delivered_at": "2026-01-15T09:59:40Z",
+    "last_attempt_at": "2026-01-15T10:00:40Z",
+    "next_attempt_at": "2026-01-15T10:02:28Z",
+    "refusals": 0
+  },
+  "guid.50000000-0000-4000-8000-000000000005": {
+    "attempts": 0,
+    "delivery": {
+      "action": "submitted",
+      "delivered_at": "2026-01-15T09:59:40Z",
+      "event": "pull_request_review",
+      "guid": "50000000-0000-4000-8000-000000000005",
+      "id": 3844000000000000034,
+      "redelivery": false,
+      "repository_id": 7,
+      "status": "Invalid HTTP Response: 503",
+      "status_code": 503
+    },
+    "expired": true,
+    "expired_reason": "GitHub no longer has the delivery",
+    "first_delivered_at": "2026-01-15T09:59:40Z",
+    "last_attempt_at": "2026-01-15T10:00:40Z",
+    "next_attempt_at": "2026-01-15T10:02:28Z",
+    "refusals": 1
+  },
+  "guid.60000000-0000-4000-8000-000000000006": {
+    "attempts": 0,
+    "delivery": {
+      "action": "",
+      "delivered_at": "0001-01-01T00:00:00Z",
+      "event": "",
+      "guid": "",
+      "id": 0,
+      "redelivery": false,
+      "repository_id": 0,
+      "status": "",
+      "status_code": 0
+    },
+    "pending": "pending.20260115.10.02.60000000-0000-4000-8000-000000000006",
+    "refusals": 0
+  },
+  "index": {
+    "at": "2026-01-15T10:00:30Z"
+  },
+  "pending.20260115.10.01.30000000-0000-4000-8000-000000000003": "",
+  "pending.20260115.10.02.10000000-0000-4000-8000-000000000001": "",
+  "pending.20260115.10.02.20000000-0000-4000-8000-000000000002": "",
+  "pending.20260115.10.02.60000000-0000-4000-8000-000000000006": ""
+}

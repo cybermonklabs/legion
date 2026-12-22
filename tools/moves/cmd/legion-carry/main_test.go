@@ -70,17 +70,6 @@ func repoOf(t *testing.T, dir string) *gitx.Repo {
 	return r
 }
 
-func buildLegionCarry(t *testing.T) string {
-	t.Helper()
-	bin := filepath.Join(t.TempDir(), "legion-carry")
-	build := exec.Command("go", "build", "-buildvcs=false", "-o", bin, ".")
-	build.Env = append(os.Environ(), "GOTOOLCHAIN=local", "GOPROXY=off")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("go build: %v\n%s", err, out)
-	}
-	return bin
-}
-
 // The clean carry's commit is a merge whose first parent is H and second U, so pushing it is a
 // fast-forward of the branch; with no map in B..U the same command makes an ordinary merge. Where
 // H is an ancestor of U it is still that merge, never a commit whose one parent is U.
@@ -340,7 +329,7 @@ func TestApplyMakesTheMoveAndTakesMainForward(t *testing.T) {
 		outside := t.TempDir()
 		checkout := filepath.Join(outside, "run legion-carry again's checkout")
 		testrepo.Git(t, outside, "clone", "-q", "--no-local", "--branch", "move", dir, checkout)
-		bin := buildLegionCarry(t)
+		bin := testrepo.LegionCarry(t, ".")
 		refused := exec.Command(bin, "-C", checkout, "apply", moveID, onto)
 		refused.Dir = outside
 		output, err := refused.CombinedOutput()
@@ -546,7 +535,7 @@ func TestASignalEndsTheCommandThroughItsDeferredCalls(t *testing.T) {
 		files[fmt.Sprintf("app/m%04d.ts", i)] = "import { x } from \"../lib/lib\";\nexport const y = x;\n"
 	}
 	dir := testrepo.Init(t, files)
-	bin := buildLegionCarry(t)
+	bin := testrepo.LegionCarry(t, ".")
 
 	tmp := t.TempDir()
 	cmd := exec.Command(bin, "specifiers", "-C", dir)

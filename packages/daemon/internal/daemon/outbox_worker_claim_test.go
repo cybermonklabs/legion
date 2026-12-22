@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -34,10 +35,34 @@ func TestARowOfATesterStepReachesItsAgent(t *testing.T) {
 	records := record.NewStore()
 	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
 		Tree: "LEGION-208", Title: "Workflow", Phase: phase.Testing, Generation: 1, Status: "testing"}
-	putOutboxIssue(t, pool, records, issue)
 	keyed := mustClaimToken(t, issue.Key, claim.RoleImplementer)
 	own := mustClaimToken(t, issue.Key, claim.RoleTester)
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		at := time.Now().UTC()
+		v := record.PlanVersion{Issue: issue.Key, Generation: 1, Version: 1, ArtifactID: "plan-artifact",
+			Source: record.PlanSourceOwner, GivenBy: mustClaimToken(t, issue.Key, claim.RoleArchitect), GivenAt: at}
+		task := record.PlanTask{Issue: issue.Key, Generation: 1, Task: "t", PlanVersion: 1, BlockText: "Build the widget.",
+			State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}}
+		steps := record.NameAgents(nil, nil, nil, []record.PlanStep{
+			{Issue: issue.Key, Generation: 1, Task: "t", Position: 1, Role: "implementer", Type: "implementation", AgentKey: "a"},
+			{Issue: issue.Key, Generation: 1, Task: "t", Position: 2, Role: "tester", Type: "testing", AgentKey: "a"},
+		})
+		if err := records.PutPlan(ctx, tx, v, []record.PlanTask{task}, steps); err != nil {
+			return err
+		}
+		if _, err := records.StartRun(ctx, tx, storedTaskID(t, tx, records, issue.Key, 1, "t"), task.Place,
+			record.RunStart{Claim: keyed, StartedAt: at, Entry: record.RunEntry{Entry: 2},
+				Record: func(ref record.StepRef) record.StepRecord {
+					return record.StepRecord{ID: workflow.StepID(ref.Issue(), ref.Generation(), ref.Place(), ref.Starts()),
+						Task: "t", Step: 2, Kind: record.PlaceStep, Role: string(claim.RoleTester), Type: "testing",
+						Agent: string(keyed), Generation: 1, StartedAt: &at}
+				},
+			}); err != nil {
+			return err
+		}
+		if _, err := seedIssueAt(ctx, tx, records, issue, issue.Phase); err != nil {
+			return err
+		}
 		for _, row := range []record.PhaseRow{
 			{Issue: issue.Key, Role: claim.RoleImplementer, Claim: keyed, StepTask: "t", StepPlace: 1, Entry: 1},
 			{Issue: issue.Key, Role: claim.RoleTester, Claim: keyed, StepTask: "t", StepPlace: 2, Entry: 2},
@@ -51,7 +76,7 @@ func TestARowOfATesterStepReachesItsAgent(t *testing.T) {
 		t.Fatalf("write the phases rows of key a's two steps: %v", err)
 	}
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	machine, _, err := sup.Create(ctx, supervise.Claim{Token: keyed, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
+	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: keyed, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
 		Role: claim.RoleImplementer, State: supervise.StateQueued, UpdateRound: "r1"}, "")
 	if err != nil {
 		t.Fatalf("create the claim of key a: %v", err)
@@ -62,6 +87,8 @@ func TestARowOfATesterStepReachesItsAgent(t *testing.T) {
 		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
 		}},
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
+		now: time.Now,
 	}
 
 	start := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleTester, Claim: keyed,
@@ -98,7 +125,7 @@ func TestARowOfATesterStepReachesItsAgent(t *testing.T) {
 
 	// The tester's own claim of an earlier version of the plan records the round too, and its ask
 	// names no claim: it reaches that claim, not key a's agent, which the record gives the step.
-	if _, _, err := sup.Create(ctx, supervise.Claim{Token: own, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
+	if _, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: own, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
 		Role: claim.RoleTester, State: supervise.StateQueued, UpdateRound: "r1"}, ""); err != nil {
 		t.Fatalf("create the earlier version's tester claim: %v", err)
 	}
@@ -161,7 +188,7 @@ func TestASuspendOfALeftTreeStopsTheClaimItReaches(t *testing.T) {
 			own := launchedClaimAs(t, sup, oldTree, issue.Key, claim.RoleTester, "ses-tester", mustClaimToken(t, issue.Key, claim.RoleTester)).Claim().Token
 			runner := &outbox{log: quietLogger(), dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup,
 				trees: outboxTreeStore(t, pool, oldTree, issue.Tree), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
-				now: time.Now}
+				now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 
 			request := record.SuperviseRequest{Op: "suspend", Tree: oldTree, Role: claim.RoleTester, Generation: 1,
 				Reason: "the tree of LEGION-207 lingers"}
@@ -210,7 +237,7 @@ func TestAWholeIssueStopReachesTheClaimsItsRowsNameAndSparesAnExceptedOne(t *tes
 	own := launchedClaimAs(t, sup, issue.Tree, issue.Key, claim.RoleTester, "ses-tester", mustClaimToken(t, issue.Key, claim.RoleTester)).Claim().Token
 	other := launchedClaimAs(t, sup, issue.Tree, issue.Key, claim.RoleReviewer, "ses-b", mustClaimToken(t, issue.Key, claim.RoleReviewer)).Claim().Token
 	runner := &outbox{log: quietLogger(), dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup,
-		trees: outboxTreeStore(t, pool, issue.Tree), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), now: time.Now}
+		trees: outboxTreeStore(t, pool, issue.Tree), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 
 	for _, named := range []claim.Token{"", other} {
 		request := record.SuperviseRequest{Op: "suspend", Tree: issue.Tree, Role: claim.RoleTester, Claim: named, Generation: 1,
@@ -261,7 +288,7 @@ func TestAHookPromptReachesTheClaimItNames(t *testing.T) {
 				t.Fatalf("name key a's claim on the tester's step: %v", err)
 			}
 			publisher := &outboxPublisher{}
-			runner := &outbox{project: "legion", pool: pool, records: records, notices: publisher, log: quietLogger(), now: time.Now}
+			runner := &outbox{project: "legion", pool: pool, records: records, notices: publisher, log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 			row := record.OutboxRow{ID: 61, Issue: issue, Kind: record.OutboxKindHookPrompt, NextAt: time.Now(), CreatedAt: time.Now(),
 				Payload: json.RawMessage(tc.payload)}
 			if err := runner.execute(ctx, row); err != nil {
@@ -316,7 +343,7 @@ func TestAPhaseEndedMessageReachesTheClaimItNames(t *testing.T) {
 				t.Fatalf("name %s on the tester's step: %v", tc.step, err)
 			}
 			publisher := &outboxPublisher{}
-			runner := &outbox{project: "legion", pool: pool, records: records, notices: publisher, log: quietLogger(), now: time.Now}
+			runner := &outbox{project: "legion", pool: pool, records: records, notices: publisher, log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 			row := record.OutboxRow{ID: 61, Issue: issue, Kind: record.OutboxKindPhaseEnded, NextAt: time.Now(), CreatedAt: time.Now(),
 				Payload: json.RawMessage(tc.payload)}
 			if err := runner.execute(ctx, row); err != nil {

@@ -21,11 +21,12 @@ func WithLogger(log *slog.Logger) Option {
 }
 
 // WithRequestWait sets the JetStream MaxWait of the legacy lookup and of the legacy bucket handle
-// that Rewatch opens on the connection it moves to (bus.OpenKeyValue). The handle keeps that wait
-// for its later requests unless a caller's context replaces it. The registries pass their own
-// request wait: store.Open to its interest and role claim watchers, and session.OpenSessionRegistry
-// to the session registry's. Every other watcher keeps defaultRequestWait. A d of zero or less
-// keeps the default.
+// that Rewatch opens on the connection it moves to (bus.OpenKeyValue, or bus.OpenKeyValueWaiting
+// at the same wait for a handle opened with one, bus.KeyValue.DefaultWait). The handle keeps that
+// wait for its later requests unless a caller's context replaces it. The registries pass their own
+// request wait: store.Open to its interest and role claim watchers, session.OpenSessionRegistry to
+// the session registry's, and session.OpenKnownSessions its serve wait to the known-session
+// store's. Every other watcher keeps defaultRequestWait. A d of zero or less keeps the default.
 func WithRequestWait(d time.Duration) Option {
 	return func(w *Watcher) {
 		if d > 0 {
@@ -137,6 +138,22 @@ func WithNow(now func() time.Time) Option {
 // AfterFunc.
 func WithScanIdleTimeout(idle time.Duration) Option {
 	return func(w *Watcher) { w.scanIdle = idle }
+}
+
+// WithRereadDelay sets how long the watcher waits before it reads its bucket again after a
+// timed-out scan, a re-read that failed to start, or a read whose stream could not be confirmed,
+// in place of rereadDelay (5 s): for a test whose watcher runs on the real clock and the real
+// AfterFunc. A re-read backoff (WithRereadBackoff) still waits by its own waits instead.
+func WithRereadDelay(delay time.Duration) Option {
+	return func(w *Watcher) { w.rereadWait = delay }
+}
+
+// ReadWaits reports the watcher's scan idle timeout (ScanIdleTimeout, 10 s, unless
+// WithScanIdleTimeout or WithRereadBackoff set another) and its wait before it reads the bucket
+// again after a timed-out scan (rereadDelay, 5 s, unless WithRereadDelay set another), so a caller's
+// test reads the waits its options gave the watcher. Both are fixed when New returns.
+func (w *Watcher) ReadWaits() (scanIdle, reread time.Duration) {
+	return w.scanIdle, w.rereadWait
 }
 
 // WithStreamProbeInterval sets how often the watcher reads its bucket's stream to find a recreate

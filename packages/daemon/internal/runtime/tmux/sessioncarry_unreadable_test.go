@@ -28,6 +28,7 @@ import (
 // cannot read, which is what the pane user sees on a host with two users; the daemon's own reads
 // before and after it see the directory as the daemon does.
 func TestAResumeUnderAPaneUserCarriesASessionInADirectoryThePaneUserCannotRead(t *testing.T) {
+	t.Parallel()
 	name := "2026-11-19T22-12-27-829Z_" + resumeSessionID + ".jsonl"
 	written := time.Date(2026, 11, 19, 22, 12, 27, 0, time.UTC)
 	for where, directory := range map[string]func(p *paneUserRuntime) string{

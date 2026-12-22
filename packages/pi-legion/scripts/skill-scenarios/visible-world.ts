@@ -45,7 +45,7 @@
 //
 // A hit names its channel, source and protected term. Ordinary inputs include surrounding text;
 // non-system bind sources report only byte coverage and protected-term flags, even through aliases.
-// A label or case that is a plain word (`head`, `facts`) is searched only in rig-name shapes.
+// A label or case that is a plain word (`head`, `claude`) is searched only in rig-name shapes.
 // Exit 0: no hit. Exit 1: hits. Exit 2: a usage error. Exit 3: no hit and an incomplete inspection.
 // UNKNOWN names each failed read, directory listing, git log, process, view walk or database read,
 // and each incomplete or unrecognized Dispatch dump structure.

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -21,7 +22,7 @@ var issueReadKeysWithoutPullRequest = []string{
 	"claim", "closed_at", "comment_count", "components", "created_at", "created_by",
 	"decisions_artifact_id", "design_gates", "due_date", "external_links", "holder_state", "key", "labels",
 	"last_seen", "last_seq", "needs", "number", "open_asks", "parent", "plan_artifact_id",
-	"primary_artifact_id", "priority", "priority_from", "progress", "project", "rank",
+	"primary_artifact_id", "priority", "priority_from", "progress", "project", "rank", "rank_revision",
 	"referenced_by_count", "repo", "resolved_priority", "resolved_repo", "route", "route_holder",
 	"route_status", "route_status_reason", "status", "takeable_at", "title", "updated_at",
 	"verification_artifact_id",
@@ -196,6 +197,22 @@ func TestIssueDetailsPullRequest(t *testing.T) {
 			pullRequestHead{repo: repo, number: 51, state: "merged", issue: key, url: address(repo, 51), eventAt: at(1), mergedAt: mergedAt},
 		)
 		wantPullRequest(t, handler, key, repo, 51, "merged", address(repo, 51))
+	})
+
+	t.Run("of two merged pull requests with one number and one merge time the repository first by name is read, as the results read takes it", func(t *testing.T) {
+		key := createOutcomeIssue(t, handler, "PULL", "Two repositories merged one number at the same time")
+		mergedAt := at(0)
+		// Both rows hold one head commit, so the repository written first is the one a scan
+		// meets first; it is the one that sorts later by name.
+		writePullRequestHeads(t, database,
+			pullRequestHead{repo: "acme/tie-z", number: 60, state: "merged", issue: key, url: address("acme/tie-z", 60), eventAt: at(1), mergedAt: mergedAt},
+			pullRequestHead{repo: "acme/tie-a", number: 60, state: "merged", issue: key, url: address("acme/tie-a", 60), eventAt: at(1), mergedAt: mergedAt},
+		)
+		wantPullRequest(t, handler, key, "acme/tie-a", 60, "merged", address("acme/tie-a", 60))
+		newest, found, err := delivery.NewestPullRequestHead(context.Background(), database.Pool, key, delivery.HeadAnswers{})
+		if err != nil || !found || newest.Repo != "acme/tie-a" || newest.Number != 60 {
+			t.Fatalf("the results read's newest head of %s = %+v, %t, %v; want acme/tie-a#60, the one the issue read names", key, newest, found, err)
+		}
 	})
 
 	t.Run("at a past time the read leaves pull_request out and names it in Dispatch-As-Of-Absent, though a pull request is attributed now", func(t *testing.T) {

@@ -1,13 +1,40 @@
-import { describe, expect, test } from "bun:test"
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { afterEach, describe, expect, jest, spyOn, test } from "bun:test"
+import {
+  appendFileSync,
+  closeSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+  writeSync,
+} from "node:fs"
+import { type FileHandle, open } from "node:fs/promises"
 import { join } from "node:path"
-import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
+import type { AgentStreamFrame } from "@legion/contracts"
+import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
+import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
+import {
+  temporaryDirectories,
+  temporaryDirectory,
+} from "@legion/test-fixtures/temporary-directories"
+import { settled, until } from "@legion/test-fixtures/wait"
+import { codexRow } from "../src/codex/codex-agent-stream"
+import { fitArgument, spilledEnding } from "../src/codex/codex-cli"
+import {
+  type CodexInboxItem,
+  inboxContext,
+  inboxDeliveries,
+  putInbox,
+  recordQueued,
+  takeInbox,
+} from "../src/codex/codex-inbox"
 import {
   type CodexTranscriptEvent,
   findTranscript,
   followTranscript,
   latestTurnCwd,
-  transcriptEvents,
+  transcriptReader,
 } from "../src/codex/codex-transcript"
 
 /** A transcript Codex CLI 0.154.0 wrote for a session of two turns, the second running one shell
@@ -17,30 +44,49 @@ const FIXTURE = join(import.meta.dir, "fixtures", "codex", "rollout-0.154.0.json
 const directory = temporaryDirectory("codex-transcript")
 
 function eventsOf(path: string): CodexTranscriptEvent[] {
+  const read = transcriptReader()
   return readFileSync(path, "utf8")
     .split("\n")
     .filter((line) => line !== "")
-    .flatMap((line) => transcriptEvents(line, 0))
+    .flatMap((line) => read(line))
 }
 
-describe("transcriptEvents", () => {
-  test("reads a real Codex transcript into turns, settings, messages and one tool call", () => {
+/** The events of one line read alone, by a reader that has read no `session_meta` and whose
+ *  session's inbox delivered nothing. */
+function transcriptEvents(raw: string): CodexTranscriptEvent[] {
+  return transcriptReader()(raw)
+}
+
+describe("transcriptReader", () => {
+  test("reads a real Codex transcript into turns, paths, settings, context, messages and one tool call", () => {
     const events = eventsOf(FIXTURE)
     expect(events.map((event) => event.kind)).toEqual([
+      "paths",
       "turn-started",
+      "event",
+      "event",
+      "event",
+      "event",
+      "paths",
       "settings",
+      "event",
       "user",
+      "event",
       "assistant",
       "turn-ended",
       "turn-started",
+      "paths",
       "settings",
       "user",
       "tool-call",
+      "event",
       "tool-result",
       "assistant",
       "turn-ended",
     ])
-    const [, settings, user, assistant] = events
+    const settings = events.find((event) => event.kind === "settings")
+    const user = events.find((event) => event.kind === "user")
+    const assistant = events.find((event) => event.kind === "assistant")
     expect(settings).toMatchObject({ effort: null, kind: "settings", model: "standin-model" })
     expect(user).toMatchObject({ kind: "user", text: "2" })
     expect(assistant).toMatchObject({ id: "msg_18", kind: "assistant", text: "ECHO: 2" })
@@ -49,6 +95,7 @@ describe("transcriptEvents", () => {
       arguments: '{"cmd":"echo step"}',
       at: Date.parse("2026-11-13T23:59:18.668Z"),
       callId: "call_20",
+      id: "fc_20",
       kind: "tool-call",
       name: "exec_command",
     })
@@ -99,23 +146,867 @@ describe("transcriptEvents", () => {
     expect(transcriptEvents(JSON.stringify({ payload: {}, type: "world_state" }))).toEqual([])
     expect(transcriptEvents(JSON.stringify({ type: "event_msg" }))).toEqual([])
   })
+
+  // Every process that reads the rollout, live, after a restart or for a history page, gives the
+  // line the same time, so its row takes the place just after the row before it in each.
+  test("a line with no timestamp of its own is read at the epoch, never at the reader's clock", () => {
+    const line = JSON.stringify({
+      payload: { reason: "interrupted", turn_id: "t1", type: "turn_aborted" },
+      type: "event_msg",
+    })
+    expect(transcriptEvents(line)).toEqual([{ at: 0, kind: "turn-ended", turnId: "t1" }])
+  })
+
+  // The reader runs in the session's Envoy server over each line of the rollout, live and again
+  // at each replay, so it reads a line in time that grows with the line's length and no faster.
+  // Each line below is a context item or a person's message of Codex's shape that holds what
+  // would make a pattern try many readings of it.
+  const contextLine = (
+    role: "developer" | "user",
+    words: string,
+    kinds?: readonly string[],
+  ): string =>
+    JSON.stringify({
+      payload: {
+        content: [{ text: words, type: "input_text" }],
+        id: "long",
+        ...(kinds === undefined
+          ? {}
+          : { internal_chat_message_metadata_passthrough: { content_item_kinds: kinds } }),
+        role,
+        type: "message",
+      },
+      timestamp: "2026-11-14T00:00:00.000Z",
+      type: "response_item",
+    })
+  const at = Date.parse("2026-11-14T00:00:00.000Z")
+
+  test("a hook prompt of 1,000,040 characters whose run id never closes is read within 1,000 ms", () => {
+    const words = `<hook_prompt hook_run_id="${"a".repeat(1_000_000)}</hook_prompt>`
+    expect(words).toHaveLength(1_000_040)
+    const line = contextLine("user", words)
+    const started = performance.now()
+    const events = transcriptEvents(line)
+    const took = performance.now() - started
+
+    expect(events).toEqual([])
+    expect(took).toBeLessThan(1_000)
+  })
+
+  test("an environment item of 1,020,043 characters that opens 60,000 workspace roots and closes none is read within 1,000 ms", () => {
+    const words = `<environment_context>${"<workspace_roots>".repeat(60_000)}</environment_context>`
+    expect(words).toHaveLength(1_020_043)
+    const line = contextLine("user", words)
+    const started = performance.now()
+    const events = transcriptEvents(line)
+    const took = performance.now() - started
+
+    expect(events).toEqual([
+      { at, content: words, id: "long", kind: "event", origin: "Codex environment" },
+    ])
+    expect(took).toBeLessThan(1_000)
+  })
+
+  test("an internal context item of 1,000,063 characters whose source runs 1,000,000 characters is read within 1,000 ms", () => {
+    const words = `<codex_internal_context source="${"a".repeat(1_000_000)}">goal</codex_internal_context>`
+    expect(words).toHaveLength(1_000_063)
+    const line = contextLine("user", words)
+    const started = performance.now()
+    const events = transcriptEvents(line)
+    const took = performance.now() - started
+
+    expect(events).toEqual([
+      { at, content: words, id: "long", kind: "event", origin: "Codex context" },
+    ])
+    expect(took).toBeLessThan(1_000)
+  })
+
+  test("an external context item of 1,000,010 characters whose name never closes is read within 1,000 ms", () => {
+    const words = `<external_${"a".repeat(1_000_000)}`
+    expect(words).toHaveLength(1_000_010)
+    const line = contextLine("user", words)
+    const started = performance.now()
+    const events = transcriptEvents(line)
+    const took = performance.now() - started
+
+    expect(events).toEqual([])
+    expect(took).toBeLessThan(1_000)
+  })
+
+  test("an external context item of 1,000,031 characters is read within 1,000 ms", () => {
+    const words = `<external_tool>${"a".repeat(1_000_000)}</external_tool>`
+    expect(words).toHaveLength(1_000_031)
+    const line = contextLine("user", words)
+    const started = performance.now()
+    const events = transcriptEvents(line)
+    const took = performance.now() - started
+
+    expect(events).toEqual([
+      { at, content: words, id: "long", kind: "event", origin: "Codex context" },
+    ])
+    expect(took).toBeLessThan(1_000)
+  })
+
+  // A UserMessage's words are looked up once, by their digest, in what the session's inbox kept
+  // of what `codex queue` was handed. The inbox kept these words as a text `fitArgument` cut, so
+  // the reader looks for the line naming the file that holds all of it, which they never end with.
+  test("a person's message of 1,000,005 characters that opens 10,000 spill lines and ends none is read within 1,000 ms", () => {
+    const opened = spilledEnding(1, "a".repeat(45)).slice(0, -".]".length)
+    const words = `hello${opened.repeat(10_000)}`
+    expect(words).toHaveLength(1_000_005)
+    const line = JSON.stringify({
+      payload: {
+        item: {
+          client_id: queueClientId(QUEUED_AT + 40),
+          content: [{ text: words, type: "text" }],
+          id: "long",
+          type: "UserMessage",
+        },
+        type: "item_completed",
+      },
+      timestamp: "2026-11-14T00:00:00.000Z",
+      type: "event_msg",
+    })
+    const inbox = join(directory, "long-cut")
+    recordQueued(
+      inbox,
+      words,
+      { content: "the whole message", dispatchMessageId: "long-send" },
+      QUEUED_AT,
+    )
+    const read = transcriptReader(inboxDeliveries(inbox))
+    const started = performance.now()
+    const events = read(line)
+    const took = performance.now() - started
+
+    expect(events).toEqual([
+      {
+        at,
+        attachments: [],
+        dispatchMessageId: "long-send",
+        id: "long",
+        kind: "user",
+        text: words,
+        texts: [words],
+      },
+    ])
+    expect(took).toBeLessThan(1_000)
+  })
+
+  test("a permissions item of 1,000,079 characters whose list of 200,000 writable roots never ends is read within 1,000 ms", () => {
+    const words = `<permissions instructions>\n The writable roots are ${"`a`, ".repeat(200_000)}\n</permissions instructions>`
+    expect(words).toHaveLength(1_000_079)
+    const line = contextLine("developer", words, ["permissions.instructions"])
+    const started = performance.now()
+    const events = transcriptEvents(line)
+    const took = performance.now() - started
+
+    expect(events).toEqual([
+      { at, content: words, id: "long", kind: "event", origin: "Codex instructions" },
+    ])
+    expect(took).toBeLessThan(1_000)
+  })
+
+  // A sentence of writable roots can open inside a root of an earlier one whose list never ends:
+  // the first sentence whose list ends is the one whose roots the item names.
+  test("a sentence of writable roots that opens inside a root of an earlier one names its own roots", () => {
+    const words =
+      "<permissions instructions>\n The writable roots are `x`, ` The writable roots are `y`.\n</permissions instructions>"
+    const line = contextLine("developer", words, ["permissions.instructions"])
+
+    expect(transcriptEvents(line)).toEqual([
+      { at, content: words, id: "long", kind: "event", origin: "Codex instructions", paths: ["y"] },
+    ])
+  })
+
+  // A hook prompt's open tag, an internal context item's and an external context item's are read
+  // forward once, as Codex's own matchers in core/src/context/contextual_user_message.rs
+  // (0.154.0) read them.
+  test.each([
+    ["a hook prompt", '<hook_prompt hook_run_id="hook-1">Retry</hook_prompt>', "Codex hook prompt"],
+    [
+      "a hook prompt whose tag and run id hold other whitespace",
+      '<hook_prompt\n\thook_run_id=" hook 1 "></hook_prompt>',
+      "Codex hook prompt",
+    ],
+    [
+      "a hook prompt whose run id is only whitespace",
+      '<hook_prompt hook_run_id=" \u00a0 ">Retry</hook_prompt>',
+      undefined,
+    ],
+    ["a hook prompt with no run id", '<hook_prompt hook_run_id="">Retry</hook_prompt>', undefined],
+    [
+      "a hook prompt with no whitespace before its run id",
+      '<hook_prompthook_run_id="hook-1">Retry</hook_prompt>',
+      undefined,
+    ],
+    [
+      "a hook prompt whose open tag goes on after its run id",
+      '<hook_prompt hook_run_id="hook-1" >Retry</hook_prompt>',
+      undefined,
+    ],
+    [
+      "a hook prompt with words after its close tag",
+      '<hook_prompt hook_run_id="hook-1">Retry</hook_prompt> and more',
+      undefined,
+    ],
+    [
+      "an internal context item whose source holds a digit and `_`",
+      '<codex_internal_context source="goal_2">goal</codex_internal_context>',
+      "Codex context",
+    ],
+    [
+      "an empty internal context item",
+      '<codex_internal_context source="goal"></codex_internal_context>',
+      "Codex context",
+    ],
+    [
+      "an internal context item whose source holds a capital",
+      '<codex_internal_context source="Goal">goal</codex_internal_context>',
+      undefined,
+    ],
+    [
+      "an internal context item whose source starts with a digit",
+      '<codex_internal_context source="2goal">goal</codex_internal_context>',
+      undefined,
+    ],
+    [
+      "an internal context item with no source",
+      '<codex_internal_context source="">goal</codex_internal_context>',
+      undefined,
+    ],
+    [
+      "an internal context item whose source holds `-`",
+      '<codex_internal_context source="goal-2">goal</codex_internal_context>',
+      undefined,
+    ],
+    ["an external context item", "<external_tool>output</external_tool>", "Codex context"],
+    [
+      "an external context item whose name holds a line break",
+      "<external_a\nb>output</external_a\nb>",
+      "Codex context",
+    ],
+    [
+      "an external context item with an empty name",
+      "<external_>output</external_>",
+      "Codex context",
+    ],
+    ["an external context open tag of no name with no close tag", "<external_>", undefined],
+    [
+      "an external context item whose close tag names another item",
+      "<external_tool>output</external_other>",
+      undefined,
+    ],
+  ] as const)("%s is read as Codex's own matchers read it", (_label, words, origin) => {
+    expect(transcriptEvents(contextLine("user", words))).toEqual(
+      origin === undefined ? [] : [{ at, content: words, id: "long", kind: "event", origin }],
+    )
+  })
+
+  // A person's words can hold every line the hook writes between two messages: the context is
+  // read by its digest against what the inbox kept, and never cut at those lines.
+  const longWords = `hello${"\n\nenvoy:\n x\n\nA person wrote to you from Dispatch (message typed):\n".repeat(20_000)}`
+
+  test("a person's message of 1,320,005 characters a hook delivered, holding 20,000 card and item lines, is one row read within 1,000 ms", async () => {
+    expect(longWords).toHaveLength(1_320_005)
+    const inbox = join(directory, "long-hook")
+    const line = contextLine(
+      "developer",
+      await hookContext(inbox, [{ content: longWords, dispatchMessageId: "m1" }]),
+      ["hooks.additional_context"],
+    )
+    const read = transcriptReader(inboxDeliveries(inbox))
+    const started = performance.now()
+    const events = read(line)
+    const took = performance.now() - started
+
+    expect(events).toEqual([
+      { at, dispatchMessageId: "m1", id: "long:0", kind: "user", text: longWords },
+    ])
+    expect(took).toBeLessThan(1_000)
+  })
+
+  test("a hook context of 1,320,142 characters the session's inbox kept no record of is one row of the hook's, read within 1,000 ms", () => {
+    const context = inboxContext([{ content: longWords, dispatchMessageId: "m1" }])
+    expect(context).toHaveLength(1_320_142)
+    const line = contextLine("developer", context, ["hooks.additional_context"])
+    const read = transcriptReader(inboxDeliveries(join(directory, "no-deliveries")))
+    const started = performance.now()
+    const events = read(line)
+    const took = performance.now() - started
+
+    expect(events).toEqual([
+      { at, content: context, id: "long", kind: "event", origin: "Codex hook" },
+    ])
+    expect(took).toBeLessThan(1_000)
+  })
 })
 
+/** The text of the hook context that took `items` out of the inbox `directory`, as the
+ *  `PostToolUse` hook takes them (`takeInbox`), which keeps what the context delivered. */
+async function hookContext(directory: string, items: readonly CodexInboxItem[]): Promise<string> {
+  for (const item of items) await putInbox(directory, item)
+  return inboxContext((await takeInbox(directory, "hook")).map(({ item }) => item))
+}
+
+/** When the plugin started handing `codex queue` a message in the tests that queue one. */
+const QUEUED_AT = 1_794_614_400_000
+
+/** A version-7 client id made at `ms`, as `codex queue` makes the one of a message it queues. */
+function queueClientId(ms: number): string {
+  const time = ms.toString(16).padStart(12, "0")
+  return `${time.slice(0, 8)}-${time.slice(8)}-7d5e-9a41-6c0e3b2f8a17`
+}
+
+/** A completed UserMessage of `words` with the client id `clientId`, where it has one. */
+function userMessageLine(id: string, words: string, clientId?: string): string {
+  return JSON.stringify({
+    payload: {
+      item: {
+        ...(clientId === undefined ? {} : { client_id: clientId }),
+        content: [{ text: words, text_elements: [], type: "text" }],
+        id,
+        type: "UserMessage",
+      },
+      type: "item_completed",
+    },
+    timestamp: "2026-11-14T00:00:00.000Z",
+    type: "event_msg",
+  })
+}
+
+describe("the sender of a row this plugin delivered", () => {
+  const inboxes = temporaryDirectories("codex-transcript-inbox")
+  const at = Date.parse("2026-11-14T00:00:00.000Z")
+  const hookLine = (words: string): string =>
+    JSON.stringify({
+      payload: {
+        content: [{ text: words, type: "input_text" }],
+        id: "hook",
+        internal_chat_message_metadata_passthrough: {
+          content_item_kinds: ["hooks.additional_context"],
+        },
+        role: "developer",
+        type: "message",
+      },
+      timestamp: "2026-11-14T00:00:00.000Z",
+      type: "response_item",
+    })
+
+  // The person's words hold a line of the shape the hook writes before a Dispatch message, with
+  // an id they typed: the inbox kept the one message it delivered, so the row holds all of their
+  // words and the tag of that message.
+  test("a person's message that holds a typed Dispatch item line is one row, with all of its words and the tag the inbox delivered it under", async () => {
+    const inbox = inboxes()
+    const words =
+      "My own question.\n\nA person wrote to you from Dispatch (message 0000-typed-by-me):\nThis line is mine too."
+    const context = await hookContext(inbox, [{ content: words, dispatchMessageId: "real-id-1" }])
+
+    expect(transcriptReader(inboxDeliveries(inbox))(hookLine(context))).toEqual([
+      { at, dispatchMessageId: "real-id-1", id: "hook:0", kind: "user", text: words },
+    ])
+    // Read with no record of the delivery, the context is the hook's words, cut nowhere.
+    expect(transcriptReader(inboxDeliveries(inboxes()))(hookLine(context))).toEqual([
+      { at, content: context, id: "hook", kind: "event", origin: "Codex hook" },
+    ])
+  })
+
+  test("a Send codex queue was handed keeps its Dispatch tag live and after a restart, and the same words typed at the terminal stay untagged", () => {
+    const inbox = inboxes()
+    recordQueued(
+      inbox,
+      "Ship it.",
+      { content: "Ship it.", dispatchMessageId: "send-1", eventId: "event-1" },
+      QUEUED_AT,
+    )
+    const lines = [
+      userMessageLine("queued", "Ship it.", queueClientId(QUEUED_AT + 40)),
+      userMessageLine("typed", "Ship it.", "8b73ada1-99dd-4315-9f41-a8da79cae2a5"),
+    ]
+    const rows = (read: (raw: string) => CodexTranscriptEvent[]): unknown[] =>
+      lines
+        .flatMap((line) => read(line))
+        .map((event) => [
+          event.kind === "user" ? event.id : event.kind,
+          event.kind === "user" ? event.dispatchMessageId : undefined,
+        ])
+    const live = rows(transcriptReader(inboxDeliveries(inbox)))
+    expect(live).toEqual([
+      ["queued", "send-1"],
+      ["typed", undefined],
+    ])
+    expect(rows(transcriptReader(inboxDeliveries(inbox)))).toEqual(live)
+  })
+
+  // A Dispatch message that arrives as a card - a person's Send whose attempt is spent, another
+  // session's message, an issue's - names the message in the card's delivery, never in its words:
+  // it is the message's row, tagged with it, its body the card's words and its sender the author
+  // the card recorded at delivery, wherever the card came in.
+  const sendCard =
+    "envoy:\n  from: dispatch\n  dispatch:\n    type: message.created\n    actor:\n      kind: user\n      id: alice\n    payload:\n      body: Ship it."
+  const sendTake = { messageId: "send-1", sessionId: "session-1" }
+  const sendAsCard: CodexInboxItem = {
+    cardDispatchMessageId: "send-1",
+    content: sendCard,
+    eventId: "event-1",
+    take: sendTake,
+  }
+
+  test("a Send codex queue was handed as a card is its tagged row, in its words, under its author, with its take", () => {
+    const inbox = inboxes()
+    recordQueued(inbox, sendCard, sendAsCard, QUEUED_AT)
+    const line = userMessageLine("queued", sendCard, queueClientId(QUEUED_AT + 40))
+
+    expect(transcriptReader(inboxDeliveries(inbox))(line)).toEqual([
+      {
+        at,
+        attachments: [],
+        card: { notes: [], sender: "alice" },
+        dispatchMessageId: "send-1",
+        id: "queued",
+        kind: "user",
+        take: sendTake,
+        text: "Ship it.",
+        texts: [sendCard],
+      },
+    ])
+  })
+
+  // The hook records its own take once its context reached Codex, so the row carries none.
+  test("a Send the hook delivered as a card is its tagged row, in its words, under its author", async () => {
+    const inbox = inboxes()
+    const context = await hookContext(inbox, [sendAsCard])
+
+    expect(transcriptReader(inboxDeliveries(inbox))(hookLine(context))).toEqual([
+      {
+        at,
+        card: { notes: [], sender: "alice" },
+        dispatchMessageId: "send-1",
+        id: "hook:0",
+        kind: "user",
+        text: "Ship it.",
+      },
+    ])
+  })
+
+  // Another session's message on an issue, and one the session could not read whole: each is its
+  // message's tagged row, the author and issue its sender, the cut words its body and the note
+  // that says so a part of its own.
+  test.each([
+    [
+      "another session's message on an issue",
+      "envoy:\n  from: architect\n  dispatch:\n    owner: CORE-1\n    type: message.created\n    actor:\n      kind: session\n      id: architect\n      origin:\n        session_title: Architect\n    payload:\n      body: Ship it.",
+      { notes: [], sender: "Architect · CORE-1" },
+    ],
+    [
+      "an issue's message",
+      "envoy:\n  from: dispatch\n  dispatch:\n    owner: CORE-1\n    type: message.created\n    actor:\n      kind: system\n      id: legion\n    payload:\n      body: Ship it.",
+      { notes: [], sender: "legion · CORE-1" },
+    ],
+    [
+      "a person's Send whose body was cut",
+      "envoy:\n  from: dispatch\n  dispatch:\n    type: message.created\n    actor:\n      kind: user\n      id: alice\n    payload:\n      body: Ship it.\n  body_note: the body is its first part only",
+      { notes: ["body_note: the body is its first part only"], sender: "alice" },
+    ],
+  ] as const)("a card of %s the hook delivered is its tagged row", async (_, content, card) => {
+    const inbox = inboxes()
+    const context = await hookContext(inbox, [{ ...sendAsCard, content }])
+
+    expect(transcriptReader(inboxDeliveries(inbox))(hookLine(context))).toEqual([
+      { at, card, dispatchMessageId: "send-1", id: "hook:0", kind: "user", text: "Ship it." },
+    ])
+  })
+
+  // A card's row hands the publisher the message it delivers whole, never laid out as text blocks
+  // for the publisher to read back by position (`HostMessage.delivered`).
+  test("a card's row carries its delivered message whole", () => {
+    const row = codexRow(
+      {
+        at: 10,
+        card: { notes: ["body_note: edited 2026-09-30T01:00:00Z"], sender: "alice" },
+        dispatchMessageId: "send-1",
+        id: "carded",
+        kind: "user",
+        text: "Ship it.",
+      },
+      10,
+      { model: undefined, paths: [] },
+    )
+
+    expect(row).toEqual({
+      dispatchMessageId: "send-1",
+      message: {
+        content: [],
+        delivered: {
+          body: "Ship it.",
+          notes: ["body_note: edited 2026-09-30T01:00:00Z"],
+          sender: "alice",
+        },
+        role: "user",
+        streamId: "carded",
+        timestamp: 10,
+      },
+    })
+  })
+
+  // The row Codex's card becomes is the frame Oh My Pi's and Claude Code's cards become: the
+  // heading that names the sender, the body, then each note, tagged and naming the sender. A
+  // person's own Dispatch message stays one part under no sender.
+  test("a card's row publishes the tagged heading-plus-body frame, and a person's own message one part", () => {
+    const frames: AgentStreamFrame[] = []
+    const publisher = new AgentStreamPublisher({
+      now: () => 1_000,
+      publish: (_subject, payload) => void frames.push(JSON.parse(payload) as AgentStreamFrame),
+    })
+    publisher.noteViewer()
+    const context = { model: undefined, paths: [] }
+    for (const event of [
+      {
+        at: 10,
+        card: { notes: ["body_note: the body is its first part only"], sender: "alice" },
+        dispatchMessageId: "send-1",
+        id: "carded",
+        kind: "user",
+        text: "Ship it.",
+      },
+      { at: 20, dispatchMessageId: "send-2", id: "typed", kind: "user", text: "Ship it." },
+    ] as const) {
+      const row = codexRow(event, event.at, context)
+      publisher.record("agentstream.s.frames", row.message, false, row.dispatchMessageId)
+    }
+
+    expect(frames.flatMap((frame) => (frame.kind === "message" ? [frame.message] : []))).toEqual([
+      {
+        at: 10,
+        dispatchMessageId: "send-1",
+        id: "carded",
+        parts: [
+          { text: "Envoy message from alice:", type: "text" },
+          { text: "Ship it.", type: "text" },
+          { text: "body_note: the body is its first part only", type: "text" },
+        ],
+        role: "user",
+        sender: "alice",
+        streaming: false,
+      },
+      {
+        at: 20,
+        dispatchMessageId: "send-2",
+        id: "typed",
+        parts: [{ text: "Ship it.", type: "text" }],
+        role: "user",
+        streaming: false,
+      },
+    ])
+  })
+
+  // `codex queue`'s return says only that Codex stored the message: the row Codex wrote for that
+  // run is where the session took it, so the row carries the take its delivery was kept with.
+  test.each([
+    [
+      "a person's Dispatch message",
+      { content: "Ship it.", dispatchMessageId: "send-1", take: sendTake },
+      {
+        at,
+        attachments: [],
+        dispatchMessageId: "send-1",
+        id: "queued",
+        kind: "user",
+        take: sendTake,
+        text: "Ship it.",
+        texts: ["Ship it."],
+      },
+    ],
+    [
+      "an issue's card",
+      { content: sendCard, eventId: "event-1", take: sendTake },
+      {
+        at,
+        card: true,
+        content: sendCard,
+        id: "queued",
+        kind: "event",
+        origin: "Envoy message from dispatch",
+        take: sendTake,
+      },
+    ],
+    [
+      "a tagged card that delivers no Dispatch message's words",
+      {
+        cardDispatchMessageId: "send-1",
+        content: "envoy:\n  from: alice\n  message: hi",
+        take: sendTake,
+      },
+      {
+        at,
+        card: true,
+        content: "hi",
+        id: "queued",
+        kind: "event",
+        origin: "Envoy message from alice",
+        take: sendTake,
+      },
+    ],
+  ] as const)("%s codex queue was handed carries its take on its row", (_label, item, row) => {
+    const inbox = inboxes()
+    recordQueued(inbox, item.content, item, QUEUED_AT)
+    const line = userMessageLine("queued", item.content, queueClientId(QUEUED_AT + 40))
+
+    expect(transcriptReader(inboxDeliveries(inbox))(line)).toEqual([row])
+  })
+
+  // A card past what `codex queue` takes as one argument goes to it as its start and the line
+  // naming the file that holds all of it (`fitArgument`). The inbox's record of that very text
+  // names the file, and where the file still holds the whole card the row is read from it: the
+  // card's body is then the stored body, which the page can match, and the edit's mark is a note.
+  // Where the file is gone the row is the start Codex got and the spill line, with its path hidden.
+  describe("a card codex queue was handed past its bound", () => {
+    const body = `${"word ".repeat(20_000)}end`
+    const longCard = `envoy:\n  from: dispatch\n  dispatch:\n    type: message.created\n    actor:\n      kind: user\n      id: alice\n    payload:\n      body: ${body}\n  body_note: edited 2026-09-30T01:00:00Z`
+    const queue = () => {
+      const inbox = inboxes()
+      const argument = fitArgument(longCard, join(inbox, "long-messages"))
+      const item: CodexInboxItem = { ...sendAsCard, content: longCard }
+      recordQueued(inbox, argument, item, QUEUED_AT)
+      return { argument, inbox }
+    }
+
+    test("is its tagged row in the stored body, read whole from the spill file", () => {
+      const { argument, inbox } = queue()
+      expect(argument.length).toBeLessThan(longCard.length)
+      const line = userMessageLine("queued", argument, queueClientId(QUEUED_AT + 40))
+
+      expect(transcriptReader(inboxDeliveries(inbox))(line)).toEqual([
+        {
+          at,
+          attachments: [],
+          card: { notes: ["body_note: edited 2026-09-30T01:00:00Z"], sender: "alice" },
+          dispatchMessageId: "send-1",
+          id: "queued",
+          kind: "user",
+          take: sendTake,
+          text: body,
+          texts: [argument],
+        },
+      ])
+    })
+
+    test("whose spill file is gone is the start Codex got and the spill line, its path hidden", () => {
+      const { argument, inbox } = queue()
+      rmSync(join(inbox, "long-messages"), { recursive: true })
+      const line = userMessageLine("queued", argument, queueClientId(QUEUED_AT + 40))
+
+      const [row] = transcriptReader(inboxDeliveries(inbox))(line)
+      expect(row?.kind).toBe("user")
+      const text = row?.kind === "user" ? row.text : ""
+      expect(text.startsWith("word word")).toBe(true)
+      expect(text.endsWith(spilledEnding(Buffer.byteLength(longCard), "[local path]"))).toBe(true)
+    })
+  })
+
+  // A whole realtime delegation block names no sender: Codex submits its own with no client id,
+  // and an app-server client, such as `codex exec`, submits its input with none too. Only a client
+  // id, which a person's message typed at the terminal or handed to `codex queue` carries, or a
+  // delivery this plugin recorded names one.
+  const delegation =
+    "<realtime_delegation>\n  <input>Answer it.</input>\n  <transcript_delta>user: What changed?</transcript_delta>\n</realtime_delegation>"
+  const unrecorded = "sender not recorded: a realtime delegation or an app-server input"
+  const sessionMeta = (source: string): string =>
+    JSON.stringify({ payload: { cwd: "/w", source }, type: "session_meta" })
+  test.each([
+    ["of no recorded sender in an interactive session", "cli", undefined, unrecorded],
+    ["a person's, typed at the terminal", "cli", "8b73ada1-99dd-4315-9f41-a8da79cae2a5", undefined],
+    ["a person's, handed to codex queue", "vscode", queueClientId(QUEUED_AT), undefined],
+    ["of no recorded sender in a session codex exec started", "exec", undefined, unrecorded],
+    ["of no recorded sender where no session_meta was read", undefined, undefined, unrecorded],
+  ] as const)("a whole realtime delegation block is %s", (_label, source, clientId, origin) => {
+    const read = transcriptReader(inboxDeliveries(inboxes()))
+    if (source !== undefined) read(sessionMeta(source))
+    const events = read(userMessageLine("delegation", delegation, clientId))
+    expect(events).toEqual([
+      origin === undefined
+        ? {
+            at,
+            attachments: [],
+            id: "delegation",
+            kind: "user",
+            text: delegation,
+            texts: [delegation],
+          }
+        : { at, content: delegation, id: "delegation", kind: "event", origin },
+    ])
+  })
+
+  // Neither the session's source, nor a block's place in its turn, nor the lines before it, such
+  // as `thread_settings_applied` directly before `task_started`, name a sender: each whole block
+  // with no client id and no delivery, first or later, has none recorded, and a prompt with no
+  // client id in any other words is the person's.
+  test.each([
+    ["an interactive session", "cli"],
+    ["a session codex exec started", "exec"],
+    ["a rollout whose session_meta was not read", undefined],
+  ] as const)(
+    "in %s, every whole realtime delegation block with no client id has no recorded sender, and any other prompt is the person's",
+    (_label, source) => {
+      const eventLine = (payload: object): string =>
+        JSON.stringify({ payload, timestamp: "2026-11-14T00:00:00.000Z", type: "event_msg" })
+      const unrecordedRow = (id: string): CodexTranscriptEvent => ({
+        at,
+        content: delegation,
+        id,
+        kind: "event",
+        origin: unrecorded,
+      })
+      const read = transcriptReader(inboxDeliveries(inboxes()))
+      const events = [
+        ...(source === undefined ? [] : [sessionMeta(source)]),
+        eventLine({ turn_id: "turn-1", type: "task_started" }),
+        userMessageLine("first", delegation),
+        userMessageLine("prompt", "Check the build."),
+        userMessageLine("later", delegation),
+        eventLine({ turn_id: "turn-1", type: "task_complete" }),
+        eventLine({
+          thread_settings: { approval_policy: "never", cwd: "/w" },
+          type: "thread_settings_applied",
+        }),
+        eventLine({ turn_id: "turn-2", type: "task_started" }),
+        userMessageLine("next-turn", delegation),
+      ].flatMap((line) => read(line))
+      expect(events).toEqual([
+        ...(source === undefined ? [] : [{ kind: "paths" as const, values: ["/w"] }]),
+        { at, kind: "turn-started", turnId: "turn-1" },
+        unrecordedRow("first"),
+        {
+          at,
+          attachments: [],
+          id: "prompt",
+          kind: "user",
+          text: "Check the build.",
+          texts: ["Check the build."],
+        },
+        unrecordedRow("later"),
+        { at, kind: "turn-ended", turnId: "turn-1" },
+        { at, kind: "turn-started", turnId: "turn-2" },
+        unrecordedRow("next-turn"),
+      ])
+    },
+  )
+
+  test.each([
+    "Check the build.",
+    "<realtime_delegation>\n  <input>Answer it.</input>",
+    `Here is a block:\n${delegation}`,
+    `${delegation}\nThese are my words too.`,
+  ])("a no-id message that is not one whole delegation block stays the person's: %s", (words) => {
+    const read = transcriptReader(inboxDeliveries(inboxes()))
+    read(sessionMeta("exec"))
+    expect(read(userMessageLine("prompt", words))).toEqual([
+      { at, attachments: [], id: "prompt", kind: "user", text: words, texts: [words] },
+    ])
+  })
+
+  // The same words with a delivery this plugin recorded keep the sender the delivery names, in a
+  // session `codex exec` started too.
+  test.each([
+    [
+      "a person's Dispatch message, with its tag",
+      { content: delegation, dispatchMessageId: "send-1", eventId: "event-1" },
+      {
+        at,
+        attachments: [],
+        dispatchMessageId: "send-1",
+        id: "queued",
+        kind: "user",
+        text: delegation,
+        texts: [delegation],
+      },
+    ],
+    [
+      "an Envoy message",
+      { content: delegation, eventId: "event-1" },
+      {
+        at,
+        card: true,
+        content: delegation,
+        id: "queued",
+        kind: "event",
+        origin: "Envoy message",
+      },
+    ],
+  ] as const)(
+    "a whole realtime delegation block codex queue was handed as %s keeps that sender",
+    (_label, item, row) => {
+      const inbox = inboxes()
+      recordQueued(inbox, delegation, item, QUEUED_AT)
+      const read = transcriptReader(inboxDeliveries(inbox))
+      read(sessionMeta("exec"))
+      const line = userMessageLine("queued", delegation, queueClientId(QUEUED_AT + 40))
+      expect(read(line)).toEqual([row])
+    },
+  )
+})
+
+// The follower polls on a `setInterval` that the fake clock holds, so each poll runs when a row
+// moves the clock; the reads a poll starts, and the change notifications, run on real turns of the
+// event loop.
 describe("followTranscript", () => {
+  afterEach(() => {
+    jest.useRealTimers()
+  })
+
   test("waits for the file, reads it from the start, then each whole line appended", async () => {
     const path = join(directory, "rollout.jsonl")
     const lines: string[] = []
+    jest.useFakeTimers()
     const follower = followTranscript(path, (line) => lines.push(line), { pollMs: 20 })
     try {
-      await Bun.sleep(60)
+      // Three polls find no file to read.
+      jest.advanceTimersByTime(60)
+      await turn()
       expect(lines).toEqual([])
       writeFileSync(path, '{"a":1}\n{"b":')
+      // A read asked for while a poll's pass still finds no file is answered by a later pass, so
+      // the row moves the clock until a poll reads the file rather than asking for one read.
+      await turnsUntil("the first whole line", () => lines.length === 1, {
+        each: () => jest.advanceTimersByTime(20),
+      })
+      // The line still being written waits for its newline, however many polls pass. The follower
+      // reads one pass at a time, and a read asked for settles only after a pass that started after
+      // it, so once it settles the passes the three polls started have ended too.
+      jest.advanceTimersByTime(60)
       await follower.read()
-      await Bun.sleep(60)
       expect(lines).toEqual(['{"a":1}'])
       appendFileSync(path, '2}\n{"c":3}\n')
-      await Bun.sleep(100)
+      await turnsUntil("the appended whole lines", () => lines.length === 3, {
+        each: () => jest.advanceTimersByTime(20),
+      })
       expect(lines).toEqual(['{"a":1}', '{"b":2}', '{"c":3}'])
+    } finally {
+      follower.stop()
+      jest.useRealTimers()
+    }
+  })
+
+  test("gives each line's first byte and its bytes, whatever characters the lines before it hold", async () => {
+    const path = join(directory, "places.jsonl")
+    const written = ['{"a":"déjà vu"}', '{"b":"返信 — ✓"}', '{"c":3}']
+    writeFileSync(path, `${written[0]}\n${written[1]}\n{"c":`)
+    const read: { readonly line: string; readonly start: number; readonly body: string }[] = []
+    const follower = followTranscript(
+      path,
+      (line, at) => read.push({ body: new TextDecoder().decode(at.body), line, start: at.start }),
+      { pollMs: 20 },
+    )
+    try {
+      await until("the two whole lines", () => read.length === 2)
+      appendFileSync(path, "3}\n")
+      await until("the line written in two parts", () => read.length === 3)
+      expect(read.map(({ line }) => line)).toEqual(written)
+      const file = readFileSync(path)
+      for (const { body, line, start } of read) {
+        expect(body).toBe(line)
+        expect(file.subarray(start, start + Buffer.byteLength(line)).toString("utf8")).toBe(line)
+      }
     } finally {
       follower.stop()
     }
@@ -158,6 +1049,135 @@ describe("followTranscript", () => {
       expect(lines).toEqual(["first", "second", "third"])
     } finally {
       follower.stop()
+    }
+  })
+
+  test("keeps reading a transcript moved away from its path while its writer still appends to it", async () => {
+    const path = join(directory, "moved.jsonl")
+    writeFileSync(path, "first\n")
+    const writer = openSync(path, "a")
+    const lines: string[] = []
+    const follower = followTranscript(path, (line) => lines.push(line), { pollMs: 20 })
+    try {
+      await follower.read()
+      expect(lines).toEqual(["first"])
+      rmSync(path)
+      writeSync(writer, "second\n")
+      await settled("a read of the transcript after it left its path", follower.read())
+      expect(lines).toEqual(["first", "second"])
+    } finally {
+      follower.stop()
+      closeSync(writer)
+    }
+  })
+
+  // A copy of the rollout put back at its path, made before Codex wrote the start of its next
+  // line: the follower had read past the copy's end, inside that line.
+  test("reads a copy put back at its path on from after the last line it handed over", async () => {
+    const path = join(directory, "put-back.jsonl")
+    writeFileSync(path, "first\n")
+    const writer = openSync(path, "a")
+    const lines: string[] = []
+    const follower = followTranscript(path, (line) => lines.push(line), { pollMs: 20 })
+    try {
+      await follower.read()
+      rmSync(path)
+      writeSync(writer, "second\n")
+      await follower.read()
+      writeSync(writer, "thi")
+      await follower.read()
+      writeFileSync(path, "first\nsecond\n")
+      await follower.read()
+      appendFileSync(path, "third\n")
+      await follower.read()
+      expect(lines).toEqual(["first", "second", "third"])
+    } finally {
+      follower.stop()
+      closeSync(writer)
+    }
+  })
+
+  // Codex 0.172.0's rollout recorder reopens the path to append after a write fails, which makes
+  // a file of new lines alone where the rollout left. Its first line is as long as the last line
+  // handed over, and the file is longer than what was read before it.
+  test("reads whole a new file at its path that holds only new lines", async () => {
+    const path = join(directory, "reopened.jsonl")
+    writeFileSync(path, "first\n")
+    const writer = openSync(path, "a")
+    const lines: string[] = []
+    const follower = followTranscript(path, (line) => lines.push(line), { pollMs: 20 })
+    try {
+      await follower.read()
+      rmSync(path)
+      writeSync(writer, "second\n")
+      await follower.read()
+      const fresh = ["fresh!", "a new line longer than every byte read before it"]
+      writeFileSync(path, `${fresh.join("\n")}\n`)
+      await follower.read()
+      expect(lines).toEqual(["first", "second", ...fresh])
+    } finally {
+      follower.stop()
+      closeSync(writer)
+    }
+  })
+
+  // Codex writes its last lines to the file it holds before it opens a new one at the path.
+  test("reads what its file got before another file took its path, then the new file", async () => {
+    const path = join(directory, "drained.jsonl")
+    writeFileSync(path, "one\n")
+    const writer = openSync(path, "a")
+    const lines: string[] = []
+    const follower = followTranscript(path, (line) => lines.push(line), { pollMs: 20 })
+    try {
+      await follower.read()
+      rmSync(path)
+      writeSync(writer, "two\n")
+      writeFileSync(path, "three\n")
+      await follower.read()
+      expect(lines).toEqual(["one", "two", "three"])
+    } finally {
+      follower.stop()
+      closeSync(writer)
+    }
+  })
+
+  test("looks for the last line again in another file at its path after a read of it failed", async () => {
+    const path = join(directory, "failed-switch.jsonl")
+    writeFileSync(path, "first\n")
+    const writer = openSync(path, "a")
+    const lines: string[] = []
+    const warnings: string[] = []
+    const follower = followTranscript(path, (line) => lines.push(line), {
+      pollMs: 20,
+      warn: (text) => warnings.push(text),
+    })
+    const probe = await open(path, "r")
+    const handles = Object.getPrototypeOf(probe) as FileHandle
+    await probe.close()
+    const read = handles.read
+    let failNext = false
+    const reads = spyOn(handles, "read").mockImplementation(function (
+      this: FileHandle,
+      ...args: unknown[]
+    ) {
+      if (!failNext) return Reflect.apply(read, this, args)
+      failNext = false
+      return Promise.reject(new Error("the read failed"))
+    } as never)
+    try {
+      await follower.read()
+      rmSync(path)
+      writeSync(writer, "second\n")
+      await follower.read()
+      failNext = true
+      writeFileSync(path, "second\nthird\nfourth\n")
+      await settled("a read after the failed one", follower.read())
+      expect(warnings.some((warning) => warning.includes("the read failed"))).toBe(true)
+      expect(lines).toEqual(["first", "second", "third", "fourth"])
+    } finally {
+      reads.mockRestore()
+      follower.stop()
+      closeSync(writer)
     }
   })
 

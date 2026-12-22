@@ -1,4 +1,5 @@
 import {
+  SEARCH_BROADENED_NOTICE,
   SEARCH_DEGRADED_INDEXES_BUILDING,
   SEARCH_DEGRADED_MEANING_TIMEOUT,
 } from "@legion/contracts/dispatch-api-constants";
@@ -21,12 +22,11 @@ import { useNavigate } from "react-router-dom";
 
 import { projectsQuery, whoAmIQuery } from "../../api/queries";
 import type { Project, SearchResult } from "../../api/types";
-import { ControlRow } from "../../components/ControlRow";
+import { ControlRow, type FilterTriggerProps } from "../../components/ControlRow";
 import { MultiSelect } from "../../components/MultiSelect";
 import { QueryError } from "../../components/QueryError";
 import { SearchBox } from "../../components/SearchBox";
 import { useNestedPanels } from "../../components/useNestedPanels";
-import type { ViewPanelProps } from "../../components/ViewPanel";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import {
   badgeLow,
@@ -59,6 +59,7 @@ import { postDeletion } from "../refs/post-marks";
 import { ReferenceHostIs } from "../refs/reference-host";
 import { referenceTriggerProps } from "../refs/reference-trigger";
 import { type DispatchReferenceRoute, nodeRouteFromHref } from "../refs/routes";
+import { cutScope } from "../refs/task-comments";
 import { textSourceKind, textSourceOf } from "../refs/text-references";
 import { appKeymap, DIALOG_SCOPE, type KeymapAction, useKeymap } from "../shell/keymap";
 import { KeyHints } from "../shell/ShortcutHelp";
@@ -198,7 +199,10 @@ function ResultOption({
   // 24-word window and cuts a longer one to that window around the match, and the server
   // balances that cut before it reads it, so nothing here parses or marks anything. The
   // sentinels the server leaves in `snippet` itself come out for the literal text a preview
-  // falls back to where no tree reached it.
+  // falls back to where no tree reached it. The tree is a cut of the hit's text, which may have
+  // dropped the task around a `<!-- -->` or the words after it, so it is drawn with a cut's scope:
+  // the comments the server judged on the whole text to be the task form's
+  // (`snippet_tree_task_comments`), and none where it names none (`EMPTY_CUT`).
   const source = snippetSegments(result.snippet)
     .map((segment) => segment.text)
     .join("");
@@ -254,6 +258,7 @@ function ResultOption({
           markdown={source}
           source={record}
           surface="search-result"
+          taskComments={cutScope(result.snippet_tree_task_comments ?? [])}
           tree={result.snippet_tree}
           wholeText
         />
@@ -466,7 +471,7 @@ function useSearchNarrowing({
   filters: SearchBarFilters;
   onFilters: (filters: SearchBarFilters) => void;
   projects: UseQueryResult<Project[]>;
-}): ViewPanelProps {
+}): FilterTriggerProps {
   const projectList = projects.data ?? emptyProjects;
   const [open, setOpen] = useState(false);
   const filterList = useNestedPanels<FilterListName>(open);
@@ -485,7 +490,6 @@ function useSearchNarrowing({
     }
   };
   return {
-    label: "Filter",
     onOpenChange: (next) => {
       // Shutting the panel is leaving the author box as much as moving off it is: a press
       // outside takes the box away with the panel, before it could lose focus on its own. An
@@ -628,9 +632,9 @@ function PaletteDialog({
   const whoAmI = useQuery(whoAmIQuery());
   const [recents] = useState(() => readRecents(whoAmI.data?.login));
   // The rows this open offers, decided on its first render, while focus is still on whatever
-  // opened the bar, since `useDialog` moves it into the input after that commit. Read any
-  // later and a `when()` that asks what is focused would answer "the bar", withdrawing every
-  // row bound to the card, row or control the reader was actually on.
+  // opened the bar, since `useDialog` moves it into the input in the commit that render makes.
+  // Read any later and a `when()` that asks what is focused would answer "the bar", withdrawing
+  // every row bound to the card, row or control the reader was actually on.
   const [actions] = useState(() => appKeymap.actions());
   const dialog = useDialog<HTMLDivElement>({ initialFocusRef: inputRef, onClose, open: true });
   // Every global key is masked while any dialog is open; the palette keeps `$mod+k` as its own
@@ -677,8 +681,12 @@ function PaletteDialog({
   const results = search.data?.results ?? emptyResults;
   // What search made of the words, read from its own answer rather than parsed a second time
   // here, and whether meaning search ran at all. A Dispatch that predates either field answers
-  // neither, so the bar marks no operator and says nothing about meaning search.
-  const operators = searchOperators(search.data?.query?.operators);
+  // neither, so the bar marks no operator and says nothing about meaning search. An answer the
+  // search broadened (no item met the phrase, the -word or the OR as written, so it dropped those
+  // conditions) marks no form in use, since none held its hits back, and says so under the hits
+  // instead.
+  const broadened = search.data?.query?.broadened === true;
+  const operators = broadened ? [] : searchOperators(search.data?.query?.operators);
   const degraded = search.data?.degraded;
   const groups = groupResults(results);
   // An action whose label the query starts (every action, while the query is empty) is the one
@@ -1182,6 +1190,15 @@ function PaletteDialog({
                   so a hit that uses other words may be missing.
                 </>
               )}
+            </p>
+          ) : null}
+          {broadened ? (
+            <p
+              className={`shrink-0 px-3 pb-2 text-xs ${textMutedOnSurface}`}
+              data-testid="search-broadened"
+              role="status"
+            >
+              {SEARCH_BROADENED_NOTICE}
             </p>
           ) : null}
           {/* The palette is a keyboard surface and never said so: the keys that drive it sit

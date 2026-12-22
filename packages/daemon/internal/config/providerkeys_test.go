@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/testexec"
-	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
@@ -257,16 +256,6 @@ func TestProviderKeysMayNotNameAGhVariableEveryPaneSets(t *testing.T) {
 			}
 		})
 	}
-	t.Run("session REST budget under either runtime", func(t *testing.T) {
-		for _, body := range []string{minimalFile, kubernetesFile} {
-			name := ghconfig.SessionRESTBudgetVariable
-			_, err := LoadForValidation(writeConfigFile(t, body+"provider_keys:\n  "+name+": BUDGET_TESTS\n"), noEnv)
-			want := "provider_keys names " + name + ", which the daemon sets on every pane and pod from github_session_rest_budget, so a provider key may not use that name"
-			if err == nil || err.Error() != want {
-				t.Fatalf("LoadForValidation = %v, want %q", err, want)
-			}
-		}
-	})
 	cfg, err := LoadForValidation(writeConfigFile(t, minimalFile+"provider_keys:\n  GEMINI_API_KEY: GEMINI_API_KEY_TESTS\n"), noEnv)
 	if err != nil {
 		t.Fatalf("LoadForValidation with a provider key of another name: %v", err)
@@ -353,6 +342,63 @@ func TestMaterializeProviderKeysReadsAFileKey(t *testing.T) {
 	}
 	if calls := readStub(t, stubDir, "calls"); calls != "get AGENT_KEY --no-request\nget AGENT_KEY --value" {
 		t.Errorf("secrets was run as:\n%s\nwant only the secretsd key's two reads", calls)
+	}
+}
+
+// The secrets broker's airlock proxy reaches a pane's agent as a file, as a provider key does, and
+// never as a value on tmux's command line: a daemon started inside `agent-secrets NAME -- legion
+// start` holds the airlock's URL, the grant's password in it, in its proxy variables, and boot
+// writes each one that names the airlock (runtime.AirlockProxy) to the provider-env directory,
+// whose files every pane's shim exports into its agent's environment alone. It does so with no
+// provider key configured, and writes neither a proxy that names no airlock nor the airlock's URL
+// under a name that is no proxy variable. A provider key of a name the airlock proxy takes is
+// refused, naming the variable and never the value, and a boot whose environment holds no airlock
+// proxy and that configures no key removes the directory.
+func TestMaterializeProviderKeysHandsThePaneTheAirlockProxyAsAFile(t *testing.T) {
+	const grant = "airlock-grant-7d1e"
+	airlock := "http://agent-secrets:" + grant + "@127.0.0.1:47123"
+	environ := []string{"HTTPS_PROXY=" + airlock, "https_proxy=" + airlock, "HTTP_PROXY=http://someone:other@proxy.example:3128",
+		"ALL_PROXY=" + airlock, "PATH=/usr/bin"}
+	stateDir := filepath.Join(t.TempDir(), "state")
+	log := slog.New(slog.NewTextHandler(&strings.Builder{}, nil))
+	dir, err := MaterializeProviderKeys(nil, stateDir, environ, paneuser.Modes{}, log)
+	if err != nil || dir != ProviderEnvDir(stateDir) {
+		t.Fatalf("MaterializeProviderKeys with the airlock proxy and no key = %q, %v; want %s", dir, err, ProviderEnvDir(stateDir))
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+		path := filepath.Join(dir, entry.Name())
+		if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
+			t.Errorf("%s: %v, want a 0600 file", path, err)
+		}
+		if got, _ := os.ReadFile(path); string(got) != airlock {
+			t.Errorf("%s does not hold the airlock proxy's URL", path)
+		}
+	}
+	if want := []string{"HTTPS_PROXY", "https_proxy"}; !reflect.DeepEqual(names, want) {
+		t.Fatalf("the provider-env directory holds %q, want %q", names, want)
+	}
+
+	keyFile := filepath.Join(t.TempDir(), "proxy")
+	if err := os.WriteFile(keyFile, []byte("http://proxy.example:3128\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err = MaterializeProviderKeys([]ProviderKey{{Env: "HTTPS_PROXY", File: keyFile}}, stateDir, environ, paneuser.Modes{}, log)
+	if err == nil || !strings.Contains(err.Error(), "provider_keys.HTTPS_PROXY") || strings.Contains(err.Error(), grant) {
+		t.Fatalf("MaterializeProviderKeys with a provider key HTTPS_PROXY beside the airlock proxy = %v, want it refused naming the entry and not the grant", err)
+	}
+
+	none, err := MaterializeProviderKeys(nil, stateDir, []string{"PATH=/usr/bin"}, paneuser.Modes{}, log)
+	if err != nil || none != "" {
+		t.Fatalf("MaterializeProviderKeys with neither = %q, %v; want none", none, err)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("the provider-env directory is still there (stat: %v)", err)
 	}
 }
 

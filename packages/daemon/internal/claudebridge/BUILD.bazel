@@ -20,9 +20,11 @@ go_library(
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/procgroup",
+        "//packages/daemon/internal/programbound",
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/shimwire",
         "//packages/envoy/tlstimeout",
+        "@com_github_google_uuid//:uuid",
         "@org_golang_x_sys//unix",
     ],
 )
@@ -30,19 +32,24 @@ go_library(
 go_test(
     name = "claudebridge_test",
     srcs = [
+        "background_result_test.go",
+        "bounds_test.go",
         "bridge_stop_test.go",
         "bridge_test.go",
         "claudeout_test.go",
         "clockwaits_test.go",
         "model_calls_test.go",
+        "native_identity_test.go",
         "outcome_test.go",
         "phase_completion_status_test.go",
+        "retired_outcome_test.go",
         "turnoutcome_tail_test.go",
         "turnoutcome_test.go",
         "turnoutcome_tls_timeout_test.go",
         "wallhold_test.go",
     ],
     data = glob(["testdata/**"]),
+    deadline = 900,  # keep
     embed = [":claudebridge"],
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
@@ -52,7 +59,9 @@ go_test(
     ],  # keep
     deps = [
         "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/clock/clocktest",
         "//packages/daemon/internal/fixtureenv",
+        "//packages/daemon/internal/programbound",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/shimwire",

@@ -82,6 +82,23 @@ function listMessage(text: string | undefined): unknown {
   };
 }
 
+function updateMessage(text: string | undefined, notice?: string): unknown {
+  return {
+    role: "user",
+    content: [
+      { type: "text", text },
+      {
+        type: "text",
+        text:
+          notice === undefined
+            ? expect.stringContaining("other earlier items remain current")
+            : expect.stringContaining(notice),
+      },
+    ],
+    timestamp: 0,
+  };
+}
+
 let dispatchCount = 0;
 /** A read through `readSessionAnswers` at `now()`, with its snapshot, from a Dispatch of its own
  *  that gives `respond(session)` to every read, handed on by `carriedAnswers`. */
@@ -118,11 +135,7 @@ function readingDispatch(items: () => readonly SessionAnswer[], now: () => numbe
   }, now);
 }
 
-// The character cap leaves out the first item that does not fit, and every item older than it.
-// What a person wrote there still counts: a list goes after the last message, and the model reads
-// it with its line counting what was left out, rather than the list sent before as current. The
-// list sent before stays where it went, with its bytes.
-test("a new item longer than the character cap appends a list after the last message", async () => {
+test("a new item longer than the character cap appends an update counting only the new item", async () => {
   const older = writtenBefore(2, "m-older", "Ship it.");
   let items = [older];
   const read = readingDispatch(
@@ -136,7 +149,8 @@ test("a new item longer than the character cap appends a list after the last mes
     ask,
     placed,
   ]);
-  items = [writtenBefore(1, "m-longest", "w".repeat(9_000)), older];
+  const long = writtenBefore(1, "m-longest", "w".repeat(9_000));
+  items = [long, older];
   const turn = [skill, ask, readCall, readResult];
   expect(await withSessionAnswers([...turn], requestOf(read, noBranch, session))).toEqual([
     skill,
@@ -144,11 +158,11 @@ test("a new item longer than the character cap appends a list after the last mes
     placed,
     readCall,
     readResult,
-    listMessage(renderSessionAnswers(items, { now: NOW }).text),
+    updateMessage(renderSessionAnswers([long], { now: NOW }).text),
   ]);
 });
 
-test("an edit that makes a shown comment too long for the character cap appends a list after the last message", async () => {
+test("an edit fits the update when the unchanged item no longer takes up space", async () => {
   const newer = writtenBefore(1, "m-newer", "x".repeat(3_000));
   const shipIt = writtenBefore(2, "c-1", "Ship it.", COMMENT);
   let items = [newer, shipIt];
@@ -170,8 +184,9 @@ test("an edit that makes a shown comment too long for the character cap appends 
     text: `Do not ship. ${"y".repeat(5_500)}`,
   };
   items = [newer, edited];
-  const appended = listMessage(renderSessionAnswers(items, { now: NOW }).text);
-  expect(JSON.stringify(appended)).not.toContain("Do not ship.");
+  const appended = updateMessage(renderSessionAnswers([edited], { now: NOW }).text);
+  expect(JSON.stringify(appended)).toContain("Do not ship.");
+  expect(JSON.stringify(appended)).not.toContain(newer.text);
   const turn = [skill, ask, readCall, readResult];
   expect(await withSessionAnswers([...turn], requestOf(read, noBranch, session))).toEqual([
     skill,
@@ -183,10 +198,225 @@ test("an edit that makes a shown comment too long for the character cap appends 
   ]);
 });
 
-// A list the cap left with no item, only its header and its left-out line, shows nobody's words.
-// Each case below changes an item that list leaves out and retracts nothing, so only the words of
-// every item Dispatch sent, the left-out ones included, tell the two reads apart.
-test("a second item over the character cap appends a list after one the cap had already emptied", async () => {
+test.each([
+  { scenario: "an oversized edit", length: 9_000, newer: [] },
+  {
+    scenario: "newer items fill the update",
+    length: 3_000,
+    newer: [writtenBefore(1, "m-newer", "Check the docs. ".padEnd(6_000, "x"))],
+  },
+])("$scenario names the changed comment whose new words do not fit", async ({ length, newer }) => {
+  const original = {
+    ...writtenBefore(2, "c-1", "Ship it.", COMMENT),
+    ref: "dispatch://CORE-7/comment/c-1",
+  };
+  let items: SessionAnswer[] = [original];
+  const read = readingDispatch(
+    () => items,
+    () => NOW
+  );
+  const session = {};
+  const first = await withSessionAnswers([skill, ask], requestOf(read, noBranch, session));
+  expect(JSON.stringify(first?.at(-1))).toContain("Ship it.");
+  const edited = { ...original, text: "Do not ship.".padEnd(length, "y") };
+  items = [...newer, edited];
+  const turn = [skill, ask, readCall, readResult];
+  const next = await withSessionAnswers(turn, requestOf(read, noBranch, session));
+  expect(next?.slice(0, -1)).toEqual([skill, ask, first?.at(-1), readCall, readResult]);
+  const update = JSON.stringify(next?.at(-1));
+  expect(update).not.toContain("Do not ship.");
+  expect(update).not.toContain("Items no longer in the latest read");
+  expect(update).toContain("Items changed but not shown here: dispatch://CORE-7/comment/c-1");
+
+  const other = writtenBefore(0, "m-following", "Check the logs. ".padEnd(6_000, "z"));
+  items = [other, ...items];
+  const following = await withSessionAnswers(
+    [...turn, grepCall, grepResult],
+    requestOf(read, noBranch, session)
+  );
+  expect(JSON.stringify(following?.at(-1))).toContain(other.text);
+  expect(JSON.stringify(following?.at(-1))).not.toContain("dispatch://CORE-7/comment/c-1");
+});
+
+test("a cut read with a newer item reports only removals inside the returned range", async () => {
+  const oldest = writtenBefore(4, "m-cut", "Keep the older instructions.");
+  const boundary = writtenBefore(3, "m-boundary", "Keep these instructions too.");
+  const tied = writtenBefore(3, "m-before-boundary", "Keep the remaining instructions.");
+  const retracted = {
+    ...writtenBefore(2, "ask-retracted", "Withdraw this answer.", ANSWER),
+    ref: "dispatch://CORE-7/ask/ask-retracted",
+  };
+  const newer = writtenBefore(1, "m-new", "Check the docs.");
+  let items: SessionAnswer[] = [retracted, boundary, tied, oldest];
+  let total = 4;
+  const read = dispatchReading(
+    (session) =>
+      Response.json({
+        session_id: session,
+        since: new Date(NOW - 72 * 3_600_000).toISOString(),
+        total,
+        items,
+      }),
+    () => NOW
+  );
+  const session = {};
+  const first = await withSessionAnswers([skill, ask], requestOf(read, noBranch, session));
+  expect(JSON.stringify(first?.at(-1))).toContain(oldest.text);
+  expect(JSON.stringify(first?.at(-1))).toContain(tied.text);
+  items = [newer, boundary];
+  const turn = [skill, ask, readCall, readResult];
+  const next = await withSessionAnswers(turn, requestOf(read, noBranch, session));
+  const update = JSON.stringify(next?.at(-1));
+  expect(update).toContain(newer.text);
+  expect(update).toContain("2 older items left out");
+  expect(update).not.toContain(oldest.id);
+  expect(update).not.toContain(tied.id);
+  expect(update).toContain(
+    "Items no longer in the latest read: dispatch://CORE-7/ask/ask-retracted"
+  );
+
+  items = [newer, boundary, tied, oldest];
+  const complete = await withSessionAnswers(
+    [...turn, grepCall, grepResult],
+    requestOf(read, noBranch, session)
+  );
+  expect(complete?.at(-1)).toBe(grepResult);
+
+  items = [newer, boundary, tied];
+  total = 3;
+  const finallyAbsent = await withSessionAnswers(
+    [...turn, grepCall, grepResult, { ...ask, timestamp: 9 }],
+    requestOf(read, noBranch, session)
+  );
+  expect(JSON.stringify(finallyAbsent?.at(-1))).toContain(
+    "Items no longer in the latest read: Direct message m-cut"
+  );
+});
+
+test.each(["take", "Stop"])(
+  "the %s filter does not shrink the range in which a cut read can report a removal",
+  async (filter) => {
+    const removed = writtenBefore(2, "m-removed", "This answer was retracted.");
+    const held = writtenBefore(3, "m-untaken", "Wait for this Send.", {
+      ...ITEM,
+      ...(filter === "take" ? { targeted: true } : {}),
+    });
+    const newer = writtenBefore(1, "m-new", "Check the docs.");
+    let items = [removed];
+    let total = 1;
+    const read = dispatchReading(
+      (session) =>
+        Response.json({
+          session_id: session,
+          since: new Date(NOW - 72 * 3_600_000).toISOString(),
+          total,
+          items,
+        }),
+      () => NOW
+    );
+    const session = {};
+    const first = await withSessionAnswers([skill, ask], requestOf(read, noBranch, session));
+    expect(JSON.stringify(first?.at(-1))).toContain(removed.text);
+
+    items = [newer, held];
+    total = 3;
+    const turn = [skill, ask, readCall, readResult];
+    const branch = filter === "Stop" ? branchOf(withdrawal(held.id)) : noBranch;
+    const next = await withSessionAnswers(turn, requestOf(read, branch, session));
+    const update = JSON.stringify(next?.at(-1));
+    expect(update).toContain(newer.text);
+    expect(update).not.toContain(held.text);
+    expect(update).toContain("Items no longer in the latest read: Direct message m-removed");
+  }
+);
+
+test.each(["wider cut", "complete read"])(
+  "a %s reports a newly covered removal even when eligible words stay the same",
+  async (coverage) => {
+    const removed = writtenBefore(3, "m-removed", "This answer was retracted.");
+    const held = writtenBefore(2, "m-held", "Wait for this Send.", { ...ITEM, targeted: true });
+    const newer = writtenBefore(1, "m-new", "Check the docs.");
+    let items = [removed];
+    let total = 1;
+    const read = dispatchReading(
+      (session) =>
+        Response.json({
+          session_id: session,
+          since: new Date(NOW - 72 * 3_600_000).toISOString(),
+          total,
+          items,
+        }),
+      () => NOW
+    );
+    const session = {};
+    const request = requestOf(read, noBranch, session);
+    const initial = [skill, ask];
+    expect(JSON.stringify(await withSessionAnswers(initial, request))).toContain(removed.text);
+
+    items = coverage === "wider cut" ? [newer, held] : [held];
+    total = items.length + 1;
+    const turn = [...initial, readCall, readResult];
+    const firstCut = await withSessionAnswers(turn, request);
+    expect(firstCut?.at(-1)).not.toBe(readResult);
+    expect(JSON.stringify(firstCut?.at(-1))).not.toContain("Direct message m-removed");
+
+    items =
+      coverage === "wider cut" ? [newer, writtenBefore(4, "m-older-held", held.text, held)] : [];
+    total = coverage === "wider cut" ? 3 : 0;
+    const next = await withSessionAnswers([...turn, grepCall, grepResult], request);
+    const update = JSON.stringify(next?.at(-1));
+    expect(update).not.toContain(newer.text);
+    expect(update).not.toContain(held.text);
+    expect(update).toContain("Items no longer in the latest read: Direct message m-removed");
+  }
+);
+
+test.each(["retracted", "aged out"])(
+  "a complete read with unchanged words does not fill the old cut after an answer is %s",
+  async (reason) => {
+    let now = NOW;
+    const removed = writtenBefore(71, "m-removed", "Keep this in mind.");
+    const newer = writtenBefore(1, "m-new", "Check the docs. ".padEnd(4_500, "x"));
+    const omitted = writtenBefore(2, "m-omitted", "Review the changelog. ".padEnd(4_500, "y"));
+    let items = [removed];
+    let total = 1;
+    const read = dispatchReading(
+      (session) =>
+        Response.json({
+          session_id: session,
+          since: new Date(now - 72 * 3_600_000).toISOString(),
+          total,
+          items,
+        }),
+      () => now
+    );
+    const request = requestOf(read, noBranch, {});
+    const initial = [skill, ask];
+    expect(JSON.stringify(await withSessionAnswers(initial, request))).toContain(removed.text);
+
+    items = [newer, omitted];
+    total = 3;
+    const turn = [...initial, readCall, readResult];
+    const cut = JSON.stringify((await withSessionAnswers(turn, request))?.at(-1));
+    expect(cut).toContain(newer.text);
+    expect(cut).not.toContain(omitted.text);
+    expect(cut).not.toContain("Direct message m-removed");
+
+    total = 2;
+    if (reason === "aged out") now += 2 * 3_600_000;
+    const next = await withSessionAnswers([...turn, grepCall, grepResult], request);
+    if (reason === "aged out") {
+      expect(next?.at(-1)).toBe(grepResult);
+    } else {
+      const complete = JSON.stringify(next?.at(-1));
+      expect(complete).toContain("Items no longer in the latest read: Direct message m-removed");
+      expect(complete).not.toContain("Check the docs.");
+      expect(complete).not.toContain("Review the changelog.");
+    }
+  }
+);
+
+test("a second oversized item appends an update counting both items without printing their words", async () => {
   const first = writtenBefore(2, "m-first", "w".repeat(9_000));
   let items = [first];
   const read = readingDispatch(
@@ -209,11 +439,11 @@ test("a second item over the character cap appends a list after one the cap had 
     placed,
     readCall,
     readResult,
-    listMessage(renderSessionAnswers(items, { now: NOW }).text),
+    updateMessage(renderSessionAnswers(items, { now: NOW }).text),
   ]);
 });
 
-test("an edit to the comment a list left out whole appends a list, though its text is the same", async () => {
+test("an edit to a never-shown oversized comment appends an update even though the count is the same", async () => {
   const first = writtenBefore(2, "c-1", "w".repeat(9_000), COMMENT);
   let items = [first];
   const read = readingDispatch(
@@ -237,17 +467,19 @@ test("an edit to the comment a list left out whole appends a list, though its te
     placed,
     readCall,
     readResult,
-    placed,
+    updateMessage(renderSessionAnswers(items, { now: NOW }).text),
   ]);
 });
 
-// An answer a person retracts (sets back to none) leaves the read while its time is still inside
-// the 72 hours, so the list sent would go on showing it as current: a list without it goes after
-// the last message, and the list sent stays where it went. An item the window leaves behind is no
-// change, and appends nothing.
-test("a retracted answer appends a list after the last message", async () => {
+test("a retracted answer is named without repeating an unchanged message", async () => {
   const message = writtenBefore(2, "m-1", "Also check the docs.");
-  let items = [writtenBefore(1, "ask-1", "The second way, please.", ANSWER), message];
+  let items: SessionAnswer[] = [
+    {
+      ...writtenBefore(1, "ask-1", "The second way, please.", ANSWER),
+      ref: "dispatch://CORE-7/ask/ask-1",
+    },
+    message,
+  ];
   let clock = NOW;
   const read = readingDispatch(
     () => items,
@@ -265,7 +497,10 @@ test("a retracted answer appends a list after the last message", async () => {
     placed,
     readCall,
     readResult,
-    listMessage(renderSessionAnswers(items, { now: clock }).text),
+    updateMessage(
+      `${SESSION_ANSWERS_MARKER}\n\nNo new or changed items were shown.`,
+      "Items no longer in the latest read: dispatch://CORE-7/ask/ask-1"
+    ),
   ]);
 });
 
@@ -695,11 +930,9 @@ test.each(["fresh", "failed", "off"] as const)(
       listMessage(renderSessionAnswers(RETAINED, { now: NOW }).text),
       readCall,
       readResult,
-      ...(mode === "fresh"
-        ? [listMessage(renderSessionAnswers(RETAINED, { now: NOW }).text)]
-        : mode === "failed"
-          ? [{ role: "user", content: [{ type: "text", text: failure }], timestamp: 0 }]
-          : []),
+      ...(mode === "failed"
+        ? [{ role: "user", content: [{ type: "text", text: failure }], timestamp: 0 }]
+        : []),
     ]);
     expect(
       await withSessionAnswers([skill, ask, readCall, readResult, grepCall, grepResult], request)
@@ -920,7 +1153,6 @@ test.each(["fresh", "failed", "off"] as const)(
     if (mode === "fresh") {
       expect(messages?.slice(5)).toEqual([
         listMessage(renderSessionAnswers(RETAINED, { now: NOW }).text),
-        listMessage(renderSessionAnswers(RETAINED, { now: NOW }).text),
       ]);
       expect(notices).toBe(0);
     } else {
@@ -970,7 +1202,7 @@ test("a Stop leaves an unaffected capped historical list byte-for-byte and appen
     listMessage(original),
     readCall,
     readResult,
-    listMessage(renderSessionAnswers(RETAINED, { now: NOW }).text),
+    updateMessage(renderSessionAnswers(RETAINED, { now: NOW }).text),
   ]);
 });
 

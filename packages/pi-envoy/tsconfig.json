@@ -25,10 +25,8 @@
   },
   "include": [
     "extensions/envoy.ts",
-    "extensions/askgate/*.ts",
     "extensions/*-omp.test.ts",
     "../pi-shared/src/omp-host.d.ts",
-    "../pi-shared/src/text-modules.d.ts",
     "scripts/*.ts",
     "scripts/role-takeover/*.ts",
     "scripts/role-takeover/fixtures/mcp-peer.ts",

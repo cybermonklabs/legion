@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -62,10 +63,10 @@ func decisionRefusal(position int, blockType string) string {
 // The whole matrix is driven on decisionMatrixRoute alone, and every other write path drives the
 // first of them. What a placement tests is the one check each route reaches (itemblocks.Check),
 // whose answer to every placement itemblocks/decision_test.go holds already, and that each route
-// reaches it is what the static guard proves (decision_block_route_guard_test.go); driving the
-// matrix again per route re-ran one function up to fourteen times over for one assertion. The
-// matrix stays on one real route so the suite still shows a nested block refused through the
-// server rather than in the package alone.
+// reaches it is what the code-rule analyzer decisionblock proves (internal/lint/decisionblock);
+// driving the matrix again per route re-ran one function up to fourteen times over for one
+// assertion. The matrix stays on one real route so the suite still shows a nested block refused
+// through the server rather than in the package alone.
 var decisionPlacements = []struct {
 	name      string
 	body      string
@@ -402,9 +403,9 @@ func TestACommentStoredWithADecisionBlockIsStillReadWholeAndIndexedAsAnAsk(t *te
 	if read.Comment.Body != body {
 		t.Fatalf("the stored comment reads back %q, want the %q it holds", read.Comment.Body, body)
 	}
-	listed := decodeBody[model.ItemBlocks](t, dispatchRequest(t, handler,
+	listed := decodeBody[displaymodel.ItemBlocks](t, dispatchRequest(t, handler,
 		http.MethodGet, "/api/v1/comments/"+id+"/blocks", nil, "alice"))
-	asks := []model.ItemBlock{}
+	asks := []displaymodel.ItemBlock{}
 	for _, block := range listed.Blocks {
 		if block.Type == "ask" {
 			asks = append(asks, block)

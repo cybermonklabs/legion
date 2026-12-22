@@ -23,7 +23,7 @@ rm -f "$TMPDIR/threads-exports.sh"
 . "$TMPDIR/threads-exports.sh"
 ```
 
-A script under `$TMPDIR` then ran `resetDatabase()` (`e2e/seed.ts`) and `seedThreads({ second:
+A script under `$TMPDIR` then ran `resetDatabase()` (`e2e/reset.ts`) and `seedThreads({ second:
 true })`, and took these variables from the seed's answer (`ThreadsSeed`):
 
 | Variable | The seed's field |

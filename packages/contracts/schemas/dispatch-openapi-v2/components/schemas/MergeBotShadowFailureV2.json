@@ -10,7 +10,8 @@
         "no_run",
         "memberships_unknown",
         "bot_ran_ci",
-        "day_not_over"
+        "day_not_over",
+        "stage_day"
       ],
       "type": "string"
     }

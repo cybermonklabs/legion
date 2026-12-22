@@ -1,6 +1,6 @@
 /** @stack real a correction and two deletes written and then re-read on the open page, the issue's
- *  list and its Activity; the deleted page reads the server's mark of the delete, who made it and
- *  when */
+ *  list and its Activity; a delete from the document's own page leaves the person on its address,
+ *  which the issue's list no longer holds and which offers no way to bring the document back */
 import { expect, type Page, test } from "@playwright/test";
 
 import {
@@ -15,8 +15,8 @@ import { documentEditor, holdFirstRequest } from "./editor";
 import { barAction } from "./filters";
 import { expectStillOnBody, scrollOffsets } from "./frames";
 import { onBody } from "./keyboard-issue";
+import { resetDatabase } from "./reset";
 import { safariPress } from "./safari-press";
-import { resetDatabase } from "./seed";
 import { navigateInApp } from "./sends";
 import { signIn } from "./users";
 
@@ -93,8 +93,9 @@ test("a document's title is corrected and a document made by mistake is deleted,
   await expect(draftRow).toHaveCount(0);
 
   // A third, deleted from its own page: the person stays on the address the issue's list no
-  // longer holds, where the page says who deleted it and offers Restore rather than failing to
-  // load. A document with text in it, and the restore, are `document-delete.e2e.ts`'s rows.
+  // longer holds, where the page says the issue holds no such document and offers its list, and
+  // offers nothing that brings the document back. The refusals of a document with text in it are
+  // `document-delete.e2e.ts`'s rows.
   await createDocument(page, "Spare notes");
   await expect(page).toHaveURL(`${documents}/spare-notes`);
   await expect(documentEditor(page)).toBeAttached();
@@ -103,9 +104,9 @@ test("a document's title is corrected and a document made by mistake is deleted,
     .getByRole("dialog", { name: "Delete Spare notes?" })
     .getByRole("button", { exact: true, name: "Delete" })
     .click();
-  const deleted = page.getByTestId("deleted-document");
-  await expect(deleted.getByText(/^Deleted by alice at .+\.$/u)).toBeVisible();
-  await expect(deleted.getByRole("button", { name: "Restore" })).toBeVisible();
+  await expect(page.getByText(`No artifact spare-notes on ${issue.key}.`)).toBeVisible();
+  await expect(page.getByRole("link", { name: "View artifacts" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Restore" })).toHaveCount(0);
   await expect(page).toHaveURL(`${documents}/spare-notes`);
   expect((await listIssueArtifacts(issue.key)).map((item) => item.slug)).not.toContain(
     "spare-notes"

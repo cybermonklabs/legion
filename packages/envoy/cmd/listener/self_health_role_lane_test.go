@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -62,6 +63,11 @@ type roleLaneHealthRig struct {
 	get              func() (int, map[string]any)
 	stop             func()
 	gate             sync.Mutex
+
+	// laneFailures counts the probes that failed on the role lane, read at the probe: a probe
+	// the rig's stop cuts logs no failure (runSelfHealthMonitor), though it sent the lane's
+	// subscription as any other did.
+	laneFailures atomic.Int64
 }
 
 func newRoleLaneHealthRig(t *testing.T, consumer string) *roleLaneHealthRig {
@@ -102,6 +108,9 @@ func newRoleLaneHealthRig(t *testing.T, consumer string) *roleLaneHealthRig {
 				defer rig.gate.Unlock()
 				err := probe()
 				rig.probes.Add(1)
+				if errors.Is(err, errRoleLaneInactive) {
+					rig.laneFailures.Add(1)
+				}
 				return err
 			},
 			func(err error) bool { return isUnrecoverableSelfHealthFailure(err, client, deps.caches) },
@@ -368,7 +377,7 @@ func TestTheSelfHealthProbeSendsARefusedRoleLaneAgainOncePerPeriod(t *testing.T)
 		t.Fatalf("flush the role lane: %v", err)
 	}
 
-	failures, probes, sent, refusals := rig.failures(), int(rig.probes.Load()), rig.sent(from), rig.refusals(from)
+	failures, probes, sent, refusals := int(rig.laneFailures.Load()), int(rig.probes.Load()), rig.sent(from), rig.refusals(from)
 	if sent != 2*failures || sent > 2*probes {
 		t.Fatalf("the role lane sent its subscription %d times over %d probes, %d of them failed on it; want one SUB per queue group per failed probe", sent, probes, failures)
 	}

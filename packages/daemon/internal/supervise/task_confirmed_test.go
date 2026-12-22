@@ -7,6 +7,7 @@ import "testing"
 // owes rather than at the next tick. Nothing else is told of: a turn with no delivery to confirm,
 // and a turn that confirms a delivery the write failed for, tell no one.
 func TestATurnThatTakesItsTaskTellsTheWorkflow(t *testing.T) {
+	t.Parallel()
 	h := newBareHarness(t)
 	var confirmed []Claim
 	h.deps.TaskConfirmed = func(c Claim) { confirmed = append(confirmed, c) }

@@ -55,7 +55,7 @@ run_check "$root"
 check "exits 0" "$(is "$status" 0)"
 check "says what it covered" "$(contains "$out" 'every remote action across 2 files is pinned')"
 check "and that no step uses setup-go" "$(contains "$out" 'and no step uses actions/setup-go$')"
-check "and names no admitted call, with no such call in the tree" \
+check "and names nothing more: no call is admitted unpinned" \
   "$(contains "$out" '^every remote action across 2 files is pinned to a commit SHA, and no step uses actions/setup-go$')"
 
 echo "case: a floating tag fails"
@@ -147,65 +147,14 @@ run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the job-level call" "$(contains "$out" "octo-org/octo-repo/.github/workflows/build.yaml@v1' is pinned to 'v1'")"
 
-results_caller() {
-  local root=$1 file=$2 uses=$3
-  printf 'name: CI results push\non: push\njobs:\n  ci-results:\n    uses: %s\n' "$uses" > "$root/.github/workflows/$file"
-}
-
-echo "case: ci-results-push.yaml's job calling ci-results.yaml at main, the one admitted call, passes"
+echo "case: a job's call of a workflow of this repository at main fails, in any file: no call is admitted unpinned"
 root=$(fixture results-call-main)
-results_caller "$root" ci-results-push.yaml cybermonklabs/legion/.github/workflows/ci-results.yaml@main
-run_check "$root"
-check "exits 0" "$(is "$status" 0)"
-check "says what it covered" "$(contains "$out" 'every remote action across 1 files is pinned')"
-check "names the admitted call, its file and its uses" \
-  "$(contains "$out" "^every remote action across 1 files is pinned to a commit SHA but the one admitted call ('cybermonklabs/legion/.github/workflows/ci-results.yaml@main' in .github/workflows/ci-results-push.yaml), and no step uses actions/setup-go\$")"
-
-echo "case: another workflow file calling ci-results.yaml at main fails"
-root=$(fixture results-call-other-file)
-results_caller "$root" ci.yaml cybermonklabs/legion/.github/workflows/ci-results.yaml@main
+printf 'name: CI results push\non: push\njobs:\n  ci-results:\n    uses: %s\n' \
+  cybermonklabs/legion/.github/workflows/ci-results.yaml@main > "$root/.github/workflows/ci-results-push.yaml"
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the file and the uses" \
-  "$(contains "$out" "^::error::.github/workflows/ci.yaml:5: 'cybermonklabs/legion/.github/workflows/ci-results.yaml@main' is pinned to 'main', not a 40-character commit SHA")"
-
-echo "case: ci-results-push.yaml calling another file of this repository at main fails"
-root=$(fixture results-call-other-workflow)
-results_caller "$root" ci-results-push.yaml cybermonklabs/legion/.github/workflows/ci.yaml@main
-run_check "$root"
-check "exits 1" "$(is "$status" 1)"
-check "names the file and the uses" \
-  "$(contains "$out" "^::error::.github/workflows/ci-results-push.yaml:5: 'cybermonklabs/legion/.github/workflows/ci.yaml@main' is pinned to 'main', not a 40-character commit SHA")"
-
-for ref in develop v1; do
-  echo "case: ci-results-push.yaml calling ci-results.yaml at '$ref' fails"
-  root=$(fixture "results-call-at-$ref")
-  results_caller "$root" ci-results-push.yaml "cybermonklabs/legion/.github/workflows/ci-results.yaml@$ref"
-  run_check "$root"
-  check "exits 1" "$(is "$status" 1)"
-  check "names the file and the uses" \
-    "$(contains "$out" "^::error::.github/workflows/ci-results-push.yaml:5: 'cybermonklabs/legion/.github/workflows/ci-results.yaml@$ref' is pinned to '$ref', not a 40-character commit SHA")"
-done
-
-echo "case: a step of ci-results-push.yaml using another repository's action at a floating ref fails"
-root=$(fixture results-call-step)
-cat > "$root/.github/workflows/ci-results-push.yaml" <<'YAML'
-name: CI results push
-on: push
-jobs:
-  ci-results:
-    uses: cybermonklabs/legion/.github/workflows/ci-results.yaml@main
-  other:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-YAML
-run_check "$root"
-check "exits 1" "$(is "$status" 1)"
-check "names the file and the uses" \
-  "$(contains "$out" "^::error::.github/workflows/ci-results-push.yaml:9: 'actions/checkout@v4' is pinned to 'v4', not a 40-character commit SHA")"
-check "counts that one alone" "$(contains "$out" '^1 remote action(s) not pinned to a commit SHA')"
-check "and not the admitted call" "$(is "$(contains "$out" 'ci-results.yaml@main')" false)"
+  "$(contains "$out" "^::error::.github/workflows/ci-results-push.yaml:5: 'cybermonklabs/legion/.github/workflows/ci-results.yaml@main' is pinned to 'main', not a 40-character commit SHA")"
 
 echo "case: a file that cannot be parsed as YAML"
 root=$(fixture bad-yaml)

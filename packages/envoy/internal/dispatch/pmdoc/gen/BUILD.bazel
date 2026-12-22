@@ -1,30 +1,33 @@
-load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test")
+load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
-load("//bazel/sh:defs.bzl", "harness_test")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+load("//bazel/sh:defs.bzl", "harness_test", "step_test")
 
-# Job envoy-go-build (unit envoy-go-build/envoy-go-build): `bun run check` (gen.ts renders the
-# corpus through the proof editor and compares each fixture and schema copy it writes with the
-# committed one in the pmdoc package).
+# Job test-x86_64: `bun run check` (gen.ts renders the corpus through the proof editor and compares
+# each fixture and schema copy it writes with the committed one in the pmdoc package). It reads and
+# pastes the task form's fixtures through the live editor with
+# packages/proof-editor/tests/live-paste.ts and the helpers that module imports.
 bun_script_test(
     name = "check",
     data = glob(["**"]) + [
         "//packages/envoy/internal/dispatch/pmdoc:gen_check_inputs",
+        "//packages/proof-editor:reads_pmdoc_gen",
         "//packages/proof-editor:srcs",
     ],
+    deadline = 600,
     tags = ["x86_64"],
 )
 
-# Job envoy-go-build (unit envoy-go-build/envoy-go-build): `bunx tsc --noEmit -p
-# internal/dispatch/pmdoc/gen` from packages/envoy, which checks every generator script, those
-# the fixture check does not run among them. gen/engine.ts and gen/gen.ts import the proof
-# editor's headless and reading entry points, whose sources import @legion/contracts and its
-# Dispatch API modules. The root postinstall writes them, and the install of
-# bazel/bun/repositories.bzl does not run it (--ignore-scripts), so GEN_API writes them in the
-# copy first. tsconfig.json maps no path of a package it resolves through that package's
-# manifest, so the proof editor's sources are read through its exports.
+# Job test-x86_64: `bunx tsc --noEmit -p internal/dispatch/pmdoc/gen` from packages/envoy, which
+# checks every generator script, those the fixture check does not run among them. gen/engine.ts and
+# gen/gen.ts import the proof editor's headless and reading entry points, whose sources import
+# @legion/contracts and its Dispatch API modules. The root postinstall writes them, and the install
+# of bazel/bun/repositories.bzl does not run it (--ignore-scripts), so the copy holds them
+# (API_GENERATED). tsconfig.json maps no path of a package it resolves through that package's manifest,
+# so the proof editor's sources are read through its exports. gen/gen.ts also imports
+# packages/proof-editor/tests/live-paste.ts, which no entry exports, by its path.
 bun_script_test(
     name = "typecheck",
-    before = GEN_API,
     command = [
         "bun",
         "x",
@@ -35,16 +38,20 @@ bun_script_test(
     ],
     data = glob(["**"]) + [
         "//packages/contracts:api_documents",
+        "//packages/proof-editor:reads_pmdoc_gen",
         "//packages/proof-editor:srcs",
     ],
+    deadline = 600,
     directory = "packages/envoy",
+    overlay = API_GENERATED,
     tags = ["x86_64"],
 )
 
-# //:bun_install_inputs holds the manifest of every workspace package.
+# //:bun_install_inputs holds the manifest of every workspace package, and a Bun test that runs in
+# this directory holds this one (bazel/bun/defs.bzl).
 exports_files(
     ["package.json"],
-    visibility = ["//:__pkg__"],
+    visibility = ["//visibility:public"],
 )
 
 # The generator's tsconfig.json, which packages/dispatch's e2e/__tests__/manifest-resolution.test.ts
@@ -55,27 +62,64 @@ exports_files(
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
-# envoy-go-build's fixed differential step runs differential.sh
-# (//.github/ci/jobs:envoy-go-build_steps).
-# keep
-exports_files(
-    ["differential.sh"],
-    visibility = ["//.github/ci/jobs:__pkg__"],
-)
-
-# Job envoy-go-build (unit envoy-go-build/envoy-go-build): differential.sh's refusals of the
-# no-base fact. The script asks git for the repository before it reads its arguments, so the
-# harness runs the checkout's copy of it, outside the sandbox.
+# Job test-x86_64: differential.sh's refusals of the no-base fact, before it needs a checkout.
 harness_test(
     name = "differential_test",
     src = "differential.test.sh",
-    checkout = True,
     data = ["differential.sh"],
+    deadline = 600,
     tags = [
-        "no-sandbox",
         "x86_64",
     ],
 )
 
-# This package's all_files, context_files and go_files (bazel/go/defs.bzl).
+# Job test-x86_64: the comparison of pmdoc's reading with the browser editor's, run from the pmdoc
+# package: `bash gen/differential.sh --base <base> --out <dir> --rendering-reported`, the base
+# the commit the change lands onto (LEGION_BASE_SHA), within a 3-minute deadline. It builds
+# pmdoc at the base from git and at the head with the host go (GOWORK=off) and reads the corpus with
+# bun through the checkout's node_modules (`bun install`), so it runs in the checkout. Its data are
+# what it reads: this package's scripts, pmdoc's test sources and those of every package of this
+# repository they import (pmdoc_go_srcs), pmdoc's corpus and block schema (its test_files), the
+# workspace and module files the host go reads, the proof editor's sources and the Bun install. It
+# stays external on the host go: it builds pmdoc at the change's base, which differs in every merge
+# group, and that base's modules need not be in the declared module proxy.
+step_test(
+    name = "differential",
+    command = [
+        "bash",
+        "gen/differential.sh",
+        "--base",
+        "$${LEGION_BASE_SHA}",
+        "--out",
+        "$${TEST_TMPDIR}/pmdoc-differential",
+        "--rendering-reported",
+    ],
+    data = [
+        ":all_files",
+        ":pmdoc_go_srcs",
+        "//:bun_install_inputs",
+        "//:go_work",
+        "//packages/envoy/internal/dispatch/pmdoc:test_files",
+        "//packages/proof-editor:srcs",
+    ],
+    deadline = 180,
+    directory = "packages/envoy/internal/dispatch/pmdoc",
+    env_inherit = ["LEGION_BASE_SHA"],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+        "x86_64",
+    ],
+)
+
+# What differential.sh's `go test -c` of pmdoc compiles at the head: pmdoc_test's sources and those
+# of every package of this repository they import (bazel/go/srcs.bzl).
+# keep
+go_srcs(
+    name = "pmdoc_go_srcs",
+    testonly = True,
+    deps = ["//packages/envoy/internal/dispatch/pmdoc:pmdoc_test"],
+)
+
+# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()

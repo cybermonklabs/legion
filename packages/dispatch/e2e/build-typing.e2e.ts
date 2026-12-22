@@ -31,7 +31,8 @@ import { expect, type Page, test } from "@playwright/test";
 import { createIssue, createProject, getArtifactText } from "./api";
 import { documentEditor } from "./editor";
 import { sql } from "./psql";
-import { resetDatabase, sqlLiteral } from "./seed";
+import { resetDatabase } from "./reset";
+import { sqlLiteral } from "./seed";
 import { asUser } from "./users";
 
 /** Every fact these rows poll for lands in milliseconds once the write is on its way. */
@@ -248,7 +249,7 @@ async function owedTo(artifactId: string): Promise<string> {
  *  (`docs/reference_excerpts.go`; the reconciliations of `docs/block_index.go` and
  *  `docs/refs_forms.go`), under the document owner's lock, which a settlement of the document
  *  waits for. That index can run past the row's end, 28 s in CI (`SERVER_DONE_TIMEOUT_MS`), and
- *  the next row's reset (`resetDatabase`, e2e/seed.ts) waits for the settlements in flight
+ *  the next row's reset (`resetDatabase`, e2e/reset.ts) waits for the settlements in flight
  *  through a quiesce the server bounds at 10 s (`testHookTimeout`, api/test_hooks_fanout.go), so
  *  a settlement still waiting on that index fails the reset. */
 async function theServerIsDoneWith(artifactId: string): Promise<void> {
@@ -589,9 +590,6 @@ test("keys pressed through the build of a long document leave its text and caret
   }
 });
 
-// This row carries no `@pr` tag: the pull-request lane's real-stack share is at its cap
-// (`realStackBudget`, e2e/__tests__/pull-request-lane.test.ts), so the full lane runs it.
-// The fast unit regression still runs on pull requests.
 // SLOW(>=2s): a real sign-in and a 120-block document loaded through its first usable batch.
 test("the document editor is named and multiline from its first usable batch", async ({
   browser,

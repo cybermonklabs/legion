@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  For a step named in the issue's task record, the `legion` tool derives its directory from
+  `LEGION_WORKSPACE` and the step's branch, matching `workspace.TaskDir`. `LEGION_WORKSPACE` must
+  name the issue's own working copy under the state directory's `workspaces/`. The issue's own
+  branch keeps that copy; a task's own branch uses its copy beside the issue's. Retired review-clone
+  inputs under `reviews/` are refused rather than mapped to `workspaces/`. Records with no task for
+  the session keep the existing fallback. The change is in pi-shared, which has no changelog of its
+  own.
+time: 2026-12-06T23:30:00Z
+custom:
+  Issue: pr6145

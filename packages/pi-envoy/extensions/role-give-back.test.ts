@@ -154,4 +154,105 @@ describe("envoy OMP extension", () => {
       ]);
     })
   );
+  test(
+    "claiming another spelling of the held role leaves the claim held",
+    inRow(async () => {
+      const claims = new Map<string, string>();
+      const key = (role: string): string => (role === "_.alpha" ? "alpha" : role);
+      globalThis.fetch = async (input, init) => {
+        const url = new URL(input.toString());
+        const body = JSON.parse(init?.body?.toString() ?? "{}") as {
+          role?: string;
+          session_id?: string;
+          topics?: string[];
+        };
+        if (url.pathname === "/v1/roles/set") {
+          const role = body.role ?? "";
+          const session = body.session_id ?? "";
+          claims.set(key(role), session);
+          return response({ session_id: session, machine_id: "test", dir: "/tmp", topics: [] });
+        }
+        if (url.pathname === "/v1/interests/unsubscribe") {
+          for (const topic of body.topics ?? []) {
+            if (topic.startsWith("notifications.role.")) {
+              claims.delete(key(topic.slice("notifications.role.".length)));
+            }
+          }
+          return response({
+            session_id: body.session_id,
+            machine_id: "test",
+            dir: "/tmp",
+            topics: [],
+          });
+        }
+        if (url.pathname.startsWith("/v1/roles/")) {
+          const role = decodeURIComponent(url.pathname.slice("/v1/roles/".length));
+          const holder = claims.get(key(role));
+          return holder === undefined
+            ? new Response(JSON.stringify({ error: "no holder", role, reason: "unclaimed" }), {
+                status: 404,
+                headers: { "content-type": "application/json" },
+              })
+            : response({ role, holder, state: "live", last_seen: 1 });
+        }
+        return responseWithRegistration(input, init, []);
+      };
+      // Each row needs a fresh extension instance after the harness resets its host state.
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?role-alias");
+      const fixture = createPi();
+      await envoyExtension(fixture.pi);
+      const context = sessionContext();
+      await fixture.handlers.get("session_start")?.({}, context);
+      const set = fixture.tools.find((tool) => tool.name === "envoy_role_set");
+      const get = fixture.tools.find((tool) => tool.name === "envoy_role_get");
+      if (set === undefined || get === undefined) throw new Error("role tools were not registered");
+
+      for (const role of ["alpha", "_.alpha", "alpha"]) {
+        const result = await set.execute("", { role });
+        expect(result.isError).toBeFalsy();
+        expect(result.content[0]?.text).toContain(`Now holding role: ${role}`);
+        for (const spelling of ["alpha", "_.alpha"]) {
+          const lookup = await get.execute("", { role: spelling });
+          expect(lookup.details).toMatchObject({ holder: "ses_omp" });
+        }
+        await subscribeLegionNotice("ses_omp", "notifications.slack.T1.C1.mention", context, role);
+      }
+      const refused = await set.execute("", { role: "PRIV.alpha" });
+      expect(refused.isError).toBe(true);
+      await claimEnvoyRole("ses_omp", "PRIV.alpha", context);
+      const other = await get.execute("", { role: "PRIV.alpha" });
+      expect(other.details).toMatchObject({ holder: "ses_omp" });
+      expect(claims.has("alpha")).toBe(false);
+    })
+  );
+
+  test(
+    "a refused explicit claim names the holder instead of reporting success",
+    inRow(async () => {
+      let holder = "ses_omp";
+      globalThis.fetch = async (input, init) => {
+        const url = new URL(input.toString());
+        if (url.pathname === "/v1/roles/set") {
+          return Response.json(
+            { error: "role held by another process", role: "alpha", holder },
+            { status: 409 }
+          );
+        }
+        return responseWithRegistration(input, init, []);
+      };
+      // Each row needs a fresh extension instance after the harness resets its host state.
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?refused-role");
+      const fixture = createPi();
+      await envoyExtension(fixture.pi);
+      await fixture.handlers.get("session_start")?.({}, sessionContext());
+      const set = fixture.tools.find((tool) => tool.name === "envoy_role_set");
+      if (set === undefined) throw new Error("role setter was not registered");
+      for (holder of ["ses_omp", "ses_other"]) {
+        const result = await set.execute("", { role: "alpha" });
+        expect(result.isError).toBe(true);
+        expect(result.content[0]?.text).toContain(holder);
+        expect(result.content[0]?.text).not.toContain("Now holding");
+      }
+    })
+  );
 });

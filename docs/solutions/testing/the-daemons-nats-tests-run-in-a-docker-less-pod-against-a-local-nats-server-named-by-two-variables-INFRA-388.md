@@ -20,26 +20,28 @@ related_issues:
 
 Extends docs/solutions/testing/an-embedded-postgres-from-the-zonky-jar-runs-the-pods-postgres-lanes-and-the-nats-only-tests-are-skipped-by-name-LEGION-668.md: its NATS skip list is no longer needed in `packages/daemon`. Its Postgres recipe stands only on an image without `legion-testpg`.
 
-- Install and start NATS on the issue volume, at the hub's v2.15.1, since the daemon refuses a
-  nats-server below v2.11.12, v2.12.4 or v2.14.0:
-  `GOBIN=$TMPDIR/gobin go install github.com/nats-io/nats-server/v2@v2.15.1`, then
+- Install and start NATS on the issue volume, at v2.15.3, the oldest release the fixture takes
+  (`testnats`' `oldestServer`; the daemon itself refuses a nats-server below v2.11.12, v2.12.4 or
+  v2.14.0):
+  `GOBIN=$TMPDIR/gobin go install github.com/nats-io/nats-server/v2@v2.15.3`, then
   `$TMPDIR/gobin/nats-server -js -a 127.0.0.1 -p <port> -m <monitor port> -sd $TMPDIR/natsdata`
   as a service.
 - Export `LEGION_TEST_NATS_URL=nats://127.0.0.1:<port>` and
   `LEGION_TEST_NATS_MONITOR_URL=http://127.0.0.1:<monitor port>`, both or neither (one alone fails
-  the test), then run `go test -p 1`. `testnats.URL` resets the server for each test: it waits for
-  `/connz` to show no client, then deletes every stream. So two test binaries on one server fail
-  each other's resets. Start a second server on other ports for a parallel run.
+  the test). `testnats.URL` resets the server for each test: it waits for `/connz` to show no
+  client, then deletes every stream. A test holds the server under a lock named for its URL, so
+  the test binaries of one pod take it one test at a time under any `-p`; a second server on other
+  ports lets two binaries run their NATS tests at once.
 - The daemon's real-process rigs (`check_wake_test.go`'s boot of `run`) and the
   `intake`/`workflow` consume tests then run in the pod.
-- Seven `internal/daemon` tests still fail in a gVisor pod because of the environment. Skip them
+- Two `internal/daemon` tests still fail in a gVisor pod because of the environment. Skip them
   by name and say so in the handoff:
-  - Docker (`testnats.StartNkeyAuthorized*` or testcontainers): `TestDaemonPermissionsOnRealServers`,
-    `TestChooseNATSConnectionNamesTheUserTheDaemonConnectsAs`, `TestNoLaunchCarriesTheDaemonSeed`,
-    `TestTheWorkflowConnectsAsTheDaemonSeedOverThePaneSeed`,
-    `TestTheWorkflowConnectsAsTheNatsSeedTheDaemonResolved`,
-    `TestAMergedRootsCloseWaitsForTheRestOfItsTreeLive`
+  - Docker, for containers of the hub releases (`testnats.StartContainer`):
+    `TestDaemonPermissionsOnRealServers`, which Bazel runs alone in
+    `daemon_nats_grant_servers_test`
   - git's credential-helper list: `TestTmuxBootRewritesEveryOlderClonesCredentialHelper`
+- The NATS seed tests (`natsseed_test.go`) run in the pod: those that connect start an
+  in-process nats-server with nkey users (`testnats.StartNkeyAuthorizedInProcess`).
 - `TestATerminalAttemptIgnoresSIGTSTP` and `TestATerminalAttemptLeavesLaterChildrenSIGTTOUsDefault`
   pass there: gVisor's `/proc/<pid>/status` has no `SigIgn` line, so each reads the signal by
   behaviour, and its subtest that reads the mask skips, naming the missing line

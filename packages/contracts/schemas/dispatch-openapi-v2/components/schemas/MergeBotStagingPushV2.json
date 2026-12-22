@@ -1,0 +1,55 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "intended_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "n": {
+      "type": "integer"
+    },
+    "reason": {
+      "enum": [
+        "first",
+        "outside_cancel",
+        "runs_again",
+        "retry"
+      ],
+      "type": "string"
+    },
+    "ref": {
+      "type": "string"
+    },
+    "retry": {
+      "items": {
+        "$ref": "#/components/schemas/MergeBotRetryPairV2"
+      },
+      "type": "array"
+    },
+    "run": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "run_url": {
+      "type": "string"
+    },
+    "sent_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "n",
+    "ref",
+    "reason",
+    "intended_at",
+    "sent_at",
+    "run",
+    "run_url",
+    "retry"
+  ],
+  "type": "object"
+}

@@ -81,8 +81,10 @@ import (
 // rewrites leaves the issue's rows with the pair they held, and the census refuses them, so the
 // case of the append to a member issue is never reached.
 func TestTwoBuildsKeepThePriorityMembersEqualToTheWalk(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	builds := newTwoBuilds(t)
+	dispatchSlots.reserve(t, 4)
 	previous := builds.startPrevious(t, nil)
 	stored := builds.startCurrent(t, nil)
 	testwait.Until(t, "this build's boot fills of priority_members, of its fields and of its order to record themselves done", func() (bool, bool) {

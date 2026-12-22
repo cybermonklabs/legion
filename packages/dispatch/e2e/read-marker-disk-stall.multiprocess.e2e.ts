@@ -12,12 +12,12 @@ import {
 } from "./disk-stall";
 import { connectedDot, documentEditor, holdFirstRequest } from "./editor";
 import { sql } from "./psql";
-import { resetDatabase } from "./seed";
+import { resetDatabase } from "./reset";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
 /**
- * The reset every row starts with (e2e/seed.ts) empties `user_document_reads`, and waits at most
+ * The reset every row starts with (e2e/reset.ts) empties `user_document_reads`, and waits at most
  * 5 s for the table. A page that opens a document marks it read (PUT /api/v1/me/documents/{id}/
  * read), and a row that ends right after closes that page while the write is in flight. When the
  * database's disk stops answering at that moment, the write's commit waits for it: Postgres

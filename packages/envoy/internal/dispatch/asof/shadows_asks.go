@@ -47,6 +47,26 @@ func AskEventsAtCut(ids, cut string) string {
 		where ev.created_at <= ` + cut + `) e`
 }
 
+// ApprovalAsksNamingDocuments selects the IDs of asks whose state events at the
+// cut name any document in the text[] expression ids. The events shadow enforces
+// the cut. Both the documents array and the legacy first-document field count.
+// A later writer can remove a document from the current row, so that row cannot
+// supply the candidates. Earlier matching events are a superset: the caller must
+// still test the newest state and approval from the asks shadow.
+//
+// events_approval_documents indexes this expression over the ask state types whose payload has an
+// approval key, the one event a match can come from, and the read states that key as the index's
+// predicate does: a read of ask events that does not state it, such as the metrics' ask turns,
+// cannot take the index as a scan with no condition. Each matching event names its ask once, so
+// callers deduplicate the IDs before reading each candidate through the asks shadow.
+func ApprovalAsksNamingDocuments(ids string) string {
+	return `select e.payload->>'id' as candidate_id from events e
+		where e.type in ` + askStateList + `
+		  and e.payload ? 'approval'
+		  and (jsonb_path_query_array(e.payload, '$.approval.documents[*].artifact_id') ||
+		       jsonb_path_query_array(e.payload, '$.approval.artifact_id')) ?| ` + ids
+}
+
 // AsksWordingUnknownStatement reads which asks hold a wording at a cut that no record gives. Of
 // the asks whose ids $1 holds (text[]), it answers the id of each ask whose wording at the cut $2
 // (timestamptz) is unknown: a write with no event changed that wording, and that write can be
@@ -74,16 +94,21 @@ func AskEventsAtCut(ids, cut string) string {
 // does not read a shadow in their place (Bind). The partial index events_ask_state serves each
 // read of an ask's events (askEvents), and asks_pkey the read of its row. An id that is no uuid
 // names no row.
-var AsksWordingUnknownStatement = `select a.id
-	from unnest($1::text[]) as a(id)
+var AsksWordingUnknownStatement = AsksWordingUnknownSQL("$1::text[]", "$2::timestamptz")
+
+// AsksWordingUnknownSQL embeds the existing unknown-wording read in another statement.
+// ids and cut are trusted SQL expressions supplied by the reader, never request text.
+func AsksWordingUnknownSQL(ids, cut string) string {
+	return `select a.id
+	from unnest(` + ids + `) as a(id)
 	left join lateral (
 		select ev.payload from (` + askEvents("a.id") + `) ev
-		where ev.created_at <= $2::timestamptz
+		where ev.created_at <= ` + cut + `
 		order by ev.id desc limit 1
 	) s on true
 	left join lateral (
 		select ev.type, ev.payload from (` + askEvents("a.id") + `) ev
-		where ev.created_at > $2::timestamptz
+		where ev.created_at > ` + cut + `
 		order by ev.id limit 1
 	) n on true
 	left join public.asks r on n.type is null and s.payload is not null
@@ -94,6 +119,7 @@ var AsksWordingUnknownStatement = `select a.id
 		when n.type = 'ask.edited' and n.payload->'previous' ? 'question' then ` + askWordingDiffers(askWordingAt, askWordingBeforeTheEdit) + `
 		else ` + askWordingDiffers(askWordingAt, askWordingOf(`n.payload`)) + `
 	end`
+}
 
 // askWording is the wording of an ask as four SQL expressions: its question, its options (a JSON
 // array), whether it takes several options, and its urgency.
@@ -183,7 +209,7 @@ var AskAnchorBlocksNotGivenStatement = anchorBlocksNotGiven("asks", askEvents)
 //     boot step's backfill folded into one fact, and every write of an answer state appends the
 //     ask's state event with the row that the node projects into (asks.Settle). So the shadow
 //     names no node, every read at a cut reads the answer off the row, and no read at a cut reads
-//     a tuple (graphTuplesShadow, which holds none).
+//     a tuple (graph_tuples' shadow, noRowAtAnyCut, which holds none).
 //   - answer and resolution: the payload's, laid as a read of the present lays the node's over the
 //     row (asks.NodeAnswer.ApplyTo) where the present row names its node: the answer only on an
 //     ask answered at the cut, and the resolution only on one resolved then. The row keeps an

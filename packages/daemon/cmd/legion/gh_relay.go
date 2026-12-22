@@ -56,6 +56,9 @@ type ghRelays struct {
 	stderr io.Writer
 	cache  *ghRelayCache
 	call   *ghCallRecord
+	// writes journals the comments the call's gh posts (ghKeyedWrites), nil where the call has
+	// no agent session or state home.
+	writes *ghKeyedWrites
 
 	mu       sync.Mutex
 	dir      string
@@ -78,7 +81,7 @@ type ghRelay struct {
 }
 
 func newGhRelays(stderr io.Writer, call *ghCallRecord) *ghRelays {
-	return &ghRelays{stderr: stderr, cache: newGhRelayCache(), call: call}
+	return &ghRelays{stderr: stderr, cache: newGhRelayCache(), call: call, writes: newGhKeyedWrites(call.env, stderr)}
 }
 
 // child takes ghChildEnviron's result BEFORE GH_CONFIG_DIR is replaced. In particular, the
@@ -230,37 +233,38 @@ func (r *ghRelay) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 	upstream.URL.User, upstream.URL.Fragment, upstream.URL.RawFragment = nil, "", ""
 	upstream.Close = false
 	ghRelayStripHopHeaders(upstream.Header)
-	reservation, err := r.owner.call.budget.reserve(upstream)
-	if err != nil {
-		if !ghBudgetRefused(err) {
-			panic(http.ErrAbortHandler)
-		}
-		r.owner.call.refuse(upstream)
-		ghBudgetResponse(w, err)
-		return
-	}
 	if err := ghRelayReplayable(upstream); err != nil {
-		reservation.finish(0)
 		r.failed(upstream, err)
 		panic(http.ErrAbortHandler)
 	}
+	write := r.owner.writes.prepare(r, upstream)
+	defer write.done()
+	if write.recover(r, w, upstream) {
+		return
+	}
 	cache := r.owner.cache.request(upstream, r.owner.call.cacheError)
 	if upstream.Context().Err() != nil {
-		reservation.finish(0)
 		panic(http.ErrAbortHandler)
 	}
 	response, err := r.transport.RoundTrip(upstream)
-	status := 0
-	if response != nil {
-		status = response.StatusCode
-	}
-	reservation.finish(status)
 	r.owner.call.observe(r.kind, upstream, response, err)
 	if err != nil {
 		r.failed(upstream, err)
 		// Returning normally would make net/http send an empty 200. gh must see EOF so the
 		// guard can try curl, just as it did after a failure of gh's own transport.
 		panic(http.ErrAbortHandler)
+	}
+	// A 422 to a keyed dispatch may be the key's fault. The relay reads the workflow again: where
+	// it still takes the key, the 422 is the agent's own and goes to gh as it is. Otherwise that
+	// send started no run, so the agent's own body goes once more, unkeyed, and gh reads GitHub's
+	// answer to it, or, where that answer is lost or a 5xx, the relay's own that its outcome is
+	// unknown, which carries the 422's message: its body is read for that, then closed.
+	if write.refusedForKey(response.StatusCode) {
+		if stale, shown := write.staleKey(r, upstream); stale {
+			refusal, _ := io.ReadAll(io.LimitReader(response.Body, ghRefusalBound))
+			response.Body.Close()
+			response = write.refused(r, upstream, refusal, shown)
+		}
 	}
 	defer response.Body.Close()
 	ghRelayStripHopHeaders(response.Header)
@@ -297,6 +301,7 @@ func (r *ghRelay) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 			if capture != nil {
 				_, _ = capture.Write(buffer[:n])
 			}
+			write.observe(buffer[:n])
 		}
 		if readErr != nil {
 			if readErr != io.EOF {
@@ -304,6 +309,13 @@ func (r *ghRelay) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 			}
 			break
 		}
+	}
+	if write != nil {
+		// A keyed write is answered only once GitHub's whole answer has left for gh.
+		if err := controller.Flush(); err != nil {
+			panic(http.ErrAbortHandler)
+		}
+		write.answered(upstream.Context(), response.StatusCode)
 	}
 	// net/http can hold a known-length tail until this handler returns.
 	// Deliver it before a contended cache store waits for its finalization deadline.
