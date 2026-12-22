@@ -16,10 +16,13 @@ run_package() {
   local path=${1#./} binary events status=0
   binary=$binaries/${path##*/}.test
   events=$(mktemp "$events_dir/forced-order-${path##*/}.XXXXXX.jsonl")
+  local test=TestForcedOrderAPublishIsAnsweredBeforeItsConsumersCountIt
+  if [ "$module" = packages/daemon ]; then test=TestForcedOrderACreateNobodyAnsweredIsRetiredAndNeverSelected; fi
+  if [ "$module" = packages/envoy ] && [ "$path" != internal/testnats/hooktest ]; then test='TestForcedOrder.*'; fi
   (
     cd "$root/$module/$path"
     "$test2json" -t -p "$import_prefix/$path" "$binary" \
-      -test.paniconexit0 -test.v=test2json -test.count=1 -test.timeout "${GO_TEST_TIMEOUT:-10m}" -test.run '^TestForcedOrder'
+      -test.paniconexit0 -test.v=test2json -test.count=1 -test.timeout "${GO_TEST_TIMEOUT:-10m}" -test.run "^$test$"
   ) >"$events" || status=$?
   jq -j '.Output // empty' "$events"
   if (( status != 0 )); then

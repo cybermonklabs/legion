@@ -20,7 +20,9 @@ export HOME="$work/home" TMPDIR="$work/tmp" TEST_TMPDIR="$work"
 export GOMODCACHE="$work/modcache" GOCACHE="$work/cache" GOPATH="$work/path"
 export GOPROXY="file://$proxy" GOSUMDB=off GOENV=off GOTOOLCHAIN=local GOFLAGS=-modcacherw CGO_ENABLED=1
 cd "$work/src"
-bash packages/envoy/scripts/forced-order.sh -C "$module" -compile "$out" "$@"
+point=stream.signal
+if [ "$module" = packages/daemon ]; then point=api.worker; fi
+bash packages/envoy/scripts/forced-order.sh -C "$module" -drop "$point" -compile "$out" "$@"
 """
 
 # The compile, not its test runner, now owns the two CPU slots and memory reservation.
