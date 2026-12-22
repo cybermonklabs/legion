@@ -1082,12 +1082,17 @@ dispatch_build_test(
     env = dict(
         _CURRENT_ENV,
         DISPATCH_TEST_LAZY_TEMPLATES = "1",
+        DISPATCH_TWOBUILD_PROCESS_LIMIT = "4",
     ),
     inner = ":dispatch_twobuild_testhooks_inner",
     services = ["postgres"],
     shard_count = 4,
     tag = "twobuild",
-    tags = ["x86_64"],
+    tags = [
+        "cpu:2",
+        "resources:memory:2350",
+        "x86_64",
+    ],
 )
 
 # The newest release: every test the twobuild tag adds, this tree beside the newest
@@ -1197,6 +1202,7 @@ dispatch_build_test(
     env = dict(
         _CURRENT_ENV,
         DISPATCH_TEST_LAZY_TEMPLATES = "1",
+        DISPATCH_TWOBUILD_PROCESS_LIMIT = "4",
     ),
     inner = ":dispatch_twobuild_testhooks_inner",
     services = ["postgres"],
@@ -1204,7 +1210,7 @@ dispatch_build_test(
     tag = "twobuild",
     tags = [
         "cpu:2",
-        "resources:memory:3700",
+        "resources:memory:2350",
         "x86_64",
     ],
 )

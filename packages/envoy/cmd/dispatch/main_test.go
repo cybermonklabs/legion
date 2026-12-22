@@ -2013,6 +2013,17 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "%s=%q is invalid; set 1 or leave it unset\n", lazyTemplatesEnv, lazyTemplates)
 		os.Exit(1)
 	}
+	// The two-build shards each have their own Postgres. Limit processes per shard independently
+	// of the connection budget, which still sizes each process as on the production test server.
+	processLimit := testlimits.MaxProcessesAtOnce
+	if raw, set := os.LookupEnv("DISPATCH_TWOBUILD_PROCESS_LIMIT"); set {
+		limit, err := strconv.Atoi(raw)
+		if err != nil || limit <= 0 || limit > processLimit {
+			fmt.Fprintf(os.Stderr, "DISPATCH_TWOBUILD_PROCESS_LIMIT=%q: expected 1 to %d\n", raw, processLimit)
+			os.Exit(1)
+		}
+		processLimit = limit
+	}
 	if dispatchTestParallelism > 0 {
 		if err := flag.Set("test.parallel", strconv.Itoa(dispatchTestParallelism)); err != nil {
 			panic("set this package's default -parallel: " + err.Error())
@@ -2023,7 +2034,7 @@ func TestMain(m *testing.M) {
 		wait := startDispatchEarlyBuilds()
 		code := mergewindowtest.Run(func() int {
 			return storetest.RunProcesses(testlimits.MaxProcessesAtOnce, testlimits.FewestProcesses, func(processes int) int {
-				dispatchSlots = newProcessSlots(processes)
+				dispatchSlots = newProcessSlots(min(processes, processLimit))
 				return testwait.Run(m)
 			}, !set, issueSessionsBootTemplate, restoreTemplate)
 		})
