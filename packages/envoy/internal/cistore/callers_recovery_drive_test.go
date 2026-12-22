@@ -166,29 +166,34 @@ func requirePublished(t *testing.T, pub *recPub, n int, when string) {
 }
 
 // errPublicationRefusedByTheRow is the failure of the first publication of a row whose
-// publication fails (failingOnce).
+// publication fails (armingOnce).
 var errPublicationRefusedByTheRow = errors.New("the row's publisher failed this publication")
 
-// failingOnce is a publisher whose first publication arms the rig's hold on prefix and fails, so
-// the pass's next call on prefix, the release of the claim the publication held, is the call whose
-// reply the hold withholds. Every later publication goes to published.
-type failingOnce struct {
+// armingOnce is a publisher whose first publication arms the rig's hold on prefix, so the pass's
+// next call on prefix is the call whose reply the hold withholds: where that publication fails
+// (fails) or published refuses it as NATS refuses a settlement, the release of the claim it held;
+// where it lands, the mark of its settlement. Every publication that does not fail goes to
+// published.
+type armingOnce struct {
 	mu        sync.Mutex
 	r         *recoveryRig
 	prefix    string
 	held      chan *testnats.HeldReplies
-	failed    bool
+	fails     bool
+	armed     bool
 	published *recPub
 }
 
-func (p *failingOnce) Publish(e contracts.Envelope) error {
+func (p *armingOnce) Publish(e contracts.Envelope) error {
 	p.mu.Lock()
-	first := !p.failed
-	p.failed = true
+	first := !p.armed
+	p.armed = true
 	p.mu.Unlock()
 	if first {
 		p.held <- p.r.hold.Hold(p.prefix)
-		return errPublicationRefusedByTheRow
+		if p.fails {
+			return errPublicationRefusedByTheRow
+		}
 	}
 	return p.published.Publish(e)
 }
@@ -197,7 +202,7 @@ func (p *failingOnce) Publish(e contracts.Envelope) error {
 // whose record read (Store.casRecord's bus.KeyValue.Get) or whose update (bus.KeyValue.Update) the
 // drop of its connection lost, is answered by its caller in the pass, which logs it at WARN and
 // leaves the record as the loss left it; a later pass looks at the record again and reads it
-// afresh, so the head settles once. The row's hold withholds that call's reply, cuts the connection
+// afresh, so the head settles. The row's hold withholds that call's reply, cuts the connection
 // and refuses every reconnect until the pass has ended, so a pass that waited for its connection
 // never ends and the row gives up; each pass after it runs at a moment the row sets on the store's
 // fake, as the loop's next pass would.
@@ -213,12 +218,24 @@ func (p *failingOnce) Publish(e contracts.Envelope) error {
 //     release failed". A lost read left the claim, which the loop reclaims once its window has
 //     passed, and a pass after that publishes. A lost update landed, and the next pass claims the
 //     record it left and publishes.
+//   - The mark of a settlement the pass published (publish, Store.MarkSettled): "checks
+//     mark-settled failed". A lost read left the claim and marked no settlement: the loop reclaims
+//     the claim once its window has passed, and a pass after that publishes the head again and
+//     marks it settled. A lost update landed, and no pass publishes the settled head again.
+//   - The release of the claim of a settlement NATS refuses at every attempt (publish,
+//     Store.ReleaseClaim): "checks release failed", the record not marked overflowed. A lost read
+//     left the claim, which the loop reclaims once its window has passed; a lost update landed.
+//     Either way a pass after that is refused again, lets the claim go and marks the record
+//     overflowed.
+//   - The overflow mark of that settlement, after its release (publish, Store.markOverflowed):
+//     "checks overflow not recorded". A lost read left the record released and unmarked, and the
+//     next pass is refused again, lets the claim go and marks it. A lost update landed, and no pass
+//     tries the overflowed record again.
 //   - The give-up's stop of an episode whose request Dispatch deleted unanswered (giveUp,
 //     Store.stopVerify): "checks verify give-up not written", the wait kept due again a second on.
-//     A lost read left the claim, and that look gives the episode up and logs its ERROR. (A lost
-//     update of the stop lands the stop, which ends the episode as the give-up would: the next look
-//     only drops the wait, which a loop that forgot it at the loss leaves in the same state, so no
-//     row of the stop's update tells the two apart.)
+//     A lost read left the claim, and that look gives the episode up and logs its ERROR. A lost
+//     update landed the stop, and that look finds it landed, drops the wait and logs the give-up's
+//     ERROR. Either way the ERROR is logged once.
 //   - The refresh of a verify claim at its request's timeout (checkVerify, Store.refreshClaim):
 //     "checks verify claim not refreshed", the wait kept. A lost read left the claim as it was,
 //     which has run out its life by the wait's next timeout, and that look takes the claim again.
@@ -227,17 +244,41 @@ func (p *failingOnce) Publish(e contracts.Envelope) error {
 //     (Store.TakeOverClaim) and waits on the episode's same request.
 //   - The take of a verify claim that has run out its life, at a look the loop came to late
 //     (checkVerify, Store.refreshClaim): "checks verify claim not refreshed", the wait kept due
-//     again a second on. A lost read left the claim as it was, and that look takes it again.
+//     again a second on. A lost read left the claim as it was, and that look takes it again. A
+//     lost update landed: that look finds the claim no longer as the wait last wrote it and drops
+//     the wait, and once the landed claim's window has passed the loop takes it over and waits on
+//     the episode's same request.
+//   - The takeover of a verify claim whose summary loop stopped, by a loop started on the store
+//     once the claim has run out its life (settle, Store.TakeOverClaim): "checks claim takeover
+//     failed". A lost read left the claim as the stopped loop wrote it, and the next pass takes it
+//     over and waits on the episode's same request. A lost update landed: the passes within the
+//     landed claim's window hold no wait, and once it has passed the loop takes the claim over
+//     again and waits on the episode's same request.
+//   - The release of a verify claim whose record overflowed under it (checkVerify,
+//     Store.ReleaseClaim): "checks release failed", the wait kept due again a second on. A lost
+//     read left the claim, which that look releases; a lost update landed, and that look finds no
+//     claim and drops the wait. Either way the claim ends released, and the held line names no
+//     claim.
 //
-// The controls are a summary loop that looks no more at a record whose claim, reclaim or release
-// failed (the key left out of the pass's requeue and of every later filing), under which each
-// claim, reclaim and release row publishes nothing; a give-up whose failed stop forgets its wait,
-// under which the give-up's lost read never gives the episode up; a look whose failed refresh at
-// the timeout forgets its wait, under which the refresh's lost read never takes the claim again;
-// a look whose failed take of a run-out claim forgets its wait, under which the take's lost read
-// never takes the claim again; and a look that keeps a wait whose claim the record no longer
-// carries as the wait wrote it (checkVerify's claimHeldFor drop taken out), under which the
-// refresh's lost update keeps the wait.
+// The controls are a summary loop that looks no more at a record whose claim, reclaim, release,
+// mark, overflow mark or takeover failed (the key left out of the pass's requeue and of every later
+// filing), under which each claim, reclaim and release row publishes nothing, the mark row's lost
+// read publishes no second settlement, the refused settlement's release rows and its overflow mark
+// row's lost read never mark the record overflowed and the takeover rows take no claim over; a
+// summary loop whose every reader ignores a record's settlement mark (schedule's, due's and
+// ClaimStillHeld's), under which the mark row's lost update publishes the head again; a
+// SettlementReady that ignores an overflow, under which the overflow mark row's lost update is
+// refused again; a settle that takes no claim over (settle's TakeOverClaim arm taken out), under
+// which the take row's lost update reclaims the claim and asks a new request; a look whose failed
+// release of an overflowed record's claim forgets its wait (checkVerify's retry taken out), under
+// which neither release row keeps the wait; a look that logs no give-up whose stop it finds
+// landed (checkVerify's stopLanded arm taken out), under which the give-up's lost update logs no
+// ERROR; a give-up whose failed stop forgets its wait, under which the give-up's lost read never
+// gives the episode up; a look whose failed refresh at the timeout forgets its wait, under which
+// the refresh's lost read never takes the claim again; a look whose failed take of a run-out claim
+// forgets its wait, under which the take's lost read never takes the claim again; and a look that
+// keeps a wait whose claim the record no longer carries as the wait wrote it (checkVerify's
+// claimHeldFor drop taken out), under which the refresh's lost update keeps the wait.
 func TestASummaryPassWhoseRecordCompareAndSwapLostItsConnectionWarnsAndALaterPassSettlesTheHead(t *testing.T) {
 	t.Parallel()
 	h := head{"example-org", "example-repo", "47", "4747474747474747474747474747474747474747"}
@@ -251,13 +292,30 @@ func TestASummaryPassWhoseRecordCompareAndSwapLostItsConnectionWarnsAndALaterPas
 		{name: "its update", prefix: ciWrites + h.key()},
 	}
 	window := 2 * recoveryDebounce
+	// refusedSettles runs the passes after a loss in a settlement NATS refuses: a millisecond on,
+	// past the window of the claim taken at claimedAt, and a millisecond after that. It fails unless
+	// the passes logged refusals refusals in all and the record ends overflowed with no claim.
+	refusedSettles := func(t *testing.T, r *recoveryRig, claimedAt time.Time, refusals int) {
+		t.Helper()
+		r.fake.Advance(time.Millisecond)
+		r.pass(r.pub)
+		r.fake.Set(claimedAt.Add(window + time.Millisecond))
+		r.pass(r.pub)
+		r.fake.Advance(time.Millisecond)
+		r.pass(r.pub)
+		settled := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
+		if lines := warnings(r.logs, "checks settlement refused"); len(lines) != refusals || !settled.Overflowed || settled.Claim != nil {
+			t.Fatalf("once the claim's window had passed the loop logged %d refusals and left the record overflowed %v with the claim %+v, want %d refusals, overflowed and no claim:\n%s",
+				len(lines), settled.Overflowed, settled.Claim, refusals, r.logs)
+		}
+		requirePublished(t, r.pub, 0, "of a settlement NATS refuses")
+	}
 	for _, caller := range []struct {
-		name     string
-		verify   bool
-		readOnly bool
-		run      func(t *testing.T, r *recoveryRig, lost loss)
+		name   string
+		verify bool
+		run    func(t *testing.T, r *recoveryRig, lost loss)
 	}{
-		{"the claim (Store.ClaimSettlement)", false, false, func(t *testing.T, r *recoveryRig, lost loss) {
+		{"the claim (Store.ClaimSettlement)", false, func(t *testing.T, r *recoveryRig, lost loss) {
 			r.ready(t, h)
 			r.fake.Advance(recoveryDebounce)
 			r.lose(t, "the claim's "+lost.name, r.holding(lost.prefix), func() { r.pass(r.pub) })
@@ -289,7 +347,7 @@ func TestASummaryPassWhoseRecordCompareAndSwapLostItsConnectionWarnsAndALaterPas
 			r.pass(r.pub)
 			requirePublished(t, r.pub, 1, "once the landed claim's window had passed")
 		}},
-		{"the reclaim of a stale claim (Store.ReclaimSettlement)", false, false, func(t *testing.T, r *recoveryRig, lost loss) {
+		{"the reclaim of a stale claim (Store.ReclaimSettlement)", false, func(t *testing.T, r *recoveryRig, lost loss) {
 			st := r.ready(t, h)
 			setClaim(t, r.store, h.owner, h.repo, h.number, h.sha, &SettlementClaim{Hash: st.Hash(), Generation: st.Generation, ClaimedAt: r.fake.Now().UnixMilli()})
 			r.fake.Advance(window + time.Millisecond)
@@ -316,10 +374,10 @@ func TestASummaryPassWhoseRecordCompareAndSwapLostItsConnectionWarnsAndALaterPas
 			r.pass(r.pub)
 			requirePublished(t, r.pub, 1, "in the pass after the landed reclaim")
 		}},
-		{"the release after a failed publication (Store.ReleaseClaim)", false, false, func(t *testing.T, r *recoveryRig, lost loss) {
+		{"the release after a failed publication (Store.ReleaseClaim)", false, func(t *testing.T, r *recoveryRig, lost loss) {
 			st := r.ready(t, h)
 			r.fake.Advance(recoveryDebounce)
-			failing := &failingOnce{r: r, prefix: lost.prefix, held: make(chan *testnats.HeldReplies, 1), published: r.pub}
+			failing := &armingOnce{r: r, prefix: lost.prefix, held: make(chan *testnats.HeldReplies, 1), fails: true, published: r.pub}
 			r.lose(t, "the release's "+lost.name, failing.held, func() { r.pass(failing) })
 			if lines := warnings(r.logs, "checks publish failed"); len(lines) != 1 {
 				t.Fatalf("the pass logged %d failed publications, want the row's one:\n%s", len(lines), r.logs)
@@ -348,7 +406,88 @@ func TestASummaryPassWhoseRecordCompareAndSwapLostItsConnectionWarnsAndALaterPas
 			r.pass(failing)
 			requirePublished(t, r.pub, 1, "in the pass after the landed release")
 		}},
-		{"the give-up's stop (Store.stopVerify)", true, true, func(t *testing.T, r *recoveryRig, lost loss) {
+		{"the mark of a published settlement (Store.MarkSettled)", false, func(t *testing.T, r *recoveryRig, lost loss) {
+			r.ready(t, h)
+			r.fake.Advance(recoveryDebounce)
+			claimedAt := r.fake.Now()
+			marking := &armingOnce{r: r, prefix: lost.prefix, held: make(chan *testnats.HeldReplies, 1), published: r.pub}
+			r.lose(t, "the mark's "+lost.name, marking.held, func() { r.pass(marking) })
+			r.requireWarnedLoss(t, "checks mark-settled failed")
+			requirePublished(t, r.pub, 1, "in the pass whose mark the drop lost")
+			stored := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
+			published := 2
+			if lost.read {
+				if stored.Claim == nil || stored.SettledEmitted {
+					t.Fatalf("a mark whose read the drop lost left the claim %+v and settled %v, want the claim and no settlement marked", stored.Claim, stored.SettledEmitted)
+				}
+			} else {
+				if stored.Claim != nil || !stored.SettledEmitted {
+					t.Fatalf("the mark whose reply the drop lost left the claim %+v and settled %v, want it landed: no claim, settled", stored.Claim, stored.SettledEmitted)
+				}
+				waitCached(t, r.store, h.key(), func(cached State) bool { return cached.SettledEmitted })
+				published = 1
+			}
+			r.fake.Advance(time.Millisecond)
+			r.pass(marking)
+			requirePublished(t, r.pub, 1, "within the claim's window")
+			r.fake.Set(claimedAt.Add(window + time.Millisecond))
+			r.pass(marking)
+			r.fake.Advance(time.Millisecond)
+			r.pass(marking)
+			requirePublished(t, r.pub, published, "once the claim's window had passed")
+			if settled := getState(t, r.store, h.owner, h.repo, h.number, h.sha); !settled.SettledEmitted || settled.Claim != nil {
+				t.Fatalf("the passes after the lost mark left the record settled %v with the claim %+v, want it marked settled", settled.SettledEmitted, settled.Claim)
+			}
+		}},
+		{"the release of a claim whose settlement NATS refuses (Store.ReleaseClaim)", false, func(t *testing.T, r *recoveryRig, lost loss) {
+			r.ready(t, h)
+			r.fake.Advance(recoveryDebounce)
+			claimedAt := r.fake.Now()
+			r.pub.setErr(bus.ErrTooLarge)
+			refusing := &armingOnce{r: r, prefix: lost.prefix, held: make(chan *testnats.HeldReplies, 1), published: r.pub}
+			r.lose(t, "the release's "+lost.name, refusing.held, func() { r.pass(refusing) })
+			r.requireWarnedLoss(t, "checks release failed")
+			stored := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
+			if (stored.Claim != nil) != lost.read || stored.Overflowed {
+				t.Fatalf("a release whose %s the drop lost left the claim %+v and overflowed %v, want the claim held only where the read was lost, and the record not marked", lost.name, stored.Claim, stored.Overflowed)
+			}
+			waitCached(t, r.store, h.key(), func(cached State) bool { return (cached.Claim != nil) == lost.read })
+			refusedSettles(t, r, claimedAt, 2)
+		}},
+		{"the overflow mark of a settlement NATS refuses (Store.markOverflowed)", false, func(t *testing.T, r *recoveryRig, lost loss) {
+			r.ready(t, h)
+			r.fake.Advance(recoveryDebounce)
+			claimedAt := r.fake.Now()
+			r.pub.setErr(bus.ErrTooLarge)
+			// The pass's claim, release and overflow mark swap the record in turn: a lost read of the
+			// mark is armed at the release's swap, after the release's read, and a lost update at the
+			// mark's own.
+			arm := 3
+			if lost.read {
+				arm = 2
+			}
+			held := make(chan *testnats.HeldReplies, 1)
+			swaps := 0
+			r.store.casHook = func(string) {
+				if swaps++; swaps == arm {
+					held <- r.hold.Hold(lost.prefix)
+				}
+			}
+			r.lose(t, "the overflow mark's "+lost.name, held, func() { r.pass(r.pub) })
+			r.store.casHook = nil
+			r.requireWarnedLoss(t, "checks overflow not recorded")
+			stored := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
+			if stored.Claim != nil || stored.Overflowed == lost.read {
+				t.Fatalf("an overflow mark whose %s the drop lost left the claim %+v and overflowed %v, want the claim let go and the record overflowed only where the mark landed", lost.name, stored.Claim, stored.Overflowed)
+			}
+			waitCached(t, r.store, h.key(), func(cached State) bool { return cached.Claim == nil && cached.Overflowed == stored.Overflowed })
+			refusals := 1
+			if lost.read {
+				refusals = 2
+			}
+			refusedSettles(t, r, claimedAt, refusals)
+		}},
+		{"the give-up's stop (Store.stopVerify)", true, func(t *testing.T, r *recoveryRig, lost loss) {
 			r.ready(t, h)
 			r.fake.Advance(recoveryDebounce)
 			r.pass(r.pub)
@@ -363,18 +502,31 @@ func TestASummaryPassWhoseRecordCompareAndSwapLostItsConnectionWarnsAndALaterPas
 			r.lose(t, "the give-up's "+lost.name, r.holding(lost.prefix), func() { r.pass(r.pub) })
 			r.requireWarnedLoss(t, "checks verify give-up not written")
 			const gaveUp = "checks verify gave up; the head is not announced until Dispatch answers a later episode"
-			if stored := getState(t, r.store, h.owner, h.repo, h.number, h.sha); stored.Claim == nil || stored.VerifyStops != 0 {
-				t.Fatalf("a stop whose read the drop lost left the claim %+v and %d stops, want the claim and none", stored.Claim, stored.VerifyStops)
+			stored := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
+			if lost.read {
+				if stored.Claim == nil || stored.VerifyStops != 0 {
+					t.Fatalf("a stop whose read the drop lost left the claim %+v and %d stops, want the claim and none", stored.Claim, stored.VerifyStops)
+				}
+			} else {
+				if stored.Claim != nil || stored.VerifyStops != 1 {
+					t.Fatalf("the stop whose reply the drop lost left the claim %+v and %d stops, want it landed: no claim and one stop", stored.Claim, stored.VerifyStops)
+				}
+				waitCached(t, r.store, h.key(), func(cached State) bool { return cached.Claim == nil })
 			}
+			if lines := warnings(r.logs, gaveUp); len(lines) != 0 {
+				t.Fatalf("the pass whose stop the drop lost logged %d give-ups, want none yet", len(lines))
+			}
+			r.fake.Advance(authorizationRetry)
+			r.pass(r.pub)
 			r.fake.Advance(authorizationRetry)
 			r.pass(r.pub)
 			stopped := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
 			if lines := warnings(r.logs, gaveUp); len(lines) != 1 || stopped.Claim != nil || stopped.VerifyStops != 1 {
-				t.Fatalf("the look a second after the lost read logged %d give-ups and left the claim %+v and %d stops, want one give-up, no claim and one stop:\n%s",
-					len(lines), stopped.Claim, stopped.VerifyStops, r.logs)
+				t.Fatalf("the looks after a stop that lost %s with its connection logged %d give-ups and left the claim %+v and %d stops, want one give-up, no claim and one stop:\n%s",
+					lost.name, len(lines), stopped.Claim, stopped.VerifyStops, r.logs)
 			}
 		}},
-		{"the refresh at a request's timeout (Store.refreshClaim)", true, false, func(t *testing.T, r *recoveryRig, lost loss) {
+		{"the refresh at a request's timeout (Store.refreshClaim)", true, func(t *testing.T, r *recoveryRig, lost loss) {
 			r.ready(t, h)
 			r.fake.Advance(recoveryDebounce)
 			r.pass(r.pub)
@@ -419,7 +571,7 @@ func TestASummaryPassWhoseRecordCompareAndSwapLostItsConnectionWarnsAndALaterPas
 					taken.Claim, wait, waiting, asked.requested, r.logs)
 			}
 		}},
-		{"the take of a run-out claim (Store.refreshClaim)", true, true, func(t *testing.T, r *recoveryRig, lost loss) {
+		{"the take of a run-out claim (Store.refreshClaim)", true, func(t *testing.T, r *recoveryRig, lost loss) {
 			r.ready(t, h)
 			r.fake.Advance(recoveryDebounce)
 			r.pass(r.pub)
@@ -430,23 +582,118 @@ func TestASummaryPassWhoseRecordCompareAndSwapLostItsConnectionWarnsAndALaterPas
 			r.fake.Set(time.UnixMilli(asked.claimedAt).Add(verifyClaimWindow - claimMargin + 15*time.Second))
 			r.lose(t, "the take's "+lost.name, r.holding(lost.prefix), func() { r.pass(r.pub) })
 			r.requireWarnedLoss(t, "checks verify claim not refreshed")
-			if stored := getState(t, r.store, h.owner, h.repo, h.number, h.sha); stored.Claim == nil || stored.Claim.ClaimedAt != asked.claimedAt {
-				t.Fatalf("a take whose read the drop lost left the claim %+v, want it as the wait wrote it at %d", stored.Claim, asked.claimedAt)
+			stored := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
+			if lost.read {
+				if stored.Claim == nil || stored.Claim.ClaimedAt != asked.claimedAt {
+					t.Fatalf("a take whose read the drop lost left the claim %+v, want it as the wait wrote it at %d", stored.Claim, asked.claimedAt)
+				}
+				r.fake.Advance(authorizationRetry)
+				r.pass(r.pub)
+				taken := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
+				wait, waiting := r.z.waitOf(h.key())
+				if now := r.fake.Now().UnixMilli(); taken.Claim == nil || taken.Claim.ClaimedAt != now || !waiting || wait.claimedAt != now || wait.requested != asked.requested {
+					t.Fatalf("the look a second after the lost read left the claim %+v and the wait %+v (%v), want the claim taken again at %d and the wait on request %d",
+						taken.Claim, wait, waiting, now, asked.requested)
+				}
+				return
 			}
+			if stored.Claim == nil || stored.Claim.ClaimedAt == asked.claimedAt {
+				t.Fatalf("the take whose reply the drop lost left the claim %+v, want it landed past %d", stored.Claim, asked.claimedAt)
+			}
+			landed := *stored.Claim
+			waitCached(t, r.store, h.key(), func(cached State) bool { return cached.Claim != nil && cached.Claim.ClaimedAt == landed.ClaimedAt })
 			r.fake.Advance(authorizationRetry)
+			r.pass(r.pub)
+			if wait, waiting := r.z.waitOf(h.key()); waiting {
+				t.Fatalf("the look a second after the landed take kept the wait %+v, which no longer names the claim the record carries", wait)
+			}
+			r.fake.Set(time.UnixMilli(landed.ClaimedAt).Add(verifyClaimWindow + time.Millisecond))
 			r.pass(r.pub)
 			taken := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
 			wait, waiting := r.z.waitOf(h.key())
-			if now := r.fake.Now().UnixMilli(); taken.Claim == nil || taken.Claim.ClaimedAt != now || !waiting || wait.claimedAt != now || wait.requested != asked.requested {
-				t.Fatalf("the look a second after the lost read left the claim %+v and the wait %+v (%v), want the claim taken again at %d and the wait on request %d",
+			if taken.Claim == nil || taken.Claim.ID != landed.ID || taken.Claim.ClaimedAt <= landed.ClaimedAt || !waiting || wait.requested != asked.requested {
+				t.Fatalf("once the landed take's window had passed the loop left the claim %+v and the wait %+v (%v), want the claim taken over and the wait on request %d:\n%s",
+					taken.Claim, wait, waiting, asked.requested, r.logs)
+			}
+		}},
+		{"the takeover of a verify claim a stopped loop left (Store.TakeOverClaim)", true, func(t *testing.T, r *recoveryRig, lost loss) {
+			r.ready(t, h)
+			r.fake.Advance(recoveryDebounce)
+			r.pass(r.pub)
+			asked, waiting := r.z.waitOf(h.key())
+			if !waiting || asked.requested == 0 {
+				t.Fatalf("the pass that claimed the head holds the wait %+v (%v), want one with its request written", asked, waiting)
+			}
+			r.store.detachSummary()
+			r.z = newSummarizer(r.store, recoveryDebounce)
+			r.store.attachSummary()
+			r.fake.Set(time.UnixMilli(asked.claimedAt).Add(verifyClaimWindow + time.Millisecond))
+			r.lose(t, "the takeover's "+lost.name, r.holding(lost.prefix), func() { r.pass(r.pub) })
+			r.requireWarnedLoss(t, "checks claim takeover failed")
+			stored := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
+			takenAt := r.fake.Now().Add(time.Millisecond)
+			if lost.read {
+				if stored.Claim == nil || stored.Claim.ClaimedAt != asked.claimedAt {
+					t.Fatalf("a takeover whose read the drop lost left the claim %+v, want it as the stopped loop wrote it at %d", stored.Claim, asked.claimedAt)
+				}
+			} else {
+				if stored.Claim == nil || stored.Claim.ID != asked.claimID || stored.Claim.ClaimedAt == asked.claimedAt {
+					t.Fatalf("the takeover whose reply the drop lost left the claim %+v, want it landed past %d", stored.Claim, asked.claimedAt)
+				}
+				landed := *stored.Claim
+				waitCached(t, r.store, h.key(), func(cached State) bool { return cached.Claim != nil && cached.Claim.ClaimedAt == landed.ClaimedAt })
+				r.fake.Advance(time.Millisecond)
+				r.pass(r.pub)
+				if wait, waiting := r.z.waitOf(h.key()); waiting {
+					t.Fatalf("within the landed takeover's window the loop holds the wait %+v, want none until the claim runs out", wait)
+				}
+				takenAt = time.UnixMilli(landed.ClaimedAt).Add(verifyClaimWindow + time.Millisecond)
+			}
+			r.fake.Set(takenAt)
+			r.pass(r.pub)
+			taken := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
+			wait, waiting := r.z.waitOf(h.key())
+			if now := r.fake.Now().UnixMilli(); taken.Claim == nil || taken.Claim.ID != asked.claimID || taken.Claim.ClaimedAt != now || !waiting || wait.claimedAt != now || wait.requested != asked.requested {
+				t.Fatalf("the pass after the lost takeover left the claim %+v and the wait %+v (%v), want the claim taken over at %d and the wait on request %d",
 					taken.Claim, wait, waiting, now, asked.requested)
+			}
+		}},
+		{"the release of a verify claim its record overflowed under (Store.ReleaseClaim)", true, func(t *testing.T, r *recoveryRig, lost loss) {
+			r.ready(t, h)
+			r.fake.Advance(recoveryDebounce)
+			r.pass(r.pub)
+			if wait, waiting := r.z.waitOf(h.key()); !waiting || wait.requested == 0 {
+				t.Fatalf("the pass that claimed the head holds the wait %+v (%v), want one with its request written", wait, waiting)
+			}
+			if err := r.store.markOverflowed(h.key()); err != nil {
+				t.Fatalf("mark the record overflowed under its claim: %v", err)
+			}
+			waitCached(t, r.store, h.key(), func(cached State) bool { return cached.Overflowed })
+			r.fake.Advance(time.Millisecond)
+			lostAt := r.fake.Now()
+			r.lose(t, "the release's "+lost.name, r.holding(lost.prefix), func() { r.pass(r.pub) })
+			r.requireWarnedLoss(t, "checks release failed")
+			if wait, waiting := r.z.waitOf(h.key()); !waiting || wait.retryAt != lostAt.Add(authorizationRetry).UnixMilli() {
+				t.Fatalf("the look whose release the drop lost left the wait %+v (%v), want it kept due again a second on", wait, waiting)
+			}
+			if stored := getState(t, r.store, h.owner, h.repo, h.number, h.sha); (stored.Claim != nil) != lost.read {
+				t.Fatalf("a release whose %s the drop lost left the claim %+v, want it held only where the read was lost", lost.name, stored.Claim)
+			}
+			waitCached(t, r.store, h.key(), func(cached State) bool { return (cached.Claim != nil) == lost.read })
+			r.fake.Advance(authorizationRetry)
+			r.pass(r.pub)
+			released := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
+			if wait, waiting := r.z.waitOf(h.key()); released.Claim != nil || waiting {
+				t.Fatalf("the look a second after the lost release left the claim %+v and the wait %+v (%v), want the claim released and the wait dropped", released.Claim, wait, waiting)
+			}
+			r.fake.Set(time.UnixMilli(released.LastEventAt).Add(heldBound))
+			r.pass(r.pub)
+			if lines := warnings(r.logs, heldLine); len(lines) != 1 || lines[0]["claimed"] != false {
+				t.Fatalf("at the held line's bound the loop logged the held lines %v, want one naming no claim:\n%s", lines, r.logs)
 			}
 		}},
 	} {
 		for _, lost := range losses {
-			if caller.readOnly && !lost.read {
-				continue
-			}
 			t.Run(caller.name+", "+lost.name, func(t *testing.T) {
 				t.Parallel()
 				caller.run(t, newRecoveryRig(t, caller.verify), lost)

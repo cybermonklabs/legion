@@ -166,9 +166,10 @@ func actionsSuites(h head) []contracts.CIObservation {
 // hold the snapshot does not take. The line is logged at the bound and not a millisecond before,
 // once for each snapshot and hold: a pass over a day later, or a pass that files the record again
 // unchanged, logs nothing more, while a new event and a second bound, or a change of the hold
-// alone, logs it once more. A record that settles logs none. The suites that hold here are GitHub
-// Actions' and one whose App the record does not know: another App's suite holds nothing
-// (suiteHolds), and the line does not name it.
+// alone, logs it once more. A record that settles logs none. A record whose settlement NATS
+// refuses has its claim let go and is marked overflowed, and its line names no claim. The suites
+// that hold here are GitHub Actions' and one whose App the record does not know: another App's
+// suite holds nothing (suiteHolds), and the line does not name it.
 func TestAHeldHeadNoRunLogsOneLineNamingWhatHoldsIt(t *testing.T) {
 	const day = int64(24 * time.Hour / time.Millisecond)
 	queuedApp := "120620537894 app=15368 status=queued"
@@ -374,6 +375,26 @@ func TestAHeldHeadNoRunLogsOneLineNamingWhatHoldsIt(t *testing.T) {
 			t.Fatalf("the summarizer remembers %d held lines after the records settled, want none", remembered)
 		}
 		r.wantHeldLines(1, "after the held record settled")
+	})
+
+	t.Run("a record whose settlement NATS refuses names no claim", func(t *testing.T) {
+		r := newHeldRig(t)
+		refused := head{"example-org", "example-repo", "51", "5e1d00000000000000000000000000000000000b"}
+		r.pub.setErr(bus.ErrTooLarge)
+		r.record(finishedChecks(refused)...)
+		r.record(actionsSuites(refused)...)
+		st := cachedAsStored(t, r.store, refused)
+		r.pass(st.LastEventAt + heldDebounce.Milliseconds())
+		if lines := warnings(r.logs, "checks settlement refused"); len(lines) != 1 {
+			t.Fatalf("%d refusal lines, want one: the bus never refused the settlement\n%s", len(lines), r.logs)
+		}
+		marked := cachedAsStored(t, r.store, refused)
+		r.pass(st.LastEventAt + heldBound.Milliseconds())
+		lines := r.wantHeldLines(1, "the refused record at its bound")
+		if marked.Claim != nil || !marked.Overflowed || lines[0]["claimed"] != false || lines[0]["overflowed"] != true {
+			t.Fatalf("the refused settlement left the record overflowed %v with the claim %+v and the held line %v, want it overflowed, its claim let go and the line naming no claim",
+				marked.Overflowed, marked.Claim, lines[0])
+		}
 	})
 }
 
