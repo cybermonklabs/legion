@@ -3933,8 +3933,10 @@ export const LegionStallStoppedRequest = z.strictObject({
 /** `api.SignOffRequest`, the owning architect's acceptance of an issue in `accepting`, which moves
  * its task to its next step. Final acceptance moves a new run to `merging`, with the retro beside
  * it, and a run that started before the retro moved beside the merge to `retro`. The daemon
- * refuses sign-off in every other phase (`SIGNOFF_OUTSIDE_ACCEPTING`). From
- * contract 219 the daemon judges it again when it applies it, and refuses it, changing nothing,
+ * refuses sign-off outside `accepting` (`SIGNOFF_OUTSIDE_ACCEPTING`) unless an owner step is
+ * running again at its merge. For that renewed acceptance, `head` names the commit the owner
+ * accepted. Omitting it gives `SIGNOFF_HEAD_REQUIRED`; a different head gives `SIGNOFF_HEAD_MOVED`.
+ * The daemon judges it again when it applies it, and refuses it, changing nothing,
  * where the architect no longer owns the issue (`ISSUE_NOT_OWNED`, or `ISSUE_OUTSIDE_TREE` once
  * the issue left its tree), where the run of the issue it read has ended
  * (`SIGNOFF_STALE_GENERATION`), and where the run of `accepting` it read has ended
@@ -3968,6 +3970,7 @@ export const LegionSignOffRequest = z.strictObject({
   grantId: nonEmptyString,
   issue: nonEmptyString,
   task: nonEmptyString.optional(),
+  head: nonEmptyString.optional(),
 });
 
 /** `api.RootCloseRequest`, a root architect's close of its tree before the tree's first phase starts,

@@ -37,7 +37,9 @@ func (s *Postgres) PutCheckState(ctx context.Context, tx pgx.Tx, state HeldCheck
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 		on conflict (issue, repo, head, check_id) do update set state = excluded.state, reason = excluded.reason,
 			roles = excluded.roles, ci_case = excluded.ci_case, dispatch_seq = excluded.dispatch_seq, check_version = excluded.check_version
-		where check_states.dispatch_seq < excluded.dispatch_seq`,
+		where check_states.dispatch_seq < excluded.dispatch_seq
+			or (check_states.dispatch_seq = excluded.dispatch_seq and check_states.check_version = 0
+				and excluded.check_version > 0 and check_states.state = excluded.state)`,
 		state.Issue, state.Repo, state.Head, state.Check, state.State, state.Reason, roles, state.CICase, state.Seq, state.CheckVersion)
 	if err != nil {
 		return false, fmt.Errorf("put the state of check %s of %s at %s of %s at sequence %d: %w", state.Check, state.Issue, state.Head, state.Repo, state.Seq, err)

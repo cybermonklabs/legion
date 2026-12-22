@@ -577,11 +577,6 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	if len(req.FailedTasks) > 0 {
 		eventID += failedTasksKey(req.FailedTasks)
 	}
-	if grant.Role == claim.RoleMerger && position.mergerRerunsPending {
-		s.writeFailure(w, r, http.StatusConflict, "STALE_STEPS_PENDING", fmt.Sprintf(
-			"wait for the stale steps of task %s to complete before reporting its merge; nothing was recorded", position.task))
-		return
-	}
 	applied, err := intake.Applied(r.Context(), s.pool, "api", []string{eventID})
 	if err != nil {
 		s.logRequestFailure(r, err, "api: read whether a completion is already applied", "issue", issue.Key)

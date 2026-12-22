@@ -169,7 +169,7 @@ const OPERATION_FIELDS: Readonly<Record<string, readonly string[]>> = {
   release_children: ["issues"],
   retry_or_escalate: ["issue", "decision", "reason", "task"],
   escalate: ["reason"],
-  sign_off: ["issue", "task"],
+  sign_off: ["issue", "task", "head"],
   withdraw_defect: ["issue", "defect", "reason"],
   close_root: ["issue", "reason"],
   rerun_child: ["issue"],
@@ -1171,11 +1171,12 @@ export function createLegionTool(deps: {
         "of a parent in awaiting_children (WAITING_ON_CHILDREN, naming its open Dispatch children: act on the children). It also " +
         "refuses, changing nothing, a stop of an issue outside your tree or one that left it (ISSUE_OUTSIDE_TREE), and a stop of a run " +
         "of the issue that ended before Legion applied it: read the issue again (TASK_STALE_GENERATION). " +
-        "sign_off (issue, task) is the architect's acceptance of a task of an issue in accepting, moving the task to its next step; where the " +
+        "sign_off (issue, task, head) is the architect's acceptance of a task at its acceptance step, moving the task to its next step; where the " +
         "acceptance is the task's last step, it moves the task that no task needs to merging, starting the merger and the retro together, " +
         "and any other task is done. task names the task the sign-off accepts; a sign-off that names none is refused TASK_REQUIRED, naming " +
         "the tasks, where two or more tasks of the issue each have a step that started and has not ended, or two or more stand in accepting, " +
-        "and TASK_NOT_AT_PHASE refuses a task that does not stand in accepting. The daemon refuses, changing nothing, a " +
+        "and TASK_NOT_AT_PHASE refuses a task that owes no acceptance. When acceptance runs again at its merge, give the full head " +
+        "you accepted. SIGNOFF_HEAD_REQUIRED and SIGNOFF_HEAD_MOVED change nothing. The daemon also refuses, changing nothing, a " +
         "sign-off of an issue you no longer own (ISSUE_NOT_OWNED, or ISSUE_OUTSIDE_TREE once it left your tree), one of a run of the " +
         "issue or of accepting that ended before Legion applied it (SIGNOFF_STALE_GENERATION, SIGNOFF_STALE_ENTRY: read the issue and " +
         "its evidence again), one in every other phase (SIGNOFF_OUTSIDE_ACCEPTING), one of a task in accepting that still waits for " +
@@ -1844,10 +1845,12 @@ export function createLegionTool(deps: {
             // step, in merging, or in retro on a run that started before this release, and changes nothing.
             const issue = requiredString(parameters, operation, "issue");
             const task = namedTask(parameters, operation);
+            const head =
+              parameters.head === undefined ? {} : { head: requiredString(parameters, operation, "head") };
             await retryWhileDaemonRestarts(
               "sign_off",
               async () =>
-                client.signOff({ grantId: await mintClaimGrant(client, active), issue, ...task }),
+                client.signOff({ grantId: await mintClaimGrant(client, active), issue, ...task, ...head }),
               restart
             );
             return jsonSuccess({});

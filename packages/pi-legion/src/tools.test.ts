@@ -725,6 +725,14 @@ test("sign_off, retry_or_escalate and request_backward_move send the task they n
     "signOff",
     { grantId: "grant-208", issue: "LEGION-208", task: "a" },
   ]);
+  const head = "1234567890123456789012345678901234567890";
+  await expect(run({ op: "sign_off", issue: "LEGION-208", task: "a", head })).resolves.toMatchObject({
+    details: {},
+  });
+  expect(calls.at(-1)).toEqual([
+    "signOff",
+    { grantId: "grant-208", issue: "LEGION-208", task: "a", head },
+  ]);
   await expect(
     run({ op: "retry_or_escalate", issue: "LEGION-208", decision: "retry", task: "b" })
   ).resolves.toMatchObject({ details: {} });
@@ -798,7 +806,7 @@ test("rerun_child refuses a reason before any grant, naming issue and the dispat
     // Every field the operation does not take is named, as a phase op's refusal names them.
     [
       { op: "sign_off", issue: "LEGION-208", reason: "approved", note: "x" },
-      'sign_off does not accept field "reason"; sign_off does not accept field "note"; it takes issue, task',
+      'sign_off does not accept field "reason"; sign_off does not accept field "note"; it takes issue, task, head',
     ],
     [
       { op: "release_children", issues: ["LEGION-209"], reason: "wave 2" },

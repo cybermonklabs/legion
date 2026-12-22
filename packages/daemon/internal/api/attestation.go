@@ -57,7 +57,6 @@ func (s *server) readAttestation(w http.ResponseWriter, r *http.Request, p compl
 		s.writeFailure(w, r, http.StatusConflict, "ATTESTATION_WAITING", attestationWaitingMessage(p.plan, task))
 		return nil, false
 	}
-	// The core selects the heads for a rerun or a report of older work.
 	inputs, ready := workflowcore.CompletionReadOverride(*p.issue, p.plan, p.task, place.Position, row, role, verdict, failedTasks)
 	if !ready {
 		inputs, ready = p.plan.CompletionInputs(p.task, place.Position)

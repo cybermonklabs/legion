@@ -16,10 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// Older daemons could return A on a GitHub review before X's first join. The settle still
-// repairs that stored wait: once A passes again, X must join again without an old review
-// decision. A new GitHub review cannot write that wait.
-
 // settleOnce runs the workflow core's Settle of key once, in a transaction of its own.
 func settleOnce(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 	t.Helper()

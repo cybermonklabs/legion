@@ -146,6 +146,11 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	if err := mergeContract(s.Tasks); err != nil {
 		return workflow.State{}, fmt.Errorf("load the workflow state of %s: the contract on the tasks that merge: %w", subject, err)
 	}
+	if s.Attests {
+		if err := rerunContract(s.Tasks); err != nil {
+			return workflow.State{}, fmt.Errorf("load the workflow state of %s: %w", subject, err)
+		}
+	}
 	if s.OpenRuns, err = c.openRuns(ctx, tx, *issue); err != nil {
 		return workflow.State{}, err
 	}
@@ -153,71 +158,11 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	if err != nil {
 		return workflow.State{}, err
 	}
+	s.RunningAgents, err = runningAgents(*issue, stored, lines, running, s)
+	if err != nil {
+		return workflow.State{}, err
+	}
 	s.RunningAgentsKnown = true
-	for _, step := range running {
-		occupant := workflow.AgentOccupant{Task: step.Task, Place: occupantPlace(lines, step), Agent: string(step.Agent),
-			ClaimAgent: string(step.RunsAsAgent), ChildrenHeld: record.StartHeldByChildren(*issue, stored, step.Task, step.Phase)}
-		// A task at its merge whose stale step runs again holds that step's agent, and a merge
-		// reserves none; while that step waits for its agent the task holds none (S3; the S3 note's
-		// running snapshot, CHECK's runner contract: the rerun's start remembers its agent).
-		if l, ok := lineOfRun(lines, step.Task); ok && rerunAt(l) != 0 {
-			if rerunWait(l) {
-				continue
-			}
-			at := rerunAt(l)
-			ti := slices.IndexFunc(s.Tasks, func(t workflow.Task) bool { return t.ID == l.task.Task })
-			if ti < 0 || at > int64(len(s.Tasks[ti].Line)) {
-				continue
-			}
-			line := s.Tasks[ti].Line[at-1]
-			claimed, err := claimAt(*issue, l, line)
-			if err != nil {
-				return workflow.State{}, err
-			}
-			occupant.Place, occupant.Agent, occupant.ClaimAgent = at, line.Agent, cmp.Or(line.ClaimAgent, claimed)
-			occupant.ChildrenHeld = record.StartHeldByChildren(*issue, stored, l.task.Task, l.phases[at-1])
-		}
-		s.RunningAgents = append(s.RunningAgents, occupant)
-	}
-	// A task that waits at its merge for its attestation or its join is in no running row
-	// (RunningColumn reads only a step that waits for nothing), yet a stale step of it that runs
-	// again in place holds its agent: the rerun's start remembers that agent, and an agent read free
-	// here would be given out a second time after a restart (CHECK's S3OnMain finding A2).
-	listed := len(s.RunningAgents)
-	for _, l := range lines {
-		at := rerunAt(l)
-		if at == 0 || rerunWait(l) ||
-			slices.ContainsFunc(s.RunningAgents, func(o workflow.AgentOccupant) bool { return o.Task == l.task.Task }) {
-			continue
-		}
-		ti := slices.IndexFunc(s.Tasks, func(t workflow.Task) bool { return t.ID == l.task.Task })
-		if ti < 0 || at > int64(len(s.Tasks[ti].Line)) {
-			continue
-		}
-		t := s.Tasks[ti]
-		if t.State != workflow.TaskPassed && t.State != workflow.TaskRunning && t.State != workflow.TaskHeld {
-			continue
-		}
-		if !slices.ContainsFunc(s.OpenRuns, func(r workflow.OpenRun) bool {
-			return r.Generation == s.Generation && r.Task == t.ID && r.Place == at
-		}) {
-			continue
-		}
-		line := s.Tasks[ti].Line[at-1]
-		claimed, err := claimAt(*issue, l, line)
-		if err != nil {
-			return workflow.State{}, err
-		}
-		s.RunningAgents = append(s.RunningAgents, workflow.AgentOccupant{Task: l.task.Task, Place: at, Agent: line.Agent,
-			ClaimAgent: cmp.Or(line.ClaimAgent, claimed), ChildrenHeld: record.StartHeldByChildren(*issue, stored, l.task.Task, l.phases[at-1])})
-	}
-	// The running column's order is the task id's bytes, then the place (RunningColumn), which the
-	// copy reads its running agents in; a waiting task's rerun keeps that order.
-	if len(s.RunningAgents) > listed {
-		slices.SortStableFunc(s.RunningAgents, func(x, y workflow.AgentOccupant) int {
-			return cmp.Or(strings.Compare(x.Task, y.Task), cmp.Compare(x.Place, y.Place))
-		})
-	}
 	if s.Rows, err = c.rows(ctx, tx, *issue, lines); err != nil {
 		return workflow.State{}, err
 	}
@@ -280,7 +225,7 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	case workflow.EventStaleCheck:
 		err = c.subjectOf(ctx, tx, *issue, stored, e.CheckTask, nil, &s)
 	case workflow.EventSignOff:
-		if refusal, accepted := workflow.SignOffJudgement(s, e.SignOffTask); refusal == nil {
+		if refusal, accepted := workflow.SignOffJudgement(s, e.SignOffTask, e.SignOffHead); refusal == nil {
 			err = c.subjectOf(ctx, tx, *issue, stored, accepted, nil, &s)
 		}
 	case workflow.EventBackward:
@@ -297,6 +242,58 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 		return workflow.State{}, err
 	}
 	return s, nil
+}
+
+func runningAgents(issue record.Issue, stored *record.StoredPlan, lines []line, running []record.RunningStep, s workflow.State) ([]workflow.AgentOccupant, error) {
+	var agents []workflow.AgentOccupant
+	for _, step := range running {
+		// An ordinary merge row never reserves the agent of an earlier step.
+		if l, ok := lineOfRun(lines, step.Task); ok && activeRerunPlace(l) != 0 {
+			continue
+		}
+		agents = append(agents, workflow.AgentOccupant{Task: step.Task, Place: occupantPlace(lines, step), Agent: string(step.Agent),
+			ClaimAgent: string(step.RunsAsAgent), ChildrenHeld: record.StartHeldByChildren(issue, stored, step.Task, step.Phase)})
+	}
+	ordinary := len(agents)
+	for i, l := range lines {
+		t := s.Tasks[i]
+		at := activeRerunPlace(l)
+		if at < 1 || at > int64(len(t.Line)) || rerunWait(l) ||
+			(t.State != workflow.TaskRunning && t.State != workflow.TaskPassed && t.State != workflow.TaskHeld) {
+			continue
+		}
+		step := t.Line[at-1]
+		if step.Owner || !rerunOccupiesAgent(s, t.ID, at, step.Role) {
+			continue
+		}
+		claimed, err := claimAt(issue, l, step)
+		if err != nil {
+			return nil, err
+		}
+		agents = append(agents, workflow.AgentOccupant{Task: t.ID, Place: at, Agent: step.Agent,
+			ClaimAgent: cmp.Or(step.ClaimAgent, claimed), ChildrenHeld: record.StartHeldByChildren(issue, stored, t.ID, l.phases[at-1])})
+	}
+	if len(agents) > ordinary {
+		slices.SortStableFunc(agents, func(x, y workflow.AgentOccupant) int {
+			return cmp.Or(strings.Compare(x.Task, y.Task), cmp.Compare(x.Place, y.Place))
+		})
+	}
+	return agents, nil
+}
+
+func rerunOccupiesAgent(s workflow.State, task string, place int64, role string) bool {
+	return slices.ContainsFunc(s.OpenRuns, func(r workflow.OpenRun) bool {
+		return r.Generation == s.Generation && r.Task == task && r.Place == place && r.Role == role
+	}) || slices.ContainsFunc(s.Owed, func(o workflow.Owed) bool {
+		return o.Task == task && o.Place == place && o.Role == role
+	})
+}
+
+func activeRerunPlace(l line) int64 {
+	if l.task.Place.Kind != record.PlaceMerge && l.task.State != record.TaskPassed {
+		return 0
+	}
+	return rerunAt(l)
 }
 
 // mergeContract refuses tasks, the tasks of a loaded state, where one breaks a part of the core's
@@ -323,6 +320,23 @@ func mergeContract(tasks []workflow.Task) error {
 			return fmt.Errorf("task %s is stored waiting for attestation at its merge", t.ID)
 		case workflow.WaitVerifying:
 			return fmt.Errorf("task %s is stored waiting for a verifying at its merge", t.ID)
+		}
+	}
+	return nil
+}
+
+// An attesting rerun may read the task's own implementation or work explicitly
+// named by the plan. A queue at a non-attesting step does not change that read.
+func rerunContract(tasks []workflow.Task) error {
+	for _, task := range tasks {
+		if len(task.Reruns) == 0 || len(task.AttestationTargets) != 0 ||
+			slices.ContainsFunc(task.Line, func(step workflow.LineStep) bool { return step.Implements }) {
+			continue
+		}
+		for _, at := range task.Reruns {
+			if at > 0 && at <= int64(len(task.Line)) && task.Line[at-1].Attests {
+				return fmt.Errorf("task %s has a stored rerun at place %d with no attestation target", task.ID, at)
+			}
 		}
 	}
 	return nil
@@ -441,6 +455,13 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 		t.PullState, t.PullHead, t.PullMergeForward = string(pr.State), pr.HeadSHA, mergeForwardOf(pr.MergeForward)
 		t.PullMergedIntoIssueBase, t.PullRepo, t.PullNumber = pr.MergedIntoIssueBase, pr.Repo, int64(pr.Number)
 		t.Forward = forwardOf(pr.ForwardRead)
+		if read := pr.ForwardRead; read != nil && len(read.Previous) != 0 {
+			t.EarlierForwards = make([]workflow.Forward, 0, len(read.Previous))
+			for from, carries := range read.Previous {
+				t.EarlierForwards = append(t.EarlierForwards, workflow.Forward{From: from, To: read.Head, Carries: carries})
+			}
+			slices.SortFunc(t.EarlierForwards, func(a, b workflow.Forward) int { return strings.Compare(a.From, b.From) })
+		}
 		if err := c.mergePullOf(ctx, tx, *pr, &t); err != nil {
 			return workflow.Task{}, err
 		}

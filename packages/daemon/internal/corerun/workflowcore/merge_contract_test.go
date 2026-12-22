@@ -23,9 +23,10 @@ import (
 // contractTask is one task of a plan a case of the merge contract stores: its id, the tasks it
 // needs and the role of each of its steps.
 type contractTask struct {
-	id    string
-	needs []string
-	roles []string
+	id      string
+	needs   []string
+	attests []string
+	roles   []string
 }
 
 // putContractPlan writes tasks as version 1 of the plan of the issue's generation, each task waiting
@@ -41,7 +42,7 @@ func putContractPlan(ctx context.Context, tx pgx.Tx, attests bool, tasks ...cont
 	var steps []record.PlanStep
 	for _, task := range tasks {
 		rows = append(rows, record.PlanTask{Issue: issueKey, Generation: 7, Task: task.id, PlanVersion: 1, BlockText: "Do " + task.id + ".",
-			Needs: task.needs, State: record.TaskWaiting})
+			Needs: task.needs, Attests: task.attests, State: record.TaskWaiting})
 		for i, role := range task.roles {
 			kind := plan.TypeReview
 			if def, ok := roles[role]; ok {
@@ -456,6 +457,69 @@ func TestTheLoaderRefusesAStateThatBreaksTheMergeContract(t *testing.T) {
 			if n := r.count(`select count(*) from core_events where core = $1 and subject = $2 and key = $3`, workflowcore.Name, issueKey, key); n != 0 {
 				t.Errorf("the refused event was spent (%d events), want none", n)
 			}
+		})
+	}
+}
+
+func TestTheLoaderRefusesAttestingRerunsWithoutWorkToAttest(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		attests bool
+		roles   []string
+		targets []string
+		place   int64
+		refuses bool
+	}{
+		{name: "ordinary need is not an attestation target", attests: true, roles: []string{"reviewer"}, place: 1, refuses: true},
+		{name: "named target", attests: true, roles: []string{"reviewer"}, targets: []string{"a"}, place: 1},
+		{name: "own implementation", attests: true, roles: []string{"implementer", "reviewer"}, place: 2},
+		{name: "non-attesting acceptance", attests: true, roles: []string{"acceptance"}, place: 1},
+		{name: "non-attesting plan", roles: []string{"reviewer"}, place: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t, phase.Admitted, nil)
+			r.write(func(ctx context.Context, tx pgx.Tx) error {
+				if err := putContractPlan(ctx, tx, tc.attests,
+					contractTask{id: "a", roles: []string{"implementer"}},
+					contractTask{id: "b", needs: []string{"a"}, attests: tc.targets, roles: tc.roles}); err != nil {
+					return err
+				}
+				if err := standTask(ctx, tx, "a", contractStep(1), record.TaskDone); err != nil {
+					return err
+				}
+				if err := standTask(ctx, tx, "b", contractMerge, record.TaskRunning); err != nil {
+					return err
+				}
+				return record.NewStore().SetTaskReruns(ctx, tx, issueKey, 7, "b", []int64{tc.place}, "work changed")
+			})
+			var state workflow.State
+			var refused error
+			r.write(func(ctx context.Context, tx pgx.Tx) error {
+				kept, err := keptOf(ctx, tx)
+				if err != nil {
+					return err
+				}
+				state, refused = r.adapter().Load(ctx, tx, issueKey, workflow.Event{}, kept)
+				return nil
+			})
+			if tc.refuses {
+				const want = "task b has a stored rerun at place 1 with no attestation target"
+				if refused == nil || !strings.Contains(refused.Error(), want) {
+					t.Fatalf("load answered %v, want a refusal naming %q; loaded tasks: %+v", refused, want, state.Tasks)
+				}
+				return
+			}
+			if refused != nil || state.Attests != tc.attests {
+				t.Fatalf("load answered %v with attesting plan=%t, want accepted with attesting plan=%t", refused, state.Attests, tc.attests)
+			}
+			for _, task := range state.Tasks {
+				if task.ID == "b" && reflect.DeepEqual(task.Reruns, []int64{tc.place}) {
+					return
+				}
+			}
+			t.Fatalf("loaded tasks %+v, want task b's stored rerun at %d", state.Tasks, tc.place)
 		})
 	}
 }

@@ -41,7 +41,7 @@ func Step(s State, e Event) (State, []Effect) {
 			return agentAvailable(s, e.At, s.Generation, &e.Point)
 		}
 	case EventSignOff:
-		return signOff(s, e.At, e.SignOffTask)
+		return signOff(s, e.At, e.SignOffTask, e.SignOffHead)
 	}
 	return s, nil
 }
@@ -103,14 +103,21 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	place, row, entry, ran := site.Place, site.Row, site.Entry, site.Ran
 	rerun := rerunWaits(t, place)
 	if rerun && (!rerunStanding(t) || !ran || !entry.Given || r.Entry != entry.Entry || !rerunEntryRaised(s, t, place, entry)) {
-		return st.refuse(409, "HANDOFF_STALE_ENTRY", "this completion is not of the stale step's current run")
+		return st.refuse(409, "HANDOFF_STALE_ENTRY", "this completion is not of the stale step's current run; nothing was recorded. "+StaleEntryInstruction)
 	}
 	if t.State == TaskPassed && !rerun {
 		return st.refuseSpent(r, "HANDOFF_NOT_CURRENT_PHASE", passedWords(t.ID, s.Issue))
 	}
 	stands := standing(t)
-	if r.Role == Merger && stands == Merging && len(t.Reruns) != 0 {
-		return st.refuse(409, "STALE_STEPS_PENDING", "The merge waits for the stale steps of this task to pass again.")
+	if r.Role == Merger && stands == Merging {
+		if len(t.Reruns) != 0 {
+			return st.refuse(409, "STALE_STEPS_PENDING", "The merge waits for the stale steps of this task to pass again; nothing was recorded.")
+		}
+		if pr := s.PullRequest; pr.Task == t.ID && pr.State != "" && pr.Head != r.Commit {
+			return st.refuse(409, "HANDOFF_MERGE_HEAD_UNREAD", fmt.Sprintf(
+				"Legion has not read %s as the head of %s; nothing was recorded. Call handoff_complete again when the record shows that head.",
+				r.Commit, prName(pr.Repo, pr.Number)))
+		}
 	}
 	step, foundStep := stepAt(t, place)
 	reviews := r.Role == Reviewer || step.Type == TypeReview || entry.ReviewType
@@ -176,13 +183,23 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 			return st.refuse(403, "VERDICT_CALLER_FORBIDDEN", "only the claim of the running review step can report its verdict")
 		}
 		if entry.Entry == 0 || r.Entry != entry.Entry {
-			return st.refuse(409, "HANDOFF_STALE_ENTRY", "this verdict is not of the review step's current run")
+			return st.refuse(409, "HANDOFF_STALE_ENTRY", "this verdict is not of the review step's current run; nothing was recorded. "+StaleEntryInstruction)
 		}
 		if r.Commit == "" {
 			return st.refuse(400, "VERDICT_COMMIT_REQUIRED", "a review verdict must name the commit it reviewed")
 		}
 		if r.Verdict != VerdictPass && r.Verdict != VerdictFail {
 			return st.refuse(400, "REVIEWER_VERDICT_REQUIRED", "a review completion must report approve or changes")
+		}
+	}
+	if rerun && r.Verdict == VerdictPass && readsCleanupOnly(s, t, place) {
+		head := t.JoinedHead
+		pr := s.PullRequest
+		if pr.Task == t.ID && pr.State == PullRequestOpen {
+			head = pr.Head
+		}
+		if r.Commit != head || (pr.Task == t.ID && codeOnItsWay(pr)) {
+			return st.refuse(409, "RERUN_CLEANUP_PUSH", "a rerun that only reads cleanup cannot pass after a push; nothing was recorded. Wait for Legion to take the new head.")
 		}
 	}
 	lateReview := current && lateReviewReport(s, t, row, entry, r)
@@ -455,7 +472,7 @@ func (st *stepping) moveOnWithApproval(ti int, carried Handoff, ended Notice, wo
 // withdraws the start owed there as any entry does.
 func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff, reason string, ended Notice, worked StepRecord) {
 	waited := st.s.Tasks[ti].Wait == WaitAttestation
-	if st.returnAttested(ti, carried, reason) {
+	if st.returnAttested(ti, worked.Place, carried, reason) {
 		if !waited {
 			worked.Result = ResultFailed
 			st.emit(Effect{Kind: EffectEndStep, Step: worked})

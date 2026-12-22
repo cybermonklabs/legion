@@ -357,6 +357,13 @@ func TestACompletionOfARerunNamesItsCurrentEntry(t *testing.T) {
 				t.Fatalf("completion at entry %d left approval %+v and reruns %v; want approval %t and no change to an unpassed rerun: %v",
 					c.entry, got.PullRequest.Approval, got.Tasks[0].Reruns, c.decides, effectKinds(effects))
 			}
+			if !c.decides {
+				words := refusalWords(effects)
+				if len(effects) != 1 || effects[0].Refuse.Code != "HANDOFF_STALE_ENTRY" || len(words) != 1 ||
+					!strings.Contains(words[0], "nothing was recorded") || !strings.HasSuffix(words[0], ". "+StaleEntryInstruction) {
+					t.Fatalf("stale entry answer = %+v; want the 409 that confirms nothing was recorded and tells the worker to end its turn", effects)
+				}
+			}
 		})
 	}
 }

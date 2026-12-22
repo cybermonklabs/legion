@@ -111,7 +111,7 @@ func rejoinsUnread(s State, t Task) bool {
 // (movedFrom), so no read of that head makes it current (passedHeadCurrent) and its steps run
 // again.
 func passMoved(s State, t Task) bool {
-	return len(t.Reruns) == 0 && (t.State == TaskPassed || WaitsAtMergeGate(t)) && readStands(s, t) && movedFrom(t, t.JoinedHead)
+	return (t.State == TaskPassed && len(t.Reruns) == 0 || WaitsAtMergeGate(t)) && readStands(s, t) && movedFrom(t, t.JoinedHead)
 }
 
 // lackingWhy is what the return of t of s carries to its implementer, as the task u the stepping holds
@@ -185,6 +185,10 @@ func (st *stepping) returnLacking() {
 			continue
 		}
 		u := st.s.Tasks[ii]
+		if WaitsAtMergeGate(t) && passMoved(s0, t) && !readLacksInput(s0, t) && !unreadable(s0, t) {
+			st.startGateReruns(ii)
+			continue
+		}
 		if place := lastImplementation(u); returnsLacking(s0, t) && place != 0 {
 			st.returnInput(ii, place, lackingWhy(s0, t, u), Handoff{}, "")
 		} else if rejoinsUnread(s0, t) && len(u.Line) > 0 {
@@ -193,6 +197,33 @@ func (st *stepping) returnLacking() {
 			st.readForward(t, head)
 		}
 	}
+}
+
+// A head move alone is not a failed step. Once the prior read clears the input
+// gate, move to the merge with the new head still held by its stale-step queue.
+func (st *stepping) startGateReruns(ti int) {
+	t := st.s.Tasks[ti]
+	pr := st.s.PullRequest
+	if pr.Task != t.ID || pr.State != PullRequestOpen || pr.Head != t.PullHead ||
+		aTaskVerifies(st.s.Tasks) || !inputsDone(st.s.Tasks, t) || !joinedCurrent(st.s.Tasks, t) ||
+		!taskAttested(st.s, t.ID) || !containsAttestationHeads(st.s, t) {
+		return
+	}
+	for _, other := range st.s.Tasks {
+		if other.ID != t.ID && !inputDone(other) {
+			return
+		}
+	}
+	stale := staleMergePlaces(st.s, t, true)
+	if len(stale) == 0 {
+		return
+	}
+	st.mootOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == t.At }, core.NoLongerWanted)
+	t = st.replacedWorkHead(t, pr.Head, stale, true)
+	t.At, t.Wait = t.At+1, ""
+	t.Reruns, t.RerunWhy = stale, "new work arrived before the merge"
+	st.s.Tasks = putTask(st.s.Tasks, ti, t)
+	st.enter(t, false, Handoff{}, "", Notice{})
 }
 
 // settleSignOffs moves on each task the owner signed off at its acceptance (signedOff), in task

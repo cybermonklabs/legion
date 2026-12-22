@@ -110,6 +110,21 @@ func (st *stepping) owePassedReruns() {
 			continue
 		}
 		if stale := stalePassPlaces(st.s, t, t.JoinedHead); len(stale) != 0 {
+			if t.JoinedHead == t.PullHead {
+				waiting := false
+				for _, place := range stale {
+					step := t.Line[place-1]
+					read := rowAt(st.s.Rows, t.ID, place, step.Role).Commit
+					if forwardDue(t, read) {
+						st.readForward(t, read)
+						waiting = true
+						break
+					}
+				}
+				if waiting {
+					continue
+				}
+			}
 			st.rerunAgain(ti, "its later step passed at a new head", stale, false)
 		}
 	}
@@ -141,12 +156,12 @@ func staleCheck(s State, at core.Time, task, check string) (State, []Effect) {
 		return s, nil
 	}
 	t := s.Tasks[ti]
-	if !rerunStanding(t) || standing(t) != Merging || t.PullState != PullRequestOpen || onMain(t) ||
-		s.Attests && !hasNamedAttestation(s, t) {
+	if (t.State != TaskRunning && t.State != TaskHeld && t.State != TaskPassed) ||
+		t.PullState != PullRequestOpen || onMain(t) || s.Attests && !hasNamedAttestation(s, t) {
 		return s, nil
 	}
 	var testers, reviewers []int64
-	for p := int64(1); p < t.At; p++ {
+	for p := int64(1); p <= t.At; p++ {
 		step, _ := stepAt(t, p)
 		if !typedStaleStep(step, true) || s.Attests && !step.Attests {
 			continue
@@ -161,13 +176,23 @@ func staleCheck(s State, at core.Time, task, check string) (State, []Effect) {
 	if len(places) == 0 {
 		places = reviewers
 	}
+	places = slices.DeleteFunc(places, func(p int64) bool {
+		step, _ := stepAt(t, p)
+		row := rowAt(s.Rows, t.ID, p, step.Role)
+		return row.Completed == 0 || row.Verdict != VerdictPass || row.Commit == "" ||
+			(row.Commit != t.PullHead && !carriedTo(t, row.Commit))
+	})
 	if len(places) == 0 {
 		return s, nil
 	}
 	st := &stepping{s: s, at: at}
 	reason := fmt.Sprintf("a new approved version of check %s needs a result", check)
-	st.rerunAgain(ti, reason, places, true)
-	st.tellMergerApproval(ti)
+	st.bindMergePull(ti)
+	st.bindReruns(ti, reason, places, true)
+	if !rerunStanding(t) {
+		return st.s, st.effects
+	}
+	st.tellMerger(ti)
 	return st.s, st.effects
 }
 
@@ -211,8 +236,35 @@ func (st *stepping) oweRerun(ti int) {
 	tasks := slices.Clone(st.s.Tasks)
 	view := t
 	view.At = place
-	st.rerunStart(view, step, claimOf(st.s, t, place), rerunWords(t, t.RerunWhy))
+	words := rerunWords(t, t.RerunWhy)
+	if readsCleanupOnly(st.s, t, place) {
+		words += "\nThis rerun reads only cleanup another attesting step passed. Do not commit or push."
+	}
+	st.rerunStart(view, step, claimOf(st.s, t, place), words)
 	st.s.Tasks = tasks
+}
+
+// A later own attester's pass can advance the read without advancing the
+// implementation it attests. A new implementation source supersedes that run.
+func readsCleanupOnly(s State, t Task, place int64) bool {
+	if t.PassedHead == "" || t.JoinedHead == "" || t.PassedHead == t.JoinedHead {
+		return false
+	}
+	for _, a := range s.Evidence {
+		if a.Task != t.ID || a.Attester != t.ID || a.Position <= place || a.Attempt != t.JoinAttempt ||
+			a.SourceHead != t.PassedHead || a.ReadHead != t.JoinedHead || a.Verdict != VerdictPass {
+			continue
+		}
+		step, ok := stepAt(t, a.Position)
+		if !ok || !step.Attests {
+			continue
+		}
+		run, ran := entryRun(s.Runs, t.ID, a.Position, step.Role)
+		if ran && run.Entry == a.Entry {
+			return true
+		}
+	}
+	return false
 }
 
 const (
@@ -587,7 +639,7 @@ func staleMergePlaces(s State, t Task, newCode bool) []int64 {
 	return stale
 }
 
-// A rewrite replaces the task's own source, not the heads of its inputs.
+// New work replaces the task's own source, not the heads of its inputs.
 func (st *stepping) replacedWorkHead(t Task, head string, stale []int64, newCode bool) Task {
 	if newCode && head != "" && len(stale) != 0 && st.s.Attests && implements(t) {
 		t.PassedHead, t.PassedHeadOnMain = head, false
@@ -807,6 +859,7 @@ func roundEvent(s State, at core.Time, p PullRequestEvent) (State, []Effect) {
 			st.changeOn(ti, p)
 			t = st.s.Tasks[ti]
 			t.PullHead = p.PullRequest.Head
+			t = st.replacedWorkHead(t, p.PullRequest.Head, stale, true)
 			st.s.Tasks = putTask(st.s.Tasks, ti, t)
 			st.rerunAgain(ti, "new work arrived after its last step passed", stale, true)
 			return st.s, st.effects

@@ -35,13 +35,16 @@ func TestATaskAtItsMergeLoadsItsRerunsWaitAndAgent(t *testing.T) {
 			catches: "the rerun's wait read as the task's own, or the merger's agent held while the rerun waits"},
 		{name: "the rerun runs", wantWait: "", occupant: true,
 			catches: "the merger's agent read as the task's occupant while its stale step runs again"},
+		{name: "the ended rerun remains queued for another report", wantWait: "", occupant: false,
+			catches: "a completed rerun still reserves its agent just because the queue has not advanced"},
 		{name: "the rerun runs while the task waits for its join", wait: record.StepWaitJoin,
 			wantWait: string(record.StepWaitJoin), occupant: true,
 			catches: "a rerun's agent read free while its task waits for its join at its merge"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			r := newRig(t, phase.Merging, nil)
+			r := newRig(t, phase.Reviewing, nil)
+			r.seedEntry(claim.RoleReviewer, record.RunEntry{Entry: 2})
 			var reviewer int64
 			for _, task := range r.load(workflow.NewSettle(300)).Tasks {
 				for i, step := range task.Line {
@@ -55,6 +58,28 @@ func TestATaskAtItsMergeLoadsItsRerunsWaitAndAgent(t *testing.T) {
 			}
 			r.write(func(ctx context.Context, tx pgx.Tx) error {
 				store := record.NewStore()
+				if !tc.occupant {
+					run, found, err := store.LatestRun(ctx, tx, issueKey, contractStep(int(reviewer)).StepPlace("default"))
+					if err != nil {
+						return err
+					}
+					if !found || run.Mark != record.RunOpen || run.Entry.Entry != 2 {
+						return fmt.Errorf("reviewer entry 2 must be open before ending it, found %t: %+v", found, run)
+					}
+					if _, ended, err := store.EndRun(ctx, tx, run.Ref, "reviewed"); err != nil || !ended {
+						return fmt.Errorf("end the reviewer's rerun: changed=%t, error=%v", ended, err)
+					}
+				}
+				if err := standTask(ctx, tx, "default", contractMerge, record.TaskRunning); err != nil {
+					return err
+				}
+				issue, err := store.Issue(ctx, tx, issueKey)
+				if err != nil {
+					return err
+				}
+				if err := store.PutStanding(ctx, tx, *issue, record.PhaseCopy{Phase: phase.Merging}); err != nil {
+					return err
+				}
 				if err := store.SetTaskReruns(ctx, tx, issueKey, 7, "default", []int64{reviewer}, ""); err != nil {
 					return err
 				}

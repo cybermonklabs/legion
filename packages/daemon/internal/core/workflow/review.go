@@ -431,6 +431,9 @@ func (st *stepping) settleRound(ti int, row Row, by string, at core.Time, carrie
 			return
 		}
 		if reviewRerun(t) {
+			view := t
+			view.At = row.Place
+			returnTo = returnPlace(view, returnTo)
 			st.clearReruns(ti)
 		}
 		st.returnWork(ti, returnTo, carried, r.body, ended, worked)
@@ -755,15 +758,15 @@ func (st *stepping) rejectedAttestation(t Task, row Row) bool {
 	if implements(t) {
 		return true
 	}
-	inputs := attestedInputs(st.s, t, t.At)
+	inputs := attestedInputs(st.s, t, row.Place)
 	if len(inputs) == 0 {
 		return true
 	}
-	entry, _ := entryRun(st.s.Runs, t.ID, rolePlace(t, Reviewer), Reviewer)
+	entry, _ := entryRun(st.s.Runs, t.ID, row.Place, row.Role)
 	decided := decisionHeld(row.Decision)
-	if failed := failedInputs(st.s, t, t.At, entry.Entry); len(failed) > 0 && decided {
+	if failed := failedInputs(st.s, t, row.Place, entry.Entry); len(failed) > 0 && decided {
 		for _, id := range failed {
-			a, _ := evidenceOf(st.s.Evidence, id, t.ID, t.At)
+			a, _ := evidenceOf(st.s.Evidence, id, t.ID, row.Place)
 			input, _ := taskOf(st.s.Tasks, id)
 			if a.ReadHead != row.Decision.Head || a.SourceHead != input.PassedHead {
 				return false
@@ -782,7 +785,7 @@ func (st *stepping) rejectedAttestation(t Task, row Row) bool {
 	if onMainFailure(st.s, []string{input.ID}) {
 		return false
 	}
-	st.s.Evidence = putAttestation(st.s.Evidence, Attestation{Task: input.ID, Attester: t.ID, Position: t.At, Entry: entry.Entry, StepID: entry.StepID,
+	st.s.Evidence = putAttestation(st.s.Evidence, Attestation{Task: input.ID, Attester: t.ID, Position: row.Place, Entry: entry.Entry, StepID: entry.StepID,
 		Attempt: t.JoinAttempt, SourceHead: input.PassedHead, ReadHead: head, Verdict: VerdictFail, Report: row.Record})
 	return true
 }

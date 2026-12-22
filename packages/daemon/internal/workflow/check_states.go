@@ -64,7 +64,9 @@ func (e *Engine) checkVersionChanged(ctx context.Context, tx pgx.Tx, issue recor
 		return err
 	}
 	for _, task := range plan.Tasks {
-		if task.Place.Kind != record.PlaceMerge || task.State != record.TaskRunning {
+		switch task.State {
+		case record.TaskRunning, record.TaskHeld, record.TaskPassed:
+		default:
 			continue
 		}
 		own, err := e.store.PullRequestRowOfTask(ctx, tx, task.ID)

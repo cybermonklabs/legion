@@ -64,39 +64,38 @@ import (
 // refused is each start of a plan's task the engine refused that the core still owes
 // (workflowcore.RefusedStarts), read for the owed route alone: rule 7a reads them (stands).
 type completionPosition struct {
-	issue               *record.Issue
-	phase               phase.Phase
-	hold                *record.Hold
-	completion          phase.Phase
-	ran                 bool
-	run                 record.Run
-	rerun               bool
-	mergerRerunsPending bool
-	taskID              record.TaskID
-	taskState           record.TaskState
-	treeGeneration      uint64
-	lingers             bool
-	task                string
-	noStep              bool
-	branch              string
-	base                string
-	workerRole          claim.Role
-	pass                int
-	at                  record.TaskPlace
-	steps               []record.PlanStep
-	merges              bool
-	rows                []record.PhaseRow
-	pullRequest         *record.PullRequest
-	runs                []record.Run
-	entries             []record.Run
-	check               *record.ProductionCheck
-	newestOpenCheck     *record.ProductionCheck
-	stepClaim           claim.Token
-	retroKey            record.TaskRetroKey
-	retro               *record.RunRetro
-	openRetros          []record.RunRetro
-	plan                *record.StoredPlan
-	refused             []workflowcore.RefusedStart
+	issue           *record.Issue
+	phase           phase.Phase
+	hold            *record.Hold
+	completion      phase.Phase
+	ran             bool
+	run             record.Run
+	rerun           bool
+	taskID          record.TaskID
+	taskState       record.TaskState
+	treeGeneration  uint64
+	lingers         bool
+	task            string
+	noStep          bool
+	branch          string
+	base            string
+	workerRole      claim.Role
+	pass            int
+	at              record.TaskPlace
+	steps           []record.PlanStep
+	merges          bool
+	rows            []record.PhaseRow
+	pullRequest     *record.PullRequest
+	runs            []record.Run
+	entries         []record.Run
+	check           *record.ProductionCheck
+	newestOpenCheck *record.ProductionCheck
+	stepClaim       claim.Token
+	retroKey        record.TaskRetroKey
+	retro           *record.RunRetro
+	openRetros      []record.RunRetro
+	plan            *record.StoredPlan
+	refused         []workflowcore.RefusedStart
 }
 
 // roleRow is the report row where role's task stands. Entries and workers come from runs.
@@ -395,7 +394,6 @@ func (s *server) completionStanding(ctx context.Context, tx pgx.Tx, issue *recor
 			// by the case of record.StandingOfTask that holds it.
 			pos.phase, pos.hold = record.StandingOfTask(*issue, task, record.Line(stored.Steps[task.Task], pos.merges))
 			pos.rerun = activeRerun(task, run, completing)
-			pos.mergerRerunsPending = pos.phase == phase.Merging && len(task.Reruns) != 0
 		}
 	}
 	pos.pass = counts.Pass

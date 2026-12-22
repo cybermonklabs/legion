@@ -290,6 +290,90 @@ func TestAHandOverCatchUpTellsTheOwnersUntoldStep(t *testing.T) {
 	}
 }
 
+func TestRenewedOwnerAcceptanceRecoversWithoutLeavingTheMerge(t *testing.T) {
+	t.Parallel()
+	f := approvedAcceptanceFixture(t)
+	key := f.issue.Key
+	f.signOff()
+	f.answerOwnRead()
+	deliverStart(t, f.pool, key, "d", claim.RoleMerger)
+	dropNotices(t, f.pool, key)
+
+	const pushed = "new-work"
+	f.push(pushed)
+	w := &returnWalk{attestationFixture: f.attestationFixture, apply: applyFactsRaw(t, f.pool, f.engine)}
+	review := w.take("d", claim.RoleReviewer, 2)
+	pr := f.pulls["d"]
+	mustTake(t, "read the new head", w.apply("review-head-clean", intake.PullRequestMergeability{
+		Repo: pr.Repo, Number: pr.Number, Base: "main", HeadSHA: pushed,
+		Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean, HeadChecks: record.HeadChecksConcluded,
+		ReadAt: stepClock.Add(2 * time.Minute),
+	}))
+	mustTake(t, "reviewer approves the new head", w.apply("renewed-review", intake.HandoffComplete{
+		Issue: key, Generation: f.issue.Generation, Task: "d", Role: review.Role, Claim: review.Claim, Entry: review.Entry.Entry,
+		Commit: pushed, Verdict: "pass", HandoffRecord: "renewed-review", HandoffVersion: 1,
+		Summary: "Approved the replacement head.", Report: `{"decision":"approve"}`,
+		AttestationRead: &intake.AttestationRead{Task: "d", Position: 2, Entry: review.Entry.Entry,
+			Attempt: w.tasks()["d"].JoinAttempt, Head: pushed, Inputs: map[string]string{"d": pushed}},
+	}))
+	owner := claim.Token(treeRoleToken(t, key, claim.RoleArchitect))
+	acceptance := w.run("d", 3)
+	if acceptance.Mark != record.RunOpen || acceptance.Role != claim.RoleArchitect || acceptance.Claim != owner ||
+		acceptance.Ref.Starts() != 2 || acceptance.StartCommit != pushed {
+		t.Fatalf("renewed acceptance = %+v; want the original architect's second run open at %s", acceptance, pushed)
+	}
+	wantRun := acceptance.Ref.Notice()
+	checkNotice := func(when string) {
+		t.Helper()
+		told := ownerSteps(t, f.pool, key)
+		if len(told) != 1 || told[0].OwnerStep == nil || *told[0].OwnerStep != wantRun ||
+			told[0].Role != "acceptance" || told[0].Phase != phase.Accepting || told[0].Reason == "" {
+			t.Errorf("%s queued owner-steps %+v; want one acceptance notice for the renewed run %+v", when, told, wantRun)
+		}
+	}
+	checkNotice("the initial start")
+	dropNotices(t, f.pool, key)
+
+	seedArchitectClaimIn(t, f.pool, key, key, f.issue.Generation, supervise.StateFailed, "")
+	mustTake(t, "owner failure", applyOwned(t, f.pool, f.engine, "owner-failed-at-renewal",
+		intake.ClaimFailed{Issue: key, Claim: owner, Role: claim.RoleArchitect, Reason: "the launch failed", Cause: supervise.CauseDied}))
+	starts := roleStartsOf(t, f.pool, key, claim.RoleArchitect)
+	if len(starts) != 1 || starts[0].Tree != key || starts[0].Generation != f.issue.Generation ||
+		starts[0].Phase != "" || starts[0].Task != "" || starts[0].FreshSession {
+		t.Errorf("the failed architect queued starts %+v; want one plain restart of the original claim", starts)
+	}
+	architectLive(t, f.pool, key)
+
+	const launch = 2
+	mustTake(t, "owner relaunch ready", applyOwned(t, f.pool, f.engine, "owner-ready-at-renewal",
+		intake.ClaimReady{Issue: key, Role: claim.RoleArchitect, Claim: owner, Launch: launch}))
+	caught := noticesOf(t, f.pool, key, "catch-up")
+	if len(caught) != 1 || caught[0].CatchUp == nil || caught[0].CatchUp.Launch != launch {
+		t.Fatalf("the ready fact queued catch-ups %+v; want one for launch %d", caught, launch)
+	}
+	checkNotice("the relaunch catch-up")
+	if got := w.run("d", 3); got.Ref != acceptance.Ref || got.Mark != record.RunOpen || got.Claim != owner {
+		t.Errorf("acceptance after recovery = %+v; want the same open run and owner", got)
+	}
+	if got := w.tasks()["d"]; got.State != record.TaskRunning || got.Place.Kind != record.PlaceMerge ||
+		got.Counts.Pass != 0 || len(got.Reruns) != 1 || got.Reruns[0] != 3 {
+		t.Fatalf("task after recovery = %+v; want its open merge with only owner acceptance owed and no return", got)
+	}
+
+	if got := w.apply("reviewer-signs-off", intake.SignOff{Issue: key, Generation: f.issue.Generation, Task: "d", By: review.Claim,
+		Entry: record.StepEntry{Place: acceptance.Ref.Place(), Starts: acceptance.Ref.Starts()},
+	}); got.Refusal == nil || got.Refusal.Code != "ISSUE_OUTSIDE_TREE" {
+		t.Fatalf("the reviewer tried to sign off: %+v; want ISSUE_OUTSIDE_TREE", got)
+	}
+	mustTake(t, "the recovered owner signs off", w.signOff("renewed-signoff", "d", pushed))
+	if got := w.run("d", 3); got.Ref != acceptance.Ref || got.Mark != record.RunEnded || got.EndCommit != pushed {
+		t.Fatalf("acceptance after sign-off = %+v; want the renewed run ended at %s", got, pushed)
+	}
+	if got := w.tasks()["d"]; got.State != record.TaskRunning || got.Place.Kind != record.PlaceMerge || len(got.Reruns) != 0 {
+		t.Fatalf("task after sign-off = %+v; want the same merge with no reruns", got)
+	}
+}
+
 // A parent waits in awaiting_children holding the start of its acceptance:owner, and its last
 // child is done, its pull request merged during the wait: the return takes the parent to its
 // acceptance, queues exactly one owner-step with the whole task of the acceptance, the task the

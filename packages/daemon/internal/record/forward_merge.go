@@ -2,14 +2,16 @@ package record
 
 import "github.com/sjawhar/legion/daemon/internal/dispatch"
 
-// ForwardRead is the newest forward-merge observation of a pull request and its one Dispatch
-// answer (PullRequest.ForwardRead), stored as pull_requests.forward_read, null for nil
-// (migration 20261208190641). Answer is nil while pending. Neither pending nor answered
-// reads change the independent merge-forward ask.
+// ForwardRead is the pending or latest answered observation of the pull request,
+// stored in pull_requests.forward_read. It keeps earlier decisions for the
+// same base and head so each pass can use its own comparison.
 type ForwardRead struct {
 	ForwardMergeRead
 	Answer *dispatch.ForwardMergeAnswer `json:"answer,omitempty"`
 	Clean  bool                         `json:"clean,omitempty"`
+	// Previous keeps the decisions of earlier Carry reads to this read's Head.
+	// A new head or base drops the whole observation.
+	Previous map[string]bool `json:"previous,omitempty"`
 }
 
 // ForwardMergeRead asks the outbox for one bounded Dispatch read outside the fact transaction.

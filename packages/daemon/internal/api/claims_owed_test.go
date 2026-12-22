@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -582,6 +583,91 @@ func TestClaimOwedNamesTheActiveReviewerRerunWhileItsTaskStaysAtTheMerge(t *test
 		return nil
 	})
 	reviewer.owes(t, "the reviewing phase of LEGION-208")
+}
+
+func TestClaimOwedNamesTheRenewedOwnerAcceptanceUntilSignOff(t *testing.T) {
+	const key, task = "LEGION-208", plan.DefaultTask
+	const generation, place = 1, 5
+	h, engine := newOwedHarness(t)
+	seedIssueAt(t, h, key, phase.Merging)
+	seedPullRequest(t, h, key, headSHA)
+	owner := newLiveClaim(t, h, key, claim.RoleArchitect)
+	owner.owesNothing(t)
+
+	// Recreate the stored position after the head move's reviewer completion, before the owner
+	// run is opened. The real start records the run without a worker's entry.
+	seedPullRequest(t, h, key, pushedSHA)
+	recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+		return records.SetTaskReruns(ctx, tx, key, generation, task, []int64{place}, "the pull request head changed")
+	})
+	owner.owesNothing(t)
+	issue := readIssue(t, h, key)
+	if issue == nil {
+		t.Fatal("the fixture has no issue to start the renewed acceptance on")
+	}
+	h.handoffs.issues = map[string]dispatch.Issue{key: {
+		Key: key, ResolvedRepo: issue.Repo, Title: issue.Title, Status: issue.DispatchStatus, LastSeq: issue.LastDispatchSeq,
+	}}
+	acceptance := record.TaskPlace{Kind: record.PlaceStep, Position: place}
+	inEngineFact(t, h, engine, func(ctx context.Context, tx pgx.Tx) error {
+		started, err := engine.StartRerunStep(ctx, tx, *issue, task, acceptance, claim.RoleArchitect,
+			"Accept the replacement head.", record.ObligationRef{}, 0, time.Time{})
+		if err == nil && !started {
+			return fmt.Errorf("the renewed acceptance did not start")
+		}
+		return err
+	})
+
+	readAcceptance := func(wantReruns int) record.Run {
+		t.Helper()
+		var run record.Run
+		recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+			stored, err := records.Plan(ctx, tx, key, generation)
+			if err != nil {
+				return err
+			}
+			m, ok := stored.TaskOf(task)
+			if !ok || m.State != record.TaskRunning || m.Place.Kind != record.PlaceMerge || len(m.Reruns) != wantReruns {
+				return fmt.Errorf("task = %+v; want the same open merge with %d reruns", m, wantReruns)
+			}
+			run, _, err = records.LatestRun(ctx, tx, key, acceptance.StepPlace(task))
+			return err
+		})
+		return run
+	}
+	run := readAcceptance(1)
+	if run.Mark != record.RunOpen || run.Role != claim.RoleArchitect || run.Claim != owner.token ||
+		run.StartCommit != pushedSHA || run.Entry.Entry != 0 {
+		t.Fatalf("renewed acceptance = %+v; want the owner's open run at %s without a worker's entry", run, pushedSHA)
+	}
+	if got := owner.owed(t); !got.Owes || got.Work == "" || got.Architect != "" {
+		t.Errorf("the original architect's owed answer during renewed acceptance = %+v; want acceptance work and no architect above it", got)
+	}
+
+	other := newLiveClaim(t, h, "LEGION-209", claim.RoleArchitect)
+	other.owesNothing(t)
+	refused(t, h.request(http.MethodPost, "/legion/v1/signoff", SignOffRequest{
+		GrantID: other.grant(t), Issue: key, Task: task,
+	}, nil), http.StatusForbidden, "ISSUE_OUTSIDE_TREE")
+	if got := readAcceptance(1); got.Ref != run.Ref || got.Mark != record.RunOpen {
+		t.Fatalf("foreign sign-off changed the renewed acceptance: %+v", got)
+	}
+	signOff := func(head string) *httptest.ResponseRecorder {
+		body := map[string]string{"grantId": owner.grant(t), "issue": key, "task": task}
+		if head != "" {
+			body["head"] = head
+		}
+		return h.request(http.MethodPost, "/legion/v1/signoff", body, nil)
+	}
+	refused(t, signOff(""), http.StatusConflict, "SIGNOFF_HEAD_REQUIRED")
+	refused(t, signOff(headSHA), http.StatusConflict, "SIGNOFF_HEAD_MOVED")
+	if answer := signOff(pushedSHA); answer.Code != http.StatusOK {
+		t.Fatalf("owner's renewed sign-off = %d: %s; want 200", answer.Code, answer.Body)
+	}
+	if got := readAcceptance(0); got.Ref != run.Ref || got.Mark != record.RunEnded || got.EndCommit != pushedSHA {
+		t.Fatalf("renewed sign-off left %+v; want the same acceptance ended at %s", got, pushedSHA)
+	}
+	owner.owesNothing(t)
 }
 
 // oweReviewerRerunAfterHeadMove makes the tester and reviewer stale, then passes the tester so

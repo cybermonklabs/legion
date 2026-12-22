@@ -70,7 +70,8 @@
 //     attestation), "held" (held for another cause than its children, its worker's claim failed
 //     for one), "verifying" or "done"; Pass, the count of its
 //     returns; and, from plan_tasks, what attestation reads: Needs, the tasks it needs; PassedHead,
-//     the head of its last own pass; JoinedHead and JoinedInputs (joined_head and joined_inputs,
+//     the source head for its attestation, which moves to replacement work when its pass
+//     goes stale; JoinedHead and JoinedInputs (joined_head and joined_inputs,
 //     each key of that map with its head), the join its work stands on and the heads a read proved
 //     it holds; JoinAttempt, the join it waits for; Wait, what its step waits for ("" nothing,
 //     "join", "agent" or "attestation"), or, for a passed task or a running one that waited for

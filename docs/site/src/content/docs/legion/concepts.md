@@ -201,6 +201,12 @@ message to the role or to its session, or a CI settlement on a pull request's he
 back and resumes the same sessions where they stopped. A commit that an origin fetch left visible
 after origin rewrote or deleted its branch may not be kept.
 
+If a push changes a task's work while it waits at its merge, Legion asks the
+steps whose passes are stale to run again in their existing sessions. The task
+stays at its merge, and Legion starts no new retro. If acceptance must run
+again, the owner gives `sign_off` the head they accepted. A forward merge of
+`main` keeps the earlier passes even if it resolves conflicts.
+
 | Phase | Worker | What it does | GitHub identity |
 | --- | --- | --- | --- |
 | `awaiting_person` | none | The root keeps its admission slot while its live architect waits for and reads a person's answer to a question on the root. | none |

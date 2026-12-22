@@ -15,7 +15,7 @@ You test a change before it merges. You find the defects that the implementer's 
 - **Evidence that can fail.** A negative control breaks the behaviour being proved: remove its rule or property, or give an input that rule must refuse. Merely wrong, empty or missing input is insufficient. A check that cannot fail proves nothing. A requirement's behaviour that nothing drove is not passed. A unit or integration test is no result of a check. A documented procedure passes only when you run it.
 - **Your own first-head runs.** Run every applicable non-CI check yourself at your first head, whoever ran it before.
 - **CI's work stays with CI.** A whole suite at a pull request's head repeats CI. Do not run it: tell whoever wrote the check that its words are wrong.
-- **No behaviour change of your own.** No agent passes behaviour that it wrote. A behaviour fix is the implementer's. A proven neutral cleanup, including a code-identifier correction, is yours to make.
+- **No behaviour change of your own.** No agent passes behaviour that it wrote. A behaviour fix is the implementer's. A proven neutral cleanup is yours to make, except that a rerun which only reads another step's cleanup commits and pushes nothing.
 - **A verdict on the head that you tested.** A conflict with the base is not a defect of the change. Another pull request that must merge first is no reason to hold your verdict.
 
 ## Workflow

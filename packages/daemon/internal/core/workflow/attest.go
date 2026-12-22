@@ -212,21 +212,36 @@ type ReadForward struct {
 // The merge's gate reads it at t's joined head (passedHeadCurrent), and the
 // settle reads it at a review's approved head (settleAttestations).
 func carriedTo(t Task, head string) bool {
-	return head == t.PullHead || head != "" && t.Forward == Forward{From: head, To: t.PullHead, Carries: true}
+	carries, decided := forwardDecision(t, head)
+	return head == t.PullHead || head != "" && decided && carries
 }
 
 // movedFrom says whether a pass at head went stale: t's own pull request is open at another head, and
 // Dispatch answered the read of the pair that a commit other than a merge of main leads there (such
 // a commit makes the pass stale, so its step runs again).
 func movedFrom(t Task, head string) bool {
-	return t.PullState == PullRequestOpen && head != "" && head != t.PullHead && t.Forward == Forward{From: head, To: t.PullHead}
+	carries, decided := forwardDecision(t, head)
+	return t.PullState == PullRequestOpen && head != "" && head != t.PullHead && decided && !carries
 }
 
 // forwardDue says whether a pass at head waits for the read of whether only merges of main lead from
 // head to the head t's open pull request holds: the pull request stands at another head, and no answer
 // names that pair.
 func forwardDue(t Task, head string) bool {
-	return t.PullState == PullRequestOpen && head != "" && head != t.PullHead && (t.Forward.From != head || t.Forward.To != t.PullHead)
+	_, decided := forwardDecision(t, head)
+	return t.PullState == PullRequestOpen && head != "" && head != t.PullHead && !decided
+}
+
+func forwardDecision(t Task, from string) (carries, decided bool) {
+	if t.Forward.From == from && t.Forward.To == t.PullHead {
+		return t.Forward.Carries, from != ""
+	}
+	for _, answer := range t.EarlierForwards {
+		if answer.From == from && answer.To == t.PullHead {
+			return answer.Carries, true
+		}
+	}
+	return false, false
 }
 
 // readForward asks the read of whether only merges of main lead from head to the head t's own pull
@@ -492,9 +507,10 @@ func reworkReady(attester, input Task, fails bool) bool {
 	return fails && reworksHead(input, headOf(attester.JoinedInputs, input.ID))
 }
 
-// A failed report of the old join can still return an input whose next rerun has started.
+// A failure of the joined head still belongs to that read when an input's
+// next comparison or rerun has not finished.
 func reportInputHead(attester, input Task, fails bool) string {
-	if fails && len(input.Reruns) != 0 {
+	if fails && attester.ID != input.ID {
 		if prior := headOf(attester.JoinedInputs, input.ID); prior != "" {
 			return prior
 		}
@@ -1098,24 +1114,31 @@ func (st *stepping) waitAttestation(ti int) {
 // With no failed input for the step's entry, it returns false so the step returns as any other does.
 //
 // A verifying task holds new returns, not delivery of reports for rework already under way.
-func (st *stepping) returnAttested(ti int, carried Handoff, reason string) bool {
+func (st *stepping) returnAttested(ti int, at int64, carried Handoff, reason string) bool {
 	t := st.s.Tasks[ti]
-	if !st.s.Attests || implements(t) || len(attestedInputs(st.s, t, t.At)) == 0 {
+	if !st.s.Attests || implements(t) || len(attestedInputs(st.s, t, at)) == 0 {
 		return false
 	}
-	role := t.Line[t.At-1].Role
-	row := rowAt(st.s.Rows, t.ID, t.At, role)
-	entry, _ := entryRun(st.s.Runs, t.ID, t.At, role)
-	failed := failedInputs(st.s, t, t.At, entry.Entry)
+	role := t.Line[at-1].Role
+	row := rowAt(st.s.Rows, t.ID, at, role)
+	entry, _ := entryRun(st.s.Runs, t.ID, at, role)
+	failed := failedInputs(st.s, t, at, entry.Entry)
 	if len(failed) == 0 {
 		return false
+	}
+	// The integration task waits on the input it failed, not on its merger.
+	// This is a new read of that input, not a return of the integration task.
+	if t.At != at || t.State == TaskPassed {
+		st.mootOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == t.At }, core.NoLongerWanted)
+		t.At, t.State, t.Wait = at, TaskRunning, ""
+		st.s.Tasks = putTask(st.s.Tasks, ti, t)
 	}
 	st.waitAttestation(ti)
 	for _, id := range failed {
 		if input, _ := taskOf(st.s.Tasks, id); onMain(input) {
 			continue
 		}
-		a, _ := evidenceOf(st.s.Evidence, id, t.ID, t.At)
+		a, _ := evidenceOf(st.s.Evidence, id, t.ID, at)
 		st.tellInputHead(id, a.SourceHead, "failed", a.ReadHead)
 	}
 	reviewBody := row.Decision.Body
@@ -1126,7 +1149,7 @@ func (st *stepping) returnAttested(ti int, carried Handoff, reason string) bool 
 	for _, id := range failed {
 		ii, _ := taskIndex(st.s.Tasks, id)
 		input := st.s.Tasks[ii]
-		a, _ := evidenceOf(st.s.Evidence, id, t.ID, t.At)
+		a, _ := evidenceOf(st.s.Evidence, id, t.ID, at)
 		if sameReadRerun(st.s, input, a) {
 			continue
 		}
@@ -1137,14 +1160,14 @@ func (st *stepping) returnAttested(ti int, carried Handoff, reason string) bool 
 		if !revocable(input) || place == 0 {
 			continue
 		}
-		why := FailedInput{Task: t.ID, Place: t.At, Input: id, Head: a.SourceHead, ReviewHead: row.Decision.Head, ReviewBody: reviewBody}
+		why := FailedInput{Task: t.ID, Place: at, Input: id, Head: a.SourceHead, ReviewHead: row.Decision.Head, ReviewBody: reviewBody}
 		st.returnInput(ii, place, why, carried, "")
 	}
 	return true
 }
 
 func sameReadRerun(s State, input Task, a Attestation) bool {
-	return a.SourceHead == input.PassedHead && a.ReadHead == input.JoinedHead &&
+	return a.SourceHead == input.PassedHead && a.ReadHead == cmp.Or(input.PullHead, input.JoinedHead) &&
 		len(input.Reruns) != 0 && slices.Contains(attestedInputs(s, input, input.Reruns[0]), input.ID)
 }
 
@@ -1216,27 +1239,34 @@ func (st *stepping) settleStaleReturn(ti int, own Attestation, row Row) {
 		return
 	}
 	place := lastImplementation(t)
+	peerReturn := place
 	if own.Verdict == VerdictFail {
 		at := t
 		at.At = own.Position
 		place = returnPlace(at, own.ReturnTo)
 	}
 	reason := strings.TrimSpace(row.Summary + "\n" + row.Report)
-	for _, fail := range st.s.Evidence {
-		if fail.Task != t.ID || fail.Attester == t.ID || fail.SourceHead != own.SourceHead ||
-			fail.ReadHead != own.ReadHead || fail.Verdict != VerdictFail {
+	for _, other := range st.s.Evidence {
+		if other.Task != t.ID || other.Attester == t.ID || other.SourceHead != own.SourceHead || other.ReadHead != own.ReadHead {
 			continue
 		}
-		peer, found := taskOf(st.s.Tasks, fail.Attester)
-		if step, ok := stepAt(peer, fail.Position); found && ok {
-			report := rowAt(st.s.Rows, fail.Attester, fail.Position, step.Role)
-			note := strings.TrimSpace(report.Summary + "\n" + report.Report)
-			if note != "" {
+		peer, found := taskOf(st.s.Tasks, other.Attester)
+		step, atStep := stepAt(peer, other.Position)
+		if !found || !atStep || other.Attempt != peer.JoinAttempt {
+			continue
+		}
+		run, ran := entryRun(st.s.Runs, peer.ID, other.Position, step.Role)
+		if !ran || other.Entry != run.Entry {
+			continue
+		}
+		report := rowAt(st.s.Rows, peer.ID, other.Position, step.Role)
+		if report.Commit == own.ReadHead {
+			if note := strings.TrimSpace(report.Summary + "\n" + report.Report); note != "" {
 				reason += "\n" + note
 			}
 		}
-		if p := lastImplementation(t); p > 0 && p < place {
-			place = p
+		if other.Verdict == VerdictFail && peerReturn > 0 && peerReturn < place {
+			place = peerReturn
 		}
 	}
 	if place == 0 {
@@ -1440,7 +1470,7 @@ func awaitingJoinedReport(s State, t Task) bool {
 	if !slices.ContainsFunc(attestedInputs(s, t, t.At), func(id string) bool {
 		input, _ := taskOf(s.Tasks, id)
 		prior := headOf(t.JoinedInputs, id)
-		return len(input.Reruns) != 0 && prior != "" && prior != input.PassedHead
+		return prior != "" && prior != input.PassedHead
 	}) {
 		return false
 	}

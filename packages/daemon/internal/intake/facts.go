@@ -2279,6 +2279,7 @@ type SignOff struct {
 	Generation uint64
 	Entry      record.StepEntry
 	Task       string
+	Head       string
 }
 
 func (f SignOff) namedIssue() (string, bool) { return f.Issue, true }

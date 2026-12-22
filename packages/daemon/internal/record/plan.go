@@ -343,8 +343,9 @@ type PlanTask struct {
 	// it: the core withdraws the old generation's wait and owns the new one only once it marks it.
 	AgentWaitEffect int64
 	WaitedStart
-	// PassedHead is the last passed implementation SHA, or the last step's read head for a
-	// task that does not implement. JoinedHead and JoinedInputs hold trusted ancestry reads.
+	// PassedHead is the task's source head for attestation. When a new head displaces
+	// its pass at the merge, the source advances to the head the stale step must read.
+	// JoinedHead and JoinedInputs hold trusted ancestry reads.
 	PassedHead   string
 	JoinedHead   string
 	JoinedInputs map[string]string
@@ -974,6 +975,16 @@ func StepAt(steps []PlanStep, place TaskPlace) (PlanStep, bool) {
 		return PlanStep{}, false
 	}
 	return steps[place.Position-1], true
+}
+
+// AcceptanceRerun names a renewed owner step without changing the task's merge place.
+func AcceptanceRerun(task PlanTask, steps []PlanStep) (TaskPlace, bool) {
+	if task.Place.Kind != PlaceMerge || task.State != TaskRunning || task.StepWait != StepWaitNone || len(task.Reruns) == 0 {
+		return TaskPlace{}, false
+	}
+	at := TaskPlace{Kind: PlaceStep, Position: int(task.Reruns[0])}
+	step, ok := StepAt(steps, at)
+	return at, ok && plan.RunsAs(step.Role) == phase.Accepting
 }
 
 // StepOfPlace is the plan step whose agent works place of a task whose steps by place from 1 are
@@ -1972,10 +1983,9 @@ func (s *Postgres) DeleteTasks(ctx context.Context, tx pgx.Tx, issue string, gen
 // stopped task and names the place the task stands at, and the wait of the step it stood at
 // (StepWait), whose start it no longer waits to deliver, with what that start kept for after the
 // wait (WaitedStart): the start that follows the move writes its own where its step waits.
-// Moving away from running at the merge or from the same passed place clears the old reruns
-// and their reason. The core may save a new binding or queue before a carrier enters the
-// running merge; that move keeps both. Moving to running clears EndedUnmerged. A move refuses
-// an invalid place, a step the task does not have, or a task missing from the plan or already left.
+// Carry stale passes forward to the next step or to the merge. A backward
+// move requires fresh reports in line, and a terminal move ends the queue.
+// The move refuses an invalid place, an absent step, or a task that has already left.
 func (s *Postgres) MoveTask(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace, state TaskState) error {
 	describe := fmt.Sprintf("move task %s of %s at generation %d to %s %d, %s", task.id, task.issue, task.generation, place.Kind, place.Position, state)
 	if task.zero() {
@@ -1995,8 +2005,10 @@ func (s *Postgres) MoveTask(ctx context.Context, tx pgx.Tx, task TaskID, place T
 	}
 	tag, err := tx.Exec(ctx, `update plan_tasks set running_kind = $4, position = $5, state = $6,
 		stopped_reason = case when $6 = 'left' then stopped_reason else '' end, hold_reason = '', hold_origin_unknown = false,
-		reruns = case when ($4 = 'merge' and $6 = 'running') or ($6 = 'passed' and state = 'passed' and running_kind = $4 and position = $5) then reruns else '{}' end,
-		rerun_why = case when ($4 = 'merge' and $6 = 'running') or ($6 = 'passed' and state = 'passed' and running_kind = $4 and position = $5) then rerun_why end,
+		reruns = case when ($4 = 'merge' and $6 = 'running') or ($6 in ('running', 'passed') and
+			state in ('running', 'passed') and running_kind = 'step' and $4 = 'step' and $5 >= position) then reruns else '{}' end,
+		rerun_why = case when ($4 = 'merge' and $6 = 'running') or ($6 in ('running', 'passed') and
+			state in ('running', 'passed') and running_kind = 'step' and $4 = 'step' and $5 >= position) then rerun_why end,
 		merge_pull = case when $4 = 'merge' then merge_pull end,
 		ended_unmerged = ended_unmerged and $6 <> 'running',
 		`+endsStepWait+`, `+endsJoin+`

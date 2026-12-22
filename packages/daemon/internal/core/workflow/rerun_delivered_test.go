@@ -83,3 +83,144 @@ func TestAReviewRerunAttestsAtItsOwnPlaceWithoutLeavingTheMerge(t *testing.T) {
 		})
 	}
 }
+
+func TestAnAttesterRerunningOnlyForCleanupCannotPassItsOwnPush(t *testing.T) {
+	t.Parallel()
+	const validator = "validator"
+	const validatorClaim = issueKey + "/" + validator
+	const testerPlace, reviewPlace, validatorPlace = 3, 4, 5
+
+	s := with(atTesting(), func(s *State) {
+		s.Attests = true
+		s.PullRequest = abGitHub("h2")
+		a := &s.Tasks[0]
+		a.PullRepo, a.PullNumber, a.PullState, a.PullHead = "o/r", 7, PullRequestOpen, "h2"
+		a.PassedHead, a.JoinedHead = "h2", "h2"
+		a.Line = append(a.Line[:reviewPlace], LineStep{Phase: StepPhase, Role: validator, Claim: validatorClaim, Type: TypeTesting, Attests: true})
+		a.Line[testerPlace-1].Attests, a.Line[reviewPlace-1].Attests = true, true
+	})
+	s, effects := rrStep(t, s, NewReport(200, testerPass()))
+	if owe := rrOwed(effects, Reviewer, reviewPlace); owe != 0 && rrEndsAt(effects, testerPlace) {
+		s, _ = rrStep(t, s, NewDelivered(210, owe))
+	} else {
+		t.Fatalf("the original tester did not pass h2 and start the reviewer: %v", effectKinds(effects))
+	}
+	s, effects = rrStep(t, s, NewReport(220, reviewerCompletion(VerdictPass)))
+	if owe := rrOwed(effects, validator, validatorPlace); owe != 0 && rrEndsAt(effects, reviewPlace) {
+		s, _ = rrStep(t, s, NewDelivered(230, owe))
+	} else {
+		t.Fatalf("the original reviewer did not pass h2 and start the validator: %v", effectKinds(effects))
+	}
+
+	// The validator is an independent testing role. It pushes the sole change since h2,
+	// a cleanup allowed on its first run, and passes after reading that commit.
+	s, _ = rrStep(t, s, NewPullRequest(240, PullRequestEvent{Task: "a", PullRequest: abGitHub("h3"), Cause: "synchronize", NewWork: true}))
+	s.Tasks[0].PullHead = "h3" // The run adapter reads this from the updated pull request row.
+	proved := []Input{{Key: "a", Head: "h2"}}
+	pass := Report{Key: "validator-pass", Claim: validatorClaim, Role: validator, Task: "a", Generation: 3, Serving: 3,
+		Entry: 1, Commit: "h3", Verdict: VerdictPass,
+		Read: AttestationRead{Task: "a", Position: validatorPlace, Entry: 1, Head: "h3", Inputs: proved}}
+	s, effects = rrStep(t, s, NewReport(250, pass))
+	if !slices.ContainsFunc(effects, func(e Effect) bool {
+		return e.Kind == EffectReadForward && e.Forward == (ReadForward{Task: "a", From: "h2", To: "h3"})
+	}) {
+		t.Fatalf("the earlier passes need an exact comparison of h2 to h3: %v", effectKinds(effects))
+	}
+	s.Tasks[0].Forward = Forward{From: "h2", To: "h3"}
+	s, starts := rrStep(t, s, NewSettle(251))
+	effects = append(effects, starts...)
+	owe := rrOwed(effects, Tester, testerPlace)
+	evidence, found := evidenceOf(s.Evidence, "a", "a", validatorPlace)
+	if !rrSpent(s, pass.Key) || !rrEndsAt(effects, validatorPlace) || !found || evidence.Verdict != VerdictPass ||
+		evidence.SourceHead != "h2" || evidence.ReadHead != "h3" || owe == 0 ||
+		s.Tasks[0].JoinedHead != "h3" || !slices.Equal(s.Tasks[0].Reruns, []int64{testerPlace, reviewPlace}) {
+		t.Fatalf("the validator's cleanup pass did not make the earlier passes stale: evidence=%+v task=%+v effects=%v",
+			evidence, s.Tasks[0], effectKinds(effects))
+	}
+	s, _ = rrStep(t, s, NewDelivered(260, owe))
+	rerun, found := entryRun(s.Runs, "a", testerPlace, Tester)
+	if !found || rerun.Entry != 2 || rerun.Claim != cTester || !rerun.Given || s.Tasks[0].State != TaskPassed {
+		t.Fatalf("the stale tester must be working entry 2 on the passed task: run=%+v task=%+v", rerun, s.Tasks[0])
+	}
+
+	for _, tc := range []struct {
+		name    string
+		head    string
+		body    string
+		pushed  bool
+		forward bool
+	}{
+		{name: "pushed_commit", head: "h4", body: `{"head":"h4","verdict":"pass"}`, pushed: true},
+		{name: "same_head", head: "h3", body: `{"head":"h3","verdict":"pass"}`},
+		{name: "forward_merge_of_main", head: "h4", body: `{"head":"h4","verdict":"pass"}`, forward: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			start := s
+			if tc.pushed {
+				start.PullRequest.Pushes = []Push{{Before: "h3", SHA: "h4"}}
+			}
+			if tc.forward {
+				moved, effects := rrStep(t, start, NewPullRequest(265, PullRequestEvent{
+					Task: "a", PullRequest: abGitHub("h4"), Cause: "synchronize", NewWork: false,
+				}))
+				current, _ := entryRun(moved.Runs, "a", testerPlace, Tester)
+				if moved.PullRequest.Head != "h4" || current.Entry != rerun.Entry || rrOwed(effects, Tester, testerPlace) != 0 {
+					t.Fatalf("the forward merge must keep the current tester run: head=%s run=%+v effects=%v",
+						moved.PullRequest.Head, current, effectKinds(effects))
+				}
+				start = moved
+			}
+			report := testerPass()
+			report.Key, report.Entry, report.Commit, report.Body = "tester-after-cleanup", 2, tc.head, tc.body
+			report.Record = "rec-test-rerun"
+			report.Read = AttestationRead{Task: "a", Position: testerPlace, Entry: 2, Head: tc.head, Inputs: proved}
+			next, effects := Step(start, NewReport(270, report))
+			if tc.pushed {
+				// GitHub's push can reach the record before synchronize supersedes the run.
+				// Neither the matching entry nor a valid ancestry read makes this pass legal.
+				if len(effects) != 1 || effects[0].Kind != EffectRefuse || effects[0].Refuse.Status != 409 ||
+					rrSpent(next, report.Key) || !reflect.DeepEqual(next.Rows, start.Rows) ||
+					!slices.Equal(next.Evidence, start.Evidence) || !slices.Equal(next.Tasks[0].Reruns, start.Tasks[0].Reruns) {
+					t.Fatalf("the tester's pass after pushing h4 from its cleanup-only start h3 must be refused without recording it: spent=%v effects=%+v",
+						rrSpent(next, report.Key), effects)
+				}
+				return
+			}
+			kept, found := evidenceOf(next.Evidence, "a", "a", testerPlace)
+			if refusalOf(effects) != "" || !rrSpent(next, report.Key) || !rrEndsAt(effects, testerPlace) ||
+				!found || kept.Entry != 2 || kept.ReadHead != tc.head || kept.Verdict != VerdictPass ||
+				!slices.Equal(next.Tasks[0].Reruns, []int64{reviewPlace}) || rrOwed(effects, Reviewer, reviewPlace) == 0 {
+				t.Fatalf("the tester's pass at %s without its own push must start the stale reviewer: evidence=%+v reruns=%v effects=%+v",
+					tc.head, kept, next.Tasks[0].Reruns, effects)
+			}
+		})
+	}
+
+	t.Run("ordinary_work_supersedes_the_cleanup_only_run", func(t *testing.T) {
+		start, effects := rrStep(t, s, NewPullRequest(265, PullRequestEvent{
+			Task: "a", PullRequest: abGitHub("h4"), Cause: "synchronize", NewWork: true,
+		}))
+		owe := rrOwed(effects, Tester, testerPlace)
+		run, found := entryRun(start.Runs, "a", testerPlace, Tester)
+		if owe == 0 || !found || run.Entry != 3 || run.Claim != cTester ||
+			!slices.Equal(start.Tasks[0].Reruns, []int64{testerPlace, reviewPlace, validatorPlace}) {
+			t.Fatalf("the ordinary push did not supersede the cleanup-only run: run=%+v task=%+v effects=%v",
+				run, start.Tasks[0], effectKinds(effects))
+		}
+		start, _ = rrStep(t, start, NewDelivered(270, owe))
+		start.PullRequest.Pushes = []Push{{Before: "h4", SHA: "h5"}}
+		report := testerPass()
+		report.Key, report.Entry, report.Commit, report.Body = "tester-after-ordinary-work", 3, "h5", `{"head":"h5","verdict":"pass"}`
+		report.Record = "rec-test-ordinary-rerun"
+		report.Read = AttestationRead{Task: "a", Position: testerPlace, Entry: 3, Head: "h5",
+			Inputs: []Input{{Key: "a", Head: start.Tasks[0].PassedHead}}}
+		next, effects := Step(start, NewReport(280, report))
+		kept, found := evidenceOf(next.Evidence, "a", "a", testerPlace)
+		if refusalOf(effects) != "" || !rrSpent(next, report.Key) || !rrEndsAt(effects, testerPlace) ||
+			!found || kept.Entry != 3 || kept.ReadHead != "h5" || kept.Verdict != VerdictPass ||
+			next.Tasks[0].State != TaskPassed || !slices.Equal(next.Tasks[0].Reruns, []int64{reviewPlace, validatorPlace}) {
+			t.Fatalf("a rerun after ordinary work may pass its allowed cleanup: evidence=%+v task=%+v effects=%+v",
+				kept, next.Tasks[0], effects)
+		}
+	})
+}

@@ -78,6 +78,7 @@ go_test(
         "pass_head_test.go",
         "passed_return_test.go",
         "report_place_table_test.go",
+        "rerun_boundary_test.go",
         "rerun_delivered_test.go",
         "rerun_order_test.go",
         "resting_root_test.go",

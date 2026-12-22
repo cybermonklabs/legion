@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -85,7 +86,7 @@ func (w *returnWalk) push(task, head string, checkFirst bool) {
 	}
 	pr := w.pulls[task]
 	mustTake(w.t, task+" pushed "+head, w.apply("push-"+task+"-"+head, intake.PullRequestSynchronized{
-		Repo: pr.Repo, Number: pr.Number, Branch: pr.Branch, Before: pr.HeadSHA, HeadSHA: head,
+		Repo: pr.Repo, Number: pr.Number, Branch: pr.Branch, Base: "main", Before: pr.HeadSHA, HeadSHA: head,
 	}))
 	pr.HeadSHA = head
 	w.pulls[task] = pr
@@ -159,6 +160,29 @@ func (w *returnWalk) pass(task string, run record.Run, report string) {
 		verdict = "pass"
 	}
 	mustTake(w.t, report, w.report(task, run, w.pulls[task].HeadSHA, verdict, report))
+	// The fixture's pushes are ordinary work. Give the real queued comparison
+	// that answer before reading the next run.
+	pr := w.pulls[task]
+	var stored *record.PullRequest
+	seedRecord(w.t, w.pool, func(tx pgx.Tx) error {
+		var err error
+		stored, err = w.engine.store.PullRequestByNumber(w.t.Context(), tx, pr.Repo, pr.Number)
+		return err
+	})
+	if stored == nil {
+		w.t.Fatalf("the completion lost the pull request of task %s", task)
+	}
+	if pending := stored.ForwardRead; pending != nil && pending.Carry && pending.Answer == nil {
+		read := pending.ForwardMergeRead
+		newWork := false
+		mustTake(w.t, "the comparison reads new work", w.apply("forward-"+read.ID, intake.ForwardMergeComputed{
+			Issue: w.issue.Key, Read: read, Answer: dispatch.ForwardMergeAnswer{Read: true, Base: "base-main",
+				From: read.From, To: read.Head, BaseMergesOnly: &newWork, ConflictMerges: []string{}},
+		}))
+		applyInTx(w.t, w.pool, w.engine, func(ctx context.Context, tx pgx.Tx) error {
+			return w.engine.coreEvents.Settle(ctx, tx, w.issue.Key, "forward-settle:"+read.ID)
+		})
+	}
 }
 
 func (w *returnWalk) tasks() map[string]record.PlanTask {
@@ -166,7 +190,7 @@ func (w *returnWalk) tasks() map[string]record.PlanTask {
 	return tasksOf(w.t, w.pool, w.engine, w.issue.Key)
 }
 
-func (w *returnWalk) signOff(event, task string) intake.Result {
+func (w *returnWalk) signOff(event, task, head string) intake.Result {
 	w.t.Helper()
 	var entry record.StepEntry
 	seedRecord(w.t, w.pool, func(tx pgx.Tx) error {
@@ -174,7 +198,7 @@ func (w *returnWalk) signOff(event, task string) intake.Result {
 		entry, err = w.engine.store.OpenStep(w.t.Context(), tx, w.issue.Key, w.issue.Generation, task)
 		return err
 	})
-	return w.apply(event, intake.SignOff{Issue: w.issue.Key, Generation: w.issue.Generation, Task: task, Entry: entry,
+	return w.apply(event, intake.SignOff{Issue: w.issue.Key, Generation: w.issue.Generation, Task: task, Entry: entry, Head: head,
 		By: claim.Token(treeRoleToken(w.t, w.issue.Key, claim.RoleArchitect))})
 }
 
@@ -285,7 +309,7 @@ func returnsOverRerun(working bool) func(*testing.T, bool) {
 			Commit: returnsHead1, Summary: "own-first-rerun-fails", Verdict: "fail", HandoffRecord: "own-first-rerun-fails",
 			HandoffVersion: 1, Report: `{"finding":"own-first-rerun-fails"}`, FailedTasks: []string{returnsInput},
 			AttestationRead: &intake.AttestationRead{Task: returnsInput, Position: 2, Entry: stale.Entry.Entry,
-				Head: returnsHead1, Inputs: map[string]string{returnsInput: returnsHead0}},
+				Head: returnsHead1, Inputs: map[string]string{returnsInput: returnsHead1}},
 		}))
 		w.onlyReturn(returnsInput, 1, beforeFirstFailure+1, "own-first-rerun-fails")
 		w.pass(returnsInput, w.take(returnsInput, claim.RoleImplementer, 1), "first-implementation-rerun")
@@ -310,6 +334,9 @@ func returnsOverRerun(working bool) func(*testing.T, bool) {
 		const dependent = "dependent-old-head-fails"
 		mustTake(t, dependent, w.report(returnsSink, sink, returnsHead0, "fail", dependent, returnsInput))
 		w.onlyReturn(returnsInput, 3, before+1, dependent)
+		if starts := startsOfTask(t, w.pool, w.issue.Key, claim.RoleTester, returnsInput); !working && len(starts) != 0 {
+			t.Errorf("the old tester is still ready after the return; only the implementation step may start")
+		}
 		if ended := w.run(returnsInput, 2); ended.Ref != queued.Ref || ended.Mark == record.RunOpen {
 			t.Errorf("the rerun on the displaced head did not end: %+v", ended)
 		}
@@ -359,7 +386,7 @@ func (w *returnWalk) finishReturnPlan(old record.Run) {
 	}
 	w.pass(returnsSink, again, "dependent-passes-rework")
 	proveTaskHead(t, w.pool, w.engine, w.issue.Key, returnsInput)
-	mustTake(t, "owner accepts task 0", w.signOff("owner-accepts", returnsSink))
+	mustTake(t, "owner accepts task 0", w.signOff("owner-accepts", returnsSink, ""))
 	proveTaskHead(t, w.pool, w.engine, w.issue.Key, returnsSink)
 	if tasks := w.tasks(); tasks[returnsSink].Place.Kind != record.PlaceMerge {
 		t.Fatalf("task 0 did not reach its merge after sign-off and ancestry read: task 0=%+v; task 1=%+v; task 2=%+v",

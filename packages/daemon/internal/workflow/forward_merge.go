@@ -28,11 +28,15 @@ func (e *Engine) ReadForward(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	if err != nil || own == nil || own.State != record.PullRequestOpen || own.HeadSHA != to || from == "" || own.Base == "" {
 		return err
 	}
-	if read := own.ForwardRead; read != nil && read.From == from && read.Head == to {
-		if answerDecided(read.Answer) {
+	prior := own.ForwardRead
+	if prior != nil && (prior.Head != to || prior.BaseBranch != own.Base || prior.Generation != issue.Generation) {
+		prior = nil
+	}
+	if prior != nil {
+		if _, kept := prior.Previous[from]; kept || prior.From == from && answerDecided(prior.Answer) {
 			return nil
 		}
-		if read.Carry && read.Answer == nil {
+		if read := prior; read.Carry && read.Answer == nil {
 			queued, err := e.store.ForwardMergeReadQueued(ctx, tx, issue.Key, read.ID)
 			if err != nil || queued {
 				return err
@@ -51,6 +55,17 @@ func (e *Engine) ReadForward(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	read := record.ForwardMergeRead{ID: uuid.NewString(), Generation: issue.Generation, Task: pr.Task, Repo: pr.Repo,
 		Number: pr.Number, BaseBranch: pr.Base, From: from, Head: to, Carry: true}
 	pr.ForwardRead = &record.ForwardRead{ForwardMergeRead: read}
+	if prior != nil {
+		pr.ForwardRead.Previous = prior.Previous
+		if prior.From != "" && prior.Answer != nil {
+			if carries, decided := prior.Answer.Carries(); decided {
+				if pr.ForwardRead.Previous == nil {
+					pr.ForwardRead.Previous = make(map[string]bool)
+				}
+				pr.ForwardRead.Previous[prior.From] = carries
+			}
+		}
+	}
 	if err := e.putPullRequest(ctx, tx, pr); err != nil {
 		return err
 	}

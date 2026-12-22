@@ -792,6 +792,24 @@ func (r *outbox) armBackstops(ctx context.Context, issue record.Issue) error {
 	if issue.Phase == phase.Accepting {
 		return r.armOwnerBackstop(ctx, issue)
 	}
+	if issue.Phase == phase.Merging {
+		var active bool
+		if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+			runs, err := r.records.OpenRuns(ctx, tx, []string{issue.Key})
+			active = slices.ContainsFunc(runs, func(run record.Run) bool {
+				at, _ := run.Phase()
+				return run.Ref.Generation() == issue.Generation && run.Role == claim.RoleArchitect && at == phase.Accepting
+			})
+			return err
+		}); err != nil {
+			return err
+		}
+		if active {
+			if err := r.armOwnerBackstop(ctx, issue); err != nil {
+				return err
+			}
+		}
+	}
 	if !slices.ContainsFunc(issue.Running, issue.TakesWork) {
 		return nil
 	}

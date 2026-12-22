@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -316,6 +317,9 @@ func owedBy(c supervise.Claim, position completionPosition, owner claim.Token) O
 	at := position.workPhase()
 	role := position.stepRole(c.Role)
 	if role == claim.RoleArchitect {
+		if renewedAcceptanceOwed(position, c.Token) {
+			return OwedResponse{Owes: true, Work: "the accepting phase of " + issue.Key, Architect: owner}
+		}
 		return nothing
 	}
 	works := position.rerun || issue.RunsAt(at, role)
@@ -338,4 +342,21 @@ func owedBy(c supervise.Claim, position completionPosition, owner claim.Token) O
 		return nothing
 	}
 	return OwedResponse{Owes: true, Work: fmt.Sprintf("the %s phase of %s", at, issue.Key), Architect: owner}
+}
+
+func renewedAcceptanceOwed(p completionPosition, caller claim.Token) bool {
+	if p.plan == nil || p.lingers || p.hold != nil || p.phase != phase.Merging || !record.InWorkflow(*p.issue) {
+		return false
+	}
+	owner, err := record.OwnerClaim(*p.issue)
+	if err != nil || caller != owner || p.run.Role != claim.RoleArchitect ||
+		p.run.Claim != owner || p.run.Mark != record.RunOpen || p.run.Ref.Generation() != p.issue.Generation {
+		return false
+	}
+	task, ok := p.plan.TaskOf(p.task)
+	if !ok {
+		return false
+	}
+	at, ok := record.AcceptanceRerun(task, p.steps)
+	return ok && p.run.Ref.Place() == at.StepPlace(task.Task)
 }

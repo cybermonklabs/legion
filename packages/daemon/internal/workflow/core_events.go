@@ -69,10 +69,10 @@ type CoreEvents interface {
 	// SignOff applies the owner's sign-off of task of issue, "" where the call names none, under key
 	// (the core's sign_off event): its refusal, or else the acceptance's sign-off written and the
 	// task moved where the core's sign-off pass moves it, in the fact's transaction.
-	SignOff(ctx context.Context, tx pgx.Tx, issue, key, task string) (*intake.Refusal, error)
+	SignOff(ctx context.Context, tx pgx.Tx, issue, key, task, head string) (*intake.Refusal, error)
 	// JudgeSignOff is the core's judgement of that sign-off on the record as tx holds it, read and
 	// never written: its refusal, or else the task it accepts.
-	JudgeSignOff(ctx context.Context, tx pgx.Tx, issue, task string) (*intake.Refusal, string, error)
+	JudgeSignOff(ctx context.Context, tx pgx.Tx, issue, task, head string) (*intake.Refusal, string, error)
 	// Request has the core judge and apply r, a request it decides on issue (a move back, a retry
 	// of a step's worker, a lost worker), in the fact's transaction, under key ("" for a nonce): the
 	// core's refusal is the fact's answer, a repeat of a spent key answers Duplicate and changes

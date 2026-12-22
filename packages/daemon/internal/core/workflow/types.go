@@ -270,6 +270,8 @@ type Task struct {
 	// lead from one head to another (record.PullRequest.ForwardRead): the answer to the read a pass
 	// of the task asked (EffectReadForward), From "" where none is.
 	Forward Forward
+	// EarlierForwards keeps decided reads to the same current pull request head.
+	EarlierForwards []Forward
 	// AttestationTargets is the task's attests list: nil or empty attests no other task.
 	AttestationTargets []string
 }
@@ -447,6 +449,7 @@ type Event struct {
 	Starting StartPlace
 
 	SignOffTask string
+	SignOffHead string
 
 	Backward   Backward
 	Retry      Retry

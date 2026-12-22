@@ -255,7 +255,7 @@ func (e *Engine) signOff(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (i
 	if err != nil || issue == nil {
 		return intake.Result{}, err
 	}
-	s, refusal, err := e.signOffScope(ctx, tx, *issue, fact.Task)
+	s, refusal, err := e.signOffScope(ctx, tx, *issue, fact.Task, fact.Head)
 	if err != nil || refusal != nil {
 		return intake.Result{Refusal: refusal}, err
 	}
@@ -277,15 +277,15 @@ func (e *Engine) signOff(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (i
 	// MarkSignedOff, keeping a generation's first moment), which the move into merging this sign-off
 	// owes takes (followsSignOff), wherever it comes: the next move, one past later steps, or a held
 	// parent's release. The core moves the task on with its sign-off pass, on every plan.
-	refusal, err = e.coreEvents.SignOff(ctx, tx, s.issue.Key, "sign_off:"+s.issue.Key, fact.Task)
+	refusal, err = e.coreEvents.SignOff(ctx, tx, s.issue.Key, "sign_off:"+s.issue.Key, fact.Task, fact.Head)
 	return intake.Result{Refusal: refusal}, err
 }
 
 // signOffScope is the workflow core's judgement of the owner's sign-off of task, "" where the call
 // names none, on issue as the record holds it in tx (CoreEvents.JudgeSignOff, read and never
 // written), and where nothing refuses it the scope of the task the sign-off accepts.
-func (e *Engine) signOffScope(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) (TaskScope, *intake.Refusal, error) {
-	refusal, accepted, err := e.coreEvents.JudgeSignOff(ctx, tx, issue.Key, task)
+func (e *Engine) signOffScope(ctx context.Context, tx pgx.Tx, issue record.Issue, task, head string) (TaskScope, *intake.Refusal, error) {
+	refusal, accepted, err := e.coreEvents.JudgeSignOff(ctx, tx, issue.Key, task, head)
 	if err != nil {
 		return TaskScope{}, nil, err
 	}
@@ -354,7 +354,7 @@ func (e *Engine) SignOffRefusal(ctx context.Context, tx pgx.Tx, fact intake.Sign
 	if refusal := e.sinksHeldCallOn(ctx, fact, *issue, stored); refusal != nil {
 		return refusal, false, nil
 	}
-	s, refusal, err := e.signOffScope(ctx, tx, *issue, fact.Task)
+	s, refusal, err := e.signOffScope(ctx, tx, *issue, fact.Task, fact.Head)
 	if err != nil || refusal != nil {
 		return refusal, false, err
 	}

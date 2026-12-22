@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"fmt"
 	"slices"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
@@ -20,19 +21,15 @@ import (
 //
 // Obligations (C5): those of the move the sign-off pass makes; a refusal opens, closes and
 // withdraws none.
-func signOff(s State, at core.Time, task string) (State, []Effect) {
+func signOff(s State, at core.Time, task, head string) (State, []Effect) {
 	st := &stepping{s: s, at: at}
-	code, words, ti := signOffJudged(s, task)
+	code, words, ti := signOffJudged(s, task, head)
 	if code != "" {
 		return st.refuse(409, code, words)
 	}
 	t := s.Tasks[ti]
 	if place := rerunAcceptance(t); place != 0 {
 		step, _ := stepAt(t, place)
-		head := t.PullHead
-		if head == "" && s.PullRequest.Task == t.ID {
-			head = s.PullRequest.Head
-		}
 		t.JoinedHead = head
 		st.s.Tasks = putTask(st.s.Tasks, ti, t)
 		st.closeOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == place && o.Role == step.Role }, core.Advanced)
@@ -48,8 +45,8 @@ func signOff(s State, at core.Time, task string) (State, []Effect) {
 // on s: the refusal, nil where none refuses it, and else the id of the task it accepts. It is the
 // judgement Step applies to a sign_off event (signOffJudged), which the sign_off route asks on a
 // state it loads read-only before it writes in Dispatch.
-func SignOffJudgement(s State, task string) (*Refusal, string) {
-	code, words, ti := signOffJudged(s, task)
+func SignOffJudgement(s State, task, head string) (*Refusal, string) {
+	code, words, ti := signOffJudged(s, task, head)
 	if code != "" {
 		return &Refusal{Status: 409, Code: code, Words: words}, ""
 	}
@@ -74,7 +71,7 @@ func signedOffRow(s State, t Task, at core.Time) Row {
 // join of its needs (SIGNOFF_JOIN_WAITING: the move would clear the wait, so the merge and the retro
 // would start on a branch that never took the needs' work; LEGION, 2026-12-19 11:10:53Z); then the
 // first hold on the acceptance (acceptanceHoldOf).
-func signOffJudged(s State, task string) (code, words string, ti int) {
+func signOffJudged(s State, task, head string) (code, words string, ti int) {
 	if issueStanding(s) == AwaitingChildren {
 		return waitingOnChildren, signOffWaitingWords(s.Issue, waitOwner(s), s.OpenChildren), 0
 	}
@@ -87,6 +84,14 @@ func signOffJudged(s State, task string) (code, words string, ti int) {
 	}
 	if code, names, holds := acceptanceHoldOf(s); holds {
 		return code, signOffHoldWords(code, s.Issue, names, heldAcceptanceBack(s.Tasks[ti])), ti
+	}
+	if t := s.Tasks[ti]; rerunAcceptance(t) != 0 {
+		if head == "" {
+			return "SIGNOFF_HEAD_REQUIRED", "name the head you accepted; this sign-off changed nothing", ti
+		}
+		if head != t.PullHead {
+			return "SIGNOFF_HEAD_MOVED", fmt.Sprintf("task %s now stands at head %s, not the head %s you accepted; this sign-off changed nothing", t.ID, t.PullHead, head), ti
+		}
 	}
 	return "", "", ti
 }

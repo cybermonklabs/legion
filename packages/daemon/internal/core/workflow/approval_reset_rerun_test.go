@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -64,9 +65,10 @@ func TestANewCommitWhileTheReviewerRerunsOwesTheTesterFirst(t *testing.T) {
 	old.Key, old.Entry, old.Commit, old.Body = "reviewer-rerun-old", 2, "h3", `{"head":"h3"}`
 	next, effects := Step(s, NewReport(400, old))
 	a := next.Tasks[0]
-	if refusalOf(effects) != "" || !rrSpent(next, old.Key) || rrEndsAt(effects, 4) || endsFailed(effects) ||
+	if !strings.HasPrefix(refusalOf(effects), "HANDOFF_NOT_CURRENT_PHASE: ") || !rrSpent(next, old.Key) ||
+		rrEndsAt(effects, 4) || endsFailed(effects) || !reflect.DeepEqual(next.Rows, s.Rows) ||
 		!slices.Equal(a.Reruns, []int64{3, 4}) || a.At != 6 || next.PullRequest.Approval != (Approval{}) {
-		t.Fatalf("the earlier review report: refused %q, spent %v, effects %v, reruns %v, task at %d, approval %+v; want it recorded without deciding",
+		t.Fatalf("the earlier review report: refused %q, spent %v, effects %v, reruns %v, task at %d, approval %+v; want the displaced completion refused without changing reports or the new reruns",
 			refusalOf(effects), rrSpent(next, old.Key), effectKinds(effects), a.Reruns, a.At, next.PullRequest.Approval)
 	}
 }

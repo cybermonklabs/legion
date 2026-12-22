@@ -28,8 +28,8 @@ import (
 //
 //   - The control: nothing lands after the approval, so D's pull request stays at h2, and the gate
 //     takes D on at its joined head.
-//   - A commit that is no merge of main lands at h3 after the sign-off. It makes the passes at h2
-//     stale, so D goes back to its implementation step, one pass counted, and its steps run again.
+//   - An ordinary commit after sign-off makes D owe a fresh review and acceptance at its merge.
+//     Staleness is not a failed report and counts no return to implementation.
 //
 // The fault it catches: a gate that needs the pull request at D's joined head, with a push that
 // moves the pull request and leaves the joined head alone, keeps D waiting at the gate for good.
@@ -72,11 +72,16 @@ func TestAPassCarriesAcrossAMergeOfMainToTheMergesGate(t *testing.T) {
 			t.Logf("D with its pull request at %s: issue in %s; state %s, place %+v, wait %q, passes %d, passed head %q, joined head %q",
 				f.head, at, d.State, d.Place, d.StepWait, d.Counts.Pass, d.PassedHead, d.JoinedHead)
 			if tc.push && !tc.mergesMain {
-				if d.State != record.TaskRunning || d.Place != stepPlace(1) || d.StepWait != record.StepWaitNone || d.Counts.Pass != 1 {
-					t.Fatalf("D after a commit that is no merge of main = %+v in %s, want it running at its implementation step, one pass counted", d, at)
+				if d.State != record.TaskRunning || d.Place.Kind != record.PlaceMerge || d.StepWait != record.StepWaitNone || d.Counts.Pass != 0 {
+					t.Fatalf("D after new work at its gate = %+v in %s, want D at its merge without a return", d, at)
 				}
-				if starts := startsOfTask(t, f.pool, f.issue.Key, claim.RoleImplementer, "d"); len(starts) != 1 || !strings.Contains(starts[0].Task, pushed) {
-					t.Fatalf("D's implementer starts after its pass went stale = %+v, want one naming %s", starts, pushed)
+				for _, start := range startsOfTask(t, f.pool, f.issue.Key, claim.RoleImplementer, "d") {
+					if start.RetroRun == 0 {
+						t.Fatalf("D queued a new implementation after its pass went stale: %+v", start)
+					}
+				}
+				if starts := startsOfTask(t, f.pool, f.issue.Key, claim.RoleReviewer, "d"); len(starts) != 1 || !strings.Contains(starts[0].Task, pushed) {
+					t.Fatalf("D's reviewer starts = %+v, want one new review of %s", starts, pushed)
 				}
 				return
 			}
@@ -108,7 +113,7 @@ func TestAStaleReviewAndAcceptanceRunAgainAtAnOpenMerge(t *testing.T) {
 	const pushed = "new-work"
 	f.push(pushed)
 	checkStanding()
-	if got := w.signOff("early-signoff", "d"); got.Refusal == nil {
+	if got := w.signOff("early-signoff", "d", pushed); got.Refusal == nil {
 		t.Fatal("owner's sign-off was taken before the review of the new head")
 	}
 	rerun := w.take("d", claim.RoleReviewer, 2)
@@ -142,7 +147,7 @@ func TestAStaleReviewAndAcceptanceRunAgainAtAnOpenMerge(t *testing.T) {
 		acceptance.Claim != owner || acceptance.Role != claim.RoleArchitect {
 		t.Fatalf("renewed acceptance = %+v, want an open acceptance of owner %s, not a reviewer run", acceptance, owner)
 	}
-	mustTake(t, "owner accepts the new head", w.signOff("renewed-signoff", "d"))
+	mustTake(t, "owner accepts the new head", w.signOff("renewed-signoff", "d", pushed))
 	checkStanding()
 	mustTake(t, "merger merges the reaccepted head", apply("merged-new-work", intake.PullRequestMerged{
 		Repo: pr.Repo, Number: pr.Number, HeadSHA: pushed, Base: "main", MergeSHA: "merged-new-work",
