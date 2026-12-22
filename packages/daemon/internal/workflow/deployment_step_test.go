@@ -1441,16 +1441,114 @@ func TestAStepThatWaitedForItsAgentWhoseRoleTheDeploymentLostRefusesItsStart(t *
 	}
 }
 
+// checkerAtStep1Refused is why the start of the checker at step 1 is refused under a deployment
+// that no longer defines the checker (refuseLostStart).
+const checkerAtStep1Refused = "step 1 names the role checker, which the deployment no longer defines; no agent starts for it until the " +
+	"deployment's `roles` setting defines the role again, or the owner gives the step another role"
+
+// lostRefusalRig is LEGION-208 of refusedBesideAWaiter: the pool, the engine under a deployment
+// that no longer defines the checker and its log, the issue, and the obligation of x's refused
+// start, which the controller's one notice names.
+type lostRefusalRig struct {
+	t      *testing.T
+	pool   *pgxpool.Pool
+	engine *Engine
+	logged *bytes.Buffer
+	root   record.Issue
+	owed   record.ObligationRef
+}
+
+// refusedBesideAWaiter is a refused start of a lost role whose agent another task waits for. Tasks
+// x and y each have one step of the checker keyed k, under a deployment that no longer defines the
+// checker, and x runs at its step; z, a reviewer's, needs both. The boot's relaunch of the
+// checker's claim (HandLostLaunch) hands x's start to the workflow core, which owes it at once from
+// the hand-off, since k is free, and refuses it at its door (StartHandedStep): x stands at step 1
+// with its start owed and keeps k, and the controller is told once. y's start then waits for k
+// (coreWait).
+func refusedBesideAWaiter(t *testing.T) *lostRefusalRig {
+	t.Helper()
+	r := &lostRefusalRig{t: t, pool: migratedPool(t)}
+	r.engine, r.logged = waitEngine()
+	r.engine.cfg.Deployment = plan.Deployment{Roles: plan.BuiltinRoles()}
+	r.root = stepRoot(t, r.pool, phase.Step)
+	seedSlot(t, r.pool, record.Slot{Issue: r.root.Key, Index: 0})
+	seedKeyed(t, r.pool, r.root.Key, r.root.Generation,
+		keyedTask{id: "x", steps: []string{"checker:k"}, state: record.TaskRunning, place: stepPlace(1)},
+		keyedTask{id: "y", steps: []string{"checker:k"}, state: record.TaskWaiting},
+		keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
+	if _, err := r.pool.Exec(t.Context(), "update plan_steps set type = 'testing' where issue = $1 and role = $2", r.root.Key, deploymentChecker); err != nil {
+		t.Fatalf("store the type of the checker: %v", err)
+	}
+	standAsRows(t, r.pool, r.root.Key)
+	r.relaunch("first")
+	notices := coreObligationControllerNotices(t, r.pool, r.root.Key)
+	if len(notices) != 1 || notices[0].Reason != checkerAtStep1Refused || notices[0].Obligation == nil {
+		t.Fatalf("the controller notices of %s after the first relaunch = %+v, want one, of the refusal of x's start", r.root.Key, notices)
+	}
+	r.owed = *notices[0].Obligation
+	coreWait(t, r.pool, r.engine, r.root.Key, "y", stepPlace(1), deploymentChecker)
+	return r
+}
+
+// relaunch is the boot's relaunch of the checker's claim (HandLostLaunch), which must read the step
+// the claim works, x's, as lost; which names the relaunch in the test's failure.
+func (r *lostRefusalRig) relaunch(which string) {
+	r.t.Helper()
+	token := wakeTokenOf(r.t, r.root.Key, deploymentChecker)
+	var handed bool
+	factTx(r.t, r.pool, r.engine, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		handed, err = r.engine.HandLostLaunch(ctx, tx, r.root.Key, deploymentChecker, token)
+		return err
+	})
+	if !handed {
+		r.t.Fatalf("the %s relaunch of the checker of %s read its step as one the deployment defines, want it lost; the engine logged:\n%s",
+			which, r.root.Key, r.logged)
+	}
+}
+
+// handOnAgents hands the issue's agents on (CoreEvents.AgentAvailable), as a run's end does.
+func (r *lostRefusalRig) handOnAgents() {
+	r.t.Helper()
+	factTx(r.t, r.pool, r.engine, func(ctx context.Context, tx pgx.Tx) error {
+		return r.engine.coreEvents.AgentAvailable(ctx, tx, r.root.Key, "again:"+r.root.Key)
+	})
+}
+
+// assertToldOnce fails the test unless the controller has been told of x's refusal alone, after:
+// x keeps its one step obligation and its start error, y keeps its wait, no checker starts, and
+// the issue is not held.
+func (r *lostRefusalRig) assertToldOnce(after string) {
+	t := r.t
+	t.Helper()
+	key := r.root.Key
+	if notices := coreObligationControllerNotices(t, r.pool, key); len(notices) != 1 || notices[0].Obligation == nil || *notices[0].Obligation != r.owed {
+		t.Fatalf("the controller notices of %s %s = %+v, want the one of x's refusal alone, naming %+v; the engine logged:\n%s", key, after, notices, r.owed, r.logged)
+	}
+	if errors := startErrorsOf(t, r.pool, key); !slices.Equal(errors, []string{checkerAtStep1Refused}) {
+		t.Fatalf("the start errors of %s %s = %q, want x's refusal %q, still standing", key, after, errors, checkerAtStep1Refused)
+	}
+	for task, want := range map[string]string{"x": "step", "y": "start"} {
+		if kinds := obligationsOf(t, r.pool, key, task); !slices.Equal(kinds, []string{want}) {
+			t.Fatalf("%s's open obligations %s = %v, want its one %s obligation", task, after, kinds, want)
+		}
+	}
+	if starts := roleStartsOf(t, r.pool, key, deploymentChecker); len(starts) != 0 {
+		t.Fatalf("the checker starts of %s %s = %+v, want none: the deployment no longer defines the checker", key, after, starts)
+	}
+	tasks := tasksOf(t, r.pool, r.engine, key)
+	assertWaits(t, tasks, "x", stepPlace(1), record.StepWaitNone)
+	assertWaits(t, tasks, "y", stepPlace(1), record.StepWaitAgent)
+	if issue := issueOf(t, r.pool, r.engine, key); issue.Phase == phase.Held || issue.Hold != nil {
+		t.Fatalf("%s %s stands in %s with hold %+v, want it not held: a lost role holds nothing", key, after, issue.Phase, issue.Hold)
+	}
+}
+
 // A door that sends a step's work again tells the controller of a role the deployment lost once,
-// however often it fires, while another task waits for the agent the refused step runs as. Tasks x
-// and y each have one step of the checker keyed k, under a deployment that no longer defines the
-// checker, and x runs at its step. The boot's relaunch of the checker's claim (HandLostLaunch)
-// hands x's start to the workflow core, which owes it at once from the hand-off, since k is free,
-// and refuses it at its door (StartHandedStep): x stands at step 1 with its start owed and keeps
-// k, and the controller is told once. y's start then waits for k (coreWait). The relaunch is asked
-// twice more, and the issue's agents are handed on: the start the core owes x is refused already
-// (CoreEvents.Refused), so neither ask hands anything. x keeps its one step obligation and its
-// start error, y keeps its wait, no checker starts, and the controller has been told once.
+// however often it fires, while another task waits for the agent the refused step runs as
+// (refusedBesideAWaiter). The relaunch is asked twice more, and the issue's agents are handed on:
+// the start the core owes x is refused already (CoreEvents.Refused), so neither ask hands anything,
+// and the controller has been told once (assertToldOnce).
 //
 // The fault it catches is a read of refused starts that passes over a start the core owed from a
 // hand-off (refusedStarts skipping Owe.FromAgentWait, agents-b-red-handback-waited-skipped.patch):
@@ -1460,70 +1558,59 @@ func TestAStepThatWaitedForItsAgentWhoseRoleTheDeploymentLostRefusesItsStart(t *
 // same lost checker.
 func TestALostRolesRefusalIsToldOnceWhileAnotherTaskWaitsForItsAgent(t *testing.T) {
 	t.Parallel()
-	const refused = "step 1 names the role checker, which the deployment no longer defines; no agent starts for it until the " +
-		"deployment's `roles` setting defines the role again, or the owner gives the step another role"
-	pool := migratedPool(t)
-	engine, logged := waitEngine()
-	engine.cfg.Deployment = plan.Deployment{Roles: plan.BuiltinRoles()}
-	root := stepRoot(t, pool, phase.Step)
-	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
-	seedKeyed(t, pool, root.Key, root.Generation,
-		keyedTask{id: "x", steps: []string{"checker:k"}, state: record.TaskRunning, place: stepPlace(1)},
-		keyedTask{id: "y", steps: []string{"checker:k"}, state: record.TaskWaiting},
-		keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
-	if _, err := pool.Exec(t.Context(), "update plan_steps set type = 'testing' where issue = $1 and role = $2", root.Key, deploymentChecker); err != nil {
-		t.Fatalf("store the type of the checker: %v", err)
-	}
-	standAsRows(t, pool, root.Key)
-	token := wakeTokenOf(t, root.Key, deploymentChecker)
-	relaunch := func(which string) {
-		t.Helper()
-		var handed bool
-		factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-			var err error
-			handed, err = engine.HandLostLaunch(ctx, tx, root.Key, deploymentChecker, token)
-			return err
-		})
-		if !handed {
-			t.Fatalf("the %s relaunch of the checker of %s read its step as one the deployment defines, want it lost; the engine logged:\n%s",
-				which, root.Key, logged)
-		}
-	}
+	r := refusedBesideAWaiter(t)
+	r.relaunch("second")
+	r.relaunch("third")
+	r.handOnAgents()
+	r.assertToldOnce("after two more relaunches")
+}
 
-	relaunch("first")
-	notices := coreObligationControllerNotices(t, pool, root.Key)
-	if len(notices) != 1 || notices[0].Reason != refused || notices[0].Obligation == nil {
-		t.Fatalf("the controller notices of %s after the first relaunch = %+v, want one, of the refusal of x's start", root.Key, notices)
+// The version that ends the hold of an issue for its plan's unrecorded needs starts each task that
+// stands at a step with no run (startDeferredSteps), and hands a step whose role the deployment no
+// longer defines to the workflow core's refusal as every door does (handLostStart): a start the
+// core owes refused already is handed nothing again. In refusedBesideAWaiter, the plan in force then
+// loses its recorded needs, so the boot holds the issue (holdSinksAtBoot), and a version records z's
+// needs again and ends the hold. x stands at its step with no run, so the version reaches it, but
+// no agent starts, x keeps its start owed, y its wait, and the controller has been told once. A
+// later version that defines the checker as a role of the plan hands x's refused start back once
+// (afterVersion, CoreEvents.HandBack), on its own obligation.
+//
+// The version is applied to the engine as its fact, as every test here applies one: register_plan
+// refuses a version naming a role neither the deployment nor the plan defines (plan.Validate), so a
+// daemon reaches this end of the hold only through a deployment that changed beneath a version it
+// took, and the door is held to the rule every other door keeps.
+//
+// The fault it catches is the end of the hold starting such a step as a new start
+// (startDeferredSteps without handLostStart, agents-b-red-handback-deferred-start.patch): the core
+// finds k awaited by y, withdraws the start it owed x to wait behind y, which clears x's start error
+// with the ended obligation, and once k is handed on y's start is refused: a second controller
+// notice of the same lost checker.
+func TestTheEndOfAHoldForUnrecordedNeedsHandsARefusedStartNothingAgain(t *testing.T) {
+	t.Parallel()
+	r := refusedBesideAWaiter(t)
+	key, generation := r.root.Key, r.root.Generation
+	tag, err := r.pool.Exec(t.Context(), `update plan_tasks set needs = '{}' where issue = $1 and generation = $2 and cardinality(needs) > 0`, key, int64(generation))
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("empty the needs of z of %s = %d rows, %v; want z's one row", key, tag.RowsAffected(), err)
 	}
-	owed := *notices[0].Obligation
-	coreWait(t, pool, engine, root.Key, "y", stepPlace(1), deploymentChecker)
+	rebooted(t, r.pool)
+	applyRefusingNothing(t, r.pool, r.engine, intake.DaemonBooted{Boot: 1})
+	if issue := issueOf(t, r.pool, r.engine, key); issue.Phase != phase.Held || issue.Hold == nil || issue.Hold.Reason != record.HoldPlanSinks {
+		t.Fatalf("%s after the boot stands in %s with hold %+v, want held for its plan's unrecorded needs: the case's premise", key, issue.Phase, issue.Hold)
+	}
+	tasks := func() []plan.Task {
+		return []plan.Task{keyed(t, "x", "Do x.", []string{"checker:k"}), keyed(t, "y", "Do y.", []string{"checker:k"}),
+			keyed(t, "z", "Do z.", []string{"reviewer"}, "x", "y")}
+	}
+	apply := applyFacts(t, r.pool, r.engine)
+	mustTake(t, "the version that ends the hold", apply(planID(key, generation, 2), laterVersion(t, key, generation, 2, tasks()...)))
+	r.handOnAgents()
+	r.assertToldOnce("after the version that ended the hold")
 
-	relaunch("second")
-	relaunch("third")
-	factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-		return engine.coreEvents.AgentAvailable(ctx, tx, root.Key, "again:"+root.Key)
-	})
-
-	if notices := coreObligationControllerNotices(t, pool, root.Key); len(notices) != 1 || notices[0].Obligation == nil || *notices[0].Obligation != owed {
-		t.Fatalf("the controller notices of %s = %+v, want the one of x's refusal alone, naming %+v; the engine logged:\n%s", root.Key, notices, owed, logged)
-	}
-	if errors := startErrorsOf(t, pool, root.Key); !slices.Equal(errors, []string{refused}) {
-		t.Fatalf("the start errors of %s = %q, want x's refusal %q, still standing", root.Key, errors, refused)
-	}
-	for task, want := range map[string]string{"x": "step", "y": "start"} {
-		if kinds := obligationsOf(t, pool, root.Key, task); !slices.Equal(kinds, []string{want}) {
-			t.Fatalf("%s's open obligations = %v, want its one %s obligation", task, kinds, want)
-		}
-	}
-	if starts := roleStartsOf(t, pool, root.Key, deploymentChecker); len(starts) != 0 {
-		t.Fatalf("the checker starts of %s = %+v, want none: the deployment no longer defines the checker", root.Key, starts)
-	}
-	tasks := tasksOf(t, pool, engine, root.Key)
-	assertWaits(t, tasks, "x", stepPlace(1), record.StepWaitNone)
-	assertWaits(t, tasks, "y", stepPlace(1), record.StepWaitAgent)
-	if issue := issueOf(t, pool, engine, root.Key); issue.Phase == phase.Held || issue.Hold != nil {
-		t.Fatalf("%s stands in %s with hold %+v, want it not held: a lost role holds nothing", root.Key, issue.Phase, issue.Hold)
-	}
+	defined := laterVersion(t, key, generation, 3, tasks()...)
+	defined.Plan.Roles = []plan.PlanRole{{Name: string(deploymentChecker), Type: plan.TypeTesting, Prompt: "# Checker\n\nCheck the change."}}
+	mustTake(t, "the version that defines the checker", apply(planID(key, generation, 3), defined))
+	assertStartHandedBack(t, r.pool, r.engine, key, "x", 1, checkerAtStep1Refused, phase.Step, r.owed, generation)
 }
 
 // The boot's relaunch of a claim hands the workflow core the start of the claim's step, where the
