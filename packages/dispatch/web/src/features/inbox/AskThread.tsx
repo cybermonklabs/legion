@@ -691,7 +691,7 @@ export function AskThread({
   const hasPlacement = placedReplies !== undefined;
   // The record supplies the positions. Keep any updated bodies and marks the card has read.
   const repliesById = useMemo(() => {
-    if (!hasPlacement || readReplies === undefined) return undefined;
+    if (!hasPlacement || readReplies == null) return undefined;
     const byId = new Map<string, CommentWithTrees>();
     for (const reply of readReplies) byId.set(reply.id, reply);
     return byId;

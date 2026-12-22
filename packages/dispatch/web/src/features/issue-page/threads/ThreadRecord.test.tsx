@@ -783,11 +783,11 @@ describe("the boxes and the send (R9, R11)", () => {
       throw new Error("the settled ask needs both the planner's and the reader's replies");
     }
     const window = stubWindow(1440);
-    let askPages = asksThreadBody;
-    let askThread = thread;
+    let askPages: unknown = asksThreadBody;
+    let replies = [...thread.replies];
     const sent = answerThreads({ asks: () => askPages });
     // The card reads the exact ask again after a write. Both routes reflect the same edit.
-    answerRequests(http.get(`/api/v1/asks/${ask.id}`, () => Response.json({ ask, ...askThread })));
+    answerRequests(http.get(`/api/v1/asks/${ask.id}`, () => Response.json({ ask, ...thread, replies })));
     const user = userEvent.setup();
     const comment = readerReply as unknown as CommentWithTrees;
     const first = Promise.withResolvers<CommentWithTrees[]>();
@@ -850,16 +850,13 @@ describe("the boxes and the send (R9, R11)", () => {
       const commentsBeforeEdit = comments.mock.calls.length;
       const saved = { ...comment, body: "Thank you very much.", edited_at: EDITED_AT };
       comments.mockReturnValueOnce(first.promise).mockResolvedValue([saved]);
-      askThread = {
-        ...thread,
-        replies: thread.replies.map((reply) =>
-          reply.id === saved.id ? { ...reply, body: saved.body, edited_at: EDITED_AT } : reply
-        ),
-      };
+      replies = thread.replies.map((reply) =>
+        reply.id === saved.id ? { ...reply, body: saved.body, edited_at: EDITED_AT } : reply
+      );
       askPages = {
         ...asksThreadBody,
         threads: asksThreadBody.threads.map((row) =>
-          row.id === ask.id ? { ...row, thread: askThread } : row
+          row.id === ask.id ? { ...row, thread: { ...thread, replies } } : row
         ),
       };
       await user.click(
