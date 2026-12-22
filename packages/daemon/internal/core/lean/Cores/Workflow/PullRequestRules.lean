@@ -71,12 +71,11 @@ theorem own_iff (s : State) (p : PullRequestEvent) : Own s p ↔ s.ownsPullReque
 /-- doc.go:668, "T, the task p.Task names": the index in `s.tasks` of the first task with the id `p.task`. -/
 def namedTask (s : State) (p : PullRequestEvent) : Option Nat := s.tasks.findIdx? (·.id == p.task)
 
-/-- doc.go:771-774: T "is judged where it stands in implementing" (phase(T), doc.go:409-411), "its steps not passed (a
-passed task holds no completion, on main or not, and its event moves nothing)", and row "holds a completion (a Commit or
-a Record)". A task's steps passed where it is passed, verifying or done (`stepsPassed`), whatever role its last step
-has. -/
+/-- The task has not passed its steps, and its own row records a built-in implementation or a
+passing custom step that implements (`held.go`'s shared `implementationCompletion`). -/
 def Judged (T : Task) (row : Row) : Prop :=
-  CaseRules.phaseOf T = Implementing ∧ stepsPassed T = false ∧ (row.commit ≠ "" ∨ row.record ≠ "")
+  implementationCompletion T (CaseRules.phaseOf T) row.verdict = true ∧
+    stepsPassed T = false ∧ (row.commit ≠ "" ∨ row.record ≠ "")
 
 instance (T : Task) (row : Row) : Decidable (Judged T row) := by unfold Judged; infer_instance
 
@@ -98,16 +97,16 @@ def recorded (s : State) (p : PullRequestEvent) : State := { s with pullRequest 
 
 /-- doc.go:670-671: "carrying row's report under the implement word"; a row's report is "that step's row's Version,
 Role, Session, Commit as Head, Verdict, Summary and Report as Body" (doc.go:695-697). -/
-def carried (row : Row) : Handoff :=
-  { word := "implement", version := row.version, role := row.role, session := row.session, head := row.commit,
+def carried (row : Row) (phase : Phase := Implementing) : Handoff :=
+  { word := (handoffOf phase).1, version := row.version, role := row.role, session := row.session, head := row.commit,
     verdict := row.verdict, summary := row.summary, body := row.report }
 
 /-- doc.go:671, "telling Owner phase-finished": notice (phase-finished) tells Owner that T's step it left finished,
 "its role, the phase T stood in, and row's Summary and Verdict" (doc.go:558-559), at T's Task and Place (doc.go:276). -/
-def phaseFinished (s : State) (T : Task) (row : Row) : Notice :=
+def phaseFinished (s : State) (T : Task) (row : Row) (phase : Phase := Implementing) : Notice :=
   { (default : Notice) with
     to := s.owner, kind := NoticePhaseFinished, task := T.id, place := T.«at», role := (stepAt T T.«at»).1.role,
-    phase := Implementing, summary := row.summary, verdict := row.verdict }
+    phase, summary := row.summary, verdict := row.verdict }
 
 /-- doc.go:671, "ending row's run": end_step names the run, "(Task, Place, Role, row's Claim, entry's Entry, row's
 Record) with Result passed for a move on", and "Commit row's Commit" (doc.go:598-601); entry is the run of T's step's
@@ -123,8 +122,9 @@ def rowRun (s : State) (T : Task) (row : Row) : StepRecord :=
 PullRequest is p's and "MovedAt is t", carrying row's report, telling Owner phase-finished and ending row's run. -/
 def moved (s : State) (t : Core.Time) (p : PullRequestEvent) (ti : Nat) (T : Task) (row : Row) :
     State × List Effect :=
-  let st := moveOn { s := { recorded s p with movedAt := t }, effects := [], «at» := t } ti (carried row)
-    (phaseFinished s T row) (rowRun s T row)
+  let phase := CaseRules.phaseOf T
+  let st := moveOn { s := { recorded s p with movedAt := t }, effects := [], «at» := t } ti (carried row phase)
+    (phaseFinished s T row phase) (rowRun s T row)
   (st.s, st.effects)
 
 /-- doc.go:673, "notice (pull-request-missing) to Owner": a notice of Kind pull-request-missing to Owner, at T's Task
@@ -135,7 +135,7 @@ def missing (s : State) (T : Task) (row : Row) (pr : PullRequest) : Effect :=
     id := s.lastEffect + 1, kind := EffectNotice
     notice := { (default : Notice) with
       to := s.owner, kind := NoticePullRequestMissing, task := T.id, place := T.«at»,
-      why := pullRequestAtAnotherHeadWords s.issue row.commit pr s.implementer } }
+      why := implementationAnotherHeadWords s T (CaseRules.phaseOf T) row pr } }
 
 /-- LEGION's rulings of 2026-12-18 16:29Z and 17:48Z (INFRA-3570), which doc.go:667-674 does not hold yet: the pull
 request `pr` can change no more and does not hold the commit `commit`: it is closed without merging (a reopen is a new
@@ -175,9 +175,11 @@ the head on main (`mainHead`, `applyOnMain`). Row, and its Commit, stay: the hel
 close's unmerged heads read. -/
 def onMainApplied (s : State) (t : Core.Time) (p : PullRequestEvent) (ti : Nat) (T : Task) (row : Row) :
     State × List Effect :=
+  let phase := CaseRules.phaseOf T
+  let merge : PullRequestKey := if mergedToMain p.pullRequest then ⟨p.pullRequest.repo, p.pullRequest.number⟩ else default
   let st := applyOnMain { s := recorded s p, effects := [], «at» := t } t ti
-    (carried row) (phaseFinished s T row) (rowRun s T row)
-    (mainHead T p.pullRequest)
+    (carried row phase) (phaseFinished s T row phase) (rowRun s T row)
+    (mainHead T p.pullRequest) merge
   (st.s, st.effects)
 
 /-- The whole output doc.go:768-788 gives a pull request event `p` at time `t` in the state `s`: row, the row of T's own
@@ -215,8 +217,11 @@ def earlyOutcome (s : State) (t : Core.Time) (p : PullRequestEvent) : State × L
   let ti := (taskIndex s.tasks p.task).1
   if !earlyMergeEligible s p (taskIndex s.tasks p.task).2 then (s, []) else
   let out := if earlyMergeAppliesGate p then outcome s t p else (s, [])
-  if p.pullRequest.mergedIntoIssueBase || p.cause == "merge_batch_round" then out else
-  let st := (emit { s := out.1, effects := out.2, «at» := t }
+  if p.pullRequest.mergedIntoIssueBase then out else
+  let s' := if (mergePlaceOf (s.tasks.getD ti default)).2 then out.1 else
+    keepWitness out.1 ti ⟨p.pullRequest.repo, p.pullRequest.number⟩
+  if p.cause == "merge_batch_round" then (s', out.2) else
+  let st := (emit { s := s', effects := out.2, «at» := t }
     (earlyMergeNotice s (s.tasks.getD ti default) p.pullRequest)).2
   (st.s, st.effects)
 
@@ -333,8 +338,8 @@ theorem moveOn_passed (st : Stepping) (ti : Nat) (c : Handoff) (e : Notice) (w :
 
 /-- `applyOnMain` ends a run whose result is unnamed as passed, as `moveOn` does. -/
 theorem applyOnMain_passed (st : Stepping) (at' : Core.Time) (ti : Nat) (c : Handoff) (e : Notice) (w : StepRecord)
-    (head : String) (hw : w.result = "") :
-    applyOnMain st at' ti c e { w with result := ResultPassed } head = applyOnMain st at' ti c e w head := by
+    (head : String) (hw : w.result = "") (merge : PullRequestKey := default) :
+    applyOnMain st at' ti c e { w with result := ResultPassed } head merge = applyOnMain st at' ti c e w head merge := by
   unfold applyOnMain
   rw [moveOn_passed _ _ _ _ _ hw]
 
@@ -362,6 +367,20 @@ theorem applies_iff (pr : PullRequest) : Applies pr ↔ appliesImplementation pr
   rw [letsMove_iff]
   simp
 
+private theorem gatePhase {T : Task} {phase : Phase} {verdict : String}
+    (h : implementationCompletion T phase verdict = true) : phase = Implementing ∨ phase = StepPhase := by
+  simp only [implementationCompletion, Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] at h
+  exact h.imp id fun hs => hs.1.1
+
+private theorem endingOf_gate (s : State) (T : Task) (row : Row) (entry : Run) {phase : Phase}
+    (hs : phase = Implementing ∨ phase = StepPhase) :
+    endingOf s T phase row entry =
+      (phaseFinished s T row phase,
+        { (default : StepRecord) with
+          task := T.id, place := T.«at», role := (stepAt T T.«at»).1.role, claim := row.claim, entry := entry.entry,
+          record := row.record, commit := row.commit }) := by
+  rcases hs with rfl | rfl <;> simp [endingOf, phaseFinished, Implementing, StepPhase, Reviewing]
+
 /-- The copy's test of a pull request that ends a hold is `SettledAt`. -/
 theorem settled_iff (pr : PullRequest) (commit : String) :
     (pr.state == PullRequestClosed || pr.state == PullRequestMerged && commit != pr.head) = true ↔
@@ -384,136 +403,81 @@ theorem pullRequestEvent_eq (s : State) (t : Core.Time) (p : PullRequestEvent) :
     pullRequestEvent s t p = outcome s t p := by
   unfold pullRequestEvent outcome
   by_cases hown : Own s p
-  case neg =>
-    have h' : s.ownsPullRequest p.pullRequest = false :=
-      Bool.eq_false_iff.mpr fun h => hown ((own_iff s p).2 h)
-    simp [hown, h']
-  case pos =>
-    have h' : s.ownsPullRequest p.pullRequest = true := (own_iff s p).1 hown
-    simp only [hown, not_true_eq_false, ↓reduceIte]
-    clear hown
-    simp only [Id.run, h', Bool.not_true, Bool.false_eq_true, ↓reduceIte]
-    clear h'
-    rw [taskIndex_eq]
-    unfold namedTask
+  · have ho := (own_iff s p).mp hown
+    simp only [hown, ho, Bool.not_true, not_true_eq_false, Bool.false_eq_true, ↓reduceIte, Id.run_pure, Id.run_bind,
+      id_run, taskIndex_eq, namedTask]
     cases hn : s.tasks.findIdx? (·.id == p.task) with
     | none => rfl
     | some ti =>
-      simp only []
+      simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, ↓pairMatch]
       generalize s.tasks.getD ti default = T
-      by_cases hP : stepsPassed T = true
-      · have hJ : ∀ row, ¬ Judged T row := fun _ h => by rw [h.2.1] at hP; exact absurd hP (by decide)
-        simp only [hP, Bool.or_true, ↓reduceIte, hJ]
-        rfl
-      have hP' : stepsPassed T = false := by simpa using hP
-      simp only [hP', Bool.or_false]
-      simp only [CaseRules.standing_rule, CaseRules.entryRun_rule]
-      generalize stepRow s T = w
-      · simp only [endingOf_implementing]
-        have hword : (handoffOf Implementing).1 = "implement" := by simp [handoffOf, Implementing, Planning]
-        simp only [hword]
-        by_cases hs : CaseRules.phaseOf T = Implementing
-        · by_cases hc : w.commit = "" ∧ w.record = ""
-          · have hJ : ¬ Judged T w := fun h => h.2.2.elim (fun h' => h' hc.1) (fun h' => h' hc.2)
-            simp [hs, hc, hJ]; rfl
-          · have hJ : Judged T w := ⟨hs, hP', by
-              by_cases h1 : w.commit = ""
-              · exact Or.inr fun h2 => hc ⟨h1, h2⟩
-              · exact Or.inl h1⟩
-            have hc' : (w.commit == "" && w.record == "") = false := by
-              by_cases h1 : w.commit = ""
-              · have h2 : ¬ w.record = "" := fun h2 => hc ⟨h1, h2⟩
-                simp [h2]
-              · simp [h1]
-            rw [ite_eq_left_of_eq_true _ _ (eq_true hJ)]
-            simp only [hs, hc', bne_self_eq_false, Bool.not_true, Bool.or_false, Bool.false_eq_true, ↓reduceIte]
-            by_cases hS : SettledAt p.pullRequest w.commit
-            · have hS' := (settled_iff p.pullRequest w.commit).mpr hS
-              rw [ite_eq_left_of_eq_true _ _ (eq_true hS)]
-              simp only [hS', ↓reduceIte]
-              by_cases hl : s.lingers = false
-              · have hl' : (!s.lingers) = true := by rw [hl]; rfl
-                rw [ite_eq_left_of_eq_true _ _ (eq_true hl)]
-                simp only [hl', ↓reduceIte]
-                by_cases hW : WorkOnMain T p
-                · have hW' : (onMain T || mergedToMain p.pullRequest) = true := by
-                    rcases hW with h | ⟨h1, h2⟩
-                    · simp [h]
-                    · simp [mergedToMain, h1, h2]
-                  rw [ite_eq_left_of_eq_true _ _ (eq_true hW)]
-                  simp only [hW', ↓reduceIte]
-                  unfold onMainApplied
-                  rw [show rowRun s T w = { (endingOf s T Implementing w
-                      ((CaseRules.runThere s.runs T.id T.«at» (stepAt T T.«at»).1.role).getD
-                        default)).2 with result := ResultPassed } from by
-                    rw [endingOf_implementing]; rfl,
-                    applyOnMain_passed _ _ _ _ _ _ _ (by rw [endingOf_implementing]; rfl), endingOf_implementing]
-                  rfl
-                have hW' : (onMain T || mergedToMain p.pullRequest) = false := by
-                  refine Bool.eq_false_iff.mpr fun h => hW ?_
-                  simp only [Bool.or_eq_true] at h
-                  rcases h with h | h
-                  · exact Or.inl h
-                  · unfold mergedToMain at h
-                    simp only [Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true'] at h
-                    exact Or.inr h
-                rw [ite_eq_right_of_eq_false _ _ (eq_false hW)]
-                simp only [hW', Bool.false_eq_true, ↓reduceIte]
-                unfold refused
-                rw [show rowRun s T w = { (endingOf s T Implementing w
-                    ((CaseRules.runThere s.runs T.id T.«at» (stepAt T T.«at»).1.role).getD
-                      default)).2 with result := ResultPassed } from by
-                  rw [endingOf_implementing]; rfl, endHold_result, endingOf_implementing]
-                rfl
-              · have hl' : (!s.lingers) = false := by
-                  cases h1 : s.lingers
-                  · exact absurd h1 hl
-                  · rfl
-                rw [ite_eq_right_of_eq_false _ _ (eq_false hl)]
-                simp only [hl', Bool.false_eq_true, ↓reduceIte]
-                rfl
-            have hS' : (p.pullRequest.state == PullRequestClosed ||
-                p.pullRequest.state == PullRequestMerged && w.commit != p.pullRequest.head) = false :=
-              Bool.eq_false_iff.mpr fun h => hS ((settled_iff p.pullRequest w.commit).mp h)
-            rw [ite_eq_right_of_eq_false _ _ (eq_false hS)]
-            simp only [hS', Bool.false_eq_true, ↓reduceIte]
-            by_cases hh : w.commit = p.pullRequest.head
-            · have hh' : (w.commit == p.pullRequest.head) = true := by simp [hh]
-              rw [ite_eq_left_of_eq_true _ _ (eq_true hh)]
-              simp only [hh', ↓reduceIte]
-              by_cases hm : s.lingers = false ∧ Applies p.pullRequest
-              · have hm' : (!s.lingers && appliesImplementation p.pullRequest) = true := by
-                  rw [applies_iff] at hm; simp [hm.1, hm.2]
-                rw [ite_eq_left_of_eq_true _ _ (eq_true hm)]
-                simp only [hm', ↓reduceIte]
-                unfold moved
-                rw [show rowRun s T w = { (endingOf s T Implementing w
-                    ((CaseRules.runThere s.runs T.id T.«at» (stepAt T T.«at»).1.role).getD
-                      default)).2 with result := ResultPassed } from by
-                  rw [endingOf_implementing]; rfl, moveOn_passed _ _ _ _ _ (by rw [endingOf_implementing]; rfl),
-                  endingOf_implementing]
-                rfl
-              · have hm' : (!s.lingers && appliesImplementation p.pullRequest) = false := by
-                  rw [applies_iff] at hm
-                  cases hl : s.lingers <;> cases hlm : appliesImplementation p.pullRequest <;> simp_all
-                rw [ite_eq_right_of_eq_false _ _ (eq_false hm)]
-                simp only [hm', Bool.false_eq_true, ↓reduceIte]
-                rfl
-            · have hh' : (w.commit == p.pullRequest.head) = false := by simp [hh]
-              rw [ite_eq_right_of_eq_false _ _ (eq_false hh)]
-              simp only [hh', Bool.false_eq_true, ↓reduceIte]
-              by_cases ht : p.tells = true ∧ p.pullRequest.state = PullRequestOpen
-              · have ht' : (p.tells && p.pullRequest.state == PullRequestOpen) = true := by simp [ht.1, ht.2]
-                rw [ite_eq_left_of_eq_true _ _ (eq_true ht)]
-                simp only [ht', ↓reduceIte]
-                rfl
-              · have ht' : (p.tells && p.pullRequest.state == PullRequestOpen) = false := by
-                  cases h1 : p.tells <;> simp_all
-                rw [ite_eq_right_of_eq_false _ _ (eq_false ht)]
-                simp only [ht', Bool.false_eq_true, ↓reduceIte]
-                rfl
-        · have hJ : ¬ Judged T w := fun h => hs h.1
-          simp [hs, hJ]; rfl
+      rw [CaseRules.standing_rule]
+      generalize stepRow s T = row
+      by_cases hp : stepsPassed T = true
+      · have hnJ : ¬ Judged T row := fun h => by rw [hp] at h; exact absurd h.2.1 (by decide)
+        simp [hp, hnJ, recorded]
+      have hp' : stepsPassed T = false := Bool.eq_false_iff.mpr hp
+      by_cases hJ : Judged T row
+      · have hPhase := gatePhase hJ.1
+        have hPhase' : (CaseRules.phaseOf T != Implementing && CaseRules.phaseOf T != StepPhase) = false := by
+          rcases hPhase with hPhase | hPhase <;> simp [hPhase]
+        have hr : (row.commit == "" && row.record == "") = false := by
+          rcases hJ.2.2 with h | h <;> simp [h]
+        simp only [hp', hJ, hPhase', hJ.1, hr, Bool.not_true, Bool.false_or, Bool.false_eq_true, ↓reduceIte,
+          CaseRules.entryRun_rule, Id.run_pure, Id.run_bind]
+        have hRun := endingOf_gate s T row
+          ((CaseRules.runThere s.runs T.id T.«at» (stepAt T T.«at»).1.role).getD default) hPhase
+        have hwork : (onMain T || mergedToMain p.pullRequest) = true ↔ WorkOnMain T p := by
+          simp [WorkOnMain, mergedToMain, Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true']
+        by_cases hSettled : SettledAt p.pullRequest row.commit
+        · have hs := (settled_iff p.pullRequest row.commit).mpr hSettled
+          cases hl : s.lingers
+          · by_cases hm : WorkOnMain T p
+            · have hm' := hwork.mpr hm
+              simp only [hSettled, hs, hl, hm, hm', Bool.not_false, ↓reduceIte, onMainApplied, hRun, carried]
+              rfl
+            · have hm' := Bool.eq_false_iff.mpr (fun h => hm (hwork.mp h))
+              simp only [hSettled, hs, hl, hm, hm', Bool.not_false, Bool.false_eq_true, ↓reduceIte,
+                refused, hRun]
+              rfl
+          · simp only [hSettled, hs, hl, Bool.not_true, Bool.false_eq_true, reduceCtorEq, ↓reduceIte]
+            rfl
+        have hs := Bool.eq_false_iff.mpr (fun h => hSettled ((settled_iff p.pullRequest row.commit).mp h))
+        by_cases hh : row.commit = p.pullRequest.head
+        · simp only [hSettled, hs, hh, beq_self_eq_true, Bool.false_eq_true, ↓reduceIte]
+          have hMove : (!s.lingers && appliesImplementation p.pullRequest) = true ↔
+              s.lingers = false ∧ Applies p.pullRequest := by
+            simp only [Bool.and_eq_true, Bool.not_eq_true', applies_iff]
+          by_cases hm : s.lingers = false ∧ Applies p.pullRequest
+          · have hm' := hMove.mpr hm
+            simp only [hm, hm', ↓reduceIte, moved, carried, hRun]
+            rfl
+          · have hm' := Bool.eq_false_iff.mpr (fun h => hm (hMove.mp h))
+            simp only [hm, hm', Bool.false_eq_true, ↓reduceIte]
+            rfl
+        have hh' : (row.commit == p.pullRequest.head) = false := beq_eq_false_iff_ne.mpr hh
+        simp only [hSettled, hs, hh, hh', Bool.false_eq_true, ↓reduceIte]
+        by_cases ht : p.tells = true ∧ p.pullRequest.state = PullRequestOpen
+        · have ht' : (p.tells && p.pullRequest.state == PullRequestOpen) = true := by simp [ht.1, ht.2]
+          simp only [ht, ht', ↓reduceIte]
+          unfold tellImplementationAtAnotherHead missing implementationAnotherHeadWords
+          split <;> rfl
+        · have ht' : (p.tells && p.pullRequest.state == PullRequestOpen) = false := by cases p.tells <;> simp_all
+          simp only [ht, ht', Bool.false_eq_true, ↓reduceIte]
+          rfl
+      · by_cases hComp : implementationCompletion T (CaseRules.phaseOf T) row.verdict = true
+        · have hPhase' : (CaseRules.phaseOf T != Implementing && CaseRules.phaseOf T != StepPhase) = false := by
+            rcases gatePhase hComp with h | h <;> simp [h]
+          have hrow : row.commit = "" ∧ row.record = "" := by
+            constructor
+            · exact Classical.not_not.mp (fun h => hJ ⟨hComp, hp', Or.inl h⟩)
+            · exact Classical.not_not.mp (fun h => hJ ⟨hComp, hp', Or.inr h⟩)
+          simp [hp', hJ, hComp, hPhase', hrow.1, hrow.2, recorded]
+        · have hc := Bool.eq_false_iff.mpr hComp
+          simp [hp', hJ, hc, recorded]
+  · have ho : s.ownsPullRequest p.pullRequest = false :=
+      Bool.eq_false_iff.mpr (fun h => hown ((own_iff s p).mpr h))
+    simp [hown, ho]
 
 /-- A step's row that holds a completion is a kept row: where none is kept, `stepRow` answers the zero row, which holds
 none. -/

@@ -34,6 +34,24 @@ def tellPullRequestAtAnotherHead (st : Stepping) (t : Task) (commit : String) (p
       to := st.s.owner, kind := NoticePullRequestMissing, task := t.id, place := t.«at»,
       why := pullRequestAtAnotherHeadWords st.s.issue commit pr st.s.implementer } }).2
 
+/-- The words for the actual held implementation step (`workflow/held.go`). -/
+def implementationAnotherHeadWords (s : State) (t : Task) (stands : Phase) (row : Row)
+    (pr : PullRequest) : String :=
+  if stands == Implementing then
+    pullRequestAtAnotherHeadWords s.issue row.commit pr s.implementer
+  else
+    s!"Task {t.id} stays at its {row.role} step: {row.claim} completed at {row.commit}, but the daemon records its pull request #{pr.number} on {pr.repo} open at {pr.head}. " ++
+      s!"The task moves on when that pull request reaches {row.commit}."
+
+def tellImplementationAtAnotherHead (st : Stepping) (t : Task) (stands : Phase) (row : Row)
+    (pr : PullRequest) : Stepping :=
+  if stands == Implementing then
+    tellPullRequestAtAnotherHead st t row.commit pr
+  else
+    let why := implementationAnotherHeadWords st.s t stands row pr
+    let notice := { (default : Notice) with to := st.s.owner, kind := NoticePullRequestMissing, task := t.id, place := t.«at», why }
+    (emit st { (default : Effect) with kind := EffectNotice, notice }).2
+
 def letsImplementationMove (pr : PullRequest) : Bool :=
   (pr.state == PullRequestOpen || pr.state == PullRequestMerged) && !pr.mergedIntoIssueBase
 

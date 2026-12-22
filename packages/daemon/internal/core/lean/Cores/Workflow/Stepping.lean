@@ -156,6 +156,12 @@ def isStepPlace (t : Task) (place : Int64) : Bool :=
   let (step, ok) := stepAt t place
   ok && step.phase != Retro && step.phase != Merging
 
+/-- A built-in implementation or a successful custom implementation. This is the shared mirror
+from `850fcca5` of `workflow/step.go`'s `implementationCompletion`. -/
+def implementationCompletion (t : Task) (stands : Phase) (verdict : String) : Bool :=
+  stands == Implementing ||
+    (stands == StepPhase && verdict == VerdictPass && (stepAt t t.«at»).1.implements)
+
 def standing (t : Task) : Phase :=
   if t.state == TaskRunning || t.state == TaskPassed then
     let (step, ok) := stepAt t t.«at»

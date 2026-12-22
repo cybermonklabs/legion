@@ -522,13 +522,13 @@ theorem MootOK.mono {s : State} {e : Event} {l l' : List Effect} {f : Effect} (h
   rcases h with ⟨o, ho, hf, h⟩ | ⟨hk, w, hn, hw⟩
   · left
     refine ⟨o, ho.imp id fun ⟨g, hg, r⟩ => ⟨g, hs g hg, r⟩, hf, ?_⟩
-    rcases h with ⟨hb, h⟩ | ⟨hb, hev, hent, g, hg, hk⟩ | hl
+    rcases h with ⟨hb, h⟩ | ⟨hb, hend⟩ | hl
     · refine Or.inl ⟨hb, ?_⟩
       rcases h with ⟨g, hg, hk⟩ | ⟨⟨⟨g, hg, hk⟩, hmg⟩, hen⟩ | h
       · exact Or.inl ⟨g, hs g hg, hk⟩
       · exact Or.inr (Or.inl ⟨⟨⟨g, hs g hg, hk⟩, hmg⟩, hen⟩)
       · exact Or.inr (Or.inr h)
-    · exact Or.inr (Or.inl ⟨hb, hev, hent, g, hs g hg, hk⟩)
+    · exact Or.inr (Or.inl ⟨hb, hend.mono hs⟩)
     · exact Or.inr (Or.inr hl)
   · exact Or.inr ⟨hk, w, hn.mono hs, hw.mono hs⟩
 
@@ -565,6 +565,20 @@ theorem good_append {s : State} {e : Event} {effs l : List Effect} (h1 : Good s 
     rcases List.mem_append.mp hf with hf | hf
     · exact (h1.2.2 f hf hk).mono fun g hg => List.mem_append_left _ hg
     · exact hm f hf hk
+
+private theorem good_emit_quiet {s : State} {e : Event} {st : Stepping} {f : Effect}
+    (h : Good s e st.effects) (hq : Quiet f) : Good s e (emit st f).2.effects := by
+  have hq' : Quiet { f with id := st.s.lastEffect + 1 } := hq
+  rw [emit_eq]
+  refine good_append h (paired_cons_plain hq'.1 (expects_quiet hq') trivial) ?_ ?_
+  · intro g hg hk
+    simp only [List.mem_singleton] at hg
+    subst hg
+    exact absurd hk hq'.2.1
+  · intro g hg hk
+    simp only [List.mem_singleton] at hg
+    subst hg
+    exact absurd hk hq'.2.2.1
 
 theorem ok_emit {s : State} {e : Event} {A : List Applied} {st : Stepping} {f : Effect} (h : Ok s e A st)
     (hq : Quiet f) : Ok s e A (emit st f).2 := by
@@ -3177,10 +3191,10 @@ theorem ok_init (t : Core.Time) (he : e.kind = EventReport) : Ok s e s.applied {
     by simp [EventPull, he, EventReport, EventPullRequest], waiters_init s [], rfl, ⟨rfl, rfl⟩⟩
 
 theorem ok_initPull (t : Core.Time) (he : e.kind = EventPullRequest)
-    (ho : s.ownsPullRequest e.pullRequest.pullRequest = true) :
+    (hg : implementationGateRuns s e.pullRequest = true) (ho : s.ownsPullRequest e.pullRequest.pullRequest = true) :
     Ok s e s.applied { s := { s with pullRequest := e.pullRequest.pullRequest }, effects := [], «at» := t } :=
   ⟨rfl, rfl, rfl, good_nil, fun _ ho => Or.inl ho, C5Frames.lines_refl s,
-    by simp [EventPull, he, ho], waiters_init s [], rfl, ⟨rfl, rfl⟩⟩
+    by simp [EventPull, he, hg, ho], waiters_init s [], rfl, ⟨rfl, rfl⟩⟩
 
 theorem ok_spend {st : Stepping} {r : Report} (h : Ok s e A st) :
     Ok s e (putApplied st.s.applied { key := r.key, report := r.body }) (spend st r) :=
@@ -3436,7 +3450,8 @@ theorem Ok.applyOnMain {st : Stepping} {at' : Core.Time} {ti : Nat} {c : Handoff
     (C5Frames.lines_putTask hm.lines (C5Frames.linked_of_fields (C5Frames.linked_getD hm.lines ti) rfl rfl))
 
 set_option maxHeartbeats 1000000 in
-theorem good_pullRequestEvent {t : Core.Time} (he : e.kind = EventPullRequest) :
+theorem good_pullRequestEvent {t : Core.Time} (he : e.kind = EventPullRequest)
+    (hg : implementationGateRuns s e.pullRequest = true) :
     Good s e (pullRequestEvent s t e.pullRequest).2 := by
   unfold pullRequestEvent
   simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ↓pairMatch, ite_app, ite_app2, Id.run_pure,
@@ -3446,18 +3461,141 @@ theorem good_pullRequestEvent {t : Core.Time} (he : e.kind = EventPullRequest) :
   all_goals first
     | (with_reducible exact good_nil)
     | (with_reducible show Good _ _ (moveOn _ _ _ _ _).effects
-       exact (Ok.moveOn (ok_update (ok_initPull t he (by simp_all)) (C5Frames.lines_refl s))
+       exact (Ok.moveOn (ok_update (ok_initPull t he hg (by simp_all)) (C5Frames.lines_refl s))
         (movesOn_pull he (by simp_all) (by simp_all) _ rfl)).good)
-    | (with_reducible show Good _ _ (applyOnMain _ _ _ _ _ _ _).effects
-       exact (Ok.applyOnMain (ok_initPull t he (by simp_all))
+    | (with_reducible show Good _ _ (applyOnMain _ _ _ _ _ _ _ _).effects
+       exact (Ok.applyOnMain (ok_initPull t he hg (by simp_all))
         (movesOn_pull he (by simp_all) (by simp_all) _ rfl)).good)
     | (with_reducible show Good _ _ (endHold _ _ _ _).effects
-       exact (Ok.endHold (ok_initPull t he (by simp_all))
+       exact (Ok.endHold (ok_initPull t he hg (by simp_all))
         (endsHold_pull he (by simp_all) (by simp_all) (settled_states (by assumption)) _ rfl)).good)
     | (with_reducible show Good _ _ (tellPullRequestAtAnotherHead _ _ _ _).effects
-       exact (Ok.tellPullRequestAtAnotherHead (ok_initPull t he (by simp_all))).good)
+       exact (Ok.tellPullRequestAtAnotherHead (ok_initPull t he hg (by simp_all))).good)
     | exact good_nil
-    | exact (ok_initPull t he (by simp_all)).good
+    | exact (ok_initPull t he hg (by simp_all)).good
+
+private theorem takeSelectedMerge_effects (st : Stepping) (task : Task) (line : LineStep) (run : StepRecord) :
+    (takeSelectedMerge st task line run default).effects =
+      st.effects ++ [{ (default : Effect) with
+        id := st.s.lastEffect + 1, kind := EffectTakeMerge, step := run, merge := (selectedPull task).key }] := by
+  obtain ⟨ra, hr⟩ := forgetRunningAgent_eq st task.id
+  unfold takeSelectedMerge
+  rw [hr]
+  simp only [Id.run_pure, id_run, tellEnded, default_notice_kind, bne_self_eq_false, Bool.false_eq_true,
+    ↓reduceIte, emit_eq]
+
+private theorem standingMergeRecord_names (S : State) (task : Task) (line : LineStep) :
+    (standingMergeRecord S task line).task = task.id ∧
+    (standingMergeRecord S task line).place = task.«at» ∧
+    (standingMergeRecord S task line).role = line.role := by
+  unfold standingMergeRecord
+  split <;> exact ⟨rfl, rfl, rfl⟩
+
+private theorem good_takeStanding {S : State} {ti : Nat} {line : LineStep} {t : Core.Time}
+    (he : e.kind = EventPullRequest) (hi : S.issue = s.issue) (ho : S.owed = s.owed) :
+    Good s e (takeStanding { s := S, effects := [], «at» := t } ti line).effects := by
+  let task := S.tasks.getD ti default
+  let run := standingMergeRecord S task line
+  simp only [takeStanding, takeSelectedMerge_effects, mootOwed_eq, List.nil_append]
+  refine ⟨paired_of_moots (paired_cons_plain (by decide) (by decide) trivial), ?_, ?_⟩
+  · intro f hf hk
+    rcases List.mem_append.mp hf with hf | hf
+    · exact absurd ((mem_emitted_moot hf).1.symm.trans hk) (by decide)
+    · rw [List.mem_singleton] at hf
+      subst f
+      exact absurd hk (by decide)
+  · intro f hf hk
+    rcases List.mem_append.mp hf with hf | hf
+    · obtain ⟨o, hom, hfo⟩ := mem_emitted hf
+      obtain ⟨hoo, hmatch⟩ := List.mem_filter.mp hom
+      simp only [Bool.and_eq_true, beq_iff_eq] at hmatch
+      have hrun := standingMergeRecord_names S task line
+      refine Or.inl ⟨o, Or.inl (ho ▸ hoo), ?_, ?_⟩
+      · rw [hfo]
+        simp [mootOf, hi]
+      · rw [hfo]
+        right
+        left
+        refine ⟨rfl, Or.inr ⟨he, _, List.mem_append_right _ (List.mem_singleton_self _), rfl, ?_, ?_, ?_⟩⟩
+        · exact hrun.1.trans hmatch.1.1.symm
+        · exact hrun.2.1.trans hmatch.1.2.symm
+        · exact hrun.2.2.trans hmatch.2.symm
+    · rw [List.mem_singleton] at hf
+      subst f
+      exact absurd hk (by decide)
+
+private theorem good_standAtMerge {S : State} {ti : Nat} {line : LineStep} {t : Core.Time}
+    (he : e.kind = EventPullRequest) (hi : S.issue = s.issue) (ho : S.owed = s.owed) :
+    Good s e (standAtMerge { s := S, effects := [], «at» := t } ti line).effects := by
+  unfold standAtMerge
+  dsimp only
+  split
+  · exact good_takeStanding he hi ho
+  · split
+    · exact good_emit_quiet good_nil (quiet_of (by decide))
+    · exact good_nil
+
+private theorem good_earlyOwnMerge {t : Core.Time} (he : e.kind = EventPullRequest)
+    (hc : mergeObservationCause e.pullRequest = true)
+    (hs : (observesStandingMerge e.pullRequest (taskIndex s.tasks e.pullRequest.task).2 &&
+      (mergePlaceOf (s.tasks.getD (taskIndex s.tasks e.pullRequest.task).1 default)).2) = false) :
+    Good s e (earlyOwnMerge s t e.pullRequest).2 := by
+  unfold earlyOwnMerge
+  simp only [↓zetaData, ↓pairMatch, Id.run_pure, id_run]
+  by_cases helig : earlyMergeEligible s e.pullRequest (taskIndex s.tasks e.pullRequest.task).2 = true
+  · have hg : earlyMergeAppliesGate e.pullRequest = true →
+        implementationGateRuns s e.pullRequest = true := by
+      intro ha
+      simp [implementationGateRuns, hc, hs, helig, ha]
+    have hgate (ha : earlyMergeAppliesGate e.pullRequest = true) :=
+      good_pullRequestEvent (t := t) he (hg ha)
+    simp only [helig, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+    cases ha : earlyMergeAppliesGate e.pullRequest
+    · simp only [ha, Bool.false_eq_true, ↓reduceIte, ↓pairMatch]
+      repeat' split
+      all_goals first | exact good_nil | exact good_emit_quiet good_nil (quiet_of (by decide))
+    · simp only [ha, ↓reduceIte, ↓pairMatch]
+      repeat' split
+      all_goals first | exact hgate ha | exact good_emit_quiet (hgate ha) (quiet_of (by decide))
+  · have helig' := Bool.eq_false_iff.mpr helig
+    simp only [helig', Bool.not_false, ↓reduceIte]
+    exact good_nil
+
+theorem good_pullRequestStep {t : Core.Time} (he : e.kind = EventPullRequest) :
+    Good s e (pullRequestStep s t e.pullRequest).2 := by
+  unfold pullRequestStep
+  cases hc : mergeObservationCause e.pullRequest
+  · simp only [hc, Bool.false_eq_true, ↓reduceIte]
+    split
+    · unfold mergeRecheck
+      simp only [↓zetaData, ↓pairMatch, Id.run_pure, id_run]
+      split
+      · exact good_standAtMerge he rfl rfl
+      · exact good_nil
+    · rename_i hcheck
+      split
+      · unfold mergeEntry
+        simp only [↓zetaData, ↓pairMatch, Id.run_pure, id_run]
+        split
+        · exact good_standAtMerge he rfl rfl
+        · exact good_nil
+      · rename_i hentry
+        apply good_pullRequestEvent he
+        have hcheck' := Bool.eq_false_iff.mpr hcheck
+        have hentry' := Bool.eq_false_iff.mpr hentry
+        simp [implementationGateRuns, pullRequestGateOnly, hc, hcheck', hentry']
+  · simp only [hc, ↓reduceIte, mergeObserved, ↓zetaData, ↓pairMatch, Id.run_pure, id_run]
+    cases hf : observesStandingMerge e.pullRequest (taskIndex s.tasks e.pullRequest.task).2
+    · simp only [hf, Bool.false_eq_true, ↓reduceIte]
+      exact good_earlyOwnMerge he hc (by simp [hf])
+    · simp only [hf, ↓reduceIte]
+      cases hs : (mergePlaceOf (s.tasks.getD (taskIndex s.tasks e.pullRequest.task).1 default)).2
+      · simp only [hs, Bool.false_eq_true, ↓reduceIte]
+        exact good_earlyOwnMerge he hc (by simp [hs])
+      · simp only [hs, ↓reduceIte]
+        split
+        · exact good_standAtMerge he rfl rfl
+        · exact good_nil
 
 /-! ## The held starts' events -/
 
@@ -4426,7 +4564,7 @@ theorem step_good (s : State) (e : Event) : Good s e (step s e).2 := by
         exact absurd ((mem_emitted_close hf).symm.trans hk) (by decide)
     · by_cases h3 : (e.kind == EventPullRequest) = true
       · simp only [h1, h2, h3, Bool.false_eq_true, ↓reduceIte]
-        exact good_pullRequestEvent (beq_iff_eq.mp h3)
+        exact good_pullRequestStep (beq_iff_eq.mp h3)
       · have hp : e.kind ≠ EventPullRequest := fun h => h3 (beq_iff_eq.mpr h)
         by_cases h4 : (e.kind == EventAgentAvailable) = true
         · simp only [h1, h2, h3, h4, Bool.false_eq_true, ↓reduceIte]

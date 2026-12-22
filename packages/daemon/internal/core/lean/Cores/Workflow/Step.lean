@@ -1034,13 +1034,16 @@ def pullRequestEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : S
   -- A passed task holds no completion, on main or not: its own pull request's event moves nothing and tells nothing
   -- (`standing` reads a passed task at its implementation step as implementing, while main's engine read it as done,
   -- `record.PhaseAt`, and never raised the event for it).
-  if !found || standing (s.tasks.getD ti default) != Implementing || stepsPassed (s.tasks.getD ti default) then
+  if !found then
     return (st.s, [])
   let t := s.tasks.getD ti default
+  let stands := standing t
+  if stepsPassed t || stands != Implementing && stands != StepPhase then
+    return (st.s, [])
   -- The row of the step t stands at, as the settle reads it, and that step's run: another step's completion moves no
   -- step.
   let row := stepRow s t
-  if row.commit == "" && row.record == "" then
+  if !implementationCompletion t stands row.verdict || row.commit == "" && row.record == "" then
     return (st.s, [])
   let pr := p.pullRequest
   -- LEGION 2026-12-18 16:29Z and 17:48Z: a pull request that can change no more holds no completion; one closed without
@@ -1049,25 +1052,25 @@ def pullRequestEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : S
   if pr.state == PullRequestClosed || pr.state == PullRequestMerged && row.commit != pr.head then
     if !s.lingers then
       if onMain t || mergedToMain pr then
-        let (word, _) := handoffOf Implementing
-        let (ended, worked) := endingOf s t Implementing row (entryRun s.runs t.id t.«at» (stepAt t t.«at»).1.role).1
+        let (word, _) := handoffOf stands
+        let (ended, worked) := endingOf s t stands row (entryRun s.runs t.id t.«at» (stepAt t t.«at»).1.role).1
         let merge : PullRequestKey := if mergedToMain pr then ⟨pr.repo, pr.number⟩ else default
         st := applyOnMain st «at» ti { word, version := row.version, role := row.role, session := row.session,
                                        head := row.commit, verdict := row.verdict, summary := row.summary,
                                        body := row.report } ended worked (mainHead t pr) merge
       else
         st := endHold st ti (settledPullRequestWords t.id row.commit pr)
-          (endingOf s t Implementing row (entryRun s.runs t.id t.«at» (stepAt t t.«at»).1.role).1).2
+          (endingOf s t stands row (entryRun s.runs t.id t.«at» (stepAt t t.«at»).1.role).1).2
   else if row.commit == pr.head then
     if !s.lingers && appliesImplementation pr then
-      let (word, _) := handoffOf Implementing
+      let (word, _) := handoffOf stands
       st := { st with s.movedAt := «at» }
       let (entry, _) := entryRun s.runs t.id t.«at» (stepAt t t.«at»).1.role
-      let (ended, worked) := endingOf s t Implementing row entry
+      let (ended, worked) := endingOf s t stands row entry
       st := moveOn st ti { word, version := row.version, role := row.role, session := row.session, head := row.commit,
                            verdict := row.verdict, summary := row.summary, body := row.report } ended worked
   else if p.tells && pr.state == PullRequestOpen then
-    st := tellPullRequestAtAnotherHead st t row.commit pr
+    st := tellImplementationAtAnotherHead st t stands row pr
   return (st.s, st.effects)
 
 def mergePlaceOf (t : Task) : LineStep × Bool :=
@@ -1084,13 +1087,16 @@ def openRunAt (s : State) (task : String) (place : Int64) (role : String) : Opti
              (r.generation == old.generation && r.entry > old.entry))
     then some r else found) none
 
+def standingMergeRecord (s : State) (t : Task) (step : LineStep) : StepRecord :=
+  let record : StepRecord := { (default : StepRecord) with
+    task := t.id, place := t.«at», role := step.role, claim := claimOf s t t.«at» }
+  match openRunAt s t.id t.«at» step.role with
+  | some r => { record with claim := r.claim, entry := r.entry, generation := r.generation }
+  | none => record
+
 def takeStanding (st : Stepping) (ti : Nat) (step : LineStep) : Stepping :=
   let t := st.s.tasks.getD ti default
-  let record : StepRecord := { (default : StepRecord) with
-    task := t.id, place := t.«at», role := step.role, claim := claimOf st.s t t.«at» }
-  let record := match openRunAt st.s t.id t.«at» step.role with
-    | some r => { record with claim := r.claim, entry := r.entry, generation := r.generation }
-    | none => record
+  let record := standingMergeRecord st.s t step
   let st := mootOwed st (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role) Core.RunEnd
   takeSelectedMerge st t step record default
 
@@ -1133,6 +1139,12 @@ def earlyMergeNotice (s : State) (t : Task) (pr : PullRequest) : Effect :=
     to := s.owner, kind := NoticePullRequestMerged, task := t.id, role := Architect, why }
   { (default : Effect) with kind := EffectNotice, notice }
 
+/-- Record an early own merge unless the task already has on-main evidence from a named merge. -/
+def keepWitness (s : State) (ti : Nat) (key : PullRequestKey) : State :=
+  let t := s.tasks.getD ti default
+  if takenOwnMerge t || !key.named then s
+  else { s with tasks := putTask s.tasks ti { t with takenMerge := key } }
+
 def earlyOwnMerge (s : State) («at» : Core.Time) (p : PullRequestEvent) : State × List Effect := Id.run do
   let (ti, found) := taskIndex s.tasks p.task
   let pr := p.pullRequest
@@ -1140,7 +1152,10 @@ def earlyOwnMerge (s : State) («at» : Core.Time) (p : PullRequestEvent) : Stat
     return (s, [])
   let t := s.tasks.getD ti default
   let (s', effects) := if earlyMergeAppliesGate p then pullRequestEvent s «at» p else (s, [])
-  if pr.mergedIntoIssueBase || p.cause == "merge_batch_round" then
+  if pr.mergedIntoIssueBase then
+    return (s', effects)
+  let s' := if (mergePlaceOf t).2 then s' else keepWitness s' ti ⟨pr.repo, pr.number⟩
+  if p.cause == "merge_batch_round" then
     return (s', effects)
   let st := (emit { s := s', effects, «at» } (earlyMergeNotice s t pr)).2
   return (st.s, st.effects)
@@ -1385,9 +1400,9 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   let pr := s.pullRequest
   if stands == Planning || stands == Retro then
     st := moveOn st ti carried ended worked
-  else if stands == Implementing then
+  else if implementationCompletion t stands r.verdict then
     if r.gitHubUnread && pr.state == PullRequestOpen && pr.head != r.commit then
-      st := tellPullRequestAtAnotherHead st t r.commit pr
+      st := tellImplementationAtAnotherHead st t stands row pr
     else if appliesImplementation pr then
       st := moveOn st ti carried ended worked
   else if stands == Testing || stands == StepPhase then
