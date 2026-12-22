@@ -144,17 +144,6 @@
       "jj": false
     },
     {
-      "script": "dispatch-delivery-intents.sh",
-      "go_version_file": "packages/envoy/go.mod",
-      "apt": ["postgresql-client"],
-      "bun": true,
-      "omp": false,
-      "evidence_variable": "DELIVERY_INTENTS_E2E_EVIDENCE_DIR",
-      "timeout_minutes": 45,
-      "why_hosted": "LEGION_TEST_PG_DSN is required and must name a loopback host, where the run creates a database of its own; its prerequisite loop takes go, bun, curl, psql and python3, it builds the Envoy listener, natsd and envoy-dispatch from the checkout, and it starts no container",
-      "jj": false
-    },
-    {
       "script": "dispatch-broker.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": ["postgresql-client"],
@@ -365,6 +354,17 @@
       "evidence_variable": "HELD_MERGE_CLOSE_EVIDENCE_DIR",
       "timeout_minutes": 25,
       "why_hosted": "Run it from a checkout on a Linux host with go, awk and python3, as LEGION_TEST_PG_DSN=... bash scripts/e2e/held-merge-close.sh; CI's service is the PostgreSQL it needs, the lib builds the nats-server packages/envoy pins, and it starts no container and reaches no outside service",
+      "jj": true
+    },
+    {
+      "script": "left-issue-reads.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": false,
+      "omp": false,
+      "evidence_variable": "LEFT_ISSUE_READS_EVIDENCE_DIR",
+      "timeout_minutes": 40,
+      "why_hosted": "Run it from a checkout on a Linux host with go, git, jj 0.38 or later, awk and python3, as LEGION_TEST_PG_DSN=... bash scripts/e2e/left-issue-reads.sh; CI's pgvector service is the server it needs, its role creates Dispatch's database there, it builds and starts Dispatch and the daemon itself, and it reaches no outside service",
       "jj": true
     },
     {

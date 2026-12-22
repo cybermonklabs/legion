@@ -60,8 +60,6 @@
         "e2e/owner-steps-client.ts",
         "e2e/plan-pointer-drive.ts",
         "e2e/verification-results.ts",
-        // e2e/dispatch-delivery-intents.sh runs it.
-        "e2e/dispatch-delivery-intents.ts",
         // e2e/claude-bridge-stop.sh runs it.
         "e2e/claude-bridge-stop.ts",
         // e2e/claude-bridge-stop.ts runs it as the MCP server it gives Claude, and

@@ -2796,6 +2796,10 @@
       "uncached_seconds": 108.9,
       "uncached_runs": ["50592398535", "50601219288"]
     },
+    "//packages/envoy/internal/dispatch/api:api_claim_model_test": {
+      "uncached_seconds": 217.7,
+      "uncached_runs": ["50592398535", "50601219288"]
+    },
     "//packages/envoy/internal/dispatch/api:api_dispatch_cli_test": {
       "uncached_seconds": 24.1,
       "uncached_runs": ["50592398535", "50601219288"]

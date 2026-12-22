@@ -122,15 +122,15 @@ const itemOwnerLockRule = "Every writer of a comment, a message, an ask or one o
 // next why their write is safe, and whoever adds an entry writes the reason the entry above
 // theirs is written in - the lock named, and the caller or helper that takes it.
 //
-// Nineteen entries take no owner lock - nine exceptions, since cmd/dispatch-seed's three loaders
-// share one, the migration runners' four writers of their version tables share another, the
-// broker's hold store's five writers share a third and the relay's two claim statements share a
-// fourth - and each says why. Everything else on the list holds the item's owner, which is what
-// makes the advisory lock at refs.LockItemOwner enough: those that take it in a transaction they
-// open are rows of the lock table, which proves it by holding it (item_row_owner_lock_test.go),
-// and those that write inside a transaction their caller opened rest on the lock that caller
-// took, which no test here or there drives; the gap map (itemRowLockNoRow,
-// item_writer_census_test.go) names each with why, and
+// Twenty-two entries take no owner lock - ten exceptions, since cmd/dispatch-seed's three loaders
+// share one, going/eval's three seed writers share another, the migration runners' four writers
+// of their version tables share a third, the broker's hold store's five writers share a fourth
+// and the relay's two claim statements share a fifth - and each says why. Everything else on the
+// list holds the item's owner, which is what makes the advisory lock at refs.LockItemOwner
+// enough: those that take it in a transaction they open are rows of the lock table, which proves
+// it by holding it (item_row_owner_lock_test.go), and those that write inside a transaction their
+// caller opened rest on the lock that caller took, which no test here or there drives; the gap
+// map (itemRowLockNoRow, item_writer_census_test.go) names each with why, and
 // TestTheLockTablePlacesEveryWriterTheCensusNames keeps every entry in one of the two. That any
 // of them still takes or holds it is read off no entry here.
 //
@@ -142,6 +142,11 @@ var ItemRowWriters = map[string]map[string]string{
 		"writeAsks":     seedLoaderException,
 		"writeComments": seedLoaderException,
 		"writeMessages": seedLoaderException,
+	},
+	"going/eval/write.go": {
+		"writeEvalAsks": "the offline evaluation seed inserts the owner in the same transaction, so no other writer can see it yet",
+		"writeComment":  "the offline evaluation seed inserts the owner in the same transaction, so no other writer can see it yet",
+		"writeMessages": "the offline evaluation seed inserts the owner in the same transaction, so no other writer can see it yet",
 	},
 	"internal/cipher/natshold/store.go": {
 		"DeleteCohort": holdTableException,
