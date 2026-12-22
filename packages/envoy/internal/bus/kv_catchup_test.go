@@ -21,7 +21,11 @@ const catchupBucket = "envoy_catchup_test"
 
 // memberJetStream is a JetStream context on member i of cluster alone, as a program of the
 // deployment that connected to that member holds: every request a start makes goes to that one
-// member, so a member that has not applied a create answers for it.
+// member, so a member that has not applied a create answers for it. Its wait, RequestTimeout,
+// bounds one send of a start's request, which the start sends again while the member leaves it
+// unanswered (sentAgain, readAgain): a young metadata group drops a create or a stream read at a
+// member that is not its leader and answers nothing. A request the row sends once and reads the
+// answer of goes through rowJetStream on the same connection.
 func memberJetStream(t *testing.T, cluster *testnats.Cluster, i int) (*nats.Conn, nats.JetStreamContext) {
 	t.Helper()
 	conn := testnats.Connect(t, cluster.Servers[i].URL())
@@ -31,6 +35,43 @@ func memberJetStream(t *testing.T, cluster *testnats.Cluster, i int) (*nats.Conn
 		t.Fatalf("open JetStream on member %s: %v", cluster.Name(i), err)
 	}
 	return conn, js
+}
+
+// rowJetStream is a JetStream context on conn whose requests wait until the test's waits give up
+// (testnats.MaxWait), for each request a row sends once and reads the answer of.
+func rowJetStream(t *testing.T, conn *nats.Conn) nats.JetStreamContext {
+	t.Helper()
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open the row's JetStream on %s: %v", conn.ConnectedUrlRedacted(), err)
+	}
+	return js
+}
+
+// handlesThrough is a start's JetStream context with each lookup of a bucket sent through row:
+// nats.go's legacy handle keeps the context it was looked up through for every read and write made
+// on it, and the row reads and writes through the handle the start answers with. A lookup is a read
+// the start sends again past its read limit (readAgain), so row's wait holds no lookup that drew no
+// answer.
+type handlesThrough struct {
+	nats.JetStreamContext
+	row nats.JetStreamContext
+}
+
+func (h handlesThrough) KeyValue(bucket string) (nats.KeyValue, error) {
+	return h.row.KeyValue(bucket)
+}
+
+// createsThrough is a start's JetStream context with each create of a stream sent through row, for a
+// row that counts the start's creates: the first send must be answered, not sent again when the
+// start's own wait for it ends.
+type createsThrough struct {
+	nats.JetStreamContext
+	row nats.JetStreamContext
+}
+
+func (c createsThrough) AddStream(cfg *nats.StreamConfig, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
+	return c.row.AddStream(cfg, opts...)
 }
 
 // behindMember is a JetStream context on a real cluster that answers as a member which has not
@@ -138,9 +179,11 @@ func TestASecondStartOpensABucketAMemberHasNotAppliedYet(t *testing.T) {
 			if _, err := EnsureKeyValue(t.Context(), first, firstJS, &nats.KeyValueConfig{Bucket: row.bucket, Storage: nats.FileStorage, Replicas: 3}); err != nil {
 				t.Fatalf("the first start could not create the bucket: %v", err)
 			}
-			behind := &behindMember{JetStreamContext: secondJS}
+			// The row counts the second start's creates, so the start waits for its create's
+			// answer, and its hang guard is the test's give-up.
+			behind := &behindMember{JetStreamContext: createsThrough{JetStreamContext: secondJS, row: rowJetStream(t, second)}}
 			behind.misses.Store(row.misses)
-			kv, err := EnsureKeyValue(t.Context(), second, behind, &nats.KeyValueConfig{Bucket: row.bucket, Storage: nats.FileStorage, Replicas: 3, History: row.history})
+			kv, err := ensureKeyValue(t.Context(), slog.Default(), testwait.UntilGiveUp(t), second, behind, &nats.KeyValueConfig{Bucket: row.bucket, Storage: nats.FileStorage, Replicas: 3, History: row.history})
 			if err != nil {
 				t.Fatalf("the second start could not open the bucket its member had not applied yet: %v", err)
 			}
@@ -279,13 +322,14 @@ func TestARaiseAnswersOnlyOnceTheCopiesAreCurrent(t *testing.T) {
 // stream is the one read the start makes through the watcher: a wait for the copies would read it
 // again and again, until the context below ended, and this row counts the reads, under a first
 // read limit of the caller's whole wait (countedReads), so a read a loaded machine answers late is
-// not counted twice.
+// not counted twice. Each start's hang guard is the test's give-up, since the row needs each start
+// answered.
 func TestAStartThatRaisesNothingWaitsForNothing(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
 	conn, js := memberJetStream(t, cluster, 0)
 	config := &nats.KeyValueConfig{Bucket: catchupBucket, Storage: nats.FileStorage, Replicas: 3}
-	if _, err := EnsureKeyValue(t.Context(), conn, js, config); err != nil {
+	if _, err := ensureKeyValue(t.Context(), slog.Default(), testwait.UntilGiveUp(t), conn, js, config); err != nil {
 		t.Fatalf("create the three-copy bucket: %v", err)
 	}
 	const unlimited = 1 << 30
@@ -293,7 +337,7 @@ func TestAStartThatRaisesNothingWaitsForNothing(t *testing.T) {
 	// A hang guard: a start that waited for the copies would wait until this context ended. It has
 	// no span of its own: an answer can come late on a loaded machine with nothing wrong.
 	ctx := countedReads(testwait.Context(t))
-	if _, err := EnsureKeyValue(ctx, conn, watcher, config); err != nil {
+	if _, err := ensureKeyValue(ctx, slog.Default(), testwait.UntilGiveUp(t), conn, watcher, config); err != nil {
 		t.Fatalf("ensure the bucket a start raises nothing on: %v", err)
 	}
 	if reads := unlimited - watcher.behind.Load(); reads != 1 {
@@ -308,14 +352,17 @@ func TestARaisedBucketServesItsKeysAtOnce(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
 	conn, js := memberJetStream(t, cluster, 0)
-	created, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: catchupBucket, Storage: nats.FileStorage, Replicas: 1})
+	// The row writes and reads the key through the handles the starts answer with, so each start
+	// looks the bucket up through a context that waits until the test gives up.
+	handles := handlesThrough{JetStreamContext: js, row: rowJetStream(t, conn)}
+	created, err := EnsureKeyValue(t.Context(), conn, handles, &nats.KeyValueConfig{Bucket: catchupBucket, Storage: nats.FileStorage, Replicas: 1})
 	if err != nil {
 		t.Fatalf("create the one-copy bucket: %v", err)
 	}
 	if _, err := created.Put("key", []byte("value")); err != nil {
 		t.Fatalf("put: %v", err)
 	}
-	kv, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: catchupBucket, Storage: nats.FileStorage, Replicas: 3})
+	kv, err := EnsureKeyValue(t.Context(), conn, handles, &nats.KeyValueConfig{Bucket: catchupBucket, Storage: nats.FileStorage, Replicas: 3})
 	if err != nil {
 		t.Fatalf("raise the bucket to three copies: %v", err)
 	}

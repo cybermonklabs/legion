@@ -59,7 +59,9 @@ func TestAnEnsureHookAcrossAReconnectDecidesNothingOnTheEmptyVersion(t *testing.
 		t.Fatalf("a reconnecting connection reports %q (caps an unset stream: %t), want \"\" read as an older server: this test needs the reading a reconnect leaves", version, serverDefaultsAnUnsetCap(version))
 	}
 
-	client := &Client{streamConfig: &cfg, stopCh: make(chan struct{})}
+	// The row needs the reconnected ensure answered, so its request wait and its hang guard are the
+	// test's give-up, as answered gives a client.
+	client := &Client{streamConfig: &cfg, stopCh: make(chan struct{}), requestWait: testwait.UntilGiveUp(t), startGuard: testwait.UntilGiveUp(t)}
 	ensured := make(chan error, 1)
 	go func() { ensured <- client.ensureStreamOn(context.Background(), conn) }()
 	time.Sleep(300 * time.Millisecond)

@@ -175,7 +175,7 @@ func TestForcedOrderACreateOverADeleteMarkerThatLosesToAReplicatingWriteIsACASCo
 	if entry, err := kv.Get("marked"); !errors.Is(err, nats.ErrKeyNotFound) {
 		t.Fatalf("read the key after the race = %v, %v; want nats.ErrKeyNotFound, the key still deleted", entry, err)
 	}
-	last, err := js.GetLastMsg("KV_"+bucket, "$KV."+bucket+".marked")
+	last, err := rowJetStream(t, conn).GetLastMsg("KV_"+bucket, "$KV."+bucket+".marked")
 	if err != nil {
 		t.Fatalf("read the key's last record: %v", err)
 	}

@@ -17,13 +17,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// serverJetStream is a connection to uri and a JetStream context on it, opened with the MaxWait the
-// listener and Dispatch open theirs with.
+// serverJetStream is a connection to uri and a JetStream context on it whose requests wait until
+// the test's waits give up (testnats.MaxWait): each row reads the answer of every request it sends
+// through it, through the bucket handle an open answers with among them.
 func serverJetStream(t *testing.T, uri string) (*nats.Conn, nats.JetStreamContext) {
 	t.Helper()
 	conn := testnats.Connect(t, uri)
 	t.Cleanup(conn.Close)
-	js, err := conn.JetStream(nats.MaxWait(RequestTimeout))
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream on %s: %v", uri, err)
 	}

@@ -67,7 +67,7 @@ func legacyNoStreamBucket(t *testing.T, bucket string) (KeyValue, nats.JetStream
 	base := withinBucket(t, testnats.URL(t), bucket, func(config *nats.KeyValueConfig) {
 		config.History = 8
 	})
-	js, err := base.Conn().JetStream(nats.MaxWait(RequestTimeout))
+	js, err := base.Conn().JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open the proof's raw stream reader: %v", err)
 	}
