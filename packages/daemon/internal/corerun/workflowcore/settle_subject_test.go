@@ -2,20 +2,189 @@ package workflowcore_test
 
 import (
 	"context"
+	"fmt"
+	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
+
+// A replacement pull request at a task's merge, through the engine's events door and a real merge
+// run (the quality and deep reviews of PR #11469 at 33b5d587). Task default stands at its merge,
+// bound to #43 (plan_tasks.merge_pull), #43 approved at c3, and its merger's run there ended naming
+// #43: an ended run keeps the pull request it named (record's nameRunsPullRequest names only open
+// runs), yet no run of a bound merge decides the task's pull request (record's boundMergeRun). #43
+// then closes unmerged and #44 opens on the same branch. With #43 no longer open the record ranks
+// #44 the task's own (record's mergeStandsOn), so the event of #44 loads #44's row
+// (workflowcore's pullRequestRow) and the core resets the task for it, all together
+// (core/workflow's resetForReplacement): #44's approval reads no for why, its merger is told to
+// hold, the merge is bound to #44, and the review step is owed in place; at another head nothing
+// proves #44's head was tested, so the tester's step is owed too. The control: #43 still open while
+// #44, onto the task's base, would rank first. That is no replacement: the bound #43 stays the
+// task's own, the merge stays on it, and #44 holds no reset.
+func TestAReplacementAtTheMergeIsResetOnItsOwnRow(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name                  string
+		closed                bool
+		base43, head44        string
+		wantMerge             int
+		wantReset, wantTester bool
+	}{
+		{name: "replaced at the same head", closed: true, base43: "main", head44: "c3", wantMerge: 44, wantReset: true},
+		{name: "replaced at another head", closed: true, base43: "main", head44: "c4", wantMerge: 44, wantReset: true, wantTester: true},
+		{name: "control: the merge's pull request still open while another ranks first", base43: "release/v1", head44: "c4", wantMerge: 43},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t, phase.Merging, nil)
+			r.seedPullRequest(record.PullRequest{Number: 43, State: record.PullRequestOpen, Base: c.base43, HeadSHA: "c3",
+				Approval: &record.Approval{Yes: true, Head: "c3", MergerTold: "merge@c3"}})
+			records := record.NewStore()
+			var tester, reviewer int64
+			r.write(func(ctx context.Context, tx pgx.Tx) error {
+				tag, err := tx.Exec(ctx, `update step_starts set run = 'ended' where issue = $1 and generation = 7 and task = 'default'
+					and role = 'merger' and run = 'open' and pr_number = 43`, issueKey)
+				if err != nil {
+					return err
+				}
+				if tag.RowsAffected() != 1 {
+					return fmt.Errorf("ended %d merge runs naming #43, want one", tag.RowsAffected())
+				}
+				if err := records.SetMergePull(ctx, tx, issueKey, 7, "default", 43); err != nil {
+					return err
+				}
+				stored, err := records.Plan(ctx, tx, issueKey, 7)
+				if err != nil {
+					return err
+				}
+				for _, step := range stored.Steps["default"] {
+					switch step.Role {
+					case "tester":
+						tester = int64(step.Position)
+					case "reviewer":
+						reviewer = int64(step.Position)
+					}
+				}
+				if c.closed {
+					_, err = tx.Exec(ctx, `update pull_requests set state = 'closed' where issue = $1 and number = 43`, issueKey)
+				}
+				return err
+			})
+			if tester == 0 || reviewer == 0 {
+				t.Fatalf("the default plan gives the tester place %d and the reviewer place %d, want both", tester, reviewer)
+			}
+			r.seedPullRequest(record.PullRequest{Number: 44, State: record.PullRequestOpen, Base: "main", HeadSHA: c.head44})
+			if before := r.load(workflow.NewSettle(0)); before.Attests {
+				t.Fatalf("the default plan attests: the tester's step goes stale with a new head only on a plan that does not; this case proves nothing")
+			}
+			core := r.adapter()
+			events := workflowcore.NewEvents(workflowcore.Runner(r.facts, core).WithClock(r.clock), core)
+			if err := store.Transact(pg.InClass(r.t.Context(), pg.ClassFacts), r.facts, func(ctx context.Context, tx pgx.Tx) error {
+				return events.PullRequest(ctx, tx, issueKey, "pull_request:opened:sjawhar/legion#44:"+c.head44, "default",
+					record.PullRequest{Issue: issueKey, Repo: "sjawhar/legion", Number: 44, Task: "default", Branch: claim.IssueBranch(issueKey),
+						HeadSHA: c.head44, State: record.PullRequestOpen}, true, "", false, "a push", r.clock.Now())
+			}); err != nil {
+				t.Fatal(err)
+			}
+			r.write(func(ctx context.Context, tx pgx.Tx) error {
+				stored, err := records.Plan(ctx, tx, issueKey, 7)
+				if err != nil {
+					return err
+				}
+				task, _ := stored.TaskOf("default")
+				pr44, err := records.PullRequestRowByNumber(ctx, tx, "sjawhar/legion", 44)
+				if err != nil || pr44 == nil {
+					return fmt.Errorf("read #44: %+v, %v", pr44, err)
+				}
+				reset := pr44.Approval != nil && !pr44.Approval.Yes &&
+					strings.Contains(pr44.Approval.ResetWhy, "pull request sjawhar/legion#44 replaced pull request sjawhar/legion#43") &&
+					pr44.Approval.MergerTold == "hold@"+c.head44
+				if task.MergePull != c.wantMerge || reset != c.wantReset || slices.Contains(task.Reruns, reviewer) != c.wantReset ||
+					slices.Contains(task.Reruns, tester) != c.wantTester {
+					return fmt.Errorf("after #44's event the merge stands on #%d with reruns %v owed for %q, #44's approval %+v; "+
+						"want the merge on #%d, #44 reset and its merger held %v, the reviewer %d owed %v, the tester %d owed %v",
+						task.MergePull, task.Reruns, task.RerunWhy, pr44.Approval, c.wantMerge, c.wantReset, reviewer, c.wantReset, tester, c.wantTester)
+				}
+				return nil
+			})
+			if !c.wantReset {
+				return
+			}
+			// The merge stays bound to #44 for every later read (the reviews of 98de9cb0): the next
+			// event of the task loads #44, not the closed #43 the ended merge run still names.
+			next := r.load(workflow.Event{Kind: workflow.EventReport, Report: workflow.Report{Key: "read", Role: "reviewer", Task: "default"}})
+			if next.PullRequest.Number != 44 || next.PullRequest.State != workflow.PullRequestOpen {
+				t.Fatalf("after the reset the next event of task default loads pull request #%d (%s), want the open replacement #44",
+					next.PullRequest.Number, next.PullRequest.State)
+			}
+			if c.wantTester {
+				return
+			}
+			const vote = "pull_request_review:sjawhar/legion#44:501"
+			r.apply(vote, workflow.NewPullRequest(workflowcore.TimeOf(r.clock.Now()), workflow.PullRequestEvent{
+				Task: "default", PullRequest: next.PullRequest, Cause: workflow.CauseReview,
+				Review: workflow.Review{Repo: "sjawhar/legion", Number: 44, ID: 501, State: workflow.DecisionApproved, Head: c.head44, Base: "main",
+					Author: "maintainer", CanWrite: true, Submitted: workflowcore.TimeOf(r.clock.Now())},
+			}))
+			if afterVote := r.load(workflow.Event{}); afterVote.PullRequest.Approval.Yes ||
+				!slices.Equal(afterVote.Tasks[0].Reruns, []int64{reviewer}) {
+				t.Fatalf("a GitHub review changed the replacement's approval or reruns: %+v, %v",
+					afterVote.PullRequest.Approval, afterVote.Tasks[0].Reruns)
+			}
+			r.write(func(ctx context.Context, tx pgx.Tx) error {
+				pr44, err := records.PullRequestByNumber(ctx, tx, "sjawhar/legion", 44)
+				if err != nil {
+					return err
+				}
+				pr44.MergeState = record.MergeStateClean
+				return records.PutPullRequest(ctx, tx, *pr44)
+			})
+			current := runOf(t, next, workflow.Reviewer)
+			if !current.Given || current.PullRequest != 44 {
+				t.Fatalf("the reviewer rerun must read #44: %+v", current)
+			}
+			r.clock.Advance(time.Minute)
+			const approved = "replacement-review-completion"
+			report := workflow.Report{Key: approved, Task: "default", Claim: current.Claim, Role: workflow.Reviewer,
+				Generation: 7, Serving: 7, Entry: current.Entry, Commit: c.head44, Verdict: workflow.VerdictPass,
+				Body: `{"review":"approved"}`, Record: "replacement-review", Version: 1}
+			result := r.apply(approved, workflow.NewReport(workflowcore.TimeOf(r.clock.Now()), report))
+			if !slices.ContainsFunc(workflowEffects(result.Effects), func(e workflow.Effect) bool {
+				return e.Kind == workflow.EffectEndStep && e.Step.Role == workflow.Reviewer && e.Step.Entry == current.Entry && e.Step.Result == workflow.ResultPassed
+			}) {
+				t.Fatalf("the completion did not pass the rerun on #44: %+v", workflowEffects(result.Effects))
+			}
+			r.write(func(ctx context.Context, tx pgx.Tx) error {
+				pr44, err := records.PullRequestRowByNumber(ctx, tx, "sjawhar/legion", 44)
+				if err != nil || pr44 == nil || pr44.Approval == nil || !pr44.Approval.Yes || pr44.Approval.Head != c.head44 {
+					return fmt.Errorf("after the reviewer completed the rerun on #44 at %s, #44 reads %+v (%v), want its approval yes at %s",
+						c.head44, pr44, err, c.head44)
+				}
+				return nil
+			})
+		})
+	}
+}
 
 // A Settle loads the own pull request of a task
 // that stands at its merge's gate, so the move into its merge takes a merge already made and owes no
 // merger start. The Lean copy states it as the loader's contract on a Settle's state
-// (Cores/Workflow/MergedGate.lean GatePullLoaded; Faults/MergedGateUnloaded.lean breaks it).
+// (Cores/Workflow/MergedGate.lean GatePullLoaded; Faults/MergedGateUnloaded.lean breaks it). With no
+// such task and none held for its children, it loads the pull request of a task whose merge a
+// replacement pull request took (workflow.ReplacedAtMerge), so the settle's reset of that task
+// writes the replacement's approval and tells its merger (core/workflow's resetForReplacement). A
+// task with stale steps and no replacement needs none: its reruns carry their own reason.
 func TestTheSettleLoadsThePullRequestOfTheTaskAtItsMergeGate(t *testing.T) {
 	t.Parallel()
 	impl := workflow.LineStep{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "impl", Implements: true}
@@ -26,6 +195,12 @@ func TestTheSettleLoadsThePullRequestOfTheTaskAtItsMergeGate(t *testing.T) {
 	running := atGate
 	running.Wait = ""
 	held := workflow.Task{ID: "h", Line: []workflow.LineStep{impl, merge}, At: 2, State: workflow.TaskHeldForChildren}
+	replaced := workflow.Task{ID: "r", Line: []workflow.LineStep{impl, merge}, At: 2, State: workflow.TaskRunning,
+		PullState: workflow.PullRequestOpen, PullRepo: "o/r", PullNumber: 8, MergePull: 7}
+	bound := replaced
+	bound.MergePull = 8
+	rerun := bound
+	rerun.Reruns, rerun.RerunWhy = []int64{1}, "a review was dismissed"
 	for _, c := range []struct {
 		name  string
 		tasks []workflow.Task
@@ -36,6 +211,10 @@ func TestTheSettleLoadsThePullRequestOfTheTaskAtItsMergeGate(t *testing.T) {
 		{name: "a task held for its children", tasks: []workflow.Task{done, held}, want: "h", ok: true},
 		{name: "the task at its merge gate before a held task", tasks: []workflow.Task{held, atGate}, want: "m", ok: true},
 		{name: "a task at its last step that waits for nothing", tasks: []workflow.Task{done, running}, want: "", ok: false},
+		{name: "a task whose merge a replacement took", tasks: []workflow.Task{done, replaced}, want: "r", ok: true},
+		{name: "the task held for its children before a replaced one", tasks: []workflow.Task{replaced, held}, want: "h", ok: true},
+		{name: "a task at its merge on its own pull request", tasks: []workflow.Task{done, bound}, want: "", ok: false},
+		{name: "a task at its merge with stale steps and no replacement", tasks: []workflow.Task{done, rerun}, want: "", ok: false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()

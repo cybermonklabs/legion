@@ -30,6 +30,8 @@ func (r *replayRig) linkRead(read, branch, head string, point intake.StreamPoint
 	return err
 }
 
+// The comparison of an unpositioned head read must still take the pull request's identity key.
+// Otherwise it can overtake a kept settlement before the pull request is recorded.
 func TestRuntimeAFollowHeadSynchronizeWaitsBehindAKeptSettlement(t *testing.T) {
 	// Not parallel: intake.UseTestHooks sets the process's hooks.
 	order := newKindRig(t, "settlement")

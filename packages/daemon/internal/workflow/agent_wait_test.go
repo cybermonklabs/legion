@@ -1165,10 +1165,15 @@ func TestALateGitHubReviewDoesNotOverwriteAStoredReviewRevisionOrDecideTheNextRu
 			assertWaits(t, tasksOf(t, pool, engine, key), "b", stepPlace(3), record.StepWaitAgent)
 			assertSeen("after completion")
 
-			apply("review-in-the-wait", late)
+			const delivery = "review-in-the-wait"
+			mustTake(t, tc.name, apply(delivery, late))
+			if !processedEvent(t, pool, delivery) {
+				t.Fatalf("no processed event for B's late GitHub review %q", delivery)
+			}
 			assertWaits(t, tasksOf(t, pool, engine, key), "b", stepPlace(3), record.StepWaitAgent)
 			row, _ := record.StepRowOf(issuePhases(t, pool, key), claim.RoleReviewer, "b", 2)
-			if row.Decision == nil || row.Decision.State != "approved" || row.Decision.Head != pr.HeadSHA {
+			first := roleEntryRuns(t, pool, key, claim.RoleReviewer)[rowStep{"b", 2}]
+			if first.Entry.Entry != 1 || row.Decision == nil || row.Decision.State != "approved" || row.Decision.Head != pr.HeadSHA {
 				t.Fatalf("the late request for changes altered the reviewer's verdict: %+v", row.Decision)
 			}
 			assertSeen("after the late GitHub review")
@@ -1179,13 +1184,22 @@ func TestALateGitHubReviewDoesNotOverwriteAStoredReviewRevisionOrDecideTheNextRu
 			assertWaits(t, tasks, "b", stepPlace(3), record.StepWaitNone)
 			taskMoves(t, pool, engine, key, "b", TriggerTesterFailed, "")
 			taskMoves(t, pool, engine, key, "b", TriggerImplementationReady, "")
-			assertWaits(t, tasksOf(t, pool, engine, key), "b", stepPlace(2), record.StepWaitNone)
-			row, _ = record.StepRowOf(issuePhases(t, pool, key), claim.RoleReviewer, "b", 2)
-			restarted := roleEntryRuns(t, pool, key, claim.RoleReviewer)[rowStep{"b", 2}]
-			if restarted.Entry.Entry != 2 || row.Decision != nil {
-				t.Fatalf("B's next review starts at entry %d with decision %+v, want entry 2 without a decision", restarted.Entry.Entry, row.Decision)
+			assertRoundTwo := func(when string) {
+				t.Helper()
+				assertWaits(t, tasksOf(t, pool, engine, key), "b", stepPlace(2), record.StepWaitNone)
+				row, _ := record.StepRowOf(issuePhases(t, pool, key), claim.RoleReviewer, "b", 2)
+				restarted := roleEntryRuns(t, pool, key, claim.RoleReviewer)[rowStep{"b", 2}]
+				if restarted.Entry.Entry != 2 || row.Decision != nil {
+					t.Fatalf("B's review %s stands at entry %d with decision %+v, want entry 2 without a decision", when, restarted.Entry.Entry, row.Decision)
+				}
+				assertSeen(when)
 			}
-			assertSeen("after the next review starts")
+			assertRoundTwo("before redelivery")
+			if result := apply(delivery, late); !result.Duplicate {
+				t.Fatalf("same GitHub delivery = %+v, want a duplicate", result)
+			}
+			mustTake(t, "same review with a new delivery ID", apply("review-in-round-2", late))
+			assertRoundTwo("after redelivery")
 		})
 	}
 }

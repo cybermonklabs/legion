@@ -2352,12 +2352,12 @@ type CheckWakeView struct {
 }
 
 // MergeWaitView is what an issue's review round waits on from GitHub. It is present only while
-// the round waits on GitHub's merge state for the pull request's head, which is one rule the
-// daemon reads everywhere (classify.RoundWaitsOnMergeState, over the issue, its reviewer's row
-// and its open pull request): a reviewer's approval stands on the head the pull request is at,
-// and the merge state the record holds for that head is not one the issue may advance on. The
-// engine reads that same rule to decide whether to read GitHub for the round, so the object is
-// on the view exactly for the rounds the daemon is reading for.
+// the round waits on GitHub's merge state for the pull request's head, as the workflow core judges
+// it (its RoundWaitsOnMergeState, over the round's task and its pull request): a reviewer's
+// approval stands on the head the pull request is at, or a forward merge carried it there, and the
+// merge state the record holds for that head is not one the issue may advance on. The engine asks
+// for a read of GitHub for every such round, over the same approval (the core's RoundReadOwed), so
+// the object is on the view only for rounds the daemon is reading for.
 //
 // It stands for the round waiting for a first answer and for the stuck round alike — both wait on
 // GitHub's next answer about the same head — and ToldHead with ToldState say what the architect and

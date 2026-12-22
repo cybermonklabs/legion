@@ -58,9 +58,6 @@ func TestAStopForChildrenOfAnIssueWhoseKeyNamesNoClaimNamesNone(t *testing.T) {
 	}
 }
 
-// A key that names no claim has no worker even where the record holds a role's row. The reviewer
-// claim of a review-App review and the stuck merge state's role message are the workflow core's
-// since INFRA-3570 S3, whose isIssueKey sends no role message and names no topic for such a key.
 func TestAnIssueWhoseKeyNamesNoClaimReadsNoStepWorker(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-LINGER"
@@ -131,14 +128,18 @@ func TestAnIssueWhoseKeyNamesNoClaimReadsNoStepWorker(t *testing.T) {
 	})
 	t.Run("deferred review expiry", func(t *testing.T) {
 		// There is no runnable review fixture for an invalid issue key: the
-		// database loader rejects its step claims. Exercise the notice at the core.
+		// database loader rejects its step claims. Exercise the notice at the core,
+		// on the reviewer's row holding the wait the expiry names.
 		const task = "default"
 		pr := coreworkflow.PullRequest{Task: task, State: coreworkflow.PullRequestOpen, Repo: "sjawhar/legion", Number: 42, Head: "head"}
 		s := coreworkflow.State{Issue: key, PullRequest: pr, Tasks: []coreworkflow.Task{{
 			ID: task, At: 1, State: coreworkflow.TaskRunning, Line: []coreworkflow.LineStep{{
 				Phase: coreworkflow.Reviewing, Role: coreworkflow.Reviewer, Claim: string(seededClaim(t, claim.RoleReviewer)),
 			}},
-		}}, Rows: []coreworkflow.Row{{Task: task, Place: 1, Role: coreworkflow.Reviewer, Completed: 1, Commit: pr.Head}}}
+		}}, Rows: []coreworkflow.Row{{Task: task, Place: 1, Role: coreworkflow.Reviewer, Completed: 1,
+			Commit: pr.Head, Record: "review", Version: 1,
+			Decision: coreworkflow.ReviewDecision{Deferred: coreworkflow.DeferredStuck{Repo: pr.Repo, Number: pr.Number, Head: pr.Head,
+				Record: "review", Version: 1}}}}}
 		_, effects := coreworkflow.Step(s, coreworkflow.NewPullRequest(1, coreworkflow.PullRequestEvent{
 			Task: task, PullRequest: pr, Cause: coreworkflow.CauseDeferredReviewExpired,
 		}))

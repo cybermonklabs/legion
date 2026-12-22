@@ -97,8 +97,9 @@ func TestOnMainTable(t *testing.T) {
 				"task m: at=1 state=running wait= pass=1 pull=open joinAttempt=0",
 				"effect owe_task task=m place=1", "effect open"}},
 		// The settle's Reviewing hold: x implements and waits for attestation at its review, approved at
-		// another head than its own pull request's; on main its wait is not held for the review. The settle's
-		// next pass finds x passed and asks the ancestry read of its head (finishAttested).
+		// another head than its own pull request's; on main its wait is not held for the review, and it moves
+		// on, binding the approval (msBindX). The settle's next pass finds x passed and asks the ancestry
+		// read of its head (finishAttested).
 		{name: "the_reviewing_hold_of_a_task_on_main_is_not_held",
 			start: reviewWait,
 			on:    []string{"x"}, event: NewSettle(300),

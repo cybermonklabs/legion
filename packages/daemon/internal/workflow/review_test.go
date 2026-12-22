@@ -189,7 +189,7 @@ func TestAnApprovalOnADraftHeadGitHubLaterReportsCleanMovesOnAndTellsOnce(t *tes
 // so it names GitHub's state and every check GitHub reported on that head with its conclusion, and
 // what ends the round at that head: a state GitHub would merge from, or `blocked` with the head
 // MERGEABLE, nothing of it running, every check run of the head concluded and no review request
-// open (classify.MergeOutcomeOf). The reviewer is told as well as the architect, since it
+// open (the workflow core's mergeOutcomeOf). The reviewer is told as well as the architect, since it
 // approved that head and is the role that reads the head's checks on GitHub; both are told once
 // for the head and the state.
 func TestAnApprovalOnABehindHeadNamesTheStateAndEveryCheckGitHubReported(t *testing.T) {
@@ -250,7 +250,7 @@ func TestAnApprovalOnABehindHeadNamesTheStateAndEveryCheckGitHubReported(t *test
 // as they take, and whatever GitHub answers for it meanwhile - `blocked` for a required check still
 // running, or `behind` - is no finding about the round: nothing is told, and nothing moves. What
 // says the head's own checks are over is GitHub having reported a check run on that head itself,
-// every one of them concluded (classify.ChecksConcludedOnHead). Once such a run is recorded and the
+// every one of them concluded (classify.HeadRuns). Once such a run is recorded and the
 // read it asks for finds the head still one GitHub would not merge and the round does not end on,
 // the architect and the reviewer are told, once. The telling is marked on the round's decision
 // rather than recomputed from the record, so GitHub answering `unknown` while it recomputes and
@@ -455,11 +455,7 @@ func TestEveryFactThatCanChangeGitHubsAnswerAsksForAMergeStateRead(t *testing.T)
 	}
 }
 
-// seedMergeStateRound seeds LEGION-208 in reviewing, its pull request at head with GitHub's
-// mergeability read mergeable and its merge state state, and its reviewer's round not yet
-// decided. CI settled on the head, reporting the one check run GitHub made there: a round
-// reports a head GitHub will not merge from only once GitHub has reported a check run on the
-// head itself and every one of them has concluded.
+// Keep the seeded check on the same head so a blocked merge state is judged after that head's CI.
 func seedMergeStateRound(t *testing.T, pool *pgxpool.Pool, state record.MergeState) {
 	t.Helper()
 	seedAt(t, pool, reviewRoot(), phase.Reviewing)
@@ -518,8 +514,8 @@ func TestAMergeStateReadForAHeadTheRecordHasMovedPastIsDropped(t *testing.T) {
 // The fence keeps the newest run of each check name with the head GitHub ran it on, so after a
 // push it still holds the runs of the head the push left until the new head's own CI settles.
 // Those runs say nothing about the new head: a round on the new head waits until a run of that
-// head itself has been reported and concluded (classify.ChecksConcludedOnHead, over
-// classify.HeadRuns), and the architect is told nothing while GitHub holds the new head blocked
+// head itself has been reported and concluded (classify.HeadRuns), and the architect is told
+// nothing while GitHub holds the new head blocked
 // for checks still running there. A head test that counted the left head's runs would tell the
 // architect the new head is stuck while its CI runs, naming the old head's checks, and would
 // count them into the runs a round is judged by (classify.HeadRuns): this test holds that the
@@ -1461,5 +1457,47 @@ func TestASettlementOfAnUnrecordedHeadAsksAMergeStateRead(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A forward merge keeps the verdict at the reviewed head, but the read it owes is for the new head.
+func TestACarriedApprovalAsksTheReadItsRoundWaitsOn(t *testing.T) {
+	t.Parallel()
+	for _, carried := range []bool{false, true} {
+		t.Run(fmt.Sprintf("carried=%t", carried), func(t *testing.T) {
+			pool := migratedPool(t)
+			seedMergeStateRound(t, pool, record.MergeStateBlocked)
+			waiting := record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion",
+				Number: 42, Branch: "legion/LEGION-208", Base: "main", HeadSHA: headOne, Failing: []string{}, Cancelled: []string{},
+				Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateBlocked}
+			approved := headOne
+			if carried {
+				approved = headEarlier
+			}
+			waiting.Approval = &record.Approval{Yes: true, Head: approved}
+			seedPR(t, pool, waiting)
+			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim,
+				CompletedAt: reviewTestedAt, HandoffRecord: "review-1", HandoffVersion: 1, Verdict: "pass", HandoffCommit: approved,
+				Decision: &record.ReviewDecision{State: "approved", Head: approved, Entry: 1}})
+			var asked []string
+			engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(),
+				Linger: time.Hour, ReviewAppLogin: testReviewApp, Repositories: testRepositories,
+				Clock:          func() time.Time { return time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC) },
+				ReadMergeState: func(pr PullRequestKey) { asked = append(asked, prName(pr.Repo, pr.Number)) }}, nil, testCore)
+			apply := applyFacts(t, pool, engine)
+			mustTake(t, "CI settlement", apply("ci", intake.PullRequestChecks{Repo: "sjawhar/legion", Number: 42, HeadSHA: headOne, Generation: 1,
+				Snapshot: "settled", CheckRuns: []record.AttemptRun{{Name: "unit tests", ID: 1, Head: headOne, Conclusion: record.RunSucceeded}},
+				Failing: []string{}, Cancelled: []string{}}))
+			assertPhase(t, pool, phase.Reviewing)
+			if len(asked) != 1 || asked[0] != "sjawhar/legion#42" {
+				t.Fatalf("carried=%t: the CI settlement asked the reads %v, want [sjawhar/legion#42]", carried, asked)
+			}
+			apply("clean", intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: headOne,
+				Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean})
+			if got := issuePhase(t, pool); got != phase.Accepting {
+				t.Fatalf("carried=%t: GitHub's clean answer left the issue in %s, want accepting: the core's round stands on the approval of %s",
+					carried, got, approved)
+			}
+		})
 	}
 }

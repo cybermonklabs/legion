@@ -67,8 +67,11 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
     worker := claimOf s t place
   if t.id != "" && worker != "" && r.claim != "" && r.claim != worker then
     return refuse st 409 "HANDOFF_NOT_THE_STEPS_WORKER" (notTheStepsWorkerWords r.claim r.role s.issue worker)
+  let superseding := supersedingEntry s.owed t.id place r.role entry.entry
+  if superseding > entry.entry then
+    return refuse st 409 "HANDOFF_RUN_SUPERSEDED" (runSupersededWords s.issue r.role stands entry.entry superseding)
   if r.entry != 0 && entry.entry != 0 && r.entry != entry.entry then
-    if !runsAt s.tasks stands r.role then
+    if !runsAt s stands r.role then
       return refuse st 409 "HANDOFF_NOT_CURRENT_PHASE" (notCurrentPhaseWords r.role stands s.issue)
     else if r.entry > entry.entry then
       return refuse st 409 "HANDOFF_STALE_ENTRY" (unraisedEntryWords s.issue r.role stands entry.entry r.entry)
@@ -91,7 +94,7 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   let rerun := stands == Merging && t.state == TaskRunning && place != t.«at» && t.reruns.head? == some place && ran &&
     entry.given
   -- The plant: the copy's `current` without its `|| rerun`.
-  let current := reported == stands && (stands != StepPhase || runsAt s.tasks StepPhase r.role)
+  let current := reported == stands && (stands != StepPhase || runsAt s StepPhase r.role)
   if !current && !leftItsPhase s t row entry r then
     return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (notCurrentPhaseWords r.role stands s.issue)
   if s.lingers then
@@ -198,13 +201,17 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   else if phase == Reviewing then
     st := clearRound st ti
     st := settleRound st ti row byCompletion «at» carried ended worked
-    st := waitOnGitHub st ti
+    st := endRound st ti
   if stands == Retro && r.rating != 0 then
     st := (emit st { (default : Effect) with
       kind := EffectRateRetro
       step := { (default : StepRecord) with
         task := t.id, place := t.«at», role := worked.role, claim := row.claim, entry := entry.entry, rating := r.rating,
         reason := r.reason } }).2
+  if deferred then
+    st := (emit st { (default : Effect) with
+      kind := EffectReadMergeState
+      read := { repo := pr.repo, number := pr.number } }).2
   return settleStep st
 where
   /-- Go's `st.settleAttestations(); return st.s, st.effects`. -/
@@ -262,11 +269,12 @@ theorem refutes : ¬ ValidReportAdvancesRuleSettle stepWith := fun h => by
   unfold ValidReportAdvancesRuleWithOn at hrule
   dsimp only at hrule
   obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -,
-    -, hrerun⟩ := hrule
+    -, -, -, hrerun⟩ := hrule
   obtain ⟨pre, ⟨A, hout, hA⟩, hpass, -⟩ :=
     hrerun (ReportRule.valid_iff.mpr (by decide +kernel)) (by decide +kernel) (by decide +kernel)
   obtain ⟨hhead, -⟩ := hpass (Or.inl (by decide +kernel)) rfl
-  obtain ⟨htasks, l, hsame⟩ := hhead (by decide +kernel)
+  obtain ⟨htasks', l, hsame⟩ := hhead (by decide +kernel)
+  have htasks := htasks'.resolve_right (fun h => absurd h.1 (by decide +kernel))
   obtain ⟨-, -, -, -, m, hm, -⟩ := hA (by rw [htasks]; decide +kernel)
   unfold Workflow.Same at hsame
   have hB : (rerunTaken here 200 tested).effects = [] := by decide +kernel

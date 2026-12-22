@@ -39,7 +39,8 @@ def SettlePassesFor (f : State → Core.Time → State × List Effect) : Prop :=
     ∃ R A B C D : Stepping,
       VerifyingReleased { s, effects := [], «at» := t } R ∧
       AttestationsRepeated R A ∧ RunsEnded none A B ∧ HeldReleased B C ∧
-        JoinedAgain C D ∧ f s t = ((returnLacking D).s, (returnLacking D).effects)
+        JoinedAgain C D ∧
+        f s t = ((returnLacking (oweCarriedReruns D)).s, (returnLacking (oweCarriedReruns D)).effects)
 
 /-- Control: the registered theorem's proof term proves `SettlePassesFor` of the copy's `settle`. -/
 theorem settlePassesFor_copy : SettlePassesFor settle := fun s t hN => settle_passes s t hN
@@ -47,8 +48,8 @@ theorem settlePassesFor_copy : SettlePassesFor settle := fun s t hN => settle_pa
 /-- The copy's `settle` (Step.lean) with its settle of the attestations `p`, after the release of the verifying
 waits. -/
 def settleWith (p : Stepping → Stepping) (s : State) (at_ : Core.Time) : State × List Effect :=
-  let st := returnLacking (joinCarried (releaseHeldRetro
-    (endOverRuns (p (releaseVerifying { s, effects := [], «at» := at_ })) none)))
+  let st := returnLacking (oweCarriedReruns (joinCarried (releaseHeldRetro
+    (endOverRuns (p (releaseVerifying { s, effects := [], «at» := at_ })) none))))
   (st.s, st.effects)
 
 /-- Control: with the copy's settle of the attestations, `settleWith` is the copy's `settle`. -/
@@ -125,8 +126,8 @@ passes on `out` when `p bad = out`. -/
 theorem settleWith_at (p : Stepping → Stepping) (bad out : Stepping) (hp : p bad = out)
     (hb : bad = { s := bad.s, effects := [], «at» := bad.«at» }) (hr : releaseVerifying bad = bad) :
     settleWith p bad.s bad.«at» =
-      ((returnLacking (joinCarried (releaseHeldRetro (endOverRuns out none)))).s,
-       (returnLacking (joinCarried (releaseHeldRetro (endOverRuns out none)))).effects) := by
+      ((returnLacking (oweCarriedReruns (joinCarried (releaseHeldRetro (endOverRuns out none))))).s,
+       (returnLacking (oweCarriedReruns (joinCarried (releaseHeldRetro (endOverRuns out none))))).effects) := by
   unfold settleWith
   rw [← hb, hr, hp]
 
@@ -134,16 +135,16 @@ theorem settleWith_at (p : Stepping → Stepping) (bad out : Stepping) (hp : p b
 theorem settleWith_patched_at (bad out : Stepping) (hb : bad = { s := bad.s, effects := [], «at» := bad.«at» })
     (hr : releaseVerifying bad = bad) :
     settleWith (patched bad out) bad.s bad.«at» =
-      ((returnLacking (joinCarried (releaseHeldRetro (endOverRuns out none)))).s,
-       (returnLacking (joinCarried (releaseHeldRetro (endOverRuns out none)))).effects) :=
+      ((returnLacking (oweCarriedReruns (joinCarried (releaseHeldRetro (endOverRuns out none))))).s,
+       (returnLacking (oweCarriedReruns (joinCarried (releaseHeldRetro (endOverRuns out none))))).effects) :=
   settleWith_at _ bad out (patched_bad bad out) hb hr
 
 /-- At `bad`, the planted `settle` with the planted settle of the attestations runs the copy's later passes on `out`. -/
 theorem settleWith_patchedSettle_at (bad out : Stepping)
     (hb : bad = { s := bad.s, effects := [], «at» := bad.«at» }) (hr : releaseVerifying bad = bad) :
     settleWith (patchedSettle bad out) bad.s bad.«at» =
-      ((returnLacking (joinCarried (releaseHeldRetro (endOverRuns out none)))).s,
-       (returnLacking (joinCarried (releaseHeldRetro (endOverRuns out none)))).effects) :=
+      ((returnLacking (oweCarriedReruns (joinCarried (releaseHeldRetro (endOverRuns out none))))).s,
+       (returnLacking (oweCarriedReruns (joinCarried (releaseHeldRetro (endOverRuns out none))))).effects) :=
   settleWith_at _ bad out (patchedSettle_bad bad out) hb hr
 
 /-- Control: the planted settle can run with a verifier and an existing verifying wait. -/
@@ -153,7 +154,7 @@ example (out : Stepping) :
           { (default : Task) with id := "v", state := TaskVerifying },
           { (default : Task) with id := "w", state := TaskPassed, wait := WaitVerifying }] },
         effects := [], «at» := 0 }
-    let later := returnLacking (joinCarried (releaseHeldRetro (endOverRuns out none)))
+    let later := returnLacking (oweCarriedReruns (joinCarried (releaseHeldRetro (endOverRuns out none))))
     (bad.s.tasks.getD 1 default).wait = WaitVerifying ∧
       settleWith (patchedSettle bad out) bad.s bad.«at» = (later.s, later.effects) := by
   intro bad later

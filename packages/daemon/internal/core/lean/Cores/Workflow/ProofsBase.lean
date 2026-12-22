@@ -55,11 +55,15 @@ def worker (s : State) (r : Report) : String :=
 
 abbrev reported (s : State) (r : Report) : Phase := reportedPhase s r (stands s r)
 
-/-- `current` (doc.go rule 9), as the copy tests it: past rule 9a, a report of its task's phase is of the task's own
-current run. -/
-abbrev current (s : State) (r : Report) : Bool := reported s r == stands s r
+/-- A stale step can report in place while its running task stands at the merge. -/
+abbrev rerun (s : State) (r : Report) : Bool :=
+  stands s r == Merging && (task s r).state == TaskRunning && place s r != (task s r).«at» &&
+    (task s r).reruns.head? == some (place s r) && (entryOf s r).2 && (entry s r).given
 
-/-- `reportPlaced` (doc.go rule 9a), as the copy tests it. -/
+/-- Past the place check, a report of the standing phase or a current rerun belongs to the current run. -/
+abbrev current (s : State) (r : Report) : Bool := reported s r == stands s r || rerun s r
+
+/-- Whether the ordinary report has the task's active place and run. -/
 abbrev placed (s : State) (r : Report) : Bool := reportPlaced s (task s r) (place s r) r
 
 /-- `lateReview` (doc.go rule 14b), as the copy tests it. -/
@@ -135,9 +139,8 @@ def StaleEntryBehind : Prop :=
   EntryDiffers s r ∧ runsAt s (Case.stands s r) r.role = true ∧ ¬ r.entry > (Case.entry s r).entry ∧
   ¬ Answers s r
 
-/-- Rule 9a: `r` is of the phase its task stands at, and not of an active place of the task and that place's current
-run (`reportPlaced`): phase alone would read it as current. -/
-def OtherPlace : Prop := Case.reported s r = Case.stands s r ∧ Case.placed s r = false
+/-- The ordinary placement fence does not apply to a report of the current in-place rerun. -/
+def OtherPlace : Prop := Case.rerun s r = false ∧ Case.reported s r = Case.stands s r ∧ Case.placed s r = false
 
 /-- Past rules 8 and 9a. -/
 def Judged : Prop :=
@@ -631,8 +634,8 @@ theorem entry8_bools {s : State} {r : Report} (hw : OfTheWorker s r) (ha : ¬ St
 
 /-- Rule 9a refuses `r` exactly where its test holds. -/
 theorem otherPlace_bool {s : State} {r : Report} :
-    (Case.reported s r == Case.stands s r && !Case.placed s r) = true ↔ OtherPlace s r := by
-  simp only [Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true', OtherPlace]
+    (!Case.rerun s r && Case.reported s r == Case.stands s r && !Case.placed s r) = true ↔ OtherPlace s r := by
+  simp only [Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true', OtherPlace, and_assoc]
 
 /-- Rules 8 and 9a pass, in the Bool forms the copy tests. -/
 theorem Judged.entry_bools {s : State} {r : Report} (h : Judged s r) :
@@ -640,7 +643,7 @@ theorem Judged.entry_bools {s : State} {r : Report} (h : Judged s r) :
       runsAt s (Case.stands s r) r.role = true ∧ ¬ r.entry > (Case.entry s r).entry ∧
         behindClause ((handoffOf (Case.stands s r)).fst != "") r.commit s.pullRequest.head
           (Case.entry s r).movedBack = "") ∧
-    (Case.reported s r == Case.stands s r && !Case.placed s r) = false :=
+    (!Case.rerun s r && Case.reported s r == Case.stands s r && !Case.placed s r) = false :=
   ⟨entry8_bools h.1 h.2.1 h.2.2.1, Bool.eq_false_iff.mpr fun hx => h.2.2.2 (otherPlace_bool.mp hx)⟩
 
 /-- Rule 7 passes: the branch on the worker goes on on either side. -/
@@ -729,6 +732,68 @@ theorem RefusedLater.bools {s : State} {r : Report} (h : ¬ RefusedLater s r) :
       simp only [Current] at hc
       simp [hc, hs] at hx
 
+/-! ## The task's round (INFRA-6532 spec R7, revised 2026-12-19)
+
+`openRound`, `endRound` and `clearRound` write one field of one task, its `round` (the episode of its open round
+obligation), which no other rule reads: `RoundSet` says so of a list of tasks, and gives every other field. -/
+
+/-- `b` is `a` with at most the round of its task at `ti` written. -/
+def RoundSet (a b : List Task) (ti : Nat) : Prop := ∃ x, b = putTask a ti { a.getD ti default with round := x }
+
+theorem tasks_set_getD_self (l : List Task) (i : Nat) : l.set i (l.getD i default) = l := by
+  by_cases h : i < l.length
+  · rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem h, Option.getD_some, List.set_getElem_self]
+  · exact List.set_eq_of_length_le (Nat.le_of_not_lt h)
+
+theorem RoundSet.refl (a : List Task) (ti : Nat) : RoundSet a a ti := by
+  refine ⟨(a.getD ti default).round, ?_⟩
+  show a = a.set ti (a.getD ti default)
+  exact (tasks_set_getD_self a ti).symm
+
+/-- Each task of `b` is `a`'s at the same index but for its round. -/
+theorem RoundSet.getD {a b : List Task} {ti : Nat} (h : RoundSet a b ti) (i : Nat) :
+    ∃ y, b.getD i default = { a.getD i default with round := y } := by
+  obtain ⟨x, rfl⟩ := h
+  by_cases hi : i = ti
+  · subst hi
+    by_cases hl : i < a.length
+    · exact ⟨x, by simp [putTask, List.getD_eq_getElem?_getD, hl]⟩
+    · refine ⟨(a.getD i default).round, ?_⟩
+      show (a.set i _).getD i default = a.getD i default
+      rw [List.set_eq_of_length_le (Nat.le_of_not_lt hl)]
+  · refine ⟨(a.getD i default).round, ?_⟩
+    show (a.set ti _).getD i default = a.getD i default
+    simp [List.getD_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hi)]
+
+theorem RoundSet.length {a b : List Task} {ti : Nat} (h : RoundSet a b ti) : b.length = a.length := by
+  obtain ⟨x, rfl⟩ := h
+  simp [putTask]
+
+theorem RoundSet.ids {a b : List Task} {ti : Nat} (h : RoundSet a b ti) : b.map (·.id) = a.map (·.id) := by
+  obtain ⟨x, rfl⟩ := h
+  show (a.set ti { a.getD ti default with round := x }).map (·.id) = a.map (·.id)
+  conv => rhs; rw [← tasks_set_getD_self a ti]
+  rw [List.map_set, List.map_set]
+
+theorem RoundSet.trans {a b c : List Task} {ti : Nat} (h1 : RoundSet a b ti) (h2 : RoundSet b c ti) :
+    RoundSet a c ti := by
+  obtain ⟨x, rfl⟩ := h1
+  obtain ⟨y, rfl⟩ := h2
+  refine ⟨y, ?_⟩
+  unfold putTask
+  by_cases h : ti < a.length
+  · rw [List.set_set]
+    simp [List.getD_eq_getElem?_getD, h]
+  · simp only [List.set_eq_of_length_le (Nat.le_of_not_lt h)]
+
+theorem clearRound_tasks (st : Stepping) (ti : Nat) : RoundSet st.s.tasks (clearRound st ti).s.tasks ti := ⟨0, rfl⟩
+
+theorem endRound_tasks (st : Stepping) (ti : Nat) : RoundSet st.s.tasks (endRound st ti).s.tasks ti := by
+  unfold endRound
+  dsimp only
+  split
+  · exact ⟨0, rfl⟩
+  · exact RoundSet.refl _ _
 
 /-! ## A taken report -/
 
@@ -762,8 +827,13 @@ inductive Reach (s : State) (t : Core.Time) (r : Report) : Stepping → Prop
       Reach s t r (moveOn st ti c n w)
   | returnWork {st : Stepping} (ti : Nat) (rt : Int64) (c : Handoff) (reason : String) (n : Notice)
       (w : StepRecord) : Reach s t r st → Reach s t r (returnWork st ti rt c reason n w)
-  | settleRound {st : Stepping} (ti : Nat) (row : Row) (before : Round) (at' : Core.Time) (c : Handoff) (n : Notice)
-      (w : StepRecord) : Reach s t r st → Reach s t r (settleRound st ti row before at' c n w)
+  | settleRound {st : Stepping} (ti : Nat) (row : Row) (by_ : String) (at' : Core.Time) (c : Handoff) (n : Notice)
+      (w : StepRecord) : Reach s t r st → Reach s t r (settleRound st ti row by_ at' c n w)
+  | rerunPassed {st : Stepping} (ti : Nat) (place : Int64) (w : StepRecord) : Reach s t r st →
+      Reach s t r (rerunPassed st ti place w)
+  | clearReruns {st : Stepping} (ti : Nat) : Reach s t r st → Reach s t r (clearReruns st ti)
+  | clearRound {st : Stepping} (ti : Nat) : Reach s t r st → Reach s t r (clearRound st ti)
+  | endRound {st : Stepping} (ti : Nat) : Reach s t r st → Reach s t r (endRound st ti)
   | lateReview {st : Stepping} (ti : Nat) (entry : Int64) (c : Handoff) (row : Row) : Reach s t r st →
       Reach s t r (tellLateReview st ti entry c row)
   | pullRequest {st : Stepping} (T : Task) (commit : String) (pr : PullRequest) : Reach s t r st →
@@ -845,6 +915,10 @@ elab "reach_step" : tactic => do
     | some ``Workflow.moveOn => `(tactic| apply Reach.moveOn)
     | some ``Workflow.returnWork => `(tactic| apply Reach.returnWork)
     | some ``Workflow.settleRound => `(tactic| apply Reach.settleRound)
+    | some ``Workflow.rerunPassed => `(tactic| apply Reach.rerunPassed)
+    | some ``Workflow.clearReruns => `(tactic| apply Reach.clearReruns)
+    | some ``Workflow.clearRound => `(tactic| apply Reach.clearRound)
+    | some ``Workflow.endRound => `(tactic| apply Reach.endRound)
     | some ``Workflow.tellLateReview => `(tactic| apply Reach.lateReview)
     | some ``Workflow.tellPullRequestAtAnotherHead => `(tactic| apply Reach.pullRequest)
     | some ``Workflow.keepAttestations => `(tactic| apply Reach.keep)

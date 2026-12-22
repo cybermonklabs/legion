@@ -1,6 +1,7 @@
 package admit
 
 import (
+	"cmp"
 	"io"
 	"log/slog"
 	"slices"
@@ -120,6 +121,27 @@ func TestAReadmittedOrphansTaskThatWaitedForItsAgentStartsOnceWithItsKeptReport(
 	}
 }
 
+// A re-admitted orphan whose task b waits at its merge with stale steps (Reruns [2 3]) starts the
+// first of them, the tester at place 2, once, told why it runs again: the reason its approval last
+// reset, which the task's row keeps with its reruns (record.PlanTask.RerunWhy). The reviewer at
+// place 3 waits for it. The carried wait on the merge row is the
+// rerun's, so it starts no merger with the rerun's start (StartCarriedAgentWaits skips it). The
+// promotion still brings back the merger of the merge b stands at (admit's startMidPhaseMembers,
+// StartPromotedWorker) on its own resume task, as the core's entry into a merge with stale steps
+// owes its merger and then the first rerun (core/workflow's enter, afterEntry): that merger holds,
+// told hold at the new head, and it is the one told to merge once the stale steps pass
+// (rerunPassed, tellMerger). The control is a merge wait with no rerun, whose one start is the
+// merger told what its wait kept. A held rerun whose own pull request closed unmerged before the
+// hand-over is not carried (record.Store.CarryPlan keeps reruns only for an open own pull request,
+// whose row the re-admission's clear keeps), so the hand-over starts no stale step of b at all.
+//
+// Where #43 closed unmerged at its new head and #44 opened on the same branch before the hand-over
+// (quality review of #11469, finding 1), #44 inherits neither #43's reruns nor #43's reason: its open
+// is a reset of its own (core/workflow's resetForReplacement), which owes #44's review round joined
+// with the stale tester, told that #44 replaced #43, and binds b's merge to #44. The carry keeps them
+// for #44, the task's own open pull request, so the new generation starts the tester told why #44
+// owes it, never the empty reason of #44's fresh row (the fault the deep review's probe caught at
+// a85b3039: "Task b waits at its merge: ."), and #44's merger is told to hold.
 func TestAReadmittedOrphanStartsOnlyTheFirstHeldRerunAtItsMerge(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -128,9 +150,26 @@ func TestAReadmittedOrphanStartsOnlyTheFirstHeldRerunAtItsMerge(t *testing.T) {
 		wantPhase phase.Phase
 		wantRole  string
 		wantTask  string
+		// resumesMerger says the merger's resume of its own merge work may start beside the start
+		// told wantTask; wantTold is what the merger of the merge's pull request (pull, #43 where 0)
+		// was last told of the head.
+		resumesMerger bool
+		wantTold      string
+		pull          int
+		// closed closes #43 unmerged after the new head; replaced also opens #44 on the same branch;
+		// carried is task b's reruns after the carry.
+		closed, replaced bool
+		carried          []int64
 	}{
-		{name: "a held tester rerun", reruns: []int64{2, 3}, wantPhase: phase.Testing, wantRole: "tester", wantTask: "Task b waits at its merge"},
-		{name: "an ordinary merge wait", wantPhase: phase.Merging, wantRole: "merger", wantTask: "Merge the widget at the recorded head."},
+		{name: "a held tester rerun", reruns: []int64{2, 3}, wantPhase: phase.Testing, wantRole: "tester",
+			wantTask: "Task b waits at its merge: the head changed without a forward merge of main.", resumesMerger: true, wantTold: "hold@head-after",
+			carried: []int64{2, 3}},
+		{name: "an ordinary merge wait", wantPhase: phase.Merging, wantRole: "merger", wantTask: "Merge the widget at the recorded head.",
+			wantTold: "merge@head-before"},
+		{name: "a held rerun of a pull request closed unmerged", reruns: []int64{2, 3}, closed: true},
+		{name: "a held rerun whose closed pull request was replaced on its branch", reruns: []int64{2, 3}, replaced: true,
+			wantPhase: phase.Testing, wantRole: "tester", resumesMerger: true, wantTold: "hold@head-after", pull: 44, carried: []int64{2, 3},
+			wantTask: "Task b waits at its merge: pull request acme/widgets#44 replaced pull request acme/widgets#43 and holds no approval of its own."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -203,12 +242,44 @@ func TestAReadmittedOrphanStartsOnlyTheFirstHeldRerunAtItsMerge(t *testing.T) {
 					t.Fatalf("before the hand-over, b has %d live tester rerun waits (%v), want one", wait, err)
 				}
 			}
+			if tc.replaced {
+				// GitHub closed #43 unmerged at its new head, and #44 opened on the same branch at that
+				// head, before the hand-over.
+				inTx(t, pool, func(tx pgx.Tx) {
+					if _, err := tx.Exec(ctx, `update pull_requests set state = 'closed' where lower(repo) = lower($1) and number = 43`, repo); err != nil {
+						t.Fatal(err)
+					}
+				})
+				result, err := applyRankedFact(t, ctx, pool, "github", "replacement-opened", intake.PullRequestOpened{
+					Repo: repo, Number: 44, Branch: branch, Base: "main", HeadSHA: "head-after", UpdatedAt: fixedNow.Add(time.Second),
+				}, engine)
+				if err != nil || result.Refusal != nil || result.Unspent {
+					t.Fatalf("apply the replacement's opened: %+v, %v", result, err)
+				}
+				inTx(t, pool, func(tx pgx.Tx) {
+					stored, err := records.Plan(ctx, tx, child, 1)
+					if err != nil {
+						t.Fatal(err)
+					}
+					b, _ := stored.TaskOf("b")
+					if !slices.Equal(b.Reruns, []int64{2, 3}) || b.MergePull != 44 || !strings.Contains(tc.wantTask, b.RerunWhy) || b.RerunWhy == "" {
+						t.Fatalf("after #44 opened task b holds the reruns %v owed for %q on #%d, want [2 3] owed because #44 replaced #43, on #44",
+							b.Reruns, b.RerunWhy, b.MergePull)
+					}
+				})
+			}
 			inTx(t, pool, func(tx pgx.Tx) {
 				if len(tc.reruns) == 0 {
 					if err := records.SetStepWait(ctx, tx, child, 1, "b", record.StepWaitAgent, &fixedNow); err != nil {
 						t.Fatal(err)
 					}
 					if err := records.KeepWaitedStart(ctx, tx, child, 1, "b", record.WaitedStart{StepWaitFrom: phase.Reviewing, StartTask: tc.wantTask}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if tc.closed {
+					// GitHub closed #43 unmerged at its new head while b still waited at its merge.
+					if _, err := tx.Exec(ctx, `update pull_requests set state = 'closed' where lower(repo) = lower($1) and number = 43`, repo); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -244,16 +315,54 @@ func TestAReadmittedOrphanStartsOnlyTheFirstHeldRerunAtItsMerge(t *testing.T) {
 					starts = append(starts, start)
 				}
 			}
-			if len(starts) != 1 || starts[0].Phase != tc.wantPhase || string(starts[0].Role) != tc.wantRole || !strings.Contains(starts[0].Task, tc.wantTask) {
-				t.Fatalf("task b's generation 2 starts = %+v, want only the %s in %s told %q", starts, tc.wantRole, tc.wantPhase, tc.wantTask)
+			if tc.closed {
+				for _, start := range starts {
+					if start.Role == "tester" || start.Role == "reviewer" || strings.Contains(start.Task, "waits at its merge") {
+						t.Fatalf("task b's generation 2 starts = %+v, want no stale step of b started for its closed pull request", starts)
+					}
+				}
+			} else {
+				var told, others []record.SuperviseRequest
+				for _, start := range starts {
+					if start.Phase == tc.wantPhase && string(start.Role) == tc.wantRole {
+						told = append(told, start)
+					} else {
+						others = append(others, start)
+					}
+				}
+				if len(told) != 1 || !strings.Contains(told[0].Task, tc.wantTask) {
+					t.Fatalf("task b's generation 2 starts = %+v, want one %s in %s told %q", starts, tc.wantRole, tc.wantPhase, tc.wantTask)
+				}
+				// The rerun's words (core/workflow's rerunWords) belong to the rerun's start alone.
+				for _, other := range others {
+					if !tc.resumesMerger || len(others) > 1 || string(other.Role) != "merger" || other.Phase != phase.Merging ||
+						strings.Contains(other.Task, "waits at its merge") {
+						t.Fatalf("task b's generation 2 starts = %+v, want beside the %s told %q at most the merger's resume of its own merge work",
+							starts, tc.wantRole, tc.wantTask)
+					}
+				}
 			}
 			inTx(t, pool, func(tx pgx.Tx) {
 				stored, err := records.Plan(ctx, tx, child, 2)
 				if err != nil {
 					t.Fatal(err)
 				}
-				if b, ok := stored.TaskOf("b"); !ok || b.Place != merge || b.StepWait != record.StepWaitNone || !slices.Equal(b.Reruns, tc.reruns) {
-					t.Fatalf("carried task b = %+v, want it still at the merge with no wait and reruns %v", b, tc.reruns)
+				b, ok := stored.TaskOf("b")
+				if !ok || b.Place != merge || b.StepWait != record.StepWaitNone || !slices.Equal(b.Reruns, tc.carried) {
+					t.Fatalf("carried task b = %+v, want it still at the merge with no wait and reruns %v", b, tc.carried)
+				}
+				if len(tc.carried) > 0 && (b.MergePull != cmp.Or(tc.pull, 43) || b.RerunWhy == "" || !strings.Contains(tc.wantTask, b.RerunWhy)) {
+					t.Fatalf("carried task b owes its reruns for %q on #%d, want the reason its start names on #%d", b.RerunWhy, b.MergePull, cmp.Or(tc.pull, 43))
+				}
+				if tc.closed {
+					return
+				}
+				pr, err := records.PullRequestRowByNumber(ctx, tx, repo, cmp.Or(tc.pull, 43))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if pr == nil || pr.Approval == nil || pr.Approval.MergerTold != tc.wantTold {
+					t.Fatalf("the merger of carried task b was last told %+v, want %s", pr, tc.wantTold)
 				}
 			})
 		})

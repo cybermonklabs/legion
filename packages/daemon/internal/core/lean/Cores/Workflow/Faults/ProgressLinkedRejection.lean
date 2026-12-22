@@ -87,7 +87,7 @@ def attestationOfS2 (s : State) (t : Task) (row : Row) (entry : Run) (r : Report
     return ([], "ATTESTATION_INPUT_RUNNING", inputRunningWords)
   let read := r.read
   let proved := read.head != ""
-  if proved && (read.task != t.id || read.position != t.«at» || read.entry != entry.entry || read.entry != r.entry ||
+  if proved && (read.task != t.id || read.position != t.«at» || read.entry != entry.entry ||
       read.attempt != t.joinAttempt || read.head != r.commit || read.inputs != expected) then
     return ([], "ATTESTATION_STALE_READ", staleReadWords)
   for «in» in expected do

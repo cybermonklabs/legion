@@ -319,6 +319,36 @@ func TestReturningToTheApprovedHeadKeepsApproval(t *testing.T) {
 	}
 }
 
+func TestAnAppReviewCannotDecideAHeldOrLaterOwedRerun(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		entry int64
+		held  bool
+		owed  bool
+	}{
+		{name: "older run while the rerun waits for its agent", entry: 1, held: true},
+		{name: "older run while the rerun is owed but not raised", entry: 1, owed: true},
+		{name: "current delivered run", entry: 2},
+		{name: "current run before delivery is acknowledged", entry: 2, owed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			start := with(abRerunOwed(), func(s *State) {
+				if tc.entry == 1 {
+					s.Runs = slices.DeleteFunc(s.Runs, func(r Run) bool { return r.Role == Reviewer && r.Entry == 2 })
+				}
+				if tc.held {
+					s.AgentWaiters = []AgentWaiter{{Task: "a", Place: 4, Role: Reviewer}}
+				}
+				if tc.owed {
+					s.Owed = append(s.Owed, Owed{Task: "a", Place: 4, Role: Reviewer, Entry: 2})
+				}
+			})
+			assertReviewChangesNothing(t, start, abAppApproves(23, "h2", tc.entry))
+		})
+	}
+}
+
 // abCheck also checks the merger is never newly told to merge while its work is stale.
 func abCheck(t *testing.T, c abCase, got State, effects []Effect) {
 	t.Helper()
@@ -434,6 +464,15 @@ func abCases() []abCase {
 	pushed, back := abGitHub("h3"), abGitHub("h2")
 	review := reviewerCompletion(VerdictPass)
 	review.Key, review.Entry = "reviewer-rerun-h2", 2
+	appReview := abAppApproves(22, "h2", 2)
+	appReview.Submitted = 400
+	rerunHeld := abView{Head: "h2", Base: abBase, ResetWhy: abWhyNewWork, MergerTold: "hold@h2", Reruns: []int64{4}}
+	appNoEntry, appEarlier := appReview, appReview
+	appNoEntry.Entry, appEarlier.Entry = 0, 1
+	replacement := with(atMerge, func(s *State) {
+		s.Tasks[0].PullRepo, s.Tasks[0].PullNumber, s.Tasks[0].MergePull = "o/r", 7, 6
+		s.Tasks[0].MergePullHead = "h2"
+	})
 	yes := Approval{Yes: true, Head: "h2"}
 	return []abCase{{
 		name:    "a_completion_approving_the_head_sets_yes",
@@ -520,7 +559,7 @@ func abCases() []abCase {
 		name:    "i2_a_github_approval_cannot_finish_a_rerun",
 		start:   rerun,
 		event:   abReview(rerun, abPerson(23, DecisionApproved, "h2")),
-		want:    abView{Head: "h2", Base: abBase, ResetWhy: abWhyNewWork, MergerTold: "hold@h2", Reruns: []int64{4}},
+		want:    rerunHeld,
 		control: "the same head on a GitHub approval cannot complete the rerun or release the merger",
 	}, {
 		name:  "i3_an_approval_does_not_allow_merge_with_a_rerun_owed",
@@ -529,5 +568,29 @@ func abCases() []abCase {
 		want: abView{Approval: yes, Head: "h4", Base: abBase, ResetWhy: abWhyNewWork, MergerTold: "hold@h4", Reruns: []int64{4},
 			Effects: []Effect{abMerger(4, "Do not merge pull request o/r#7 now: a step whose pass went stale runs again.")}},
 		control: "the base merge carries approval but the merger must still hold until the rerun passes",
+	}, {
+		name:    "i4_an_app_review_without_an_entry_cannot_finish_a_rerun",
+		start:   rerun,
+		event:   abReview(rerun, appNoEntry),
+		want:    rerunHeld,
+		control: "an App review without an entry cannot complete the rerun or release the merger",
+	}, {
+		name:    "i5_an_app_review_of_an_earlier_entry_cannot_finish_a_rerun",
+		start:   rerun,
+		event:   abReview(rerun, appEarlier),
+		want:    rerunHeld,
+		control: "an App review of the earlier entry cannot complete the rerun or release the merger",
+	}, {
+		name:    "i6_an_app_review_of_the_current_entry_cannot_finish_a_rerun",
+		start:   rerun,
+		event:   abReview(rerun, appReview),
+		want:    rerunHeld,
+		control: "only an approving completion of the current run releases the merger",
+	}, {
+		name:    "a_github_review_does_not_reset_a_replacement",
+		start:   replacement,
+		event:   abReview(replacement, appReview),
+		want:    abView{Approval: yes, Head: "h2", Base: abBase, MergerTold: "merge@h2"},
+		control: "observing a GitHub review must not bind, reset or start stale steps on a replacement",
 	}}
 }

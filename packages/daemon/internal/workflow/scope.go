@@ -891,15 +891,12 @@ func (e *Engine) scopeAgain(ctx context.Context, tx pgx.Tx, s TaskScope) (TaskSc
 	return e.scopeOf(ctx, tx, *issue, s.walk.Task)
 }
 
-// scopePullRequest reads whole the own pull request of s's task: the one its applicable run names,
-// the run s holds, else the latest run of its task's place at its generation, open or ended
-// (record.Store.PullRequestOfLatestRun), none where that run names none; before that place has a
-// run, the stored task's own (record.Store.PullRequestOfTask); and for a scope with no task row,
-// the issue's merge pull request. A run that began before a correction moved the issue can name a
-// pull request of the repository the issue left, which is none of the issue's (issuesOwn).
+// scopePullRequest prefers the bound pull request at the merge, since a merge run can still
+// name the pull request the task replaced. At another step, the run's pull request stands,
+// including when the run names none.
 func (e *Engine) scopePullRequest(ctx context.Context, tx pgx.Tx, s TaskScope) (*record.PullRequest, error) {
 	switch {
-	case s.run != (record.StepRef{}):
+	case s.runPullRequestRef() != (record.StepRef{}):
 		pr, err := e.store.PullRequestOfRun(ctx, tx, s.run)
 		return e.issuesOwn(s, pr), err
 	case s.taskID == (record.TaskID{}):
@@ -929,17 +926,11 @@ func (e *Engine) scopePullRequestRow(ctx context.Context, tx pgx.Tx, s TaskScope
 	return e.store.MergePullRequestRow(ctx, tx, s.issue.Key)
 }
 
-// runPullRequestRow is the row of the pull request s's applicable run names, and whether s has
-// such a run: the run s holds (record.Store.PullRequestRowOfRun), else the latest run of s's task
-// at its place, open or ended, of its generation (record.Store.PullRequestRowOfLatestRun). A run
-// that names no pull request is still the applicable run, true with no row, whose readers never
-// rank the task's branch again, and so is a run that names a pull request its issue left behind on
-// another repository (issuesOwn). A scope with no task row and a place with no run of that
-// generation yet answer false, where a caller keeps the lookup it makes before the task's first
-// run.
+// A run that names no pull request, or names one in a repository the issue left behind,
+// still prevents the caller from guessing from branch rank. A bound merge's run does not.
 func (e *Engine) runPullRequestRow(ctx context.Context, tx pgx.Tx, s TaskScope) (*record.PullRequest, bool, error) {
 	switch {
-	case s.run != (record.StepRef{}):
+	case s.runPullRequestRef() != (record.StepRef{}):
 		pr, err := e.store.PullRequestRowOfRun(ctx, tx, s.run)
 		return e.issuesOwn(s, pr), true, err
 	case s.taskID == (record.TaskID{}):
@@ -947,6 +938,15 @@ func (e *Engine) runPullRequestRow(ctx context.Context, tx pgx.Tx, s TaskScope) 
 	}
 	pr, ran, err := e.store.PullRequestRowOfLatestRun(ctx, tx, s.taskID, s.walk.Place)
 	return e.issuesOwn(s, pr), ran, err
+}
+
+func (s TaskScope) runPullRequestRef() record.StepRef {
+	if s.run != (record.StepRef{}) && s.walk.Place.Kind == record.PlaceMerge {
+		if task, ok := s.plan.TaskOf(s.walk.Task); ok && task.MergeBound() {
+			return record.StepRef{}
+		}
+	}
+	return s.run
 }
 
 // issuesOwn is pr, the pull request a run of s's task names, where it is the issue's, and nil

@@ -9,8 +9,9 @@ own fact). What a read answers is the daemon's ladder's to follow, and the next 
 ladder reads an `unknown` answer, and a `blocked` one with part of the answer missing, again on its own pacing
 (`daemon/merge_state_reads.go:287-331` and `:345-353`, `classify.MergeAnswerIncomplete`), and a new ask restarts it at
 once (`mergeStateEnds`, `daemon/merge_state_reads.go:242-251`): a core that asked at each answer would have the ladder
-read a `blocked` or `behind` head without end. So at a read of GitHub's merge state (`CauseMergeState`) the round's wait
-on GitHub ends its obligation (`endRound`) and asks no `read_merge_state`.
+read a `blocked` or `behind` head without end. So at a read of GitHub's merge state (`CauseMergeState`) the round ends
+its obligation (`endRound`) and asks no `read_merge_state`. Since CoreDeletions-2's 4acf7572 (Go `approval.go:676-701`
+at ee7c1f79) it asks none at any other fact either: the engine's `askMergeState` asks each read a fact owes.
 
 The issue is `RoundObligation.Witness`'s: task `a` at its review, its reviewer's approval of `h2` in its row, so the
 round waits on GitHub's merge state of `acme/app#7`.
@@ -18,8 +19,9 @@ round waits on GitHub's merge state of `acme/app#7`.
 - `blocked_asks_no_read`: GitHub answers `blocked` with a review request open: the owner and the reviewer are told the
   round is stuck, the round still waits on GitHub, and the step asks no read.
 - `behind_asks_no_read`: GitHub answers `behind`: the same.
-- `change_asks_read` (the control): the same pull request carried by a change of another cause (its checks) leaves the
-  round waiting, and the step asks the read, as every fact but GitHub's own answer does.
+- `change_asks_no_read`: the same pull request carried by a change of another cause (its checks) leaves the round
+  waiting, told the same way, and the step asks no read. Restated from `change_asks_read`, where the round asked it at
+  every fact but GitHub's own answer before 4acf7572.
 -/
 
 namespace Workflow.Witnesses.MergeStateAnswer
@@ -60,19 +62,19 @@ theorem behind_asks_no_read :
       out.2.map (·.kind) = [EffectRoleMessage, EffectNotice] := by
   decide +kernel
 
-/-- The control: the same pull request carried by a change of its checks leaves the round waiting on GitHub, told the
-same way, and the step asks the read of GitHub's merge state. -/
-theorem change_asks_read :
+/-- A change of the same pull request's checks leaves the round waiting on GitHub, told the same way, and the step asks
+no read of GitHub's merge state (4acf7572). -/
+theorem change_asks_no_read :
     let out := step before (event "checks" (answered MergeStateBlocked))
     roundWaits out.1 (out.1.tasks.getD 0 default) = true ∧
-      out.2.map (·.kind) = [EffectRoleMessage, EffectNotice, EffectReadMergeState] := by
+      out.2.map (·.kind) = [EffectRoleMessage, EffectNotice] := by
   decide +kernel
 
 /-- info: 'Workflow.Witnesses.MergeStateAnswer.blocked_asks_no_read' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms blocked_asks_no_read
 /-- info: 'Workflow.Witnesses.MergeStateAnswer.behind_asks_no_read' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms behind_asks_no_read
-/-- info: 'Workflow.Witnesses.MergeStateAnswer.change_asks_read' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms change_asks_read
+/-- info: 'Workflow.Witnesses.MergeStateAnswer.change_asks_no_read' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms change_asks_no_read
 
 end Workflow.Witnesses.MergeStateAnswer

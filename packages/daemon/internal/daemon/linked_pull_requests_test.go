@@ -632,23 +632,19 @@ func TestTheDaemonReadsEachPullRequestInItsOwnRepository(t *testing.T) {
 //     synchronize of acme/deploy#7001, delivered then, is decoded as an event of the link, as an
 //     event of a boot's read or of a read the outbox runs again is before its fact lands.
 //   - After the read that records the pull request under the link's name, GitHub intake hears
-//     acme/deploy: the approval is processed without deciding the round, a CI settlement records
-//     its check run, a push of fix/renamed records the head on its way, and the merge moves it to merged.
+//     acme/deploy: the review asks for a refresh without deciding the round, a CI settlement
+//     records its check run, a push of fix/renamed records the head on its way, and the merge
+//     moves the pull request to merged.
 //   - CAPTURE-2, recorded on acme/deploy, has its own pull request acme/deploy#7002 on
 //     legion/CAPTURE-2 and links it by its old URL, acme/deploy-legacy#7002. After the read of that
-//     link, a person's approval of acme/deploy#7002 reaches the task's own row.
+//     link, a review refresh of acme/deploy#7002 still names the task's own pull request.
 //
 // The faults it catches: a read that hears only another case spelling of the link's repository,
 // under which no event of acme/deploy reaches the daemon; a decoder's index that knows the pull
 // request by the link's name alone, under which an event of its branch, which no issue's name
-// gives, decodes to nothing; a fact that names acme/deploy, under which the workflow finds no row:
-// a review or a settlement is then dropped before any transaction, and a push is taken as a push
-// onto a base; a decoder that takes the answered name only once a read's fact has committed,
-// under which an event delivered between the hearing and that commit is acknowledged as nobody's
-// and never delivered again; and an answered name taken for a task's own pull request, under which
-// its reviews leave its own row for the link's. Under each, an event never reaches the row the
-// issue's set reads, whose merge holds the issue's close, and whose review decision is what lets
-// its merger merge it.
+// gives, decodes to nothing; a fact that names acme/deploy for the linked row, under which the
+// workflow finds no row; and a decoder that takes the answered name only once a read's fact
+// commits, losing the event it acknowledged between hearing the name and recording the row.
 func TestALinkUnderAnOldRepositoryNameTakesItsPullRequestsEventsUnderTheNewName(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -685,7 +681,17 @@ func TestALinkUnderAnOldRepositoryNameTakesItsPullRequestsEventsUnderTheNewName(
 	}
 	run, cancel := context.WithCancel(ctx)
 	done := make(chan error, 1)
-	go func() { done <- consumers.Run(run, rig.w.handlers...) }()
+	var reviewMu sync.Mutex
+	reviews := make(map[int]intake.PullRequestReviewRequests, 2)
+	observeReview := applyFunc(func(_ context.Context, _ pgx.Tx, fact intake.Fact) (intake.Result, error) {
+		if review, ok := fact.(intake.PullRequestReviewRequests); ok {
+			reviewMu.Lock()
+			reviews[review.Number] = review
+			reviewMu.Unlock()
+		}
+		return intake.Result{}, nil
+	})
+	go func() { done <- consumers.Run(run, append(rig.w.handlers, observeReview)...) }()
 	t.Cleanup(func() {
 		cancel()
 		if err := <-done; err != nil {
@@ -778,8 +784,15 @@ func TestALinkUnderAnOldRepositoryNameTakesItsPullRequestsEventsUnderTheNewName(
 			t.Fatalf("review event %s processed = %t, %v, want true", event, applied, err)
 		}
 	}
-	if row.ReviewSeen.ID != 0 {
-		t.Errorf("the row of %s#7001 recorded a deciding review %+v from GitHub", legacy, row.ReviewSeen)
+	reviewMu.Lock()
+	linkReview, ownReview := reviews[7001], reviews[7002]
+	reviewMu.Unlock()
+	if linkReview.Repo != legacy || linkReview.HeadSHA != renamedHead || ownReview.Repo != linkedDeploy || ownReview.HeadSHA != "own-head" {
+		t.Errorf("review refreshes reached %+v and %+v, want the linked %s#7001 and the task's own %s#7002 at their heads",
+			linkReview, ownReview, legacy, linkedDeploy)
+	}
+	if seen := row.ReviewSeen; seen.ID != 0 || !seen.SubmittedAt.IsZero() || row.ReviewDecision != nil {
+		t.Errorf("the row of %s#7001 recorded deciding review state from a refresh: seen %+v, decision %+v", legacy, seen, row.ReviewDecision)
 	}
 	if !slices.ContainsFunc(row.CheckRuns, func(run record.AttemptRun) bool { return run.Name == "deploy-ci" && run.ID == 7 }) {
 		t.Errorf("the row of %s#7001 holds the check runs %+v, want deploy-ci 7 of the settlement of acme/deploy#7001", legacy, row.CheckRuns)
@@ -791,8 +804,8 @@ func TestALinkUnderAnOldRepositoryNameTakesItsPullRequestsEventsUnderTheNewName(
 	if own == nil {
 		t.Fatalf("the record holds no row of CAPTURE-2's own pull request %s#7002", linkedDeploy)
 	}
-	if own.ReviewSeen.ID != 0 {
-		t.Errorf("CAPTURE-2's own pull request %s#7002 recorded a deciding review %+v from GitHub", linkedDeploy, own.ReviewSeen)
+	if seen := own.ReviewSeen; seen.ID != 0 || !seen.SubmittedAt.IsZero() || own.ReviewDecision != nil {
+		t.Errorf("the row of %s#7002 recorded deciding review state from a refresh: seen %+v, decision %+v", linkedDeploy, seen, own.ReviewDecision)
 	}
 }
 

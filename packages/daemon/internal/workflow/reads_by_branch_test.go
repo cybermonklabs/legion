@@ -42,7 +42,7 @@ func TestEachReadByBranchTakesEveryOpenPullRequestOnIt(t *testing.T) {
 	t.Parallel()
 
 	t.Run("b3 the merge-state reads a fact of the branch asks for", func(t *testing.T) {
-		rig := func(t *testing.T) (*pgxpool.Pool, *Engine, *[]string) {
+		rig := func(t *testing.T, linked bool) (*pgxpool.Pool, *Engine, *[]string) {
 			t.Helper()
 			pool := migratedPool(t)
 			seedMergeStateRound(t, pool, record.MergeStateBlocked)
@@ -52,32 +52,46 @@ func TestEachReadByBranchTakesEveryOpenPullRequestOnIt(t *testing.T) {
 			const key, repo = "LEGION-208", "sjawhar/legion"
 			var asked []string
 			engine := testEngine(config.DesignGateRootIssues, nil)
-			mustSpend(t, "link the second pull request", applyFacts(t, pool, engine)("link-43",
-				linkEvent(t, pool, key, "", 2, intake.PullRequestLink{Repo: repo, Number: 43})))
-			recordReviewLaunch(t, pool, key, record.AttestationPull{Repo: repo, Number: 43, Head: headOne})
+			want := []string{"sjawhar/legion#42"}
+			if linked {
+				mustSpend(t, "link the second pull request", applyFacts(t, pool, engine)("link-43",
+					linkEvent(t, pool, key, "", 2, intake.PullRequestLink{Repo: repo, Number: 43})))
+				recordReviewLaunch(t, pool, key, record.AttestationPull{Repo: repo, Number: 43, Head: headOne})
+				want = append(want, "sjawhar/legion#43")
+			}
 			engine.cfg.ReadMergeState = func(pr PullRequestKey) { asked = append(asked, prName(pr.Repo, pr.Number)) }
 			apply := applyFacts(t, pool, engine)
-			mustTake(t, "approve both launch heads", apply("complete-review", reviewCompletion(t, pool, key, headOne, "pass")))
-			if want := []string{"sjawhar/legion#42", "sjawhar/legion#43"}; !slices.Equal(asked, want) {
-				t.Fatalf("the completion asked the merge-state reads %v; want %v for both approved pull requests", asked, want)
+			mustTake(t, "approve the launch heads", apply("complete-review", reviewCompletion(t, pool, key, headOne, "pass")))
+			if !slices.Equal(asked, want) {
+				t.Fatalf("the completion asked the merge-state reads %v; want %v for its approved pull requests", asked, want)
 			}
 			asked = nil
 			return pool, engine, &asked
 		}
 
-		pool, engine, asked := rig(t)
+		pool, engine, asked := rig(t, true)
 		mustSpend(t, "the synchronize of #42", applyFacts(t, pool, engine)("synchronize-42", intake.PullRequestSynchronized{
 			Repo: "sjawhar/legion", Number: 42, Branch: sharedBranch, Before: headEarlier, HeadSHA: headOne, Sender: "a-writer"}))
 		if want := []string{"sjawhar/legion#42"}; !slices.Equal(*asked, want) {
 			t.Errorf("the synchronize of #42 asked the merge-state reads %v; want %v, the read of #42 alone: the fact names its pull request's number", *asked, want)
 		}
 
-		pool, engine, asked = rig(t)
-		mustSpend(t, "the push of the branch", applyFacts(t, pool, engine)("push", intake.Push{
-			Repo: "sjawhar/legion", Branch: sharedBranch, Before: headEarlier, After: headOne, Pusher: "a-writer", Sender: "a-writer"}))
-		if want := []string{"sjawhar/legion#42", "sjawhar/legion#43"}; !slices.Equal(*asked, want) {
-			t.Errorf("the push of %s asked the merge-state reads %v; want each of %v, its two open pull requests, #42 and #43: a push names a branch and no number",
-				sharedBranch, *asked, want)
+		for _, tc := range []struct {
+			name   string
+			linked bool
+			want   []string
+		}{
+			{name: "an unlinked pull request is outside the round", want: []string{"sjawhar/legion#42"}},
+			{name: "an approved linked pull request is in the round", linked: true, want: []string{"sjawhar/legion#42", "sjawhar/legion#43"}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				pool, engine, asked := rig(t, tc.linked)
+				mustSpend(t, "the push of the branch", applyFacts(t, pool, engine)("push", intake.Push{
+					Repo: "sjawhar/legion", Branch: sharedBranch, Before: headEarlier, After: headOne, Pusher: "a-writer", Sender: "a-writer"}))
+				if !slices.Equal(*asked, tc.want) {
+					t.Errorf("the push of %s asked the merge-state reads %v; want %v", sharedBranch, *asked, tc.want)
+				}
+			})
 		}
 	})
 

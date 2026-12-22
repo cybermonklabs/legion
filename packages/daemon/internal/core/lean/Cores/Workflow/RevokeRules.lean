@@ -100,6 +100,10 @@ theorem entry_keeps {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handof
   have hout : ∀ {next : State} {last : Core.EffectID} {ra : List AgentOccupant} {pre suf : List Effect},
       EntryOutput next last ra pre suf s' effs → s'.tasks = next.tasks :=
     fun ho => by rw [ho.1]
+  have hafter : ∀ {next : State} {last : Core.EffectID} {ra : List AgentOccupant} {pre : List Effect}
+      {at' : Core.Time} {step : LineStep} {suf : List Effect},
+      AfterOutput next last ra pre at' T' step suf s' effs → s'.tasks = next.tasks :=
+    fun ho => by rw [ho.1]; exact Rows.afterEntry_tasks _ _ _
   unfold Entry at h
   dsimp only at h
   obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := h
@@ -114,7 +118,8 @@ theorem entry_keeps {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handof
         refine by_bool i5 (fun ht => And.intro (i6 ht) (i7 ht)) (fun ho => by rw [hout ho]; exact hw _ hverify)
           (fun hr => ?_)
         obtain ⟨j6, j7⟩ := hr
-        exact by_bool j6 j7 (fun ho => by rw [hout ho]; exact hw _ hwait) (fun ho => by rw [hout ho]; exact hw _ hwait)
+        exact by_bool j6 j7 (fun ho => by rw [hafter ho]; exact hw _ hwait)
+          (fun ho => by rw [hafter ho]; exact hw _ hwait)
     · rw [hout (h2 hh hc)]; exact hw _ ⟨rfl, rfl, Or.inl rfl⟩
   · rw [hout (h1 hh)]; exact hw _ ⟨rfl, rfl, Or.inl rfl⟩
 
@@ -128,6 +133,10 @@ theorem entry_others {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Hando
   have hout : ∀ {next : State} {last : Core.EffectID} {ra : List AgentOccupant} {pre suf : List Effect},
       EntryOutput next last ra pre suf s' effs → s'.tasks = next.tasks :=
     fun ho => by rw [ho.1]
+  have hafter : ∀ {next : State} {last : Core.EffectID} {ra : List AgentOccupant} {pre : List Effect}
+      {at' : Core.Time} {step : LineStep} {suf : List Effect},
+      AfterOutput next last ra pre at' T' step suf s' effs → s'.tasks = next.tasks :=
+    fun ho => by rw [ho.1]; exact Rows.afterEntry_tasks _ _ _
   unfold Entry at h
   dsimp only at h
   obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := h
@@ -142,7 +151,7 @@ theorem entry_others {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Hando
         refine by_bool i5 (fun ht => And.intro (i6 ht) (i7 ht)) (fun ho => by rw [hout ho]; exact hw _)
           (fun hr => ?_)
         obtain ⟨j6, j7⟩ := hr
-        exact by_bool j6 j7 (fun ho => by rw [hout ho]; exact hw _) (fun ho => by rw [hout ho]; exact hw _)
+        exact by_bool j6 j7 (fun ho => by rw [hafter ho]; exact hw _) (fun ho => by rw [hafter ho]; exact hw _)
     · rw [hout (h2 hh hc)]; exact hw _
   · rw [hout (h1 hh)]; exact hw _
 
@@ -219,12 +228,40 @@ theorem owedAt_leftFrom_other (q : Stepping) (X : Task) (d : Int64) (u : Task) (
       have hb : (o.task == X.id) = false := by rw [h1]; exact beq_false_of_ne hu
       simp [hb]
   · exact Iff.rfl
+/-- Telling the merger owes and withdraws no start. -/
+theorem tellMerger_owed (st : Stepping) (ti : Nat) : (tellMerger st ti).s.owed = st.s.owed := by
+  unfold tellMerger
+  dsimp only [Id.run, pure, bind]
+  repeat' split
+  all_goals rfl
+
+/-- What follows an entry of `t` (`afterEntry`) owes or withdraws only starts of the task `t`'s id finds: the rerun of
+its first stale step (`oweRerun`, `rerunStart`), then the merger told. -/
+theorem afterEntry_owedBut (X : Stepping) (t : Task) (step : LineStep) {x : String}
+    (hx : (X.s.tasks.getD (taskIndex X.s.tasks t.id).1 default).id = x) :
+    StartAgentStep.OwedBut X.s.owed (afterEntry X t step).s.owed x := by
+  subst hx
+  unfold afterEntry
+  split
+  · dsimp only
+    rw [tellMerger_owed]
+    unfold oweRerun
+    dsimp only
+    split
+    · exact StartAgentStep.OwedBut.refl _ _
+    · split
+      · obtain ⟨ra, hr⟩ := forgetRunningAgent_eq X (X.s.tasks.getD (taskIndex X.s.tasks t.id).1 default).id
+        rw [hr]
+        exact (StartAgentStep.rerunStart_puts _ _ _ _ _).2.2.2
+      · exact StartAgentStep.OwedBut.refl _ _
+  · exact StartAgentStep.OwedBut.refl _ _
 
 /-- An entry changes the owed starts of the entered task alone: every other task is owed at its place and role as
-before. -/
+before. The entered index is one of the tasks' (`hi`): what follows the entry of a merge (`afterEntry`) owes the rerun
+of the task its id finds. -/
 theorem entry_owedAt_other {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handoff} {reason : String}
     {ended : Notice} {suffix : List Effect} {s' : State} {effs : List Effect}
-    (h : Entry B i T' mb c reason ended suffix s' effs) (u : Task) (hu : u.id ≠ T'.id) :
+    (h : Entry B i T' mb c reason ended suffix s' effs) (hi : i < B.s.tasks.length) (u : Task) (hu : u.id ≠ T'.id) :
     OwedAt s' u ↔ OwedAt B.s u := by
   have hout : ∀ {next : State} {last : Core.EffectID} {ra : List AgentOccupant} {pre suf : List Effect},
       EntryOutput next last ra pre suf s' effs → s'.owed = next.owed :=
@@ -240,6 +277,23 @@ theorem entry_owedAt_other {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c :
         !(o.task == T'.id && o.place == T'.«at» && o.role == (stepAt T' T'.«at»).1.role)) ++ extra →
       (OwedAt s' u ↔ OwedAt B.s u) :=
     fun extra hx ho hn => StartAgentRelease.owed_filter _ hm extra hx ((hout ho).trans hn) u hu
+  have filtN : ∀ {next : State} (extra : List Owed), (∀ o ∈ extra, o.task = T'.id) →
+      next.owed = B.s.owed.filter (fun o =>
+        !(o.task == T'.id && o.place == T'.«at» && o.role == (stepAt T' T'.«at»).1.role)) ++ extra →
+      (OwedAt next u ↔ OwedAt B.s u) :=
+    fun extra hx hn => StartAgentRelease.owed_filter _ hm extra hx hn u hu
+  have after : ∀ {next : State} {last : Core.EffectID} {ra : List AgentOccupant} {pre : List Effect}
+      {at' : Core.Time} {step : LineStep} {suf : List Effect},
+      AfterOutput next last ra pre at' T' step suf s' effs → ∀ X : Task, X.id = T'.id →
+      next.tasks = B.s.tasks.set i X → (OwedAt s' u ↔ OwedAt next u) := by
+    intro next last ra pre at' step suf ho X hX hn
+    have hmem : T'.id ∈ next.tasks.map (·.id) := by
+      rw [hn]
+      exact List.mem_map.2 ⟨X, List.mem_set hi X, hX⟩
+    have hb := afterEntry_owedBut ⟨{ next with lastEffect := last, runningAgents := ra }, pre, at'⟩ T' step
+      (Rows.taskIndex_mem hmem).2
+    rw [ho.1]
+    exact StartAgentStep.owedAt_but hb u hu
   unfold Entry at h
   dsimp only at h
   obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := h
@@ -254,8 +308,10 @@ theorem entry_owedAt_other {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c :
         refine by_bool i5 (fun ht => And.intro (i6 ht) (i7 ht))
           (fun ho => filt [] (by simp) ho (List.append_nil _).symm) (fun hr => ?_)
         obtain ⟨j6, j7⟩ := hr
-        exact by_bool j6 j7 (fun ho => filt [] (by simp) ho (List.append_nil _).symm)
-          (fun ho => filt _ (fun o ho' => by rw [List.mem_singleton.1 ho']) ho rfl)
+        exact by_bool j6 j7
+          (fun ho => (after ho _ (by split <;> rfl) rfl).trans (filtN [] (by simp) (List.append_nil _).symm))
+          (fun ho => (after ho _ (by split <;> rfl) rfl).trans
+            (filtN _ (fun o ho' => by rw [List.mem_singleton.1 ho']) rfl))
     · exact same (h2 hh hc) rfl
   · exact same (h1 hh) rfl
 
@@ -300,10 +356,11 @@ theorem entry_started {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Hand
       · obtain ⟨j6, j7⟩ := hr
         refine by_bool (fun ht => And.intro ht (j6 ht)) j7 (fun hq => ?_) (fun ho => ?_)
         · exact absurd hq.1 (by simp [hmer])
-        · rw [hget _ ho rfl, hw]
+        · have ho' := (afterOutput_iff (Rows.afterEntry_of_ne _ _ _ hmer)).1 ho
+          rw [hget _ ho' rfl, hw]
           refine ⟨rfl, rfl, rfl, Or.inl rfl, Or.inl ?_⟩
           unfold OwedAt
-          rw [hout ho]
+          rw [hout ho']
           exact ⟨_, List.mem_append_right _ (List.mem_singleton_self _), rfl, rfl, rfl⟩
   · rw [hget _ (h2 hh hc) rfl]
     exact ⟨rfl, rfl, rfl, Or.inr rfl, Or.inr (Or.inr rfl)⟩
@@ -424,7 +481,7 @@ theorem revokeInv_step {st W q : Stepping} {T : Task} {ti : Nat} {done : List St
   obtain ⟨hA, hR, hM⟩ := hsteps _ hXmem _ (Rows.mem_of_stepAt himpX) himpX
   have hmoved : returnedInput q.s a = { W.s.tasks.getD (taskIndex q.s.tasks a).1 default with
       «at» := lastImplementation (W.s.tasks.getD (taskIndex q.s.tasks a).1 default), state := TaskRunning,
-      wait := "", pass := (W.s.tasks.getD (taskIndex q.s.tasks a).1 default).pass + 1 } := by
+      wait := "", pass := (W.s.tasks.getD (taskIndex q.s.tasks a).1 default).pass + 1, reruns := [] } := by
     unfold returnedInput
     dsimp only
     rw [hqk]
@@ -463,7 +520,7 @@ theorem revokeInv_step {st W q : Stepping} {T : Task} {ti : Nat} {done : List St
       default).2.2.2
   have hS := entry_started hEn hltL hhp (by rw [hstepm]; exact hA) (by rw [hstepm]; exact hM)
   have hO := fun j (hj : (taskIndex q.s.tasks a).1 ≠ j) => entry_others hEn hj
-  have hOw := entry_owedAt_other hEn
+  have hOw := entry_owedAt_other hEn hltL
   generalize enter { L with s.tasks := putTask L.s.tasks (taskIndex q.s.tasks a).1 (returnedInput q.s a) }
     (returnedInput q.s a) true c "" default = E at hEn hS hO hOw hids' ⊢
   obtain ⟨ws, hws⟩ := markAgentWait_eq
@@ -627,15 +684,21 @@ theorem contract_of_set {S S' : State} {i : Nat} {X : Task} (h : S'.tasks = S.ta
     · rw [hv]
       decide
 
-/-- Rule 17 keeps the rows' contract: it writes no task's id or line. -/
+/-- Rule 17 keeps the rows' contract: it writes no task's id or line (at a reviewer's completion it writes the round of
+the report's task, `RoundOn`, INFRA-6532 spec R7 revised 2026-12-19). -/
 theorem contract_failBase {s : State} {t : Core.Time} {r : Report} (hc : Case.current s r = true)
     (ha : s.attests = true) (hC : Rows.Contract s) : Rows.Contract (failBase s t r).s := by
-  obtain ⟨L, ev, he⟩ := failBase_attestTaken (t := t) hc ha
-  rw [he]
-  unfold joinedTasks
-  split
-  · exact contract_of_eq rfl hC
-  · exact contract_of_set rfl hC rfl rfl
+  obtain ⟨-, hR⟩ := failBase_attestTaken (t := t) hc ha
+  have hJ : Rows.Contract { s with tasks := joinedTasks s r } := by
+    unfold joinedTasks
+    split
+    · exact contract_of_eq rfl hC
+    · exact contract_of_set rfl hC rfl rfl
+  unfold RoundOn at hR
+  split at hR
+  · obtain ⟨k, -, ht⟩ := hR
+    exact contract_of_set (S := { s with tasks := joinedTasks s r }) ht hJ rfl rfl
+  · exact contract_of_eq hR hJ
 
 /-- Before the settle of a failed attestation report, the attester waits at its own place. Where the tasks meet
 `Rows.Contract`, entering that wait leaves no start owed at that place and role. When no task verifies, each revocable
@@ -675,8 +738,18 @@ theorem no_rerun_at_failing_head {s : State} {t : Core.Time} {r : Report} (hv : 
       (true, (returnAttested (failBase s t r) (Case.index s r) (carried s t r)).2) := Prod.ext hr rfl
   obtain ⟨last, hYS, -⟩ := returnWork_returned_shape (rt := failRt s r) (reason := failReason s t r)
     (n := ended s t r) (w := worked s t r) heq
+  have hY0 : Case.stands s r = Reviewing → ((returnWork (failBase s t r) (Case.index s r) (failRt s r)
+      (carried s t r) (failReason s t r) (ended s t r) (worked s t r)).s.tasks.getD (Case.index s r) default).round =
+      0 := fun hR => by
+    rw [hYS]
+    show ((returnAttested (failBase s t r) (Case.index s r) (carried s t r)).2.s.tasks.getD (Case.index s r)
+      default).round = 0
+    rw [returnAttested_taskAt _ _ _ hlen katt himp hin hfailed]
+    obtain ⟨-, -, -, -, hwt, -⟩ := waitAttestation_withdraws (failBase s t r) (Case.index s r)
+    rw [hwt, getD_set_self_proof hlen]
+    exact failBase_round hv ha hR
   obtain ⟨⟨L, hL⟩, -, -⟩ := tail_eq (s := s) (t := t) (r := r) (returnWork (failBase s t r) (Case.index s r)
-    (failRt s r) (carried s t r) (failReason s t r) (ended s t r) (worked s t r))
+    (failRt s r) (carried s t r) (failReason s t r) (ended s t r) (worked s t r)) (endsNoRound_zero hY0)
   have hpre : (afterTaken s t r).s =
       { (returnAttested (failBase s t r) (Case.index s r) (carried s t r)).2.s with lastEffect := L } := by
     rw [afterTaken_failAttest hv ha hnl hf, hL, hYS]
@@ -720,6 +793,10 @@ theorem no_rerun_at_failing_head {s : State} {t : Core.Time} {r : Report} (hv : 
 #guard_msgs in #print axioms retroHold_held
 /-- info: 'Workflow.RevokeRules.entry_owedAt_other' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms entry_owedAt_other
+/-- info: 'Workflow.RevokeRules.tellMerger_owed' depends on axioms: [propext] -/
+#guard_msgs in #print axioms tellMerger_owed
+/-- info: 'Workflow.RevokeRules.afterEntry_owedBut' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms afterEntry_owedBut
 /-- info: 'Workflow.RevokeRules.entry_started' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms entry_started
 /-- info: 'Workflow.RevokeRules.waitAttestation_owed' depends on axioms: [propext, Classical.choice, Quot.sound] -/

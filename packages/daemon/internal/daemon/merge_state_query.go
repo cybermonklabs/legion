@@ -52,7 +52,7 @@ func (w *workflowRuntime) chunkSize() int {
 // an open head, and base repository, close time, merge commit and mergedAt for recording its state.
 // It also asks GitHub's lazily computed mergeability and merge state for that head, which a GET
 // /pulls/{number} answers as `mergeable` and `mergeable_state` (graphQLPull.githubPullRequest),
-// and the rest of the answer the round reads for a `blocked` head (classify.MergeOutcomeOf):
+// and the rest of the answer the round reads for a `blocked` head (the workflow core's mergeOutcomeOf):
 // how many review requests it holds open, and the head commit's
 // `statusCheckRollup`, its check runs and its commit statuses counted by state, which say whether
 // one of them still runs. The counts are asked with `contexts(first: 0)`, so the answer carries no
@@ -174,7 +174,7 @@ func (p graphQLPull) githubPullRequest() githubPullRequest {
 // still run: a check run QUEUED, IN_PROGRESS, PENDING or WAITING, or a commit status PENDING, is
 // one still running. A status counted EXPECTED is a required context nobody has reported, and is
 // not running: nothing is under way to report it, so a round that waited on it would wait for
-// good, and the merger's merge names it (classify.MergeOutcomeOf). A rollup with no counts - an
+// good, and the merger's merge names it (the workflow core's mergeOutcomeOf). A rollup with no counts - an
 // answer that left them null, or named them in an error - is read as no rollup.
 func (p graphQLPull) headChecks() record.HeadChecks {
 	if len(p.Commits.Nodes) == 0 || p.Commits.Nodes[len(p.Commits.Nodes)-1].Commit.OID != p.HeadRefOid || p.HeadRefOid == "" {

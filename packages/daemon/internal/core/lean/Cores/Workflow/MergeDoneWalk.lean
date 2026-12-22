@@ -844,7 +844,7 @@ elab "kmn_step" : tactic => withMainContext do
 
 theorem KeepsMain.mootAgentTask {a x : Stepping} {task : String} {by_ : Core.Withdrawal} (h : KeepsMain a x) :
     KeepsMain a (mootAgentTask x task by_) := by
-  ok_unfold [Workflow.mootAgentTask]
+  ok_unfold [Workflow.mootAgentTask, Workflow.withdrawAgentWaits]
   repeat' kmn_step
 
 theorem KeepsMain.tellInputHead {a x : Stepping} {input source verdict head : String} (h : KeepsMain a x) :
@@ -969,14 +969,14 @@ theorem KeepsMain.holdRetro {a x : Stepping} {ti : Nat} {t : Task} {hold : Retro
     | kmn_close ht
     | (split <;> kmn_close ht)
 
-theorem KeepsMain.awaitChildren {a x : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : KeepsMain a x) (ht : TaskMain a.s ti t) : KeepsMain a (awaitChildren x ti t mb c n) := by
+theorem KeepsMain.awaitChildren {a x : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {reason : String}
+    {n : Notice} (h : KeepsMain a x) (ht : TaskMain a.s ti t) : KeepsMain a (awaitChildren x ti t mb c reason n) := by
   ok_unfold [Workflow.awaitChildren]
   repeat' kmn_step
   all_goals kmn_close ht
 
-theorem KeepsMain.holdsStart {a x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : KeepsMain a x) (ht : EnterMain a t) : KeepsMainP a (holdsStart x t mb c n) := by
+theorem KeepsMain.holdsStart {a x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
+    (h : KeepsMain a x) (ht : EnterMain a t) : KeepsMainP a (holdsStart x t mb c reason n) := by
   have hti : TaskMain a.s (taskIndex x.s.tasks t.id).1 t := EnterMain.at_index h ht
   show KeepsMainP a _
   ok_unfold [Workflow.holdsStart]
@@ -1042,18 +1042,27 @@ theorem KeepsMain.afterEntry {a x : Stepping} {t : Task} {step : LineStep} (h : 
 theorem KeepsMain.clearReruns {a x : Stepping} {ti : Nat} (h : KeepsMain a x) : KeepsMain a (clearReruns x ti) :=
   KeepsMain.put (i := ti) h rfl (TaskMain.congr (h.task ti) rfl rfl rfl rfl rfl rfl)
 
-/-- S3 (point 2): a stale step's pass at the merge writes only the task's reruns, then the next rerun starts. -/
+/-- S3 (point 2): a stale step's pass at the merge writes only the task's reruns, then the next rerun starts, or, past
+the last rerun of a task whose own pull request merged to main, the merge already made is taken (bc1627a4), which its
+own work on main allows. -/
 theorem KeepsMain.rerunPassed {a x : Stepping} {ti : Nat} {place : Int64} {w : StepRecord} (h : KeepsMain a x) :
     KeepsMain a (rerunPassed x ti place w) := by
-  unfold Workflow.rerunPassed
-  simp only [Id.run_pure, Id.run_bind]
+  rw [Rows.rerunPassed_eq]
   split
   · exact h
-  · have hp : KeepsMain a
-        { x with s.tasks := putTask x.s.tasks ti { x.s.tasks.getD ti default with
-          reruns := (x.s.tasks.getD ti default).reruns.drop 1 } } :=
+  · rename_i hh
+    have hp : KeepsMain a { x with s.tasks := putTask x.s.tasks ti (Rows.passedRerun x ti) } :=
       KeepsMain.put (i := ti) h rfl (TaskMain.congr (h.task ti) rfl rfl rfl rfl rfl rfl)
-    exact KeepsMain.tellMerger (KeepsMain.oweRerun (KeepsMain.emit hp))
+    have hE : KeepsMain a (Rows.rerunEnded x ti w) := KeepsMain.emit (KeepsMain.forgetRunningAgent hp)
+    split
+    · rename_i ht
+      have hk : (taskIndex a.s.tasks (Rows.passedRerun x ti).id).1 = ti := by
+        rw [← h.index]; exact Rows.taskIndex_nodup h.nodup (Rows.rerunPassed_lt hh)
+      refine KeepsMain.takeMerge hE ?_ (Rows.rerunTakes_onMain ht)
+      show TaskMain a.s (taskIndex a.s.tasks (Rows.passedRerun x ti).id).1 _
+      rw [hk]
+      exact TaskMain.congr (h.task ti) rfl rfl rfl rfl rfl rfl
+    · exact KeepsMain.tellMerger (KeepsMain.oweRerun hE)
 
 theorem KeepsMain.roundOpens {a x : Stepping} {ti : Nat} {by_ : String} {w : StepRecord} (h : KeepsMain a x) :
     KeepsMain a (roundOpens x ti by_ w) := by
@@ -1070,10 +1079,6 @@ theorem KeepsMain.clearRound {a x : Stepping} {ti : Nat} (h : KeepsMain a x) : K
 /-- The end of the round obligation emits its moot and writes only the task's `round`. -/
 theorem KeepsMain.endRound {a x : Stepping} {ti : Nat} (h : KeepsMain a x) : KeepsMain a (endRound x ti) := by
   ok_unfold [Workflow.endRound]
-  repeat' kmn_step
-
-theorem KeepsMain.waitOnGitHub {a x : Stepping} {ti : Nat} (h : KeepsMain a x) : KeepsMain a (waitOnGitHub x ti) := by
-  ok_unfold [Workflow.waitOnGitHub]
   repeat' kmn_step
 
 theorem KeepsMain.enter {a x : Stepping} {t : Task} {movedBack : Bool} {carried : Handoff} {reason : String}
@@ -1419,11 +1424,17 @@ theorem KeepsMain.returnWork {a x : Stepping} {ti : Nat} {rt : Int64} {c : Hando
   have hti' : ti < (Workflow.returnAttested x ti c).2.s.tasks.length := by rw [hr.2.2.1, ← h.2.2.1]; exact hti
   ok_unfold [Workflow.returnWork]
   repeat' kmn_step
+  -- The return enters the task running (Go 3b377c07): not passed, not done, waiting for nothing (`TaskMain.plain`),
+  -- which `kmn_step` may already close, leaving the stepping the return starts from (`hr`).
   all_goals first
+    | exact hr
     | exact TaskMain.waitOff (hr.task ti) rfl rfl rfl rfl (by kmn_dec)
+    | exact TaskMain.plain (hr.task ti) rfl rfl rfl (by kmn_dec) (by kmn_dec) (by kmn_dec)
     | (show TaskMain a.s (taskIndex a.s.tasks _).1 _
        rw [← hr.index, Rows.taskIndex_nodup hr.nodup hti']
-       exact TaskMain.waitOff (hr.task ti) rfl rfl rfl rfl (by kmn_dec))
+       first
+         | exact TaskMain.waitOff (hr.task ti) rfl rfl rfl rfl (by kmn_dec)
+         | exact TaskMain.plain (hr.task ti) rfl rfl rfl (by kmn_dec) (by kmn_dec) (by kmn_dec))
 
 theorem KeepsMain.releaseHeldRetro {a x : Stepping} (h : KeepsMain a x) : KeepsMain a (releaseHeldRetro x) := by
   ok_unfold [Workflow.releaseHeldRetro]
@@ -1483,9 +1494,9 @@ theorem reviewing_of_round {s : State} {t : Task} {row : Row} {at' : Core.Time} 
 end DoneKept
 
 /-- The tell of a rejection on work on main writes no task (`tellRejection_tasks`). -/
-theorem KeepsMain.tellRejection {a x : Stepping} {t : Task} {row : Row} {other : Nat} (h : KeepsMain a x) :
-    KeepsMain a (tellRejection x t row other) :=
-  KeepsMain.same h (tellRejection_tasks x t row other)
+theorem KeepsMain.tellRejection {a x : Stepping} {t : Task} {row : Row} {other : Nat} {by_ : String}
+    (h : KeepsMain a x) : KeepsMain a (tellRejection x t row other by_) :=
+  KeepsMain.same h (tellRejection_tasks x t row other by_)
 
 set_option maxHeartbeats 1000000 in
 /-- A reviewer's round of the task at `ti`, which stands in the list. It moves the task on only where the round rejects
@@ -1524,8 +1535,9 @@ theorem KeepsMain.settleRound {a x : Stepping} {ti : Nat} {row : Row} {by_ : Str
   repeat' split
   all_goals (try dsimp only [Id.run_pure])
   all_goals first
+    | with_reducible exact KeepsMain.tellRejection h
     | with_reducible exact KeepsMain.rerunPassed (KeepsMain.tellRejection h)
-    | with_reducible exact hmove _ (tellRejection_tasks _ _ _ _) (KeepsMain.tellRejection h) _ ‹_› hdR ‹_› _ _ _
+    | with_reducible exact hmove _ (tellRejection_tasks _ _ _ _ _) (KeepsMain.tellRejection h) _ ‹_› hdR ‹_› _ _ _
     | with_reducible exact KeepsMain.roundOpens (KeepsMain.tellRejection hR)
     | with_reducible exact KeepsMain.returnWork (KeepsMain.clearReruns hR) hti''
     | with_reducible exact KeepsMain.returnWork hR hti'
@@ -1538,16 +1550,12 @@ theorem KeepsMain.settleRound {a x : Stepping} {ti : Nat} {row : Row} {by_ : Str
 
 set_option maxHeartbeats 1000000 in
 /-- S3: the round after a pull-request event: the row's deferral read, then the round settles where the task's round
-stands (`settleRound`), then its wait on GitHub, or at a read of GitHub's merge state the end of its obligation alone
-(`endRound`). -/
+stands (`settleRound`), then its obligation ends (`endRound`; 4acf7572 deleted the round's own read of GitHub's merge
+state). -/
 theorem KeepsMain.roundAfter {a x : Stepping} {ti : Nat} {by_ : String} (h : KeepsMain a x)
     (hti : ti < x.s.tasks.length) : KeepsMain a (roundAfter x ti by_) := by
-  have hT : ∀ y : Stepping, KeepsMain a y → KeepsMain a
-      (if (by_ == CauseMergeState) = true then Workflow.endRound y ti else Workflow.waitOnGitHub y ti) := by
-    intro y hy
-    split
-    · exact KeepsMain.endRound hy
-    · exact KeepsMain.waitOnGitHub hy
+  have hT : ∀ y : Stepping, KeepsMain a y → KeepsMain a (Workflow.endRound y ti) :=
+    fun _ hy => KeepsMain.endRound hy
   unfold Workflow.roundAfter
   dsimp only [Id.run]
   split
@@ -1558,8 +1566,23 @@ theorem KeepsMain.roundAfter {a x : Stepping} {ti : Nat} {by_ : String} (h : Kee
 
 /-! S3: the functions of the widened `pull_request` event (the review event and the change). -/
 
-theorem KeepsMain.resetApproval {a x : Stepping} {ti : Nat} {why : String} {stale : List Int64}
-    (h : KeepsMain a x) : KeepsMain a (resetApproval x ti why stale) := by
+theorem KeepsMain.withdrawAgentWaits {a x : Stepping} {which : AgentWaiter → Bool} {by_ : Core.Withdrawal}
+    (h : KeepsMain a x) : KeepsMain a (withdrawAgentWaits x which by_) := by
+  ok_unfold [Workflow.withdrawAgentWaits]
+  repeat' kmn_step
+
+theorem KeepsMain.supersedeReruns {a x : Stepping} {t : Task} (h : KeepsMain a x) :
+    KeepsMain a (supersedeReruns x t) := by
+  ok_unfold [Workflow.supersedeReruns]
+  repeat' kmn_step
+
+theorem KeepsMain.rerunAgain {a x : Stepping} {ti : Nat} {why : String} {stale : List Int64} {newCommit : Bool}
+    (h : KeepsMain a x) : KeepsMain a (rerunAgain x ti why stale newCommit) := by
+  ok_unfold [Workflow.rerunAgain]
+  repeat' kmn_step
+
+theorem KeepsMain.resetApproval {a x : Stepping} {ti : Nat} {why : String} {stale : List Int64} {newCommit : Bool}
+    (h : KeepsMain a x) : KeepsMain a (resetApproval x ti why stale newCommit) := by
   ok_unfold [Workflow.resetApproval]
   repeat' kmn_step
 

@@ -279,6 +279,14 @@ func TestTheLastRerunsPassTakesAMergeAlreadyMade(t *testing.T) {
 		owes       int64
 	}{
 		{name: "the pull request merged by hand while the rerun ran", start: tmAtMerge(byHand), takes: true},
+		{name: "the merge bound to the pull request merged by hand", start: tmAtMerge(func(s *State) {
+			byHand(s)
+			s.Tasks[0].MergePull = 7
+		}), takes: true},
+		{name: "control: a merged replacement the merge is not bound to", start: tmAtMerge(func(s *State) {
+			byHand(s)
+			s.Tasks[0].MergePull = 6
+		})},
 		{name: "control: the pull request still open", start: tmAtMerge(func(s *State) { s.PullRequest.Approval = Approval{Yes: true, Head: "h2"} }), toldMerger: true},
 		{name: "control: the reviewer's step still stale", start: tmAtMerge(func(s *State) {
 			byHand(s)

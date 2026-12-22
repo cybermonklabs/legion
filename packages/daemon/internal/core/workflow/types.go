@@ -189,6 +189,25 @@ type Task struct {
 	// order, so that no step starts before the steps before it passed again"; LEGION's Q2, Q3, Q9 and
 	// points 1-4 of 2026-12-17 23:31Z). The first runs.
 	Reruns []int64
+	// RerunWhy is why Reruns are owed, which the start of each stale step is told (rerunWords): the
+	// reason the approval of the task's own pull request last reset, or that a replacement pull
+	// request holds no approval of its own (replacedWhy). It is set with Reruns (bindReruns) and
+	// cleared with them (withoutReruns): "" where Reruns is empty.
+	RerunWhy string
+	// MergePull is the number of the task's own pull request its merge stands on, whose approval the
+	// merge reads: bound where the task enters its merge or its approval resets there and it is bound
+	// to none (bindMergePull), and moved to a replacement (resetForReplacement). 0 for none, as for a
+	// task that stood at its merge before the upgrade; the record clears it on each move out of the
+	// merge (record.Store.MoveTask, StopTask), and the core reads it only at the merge
+	// (ReplacedAtMerge). The loader reads the binding the core decides: while the bound pull request
+	// stands open or merged as the issue's own it is the task's own (PullNumber; record's
+	// mergeStandsOn), so a task's own pull request that is another one replaced it (ReplacedAtMerge).
+	MergePull int64
+	// MergePullHead is the head of the pull request MergePull names, as the record holds its row (the
+	// loader's read, like PullHead of the task's own): "" where the record holds no such row, as after
+	// a re-admission's clear deleted it. A replacement at that head carries the same code
+	// (resetForReplacement); at any other head, or with no row, nothing proves its head was tested.
+	MergePullHead string
 	// Round is the episode of the task's open round obligation, as the core asked it (openRound: the round
 	// effect's id); 0 where none is open. INFRA-6532 spec R7, revised 2026-12-19: the round's obligation is open
 	// only while the round runs unanswered (the copy's Task.round; the Go behaviour is LEGION's port).
@@ -208,8 +227,11 @@ type Task struct {
 	ReadCompared []Input
 	// ReadComparedKnown says ReadCompared names the inputs the read of the task's own head compared.
 	ReadComparedKnown bool
-	// PullRepo and PullNumber name the task's own pull request: the merge its move into merging takes
-	// (takeMerge) and the one whose close's holds that move tells (EffectTellCloseHolds).
+	// PullRepo and PullNumber name the task's own pull request, as the record reads it: at a merge
+	// bound to a pull request (MergePull) the bound one while it stands open or merged as the issue's
+	// own (record's mergeStandsOn), else the one the record ranks first. It is the merge its move into
+	// merging and the last pass of its stale steps take (takeMerge) and the one whose close's holds
+	// that move tells (EffectTellCloseHolds).
 	PullRepo   string
 	PullNumber int64
 }

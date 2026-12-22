@@ -472,8 +472,8 @@ func gitHubEventIDs(t *testing.T, pool *pgxpool.Pool, table string) []string {
 	return ids
 }
 
-// assertDrainedPullRequests checks that each Legion pull request is recorded on its issue at its
-// last head and settled green there, and that no other pull request is recorded.
+// The event marks prove delivery. Check the pull request rows separately so a webhook that
+// writes a review decision cannot pass the drain check.
 func assertDrainedPullRequests(t *testing.T, pool *pgxpool.Pool, records record.Store) {
 	t.Helper()
 	var recorded int
@@ -496,6 +496,9 @@ func assertDrainedPullRequests(t *testing.T, pool *pgxpool.Pool, records record.
 			case pr.Issue != drainChild(i) || pr.HeadSHA != head || pr.CheckedHead != head || pr.Snapshot != drainSnapshot(head):
 				t.Errorf("%s#%d is recorded on %s at head %s, settled at %s (%s); want %s at %s, settled there (%s)",
 					drainRepo, 100+i, pr.Issue, pr.HeadSHA, pr.CheckedHead, pr.Snapshot, drainChild(i), head, drainSnapshot(head))
+			case pr.ReviewSeen.ID != 0 || !pr.ReviewSeen.SubmittedAt.IsZero() || pr.ReviewDecision != nil || pr.Approval != nil:
+				t.Errorf("%s#%d recorded review state from a refresh: seen %+v, decision %+v, approval %+v",
+					drainRepo, 100+i, pr.ReviewSeen, pr.ReviewDecision, pr.Approval)
 			}
 		}
 		return nil

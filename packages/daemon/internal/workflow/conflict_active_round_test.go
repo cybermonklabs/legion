@@ -355,6 +355,24 @@ func TestDeferredTechnicalReviewWaitExpiresWithoutGitHub(t *testing.T) {
 	}
 }
 
+// The expiry drops the wait without a notice when an owed merge forward already tells the architect.
+func TestAnOwedMergeForwardTakesThePlaceOfAnExpiredTechnicalReviewsNotice(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-208"
+	pool := approvedConflictWaitingForGitHub(t)
+	pr := recordedPR(t, pool, key)
+	pr.MergeForward = &record.MergeForward{Head: conflictHead, Base: "main", Role: claim.RoleImplementer, Phase: phase.Reviewing,
+		Why: record.ConflictMergeNext, AskedAt: firstConflictRead}
+	seedRecord(t, pool, func(tx pgx.Tx) error { return record.NewStore().PutPullRequest(t.Context(), tx, pr) })
+	applyRefusingNothing(t, pool, readsAfter(time.Minute+classify.NullMergeableTellAfter), intake.EntrySweep{})
+	if got := noticeCount(t, pool, "review-stuck"); got != 0 {
+		t.Fatalf("review-stuck notices after the expiry = %d, want none: the owed merge forward takes the notice's place", got)
+	}
+	if got := reviewerDecision(t, pool); got != nil && got.DeferredStuck != nil {
+		t.Fatalf("the expiry left the decision %+v, want its wait ended", got)
+	}
+}
+
 func deferredReviewDue(t *testing.T, pool *pgxpool.Pool, records record.Store, project string, at time.Time) bool {
 	t.Helper()
 	due, err := store.ReadOnly(t.Context(), pool, "read whether a deferred review is due", func(ctx context.Context, tx pgx.Tx) (bool, error) {

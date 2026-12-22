@@ -807,7 +807,7 @@ elab "km_step" : tactic => withMainContext do
 
 theorem KeepsMerged.mootAgentTask {a x : Stepping} {task : String} {by_ : Core.Withdrawal} (h : KeepsMerged a x) :
     KeepsMerged a (mootAgentTask x task by_) := by
-  ok_unfold [Workflow.mootAgentTask]
+  ok_unfold [Workflow.mootAgentTask, Workflow.withdrawAgentWaits]
   repeat' km_step
 
 theorem KeepsMerged.tellInputHead {a x : Stepping} {input source verdict head : String} (h : KeepsMerged a x) :
@@ -890,11 +890,6 @@ theorem KeepsMerged.endRound {a x : Stepping} {ti : Nat} (h : KeepsMerged a x) :
   ok_unfold [Workflow.endRound]
   repeat' km_step
 
-theorem KeepsMerged.waitOnGitHub {a x : Stepping} {ti : Nat} (h : KeepsMerged a x) :
-    KeepsMerged a (waitOnGitHub x ti) := by
-  ok_unfold [Workflow.waitOnGitHub]
-  repeat' km_step
-
 /-- S3: telling the merger writes no task. -/
 theorem KeepsMerged.tellMerger {a x : Stepping} {ti : Nat} (h : KeepsMerged a x) : KeepsMerged a (tellMerger x ti) := by
   ok_unfold [Workflow.tellMerger]
@@ -924,19 +919,6 @@ theorem KeepsMerged.clearReruns {a x : Stepping} {ti : Nat} (h : KeepsMerged a x
     KeepsMerged a (clearReruns x ti) :=
   KeepsMerged.put (i := ti) h rfl (TaskOK.congr (h.task ti) rfl rfl rfl rfl rfl rfl)
 
-/-- S3 (point 2): a stale step's pass at the merge writes only the task's reruns, then the next rerun starts. -/
-theorem KeepsMerged.rerunPassed {a x : Stepping} {ti : Nat} {place : Int64} {w : StepRecord} (h : KeepsMerged a x) :
-    KeepsMerged a (rerunPassed x ti place w) := by
-  unfold Workflow.rerunPassed
-  simp only [Id.run_pure, Id.run_bind]
-  split
-  · exact h
-  · have hp : KeepsMerged a
-        { x with s.tasks := putTask x.s.tasks ti { x.s.tasks.getD ti default with
-          reruns := (x.s.tasks.getD ti default).reruns.drop 1 } } :=
-      KeepsMerged.put (i := ti) h rfl (TaskOK.congr (h.task ti) rfl rfl rfl rfl rfl rfl)
-    exact KeepsMerged.tellMerger (KeepsMerged.oweRerun (KeepsMerged.emit hp))
-
 /-! ### A start: its holds and its merge write the started task's state, which `Low` allows -/
 
 theorem StartOK.at_index {a x : Stepping} {t : Task} (h : KeepsMerged a x) (ht : StartOK a t) :
@@ -951,14 +933,15 @@ theorem KeepsMerged.holdRetro {a x : Stepping} {ti : Nat} {t : Task} {hold : Ret
     | exact TaskOK.low ht hl rfl rfl rfl rfl rfl
     | (split <;> exact TaskOK.low ht hl rfl rfl rfl rfl rfl)
 
-theorem KeepsMerged.awaitChildren {a x : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : KeepsMerged a x) (ht : TaskOK a.s ti t) (hl : Low a.s ti) : KeepsMerged a (awaitChildren x ti t mb c n) := by
+theorem KeepsMerged.awaitChildren {a x : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {reason : String}
+    {n : Notice} (h : KeepsMerged a x) (ht : TaskOK a.s ti t) (hl : Low a.s ti) :
+    KeepsMerged a (awaitChildren x ti t mb c reason n) := by
   ok_unfold [Workflow.awaitChildren]
   repeat' km_step
   all_goals exact TaskOK.low ht hl rfl rfl rfl rfl rfl
 
-theorem KeepsMerged.holdsStart {a x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : KeepsMerged a x) (ht : StartOK a t) : KeepsMergedP a (holdsStart x t mb c n) := by
+theorem KeepsMerged.holdsStart {a x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
+    (h : KeepsMerged a x) (ht : StartOK a t) : KeepsMergedP a (holdsStart x t mb c reason n) := by
   obtain ⟨hti, hlo⟩ := StartOK.at_index h ht
   show KeepsMergedP a _
   ok_unfold [Workflow.holdsStart]
@@ -974,6 +957,27 @@ theorem KeepsMerged.takeMerge {a x : Stepping} {t : Task} {step : LineStep} {cla
   ok_unfold [Workflow.takeMerge]
   repeat' km_step
   all_goals exact TaskOK.low hti hlo rfl rfl rfl rfl rfl
+
+/-- S3 (point 2): a stale step's pass at the merge writes only the task's reruns, then the next rerun starts, or, past
+the last rerun of a task whose own pull request merged to main, the merge already made is taken (bc1627a4), which a
+reference that does not hold the task merged and passed allows (`Low`). -/
+theorem KeepsMerged.rerunPassed {a x : Stepping} {ti : Nat} {place : Int64} {w : StepRecord} (h : KeepsMerged a x)
+    (hl : Low a.s ti) : KeepsMerged a (rerunPassed x ti place w) := by
+  rw [Rows.rerunPassed_eq]
+  split
+  · exact h
+  · rename_i hh
+    have hp : KeepsMerged a { x with s.tasks := putTask x.s.tasks ti (Rows.passedRerun x ti) } :=
+      KeepsMerged.put (i := ti) h rfl (TaskOK.congr (h.task ti) rfl rfl rfl rfl rfl rfl)
+    have hE : KeepsMerged a (Rows.rerunEnded x ti w) := KeepsMerged.emit (KeepsMerged.forgetRunningAgent hp)
+    split
+    · have hk : (taskIndex a.s.tasks (Rows.passedRerun x ti).id).1 = ti := by
+        rw [← h.index]; exact Rows.taskIndex_nodup h.nodup (Rows.rerunPassed_lt hh)
+      refine KeepsMerged.takeMerge hE ?_
+      unfold StartOK
+      rw [hk]
+      exact ⟨TaskOK.congr (h.task ti) rfl rfl rfl rfl rfl rfl, hl⟩
+    · exact KeepsMerged.tellMerger (KeepsMerged.oweRerun hE)
 
 theorem KeepsMerged.waitAgent {a x : Stepping} {t : Task} {step : LineStep} {start : Owe} {since : Core.Time}
     (h : KeepsMerged a x) (ht : StartOK a t) : KeepsMerged a (waitAgent x t step start since) := by
@@ -1434,9 +1438,9 @@ theorem KeepsMerged.rejectedAttestation {a x : Stepping} {t : Task} {row : Row} 
 theorem KeepsMerged.of_tasks {a x y : Stepping} (h : KeepsMerged a x) (ht : y.s.tasks = x.s.tasks) : KeepsMerged a y :=
   ⟨h.1, by rw [ht]; exact h.2.1, fun i => by rw [ht]; exact h.task i⟩
 
-theorem KeepsMerged.tellRejection {a x : Stepping} {t : Task} {row : Row} {other : Nat} (h : KeepsMerged a x) :
-    KeepsMerged a (tellRejection x t row other) :=
-  KeepsMerged.of_tasks h (tellRejection_tasks x t row other)
+theorem KeepsMerged.tellRejection {a x : Stepping} {t : Task} {row : Row} {other : Nat} {by_ : String}
+    (h : KeepsMerged a x) : KeepsMerged a (tellRejection x t row other by_) :=
+  KeepsMerged.of_tasks h (tellRejection_tasks x t row other by_)
 
 set_option maxHeartbeats 1000000 in
 /-- A reviewer's round of task `ti`, which stands at a step of its line and which the reference does not hold merged
@@ -1473,13 +1477,14 @@ theorem KeepsMerged.settleRound {a x : Stepping} {ti : Nat} {row : Row} {by_ : S
   repeat' split
   all_goals (try dsimp only [Id.run_pure])
   all_goals first
-    | with_reducible exact KeepsMerged.rerunPassed (KeepsMerged.tellRejection h)
-    | with_reducible exact hmove _ (tellRejection_tasks _ _ _ _) (KeepsMerged.tellRejection h) _ _ _
+    | with_reducible exact KeepsMerged.tellRejection h
+    | with_reducible exact KeepsMerged.rerunPassed (KeepsMerged.tellRejection h) hl
+    | with_reducible exact hmove _ (tellRejection_tasks _ _ _ _ _) (KeepsMerged.tellRejection h) _ _ _
     | with_reducible exact KeepsMerged.roundOpens (KeepsMerged.tellRejection hR)
     | with_reducible exact (hret _ (KeepsMerged.clearReruns hR) (KeepsMerged.clearReruns hRx)
                               (Bool.eq_false_iff.mpr ‹_›) _ _ _ _ _)
     | with_reducible exact hret _ hR hRx (Bool.eq_false_iff.mpr ‹_›) _ _ _ _ _
-    | with_reducible exact KeepsMerged.rerunPassed h
+    | with_reducible exact KeepsMerged.rerunPassed h hl
     | with_reducible exact KeepsMerged.roundOpens hP
     | with_reducible exact hmove _ htA hP _ _ _
     | with_reducible exact KeepsMerged.roundOpens (KeepsMerged.tellStuckMergeState h)
@@ -1492,8 +1497,23 @@ Each writes at most the reruns of its task (`resetApproval`) and the round's rec
 the merge, which the fixed copy takes only for work not on main (LEGION 2026-12-18 07:39Z, S3 rule 1; 15:32Z). The
 round after reads the reference's `Low` of the task, which the event's guard gives (`roundEvent`, 22:52Z). -/
 
-theorem KeepsMerged.resetApproval {a x : Stepping} {ti : Nat} {why : String} {stale : List Int64}
-    (h : KeepsMerged a x) : KeepsMerged a (resetApproval x ti why stale) := by
+theorem KeepsMerged.withdrawAgentWaits {a x : Stepping} {which : AgentWaiter → Bool} {by_ : Core.Withdrawal}
+    (h : KeepsMerged a x) : KeepsMerged a (withdrawAgentWaits x which by_) := by
+  ok_unfold [Workflow.withdrawAgentWaits]
+  repeat' km_step
+
+theorem KeepsMerged.supersedeReruns {a x : Stepping} {t : Task} (h : KeepsMerged a x) :
+    KeepsMerged a (supersedeReruns x t) := by
+  ok_unfold [Workflow.supersedeReruns]
+  repeat' km_step
+
+theorem KeepsMerged.rerunAgain {a x : Stepping} {ti : Nat} {why : String} {stale : List Int64} {newCommit : Bool}
+    (h : KeepsMerged a x) : KeepsMerged a (rerunAgain x ti why stale newCommit) := by
+  ok_unfold [Workflow.rerunAgain]
+  repeat' km_step
+
+theorem KeepsMerged.resetApproval {a x : Stepping} {ti : Nat} {why : String} {stale : List Int64} {newCommit : Bool}
+    (h : KeepsMerged a x) : KeepsMerged a (resetApproval x ti why stale newCommit) := by
   ok_unfold [Workflow.resetApproval]
   repeat' km_step
 

@@ -116,9 +116,9 @@ func TestAFactOfThePullRequestOnTheIssuesBranchReachesTheTaskThatHoldsIt(t *test
 	}
 }
 
-// A CI settlement and a completion must each use the task they name, even when another task
-// determines the issue's phase. A GitHub review on a done task must not change any request.
-func TestAReviewOfOneTasksPullRequestMovesThatTask(t *testing.T) {
+// The issue's phase belongs to B, so the settlement for A must follow A's pull request rather
+// than the issue's phase. C is done, but a refresh from its GitHub review must still be consumed.
+func TestPullRequestFactsReachTheTaskThatOwnsThePullRequest(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
@@ -167,14 +167,17 @@ func TestAReviewOfOneTasksPullRequestMovesThatTask(t *testing.T) {
 	reviewed := pullRequestsOf(t, pool, root.Key)
 	assertOtherRowsKept(t, "the request for changes on b's pull request", 45, settled, reviewed)
 
-	done := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 46, ID: 2, State: "changes_requested", CommitID: "head-c",
-		Author: "a-writer", AuthorCanWrite: true, Body: "rename it too", SubmittedAt: time.Date(2026, 11, 17, 10, 0, 0, 0, time.UTC)}
-	mustTake(t, "the request for changes on c's pull request", apply("c-changes", done))
+	const delivery = "c-review-refresh"
+	mustTake(t, "the review refresh of c's pull request", apply(delivery,
+		intake.PullRequestReviewRequests{Repo: "sjawhar/legion", Number: 46, HeadSHA: "head-c"}))
+	if !processedEvent(t, pool, delivery) {
+		t.Fatalf("no processed event for C's review refresh %q", delivery)
+	}
 	last := pullRequestsOf(t, pool, root.Key)
 	if !reflect.DeepEqual(last[46], reviewed[46]) {
 		t.Fatalf("GitHub review on #46 changed its pull request from %+v to %+v", reviewed[46], last[46])
 	}
-	assertOtherRowsKept(t, "the request for changes on c's pull request", 46, reviewed, last)
+	assertOtherRowsKept(t, "the review refresh of c's pull request", 46, reviewed, last)
 	tasks = tasksOf(t, pool, engine, root.Key)
 	assertTask(t, tasks, "c", record.TaskDone, stepPlace(1))
 	assertTask(t, tasks, "b", record.TaskRunning, stepPlace(1))

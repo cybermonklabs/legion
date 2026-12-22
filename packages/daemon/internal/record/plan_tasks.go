@@ -295,19 +295,35 @@ func (s *Postgres) SetStepWait(ctx context.Context, tx pgx.Tx, issue string, gen
 }
 
 // SetTaskReruns writes reruns, the places of task's steps that run again in place at its merge, in
-// line order (PlanTask.Reruns; INFRA-3570 S3), '{}' for none. A task the plan has no row of at
-// generation is refused, naming it.
-func (s *Postgres) SetTaskReruns(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, reruns []int64) error {
+// line order, and why they are owed (PlanTask.Reruns, RerunWhy; INFRA-3570 S3): '{}' and null for
+// none. A task the plan has no row of at generation is refused, naming it.
+func (s *Postgres) SetTaskReruns(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, reruns []int64, why string) error {
 	if reruns == nil {
 		reruns = []int64{}
 	}
-	tag, err := tx.Exec(ctx, `update plan_tasks set reruns = $4 where issue = $1 and generation = $2 and task = $3`,
-		issue, int64(generation), task, reruns)
+	tag, err := tx.Exec(ctx, `update plan_tasks set reruns = $4, rerun_why = nullif($5, '') where issue = $1 and generation = $2 and task = $3`,
+		issue, int64(generation), task, reruns, why)
 	if err != nil {
 		return fmt.Errorf("write the reruns of task %s of %s at generation %d: %w", task, issue, generation, err)
 	}
 	if tag.RowsAffected() != 1 {
 		return fmt.Errorf("write the reruns of task %s of %s at generation %d: the plan holds no such task", task, issue, generation)
+	}
+	noteRecordWrite(ctx)
+	return nil
+}
+
+// SetMergePull writes number as the pull request the merge of task stands on (PlanTask.MergePull;
+// INFRA-3570 S3), null for 0. A task the plan has no row of at generation is refused, naming it.
+func (s *Postgres) SetMergePull(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, number int) error {
+	tag, err := tx.Exec(ctx, `update plan_tasks set merge_pull = nullif($4::bigint, 0) where issue = $1 and generation = $2 and task = $3`,
+		issue, int64(generation), task, int64(number))
+	if err != nil {
+		return fmt.Errorf("write the pull request the merge of task %s of %s at generation %d stands on: %w", task, issue, generation, err)
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("write the pull request the merge of task %s of %s at generation %d stands on: the plan holds no such task",
+			task, issue, generation)
 	}
 	noteRecordWrite(ctx)
 	return nil

@@ -170,7 +170,7 @@ func reviewRound(s State, t Task, row Row, at core.Time) round {
 		return round{}
 	}
 	var own *PullRequest
-	if s.PullRequest.State != "" && s.PullRequest.Task == t.ID {
+	if pr := s.PullRequest; pr.State != "" && taskOwnsApproval(t, pr) {
 		own = &s.PullRequest
 	}
 	r := pullRound(at, row, row.Decision, own, true)
@@ -241,7 +241,7 @@ func reviewRerunDecisionCurrent(s State, t Task, row Row) bool {
 		return true
 	}
 	run, ok := entryRun(s.Runs, t.ID, row.Place, row.Role)
-	return ok && row.Decision.Entry == run.Entry
+	return ok && row.Decision.Entry == run.Entry && rerunEntryRaised(s, t, row.Place, run)
 }
 
 // StuckReason is why the review round of task stands stuck in s at time at, the reason its
@@ -465,8 +465,25 @@ func (st *stepping) roundOpens(ti int, by string) {
 
 const byDeferredReviewExpired = "the wait for a merge-state answer expired"
 
-// Expiry can tell the owner why the round is stuck but moves no task.
-func (st *stepping) tellDeferredReviewExpired(t Task, row Row, at core.Time) {
+// deferredReviewExpired is the expiry of the wait for GitHub's merge state that t's reviewer's row
+// holds on pr (CauseDeferredReviewExpired). The engine's timer names the wait by the task, and by the
+// pull request at the head the wait is of; the row's completion names the rest (deferredFor). Where
+// the row holds that wait, the expiry ends it (withoutDeferred), wherever the task stands: the
+// engine spends the expiry's key, so no later expiry reaches the wait. It then tells the owner why
+// the round stands stuck, where it stands so (stuckRound, where an owed merge forward of the
+// conflicting head takes the notice's place, and tellStuckMergeState), and moves no task. An expiry
+// of a wait the row no longer holds, which an answer of GitHub's or a completion already ended or
+// replaced, decides nothing, and a lingering tree leaves the wait pending.
+func (st *stepping) deferredReviewExpired(t Task, pr PullRequest, at core.Time) {
+	row := rowAt(st.s.Rows, t.ID, rolePlace(t, Reviewer), Reviewer)
+	if st.s.Lingers || !taskOwnsApproval(t, pr) || !deferredFor(row, pr) {
+		return
+	}
+	row = withoutDeferred(row)
+	st.s.Rows = putRow(st.s.Rows, row)
+	if owedMergeForward(st.s, pr, Reviewing) {
+		return
+	}
 	if r := reviewRound(st.s, t, row, at); r.outcome == roundStuck {
 		st.tellStuck(t, row, r, byDeferredReviewExpired)
 	}
@@ -595,16 +612,18 @@ func (st *stepping) clearRound(ti int) int64 {
 
 func roundWaits(s State, t Task) bool {
 	pr := s.PullRequest
-	own := pr.State != "" && pr.Task == t.ID
+	own := pr.State != "" && taskOwnsApproval(t, pr)
 	if !own && len(s.Linked) == 0 {
 		return false
 	}
 	row := rowAt(s.Rows, t.ID, rolePlace(t, Reviewer), Reviewer)
-	if own &&
-		(deferredFor(row, pr) || completionDecided(row, row.Decision) && roundWaitsOnMergeState(row.Decision, pr, true)) {
-		return reviewRerunDecisionCurrent(s, t, row)
+	if !roundStands(t) || !reviewRerunDecisionCurrent(s, t, row) {
+		return false
 	}
-	if len(s.Linked) == 0 || !worksLinks(t) || !reviewRerunDecisionCurrent(s, t, row) {
+	if own && (deferredFor(row, pr) || completionDecided(row, row.Decision) && roundWaitsOnMergeState(row.Decision, pr, true)) {
+		return true
+	}
+	if len(s.Linked) == 0 || !worksLinks(t) {
 		return false
 	}
 	entry, _ := entryRun(s.Runs, t.ID, row.Place, row.Role)
@@ -615,6 +634,47 @@ func roundWaits(s State, t Task) bool {
 		}
 	}
 	return false
+}
+
+// RoundWaitsOnMergeState reports whether the next merge-state answer is needed to settle the approval.
+func RoundWaitsOnMergeState(s State, task string, pr PullRequestKey) bool {
+	return roundAsks(s, task, pr, true)
+}
+
+// RoundReadOwed also covers a CI settlement that makes the stored state sufficient, because only
+// the merge-state event can move the round.
+func RoundReadOwed(s State, task string, pr PullRequestKey) bool {
+	return roundAsks(s, task, pr, false)
+}
+
+func roundAsks(s State, task string, key PullRequestKey, waitsOnly bool) bool {
+	ti, ok := taskIndex(s.Tasks, task)
+	if !ok || !roundStands(s.Tasks[ti]) {
+		return false
+	}
+	t := s.Tasks[ti]
+	row := rowAt(s.Rows, t.ID, rolePlace(t, Reviewer), Reviewer)
+	if !reviewRerunDecisionCurrent(s, t, row) {
+		return false
+	}
+	pr := &s.PullRequest
+	own := taskOwnsApproval(t, *pr) && s.OwnsPullRequest(PullRequest{Repo: key.Repo, Number: key.Number})
+	d := row.Decision
+	if own {
+		if !completionDecided(row, d) {
+			return false
+		}
+	} else {
+		li, ok := linkedIndex(s.Linked, key.Repo, key.Number)
+		if !ok || !worksLinks(t) || !linkedInRound(&s.Linked[li]) {
+			return false
+		}
+		pr = &s.Linked[li]
+		entry, _ := entryRun(s.Runs, t.ID, row.Place, row.Role)
+		d = linkedRoundDecision(row, entry, pr)
+	}
+	return pr.State == PullRequestOpen && d.State == DecisionApproved && approvalStands(*pr, own, d.Head) &&
+		!conflictRound(*pr) && (!waitsOnly || roundWaitsOnMergeState(d, *pr, own))
 }
 
 // approveAttestation records what the approval attests of the work the round's step reads, and says

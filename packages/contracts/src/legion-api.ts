@@ -534,9 +534,10 @@ const legionSetPullRequestView = legionPullRequestView.extend({
 });
 
 /** `api.MergeWaitView` — what an issue's review round waits on from GitHub (contract 133). It is
- * present only while the round waits on GitHub's merge state for the pull request's head
- * (`classify.RoundWaitsOnMergeState`): a reviewer's approval stands on the head the pull request
- * is at, and the merge state the record holds for that head is not one the issue may advance on.
+ * present only while the round waits on GitHub's merge state for the pull request's head, as the
+ * daemon's workflow core judges it (its `RoundWaitsOnMergeState`): a reviewer's approval stands
+ * on the head the pull request is at, or a forward merge carried it there, and the merge state the
+ * record holds for that head is not one the issue may advance on.
  * It stands for the round waiting for a first answer and for the stuck round alike — both wait on
  * GitHub's next answer about the same head — and `toldHead` with `toldState` say what the architect
  * and the reviewer were last told of for it. The merge state alone rides on `pullRequest`, but

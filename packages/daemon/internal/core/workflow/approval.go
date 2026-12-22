@@ -107,8 +107,10 @@ func (st *stepping) rerunStart(view Task, step LineStep, claim, reason string) {
 }
 
 // Only the rerun's start uses the stale step's place. The task stays at the merge
-// and no longer reserves the agent of the previous rerun.
-func (st *stepping) oweRerun(ti int, why string) {
+// and no longer reserves the agent of the previous rerun. The start is told why the reruns are
+// owed as the task holds it (Task.RerunWhy), never the reason of whichever pull request the state
+// loaded, which can be another task's or a replacement's that never reset.
+func (st *stepping) oweRerun(ti int) {
 	t := st.s.Tasks[ti]
 	if len(t.Reruns) == 0 {
 		return
@@ -122,7 +124,7 @@ func (st *stepping) oweRerun(ti int, why string) {
 	tasks := slices.Clone(st.s.Tasks)
 	view := t
 	view.At = place
-	st.rerunStart(view, step, claimOf(st.s, t, place), rerunWords(t, why))
+	st.rerunStart(view, step, claimOf(st.s, t, place), rerunWords(t, t.RerunWhy))
 	st.s.Tasks = tasks
 }
 
@@ -149,6 +151,13 @@ func holdWhy(pr PullRequest, t Task) string {
 	return fmt.Sprintf("the approval reads yes at head %s", pr.Head)
 }
 
+// A replacement cannot use the merge's approval until resetForReplacement binds it.
+func taskOwnsApproval(t Task, pr PullRequest) bool {
+	step, _ := stepAt(t, t.At)
+	return pr.Task == t.ID && (step.Phase != Merging || t.MergePull == 0 ||
+		pr.Number == t.MergePull && pr.Repo == t.PullRepo)
+}
+
 func (st *stepping) tellMerger(ti int) {
 	st.checkMergerApproval(ti)
 	st.tellMergerApproval(ti)
@@ -166,12 +175,14 @@ func (st *stepping) checkMergerApproval(ti int) bool {
 func (st *stepping) tellMergerApproval(ti int) {
 	t := st.s.Tasks[ti]
 	pr := st.s.PullRequest
-	if standing(t) != Merging || pr.State != PullRequestOpen || pr.Task != t.ID {
+	if standing(t) != Merging || pr.State != PullRequestOpen || !taskOwnsApproval(t, pr) {
 		return
 	}
 	needsReview := rolePlace(t, Reviewer) != 0
 	// A pre-upgrade task already at this head has no saved approval. A fact
 	// that leaves no rerun owed must not give its merger a hold it cannot lift.
+	// A replacement pull request at the merge is no such case: its reset
+	// (resetForReplacement) records why before any merger is told.
 	if needsReview && !pr.Approval.Yes && pr.ResetWhy == "" && len(t.Reruns) == 0 {
 		return
 	}
@@ -212,7 +223,7 @@ func (st *stepping) tellMergerApproval(ti int) {
 func (st *stepping) prepareDeferredApprovalRerun(ti int, t Task) Task {
 	pr := st.s.PullRequest
 	if t.State != TaskRunning || standing(t) != Merging || len(t.Reruns) != 0 ||
-		pr.Task != t.ID || pr.Approval.Yes || pr.ResetWhy != missingPriorApproval ||
+		!taskOwnsApproval(t, pr) || pr.Approval.Yes || pr.ResetWhy != missingPriorApproval ||
 		(pr.State != PullRequestOpen && pr.State != PullRequestMerged) {
 		return t
 	}
@@ -224,7 +235,7 @@ func (st *stepping) prepareDeferredApprovalRerun(ti int, t Task) Task {
 		st.markApprovalRerunUnavailable()
 		return t
 	}
-	t.Reruns = []int64{place}
+	t.Reruns, t.RerunWhy = []int64{place}, missingPriorApproval
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
 	return t
 }
@@ -237,7 +248,7 @@ func (st *stepping) afterEntry(t Task, step LineStep) {
 	ti, _ := taskIndex(st.s.Tasks, t.ID)
 	hasReruns := len(t.Reruns) > 0
 	if hasReruns {
-		st.oweRerun(ti, st.s.PullRequest.ResetWhy)
+		st.oweRerun(ti)
 	}
 	if st.checkMergerApproval(ti) || hasReruns || st.s.PullRequest.ResetWhy == approvalRerunUnavailable {
 		st.tellMergerApproval(ti)
@@ -246,9 +257,13 @@ func (st *stepping) afterEntry(t Task, step LineStep) {
 
 // Returning from the merge runs the steps again in line, so their in-place starts no longer apply.
 func (st *stepping) clearReruns(ti int) {
-	t := st.s.Tasks[ti]
-	t.Reruns = nil
-	st.s.Tasks = putTask(st.s.Tasks, ti, t)
+	st.s.Tasks = putTask(st.s.Tasks, ti, withoutReruns(st.s.Tasks[ti]))
+}
+
+// withoutReruns is t holding no reruns, and so no reason for them (Task.RerunWhy).
+func withoutReruns(t Task) Task {
+	t.Reruns, t.RerunWhy = nil, ""
+	return t
 }
 
 // The next stale step can use the agent the previous rerun released. If the pull request
@@ -260,7 +275,7 @@ func (st *stepping) rerunPassed(ti int, place int64, worked StepRecord) {
 	}
 	t.Reruns = slices.Clone(t.Reruns[1:])
 	if len(t.Reruns) == 0 {
-		t.Reruns = nil
+		t = withoutReruns(t)
 	}
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
 	st.forgetRunningAgent(t.ID)
@@ -270,7 +285,7 @@ func (st *stepping) rerunPassed(ti int, place int64, worked StepRecord) {
 		st.takeMerge(t, step, claimOf(st.s, t, t.At), Notice{})
 		return
 	}
-	st.oweRerun(ti, st.s.PullRequest.ResetWhy)
+	st.oweRerun(ti)
 	st.tellMerger(ti)
 }
 
@@ -294,20 +309,97 @@ func resetBy(e ownEvent) (why string, testing bool, ok bool) {
 	return "", false, false
 }
 
-// Keep a delivered start only if it can report on the head that still stands.
-// Read whether it was delivered before withdrawing any owed or held start; otherwise
-// the earlier run could be mistaken for the replacement.
+// rerunAgain binds the task at ti to its own pull request at its merge where it is bound to none
+// (bindMergePull), joins stale to its reruns, owed for why (bindReruns), and tells the merger.
 func (st *stepping) rerunAgain(ti int, why string, stale []int64, newCommit bool) {
+	st.bindMergePull(ti)
+	st.bindReruns(ti, why, stale, newCommit)
+	st.tellMerger(ti)
+}
+
+// bindReruns joins stale to the reruns of the task at ti, in line order, owed for why
+// (Task.RerunWhy). Keep a delivered start only if it can report on the head that still stands. Read
+// whether it was delivered before withdrawing any owed or held start; otherwise the earlier run could
+// be mistaken for the replacement.
+func (st *stepping) bindReruns(ti int, why string, stale []int64, newCommit bool) {
 	before := st.s.Tasks[ti]
 	joined := joinReruns(before, stale)
 	delivered := len(joined) > 0 && slices.Contains(before.Reruns, joined[0]) && rerunDelivered(st.s, before, joined[0])
 	st.supersedeReruns(before)
-	t := before
-	t.Reruns = joined
+	t := withoutReruns(before)
+	if len(joined) > 0 {
+		t.Reruns, t.RerunWhy = joined, why
+	}
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
 	if newCommit || !delivered {
-		st.oweRerun(ti, why)
+		st.oweRerun(ti)
 	}
+}
+
+// bindMergePull binds the task at ti, standing at its merge and bound to no pull request, to its own
+// open one (Task.MergePull): the pull request whose approval its merge reads from then on.
+func (st *stepping) bindMergePull(ti int) {
+	t := st.s.Tasks[ti]
+	if t.MergePull != 0 || t.PullNumber == 0 || t.PullState != PullRequestOpen || standing(t) != Merging {
+		return
+	}
+	st.s.Tasks = putTask(st.s.Tasks, ti, boundToOwn(t))
+}
+
+// boundToOwn is t with its merge bound to its own pull request, whose head the bound row's is then.
+func boundToOwn(t Task) Task {
+	t.MergePull, t.MergePullHead = t.PullNumber, t.PullHead
+	return t
+}
+
+// ReplacedAtMerge says whether t stands at its merge bound to a pull request (Task.MergePull) while
+// its own pull request (Task.PullNumber) is another one that stands open or merged to main: a
+// replacement opened on the task's branch, which no binding chose. The record gives the task the
+// bound pull request as its own while that one stands open or merged as the issue's own (record's
+// mergeStandsOn), so another one is its own only once the bound one closed unmerged, merged into
+// another issue's branch or its row is gone, and the core alone decides to bind the merge to it
+// (resetForReplacement). A task bound to none, as one that stood at its merge before the upgrade, has
+// no replacement. The loader reads it to load the replacement's row for a settle (workflowcore's
+// settleSubject); every other read of the task at its merge loads it already (workflowcore's
+// pullRequestRow, record's boundMergeRun).
+func ReplacedAtMerge(t Task) bool {
+	return standing(t) == Merging && t.MergePull != 0 && t.PullNumber != 0 && t.PullNumber != t.MergePull &&
+		(t.PullState == PullRequestOpen || onMainByOwnPullRequest(t))
+}
+
+// resetForReplacement is the one rule for a replacement pull request at the task's merge
+// (ReplacedAtMerge), which the settle (oweCarriedReruns) and each pull request event of the task
+// (pullRequestStep) apply: the replacement is a reset of its own. It inherits neither the approval
+// nor the reruns of the pull request it replaced, and holds no approval of its own, so its approval
+// reads no, told why (replacedWhy), the merger is told to hold while it stands open, and the task is
+// bound to it. What it owes in place is joined with the stale steps the replaced one still owed
+// (bindReruns):
+//
+//   - at the head the replaced pull request last stood at (MergePullHead), the same code, its own
+//     review round alone (stalePlaces without testing, as a dismissal leaves the code unchanged), and
+//     a delivered start of the first stays, since it reads that head;
+//   - at any other head, or where the record holds no row of the replaced one, nothing proves its head
+//     was tested, so it owes what a new commit owes (stalePlaces with testing), and the first starts
+//     again even where an earlier start of it was delivered.
+//
+// A replacement GitHub merged before any event of the task loaded it open is reset the same way:
+// its merge is taken only once the steps it owes passed (rerunPassed, takesMergeNow), as the merge
+// of a bound pull request that merges while its reruns run is. The bind, the reset and the merger's
+// word happen together, and only where the state's pull request is the task's own, the
+// replacement's row (the loader selects it, workflowcore's pullRequestRow): with another one loaded
+// nothing changes, and the rule applies again at the next settle or event.
+func (st *stepping) resetForReplacement(ti int) {
+	t := st.s.Tasks[ti]
+	pr := st.s.PullRequest
+	if !ReplacedAtMerge(t) || pr.State == "" || pr.Task != t.ID || pr.Repo != t.PullRepo || pr.Number != t.PullNumber {
+		return
+	}
+	why := replacedWhy(t)
+	newCode := t.MergePullHead == "" || t.MergePullHead != pr.Head
+	st.s.Tasks = putTask(st.s.Tasks, ti, boundToOwn(t))
+	st.s.PullRequest.Approval, st.s.PullRequest.ResetWhy = Approval{}, why
+	st.bindReruns(ti, why, stalePlaces(st.s, t, newCode), newCode)
+	st.tellMerger(ti)
 }
 
 // A later owe or a held start means the latest run is not the start that stands.
@@ -321,6 +413,18 @@ func rerunDelivered(s State, t Task, place int64) bool {
 	return ok && run.Given && !slices.ContainsFunc(s.Owed, func(o Owed) bool {
 		return o.Task == t.ID && o.Place == place && o.Role == step.Role && o.Entry >= run.Entry
 	})
+}
+
+// rerunEntryRaised says whether run, the run of the highest entry at place, is the entry of t's
+// rerun there, as rerunDelivered reads a held start and a later owe: no start of the place waits for
+// its agent, which raises no entry until the agent is free, and no owe of the place names a later
+// entry than run's, whose run is not raised yet. An owe of run's own entry is that entry's start not
+// yet told delivered; its entry is raised, so it stands here, though rerunDelivered owes it again.
+func rerunEntryRaised(s State, t Task, place int64, run Run) bool {
+	return !slices.ContainsFunc(s.AgentWaiters, func(w AgentWaiter) bool { return w.Task == t.ID && w.Place == place }) &&
+		!slices.ContainsFunc(s.Owed, func(o Owed) bool {
+			return o.Task == t.ID && o.Place == place && o.Role == run.Role && o.Entry > run.Entry
+		})
 }
 
 // Withdraw only starts that were not delivered. rerunAgain decides whether the
@@ -340,6 +444,9 @@ func (st *stepping) supersedeReruns(t Task) {
 
 // A non-forward change at the merge makes the old passes stale even if they
 // already lack an approval. A dismissal without an approval has nothing to reset.
+// Each reset that applies names its own cause: the approval's reason and the reruns it owes are
+// told why this reset happened, never an earlier reset's reason (a dismissal's where a head move
+// now makes the testing passes stale too).
 func (st *stepping) resetOn(ti int, e ownEvent) {
 	why, testing, ok := resetBy(e)
 	if !ok {
@@ -348,14 +455,13 @@ func (st *stepping) resetOn(ti int, e ownEvent) {
 	t := st.s.Tasks[ti]
 	atMerge := standing(t) == Merging
 	if st.s.PullRequest.Approval.Yes {
-		st.s.PullRequest.Approval, st.s.PullRequest.ResetWhy = Approval{}, why
+		st.s.PullRequest.Approval = Approval{}
 	} else if !testing || !atMerge {
 		return
-	} else if st.s.PullRequest.ResetWhy == "" {
-		st.s.PullRequest.ResetWhy = why
 	}
+	st.s.PullRequest.ResetWhy = why
 	if atMerge {
-		st.rerunAgain(ti, st.s.PullRequest.ResetWhy, stalePlaces(st.s, t, testing), testing)
+		st.rerunAgain(ti, why, stalePlaces(st.s, t, testing), testing)
 	}
 }
 
@@ -386,7 +492,7 @@ func completionApproves(row Row, head string) bool {
 
 func (st *stepping) discardUnbackedApproval(t Task) bool {
 	pr := &st.s.PullRequest
-	if pr.Task != t.ID || !pr.Approval.Yes || slices.ContainsFunc(st.s.Rows, func(row Row) bool {
+	if !taskOwnsApproval(t, *pr) || !pr.Approval.Yes || slices.ContainsFunc(st.s.Rows, func(row Row) bool {
 		return row.Task == t.ID && completionApproves(row, pr.Approval.Head)
 	}) {
 		return false
@@ -399,7 +505,7 @@ func (st *stepping) discardUnbackedApproval(t Task) bool {
 // Linked decisions stay scoped to the heads they read.
 func (st *stepping) changeOn(ti int, p PullRequestEvent) {
 	pr := p.PullRequest
-	if t, old := st.s.Tasks[ti], st.s.PullRequest; pr.Task == t.ID && old.Task == t.ID && st.s.OwnsPullRequest(pr) {
+	if t, old := st.s.Tasks[ti], st.s.PullRequest; taskOwnsApproval(t, pr) && old.Task == t.ID && st.s.OwnsPullRequest(pr) {
 		moved := old.Head != pr.Head
 		unbacked := (moved || standing(t) == Merging) && st.discardUnbackedApproval(t)
 		old = st.s.PullRequest
@@ -447,7 +553,7 @@ func (st *stepping) markApprovalRerunUnavailable() {
 
 func (st *stepping) carryLegacyApproval(ti int, preMergeHead string, discarded bool) {
 	t, pr := st.s.Tasks[ti], st.s.PullRequest
-	if pr.Task != t.ID || pr.State != PullRequestOpen || pr.Approval.Yes {
+	if !taskOwnsApproval(t, pr) || pr.State != PullRequestOpen || pr.Approval.Yes {
 		return
 	}
 	atMerge, merge := standing(t) == Merging, mergePlace(t)
@@ -507,7 +613,7 @@ func (st *stepping) roundAfter(ti int, by string) {
 		place := rolePlace(t, Reviewer)
 		row := rowAt(st.s.Rows, t.ID, place, Reviewer)
 		pr := st.s.PullRequest
-		if by == CauseMergeState && pr.Task == t.ID && deferredFor(row, pr) &&
+		if by == CauseMergeState && taskOwnsApproval(t, pr) && deferredFor(row, pr) &&
 			(pr.Mergeability == MergeabilityMergeable ||
 				conflictRound(pr) && pr.Mergeability == MergeabilityConflicting && pr.HeadChecks == HeadChecksConcluded) {
 			st.s.Rows = putRow(st.s.Rows, withoutDeferred(row))
@@ -527,24 +633,16 @@ func (st *stepping) roundAfter(ti int, by string) {
 	st.endRound(ti)
 }
 
-// roundEvent updates the pull request facts the review round reads. GitHub reviews cannot change
-// the verdict, including while the round waits on an independent merge-state read.
 func roundEvent(s State, at core.Time, p PullRequestEvent) (State, []Effect) {
-	if p.Cause == CauseReview {
-		return s, nil
-	}
 	ti, found := taskIndex(s.Tasks, p.Task)
 	if !found {
 		return s, nil
 	}
 	t := s.Tasks[ti]
 	if p.Cause == CauseDeferredReviewExpired {
-		if !s.Lingers && roundStands(t) {
-			st := &stepping{s: s, at: at}
-			st.tellDeferredReviewExpired(t, rowAt(s.Rows, t.ID, rolePlace(t, Reviewer), Reviewer), at)
-			return st.s, st.effects
-		}
-		return s, nil
+		st := &stepping{s: s, at: at}
+		st.deferredReviewExpired(t, p.PullRequest, at)
+		return st.s, st.effects
 	}
 	if RoundOnly(p.Cause) && !roundStands(t) && !roundHeld(t) {
 		return s, nil
@@ -562,9 +660,23 @@ func roundEvent(s State, at core.Time, p PullRequestEvent) (State, []Effect) {
 	return st.s, st.effects
 }
 
+// A replacement must reset before a pull request observation can use its approval or reruns.
 func pullRequestStep(s State, at core.Time, p PullRequestEvent) (State, []Effect) {
-	if p.Cause == "" {
-		return pullRequestEvent(s, at, p)
+	if p.Cause == CauseReview {
+		return s, nil
 	}
-	return roundEvent(s, at, p)
+	st := &stepping{s: s, at: at}
+	if ti, found := taskIndex(s.Tasks, p.Task); found {
+		st.resetForReplacement(ti)
+	}
+	var effects []Effect
+	if p.Cause == "" {
+		s, effects = pullRequestEvent(st.s, at, p)
+	} else {
+		s, effects = roundEvent(st.s, at, p)
+	}
+	if len(st.effects) == 0 {
+		return s, effects
+	}
+	return s, append(st.effects, effects...)
 }

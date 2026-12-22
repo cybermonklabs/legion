@@ -1500,11 +1500,11 @@ func (PullRequestChecks) namedIssue() (string, bool) { return "", false }
 // once it has. MergeState is
 // GitHub's own merge state for the head from the same answer's `mergeable_state`, and it is what
 // an approval standing on the head waits for; what each state comes to for the round is
-// classify.MergeOutcomeOf, the one place the rule is written. It tells a head GitHub holds on a
+// the workflow core's mergeOutcomeOf, the one place the rule is written. It tells a head GitHub holds on a
 // check that is still running, a review, or a rule about the reader from one GitHub would merge
 // now, which Mergeable cannot.
 //
-// ReviewsRequested and HeadChecks are the rest of the answer MergeOutcomeOf reads for a `blocked`
+// ReviewsRequested and HeadChecks are the rest of the answer mergeOutcomeOf reads for a `blocked`
 // head, written beside MergeState (record.PullRequest.ReviewsRequested and HeadChecks): how many
 // review requests GitHub holds open, people, Apps and teams alike, and whether a check or a
 // commit status of the head was still running. A REST read counts `requested_reviewers` and
@@ -1577,8 +1577,8 @@ type PullRequestMergeStateUnread struct {
 
 func (PullRequestMergeStateUnread) namedIssue() (string, bool) { return "", false }
 
-// PullRequestReviewRequests asks for a fresh merge-state read: a webhook or a stored
-// review can tell us to check, but neither reports the pull request's current state.
+// PullRequestReviewRequests asks for a fresh merge-state read. A submitted or dismissed review
+// and a changed review request can both clear a wait, but neither reports the current count.
 type PullRequestReviewRequests struct {
 	Repo    string
 	Number  int

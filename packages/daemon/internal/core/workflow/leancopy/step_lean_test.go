@@ -383,9 +383,9 @@ type seedRun struct {
 }
 
 // seedRuns are the runs a seed draws: the generator's, and the busy retro's, the attestation wait's,
-// the settle's, the hand-off's, the held completion's and the merged gate's, each on a stream of its
-// own, and the tasks of each start given their own pull requests and on-main facts (pullDraws) on a
-// stream of its own too.
+// the settle's, the hand-off's, the held completion's, the merged gate's and the children hold's, each
+// on a stream of its own, and the tasks of each of the first six starts given their own pull requests
+// and on-main facts (pullDraws) on a stream of its own too.
 func seedRuns(seed uint64) []seedRun {
 	start, events := generateSteps(seed)
 	retroStart, retroEvents := generateBusyRetro(seed)
@@ -394,13 +394,45 @@ func seedRuns(seed uint64) []seedRun {
 	handStart, handEvents := generateAwaitAgent(seed)
 	heldStart, heldEvents := generateHeldCompletion(seed)
 	gateStart, gateEvents := generateMergedGate(seed)
+	holdStart, holdEvents := generateChildrenHold(seed)
 	runs := []seedRun{{"steps", start, events}, {"busy retro", retroStart, retroEvents},
 		{"attestation wait", waitStart, waitEvents}, {"settle", settleStart, settleEvents},
 		{"await agent", handStart, handEvents}, {"held completion", heldStart, heldEvents}}
 	for i := 1; i < len(runs); i++ {
 		runs[i].start = pullDraws(runs[i].start, rand.New(rand.NewPCG(seed, 6539+uint64(i))))
 	}
-	return append(runs, seedRun{"merged gate", gateStart, gateEvents})
+	return append(runs, seedRun{"merged gate", gateStart, gateEvents}, seedRun{"children hold", holdStart, holdEvents})
+}
+
+// generateChildrenHold draws, on a stream of its own, task a at its review (place 4) of the default
+// line, typed or not, its own pull request open at h2, and the reviewer's row holding a decision at h2:
+// a request for changes with words or with none, by a person or not, or a person's approval; and none,
+// one or two Dispatch children of the issue open. The event is the reviewer's completion. A request for
+// changes returns a to its implementing step, and an open child holds that start (awaitChildren): the
+// wait's reason names the request's words (heldCause, Go 59e7a828) and the await_children owe carries
+// them (Owe.Reason, Go 839b3874). An approval moves a on to its retro, which an open child holds.
+func generateChildrenHold(seed uint64) (workflow.State, []workflow.Event) {
+	r := rand.New(rand.NewPCG(seed, 6546))
+	pr := workflow.PullRequest{State: workflow.PullRequestOpen, Head: "h2", Repo: genRepo, Number: 42,
+		Branch: "legion/LEG-7", MergeState: workflow.MergeStateClean}
+	var d workflow.ReviewDecision
+	switch r.IntN(4) {
+	case 0, 1:
+		d = workflow.ReviewDecision{State: workflow.DecisionChangesRequested, Head: "h2",
+			Body: []string{"rename the widget", "fix the é"}[r.IntN(2)], Person: r.IntN(2) == 0}
+	case 2:
+		d = workflow.ReviewDecision{State: workflow.DecisionChangesRequested, Head: "h2", Person: r.IntN(2) == 0}
+	default:
+		d = workflow.ReviewDecision{State: workflow.DecisionApproved, Head: "h2", Person: true}
+	}
+	s := caseReviewing(d, pr, r.IntN(2) == 0)
+	switch r.IntN(3) {
+	case 1:
+		s.OpenChildren = []workflow.OpenChild{{Key: "LEG-8", Status: "todo"}}
+	case 2:
+		s.OpenChildren = []workflow.OpenChild{{Key: "LEG-8", Status: "todo"}, {Key: "LEG-9", Status: "backlog", Cycle: genTree}}
+	}
+	return s, []workflow.Event{workflow.NewReport(200, caseReviewer())}
 }
 
 // generateMergedGate draws, on a stream of its own, the one merge of Faults/MergeTakenOffMain.lean
@@ -2279,6 +2311,7 @@ var stepRules = []string{
 	"attestation evidence kept", "pass records its head", "task waits for attestation", "task done by its attestation",
 	"input returned with its failure",
 	"return carries the round's reason", "linked decisions cleared",
+	"await_children owe carries the move's reason", "a children hold of a review's request for changes names its words",
 	"review step keeps its reviewed head", "review history filed",
 	"merger receipt kept", "no run, the completion recorded in an earlier generation",
 	"pull request event moves a held completion on", "pull request event tells another head",
@@ -2397,6 +2430,15 @@ func reached(seen map[string]bool, hits map[string]int) func(workflow.State, wor
 				// returns the work to the step itself (returnPlace).
 				if f.Step.Result == workflow.ResultFailed && f.Step.ReturnedTo != 0 && f.Step.ReturnedTo == f.Step.Place {
 					seen["a fail with no step to return to runs its step again"] = true
+				}
+			case workflow.EffectAwaitChildren:
+				// Go 839b3874: the owe of a children hold carries the move's reason; Go 59e7a828: the wait
+				// a review's request for changes made names the request's words (heldCause).
+				if f.Owe.Reason != "" {
+					seen["await_children owe carries the move's reason"] = true
+					if f.Owe.MovedBack && strings.HasPrefix(after.ChildrenWait.Reason, "a review asked for changes: "+f.Owe.Reason) {
+						seen["a children hold of a review's request for changes names its words"] = true
+					}
 				}
 			}
 		}
@@ -3087,6 +3129,49 @@ func takeOwnCheck(t *testing.T, s workflow.State, effects []workflow.Effect, wan
 	}
 }
 
+// rerunAtMerge is TestTheLastRerunsPassTakesAMergeAlreadyMade's tmAtMerge (approval_reset_rerun_test.go at S3's Go
+// head 1d26d7c0): task a idle at its merge (place 6) with the tester's step at place 3 stale and its run in flight on
+// entry 2, the reviewer's row approved at h2, the approval reset by a new commit, the merger told to hold at h2;
+// change then alters it.
+func rerunAtMerge(change func(*workflow.State)) workflow.State {
+	s := caseAt(6, false)
+	s.Rows = append(s.Rows, workflow.Row{Task: "a", Place: 4, Role: workflow.Reviewer, Claim: genClaim(workflow.Reviewer),
+		Commit: "h2", Summary: "reviewed", Record: "rec-review", Version: 1, Report: caseReviewBody, Session: "s-reviewer",
+		Completed: 160, Decision: workflow.ReviewDecision{State: workflow.DecisionApproved, Head: "h2"}})
+	s.PullRequest.ResetWhy = "a new commit that is no merge of main: a change of the task's work, a rebase or a force-push"
+	s.PullRequest.MergerTold = "hold@h2"
+	s.Tasks[0].Reruns = []int64{3}
+	s.Runs = append(s.Runs, caseRun("a", 3, workflow.Tester, 2))
+	s.LastEffect = 3
+	change(&s)
+	return s
+}
+
+// rerunMergedByHand is the pull request of a merged by hand while its rerun ran.
+func rerunMergedByHand(s *workflow.State) {
+	s.PullRequest.State, s.PullRequest.Repo, s.PullRequest.Number = workflow.PullRequestMerged, "o/r", 7
+	s.Tasks[0].PullState, s.Tasks[0].PullRepo, s.Tasks[0].PullNumber = workflow.PullRequestMerged, "o/r", 7
+}
+
+// rerunTakeCheck holds Go's answer to the tester's rerun pass on rerunAtMerge: the rerun at 3 ended passed, a still
+// running, no merge taken; the merger told it may merge at h2 where toldMerger, and the reviewer's start owed at owes
+// where owes is not 0.
+func rerunTakeCheck(t *testing.T, s workflow.State, effects []workflow.Effect, toldMerger bool, owes int64) {
+	t.Helper()
+	var takes, ended, owed bool
+	for _, f := range effects {
+		takes = takes || f.Kind == workflow.EffectTakeMerge
+		ended = ended || f.Kind == workflow.EffectEndStep && f.Step.Place == 3 && f.Step.Result == workflow.ResultPassed
+		owed = owed || f.Kind == workflow.EffectOweTask && f.Owe.Role == workflow.Reviewer && f.Owe.Place == owes
+	}
+	told := s.PullRequest.MergerTold == "merge@h2"
+	if takes || !ended || told != toldMerger || owed != (owes != 0) || s.Tasks[0].State != workflow.TaskRunning {
+		t.Fatalf("took the merge %v, ended the rerun %v, told the merger it may merge %v, owed the reviewer at %d %v, "+
+			"task %s; want no take, ended, told %v, owed %v, running: %v", takes, ended, told, owes, owed, s.Tasks[0].State,
+			toldMerger, owes != 0, kinds(effects))
+	}
+}
+
 func stepCases() []stepCase {
 	back := caseRun("a", 2, workflow.Implementer, 2)
 	back.MovedBack = true
@@ -3180,6 +3265,12 @@ func stepCases() []stepCase {
 
 	testingOpen := caseAt(3, false)
 	testingOpen.OpenChildren = []workflow.OpenChild{{Key: "LEG-8", Status: "todo"}}
+	// Task a at its review, the reviewer asking for changes in words, a child of the issue open (admit's
+	// TestParentWaitsHoldsEveryPhaseStart at Go 59e7a828).
+	reviewOpen := caseReviewing(workflow.ReviewDecision{State: workflow.DecisionChangesRequested, Head: "h2",
+		Body: "rename the widget", Person: true}, workflow.PullRequest{State: workflow.PullRequestOpen, Head: "h2",
+		Repo: genRepo, Number: 42, MergeState: workflow.MergeStateClean}, false)
+	reviewOpen.OpenChildren = []workflow.OpenChild{{Key: "LEG-8", Status: "todo"}}
 	busy := caseAt(3, false)
 	busy.Tasks = append(busy.Tasks, workflow.Task{ID: "b", At: 1, State: workflow.TaskRunning,
 		Line: []workflow.LineStep{{Phase: workflow.Reviewing, Role: workflow.Reviewer, Claim: genClaim(workflow.Reviewer)}}})
@@ -3250,6 +3341,30 @@ func stepCases() []stepCase {
 				if states[0].Tasks[0].State != workflow.TaskRunning || states[0].Tasks[0].At != 4 {
 					t.Fatalf("other issue base state: %+v", states[0].Tasks[0])
 				}
+			},
+		},
+		// TestTheLastRerunsPassTakesAMergeAlreadyMade's controls (b) and (c) (approval_reset_rerun_test.go at S3's Go
+		// head 1d26d7c0; the copy's Faults/LastRerunIdles.lean control_open and control_stale): the tester's pass of
+		// its rerun, the last one with the pull request still open and the approval yes, tells the merger it may merge
+		// and takes nothing; with the reviewer's step still stale it owes that start and takes nothing. Go's rerun is
+		// S3's: these fail against a Go before 1d26d7c0 and run on the branch that pairs S3's Go with the copy.
+		{
+			name:   "last_rerun_open_tells_merger",
+			start:  rerunAtMerge(func(s *workflow.State) { s.PullRequest.Approval.Yes = true }),
+			events: []workflow.Event{workflow.NewReport(400, caseReport("tester-rerun", workflow.Tester, 2, workflow.VerdictPass, "tests pass", caseTestBody))},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				rerunTakeCheck(t, states[0], effects[0], true, 0)
+			},
+		},
+		{
+			name: "last_rerun_reviewer_stale_owes",
+			start: rerunAtMerge(func(s *workflow.State) {
+				rerunMergedByHand(s)
+				s.Tasks[0].Reruns = []int64{3, 4}
+			}),
+			events: []workflow.Event{workflow.NewReport(400, caseReport("tester-rerun", workflow.Tester, 2, workflow.VerdictPass, "tests pass", caseTestBody))},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				rerunTakeCheck(t, states[0], effects[0], false, 4)
 			},
 		},
 		{
@@ -3624,6 +3739,30 @@ func stepCases() []stepCase {
 					s.ChildrenWaitedAt != 200 || effects[0][1].Notice.Kind != workflow.NoticeAwaitingChildren || !s.Runs[0].BeforeWait {
 					t.Fatalf("the fail left task a %s, the wait %+v at %d, told %q; want it awaiting children at implementing since 200, every run before the wait",
 						s.Tasks[0].State, s.ChildrenWait, s.ChildrenWaitedAt, effects[0][1].Notice.Kind)
+				}
+			},
+		},
+		{
+			// Go 59e7a828 and 839b3874: the reviewer's request for changes returns a to its implementing
+			// step, and the open child holds that start. The wait's reason names the request's words
+			// (heldCause), and the await_children owe carries them (Owe.Reason).
+			name:   "review_changes_open_child_holds_start",
+			start:  reviewOpen,
+			events: []workflow.Event{workflow.NewReport(200, caseReviewer())},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				i := slices.IndexFunc(effects[0], func(f workflow.Effect) bool { return f.Kind == workflow.EffectAwaitChildren })
+				if i < 0 {
+					t.Fatalf("the request for changes with an open child answered %v, want an await_children", kinds(effects[0]))
+				}
+				if f := effects[0][i]; f.Owe.Reason != "rename the widget" || !f.Owe.MovedBack || f.Owe.Place != 2 {
+					t.Fatalf("the await_children owes %+v, want task a at 2, moved back, with the reason %q", f.Owe,
+						"rename the widget")
+				}
+				s := states[0]
+				if want := "a review asked for changes: rename the widget, while these Dispatch children of LEG-7 were open: LEG-8 (todo)"; s.Tasks[0].State != workflow.TaskAwaitingChildren ||
+					s.ChildrenWait.Reason != want {
+					t.Fatalf("the request for changes left task a %s, the wait's reason %q; want it awaiting children, the reason %q",
+						s.Tasks[0].State, s.ChildrenWait.Reason, want)
 				}
 			},
 		},

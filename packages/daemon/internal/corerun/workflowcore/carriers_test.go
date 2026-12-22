@@ -249,7 +249,9 @@ func TestALateReviewTellsTheReviewersReport(t *testing.T) {
 // (returnLacking), carrying no report: its start reads no row. Such a task gets main's words
 // (cybermonklabs/legion#9982, workflow/attestation.go:787-808 at 22fa0ba1): the inputs not contained
 // as key=head, sorted as main sorts those strings, or that its step has no run in this generation;
-// one that names neither names the task's own head.
+// one that names neither names the task's own head. Each return of a failed input is a move back, as
+// the core owes it (returnInput enters the task moved back, core/workflow/attest.go:912-915), which
+// is how the carrier tells a return that carries no report from a forward move (reportOf).
 func TestAnOwedTaskCarriesTheMovesReason(t *testing.T) {
 	t.Parallel()
 	planned := workflow.Handoff{Word: "plan", Version: 1, Role: "planner", Session: "ses-planner", Head: "c1", Summary: "planned", Body: planBody}

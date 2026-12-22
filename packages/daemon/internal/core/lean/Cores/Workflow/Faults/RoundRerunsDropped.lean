@@ -28,11 +28,14 @@ def settleRound (st : Stepping) (ti : Nat) (row : Row) (by_ : String) («at» : 
   let r := reviewRound st.s t row «at»
   if r.outcome == .roundRejected then
     if onMain t then
-      return moveOn (tellRejection st t row r.other) ti carried ended worked
+      let told := tellRejection st t row r.other by_
+      if by_ != byCompletion then
+        return told
+      return moveOn told ti carried ended worked
     let (returns, st') := rejectedAttestation st t row
     st := st'
     if !returns then
-      return roundOpens (tellRejection st t row r.other) ti by_ worked
+      return roundOpens (tellRejection st t row r.other by_) ti by_ worked
     if reviewRerun t then
       st := clearReruns st ti
     return returnWork st ti 0 carried r.body ended worked
@@ -85,10 +88,12 @@ theorem refutes : ¬ SettleKeepsMerge settleRound := fun h => by
 
 theorem control : SettleKeepsMerge Workflow.settleRound := settleRound_keeps_merge
 
-/-- The control on the same rejection: the copy passes the rerun, task `a` stays at its merge and owes no rerun. -/
+/-- The control on the same rejection: the copy passes the rerun, the last one, and since the task's own pull request
+merged to main, that pass takes the merge already made (CoreDeletions-2's bc1627a4): task `a` verifies, owing no rerun.
+Restated from `a` staying at its merge, which the pass before bc1627a4 left. -/
 theorem control_here :
     standing ((Workflow.settleRound merged 0 row byCompletion 300 default default default).s.tasks.getD 0 default) =
-      Merging ∧
+      Verifying ∧
     ((Workflow.settleRound merged 0 row byCompletion 300 default default default).s.tasks.getD 0 default).reruns =
       [] := by
   decide +kernel

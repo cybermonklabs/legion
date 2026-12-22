@@ -548,7 +548,7 @@ elab "kp_step" : tactic => withMainContext do
 
 theorem KeepsPast.mootAgentTask {a x : Stepping} {task : String} {by_ : Core.Withdrawal} (h : KeepsPast a x) :
     KeepsPast a (mootAgentTask x task by_) := by
-  ok_unfold [Workflow.mootAgentTask]
+  ok_unfold [Workflow.mootAgentTask, Workflow.withdrawAgentWaits]
   repeat' kp_step
 
 theorem KeepsPast.tellInputHead {a x : Stepping} {input source verdict head : String} (h : KeepsPast a x) :
@@ -621,14 +621,14 @@ theorem KeepsPast.holdRetro {a x : Stepping} {ti : Nat} {t : Task} {hold : Retro
     | exact TaskPast.notDone ht rfl (by dsimp only; decide)
     | (split <;> exact TaskPast.notDone ht rfl (by dsimp only; decide))
 
-theorem KeepsPast.awaitChildren {a x : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : KeepsPast a x) (ht : TaskPast a.s ti t) : KeepsPast a (awaitChildren x ti t mb c n) := by
+theorem KeepsPast.awaitChildren {a x : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {reason : String}
+    {n : Notice} (h : KeepsPast a x) (ht : TaskPast a.s ti t) : KeepsPast a (awaitChildren x ti t mb c reason n) := by
   ok_unfold [Workflow.awaitChildren]
   repeat' kp_step
   all_goals exact TaskPast.notDone ht rfl (by dsimp only; decide)
 
-theorem KeepsPast.holdsStart {a x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : KeepsPast a x) (ht : EnterPast a t) : KeepsPastP a (holdsStart x t mb c n) := by
+theorem KeepsPast.holdsStart {a x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
+    (h : KeepsPast a x) (ht : EnterPast a t) : KeepsPastP a (holdsStart x t mb c reason n) := by
   have hti : TaskPast a.s (taskIndex x.s.tasks t.id).1 t := by rw [h.index]; exact ht
   show KeepsPastP a _
   ok_unfold [Workflow.holdsStart]
@@ -676,18 +676,25 @@ theorem KeepsPast.afterEntry {a x : Stepping} {t : Task} {step : LineStep} (h : 
 theorem KeepsPast.clearReruns {a x : Stepping} {ti : Nat} (h : KeepsPast a x) : KeepsPast a (clearReruns x ti) :=
   KeepsPast.put (i := ti) h rfl rfl (TaskPast.congr (h.task ti) rfl rfl rfl)
 
-/-- S3 (point 2): a stale step's pass at the merge writes only the task's reruns, then the next rerun starts. -/
+/-- S3 (point 2): a stale step's pass at the merge writes only the task's reruns, then the next rerun starts, or, past
+the last rerun of a task whose own pull request merged to main, the merge already made is taken (bc1627a4). -/
 theorem KeepsPast.rerunPassed {a x : Stepping} {ti : Nat} {place : Int64} {w : StepRecord} (h : KeepsPast a x) :
     KeepsPast a (rerunPassed x ti place w) := by
-  unfold Workflow.rerunPassed
-  simp only [Id.run_pure, Id.run_bind]
+  rw [Rows.rerunPassed_eq]
   split
   · exact h
-  · have hp : KeepsPast a
-        { x with s.tasks := putTask x.s.tasks ti { x.s.tasks.getD ti default with
-          reruns := (x.s.tasks.getD ti default).reruns.drop 1 } } :=
+  · rename_i hh
+    have hp : KeepsPast a { x with s.tasks := putTask x.s.tasks ti (Rows.passedRerun x ti) } :=
       KeepsPast.put (i := ti) h rfl rfl (TaskPast.congr (h.task ti) rfl rfl rfl)
-    exact KeepsPast.tellMerger (KeepsPast.oweRerun (KeepsPast.emit hp))
+    have hE : KeepsPast a (Rows.rerunEnded x ti w) := KeepsPast.emit (KeepsPast.forgetRunningAgent hp)
+    split
+    · have hk : (taskIndex a.s.tasks (Rows.passedRerun x ti).id).1 = ti := by
+        rw [← h.index]; exact Rows.taskIndex_nodup h.nodup (Rows.rerunPassed_lt hh)
+      refine KeepsPast.takeMerge hE ?_
+      show TaskPast a.s (taskIndex a.s.tasks (Rows.passedRerun x ti).id).1 _
+      rw [hk]
+      exact TaskPast.congr (h.task ti) rfl rfl rfl
+    · exact KeepsPast.tellMerger (KeepsPast.oweRerun hE)
 
 theorem KeepsPast.roundOpens {a x : Stepping} {ti : Nat} {by_ : String} {w : StepRecord} (h : KeepsPast a x) :
     KeepsPast a (roundOpens x ti by_ w) := by
@@ -704,10 +711,6 @@ theorem KeepsPast.clearRound {a x : Stepping} {ti : Nat} (h : KeepsPast a x) : K
 /-- The end of the round obligation emits its moot and writes only the task's `round`. -/
 theorem KeepsPast.endRound {a x : Stepping} {ti : Nat} (h : KeepsPast a x) : KeepsPast a (endRound x ti) := by
   ok_unfold [Workflow.endRound]
-  repeat' kp_step
-
-theorem KeepsPast.waitOnGitHub {a x : Stepping} {ti : Nat} (h : KeepsPast a x) : KeepsPast a (waitOnGitHub x ti) := by
-  ok_unfold [Workflow.waitOnGitHub]
   repeat' kp_step
 
 theorem KeepsPast.enter {a x : Stepping} {t : Task} {movedBack : Bool} {carried : Handoff} {reason : String}
@@ -867,14 +870,20 @@ theorem KeepsPast.returnWork {a x : Stepping} {ti : Nat} {rt : Int64} {c : Hando
   have hti' : ti < (Workflow.returnAttested x ti c).2.s.tasks.length := by rw [hr.2.2.1, ← h.2.2.1]; exact hti
   ok_unfold [Workflow.returnWork]
   repeat' kp_step
-  all_goals
-    rename_i hret _
-    have he : (Workflow.returnAttested x ti c).2 = x := returnAttested_false (by simpa using hret)
-    first
-      | exact TaskPast.strict (hr.task ti) rfl rfl (by rw [he]; exact hst)
-      | (show TaskPast a.s (taskIndex a.s.tasks _).1 _
-         rw [← hr.index, Rows.taskIndex_nodup hr.nodup hti']
-         exact TaskPast.strict (hr.task ti) rfl rfl (by rw [he]; exact hst))
+  -- The return enters the task running (Go 3b377c07): a task that is not done (`TaskPast.notDone`), which `kp_step`
+  -- may already close, leaving the stepping the return starts from (`hr`).
+  all_goals first
+    | exact hr
+    | (rename_i hret _
+       have he : (Workflow.returnAttested x ti c).2 = x := returnAttested_false (by simpa using hret)
+       first
+         | exact TaskPast.strict (hr.task ti) rfl rfl (by rw [he]; exact hst)
+         | exact TaskPast.notDone (hr.task ti) rfl (by dsimp only; decide)
+         | (show TaskPast a.s (taskIndex a.s.tasks _).1 _
+            rw [← hr.index, Rows.taskIndex_nodup hr.nodup hti']
+            first
+              | exact TaskPast.strict (hr.task ti) rfl rfl (by rw [he]; exact hst)
+              | exact TaskPast.notDone (hr.task ti) rfl (by dsimp only; decide)))
 
 /-- The end of a hold as a refusal (`endHold`): the task, its wait cleared and its pass count raised, at its place and in
 its state, entered again there. -/

@@ -158,6 +158,10 @@ func (s *server) submitReview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, entry := position.servingWork(c, role)
+	if refusal := rerunEntryRefusal(position, role, entry); refusal != nil {
+		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
+		return
+	}
 	submitted := record.SubmittedReview{Issue: grant.Issue, Repo: target.Repo, Number: target.Number, Head: target.HeadSHA, Event: req.Event,
 		Claim: grant.Claim, Session: c.Session, Entry: entry, RecordedAt: s.now().UTC()}
 	submitted.Request = reviewRequestKey(submitted, req)
@@ -211,6 +215,22 @@ func (s *server) submitReview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.writeAnswer(w, r, AnswerReviewSubmit, http.StatusOK, ReviewSubmitResponse{ReviewID: review.ID, Head: submitted.Head})
+}
+
+// A claim can outlive its delivery. Require the rerun's own entry, not the previous task the
+// same claim served.
+func rerunEntryRefusal(position completionPosition, role claim.Role, entry int64) *intake.Refusal {
+	rerun := position.run.Entry.Entry
+	if !position.rerun || entry == rerun {
+		return nil
+	}
+	served := "no entry"
+	if entry != 0 {
+		served = fmt.Sprintf("entry %d", entry)
+	}
+	return &intake.Refusal{Status: http.StatusConflict, Code: "REVIEW_RERUN_ENTRY_NOT_SERVED", Message: fmt.Sprintf(
+		"the %s's step of %s runs again at its merge on entry %d, and this claim serves %s; nothing was posted or recorded. Take the task of entry %d, then submit the review again",
+		role, position.issue.Key, rerun, served, rerun)}
 }
 
 // reviewRequestRefusal is the refusal of a request whose event, body or inline findings no review

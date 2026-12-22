@@ -185,8 +185,10 @@ theorem settle_passes_rejects : ¬ SettlePassesAt broken := by
   have hfin : ∀ k, k < s0.tasks.length → ¬ SettlePasses.HeldAtRetro (s0.tasks.getD k default) := by decide +kernel
   obtain ⟨hDe, -⟩ := SettlePasses.later_effects hK rfl hB hC hD hfin
   have hDa : D.s.attests = false := (SettlePasses.later_attests hK rfl hB hC hD hfin).trans rfl
+  have hO : oweCarriedReruns D = D :=
+    Rows.oweCarriedReruns_of_none D (by rw [SettlePasses.later_tasks hK rfl hB hC hD hfin]; decide +kernel)
   have he : NewSettle 300 = eS := rfl
-  rw [Workflow.returnLacking_not_attests hDa, he, broken_at (Or.inr rfl)] at hS
+  rw [hO, Workflow.returnLacking_not_attests hDa, he, broken_at (Or.inr rfl)] at hS
   have h1 : (endsB eS).2.length = 3 := by decide +kernel
   have h2 : (runEnds s0 [] none).1.length = 1 := by decide +kernel
   have h3 : SettleKeeps.carriedJoins s0.tasks = [] := by decide +kernel

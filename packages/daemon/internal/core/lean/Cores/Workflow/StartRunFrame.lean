@@ -355,7 +355,7 @@ theorem Rf.mootAgentWait {st : Stepping} {i : Nat} {by_ : Core.Withdrawal} (h : 
 
 theorem Rf.mootAgentTask {st : Stepping} {task : String} {by_ : Core.Withdrawal} (h : Rf X G st) :
     Rf X G (mootAgentTask st task by_) := by
-  ok_unfold [Workflow.mootAgentTask]
+  ok_unfold [Workflow.mootAgentTask, Workflow.withdrawAgentWaits]
   repeat' rf_step
 
 theorem Rf.waitAgent {st : Stepping} {t : Task} {step : LineStep} {start : Owe} {since : Core.Time} (h : Rf X G st) :
@@ -404,13 +404,13 @@ theorem Rf.holdRetro {st : Stepping} {ti : Nat} {t : Task} {hold : RetroHold} {n
   ok_unfold [Workflow.holdRetro]
   repeat' rf_step
 
-theorem Rf.awaitChildren {st : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : Rf X G st) : Rf X G (awaitChildren st ti t mb c n) := by
+theorem Rf.awaitChildren {st : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {reason : String}
+    {n : Notice} (h : Rf X G st) : Rf X G (awaitChildren st ti t mb c reason n) := by
   ok_unfold [Workflow.awaitChildren]
   repeat' rf_step
 
-theorem Rf.holdsStart {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice} (h : Rf X G st) :
-    Rf X G (holdsStart st t mb c n).2 := by
+theorem Rf.holdsStart {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
+    (h : Rf X G st) : Rf X G (holdsStart st t mb c reason n).2 := by
   show RfP X G _
   ok_unfold [Workflow.holdsStart]
   repeat' rf_step
@@ -420,10 +420,11 @@ theorem Rf.tellStuckMergeState {st : Stepping} {t : Task} {row : Row} {r : Round
   ok_unfold [Workflow.tellStuckMergeState]
   repeat' rf_step
 
-theorem Rf.tellReviewerOnce {st : Stepping} {t : Task} {row : Row} {other : Nat} {kind : String}
-    {words : String → String → String} (h : Rf X G st) : Rf X G (tellReviewerOnce st t row other kind words) := by
-  ok_unfold [Workflow.tellReviewerOnce]
-  repeat' rf_step
+theorem Rf.tellReviewerOnce {st : Stepping} {t : Task} {row : Row} {other : Nat} {kind : String} {prompt : Bool}
+    {words : String → String → String} (h : Rf X G st) : Rf X G (tellReviewerOnce st t row other kind prompt words) := by
+  by_cases hp : prompt = true
+  all_goals ok_unfold [Workflow.tellReviewerOnce, hp, eq_self_iff_true]
+  all_goals repeat' rf_step
 
 theorem Rf.tellClarification {st : Stepping} {t : Task} {row : Row} {inputs : List String} (h : Rf X G st) :
     Rf X G (tellClarification st t row inputs) := by
@@ -439,12 +440,14 @@ theorem Rf.stuckRound {st : Stepping} {t : Task} {row : Row} {r : Round} {by_ : 
   ok_unfold [Workflow.stuckRound]
   repeat' rf_step
 
-theorem Rf.tellRejection {st : Stepping} {t : Task} {row : Row} {other : Nat} (h : Rf X G st) :
-    Rf X G (tellRejection st t row other) := by
+theorem Rf.tellRejection {st : Stepping} {t : Task} {row : Row} {other : Nat} {by_ : String} (h : Rf X G st) :
+    Rf X G (tellRejection st t row other by_) := by
   unfold Workflow.tellRejection
   split
   · split
-    · exact Rf.tellClarification h
+    · split
+      · exact Rf.tellClarification h
+      · exact h
     · exact Rf.tellReviewerOnce h
   · exact h
 
@@ -613,17 +616,22 @@ theorem Rf.settleRound {st : Stepping} {ti : Nat} {row : Row} {by_ : String} {at
 
 /-! ### S3's pull request event: the review, the change, and the round after them -/
 
-/-- The round's read of GitHub's merge state (`read_merge_state`), its round obligation ended first (`endRound`),
-writes no open run. -/
-theorem Rf.waitOnGitHub {st : Stepping} {ti : Nat} (h : Rf X G st) : Rf X G (waitOnGitHub st ti) := by
-  unfold Workflow.waitOnGitHub
-  dsimp only
-  split
-  · exact rf_emit (Rf.endRound h)
-  · exact Rf.endRound h
+theorem Rf.withdrawAgentWaits {st : Stepping} {which : AgentWaiter → Bool} {by_ : Core.Withdrawal} (h : Rf X G st) :
+    Rf X G (withdrawAgentWaits st which by_) := by
+  ok_unfold [Workflow.withdrawAgentWaits]
+  repeat' rf_step
 
-theorem Rf.resetApproval {st : Stepping} {ti : Nat} {why : String} {stale : List Int64} (h : Rf X G st) :
-    Rf X G (resetApproval st ti why stale) := by
+theorem Rf.supersedeReruns {st : Stepping} {t : Task} (h : Rf X G st) : Rf X G (supersedeReruns st t) := by
+  ok_unfold [Workflow.supersedeReruns]
+  repeat' rf_step
+
+theorem Rf.rerunAgain {st : Stepping} {ti : Nat} {why : String} {stale : List Int64} {newCommit : Bool}
+    (h : Rf X G st) : Rf X G (rerunAgain st ti why stale newCommit) := by
+  ok_unfold [Workflow.rerunAgain]
+  repeat' rf_step
+
+theorem Rf.resetApproval {st : Stepping} {ti : Nat} {why : String} {stale : List Int64} {newCommit : Bool}
+    (h : Rf X G st) : Rf X G (resetApproval st ti why stale newCommit) := by
   ok_unfold [Workflow.resetApproval]
   repeat' rf_step
 
@@ -729,7 +737,7 @@ theorem Reach.rf {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : R
   | clearRound _ _ ih => exact Rf.clearRound ih
   | rerunPassed _ _ _ _ ih => exact Rf.rerunPassed ih
   | clearReruns _ _ ih => exact Rf.clearReruns ih
-  | waitOnGitHub _ _ ih => exact Rf.waitOnGitHub ih
+  | endRound _ _ ih => exact Rf.endRound ih
   | lateReview _ _ _ _ _ ih => exact Rf.tellLateReview ih
   | pullRequest _ _ _ _ ih => exact Rf.tellPullRequestAtAnotherHead ih
   | ite _ _ iha ihb => exact rf_ite iha ihb
@@ -875,8 +883,8 @@ theorem awaitAgent_runsKept (s : State) (t : Core.Time) (start : Owe) : RunsKept
   · exact runsKept_of (Rf.waitAgent (Rf.forgetRunningAgent (Rf.mootOwed h0)))
 
 theorem settle_runsKept (s : State) (t : Core.Time) : RunsKept s (settle s t) :=
-  runsKept_of (Rf.returnLacking (Rf.joinCarried (Rf.releaseHeldRetro (Rf.endOverRuns
-    (Rf.settleAttestations (Rf.releaseVerifying (rf_init s t)))))))
+  runsKept_of (Rf.returnLacking (Rows.oweCarriedReruns_induct _ (Rf.joinCarried (Rf.releaseHeldRetro
+    (Rf.endOverRuns (Rf.settleAttestations (Rf.releaseVerifying (rf_init s t)))))) (fun _ _ _ hx => Rf.oweRerun hx)))
 
 theorem settleStart_runsKept (s : State) (t : Core.Time) (p : StartPlace) : RunsKept s (settleStart s t p) :=
   runsKept_of (Rf.endOverRuns (rf_init s t))

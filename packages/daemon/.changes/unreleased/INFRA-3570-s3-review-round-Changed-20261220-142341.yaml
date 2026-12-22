@@ -6,7 +6,10 @@ body: |-
     different move runs the stale steps again while the task stays at its merge. A GitHub
     review, dismissal or request for changes does not act when the task has no standing or
     held review round. A review from the app that names an earlier run cannot decide the
-    next round. An uncomputed merge-state answer is read again within the existing limit.
+    next round. An uncomputed merge-state answer is read again within the existing limit. A
+    pull request that replaces a task's closed pull request at its merge holds no approval of
+    its own: its review step runs again, with any stale steps, before its merger may merge it,
+    and each stale step is told why it runs again.
 time: 2026-12-20T14:23:41Z
 custom:
     Issue: INFRA-3570

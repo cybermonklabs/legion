@@ -92,23 +92,29 @@ def stuckMergeStateWords (pr : PullRequest) (outcome : MergeOutcome) : String :=
     held := s!" GitHub holds {pr.reviewRequests} review request(s) open on the pull request: a review it asked a person, a team or a code owner for and that is not given yet."
   return s!"the reviewer approved head {pr.head} on pull request {prName pr.repo pr.number}, and GitHub reports that head {pr.mergeState} rather than one it would merge.{held} {pr.checks}. The issue waits in reviewing until GitHub reports that head clean, unstable or has_hooks, or blocked with the head MERGEABLE, no check or status of it running, every check run it reported there concluded and no review request open"
 
-/-- `workflow.commentReviewsDecideNothing`. -/
+/-- What a stuck round's words say of the review App's reviews under `PullRequest.commentReviews`, where the reviewer's
+verdict at its completion decides its round (Go `commentReviewsDecideNothing`, `core/workflow/words_review.go:64` at
+CoreDeletions-2's 20f9ea3c). -/
 def commentReviewsDecideNothing : String :=
   "under review_on_github comment no review of the review App decides a round"
 
-/-- `workflow.verdictEnds`. -/
+/-- What ends a round stuck on another head's approval under `PullRequest.commentReviews`, where the reviewer decides by
+the verdict of its completion and not on GitHub (Go `verdictEnds`, `words_review.go:69-71` at 20f9ea3c). -/
 def verdictEnds (head : String) : String :=
   s!"only the reviewer's verdict at its completion at {head} or a REQUEST_CHANGES ends the round"
 
+/-- Go `personApprovalUnreadWords` (`words_review.go:73-83` at 20f9ea3c): under `commentReviews` the reviewer's verdict
+ends the round (`verdictEnds`). -/
 def personApprovalUnreadWords (completedAt approved : String) (pr : PullRequest) : String := Id.run do
   let mut completedAt := completedAt
   if completedAt == "" then
     completedAt := "no head"
-  let mut ends := s!"only the reviewer's own APPROVE of {pr.head} or a REQUEST_CHANGES ends the round"
-  if pr.commentReviews then
-    ends := verdictEnds pr.head
+  let ends := if pr.commentReviews then verdictEnds pr.head
+    else s!"only the reviewer's own APPROVE of {pr.head} or a REQUEST_CHANGES ends the round"
   return s!"a person approved head {approved} on pull request {prName pr.repo pr.number}, and the reviewer completed its round at {completedAt}, so it has not read the approved code: {ends}"
 
+/-- Go `undecidedWords` (`words_review.go:85-96` at 20f9ea3c): under `commentReviews` no review of the review App
+decides, so the words name the reviewer's verdict at its completion and a writer's review. -/
 def undecidedWords (d : ReviewDecision) (pr : PullRequest) : String := Id.run do
   let mut words :=
     s!"the reviewer completed its round on pull request {prName pr.repo pr.number} with no review that decides it: only an APPROVE of head {pr.head} or a REQUEST_CHANGES ends the round, from an account with write access to the repository or from the reviewer's own submit_review, which the daemon posts as the review App at the head its record holds (a review-App review the daemon did not submit for the reviewer's claim, or one it posted at a head the pull request has left, decides nothing), and a COMMENT decides nothing"
@@ -118,11 +124,12 @@ def undecidedWords (d : ReviewDecision) (pr : PullRequest) : String := Id.run do
     words := words ++ "; a review that would otherwise have decided this round was set aside - " ++ d.refused
   return words
 
-def setAsideWords (approved : String) (pr : PullRequest) : String := Id.run do
-  let mut ends := s!"only an APPROVE of {pr.head} or a REQUEST_CHANGES ends the round"
-  if pr.commentReviews then
-    ends := verdictEnds pr.head
-  return s!"the reviewer approved {approved} on pull request {prName pr.repo pr.number}, which does not approve head {pr.head}: a push since may have changed code, so {ends}"
+/-- Go `setAsideWords` (`words_review.go:98-105` at 20f9ea3c): under `commentReviews` the reviewer's verdict ends the
+round (`verdictEnds`). -/
+def setAsideWords (approved : String) (pr : PullRequest) : String :=
+  let ends := if pr.commentReviews then verdictEnds pr.head
+    else s!"only an APPROVE of {pr.head} or a REQUEST_CHANGES ends the round"
+  s!"the reviewer approved {approved} on pull request {prName pr.repo pr.number}, which does not approve head {pr.head}: a push since may have changed code, so {ends}"
 
 def stuckRoleMessageWords (reason : String) : String :=
   "The round you approved is stuck: " ++ reason ++ "."
@@ -130,11 +137,16 @@ def stuckRoleMessageWords (reason : String) : String :=
 /-! ## S3's words: what caused a notice, and what the merger and the reviewer are told -/
 
 /-- The summary of a round's notice: the fact that caused it (INFRA-3570 spec v109, R27; the engine's `by`). A
-pull-request event's own cause is its summary, but for a read of GitHub's merge state, whose words are the engine's
-`byMergeState` (`internal/workflow/review.go:1337` at 0d2156a2); these two are the round's own. -/
+pull-request event's own cause is its summary, but for a read of GitHub's merge state, a failed read of it, a change of
+the draft flag alone and a push to the branch, whose words are the engine's (`summaryOf`; `byMergeState`,
+`internal/workflow/review.go:1337` at 0d2156a2; the others Go `core/workflow/words_review.go:15-22` at CoreDeletions-2's
+1d26d7c0); the first two are the round's own. -/
 def byAnswer : String := "the reviewer's review"
 def byOtherReview : String := "a review that is not the reviewer's answer"
 def byMergeState : String := "GitHub's merge state for the head"
+def byMergeStateUnread : String := "a read of GitHub's merge state for the head that failed"
+def byDraft : String := "GitHub's draft flag of the pull request"
+def byPush : String := "a push"
 
 /-- R13 (v117) and A8: the merger may merge the head, which the approval reads yes at. -/
 def mergeMayWords (pr : PullRequest) (head : String) : String :=
@@ -509,9 +521,10 @@ def rejectedPull (s : State) (t : Task) (row : Row) (other : Nat) : String × St
 
 /-- Tells `t`'s reviewer once what `words` says of the rejected pull request and head (`rejectedPull`): the told record
 of `kind` is keyed on the issue, its generation, `t`, the entry of `t`'s reviewer run, `t`'s join attempt, the pull
-request and the head, and a second rejection with the same key tells nothing. The role message goes where
-`tellStuckMergeState`'s does: to the reviewer's claim, where the issue's key is an issue key. -/
-def tellReviewerOnce (st : Stepping) (t : Task) (row : Row) (other : Nat) (kind : String)
+request and the head, and a second rejection with the same key tells nothing. The words go to the reviewer's claim,
+where the issue's key is an issue key: as a prompt (`EffectTell`, main's engine's cap prompt) where `prompt`, else as a
+role message, where `tellStuckMergeState`'s goes. -/
+def tellReviewerOnce (st : Stepping) (t : Task) (row : Row) (other : Nat) (kind : String) (prompt : Bool)
     (words : String → String → String) : Stepping := Id.run do
   let (pull, head) := rejectedPull st.s t row other
   let (entry, _) := entryRun st.s.runs t.id (rolePlace t Reviewer) Reviewer
@@ -521,9 +534,14 @@ def tellReviewerOnce (st : Stepping) (t : Task) (row : Row) (other : Nat) (kind 
   let mut st := { st with s.told := putTold st.s.told told }
   let reviewer := reviewerClaim st.s t
   if reviewer != "" && isIssueKey st.s.issue then
-    st := (emit st { (default : Effect) with
-      kind := EffectRoleMessage
-      message := { «to» := reviewer, role := Reviewer, body := words pull head } }).2
+    if prompt then
+      st := (emit st { (default : Effect) with
+        kind := EffectTell
+        tell := { claim := reviewer, role := Reviewer, task := t.id, why := words pull head } }).2
+    else
+      st := (emit st { (default : Effect) with
+        kind := EffectRoleMessage
+        message := { «to» := reviewer, role := Reviewer, body := words pull head } }).2
   return st
 
 /-- The engine's words of the clarification it asked a reviewer for (`clarifyAttestationFailure` at 3e5132c7,
@@ -544,8 +562,8 @@ def clarificationTold (s : State) (t : Task) (row : Row) : Told :=
 
 /-- The engine's `clarifyAttestationFailure` (3e5132c7, `workflow/attestation.go:649-667`): asks `t`'s reviewer once to
 complete the review naming every failed input of the round, which reads `inputs` (`clarificationWords`). Its told record
-is `clarificationTold`, and a second rejection with the same key tells nothing. The role message goes where
-`tellReviewerOnce`'s does: to the reviewer's claim, where the issue's key is an issue key. -/
+is `clarificationTold`, and a second rejection with the same key tells nothing. The prompt goes to the reviewer's
+claim, as the engine's cap prompt did (`EffectTell`), where the issue's key is an issue key. -/
 def tellClarification (st : Stepping) (t : Task) (row : Row) (inputs : List String) : Stepping := Id.run do
   let told := clarificationTold st.s t row
   if st.s.told.contains told then
@@ -554,8 +572,8 @@ def tellClarification (st : Stepping) (t : Task) (row : Row) (inputs : List Stri
   let reviewer := reviewerClaim st.s t
   if reviewer != "" && isIssueKey st.s.issue then
     st := (emit st { (default : Effect) with
-      kind := EffectRoleMessage
-      message := { «to» := reviewer, role := Reviewer, body := clarificationWords t.id row.decision.head inputs } }).2
+      kind := EffectTell
+      tell := { claim := reviewer, role := Reviewer, task := t.id, why := clarificationWords t.id row.decision.head inputs } }).2
   return st
 
 /-- Go's `rejectedAttestation`: whether the rejection of `t`'s round returns work. LEGION's decisions of 2026-12-17
@@ -633,15 +651,21 @@ def rejectionTell (s : State) (t : Task) (row : Row) (other : Nat) : Option (Str
   return none
 
 /-- Go's `tellRejection`: a rejection of `t`'s round that returns nothing tells `t`'s reviewer once what
-`rejectionTell` says: the clarification by `tellClarification` (the engine's `clarifyAttestationFailure` at 3e5132c7,
-which its `rejectedAttestation` called where it returned no work, `workflow/attestation.go:449-455`; `settleRound`
-calls this where `rejectedAttestation` returns no work), the other kinds by `tellReviewerOnce`. -/
-def tellRejection (st : Stepping) (t : Task) (row : Row) (other : Nat) : Stepping :=
+`rejectionTell` says; `by_` names the fact that settles the round (`settleRound`'s `by_`). At the reviewer's completion
+(`byCompletion`) it tells as main's core does (2b8147d7 `core/workflow/review.go:518-552`): a role message of the
+failure on main or of the undecided linked pull request, and no clarification. At any other fact (a review, or the
+round's re-ask at a pull-request fact) it tells what main's engine told there, which S3 deletes (2b8147d7
+`workflow/attestation.go:541-575` `rejectionReturnsWork` and `757-776` `clarifyAttestationFailure`): the failure on main
+and the clarification as a prompt to the reviewer's claim (`EffectTell`, carried as a cap prompt; `tellClarification`,
+`tellReviewerOnce`), and the undecided linked pull request as the core's role message, which main's engine never told
+(Go `review.go:741-767` at ee7c1f79). -/
+def tellRejection (st : Stepping) (t : Task) (row : Row) (other : Nat) (by_ : String) : Stepping :=
   match rejectionTell st.s t row other with
   | some (kind, failed) =>
-    if kind == ToldFailureClarification then tellClarification st t row failed
+    if kind == ToldFailureClarification then
+      if by_ != byCompletion then tellClarification st t row failed else st
     else
-      tellReviewerOnce st t row other kind fun pull head =>
+      tellReviewerOnce st t row other kind (kind == ToldFailureOnMain && by_ != byCompletion) fun pull head =>
         if kind == ToldLinkedUndecided then linkedUndecidedWords pull head t.id else failureOnMainWords pull head t.id failed
   | none => st
 
@@ -674,8 +698,9 @@ no one, its round standing (`roundStands`) and not waiting on GitHub (`roundWait
 limit, the issue's owner, its architect, told at its points), closes it `answered` at the reviewer's next report, which
 clears the task's `round` (`clearRound`; `Daemon.answerRound`), and ends it at the core's round moot (`endRound`,
 `rejoinAttester`). A round that waits on GitHub asks none: it holds no obligation, and its next move is GitHub's answer,
-which it asks (`waitOnGitHub`); nor does a completion with no round standing (a rerun at the merge of a review-phase
-step of another role). `settleRound` calls it at each exit that moves no task, through `roundOpens`. -/
+which the engine asks (`askMergeState`; CoreDeletions-2's 4acf7572 deleted the core's ask); nor does a completion with
+no round standing (a rerun at the merge of a review-phase step of another role). `settleRound` calls it at each exit
+that moves no task, through `roundOpens`. -/
 def openRound (st : Stepping) (ti : Nat) (worked : StepRecord) : Stepping :=
   let t := st.s.tasks.getD ti default
   if roundDue st ti && roundStands t && !roundWaits st.s t then

@@ -85,9 +85,9 @@ theorem KeepsPast.settleRound {a x : Stepping} {ti : Nat} {row : Row} {by_ : Str
     (hst : (x.s.tasks.getD ti default).state = TaskDone →
       (a.s.tasks.getD ti default).state = TaskDone ∨ a.s.attests = true) :
     KeepsPast a (settleRound x ti row by_ at' c n w) := by
-  have hT : ∀ (y : Stepping) (o : Nat), KeepsPast a y →
-      KeepsPast a (tellRejection y (x.s.tasks.getD ti default) row o) := fun y o hy => by
-    obtain ⟨⟨told, last, hs⟩, -, -⟩ := tellRejection_shape y (x.s.tasks.getD ti default) row o
+  have hT : ∀ (y : Stepping) (o : Nat) (b : String), KeepsPast a y →
+      KeepsPast a (tellRejection y (x.s.tasks.getD ti default) row o b) := fun y o b hy => by
+    obtain ⟨⟨told, last, hs⟩, -, -⟩ := tellRejection_prompts y (x.s.tasks.getD ti default) row o b
     exact KeepsPast.same hy (by rw [hs]) (by rw [hs])
   unfold Workflow.settleRound
   dsimp only
@@ -114,9 +114,10 @@ theorem KeepsPast.settleRound {a x : Stepping} {ti : Nat} {row : Row} {by_ : Str
     rw [clearReruns_state]; exact hstR
   repeat' split
   all_goals first
-    | exact KeepsPast.rerunPassed (hT x _ h)
-    | exact KeepsPast.moveOn (hT x _ h)
-    | exact KeepsPast.roundOpens (hT R2 _ hR)
+    | exact hT x _ _ h
+    | exact KeepsPast.rerunPassed (hT x _ _ h)
+    | exact KeepsPast.moveOn (hT x _ _ h)
+    | exact KeepsPast.roundOpens (hT R2 _ _ hR)
     | exact KeepsPast.returnWork (KeepsPast.clearReruns hR) hti'' hstC
     | exact KeepsPast.returnWork hR hti' hstR
     | exact KeepsPast.rerunPassed h
@@ -128,19 +129,15 @@ theorem KeepsPast.settleRound {a x : Stepping} {ti : Nat} {row : Row} {by_ : Str
 
 set_option maxHeartbeats 1000000 in
 /-- S3: the round after a pull-request event: the row's deferral read, then the round settles where the task's round
-stands (`settleRound`), then its wait on GitHub, or at a read of GitHub's merge state the end of its obligation alone
-(`endRound`). -/
+stands (`settleRound`), then its obligation ends where the round may no longer hold one (`endRound`; CoreDeletions-2's
+4acf7572 deleted the round's own read of GitHub's merge state). -/
 theorem KeepsPast.roundAfter {a x : Stepping} {ti : Nat} {by_ : String} (h : KeepsPast a x)
     (hti : ti < x.s.tasks.length)
     (hst : (x.s.tasks.getD ti default).state = TaskDone →
       (a.s.tasks.getD ti default).state = TaskDone ∨ a.s.attests = true) :
     KeepsPast a (roundAfter x ti by_) := by
-  have hT : ∀ y : Stepping, KeepsPast a y → KeepsPast a
-      (if (by_ == CauseMergeState) = true then Workflow.endRound y ti else Workflow.waitOnGitHub y ti) := by
-    intro y hy
-    split
-    · exact KeepsPast.endRound hy
-    · exact KeepsPast.waitOnGitHub hy
+  have hT : ∀ y : Stepping, KeepsPast a y → KeepsPast a (Workflow.endRound y ti) :=
+    fun _ hy => KeepsPast.endRound hy
   unfold Workflow.roundAfter
   dsimp only [Id.run]
   split
@@ -190,12 +187,12 @@ theorem reachAt_past {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h
     obtain ⟨hk, hs⟩ := pre_past hN hp
     exact KeepsPast.returnWork (KeepsPast.clearReruns hk) (by rw [clearReruns_length, hk.2.2.1]; exact hlt)
       fun hd => Or.inl (by rw [clearReruns_state, hs] at hd; exact hd)
-  | waitOnGitHub _ ih => exact KeepsPast.waitOnGitHub ih
+  | endRound _ ih => exact KeepsPast.endRound ih
   | plain f hq hr ih => exact KeepsPast.emit ih
   | ite _ _ iha ihb =>
     split
-    · exact iha
-    · exact ihb
+    · exact iha ‹_›
+    · exact ihb ‹_›
 
 /-- A stepping that keeps the input's plan and shapes (`KeepsDone`) and holds each task done only where a task of the
 input of its id is done (`AllDoneIn`) holds it done only where the input holds it done. -/
@@ -311,8 +308,9 @@ theorem pastOut_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEve
        repeat' kp_step
        all_goals exact (C5Frames.taskIndex_found (l := s.tasks) (id := p.task) (by simp_all)).1)
 
-/-- S3: the widened `pull_request` event: the review event or the change, which make no task done (`din_reviewOn`,
-`din_changeOn`), then the round, which a passed task on main skips (`roundEvent`'s guard, LEGION 2026-12-17 22:52Z). -/
+/-- S3: the widened `pull_request` event: nothing at a fact only the round reads where no round stands or is held
+(`roundOnly`), else the review event or the change, which make no task done (`din_reviewOn`, `din_changeOn`), then the
+round, which a passed task on main skips (`roundEvent`'s guard, LEGION 2026-12-17 22:52Z). -/
 theorem pastOut_roundEvent (s : State) (t : Core.Time) (p : PullRequestEvent) (hN : (s.tasks.map (·.id)).Nodup) :
     PastOut s (roundEvent s t p) := by
   have hk0 : KeepsDone { s, effects := [], «at» := t } { s, effects := [], «at» := t } := KeepsDone.refl _ hN
@@ -323,6 +321,8 @@ theorem pastOut_roundEvent (s : State) (t : Core.Time) (p : PullRequestEvent) (h
   · rename_i hf
     have hfound : (taskIndex s.tasks p.task).2 = true := by simpa using hf
     have hti : (taskIndex s.tasks p.task).1 < s.tasks.length := (taskIndex_found_proof hfound).1
+    split
+    · exact pastOut_same hN []
     split
     · exact pastOut_pullRequestEvent _ _ _ hN
     · try dsimp only
@@ -415,9 +415,10 @@ theorem step_pastOut (s : State) (e : Event) (hN : (s.tasks.map (·.id)).Nodup) 
   by_cases h8 : (e.kind == EventSettle) = true
   · simp only [h1, h2, h3, h4, h7, h8, Bool.false_eq_true, ↓reduceIte]
     unfold settle
-    exact pastOut_keeps (KeepsPast.returnLacking (KeepsPast.joinCarried
+    exact pastOut_keeps (KeepsPast.returnLacking (Rows.oweCarriedReruns_induct _ (KeepsPast.joinCarried
       (KeepsPast.releaseHeldRetro (KeepsPast.endOverRuns (KeepsPast.settleAttestations
-        (KeepsPast.releaseVerifying (KeepsPast.refl _ hN)))))))
+        (KeepsPast.releaseVerifying (KeepsPast.refl _ hN))))))
+      (fun _ _ _ hx => KeepsPast.oweRerun hx)))
   by_cases h9 : (e.kind == EventSettleStart) = true
   · simp only [h1, h2, h3, h4, h7, h8, h9, Bool.false_eq_true, ↓reduceIte]
     unfold settleStart

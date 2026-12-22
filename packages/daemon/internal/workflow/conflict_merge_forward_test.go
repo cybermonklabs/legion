@@ -1246,6 +1246,9 @@ func TestAConflictAfterTheReviewLandsThroughTheMerger(t *testing.T) {
 	if pr.HeadSHA != forwardHead || pr.Approval == nil || !pr.Approval.Yes || pr.Approval.Head != conflictHead {
 		t.Fatalf("the pull request at %s has approval %+v, want head %s and approval at %s", pr.HeadSHA, pr.Approval, forwardHead, conflictHead)
 	}
+	if task := tasksOf(t, pool, readsAfter(5*time.Minute+30*time.Second), "LEGION-208")[plan.DefaultTask]; len(task.Reruns) != 0 || task.RerunWhy != "" {
+		t.Fatalf("the forward merge owes reruns %v for %q, want none because the reviewer's completion still stands", task.Reruns, task.RerunWhy)
+	}
 	if got := issuePhase(t, pool); got != phase.Merging {
 		t.Fatalf("after the merge landed the issue is in %s, want merging", got)
 	}
@@ -1472,12 +1475,12 @@ func TestAConflictInImplementingIsToldOnlyWhenNeeded(t *testing.T) {
 	}
 }
 
-// landsMergeForward is GitHub's synchronize of #42 from conflictHead to forwardHead: the merge
-// forward landing, three minutes after the first conflicting read.
+// A synchronize without the daemon's commit comparison is treated as new work, not a forward merge.
 func landsMergeForward(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	applyRefusingNothing(t, pool, readsAfter(3*time.Minute), intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42,
-		Branch: "legion/LEGION-208", Base: "main", HeadSHA: forwardHead, Before: conflictHead, Sender: "legion-implementer[bot]"})
+		Branch: "legion/LEGION-208", Base: "main", HeadSHA: forwardHead, Before: conflictHead, Sender: "legion-implementer[bot]",
+		Commits: &intake.HeadCommits{From: conflictHead, To: forwardHead}})
 }
 
 // askedBeforeTheMerger is a pull request settled green on lint at conflictHead whose record holds
@@ -1663,14 +1666,18 @@ func TestAConflictKeepsPhaseAndRefusesACompletionAtTheReplacedHead(t *testing.T)
 	})
 }
 
+// A late report can be saved without a decision. It cannot serve as the new review a merge owes
+// after discarding an approval that was never backed by a completion.
 func TestAConflictKeepsPhaseAndRecordsALateCompletionOfALeftPhase(t *testing.T) {
 	t.Parallel()
+	legacy := settledGreen("lint")
+	legacy.Approval = &record.Approval{Yes: true, Head: conflictHead}
 	for _, tc := range []struct {
 		at     phase.Phase
 		status string
 		pr     record.PullRequest
 	}{
-		{phase.Merging, "retro", settledGreen("lint")},
+		{phase.Merging, "retro", legacy},
 		{phase.Accepting, "needs_review", askedBeforeTheMerger(phase.Accepting)},
 	} {
 		t.Run(string(tc.at), func(t *testing.T) {
@@ -1693,10 +1700,21 @@ func TestAConflictKeepsPhaseAndRecordsALateCompletionOfALeftPhase(t *testing.T) 
 
 			report := reviewCompletionOfRun("LEGION-208", run, conflictHead, "pass")
 			result := complete(t, pool, readsAfter(4*time.Minute), "the reviewer's late completion", report)
-			mustTake(t, "the late review completion", result)
-			if row := entryRow(t, pool, claim.RoleReviewer); !row.Completed() || row.HandoffCommit != conflictHead ||
-				row.HandoffRecord != "review-1" || row.HandoffVersion != 1 || row.Decision != nil {
-				t.Fatalf("the reviewer's row = %+v, want its completion at %s naming review-1 with no new decision", row, conflictHead)
+			if tc.at == phase.Merging {
+				task := tasksOf(t, pool, readsAfter(4*time.Minute), "LEGION-208")[plan.DefaultTask]
+				wantReruns := []int64{int64(todaysPlaces()[claim.RoleReviewer])}
+				if !slices.Equal(task.Reruns, wantReruns) || task.RerunWhy != "no recorded approval names the prior head" {
+					t.Fatalf("after discarding the legacy approval, reruns = %v for %q, want %v for a missing prior approval", task.Reruns, task.RerunWhy, wantReruns)
+				}
+				if result.Refusal == nil {
+					t.Fatal("the late completion was accepted as the review owed at the new head")
+				}
+			} else {
+				mustTake(t, "the late review completion", result)
+				if row := entryRow(t, pool, claim.RoleReviewer); !row.Completed() || row.HandoffCommit != conflictHead ||
+					row.HandoffRecord != "review-1" || row.HandoffVersion != 1 || row.Decision != nil {
+					t.Fatalf("the reviewer's row = %+v, want its completion at %s naming review-1 with no new decision", row, conflictHead)
+				}
 			}
 			if pr := recordedPR(t, pool, "LEGION-208"); !reflect.DeepEqual(pr, before) {
 				t.Fatalf("the late completion changed the pull request from %+v (approval %+v) to %+v (approval %+v)", before, before.Approval, pr, pr.Approval)

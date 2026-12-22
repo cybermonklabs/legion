@@ -225,8 +225,72 @@ func techreadSequences() []sequence {
 	keptOne.ReviewedHead = "c0ffee"
 	nonHead := trCriticRow("c0ffee")
 	nonHead.Decision = ReviewDecision{State: DecisionApproved, Head: "c0ffee", Entry: 1}
+	waiting := with(trConflicting(), func(s *State) {
+		s.PullRequest.Approval = Approval{Yes: true, Head: "h2"}
+		s.PullRequest.MergeState, s.PullRequest.Checks = "dirty", "unit pending"
+		s.Rows[3] = completedReviewRow(VerdictPass, DecisionApproved)
+		s.Rows[3].Decision.Deferred = trDeferred()
+		s.Owed, s.LastEffect = nil, 3
+	})
+	expiry := func(s State) Event {
+		return NewPullRequest(300, PullRequestEvent{Task: "a", PullRequest: s.PullRequest, Cause: CauseDeferredReviewExpired})
+	}
+	ended := func(s State) State { return with(s, func(s *State) { s.Rows[3].Decision.Deferred = DeferredStuck{} }) }
+	waitEnded := ended(waiting)
+	expiredStuck := with(waitEnded, func(s *State) {
+		d := &s.Rows[3].Decision
+		d.ToldHead, d.ToldState, d.Told = "h2", "dirty", []StuckTold{{State: "dirty"}}
+		s.LastEffect = 4
+	})
+	waitElsewhere := with(waiting, func(s *State) { s.Rows[3].Decision.Deferred.Head = "h1" })
+	waitOwed := with(waiting, func(s *State) {
+		s.PullRequest.MergeForward = MergeForward{Head: "h2", Role: Implementer, Phase: Reviewing}
+	})
+	waitOffRound := with(waiting, func(s *State) { s.Tasks[0].At = 3 })
+	waitLingers := with(waiting, func(s *State) { s.Lingers = true })
+	const trDirty = "the reviewer approved head h2 on pull request acme/widgets#42, and GitHub reports that head dirty rather than one it would merge. unit pending. The issue waits in reviewing until GitHub reports that head clean, unstable or has_hooks, or blocked with the head MERGEABLE, no check or status of it running, every check run it reported there concluded and no review request open"
 
 	return []sequence{
+		{
+			name:    "the expiry of the wait the reviewer's row holds ends it and tells the owner the round is stuck, once",
+			control: "the expiry must end the matching wait itself and never tell for it twice",
+			start:   waiting,
+			steps: []step{
+				{expiry(waiting), expiredStuck, []Effect{{ID: 4, Kind: EffectNotice, Notice: Notice{To: owner, Kind: NoticeReviewStuck,
+					Task: "a", Place: 4, Summary: byDeferredReviewExpired, Why: trDirty, Topic: reviewerTopic}}}},
+				{expiry(expiredStuck), expiredStuck, nil},
+			},
+		},
+		{
+			name:    "an expiry of a wait the reviewer's row no longer holds decides nothing",
+			control: "the expiry tells the round stuck without matching the wait it names",
+			start:   waitEnded,
+			steps:   []step{{expiry(waitEnded), waitEnded, nil}},
+		},
+		{
+			name:    "an expiry of the wait at the pull request's head leaves a wait of another head and tells nobody",
+			control: "the expiry drops and tells a wait it does not name",
+			start:   waitElsewhere,
+			steps:   []step{{expiry(waitElsewhere), waitElsewhere, nil}},
+		},
+		{
+			name:    "the expiry of a wait whose conflicting head is owed a merge forward ends it and tells nobody",
+			control: "the expiry leaves the wait or sends a notice while a merge forward is owed",
+			start:   waitOwed,
+			steps:   []step{{expiry(waitOwed), ended(waitOwed), nil}},
+		},
+		{
+			name:    "the expiry of a wait whose task's round does not stand ends it and tells nobody",
+			control: "the expiry keeps a wait its spent key cannot reach again or tells a round that does not stand",
+			start:   waitOffRound,
+			steps:   []step{{expiry(waitOffRound), ended(waitOffRound), nil}},
+		},
+		{
+			name:    "the expiry of a wait while the tree lingers leaves it pending and tells nobody",
+			control: "a lingering tree's expiry ends the wait or tells",
+			start:   waitLingers,
+			steps:   []step{{expiry(waitLingers), waitLingers, nil}},
+		},
 		{
 			name:    "a report of a phase the task left, at the conflicting head, defers nothing on its row",
 			control: "the deferral is judged on a completion that is not current",

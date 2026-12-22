@@ -370,6 +370,9 @@ func TestAHeadComparisonFailureDoesNotLoseTheOriginalWebhook(t *testing.T) {
 			t.Parallel()
 			ctx := t.Context()
 			pool := migratedPool(t)
+			// The record holds #42, as it holds each pull request whose heads the daemon compares:
+			// a fact of one it does not record is kept for the path that records it (keepOrJudge),
+			// and no handler applies it.
 			recordPullRequest(t, pool, "LEGION-208", 42)
 			run := productionRun(t, pool, &lockedBuffer{}, clocktest.New(now))
 			payload := "pr-synchronized.json"
