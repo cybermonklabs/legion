@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -143,4 +144,83 @@ func TestEngineStoredEarlyTesterGatesListedWorkWithoutReplayingImplementation(t 
 		}
 		return nil
 	})
+}
+
+type replaySettleLoader struct {
+	CoreEvents
+	load func(context.Context, pgx.Tx, string, string) error
+}
+
+func (d replaySettleLoader) Settle(ctx context.Context, tx pgx.Tx, issue, key string) error {
+	return d.load(ctx, tx, issue, key)
+}
+
+func TestEngineLoadsReplayMarkedWaiterForSettle(t *testing.T) {
+	t.Parallel()
+	f := newAttestationFixture(t,
+		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
+		planTask{id: "c", steps: []string{"tester", "implementer"}, agents: []claim.Agent{"test-c", "impl-c"},
+			needs: []string{"a"}, attests: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)},
+		planTask{id: "z", steps: []string{"implementer"}, agents: []claim.Agent{"impl-z"}, needs: []string{"c"}, state: record.TaskWaiting})
+	key := f.issue.Key
+	proveTaskHead(t, f.pool, f.engine, key, "a")
+	deliverStart(t, f.pool, key, "c", claim.RoleTester)
+	mustTake(t, "C's early test", f.complete("c", claim.RoleTester, "test-c", "pass", "early-pass"))
+	deliverStart(t, f.pool, key, "c", claim.RoleImplementer)
+	mustTake(t, "C's implementation", f.complete("c", claim.RoleImplementer, "impl-c", "", "implementation"))
+	seedRecord(t, f.pool, func(tx pgx.Tx) error {
+		ctx, store := t.Context(), f.engine.store
+		if err := store.MoveTask(ctx, tx, storedTaskID(t, tx, store, key, 1, "a"), stepPlace(1), record.TaskPassed); err != nil {
+			return err
+		}
+		if err := store.SetPassedHead(ctx, tx, key, 1, "a", "head-a2"); err != nil {
+			return err
+		}
+		return store.SetJoinedHeads(ctx, tx, key, 1, "a", "head-a2", nil)
+	})
+	applyInTx(t, f.pool, f.engine, func(ctx context.Context, tx pgx.Tx) error {
+		return f.engine.coreEvents.Settle(ctx, tx, key, "settle:"+key)
+	})
+	assertWaits(t, tasksOf(t, f.pool, f.engine, key), "c", stepPlace(1), record.StepWaitJoin)
+	joinEnds(t, f.pool, f.engine, key, "c")
+	deliverStart(t, f.pool, key, "c", claim.RoleTester)
+	called := false
+	original := f.engine.coreEvents
+	f.engine.coreEvents = replaySettleLoader{CoreEvents: original, load: func(ctx context.Context, tx pgx.Tx, issue, event string) error {
+		if event != "attestation-replay:c" {
+			return original.Settle(ctx, tx, issue, event)
+		}
+		s, err := loadCoreState(ctx, tx, f.engine, issue)
+		if err != nil {
+			return err
+		}
+		for _, task := range s.Tasks {
+			if task.ID != "c" {
+				continue
+			}
+			called = true
+			if task.At != 1 || task.Wait != coreworkflow.WaitAttestation {
+				t.Errorf("loader did not retain replay wait: at %d, wait %q", task.At, task.Wait)
+			}
+			for _, input := range task.JoinedInputs {
+				if input.Key == coreworkflow.AttestationReplayKey("c") && input.Head == "2" {
+					return nil
+				}
+			}
+			t.Errorf("loader omitted replay marker: %+v", task.JoinedInputs)
+			break
+		}
+		return nil
+	}}
+	onTask(t, f.pool, f.engine, key, "c", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+		forward := Row{FromPlace: stepPlace(1), ToPlace: stepPlace(2)}
+		done, err := f.engine.settleAttestationReplay(ctx, tx, s, forward, false)
+		if err == nil && !done {
+			t.Error("the forward replay row did not request settle")
+		}
+		return err
+	})
+	if !called {
+		t.Fatal("loader did not see C in the replay settle")
+	}
 }
