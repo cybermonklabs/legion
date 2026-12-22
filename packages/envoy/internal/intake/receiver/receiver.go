@@ -16,8 +16,10 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nuid"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/verify"
@@ -224,7 +226,16 @@ func (r *Receiver) answer(w http.ResponseWriter, request *http.Request, route de
 	if route == delivery.Slack {
 		sender = ""
 	}
+	// A delivery whose signature checks writes one webhook line, of the result its answer gives
+	// it; kind, action and size are its line's, set once the signature checks.
+	signed, kind, action, size := false, "", "", 0
+	webhook := func(result eventline.WebhookResult) {
+		eventline.NewWebhook(eventline.WebhookRoute(route), kind, action, hook, result, size).Write()
+	}
 	refuse := func(reason Reason, err error) {
+		if signed {
+			webhook(eventline.WebhookRefused)
+		}
 		r.refused(w, route, sender, hook, reason, err)
 	}
 	if request.Method != http.MethodPost {
@@ -275,12 +286,14 @@ func (r *Receiver) answer(w http.ResponseWriter, request *http.Request, route de
 			return
 		}
 		sender, hook = request.Header.Get("X-GitHub-Delivery"), delivery.HookLabel(request.Header.Get("X-GitHub-Hook-ID"))
+		kind, action = request.Header.Get("X-GitHub-Event"), githubAction(body)
 	} else if !verify.Slack(r.config.SlackSecret, body, request.Header.Get("X-Slack-Request-Timestamp"), request.Header.Get("X-Slack-Signature"), r.config.Clock.Now()) {
 		refuse(BadSignature, nil)
 		return
 	} else {
 		hook = ""
 	}
+	signed, size = true, len(body)
 	event := request.Header.Get("X-GitHub-Event")
 	sum := sha256.Sum256(body)
 	digest := hex.EncodeToString(sum[:])
@@ -288,6 +301,7 @@ func (r *Receiver) answer(w http.ResponseWriter, request *http.Request, route de
 		// Validate every value without allocating maps and slices for nested objects.
 		var payload map[string]json.RawMessage
 		err := json.Unmarshal(body, &payload)
+		kind = slackKind(payload)
 		if err != nil || payload == nil {
 			identity, _ := delivery.NewIdentity(route, "", digest)
 			sender = identity.Token()
@@ -300,6 +314,7 @@ func (r *Receiver) answer(w http.ResponseWriter, request *http.Request, route de
 				refuse(StoreTimeout, ctx.Err())
 				return
 			}
+			webhook(eventline.WebhookIgnored)
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]json.RawMessage{"challenge": payload["challenge"]})
 			return
@@ -395,11 +410,12 @@ func (r *Receiver) answer(w http.ResponseWriter, request *http.Request, route de
 		}
 		return
 	}
-	outcome := "stored"
+	outcome, lineResult := "stored", eventline.WebhookStored
 	if answer.duplicate {
-		outcome = "duplicate"
+		outcome, lineResult = "duplicate", eventline.WebhookDuplicate
 	}
 	r.count(route, hook, outcome)
+	webhook(lineResult)
 	if route == delivery.GitHub {
 		r.config.Logger.Info("intake stored", "sender_id", sender, "outcome", outcome,
 			"X-GitHub-Hook-ID", request.Header.Get("X-GitHub-Hook-ID"),
@@ -419,6 +435,26 @@ func stringField(payload map[string]json.RawMessage, key string) string {
 	var value string
 	_ = json.Unmarshal(raw, &value) // The complete payload has already passed JSON validation.
 	return value
+}
+
+// githubAction is a GitHub payload's action, empty where the body is no JSON object or its action
+// no string. Its decode keeps no other field of a body of up to 25 MiB.
+func githubAction(body []byte) string {
+	var payload struct {
+		Action string `json:"action"`
+	}
+	_ = json.Unmarshal(body, &payload)
+	return payload.Action
+}
+
+// slackKind is the kind contracts.SlackKind names a Slack payload by. SlackKind reads only its
+// event's type, which this decode keeps alone, so no other object of the event is decoded.
+func slackKind(payload map[string]json.RawMessage) string {
+	var event struct {
+		Type string `json:"type"`
+	}
+	_ = json.Unmarshal(payload["event"], &event)
+	return contracts.SlackKind(map[string]any{"event": map[string]any{"type": event.Type}})
 }
 
 // refused reports whether err is the store's own refusal of a write (Store).

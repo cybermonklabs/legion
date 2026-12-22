@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/intake/receiver"
@@ -64,6 +65,13 @@ func run(parent context.Context, args, environ []string, stdout, stderr io.Write
 		logger.Error("receiver listen failed", "error", err)
 		return 1
 	}
+	// Here and not in main, so --help and a refused setting write nothing more; before open, so
+	// each JetStream answer of the start has its line.
+	replica, err := os.Hostname()
+	if err != nil {
+		logger.Warn("receiver lines name no replica: the host name is unreadable", "error", err)
+	}
+	eventline.Start(eventline.IntakeReceiver, replica)
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	boot := make(chan error, 1)

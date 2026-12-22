@@ -6,6 +6,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/cmd/intake-receiver",
     visibility = ["//visibility:private"],
     deps = [
+        "//packages/envoy/eventline",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/intake/receiver",
@@ -29,6 +30,7 @@ go_test(
         "cloudrun_test.go",
         "contract_test.go",
         "drain_test.go",
+        "event_lines_test.go",
         "settings_test.go",
     ],
     data = [":intake-receiver"],  # keep

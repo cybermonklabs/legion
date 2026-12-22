@@ -16,6 +16,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -126,6 +127,7 @@ func Check(ctx context.Context, js nats.JetStreamContext, program Program, logge
 	var refusals []error
 	for _, store := range Declared(Copies) {
 		info, err := js.StreamInfo(store.stream(), nats.Context(ctx))
+		eventline.APIError("Check", "STREAM.INFO", err)
 		if err != nil {
 			refusals = append(refusals, unread(store.Name, err))
 			continue
@@ -133,6 +135,7 @@ func Check(ctx context.Context, js nats.JetStreamContext, program Program, logge
 		differ(store.Name, store.differences(info.Config))
 		for _, declared := range store.Consumers {
 			consumer, err := js.ConsumerInfo(info.Config.Name, declared.Durable, nats.Context(ctx))
+			eventline.APIError("Check", "CONSUMER.INFO", err)
 			if err != nil {
 				refusals = append(refusals, unread(declared.Durable, err))
 				continue

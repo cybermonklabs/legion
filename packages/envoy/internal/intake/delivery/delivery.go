@@ -30,6 +30,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/intake/bodies"
 	"github.com/sjawhar/envoy/topology"
@@ -475,6 +476,7 @@ func readObject(ctx context.Context, bodies nats.ObjectStore, name string, size 
 		return nil, fmt.Errorf("intake delivery: no body store to read the object %s from", name)
 	}
 	result, err := bodies.Get(name, nats.Context(ctx))
+	eventline.APIError("readObject", "STREAM.MSG.GET", err)
 	if err != nil {
 		return nil, fmt.Errorf("intake delivery: read the object %s: %w", name, err)
 	}

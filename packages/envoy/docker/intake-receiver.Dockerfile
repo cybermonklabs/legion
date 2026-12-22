@@ -44,6 +44,7 @@ COPY packages/envoy/natscred/*.go ./natscred/
 COPY packages/envoy/natsversion/*.go ./natsversion/
 COPY packages/envoy/legiontasks/*.go ./legiontasks/
 COPY packages/envoy/topology/*.go ./topology/
+COPY packages/envoy/eventline/*.go ./eventline/
 COPY packages/envoy/internal/bus/*.go ./internal/bus/
 COPY packages/envoy/internal/metrics/*.go ./internal/metrics/
 COPY packages/envoy/internal/bodybudget/*.go ./internal/bodybudget/

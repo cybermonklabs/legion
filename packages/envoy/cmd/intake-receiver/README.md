@@ -139,6 +139,13 @@ Each run writes `intake receiver started`, `intake receiver heartbeat` every fiv
 A store-setting difference writes `intake store setting differs` at ERROR.
 A failed attempt-object cleanup writes `intake object cleanup failed`; the processor's reclaim can remove the orphan.
 
+The receiver also writes the measured event lines of `packages/envoy/eventline` to standard error, each one JSON line in Cloud Logging's form.
+Each delivery whose signature checks writes one `envoy.webhook` line with its route, event (GitHub's `X-GitHub-Event`, or the Slack kind, `mention` or `message`), action, hook, result (`stored`, `duplicate`, `refused`, or `ignored` for a `url_verification`) and body size; a delivery whose signature does not check writes none.
+No line holds a body, a header other than the event and the hook id, or a hook URL.
+A JetStream API request of the start, or of a body object's delete, whose answer carries an error code writes `envoy.jetstream_api_error` with its API family, the code and the function that handled it.
+A body object's put writes none: nats.go answers its chunk publishes and its meta read through one error, so no line could name the API answer alone.
+Every line, and a mark each minute, carries the program `intake-receiver`, the host name as its replica, the run's lifetime id and start, and its number in the run's one line sequence.
+
 ## Shutdown
 
 The program registers its signal context before boot.
