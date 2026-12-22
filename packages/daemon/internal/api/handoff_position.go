@@ -184,6 +184,25 @@ func (p completionPosition) roleEntry(role claim.Role) record.Run {
 	return record.EntryRunAt(p.entries, p.issue.Key, p.issue.Generation, role, place, placed)
 }
 
+// removedAttempt is the refusal of a completion from the claim's run where that run ended and a
+// later version of the plan removed its step: no step of its task in force holds the run's place
+// (record.StepPositionOf answers 0). The version ended the attempt and told its agent (the
+// workflow's endRemovedRuns), so a report of it names an attempt that no longer runs. It is ""
+// for every other run, an open one, one of another generation or one whose step still stands.
+func (p completionPosition) removedAttempt() string {
+	if p.issue == nil || p.plan == nil || p.run.Mark == record.RunOpen || p.run.Ref.Kind() != record.PlaceStep ||
+		p.run.Ref.Generation() != p.issue.Generation {
+		return ""
+	}
+	task := p.run.Ref.Task().String()
+	steps := p.plan.Steps[task]
+	if len(steps) == 0 || record.StepPositionOf(steps, p.run.Ref.Position()) != 0 {
+		return ""
+	}
+	return fmt.Sprintf("a later version of the plan of %s removed the %s step of task %s that this attempt ran, and ended the attempt; nothing was recorded. End this turn without completing.",
+		p.issue.Key, p.run.Role, task)
+}
+
 // stepWorker is the claim of the agent that works role's step where the task stands, in project:
 // the claim of the run whose start raised the entry role stands on there (roleEntry), where it is
 // of the issue's generation and names a claim of project (record.Run.ClaimOf), as the workflow's

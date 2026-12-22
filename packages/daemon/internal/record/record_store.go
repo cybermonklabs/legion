@@ -1105,6 +1105,9 @@ type Store interface {
 	// RenumberTask writes the position of the step task stands at, where a later version moved
 	// that step, changing nothing else of the task (Postgres.RenumberTask).
 	RenumberTask(ctx context.Context, tx pgx.Tx, task TaskID, position int) error
+	// KeepTaskBase writes the base of task's pull request at its first step's start
+	// (Postgres.KeepTaskBase).
+	KeepTaskBase(ctx context.Context, tx pgx.Tx, task TaskID, base string) error
 	// OpenRuns is every open run of each of issues, in one read: what the end of a step's run reads
 	// of the issues one fact touched (workflow's settleRuns).
 	OpenRuns(ctx context.Context, tx pgx.Tx, issues []string) ([]Run, error)

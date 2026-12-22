@@ -353,10 +353,15 @@ type PlanTask struct {
 	Place          TaskPlace
 	Counts         ReturnCounts
 	Branch         string
-	JoinConflicts  []string
-	JoinUnmerged   bool
-	JoinAttempt    int
-	HoldReason     HoldReason
+	// Base is the base the task's pull request was given at its first step's start (KeepTaskBase),
+	// "" before that start and for a task started under a release before this field, whose base
+	// BaseOf derives from its needs. A later version that changes the task's needs once it started
+	// leaves its pull request's base as it is.
+	Base          string
+	JoinConflicts []string
+	JoinUnmerged  bool
+	JoinAttempt   int
+	HoldReason    HoldReason
 	// HoldOriginUnknown says that the hold of a held or stopped task at no act came from no phase
 	// the record knows: a hold an earlier release left with no phase (issues.held_from null), which
 	// store migration 20261207052831_step_runs keeps on the task (plan_tasks.hold_origin_unknown)
@@ -708,14 +713,19 @@ func MergingTaskOf(tasks []PlanTask) (string, bool) {
 	return merging, merging != ""
 }
 
-// BaseOf returns the base of a task's pull request: the default branch for a task with no needs,
-// the task that merges and a task with no step of the type implementation, the need's branch for a
-// task with one need, and the task's join branch (JoinBranchOf) for any other. A task the plan
-// does not hold, or a need of the task it does not hold, is an error naming it.
+// BaseOf returns the base of a task's pull request: the base its first step's start kept
+// (PlanTask.Base), so a later version that changes the needs of a started task moves no pull
+// request; else the default branch for a task with no needs, the task that merges and a task with
+// no step of the type implementation, the need's branch for a task with one need, and the task's
+// join branch (JoinBranchOf) for any other. A task the plan does not hold, or a need of the task it
+// does not hold, is an error naming it.
 func (p StoredPlan) BaseOf(issue Issue, id string) (string, error) {
 	task, ok := p.TaskOf(id)
 	if !ok {
 		return "", fmt.Errorf("the base of task %s of %s: its plan holds no such task", id, issue.Key)
+	}
+	if task.Base != "" {
+		return task.Base, nil
 	}
 	var first PlanTask
 	for i, name := range task.Needs {
@@ -1520,7 +1530,7 @@ const planTaskColumns = `plan_tasks.issue, plan_tasks.generation, plan_tasks.tas
 	plan_tasks.step_wait_from, plan_tasks.start_report, plan_tasks.start_task, plan_tasks.start_moved_back, plan_tasks.start_readmission,
 	plan_tasks.start_pull_known, plan_tasks.start_pull_repo, plan_tasks.start_pull_number, plan_tasks.start_first,
 	plan_tasks.join_unmerged, plan_tasks.join_attempt, plan_tasks.passed_head, plan_tasks.joined_head, plan_tasks.joined_inputs,
-	plan_tasks.join_reported, plan_tasks.join_return_to, plan_tasks.agent_wait_effect`
+	plan_tasks.join_reported, plan_tasks.join_return_to, plan_tasks.agent_wait_effect, coalesce(plan_tasks.base, '')`
 
 // scanPlanTasks reads every row of a query of planTaskColumns and closes rows.
 func scanPlanTasks(rows pgx.Rows) ([]PlanTask, error) {
@@ -1562,7 +1572,7 @@ func (s *planTaskScan) targets() []any {
 		&task.StepWaitFrom, &task.StartReport, &task.StartTask, &task.StartMovedBack, &s.startReadmission,
 		&task.StartPull.Known, &task.StartPull.Repo, &task.StartPull.Number, &task.StartFirst,
 		&task.JoinUnmerged, &task.JoinAttempt, &task.PassedHead, &task.JoinedHead, &s.inputs,
-		&task.JoinReported, &task.JoinReturnTo, &task.AgentWaitEffect}
+		&task.JoinReported, &task.JoinReturnTo, &task.AgentWaitEffect, &task.Base}
 }
 
 func (s *planTaskScan) task() (PlanTask, error) {
@@ -1916,6 +1926,26 @@ func (s *Postgres) MoveTask(ctx context.Context, tx pgx.Tx, task TaskID, place T
 	}
 	if tag.RowsAffected() == 0 {
 		return fmt.Errorf("%s: the plan holds no such task that is in the workflow, or the task no such step", describe)
+	}
+	noteRecordWrite(ctx)
+	return nil
+}
+
+// KeepTaskBase writes base as the base of task's pull request (PlanTask.Base), at its first step's
+// start, which BaseOf reads from then on. A start again at the first step writes it again, for the
+// task's needs then. A task the plan does not hold is refused.
+func (s *Postgres) KeepTaskBase(ctx context.Context, tx pgx.Tx, task TaskID, base string) error {
+	describe := fmt.Sprintf("keep the base %s of task %s of %s at generation %d", base, task.id, task.issue, task.generation)
+	if task.zero() {
+		return fmt.Errorf("%s: %w", describe, errNoTask)
+	}
+	tag, err := tx.Exec(ctx, `update plan_tasks set base = nullif($4, '') where issue = $1 and generation = $2 and task = $3`,
+		task.issue, int64(task.generation), task.id, base)
+	if err != nil {
+		return fmt.Errorf("%s: %w", describe, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("%s: the plan holds no such task", describe)
 	}
 	noteRecordWrite(ctx)
 	return nil

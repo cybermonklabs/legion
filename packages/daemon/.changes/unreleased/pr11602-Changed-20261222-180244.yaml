@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  `register_plan` takes a later version that changes a task that started: its steps, needs, merge
+  flag or text. The attempt that runs goes on with its agent, session and role, and a changed step
+  takes effect at its next attempt, a start the engine refused among them. A version that removes the
+  step that runs ends that attempt, tells its agent once, refuses its later report
+  `409 HANDOFF_STEP_REMOVED`, and starts the task's next step. A started task keeps its pull
+  request's base when its needs change. Removing a started task, and removing the last step of a
+  running task while that step runs, are still refused. The migrations
+  `20261222043841_plan_step_places` and `20261222180244_task_base` carry their way back.
+time: 2026-12-22T18:02:44Z
+custom:
+  Issue: INFRA-3570

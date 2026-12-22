@@ -436,6 +436,12 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// generation. Such a completion, and one from a claim other than the one that works its step
 	// (stepClaim), which the core refuses HANDOFF_NOT_THE_STEPS_WORKER, moves no run: it reads
 	// nothing of GitHub and writes no handoff record (works).
+	// A report of an attempt whose step a later version removed is refused before anything is
+	// read or recorded: that version ended the attempt (removedAttempt).
+	if removed := position.removedAttempt(); removed != "" {
+		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_STEP_REMOVED", removed)
+		return
+	}
 	completing := position.roleEntry(role)
 	serving, entry, notCurrent := position.claimServes(c, role, completing.Entry.Entry)
 	at.entry = entry

@@ -28,8 +28,9 @@ import (
 // of a stopped one (startAtFirstStep). A task the plan does not hold is refused, naming it
 // (AssignTaskBranch).
 //
-// The plan it reads after the give is s's plan from then on, and s's walk takes the branch the
-// plan's row of the task names (record.PlanTask.BranchOf), so the start's text names the task's
+// The plan it reads after the give is s's plan from then on, with the base the start keeps for the
+// task's pull request (record.Store.KeepTaskBase), and s's walk takes the branch the plan's row of
+// the task names (record.PlanTask.BranchOf), so the start's text names the task's
 // working copy (standingPart) with no read of its own, and the move that follows reads the branch
 // the wait for a join is judged by.
 func (e *Engine) startTaskCopy(ctx context.Context, tx pgx.Tx, s *TaskScope) error {
@@ -47,6 +48,19 @@ func (e *Engine) startTaskCopy(ctx context.Context, tx pgx.Tx, s *TaskScope) err
 	if !ok {
 		return fmt.Errorf("start the copy of task %s of %s: its plan holds no such task", task, issue.Key)
 	}
+	// The base the task starts on is kept on its row, so a later version that changes its needs
+	// moves no pull request (record.StoredPlan.BaseOf). The plan is read without it, so its own
+	// computation is the one kept.
+	at := slices.IndexFunc(stored.Tasks, func(t record.PlanTask) bool { return t.Task == task })
+	stored.Tasks[at].Base = ""
+	base, err := stored.BaseOf(issue, task)
+	if err != nil {
+		return err
+	}
+	if err := e.store.KeepTaskBase(ctx, tx, s.taskID, base); err != nil {
+		return err
+	}
+	stored.Tasks[at].Base = base
 	s.plan, s.walk.Branch = stored, row.BranchOf(issue.Key)
 	return nil
 }

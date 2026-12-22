@@ -36,6 +36,15 @@ func (e *Engine) StartStep(ctx context.Context, tx pgx.Tx, issue record.Issue, t
 	if err != nil {
 		return false, err
 	}
+	// A later version can change the role of a step whose start the core still owes, a start the
+	// engine refused among them: that start has not run, so it is the step's next attempt and asks
+	// for the role the step names now. An owed role the task's steps no longer name takes the role
+	// of the step the task stands at.
+	if _, placed := s.walk.runPlace(role); !placed && s.walk.Stored && s.walk.Place.Kind == record.PlaceStep {
+		if step, ok := record.StepAt(s.walk.Steps, s.walk.Place); ok {
+			role = claim.Role(step.Role)
+		}
+	}
 	if why, named, lost := s.walk.lostWork(s.walk.Place, e.cfg.Deployment); lost {
 		return false, e.refuseLostStart(ctx, tx, issue, task, s, why, named, owed, obligationGeneration)
 	}
