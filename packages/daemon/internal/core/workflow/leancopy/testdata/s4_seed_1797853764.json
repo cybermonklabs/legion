@@ -677,10 +677,10 @@
           "MovedBack": false,
           "Report": {
             "Word": "",
-            "Version": 1,
-            "Role": "architect",
-            "Session": "s-architect",
-            "Head": "h2",
+            "Version": 0,
+            "Role": "",
+            "Session": "",
+            "Head": "",
             "Verdict": "",
             "Summary": "",
             "Body": ""
@@ -1721,10 +1721,10 @@
         "MovedBack": false,
         "Report": {
           "Word": "",
-          "Version": 1,
-          "Role": "architect",
-          "Session": "s-architect",
-          "Head": "h2",
+          "Version": 0,
+          "Role": "",
+          "Session": "",
+          "Head": "",
           "Verdict": "",
           "Summary": "",
           "Body": ""
