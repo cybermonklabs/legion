@@ -283,7 +283,7 @@ func (r *ownerRig) noticeOwner(key string, kind record.NoticeKind) string {
 	}
 	var owner string
 	inTx(r.t, r.pool, func(tx pgx.Tx) {
-		walk, err := record.ReadOwnerWalk(context.Background(), record.NewStore(), tx, project, about.Tree)
+		walk, err := record.ReadOwnerWalk(context.Background(), record.NewStore(), tx, project, about)
 		if err != nil {
 			r.t.Fatalf("read the owner walk of %s: %v", about.Tree, err)
 		}

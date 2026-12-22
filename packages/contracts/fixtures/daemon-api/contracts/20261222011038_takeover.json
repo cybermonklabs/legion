@@ -1,0 +1,77 @@
+{
+  "answers": [
+    {
+      "answer": "acknowledge-takeover",
+      "change": "add",
+      "noBody": false,
+      "addKeyPaths": [
+        "message",
+        "operation",
+        "state"
+      ],
+      "addValues": {
+        "state": [
+          "acknowledged",
+          "pending",
+          "refused",
+          "taken"
+        ]
+      }
+    },
+    {
+      "answer": "take-in",
+      "addKeyPaths": [
+        "kind"
+      ],
+      "addValues": {
+        "kind": [
+          "take_in",
+          "takeover"
+        ]
+      }
+    }
+  ],
+  "routes": [
+    {
+      "route": "POST /legion/v1/children/acknowledge-takeover",
+      "change": "add",
+      "addFieldPaths": [
+        "grantId",
+        "issue",
+        "operation",
+        "parent",
+        "revision",
+        "tree"
+      ]
+    }
+  ],
+  "answerRows": [
+    {
+      "id": "acknowledge-takeover",
+      "routes": [
+        "POST /legion/v1/children/acknowledge-takeover"
+      ],
+      "noBody": false
+    }
+  ],
+  "enumeratedRows": [
+    {
+      "answer": "acknowledge-takeover",
+      "keyPath": "state",
+      "values": [
+        "acknowledged",
+        "pending",
+        "refused",
+        "taken"
+      ]
+    },
+    {
+      "answer": "take-in",
+      "keyPath": "kind",
+      "values": [
+        "take_in",
+        "takeover"
+      ]
+    }
+  ]
+}

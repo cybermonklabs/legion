@@ -4,6 +4,7 @@ load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 go_library(
     name = "api",
     srcs = [
+        "acknowledge_takeover.go",
         "agentactions.go",
         "agentdoor.go",
         "answers.go",
@@ -126,6 +127,7 @@ go_library(
         "contract_20261221131837_grant-superseded.go",
         "contract_20261221135801_take-in.go",
         "contract_20261222003251_task-stop-result.go",
+        "contract_20261222011038_takeover.go",
         "contract_20261222035525_sign-off-place.go",
         "contracts.go",
         "controller.go",
@@ -300,6 +302,7 @@ go_test(
         "contract_20261220062702_plan-sinks-hold_test.go",
         "contract_20261221135801_take-in_test.go",
         "contract_20261222003251_task-stop-result_test.go",
+        "contract_20261222011038_takeover_test.go",
         "contract_comparisons_test.go",
         "contract_shapes_test.go",
         "contracts_test.go",

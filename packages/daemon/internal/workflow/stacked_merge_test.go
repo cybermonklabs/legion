@@ -59,7 +59,7 @@ func assertStackedMergeNotice(t *testing.T, pool *pgxpool.Pool, issue record.Iss
 	notice := notices[0]
 	parent, child := stackedArchitect(t, issue.Tree), stackedArchitect(t, issue.Key)
 	seedRecord(t, pool, func(tx pgx.Tx) error {
-		walk, err := record.ReadOwnerWalk(t.Context(), record.NewStore(), tx, "acme", issue.Tree)
+		walk, err := record.ReadOwnerWalk(t.Context(), record.NewStore(), tx, "acme", issue)
 		if err != nil {
 			return err
 		}

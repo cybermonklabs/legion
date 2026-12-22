@@ -137,6 +137,7 @@ function recordingDaemon(options: {
     "gateRegister",
     "waveRelease",
     "takeIn",
+    "acknowledgeTakeover",
     "phaseBackward",
     "phaseRetry",
     "signOff",
@@ -427,7 +428,7 @@ test("the legion tool exposes only the workflow operations each role owns", asyn
   const operation = "f229c725-8f51-4293-815b-2174bda25122";
   const { calls, daemon } = recordingDaemon({
     state,
-    answers: { takeIn: { operation, state: "pending" } },
+    answers: { takeIn: { operation, state: "pending", kind: "take_in" } },
   });
   const run = async (session: LegionToolSession, parameters: Record<string, unknown>) =>
     createLegionTool({
@@ -560,7 +561,7 @@ test("the legion tool exposes only the workflow operations each role owns", asyn
       task: "server",
       operation,
     })
-  ).resolves.toMatchObject({ details: { operation, state: "pending" } });
+  ).resolves.toMatchObject({ details: { operation, state: "pending", kind: "take_in" } });
   expect(calls.at(-1)).toEqual([
     "takeIn",
     {
@@ -662,6 +663,88 @@ test("the legion tool exposes only the workflow operations each role owns", asyn
   await expect(run(architect, { op: "spawn_worker", issue: "LEGION-208" })).resolves.toMatchObject({
     isError: true,
   });
+});
+
+test("the taking architect can keep the parent and sees that the work is a takeover", async () => {
+  const operation = "f229c725-8f51-4293-815b-2174bda25122";
+  const { calls, daemon } = recordingDaemon({
+    answers: { takeIn: { operation, state: "taken", kind: "takeover" } },
+  });
+  const tool = createLegionTool({
+    pi,
+    daemon,
+    controllerGrant: noControllerGrant,
+    onUpdateAnswered: () => undefined,
+    handoffReport: noHandoffReport,
+    branchHead: noBranchHead,
+    dispatch: noDispatch,
+    session: () => claimSession("architect"),
+  });
+  const input = { op: "take_in", issue: "LEGION-210", operation };
+  const parsed = (tool.parameters as z.ZodType<Record<string, unknown>>).parse(input);
+  expect(parsed).toEqual(input);
+  await expect(tool.execute("", parsed, undefined, undefined, context())).resolves.toMatchObject({
+    details: { operation, state: "taken", kind: "takeover" },
+  });
+  expect(calls.at(-1)).toEqual([
+    "takeIn",
+    { grantId: "grant-208", issue: "LEGION-210", includeChildren: false, operation },
+  ]);
+});
+
+test("the managing architect acknowledges the exact takeover terms", async () => {
+  const terms = {
+    issue: "LEGION-210",
+    tree: "LEGION-211",
+    parent: "LEGION-212",
+    revision: 0,
+    operation: "f229c725-8f51-4293-815b-2174bda25122",
+  };
+  const answer = {
+    operation: terms.operation,
+    state: "acknowledged",
+    message: "When the takeover settles, your architect claim ends and its session is forgotten.",
+  };
+  const { calls, daemon } = recordingDaemon({ answers: { acknowledgeTakeover: answer } });
+  const toolForSession = (session: LegionToolSession) =>
+    createLegionTool({
+      pi,
+      daemon,
+      controllerGrant: noControllerGrant,
+      onUpdateAnswered: () => undefined,
+      handoffReport: noHandoffReport,
+      branchHead: noBranchHead,
+      dispatch: noDispatch,
+      session: () => session,
+    });
+
+  const tool = toolForSession(claimSession("architect"));
+  const schema = tool.parameters as z.ZodType<Record<string, unknown>>;
+  const run = (tool: RegisteredTool, input: Record<string, unknown>) =>
+    tool.execute("", input, undefined, undefined, context());
+  const { parent: _parent, ...keepParent } = terms;
+  for (const requestedTerms of [terms, keepParent]) {
+    const input = { op: "acknowledge_takeover", ...requestedTerms };
+    const parsed = schema.parse(input);
+    expect(parsed).toEqual(input);
+    await expect(run(tool, parsed)).resolves.toMatchObject({ details: answer });
+    expect(calls.at(-1)).toEqual(["acknowledgeTakeover", { grantId: "grant-208", ...requestedTerms }]);
+  }
+
+  const beforeRefusals = calls.length;
+  await expect(
+    run(toolForSession(claimSession("implementer")), { op: "acknowledge_takeover", ...terms })
+  ).resolves.toMatchObject({
+    isError: true,
+    content: [{ text: "acknowledge_takeover is not available to a phase-worker session" }],
+  });
+  await expect(
+    run(tool, { op: "acknowledge_takeover", ...terms, revision: -1 })
+  ).resolves.toMatchObject({
+    isError: true,
+    content: [{ text: "acknowledge_takeover's revision must be a non-negative integer" }],
+  });
+  expect(calls).toHaveLength(beforeRefusals);
 });
 
 // The release carries why it was made: the architect's retry_or_escalate takes an optional
@@ -3931,6 +4014,7 @@ test("an architect's operation set is the tree's operations and none of the agen
       "stop_task",
       "release_children",
       "take_in",
+      "acknowledge_takeover",
       "request_backward_move",
       "retry_or_escalate",
       "escalate",

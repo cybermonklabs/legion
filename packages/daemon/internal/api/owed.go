@@ -182,7 +182,7 @@ func (s *server) claimOwed(w http.ResponseWriter, r *http.Request) {
 func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim.Token, error) {
 	var owner claim.Token
 	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		walk, err := record.ReadOwnerWalk(ctx, s.records, tx, s.project, issue.Tree)
+		walk, err := record.ReadOwnerWalk(ctx, s.records, tx, s.project, issue)
 		if err != nil {
 			return err
 		}

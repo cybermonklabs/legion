@@ -253,6 +253,9 @@ export const issueEventChangesFields = {
       session: z.string(),
       block_id: z.string(),
       tree: z.string(),
+      kind: z.enum(["take_in", "takeover"]).optional(),
+      revision: z.number().int().nonnegative().optional(),
+      issues: z.array(z.string()).optional(),
     })
     .readonly()
     .optional(),

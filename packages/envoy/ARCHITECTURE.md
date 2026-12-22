@@ -40,6 +40,9 @@ The three share one module, which pins their dependency versions, and one image;
 - A route is a file of its own, named by `internal/dispatch/routefile`: changes that add different routes share no file, and two that add one route conflict in git.
   A new route is a `/api/v2` row file; only a test hook is a new `/api/v1` file.
 
+- A Legion takeover transfers Dispatch status and move authority through a separate authority chain so a workflow can keep its parent link and running workers.
+  It locks both chains before deciding the transfer, and commits the management revisions and receipt with any parent move.
+
 - Dispatch, not the daemon, posts the `merge-window` check; its conflict questions go to `cmd/merge-window`, which has no authentication of its own, so its deployment admits Dispatch's pods alone.
 
 - Dispatch's hourly leased pass (`internal/dispatch/hnswfreeze`) freezes each HNSW heap before wraparound autovacuum is due, on one counted direct PostgreSQL connection, with `INDEX_CLEANUP OFF`, so ordinary autovacuum keeps index cleanup.

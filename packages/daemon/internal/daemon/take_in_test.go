@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -416,12 +417,6 @@ func TestTakeInRefusesLiveAndSilentArchitectsWithoutWriting(t *testing.T) {
 			holder := r.workerOf(child, claim.RoleArchitect)
 			awaitTakeInSlot(r, child)
 			awaitTakeInHolder(r, holder)
-			var before, after struct {
-				Parent  *string `json:"parent"`
-				LastSeq int64   `json:"last_seq"`
-			}
-			path := "/api/v1/issues/" + child
-			r.person(http.MethodGet, path, nil, http.StatusOK, &before)
 			holder.waitState(supervise.StateIdle)
 			held, found, err := r.st.ReadClaim(t.Context(), holder.token)
 			if err != nil || !found {
@@ -468,28 +463,28 @@ func TestTakeInRefusesLiveAndSilentArchitectsWithoutWriting(t *testing.T) {
 				return snapshot
 			}
 			lifecycleBefore := readLifecycle()
-			status, body := r.d.request(http.MethodPost, takeInPath, takeInBody(owner.grant(), root, child), false)
-			if status != http.StatusConflict || !strings.Contains(string(body), "TAKE_IN_HELD") || !strings.Contains(string(body), holder.session) {
-				t.Fatalf("take_in = %d %s, want 409 TAKE_IN_HELD naming session %s", status, body, holder.session)
+			terms := takeoverTerms{Issue: child, Tree: root, Parent: root, Operation: uuid.NewString()}
+			grant := owner.grant()
+			beforeRefusal := readTakeoverSnapshot(r, child)
+			if parent, present := beforeRefusal.shown["parent"]; !present || parent != nil || beforeRefusal.reservations != "[]" {
+				t.Fatalf("before refusal %s has parent %v (present=%t) and take-in rows %s; want a null parent and no take-in rows",
+					child, parent, present, beforeRefusal.reservations)
 			}
-			r.person(http.MethodGet, path, nil, http.StatusOK, &after)
+			status, body := terms.takeIn(r, grant)
+			requireTakeoverTerms(t, status, body, terms, holder.session)
+			beforeRefusal.unchanged(r, child)
 			claimAfter, found, err := r.st.ReadClaim(t.Context(), holder.token)
 			if err != nil || !found {
 				t.Fatalf("read %s: %v", holder.token, err)
 			}
 			issueAfter := r.d.state().Issues[child]
-			if before.Parent != nil || after.Parent != nil || before.LastSeq != after.LastSeq ||
-				issueBefore.Tree != issueAfter.Tree || issueBefore.Generation != issueAfter.Generation ||
+			if issueBefore.Tree != issueAfter.Tree || issueBefore.Generation != issueAfter.Generation ||
 				claimBefore.Session != claimAfter.Session || claimBefore.Tree != claimAfter.Tree ||
 				claimBefore.Generation != claimAfter.Generation || claimBefore.LastStartRow != claimAfter.LastStartRow {
 				t.Fatalf("refusal changed the attachment of %s, its run, or its architect's claim", child)
 			}
 			if got := readLifecycle(); got != lifecycleBefore {
 				t.Fatalf("refusal changed %s's slot or lifecycle: %+v → %+v", child, lifecycleBefore, got)
-			}
-			var reservations int
-			if err := r.st.Pool().QueryRow(t.Context(), `select count(*) from take_ins where issues @> array[$1::text]`, child).Scan(&reservations); err != nil || reservations != 0 {
-				t.Fatalf("a started architect had %d take-in reservations: %v", reservations, err)
 			}
 		})
 	}

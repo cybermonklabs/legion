@@ -8,7 +8,6 @@ package record
 import (
 	"context"
 	"fmt"
-	"maps"
 	"slices"
 
 	"github.com/jackc/pgx/v5"
@@ -120,21 +119,23 @@ func newsAgent(step RunningStep, run Run, open bool) claim.Agent {
 // token, read from its root's record as the daemon's notice routing reads it, "" where that
 // project names none. members is the tree's issues by key, none of them or every one: a caller
 // hands over the facts it read of the tree in its own transaction, whole (NewsFacts:
-// NewNewsClaims, Seed), and Member reads the tree whole on a miss. So the owner walk, which climbs
-// through a member's parents, reads every issue of the tree (owningIssue). Every reader takes a
-// member's issue from the record, through Member or, at the daemon's send, through Store.Issue,
-// which skips a key the record holds no issue of. So none mistakes such a key for an issue in no
-// phase. runs is the daemon's outbox's live view of whether an architect's claim holds its role,
-// which the outbox's start weighs the owner walk by (WithLiveView), nil for a reader that weighs
-// the claims the store records. owner is that walk, built the first time an owner is asked
-// (owningIssue), and nil until then. openRuns caches each member's open runs for this read.
+// NewNewsClaims, Seed), and Member reads the tree whole on a miss. The owner walk, which climbs
+// through a member's parents, reads its managing tree, which can include issues outside the
+// environment's member set (owningIssue). Every reader takes a member's issue from the record,
+// through Member or, at the daemon's send, through Store.Issue, which skips a key the record
+// holds no issue of. So none mistakes such a key for an issue in no phase. runs is the daemon's
+// outbox's live view of whether an architect's claim holds its role, which the outbox's start
+// weighs the owner walk by (WithLiveView), nil for a reader that weighs the claims the store
+// records. owners holds each managing tree's walk, built the first time an owner there is asked
+// for (owningIssue), and is nil until the first walk is built. openRuns caches each member's open
+// runs for this read.
 type NewsClaims struct {
 	project  string
 	root     Issue
 	members  map[string]Issue
 	openRuns map[string][]Run
 	runs     func(claim.Token) bool
-	owner    func(Issue) string
+	owners   map[string]OwnerWalk
 }
 
 // NewNewsClaims names the holders of root's tree. facts is what the caller read of the tree in its
@@ -327,29 +328,29 @@ func (c *NewsClaims) HoldsRecord(ctx context.Context, tx pgx.Tx, records Store, 
 }
 
 // owningIssue is the key of the issue whose architect owns member now: the owner walk from the
-// member itself (OwningIssue), built once for c's tree in the caller's transaction. The walk climbs
-// through the member's parents, so it reads every issue of the tree: c holds every one or none
-// (NewsClaims), and where it holds none, Member reads them, once, with the root's key. A reader in
-// a transaction weighs the architect claims the store records (ArchitectRuns); the daemon's
-// outbox's start weighs the machine's live view (runs, WithLiveView), as the outbox routes a
-// notice.
+// member itself (OwningIssue), built once for each managing tree in the caller's transaction.
+// The walk climbs through the member's parents, so it reads that tree's records and the incoming
+// issues it manages (ReadManagement), which the environment's member set alone cannot supply.
+// A reader in a transaction weighs the architect claims the store records (ArchitectRuns); the
+// daemon's outbox's start weighs the machine's live view (runs, WithLiveView), as the outbox
+// routes a notice.
 func (c *NewsClaims) owningIssue(ctx context.Context, tx pgx.Tx, records Store, member Issue) (string, error) {
-	if c.owner != nil {
-		return c.owner(member), nil
-	}
-	if _, err := c.Member(ctx, tx, records, c.root.Key); err != nil {
+	root, err := ReadManagingTree(ctx, records, tx, member)
+	if err != nil {
 		return "", err
 	}
-	tree := TreeByKey(slices.Collect(maps.Values(c.members)))
-	runs := c.runs
-	if runs == nil {
-		var err error
-		if runs, err = ArchitectRuns(ctx, records, tx, c.project, tree); err != nil {
-			return "", err
-		}
+	if walk, found := c.owners[root]; found {
+		return walk.Owner(member, false), nil
 	}
-	c.owner = func(issue Issue) string { return OwningIssue(c.project, tree, issue, false, runs) }
-	return c.owner(member), nil
+	walk, err := readOwnerWalkOfTree(ctx, records, tx, c.project, root, c.runs)
+	if err != nil {
+		return "", err
+	}
+	if c.owners == nil {
+		c.owners = make(map[string]OwnerWalk)
+	}
+	c.owners[root] = walk
+	return walk.Owner(member, false), nil
 }
 
 // WithLiveView makes c weigh the owner walk by runs, the daemon's outbox's live view of whether an

@@ -11,6 +11,8 @@ import {
   AskFollowerEventPayloadSchema,
   CheckStateChangedEventPayloadSchema,
   DocumentRetiredEventPayloadSchema,
+  IssueEventChangesSchema,
+  IssueEventPayloadSchema,
   MessageDeliverySchema,
   MessageWithdrawnEventPayloadSchema,
   ProjectCreatedEventPayloadSchema,
@@ -27,6 +29,28 @@ const collapsed = (entry: string): string =>
 
 const UNION_OPENS = "export type DispatchEvent =";
 const UNION_CLOSES = 'export type EventType = DispatchEvent["type"];';
+
+test("issue events keep both takeover receipts and receipts from before takeover", () => {
+  const original = {
+    operation: "b0b9c33b-5a5b-462e-b785-6a4225da2ee0",
+    session: "ses-architect",
+    block_id: "task",
+    tree: "ACME-1",
+  };
+  const takeover = { ...original, kind: "takeover", revision: 2, issues: ["ACME-2", "ACME-3"] };
+  expect(IssueEventChangesSchema.parse({ taken_in: takeover }).taken_in).toEqual(takeover);
+  expect(IssueEventPayloadSchema.parse({ taken_in: takeover }).taken_in).toEqual(takeover);
+  expect(IssueEventChangesSchema.parse({ taken_in: original }).taken_in).toEqual(original);
+  expect(
+    IssueEventChangesSchema.safeParse({ taken_in: { ...takeover, revision: -1 } }).success
+  ).toBe(false);
+  expect(
+    IssueEventChangesSchema.safeParse({ taken_in: { ...takeover, kind: "unknown" } }).success
+  ).toBe(false);
+  expect(
+    IssueEventChangesSchema.safeParse({ taken_in: { ...takeover, issues: "ACME-2" } }).success
+  ).toBe(false);
+});
 
 /** The Go-written event is checked against a member of the `DispatchEvent` union. */
 function dispatchEventUnion(): string {

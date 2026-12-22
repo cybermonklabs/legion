@@ -1,3 +1,4 @@
+load("//bazel:controls.bzl", "go_control_test")
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
@@ -53,6 +54,13 @@ go_library(
         "//packages/daemon/internal/workflow",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
+)
+
+go_control_test(
+    name = "control_composed_workflows_fresh_adoption",
+    driver = "//scripts:e2e/composed-workflows.sh",
+    library = ":admit",
+    patch = "//scripts:e2e/controls/composed-workflows/fresh-adoption.patch",
 )
 
 go_test(

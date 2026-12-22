@@ -400,70 +400,90 @@ func lockPatchOwners(ctx context.Context, tx pgx.Tx, key string, named ...string
 	return err
 }
 
-// Lock the current parent when this write can append its child event. A reparent, a reopen of a
-// closed issue or a restricted status write can depend on ancestors across projects.
-func lockPatchOwnersAndParent(ctx context.Context, tx pgx.Tx, key string, chainOnReopen, authorityChain, wholeChain bool, named ...string) ([]string, error) {
-	lockChain := authorityChain || wholeChain
-	checkChain := chainOnReopen || lockChain
+type patchParentLockMode uint8
+
+const (
+	lockPatchParent patchParentLockMode = iota
+	lockPatchReopenChain
+	lockPatchStatusAuthority
+	lockPatchForeignStatusAuthority
+	lockPatchMoveChains
+)
+
+type patchParentChains struct {
+	physical, authority []string
+}
+
+// Lock the physical parent for its child event. Status authority uses the authority chain,
+// and reopening a closed issue also locks the physical ancestors it could reopen.
+func lockPatchOwnersAndParent(ctx context.Context, tx pgx.Tx, key string, mode patchParentLockMode, named ...string) (patchParentChains, error) {
+	lockChain := mode == lockPatchMoveChains
+	checkChain := mode != lockPatchParent
+	read := parentKeyRead
+	switch mode {
+	case lockPatchReopenChain:
+		read = lockChainRead
+	case lockPatchStatusAuthority:
+		read = authorityLockChainRead
+	case lockPatchForeignStatusAuthority:
+		read = foreignAuthorityLockChainRead
+	case lockPatchMoveChains:
+		read = reparentLockChainRead
+	}
 	rows := make([]string, 0, len(named)+2)
 	for range parentLockAttempts {
 		var (
 			parent, lockedParent *string
 			closed, lockedClosed bool
-			chain, lockedChain   []string
+			chains, lockedChains patchParentChains
 			err                  error
 		)
-		read := lockChainRead
-		switch {
-		case wholeChain:
-			read = reparentLockChainRead
-		case authorityChain:
-			read = authorityLockChainRead
-		}
 		if checkChain {
-			err = tx.QueryRow(ctx, read, key).Scan(&parent, &closed, &chain)
+			err = tx.QueryRow(ctx, read, key).Scan(&parent, &closed, &chains.physical, &chains.authority)
 		} else {
 			err = tx.QueryRow(ctx, parentKeyRead, key).Scan(&parent)
 		}
 		if err != nil {
-			return nil, err
+			return patchParentChains{}, err
 		}
 		rows = append(rows[:0], named...)
 		if parent != nil {
 			rows = append(rows, *parent)
 		}
+		rows = append(rows, chains.authority...)
 		chainLocked := lockChain || closed
 		if chainLocked {
-			rows = append(rows, chain...)
+			rows = append(rows, chains.physical...)
 		}
 		attempt, err := tx.Begin(ctx)
 		if err != nil {
-			return nil, err
+			return patchParentChains{}, err
 		}
 		if checkChain {
-			err = lockIssueOwnersAndRead(ctx, attempt, key, rows, read, &lockedParent, &lockedClosed, &lockedChain)
+			err = lockIssueOwnersAndRead(ctx, attempt, key, rows, read, &lockedParent, &lockedClosed, &lockedChains.physical, &lockedChains.authority)
 		} else {
 			lockedParent, err = lockIssueOwners(ctx, attempt, key, rows...)
 		}
 		if err != nil {
 			_ = attempt.Rollback(ctx)
-			return nil, err
+			return patchParentChains{}, err
 		}
 		chainNeeded := lockChain || lockedClosed
-		chainHeld := !chainNeeded || (chainLocked && slices.Equal(chain, lockedChain))
+		chainHeld := (!chainNeeded || (chainLocked && slices.Equal(chains.physical, lockedChains.physical))) &&
+			slices.Equal(chains.authority, lockedChains.authority)
 		if stringPointersEqual(parent, lockedParent) && chainHeld {
-			return lockedChain, attempt.Commit(ctx)
+			return lockedChains, attempt.Commit(ctx)
 		}
 		// Give back the obsolete lock set before retrying, so the next attempt takes its locks in order.
 		if err := attempt.Rollback(ctx); err != nil {
-			return nil, err
+			return patchParentChains{}, err
 		}
 	}
 	if !checkChain {
-		return nil, errorf(apicode.ParentContended,
+		return patchParentChains{}, errorf(apicode.ParentContended,
 			"%s's parent changed at each of %d attempts while this request waited to lock it, so nothing was applied: read the issue and retry", key, parentLockAttempts)
 	}
-	return nil, errorf(apicode.ParentContended,
+	return patchParentChains{}, errorf(apicode.ParentContended,
 		"%s's parent or the issues above it changed at each of %d attempts while this request waited to lock them, so nothing was applied: read the issue and retry",
 		key, parentLockAttempts)
 }
@@ -472,29 +492,31 @@ func lockPatchOwnersAndParent(ctx context.Context, tx pgx.Tx, key string, chainO
 // it, parent first, in one statement (refs.IssueAncestorsTerm); null for an open issue. An issue
 // no row has is pgx.ErrNoRows.
 var lockChainRead = `select i.parent_key, i.closed_at is not null,
-	case when i.closed_at is not null then ` + refs.IssueAncestorsTerm("i.parent_key") + ` end
-	from issues i where i.key = $1`
+	` + closedIssueAncestors + `,
+	null::text[] from issues i where i.key = $1`
 
-// authorityLockChainRead is lockChainRead for a write whose status authority rests on the chain:
-// for an open issue it answers the issues above it in its own project (sameProjectAncestorsTerm).
+const issueAuthorityParent = `coalesce(m.authority_parent, i.parent_key)`
+const issueWithManager = `issues i left join issue_managers m on m.issue_key = i.key`
+
+var physicalIssueAncestors = refs.IssueAncestorsTerm("i.parent_key")
+var closedIssueAncestors = `case when i.closed_at is not null then ` + physicalIssueAncestors + ` end`
+var sameProjectStatusAncestors = refs.IssueAuthorityAncestorsTerm(issueAuthorityParent, "i.project_key")
+var allStatusAncestors = refs.IssueAuthorityAncestorsTerm(issueAuthorityParent, "")
+
 var authorityLockChainRead = `select i.parent_key, i.closed_at is not null,
-	case when i.closed_at is not null then ` + refs.IssueAncestorsTerm("i.parent_key") + `
-		else ` + sameProjectAncestorsTerm("i.parent_key", "i.project_key") + ` end
-	from issues i where i.key = $1`
+	` + closedIssueAncestors + `,
+	` + sameProjectStatusAncestors + `
+	from ` + issueWithManager + ` where i.key = $1`
+
+var foreignAuthorityLockChainRead = `select i.parent_key, i.closed_at is not null,
+	` + closedIssueAncestors + `,
+	` + allStatusAncestors + `
+	from ` + issueWithManager + ` where i.key = $1`
 
 var reparentLockChainRead = `select i.parent_key, i.closed_at is not null,
-	` + refs.IssueAncestorsTerm("i.parent_key") + `
-	from issues i where i.key = $1`
-
-// sameProjectAncestorsTerm mirrors the in-project status authority walk, which starts at the
-// parent and stops at the first project boundary.
-func sameProjectAncestorsTerm(parent, project string) string {
-	return `(with recursive ` + issueChainSQL(`
-			select p.key, p.parent_key, p.labels, p.project_key, 1 as depth
-			from issues p where p.key = `+parent+` and p.project_key = `+project+`
-		`) + `
-		select coalesce(array_agg(key order by depth), '{}') from chain)`
-}
+	` + physicalIssueAncestors + `,
+	` + allStatusAncestors + `
+	from ` + issueWithManager + ` where i.key = $1`
 
 // validateIssueParent reads the ancestor chain while the dependency locks are held, and refuses a
 // parent that would make key its own ancestor or put key's subtree past parentDepthCap. The

@@ -156,7 +156,7 @@ func statusPlanOwnerLocks(ctx context.Context, q queryer, steps []statusChangeSt
 	}
 	var ancestors []string
 	err := q.QueryRow(ctx, `
-		select array(select distinct a.key from issues i
+		select array(select distinct a.key from `+issueWithManager+`
 			cross join lateral unnest(`+ancestorTerm+`) a(key)
 			where i.key = any($1))
 	`, keys).Scan(&ancestors)
@@ -236,11 +236,19 @@ func (s *server) planStatusChangeUnderLocks(
 	defer tx.Rollback(ctx)
 	var ancestorTerm string
 	protectedStatus := needsUnlistedStatusCheck(writer, change.status)
-	if change.unlinkChildren && !personOrStatusRepair(writer) ||
-		protectedStatus && (change.includeChildren || !writer.provesProjectDaemon(legionProjectOf(key))) {
-		ancestorTerm = refs.IssueAncestorsTerm("i.parent_key")
-	} else if protectedStatus {
-		ancestorTerm = sameProjectAncestorsTerm("i.parent_key", "i.project_key")
+	switch {
+	case change.unlinkChildren && !personOrStatusRepair(writer):
+		ancestorTerm = physicalIssueAncestors + " || " + allStatusAncestors
+	case protectedStatus && (change.includeChildren || !writer.provesProjectDaemon(legionProjectOf(key))):
+		ancestorTerm = allStatusAncestors
+	case !personOrStatusRepair(writer) && (protectedStatus || s.deps.ParentStatusRule.On()):
+		ancestorTerm = sameProjectStatusAncestors
+	}
+	if change.status != "done" && s.deps.ParentStatusRule.On() {
+		if ancestorTerm != "" {
+			ancestorTerm += " || "
+		}
+		ancestorTerm += "coalesce(" + closedIssueAncestors + ", '{}')"
 	}
 	held, err := statusPlanOwnerLocks(ctx, tx, read.steps(change), ancestorTerm)
 	if err != nil {

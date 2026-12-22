@@ -14,7 +14,7 @@ forms=
 control=
 evidence=${COMPOSED_WORKFLOWS_EVIDENCE_DIR:-}
 usage() {
-  echo "usage: $0 [--cases readers,unplanned-takeover] [--control NAME] [--evidence-dir DIR]" >&2
+  echo "usage: $0 [--cases readers,unplanned-takeover,handover] [--control NAME] [--evidence-dir DIR]" >&2
   echo "       $0 --capture-writer HASH --forms ordinary-child,held-parent --evidence-dir DIR" >&2
   exit 2
 }
@@ -48,8 +48,8 @@ else
   IFS=, read -r -a selected_cases <<<"$cases"
   for item in "${selected_cases[@]}"; do
     case "$item" in
-      readers|unplanned-takeover) ;;
-      index|identity|needs|handover|subset|upgrade|views|child-wait-defaults|disposition)
+      readers|unplanned-takeover|handover) ;;
+      index|identity|needs|subset|upgrade|views|child-wait-defaults|disposition)
         refuse_input "case $item is not available" ;;
       *) refuse_input "unknown case $item" ;;
     esac
@@ -79,22 +79,36 @@ evidence=$(cd "$evidence" && pwd -P)
 export LEGION_E2E_COMPOSED_EVIDENCE="$evidence"
 
 if [[ -n "$control" ]]; then
+  patch_names=("$control")
   case "$control" in
     remove-issue)
       control_case=readers; assertion='want since 17 and creatable_since'
-      source=packages/envoy/internal/dispatch/pmdoc/schema/blocks.json ;;
+      sources=(packages/envoy/internal/dispatch/pmdoc/schema/blocks.json) ;;
     drop-client-issue)
       control_case=readers; assertion='client dropped qualified workflow binding'
-      source=packages/daemon/internal/dispatch/client.go ;;
+      sources=(packages/daemon/internal/dispatch/client.go) ;;
     exclusive-ownership)
       control_case=unplanned-takeover; assertion='queued admission gave an independent reservation while take-in held it'
-      source=packages/daemon/internal/record/project.go ;;
+      sources=(packages/daemon/internal/record/project.go) ;;
     plan-before-start)
       control_case=unplanned-takeover; assertion='started an independent default pipeline before its owner selected a plan'
-      source=packages/daemon/internal/record/take_in.go ;;
+      sources=(packages/daemon/internal/record/take_in.go) ;;
     silent-holder|live-manager)
       control_case=unplanned-takeover; assertion="$control ownership: take_in gave"
-      source=packages/daemon/internal/core/workflow/acquire.go ;;
+      sources=(packages/daemon/internal/core/workflow/acquire.go) ;;
+    fresh-adoption)
+      control_case=handover; assertion='handover preservation: saved position, branch, attempt or verdict changed'
+      sources=(packages/daemon/internal/admit/take_in.go) ;;
+    management-fence)
+      control_case=handover; assertion="handover management fence: the old manager's late register_plan was not refused"
+      patch_names+=(management-fence-claim)
+      sources=(packages/daemon/internal/record/managers.go packages/daemon/internal/workflow/take_over.go) ;;
+    skip-acknowledgement)
+      control_case=handover; assertion='handover acknowledgement: a live manager without acknowledgement did not prevent reservation'
+      sources=(packages/daemon/internal/core/workflow/acquire.go) ;;
+    forget-skipped)
+      control_case=handover; assertion="handover fresh architect: the taken issue's next architect start resumed the old session"
+      sources=(packages/daemon/internal/workflow/take_over.go) ;;
     *) refuse_input "unknown control $control" ;;
   esac
   [[ -z "$cases_given" || "$cases" == "$control_case" ]] ||
@@ -104,17 +118,22 @@ if [[ -n "$control" ]]; then
   git -C "$root" archive "$LEGION_E2E_COMPOSED_HARNESS_REVISION" | tar -x -C "$scratch/control"
   (cd "$scratch/control" && bun install --frozen-lockfile) >"$evidence/control-bun-install.log" 2>&1 ||
     refuse_input "bun install in the control's copy failed; see $evidence/control-bun-install.log"
-  patch="$scratch/control/scripts/e2e/controls/composed-workflows/$control.patch"
-  cp "$patch" "$evidence/control.patch"
-  git -C "$scratch/control" apply "$patch"
+  patches=()
+  for name in "${patch_names[@]}"; do
+    patches+=("$scratch/control/scripts/e2e/controls/composed-workflows/$name.patch")
+  done
+  cat "${patches[@]}" >"$evidence/control.patch"
+  git -C "$scratch/control" apply "${patches[@]}"
   export LEGION_E2E_COMPOSED_HARNESS_REVISION
   status=0
   bash "$scratch/control/scripts/e2e/composed-workflows.sh" --cases "$control_case" --evidence-dir "$evidence/run" >"$evidence/control.log" 2>&1 || status=$?
   [[ "$status" -ne 0 ]] || refuse_input "control $control passed; its behavioral assertion did not fail"
   awk -v expected="$assertion" 'index($0, expected) { found=1 } END { exit !found }' "$evidence/control.log" ||
     refuse_input "control failed before its required behavioral assertion; see $evidence/control.log"
-  sha256sum "$patch" >"$evidence/control-source.sha256"
-  sha256sum "$scratch/control/$source" >>"$evidence/control-source.sha256"
+  sha256sum "${patches[@]}" >"$evidence/control-source.sha256"
+  for source in "${sources[@]}"; do
+    sha256sum "$scratch/control/$source" >>"$evidence/control-source.sha256"
+  done
   jq -n --arg control "$control" --arg assertion "$assertion" --argjson status "$status" \
     '{control:$control, assertion:$assertion, failing_status:$status, complete:true}' >"$evidence/control.json"
   echo "CONTROL $control: observed required behavioral failure (exit $status); evidence: $evidence"
@@ -147,8 +166,9 @@ if [[ "$declared_cases" == *,readers,* ]]; then
   go -C "$scratch/previous/packages/daemon" test -c -tags e2e -o "$scratch/previous-plan-reader.test" ./internal/dispatch
 fi
 takeover_sha=
+handover_sha=
 previous_migrator_sha=
-if [[ "$declared_cases" == *,unplanned-takeover,* ]]; then
+if [[ "$declared_cases" == *,unplanned-takeover,* || "$declared_cases" == *,handover,* ]]; then
   migrator=packages/daemon/cmd/composed-previous-migrator
   mkdir "$scratch/previous/$migrator"
   cat >"$scratch/previous/$migrator/main.go" <<'GO'
@@ -185,6 +205,9 @@ GO
   previous_migrator_sha=$(sha256sum "$scratch/previous/$migrator/main.go" | awk '{print $1}')
   takeover_sha=$(sha256sum "$root/packages/daemon/internal/daemon/composed_workflows_takeover_test.go" | awk '{print $1}')
 fi
+if [[ "$declared_cases" == *,handover,* ]]; then
+  handover_sha=$(sha256sum "$root/packages/daemon/internal/daemon/composed_workflows_handover_test.go" | awk '{print $1}')
+fi
 harness_revision=${LEGION_E2E_COMPOSED_HARNESS_REVISION:-}
 if [[ -z "$harness_revision" ]]; then harness_revision=$(git -C "$root" rev-parse HEAD); fi
 harness_file=packages/daemon/internal/daemon/composed_workflows_capture_test.go
@@ -193,6 +216,7 @@ jq -n --arg producer "$pinned" --arg harness "$harness_revision" \
   --arg harness_file "$harness_file" --arg harness_sha "$harness_sha" \
   --arg reader_overlay "$reader_overlay" --arg reader_overlay_sha "$reader_overlay_sha" \
   --arg takeover_sha "$takeover_sha" --arg previous_migrator_sha "$previous_migrator_sha" \
+  --arg handover_sha "$handover_sha" \
   --arg cases "$cases" --arg forms "$forms" --arg writer "$writer" \
   '{production_source:(if $writer == "" then $harness else $producer end), previous_source:$producer,
     harness_revision:$harness, harness_file:$harness_file, harness_file_sha256:$harness_sha,
@@ -207,6 +231,7 @@ jq -n --arg producer "$pinned" --arg harness "$harness_revision" \
       harness_sha256:$takeover_sha, previous_daemon_migrator_sha256:$previous_migrator_sha,
       previous_daemon_store:"store.Migrate of previous_source packages/daemon/internal/store"
     } end),
+    handover_harness_sha256:(if $handover_sha == "" then null else $handover_sha end),
     cases:(if $writer == "" then $cases else "" end), forms:$forms, capture_writer:$writer,
     command:(if $writer == "" then "bash scripts/e2e/composed-workflows.sh --cases " + $cases + " --evidence-dir DIR"
       else "bash scripts/e2e/composed-workflows.sh --capture-writer " + $writer + " --forms " + $forms + " --evidence-dir DIR" end),

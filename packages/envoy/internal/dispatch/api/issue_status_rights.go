@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 const childStatusRightsText = "In projects the parent-status rule lists, a status change on a child Legion runs " +
@@ -75,25 +76,36 @@ type statusAuthorization struct {
 	marked, controller, controllerGranted bool
 }
 
-const statusScopeStart = `
-	select i.key, $2::text as parent_key, coalesce($3::text[], i.labels) as labels, i.project_key, 0 as depth
-	from issues i where i.key = $1
-`
-
-const treeScopeRootSQL = `, root as (
-	select c.key, c.depth from chain c, unnest(c.labels) as label where ` + legion.LabelSQL + `
-	order by c.depth desc limit 1
+var issueAuthorityScopeChain = `with subject as (
+	select i.key, coalesce(m.authority_parent, $2::text) as parent_key,
+		coalesce($3::text[], i.labels) as labels, i.project_key
+	from issues i left join issue_managers m on m.issue_key = i.key and $4::boolean
+	where i.key = $1
+), chain as (
+	select s.key, s.labels collate "C" as labels, 0 as depth, true as in_project, false as has_manager from subject s
+	union all
+	select a.key, a.labels collate "C", a.depth,
+		bool_and(a.project_key = s.project_key) over (order by a.depth rows unbounded preceding), a.has_manager
+	from subject s
+	cross join lateral ` + refs.IssueAuthorityAncestorRowsTerm("s.parent_key") + ` a
 )`
 
-func treeScopeResult(roleScope string) string {
-	return `
-select coalesce((select key from root), ''), exists (
-	select from chain c join issue_role_session_holders h on h.issue_key = c.key
-	where c.depth between 1 and (select depth from root) and h.session = $4 and h.role = $5` + roleScope + `
+func treeScopeRootSQL(rootScope string) string {
+	return `, root as (
+	select c.key, c.depth from chain c, unnest(c.labels) as label where ` + legion.LabelSQL + rootScope + `
+	order by c.depth desc limit 1
 )`
 }
 
-var childStatusScopeSQL = `with recursive ` + issueChainSQL(statusScopeStart) + treeScopeRootSQL + treeScopeResult("")
+const treeScopeResult = `
+select coalesce((select key from root), ''), exists (
+	select from chain c join issue_role_session_holders h on h.issue_key = c.key
+	where c.depth between 1 and (select depth from root) and h.session = $5 and h.role = $6 and c.in_project
+		and not c.has_manager
+)`
+
+var childStatusScopeSQL = issueAuthorityScopeChain + treeScopeRootSQL(" and c.in_project") + treeScopeResult
+var foreignStatusScopeSQL = issueAuthorityScopeChain + treeScopeRootSQL(" and not c.in_project") + ` select exists (select from root)`
 
 type childStatusScope struct {
 	root      string
@@ -105,28 +117,26 @@ func (s childStatusScope) managed() bool {
 }
 
 func readChildStatusScope(ctx context.Context, q queryer, key string, parent *string, labels *[]string, session string) (childStatusScope, error) {
-	return readIssueTreeScope(ctx, q, childStatusScopeSQL, key, parent, labels, session)
+	return readIssueTreeScope(ctx, q, childStatusScopeSQL, key, parent, labels, session, true)
 }
 
-func readIssueTreeScope(ctx context.Context, q queryer, statement, key string, parent *string, labels *[]string, session string) (childStatusScope, error) {
+func readIssueTreeScope(ctx context.Context, q queryer, statement, key string, parent *string, labels *[]string, session string, current bool) (childStatusScope, error) {
 	var scope childStatusScope
-	if err := q.QueryRow(ctx, statement, key, parent, labels, session, specWriterArchitectRole).Scan(&scope.root, &scope.architect); err != nil {
+	if err := q.QueryRow(ctx, statement, key, parent, labels, current, session, specWriterArchitectRole).Scan(&scope.root, &scope.architect); err != nil {
 		return childStatusScope{}, fmt.Errorf("read the Legion tree authority on %s: %w", key, err)
 	}
 	return scope, nil
 }
 
 func inForeignLegionTree(ctx context.Context, q queryer, step issueWriteStep) (bool, error) {
-	parents := [2]*string{step.parentBefore}
-	if step.changesParent() {
-		parents[1] = step.parentAfter
-	}
-	for _, parent := range parents {
-		if parent == nil {
-			continue
+	parents := [2]*string{step.parentBefore, step.parentAfter}
+	for i, parent := range parents {
+		current := i == 0
+		if !current && (!step.changesParent() || parent == nil) {
+			break
 		}
 		var managed bool
-		if err := q.QueryRow(ctx, foreignStatusScopeSQL, step.key, parent, nil).Scan(&managed); err != nil {
+		if err := q.QueryRow(ctx, foreignStatusScopeSQL, step.key, parent, nil, current).Scan(&managed); err != nil {
 			return false, fmt.Errorf("read whether %s is under a Legion tree in another project: %w", step.key, err)
 		}
 		if managed {
@@ -148,26 +158,23 @@ func (s *server) authorizeChildStatus(ctx context.Context, q queryer, writer iss
 	var authorization statusAuthorization
 	status := *step.statusAfter
 	parent := step.writtenParent()
-	var before, after childStatusScope
-	var err error
-	if step.parentBefore != nil || parent != nil || status == "backlog" {
-		var session string
-		if writer.credential != nil && (writer.callerProject == "" || writer.callerProject == step.project) {
-			session = writer.credential.Session
-		}
-		before, err = readChildStatusScope(ctx, q, step.key, step.parentBefore, nil, session)
+	var session string
+	if writer.credential != nil && (writer.callerProject == "" || writer.callerProject == step.project) {
+		session = writer.credential.Session
+	}
+	before, err := readChildStatusScope(ctx, q, step.key, step.parentBefore, nil, session)
+	if err != nil {
+		return authorization, err
+	}
+	after := before
+	if step.changesParent() || labels != nil {
+		after, err = readIssueTreeScope(ctx, q, childStatusScopeSQL, step.key, parent, labels, session, !step.changesParent())
 		if err != nil {
 			return authorization, err
 		}
-		after = before
-		if step.changesParent() || labels != nil {
-			after, err = readChildStatusScope(ctx, q, step.key, parent, labels, session)
-			if err != nil {
-				return authorization, err
-			}
-		}
 	}
-	child := (step.parentBefore != nil && before.managed()) || (parent != nil && after.managed())
+	child := (before.managed() && (step.parentBefore != nil || before.root != step.key)) ||
+		(after.managed() && (parent != nil || after.root != step.key))
 	protected := child || (status == "backlog" && (before.managed() || after.managed()))
 	if !protected && checksLegionStatusAcrossProjects(writer, step.project, status) {
 		protected, err = inForeignLegionTree(ctx, q, step)

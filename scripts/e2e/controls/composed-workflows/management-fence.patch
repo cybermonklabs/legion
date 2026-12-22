@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/record/managers.go b/packages/daemon/internal/record/managers.go
+--- a/packages/daemon/internal/record/managers.go
++++ b/packages/daemon/internal/record/managers.go
+@@ -13,9 +13,6 @@
+ }
+ 
+ func ManagingTree(issue Issue, managers map[string]Manager) string {
+-	if manager, ok := managers[issue.Key]; ok {
+-		return manager.Tree
+-	}
+ 	return issue.Tree
+ }
+ 

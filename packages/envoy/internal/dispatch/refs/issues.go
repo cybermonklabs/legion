@@ -64,6 +64,56 @@ func IssueAncestorsTerm(parent string) string {
 		select coalesce(array_agg(key order by depth), '{}') from ancestors)`
 }
 
+// IssueAuthorityAncestorsTerm includes the starting parent. Authority links can
+// cross physical subtrees: use the visited keys, not the physical depth limit.
+func IssueAuthorityAncestorsTerm(parent, project string) string {
+	return `(` + issueAuthorityWalk(parent, project, false) + `
+		select coalesce(array_agg(key order by depth), '{}') from authority)`
+}
+
+// IssueAuthorityAncestorRowsTerm shares the lock readers' walk so authorization cannot
+// follow a different chain from the one the locks protect.
+func IssueAuthorityAncestorRowsTerm(parent string) string {
+	return `(` + issueAuthorityWalk(parent, "", true) + `
+		select key, labels, project_key, depth, has_manager from authority)`
+}
+
+func issueAuthorityWalk(parent, project string, includeScope bool) string {
+	// Bind the caller's expressions before the walk introduces its own table aliases.
+	seed := `select ` + parent + ` as parent_key`
+	startProject, stepProject := "", ""
+	if project != "" {
+		seed += `, ` + project + ` as project_key`
+		startProject = ` and p.project_key = s.project_key`
+		stepProject = ` and n.project_key = (select project_key from authority_seed)`
+	}
+	var startScope, stepScope string
+	if includeScope {
+		startScope = `, p.labels, p.project_key, m.issue_key is not null as has_manager`
+		stepScope = `, n.labels, n.project_key, m.issue_key is not null`
+	}
+	return `with recursive authority_seed as (` + seed + `), authority as (
+			select p.key, coalesce(m.authority_parent, p.parent_key) as next_key, array[p.key] as path, 1 as depth` + startScope + `
+			from authority_seed s join issues p on p.key = s.parent_key` + startProject + `
+			left join issue_managers m on m.issue_key = p.key
+			union all
+			select n.key, coalesce(m.authority_parent, n.parent_key), a.path || n.key, a.depth + 1` + stepScope + `
+			from authority a join issues n on n.key = a.next_key
+			left join issue_managers m on m.issue_key = n.key
+			where not n.key = any(a.path)` + stepProject + `
+		)`
+}
+
+func IssueAuthorityAncestors(ctx context.Context, q store.Queryer, parent string) ([]string, error) {
+	var keys []string
+	if err := q.QueryRow(ctx, issueAuthorityAncestorsStatement, parent).Scan(&keys); err != nil {
+		return nil, fmt.Errorf("read the authority chain from %s: %w", parent, err)
+	}
+	return keys, nil
+}
+
+var issueAuthorityAncestorsStatement = `select ` + IssueAuthorityAncestorsTerm("$1", "")
+
 // IssueDescendants is every issue below the issue key on `child_of`, at any status, read through
 // q: its children, their children, and so on, bounded by IssueDepthCap like the ancestor walk
 // above, so the query terminates even if a raced reparent ever commits a cycle. The key itself is

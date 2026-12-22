@@ -37,6 +37,15 @@ type Store interface {
 	InvalidateSubWorkflowReport(ctx context.Context, tx pgx.Tx, child string) (bool, error)
 	PutSubWorkflowMerge(ctx context.Context, tx pgx.Tx, merge SubWorkflowMerge) error
 	SubWorkflowMerges(ctx context.Context, tx pgx.Tx, child string) ([]SubWorkflowMerge, error)
+	IssueManagers(ctx context.Context, tx pgx.Tx, keys []string) (map[string]Manager, error)
+	PutIssueManager(ctx context.Context, tx pgx.Tx, issue string, manager Manager) error
+	ManagedIssues(ctx context.Context, tx pgx.Tx, tree string) ([]Issue, error)
+	DeleteIssueManagers(ctx context.Context, tx pgx.Tx, keys []string) error
+	ManagementRevision(ctx context.Context, tx pgx.Tx, issue string) (uint64, error)
+	PutTakeoverReading(ctx context.Context, tx pgx.Tx, issue, parent, status string, seq int64) error
+	MoveTakeoverEnvironment(ctx context.Context, tx pgx.Tx, issue Issue, tree, project string) error
+	TakeoversWaitingFor(ctx context.Context, tx pgx.Tx, issues []string) ([]string, error)
+	TakeoverClaimsEnding(ctx context.Context, tx pgx.Tx, issues []string) ([]string, error)
 	// Processed reports whether source's event eventID is already marked (MarkProcessed), for a
 	// caller that must read the mark rather than take it: a catch-up that finds itself superseded
 	// reads whether it published what it named before deciding to forget it or hand it over.

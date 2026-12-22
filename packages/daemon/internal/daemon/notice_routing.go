@@ -120,14 +120,14 @@ func (r *outbox) stillOwed(ctx context.Context, tx pgx.Tx, row record.OutboxRow,
 	return nil
 }
 
-// noticeRoute is what routes a notice of a tree: the tree's project token, its root, and every
-// issue of the tree whose key makes a claim token, by key. An issue whose key makes no claim token
-// owns nothing, so it is left out: a walk that meets it ends at the root, and an earlier notice of
-// it holds nothing back.
+// noticeRoute excludes issue keys that make no claim token from its routing index: they can
+// neither own an issue nor make an earlier notice hold back a later one.
 type noticeRoute struct {
-	project string
-	root    record.Issue
-	issues  map[string]record.Issue
+	project  string
+	root     record.Issue
+	members  []record.Issue
+	issues   map[string]record.Issue
+	managers map[string]record.Manager
 }
 
 // treeSnapshot is one read of a notice's tree: its route, and the fence, the tree's unfinished
@@ -237,10 +237,11 @@ func (r *outbox) readNoticeTree(ctx context.Context, row record.OutboxRow, paylo
 		if err := r.stillOwed(ctx, tx, row, payload); err != nil {
 			return err
 		}
-		var err error
-		if issue, tree.noticeRoute, err = r.readNoticeRoute(ctx, tx, row.Issue, map[string]noticeRoute{}); err != nil {
+		recorded, route, err := r.readNoticeRoute(ctx, tx, row.Issue, make(map[string]*noticeRoute))
+		if err != nil {
 			return err
 		}
+		issue, tree.noticeRoute = *recorded, *route
 		// The snapshot was taken at the transaction's first statement (stillOwed's), so every write
 		// it holds committed before this moment of the runner's clock.
 		if holds, judged := closeWaitHolds(payload.Kind, issue); judged {
@@ -249,10 +250,13 @@ func (r *outbox) readNoticeTree(ctx context.Context, row record.OutboxRow, paylo
 		if tree.earlier, err = r.records.EarlierNotices(ctx, tx, tree.root.Key, row.ID); err != nil {
 			return err
 		}
+		if payload.CatchUp != nil && record.ManagingTree(issue, tree.managers) != issue.Tree {
+			return fmt.Errorf("%w: %s's catch-up belongs to its former architect", errNoticeUnroutable, issue.Key)
+		}
 		if payload.CatchUp == nil {
 			return nil
 		}
-		state, reason, err := workflow.TreeCatchUp(ctx, tx, r.records, r.gatedSteps, issue)
+		state, reason, err := workflow.TreeCatchUpIn(ctx, tx, r.records, r.gatedSteps, issue, tree.members, tree.managers, tree.issues)
 		if err != nil {
 			return err
 		}
@@ -273,43 +277,44 @@ func (r *outbox) readNoticeTree(ctx context.Context, row record.OutboxRow, paylo
 	return issue, tree, recomposed, nil
 }
 
-// readNoticeRoute reads in tx the tree of the issue key names, and returns the issue as the tree's
-// own issue set holds it with the tree's route. routes holds the routes already read by tree root
-// and keeps the ones read here, so a caller routing several notices in one transaction reads each
-// tree once. A notice is unroutable when its issue is not recorded, has no
-// tree or no recorded root, or its keys make no claim token.
-func (r *outbox) readNoticeRoute(ctx context.Context, tx pgx.Tx, key string, routes map[string]noticeRoute) (record.Issue, noticeRoute, error) {
+// readNoticeRoute resolves an issue and its managing tree in the caller's snapshot. The shared
+// cache lets callers routing several notices read each managing tree once.
+func (r *outbox) readNoticeRoute(ctx context.Context, tx pgx.Tx, key string, routes map[string]*noticeRoute) (*record.Issue, *noticeRoute, error) {
 	if !claim.IsIssueKey(key) {
-		return record.Issue{}, noticeRoute{}, fmt.Errorf("%w: %q is not an issue key", errNoticeUnroutable, key)
+		return nil, nil, fmt.Errorf("%w: %q is not an issue key", errNoticeUnroutable, key)
 	}
 	recorded, err := r.records.Issue(ctx, tx, key)
 	if err != nil {
-		return record.Issue{}, noticeRoute{}, err
+		return nil, nil, err
 	}
 	if recorded == nil {
-		return record.Issue{}, noticeRoute{}, fmt.Errorf("%w: workflow issue %s is not recorded", errNoticeUnroutable, key)
+		return nil, nil, fmt.Errorf("%w: workflow issue %s is not recorded", errNoticeUnroutable, key)
 	}
-	if recorded.Tree == "" {
-		return record.Issue{}, noticeRoute{}, fmt.Errorf("%w: issue %s has no tree root", errNoticeUnroutable, key)
-	}
-	if route, ok := routes[recorded.Tree]; ok {
-		return route.issues[key], route, nil
-	}
-	var route noticeRoute
-	if route.project, err = claim.ProjectToken(recorded.Project); err != nil {
-		return record.Issue{}, noticeRoute{}, fmt.Errorf("%w: %w", errNoticeUnroutable, err)
-	}
-	members, err := r.records.TreeIssues(ctx, tx, recorded.Tree)
+	root, err := record.ReadManagingTree(ctx, r.records, tx, *recorded)
 	if err != nil {
-		return record.Issue{}, noticeRoute{}, err
+		return nil, nil, err
 	}
-	route.issues = record.TreeByKey(members)
+	if root == "" {
+		return nil, nil, fmt.Errorf("%w: issue %s has no tree root", errNoticeUnroutable, key)
+	}
+	if route, ok := routes[root]; ok {
+		return recorded, route, nil
+	}
+	route := &noticeRoute{}
+	if route.project, err = claim.ProjectToken(recorded.Project); err != nil {
+		return nil, nil, fmt.Errorf("%w: %w", errNoticeUnroutable, err)
+	}
+	members, managers, err := record.ReadManagement(ctx, r.records, tx, root)
+	if err != nil {
+		return nil, nil, err
+	}
+	route.members, route.issues, route.managers = members, record.TreeByKey(members), managers
 	var ok bool
-	if route.root, ok = route.issues[recorded.Tree]; !ok {
-		return record.Issue{}, noticeRoute{}, fmt.Errorf("%w: the root %s of %s is not recorded", errNoticeUnroutable, recorded.Tree, key)
+	if route.root, ok = route.issues[root]; !ok {
+		return nil, nil, fmt.Errorf("%w: the root %s of %s is not recorded", errNoticeUnroutable, root, key)
 	}
-	routes[recorded.Tree] = route
-	return route.issues[key], route, nil
+	routes[root] = route
+	return recorded, route, nil
 }
 
 // earlierNoticeFor is the oldest of tree's earlier notices that goes to architect as the claims
@@ -343,7 +348,7 @@ func earlierNoticeFor(tree treeSnapshot, architect claim.Token, runs func(claim.
 		if !ok {
 			continue
 		}
-		if owner, err := noticeArchitect(tree.project, tree.issues, issue, notice, runs); err == nil && owner == architect {
+		if owner, err := tree.noticeArchitect(issue, notice, runs); err == nil && owner == architect {
 			if record.CatchUpIsHeld(other.NextAt) {
 				return other.ID, time.Time{}, true
 			}
@@ -353,39 +358,30 @@ func earlierNoticeFor(tree treeSnapshot, architect claim.Token, runs func(claim.
 	return 0, time.Time{}, false
 }
 
-// noticeArchitect is the architect claim notice, of issue in tree, goes to. A catch-up goes to the
-// architect of its own issue and to no other: it states what that architect owns
-// (workflow.QueueCatchUp, which queues it on that issue), so a child's catch-up that walked up to
-// the architect above it while the child's own architect was stopped would be read there as that
-// architect's own state. It waits for its architect, and finishes undelivered once that claim
-// will not hold its role again or, for a child's catch-up, once the child is out of the workflow
-// by its status or its phase (deliverNotice's record.InWorkflow), since a park leaves that claim
-// suspended rather than ended. A root's catch-up gets no such check: besides the endings every
-// notice has, catchUpSuperseded, stoppedWithTree and architectEnded end it. An owner-step goes to
-// the owner of its issue's acceptance by rule (record.OwnerClaim), the issue's own architect,
-// whether its claim runs or not, since the acceptance is that owner's and no architect above it
-// is told it: it waits for that claim, as a catch-up does. Every other notice
-// goes to the architect that owns its issue (record.OwningArchitect), by runs, from the issue's
-// parent for a notice the architect above it must hear (record.NoticeStartsAtParent). The
-// publish (deliverNotice), the fence (earlierNoticeFor) and a ready's release (releaseWaiting)
-// all ask this, so each finds a notice the same architect. project is the tree's claim project
-// token.
-func noticeArchitect(project string, tree map[string]record.Issue, issue record.Issue, notice record.Notice, runs func(claim.Token) bool) (claim.Token, error) {
-	if notice.Kind == record.CoreObligationOwnerNotice || notice.Kind == record.TakeInRefusedNotice {
+func (route *noticeRoute) noticeArchitect(issue record.Issue, notice record.Notice, runs func(claim.Token) bool) (claim.Token, error) {
+	managed := record.ManagingTree(issue, route.managers) != issue.Tree
+	boundOwner := notice.Kind == record.CoreObligationOwnerNotice && !managed
+	if boundOwner || notice.RequiresFixedArchitectRecipient() {
 		ownerProject, ok := notice.Claim.Project()
-		_, _, valid := notice.Claim.Cut()
-		if !ok || !valid || ownerProject != project {
+		_, agent, valid := notice.Claim.Cut()
+		if !ok || !valid || ownerProject != route.project || (notice.Kind == "child-status" && agent != claim.Agent(claim.RoleArchitect)) {
 			if notice.Kind == record.TakeInRefusedNotice {
-				return "", fmt.Errorf("take-in refusal notice has no taking architect claim in project %s", project)
+				return "", fmt.Errorf("take-in refusal notice has no taking architect claim in project %s", route.project)
 			}
-			return "", fmt.Errorf("obligation notice has no owner claim in project %s", project)
+			return "", fmt.Errorf("%s notice has no owner claim in project %s", notice.Kind, route.project)
 		}
 		return notice.Claim, nil
 	}
-	if notice.CatchUp != nil || notice.Kind == record.OwnerStepNotice {
-		return claim.NewToken(project, issue.Key, claim.RoleArchitect)
+	if notice.CatchUp != nil {
+		if managed {
+			return "", errNoticeUnroutable
+		}
+		return claim.NewToken(route.project, issue.Key, claim.RoleArchitect)
 	}
-	return record.OwningArchitect(project, tree, issue, record.NoticeStartsAtParent(notice.Kind, notice.Role), runs)
+	if notice.Kind == record.OwnerStepNotice {
+		return record.OwnerStepArchitect(route.project, route.issues, issue, runs, route.managers)
+	}
+	return record.OwningArchitect(route.project, route.issues, issue, record.NoticeStartsAtParent(notice.Kind, notice.Role), runs, route.managers)
 }
 
 // holdsRole is whether held's claim keeps its role through the decision in flight: the record's

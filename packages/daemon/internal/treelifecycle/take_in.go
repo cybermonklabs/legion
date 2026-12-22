@@ -25,7 +25,7 @@ func TakingIn(ctx context.Context, tx pgx.Tx, issues []string) (tree string, err
 func CheckTakeIn(ctx context.Context, tx pgx.Tx, issue, claimedTree string) error {
 	var state, tree string
 	err := tx.QueryRow(ctx, `select t.state, t.tree from take_ins t
-		where t.issues @> array[$1::text] and t.state in ('pending','taken')
+		where t.issues @> array[$1::text] and t.kind = 'take_in' and t.state in ('pending','taken')
 		  and (t.state = 'pending' or (t.tree <> $2 and exists (
 		    select 1 from issues i where i.key = $1 and i.tree = t.tree and i.generation::text = t.moved->>$1
 		  )))

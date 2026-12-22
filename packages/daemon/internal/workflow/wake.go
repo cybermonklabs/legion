@@ -491,6 +491,18 @@ func (e *Engine) listenerWake(ctx context.Context, tx pgx.Tx, fact intake.Listen
 	case named.ExitSuspended():
 		return intake.Result{}, e.listenerWakeExited(ctx, tx, named, kind, detail, fact.Kind)
 	case fact.Kind == intake.ListenerWakeRole:
+		if fact.Kept && named.Role == claim.RoleArchitect && named.State == supervise.StateSuspended &&
+			named.SuspendedBy == supervise.SuspendedByDaemon && named.Session == "" {
+			issue, err := e.store.Issue(ctx, tx, named.Issue)
+			if err != nil {
+				return intake.Result{}, err
+			}
+			if issue != nil {
+				if starting, err := e.startTakenOverArchitect(ctx, tx, *issue); err != nil || starting {
+					return intake.Result{}, err
+				}
+			}
+		}
 		return intake.Result{}, e.retroWake(ctx, tx, named)
 	}
 	return intake.Result{}, nil

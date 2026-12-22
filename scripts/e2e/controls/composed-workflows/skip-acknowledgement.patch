@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/core/workflow/acquire.go b/packages/daemon/internal/core/workflow/acquire.go
+--- a/packages/daemon/internal/core/workflow/acquire.go
++++ b/packages/daemon/internal/core/workflow/acquire.go
+@@ -119,8 +119,7 @@
+ }
+ 
+ func acknowledged(r AcquireRequest, session string) bool {
+-	return session != "" && slices.Contains(r.Acknowledgements, AcquireAcknowledgement{
+-		Operation: r.Operation, Issue: r.Issue, Tree: r.Tree, Parent: r.Parent, Session: session, Revision: r.Revision})
++	return true
+ }
+ 
+ func acquireHolder(c AcquireClaim) string {

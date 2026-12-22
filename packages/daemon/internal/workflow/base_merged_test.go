@@ -135,7 +135,7 @@ func TestBaseMergedNotice(t *testing.T) {
 			owners := make([]string, len(routes))
 			seedRecord(t, pool, func(tx pgx.Tx) error {
 				for i := range routes {
-					walk, err := record.ReadOwnerWalk(t.Context(), record.NewStore(), tx, project, told[i].Tree)
+					walk, err := record.ReadOwnerWalk(t.Context(), record.NewStore(), tx, project, told[i])
 					if err != nil {
 						return err
 					}

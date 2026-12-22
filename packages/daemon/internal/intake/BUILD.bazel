@@ -11,6 +11,7 @@ go_library(
     name = "intake",
     srcs = [
         "ackprogress.go",
+        "architect_session.go",
         "attestation.go",
         "consume.go",
         "copies.go",

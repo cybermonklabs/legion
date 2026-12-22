@@ -1,12 +1,12 @@
 diff --git a/packages/daemon/internal/core/workflow/acquire.go b/packages/daemon/internal/core/workflow/acquire.go
 --- a/packages/daemon/internal/core/workflow/acquire.go
 +++ b/packages/daemon/internal/core/workflow/acquire.go
-@@ -80,7 +80,7 @@
- 		return AcquireDecision{Outcome: AcquirePending, Holder: "the take-in of " + r.Issue + " into the tree of " + r.Pending}
- 	}
+@@ -89,7 +89,7 @@
+ 	existing := slices.ContainsFunc(r.PlannedBy, func(tree string) bool { return tree != r.Tree })
  	for _, c := range r.Claims {
--		if !c.Unstarted {
-+		if !c.Unstarted && c.State != "idle" {
- 			return AcquireDecision{Outcome: AcquireHeld, Holder: acquireHolder(c)}
- 		}
- 	}
+ 		switch {
+-		case c.Unstarted:
++		case c.Unstarted, c.Kind == AcquireManages && c.State == "idle":
+ 		case c.Kind == AcquireWorks:
+ 			existing = true
+ 		case c.Kind != AcquireManages:

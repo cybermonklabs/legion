@@ -334,50 +334,75 @@ func TreeLingers(ctx context.Context, store Store, tx pgx.Tx, tree string) (bool
 	return root != nil && root.Lingers(), err
 }
 
-// ArchitectOfTree says whether architect is an architect of issue's tree now: the architect of the
-// tree's root (issue.Tree), or of a member the record holds in that tree, a sub-architect. It is
-// the one rule of who owns an issue, and both readers of that hold to it: an architect's call on a
-// recorded issue (api's architectForIssue, register_plan, and rerun_child's childOfTree over the
-// tree it read, ArchitectOfTreeIn) and the giver of a stored plan at the issue's first step
-// (PlansOfEarlierOwners, which the workflow's gateOpened reads). So an
-// architect whose issue moved to another tree, or whose tree the issue left, is no owner of it any
-// longer, whatever tree its claim was registered in. A claim that ends in no architect role is
-// none; a member whose key yields no claim token holds no claim, so it matches nothing. The tree
-// root's architect, the owner of most issues, is answered from issue alone; only another
-// architect costs the read of the tree.
+// ArchitectOfTree is shared by architect requests and plan-giver checks so a claim registered
+// in a former tree cannot confer authority after an issue leaves that tree's management.
 func ArchitectOfTree(ctx context.Context, store Store, tx pgx.Tx, architect claim.Token, issue Issue) (bool, error) {
-	return architectOfTree(architect, issue, func() ([]Issue, error) { return store.TreeIssues(ctx, tx, issue.Tree) })
-}
-
-// ArchitectOfTreeIn is ArchitectOfTree over members, the records of issue's tree that the caller
-// read already (Store.TreeIssues), so a request that judges more of the tree than its owner reads
-// the tree once (api's childOfTree).
-func ArchitectOfTreeIn(architect claim.Token, issue Issue, members []Issue) (bool, error) {
-	return architectOfTree(architect, issue, func() ([]Issue, error) { return members, nil })
-}
-
-// architectOfTree is the rule of ArchitectOfTree, with members the records of issue's tree, read
-// only where the architect is not the tree root's.
-func architectOfTree(architect claim.Token, issue Issue, members func() ([]Issue, error)) (bool, error) {
-	if _, agent, ok := architect.Cut(); !ok || agent != claim.Agent(claim.RoleArchitect) {
-		return false, nil
-	}
-	project, err := claim.ProjectToken(issue.Project)
-	if err != nil {
-		return false, fmt.Errorf("the architects of the tree of %s: %w", issue.Key, err)
-	}
-	architectOf := func(key string) bool {
-		token, err := claim.NewToken(project, key, claim.RoleArchitect)
-		return err == nil && token == architect
-	}
-	if architectOf(issue.Tree) {
-		return true, nil
-	}
-	tree, err := members()
+	authority, err := ReadArchitectAuthority(ctx, store, tx, architect, &issue)
 	if err != nil {
 		return false, err
 	}
-	return slices.ContainsFunc(tree, func(member Issue) bool { return architectOf(member.Key) }), nil
+	return authority.OfTree(ctx, store, tx)
+}
+
+type ArchitectAuthority struct {
+	key      string
+	tree     string
+	managers map[string]Manager
+}
+
+func ReadArchitectAuthority(ctx context.Context, store Store, tx pgx.Tx, architect claim.Token, issue *Issue) (ArchitectAuthority, error) {
+	key, err := architectKey(architect, issue)
+	if err != nil || key == "" {
+		return ArchitectAuthority{}, err
+	}
+	managers, err := store.IssueManagers(ctx, tx, []string{issue.Key, key})
+	if err != nil {
+		return ArchitectAuthority{}, err
+	}
+	return ArchitectAuthority{key: key, tree: ManagingTree(*issue, managers), managers: managers}, nil
+}
+
+func (a ArchitectAuthority) OfTree(ctx context.Context, store Store, tx pgx.Tx) (bool, error) {
+	if a.key == "" {
+		return false, nil
+	}
+	key, tree, managers := a.key, a.tree, a.managers
+	if key == tree {
+		return managesRoot(tree, managers), nil
+	}
+	member, err := store.Issue(ctx, tx, key)
+	return err == nil && member != nil && isManagingArchitect(*member, tree, managers), err
+}
+
+// ArchitectOfTreeIn lets a caller that already read the managing tree use the same records
+// for the authority decision and the rest of its request.
+func ArchitectOfTreeIn(architect claim.Token, issue Issue, members []Issue, managers map[string]Manager) (bool, error) {
+	key, err := architectKey(architect, &issue)
+	if err != nil || key == "" {
+		return false, err
+	}
+	tree := ManagingTree(issue, managers)
+	if key == tree {
+		return managesRoot(tree, managers), nil
+	}
+	return slices.ContainsFunc(members, func(member Issue) bool {
+		return member.Key == key && isManagingArchitect(member, tree, managers)
+	}), nil
+}
+
+func architectKey(architect claim.Token, issue *Issue) (string, error) {
+	if _, agent, ok := architect.Cut(); !ok || agent != claim.Agent(claim.RoleArchitect) {
+		return "", nil
+	}
+	project, err := claim.ProjectToken(issue.Project)
+	if err != nil {
+		return "", fmt.Errorf("the architects of %s: %w", issue.Key, err)
+	}
+	key, _ := architect.Issue()
+	if token, err := claim.NewToken(project, key, claim.RoleArchitect); err != nil || token != architect {
+		return "", nil
+	}
+	return key, nil
 }
 
 // OwnerRule is which architects own an issue for an architect's request on it, the rule the
@@ -393,50 +418,55 @@ const (
 	OwnerAbove
 )
 
-// ArchitectAbove says whether architect owns issue for a request that only the issue's own
-// architect or one above it in its tree makes: architect is the architect of issue, or of an issue
-// above it through its recorded parents in its tree, and the tree root's architect owns every
-// issue of the tree. So a sub-architect, which holds a grant for the whole tree and can name any
-// issue of it, owns its own issue and those under it, never the root or a sibling. A chain that
-// leaves the tree before it reaches architect's issue (no parent on a child, a parent not recorded
-// or recorded in another tree, a cycle) ends at the tree root, whose architect owns the issue: a
-// human's re-parent in Dispatch leaves an issue's tree as it was (admit's recordObservation),
-// except a root that never ran, which joins its parent's live tree (workflow/adopt.go), and the
-// notice router ends the same walk at the same place (OwningArchitect), so the architect the
-// reviewer's phase-finished notice reaches is the one that may accept the issue. An architect this
-// answers true for is an architect of the issue's tree (ArchitectOfTree), since the
-// walk stays in that tree. The route judges it on its own read and the fact again under the lock,
-// so the two never judge different rules.
+// ArchitectAbove follows the same managing parent chain as notice routing, so an architect
+// who receives a child's phase-finished notice may accept it. A Dispatch reparent can leave
+// the child's environment in its old tree; a physical parent alone does not confer authority.
 func ArchitectAbove(ctx context.Context, store Store, tx pgx.Tx, architect claim.Token, issue Issue) (bool, error) {
-	if _, agent, ok := architect.Cut(); !ok || agent != claim.Agent(claim.RoleArchitect) {
+	authority, err := ReadArchitectAuthority(ctx, store, tx, architect, &issue)
+	if err != nil {
+		return false, err
+	}
+	return authority.Above(ctx, store, tx, &issue)
+}
+
+func (a ArchitectAuthority) Above(ctx context.Context, store Store, tx pgx.Tx, issue *Issue) (bool, error) {
+	if a.key == "" {
 		return false, nil
 	}
-	project, err := claim.ProjectToken(issue.Project)
+	key, tree := a.key, a.tree
+	if key == tree {
+		return a.OfManagingRoot(), nil
+	}
+	if key == issue.Key {
+		return isManagingArchitect(*issue, tree, a.managers), nil
+	}
+	if issue.Parent == nil || issue.Key == tree {
+		return false, nil
+	}
+	parents, err := store.AncestorsOf(ctx, tx, issue.Project, []string{*issue.Parent})
 	if err != nil {
-		return false, fmt.Errorf("the architects above %s: %w", issue.Key, err)
+		return false, err
 	}
-	architectOf := func(key string) bool {
-		token, err := claim.NewToken(project, key, claim.RoleArchitect)
-		return err == nil && token == architect
+	keys := make([]string, 0, len(parents))
+	for _, parent := range parents {
+		keys = append(keys, parent.Key)
 	}
-	seen := map[string]bool{}
-	for current := &issue; ; {
-		if architectOf(current.Key) {
-			return true, nil
-		}
-		if current.Parent == nil || claim.IsTreeRoot(current.Key, current.Tree) || seen[current.Key] {
-			return architectOf(issue.Tree), nil
-		}
-		seen[current.Key] = true
-		parent, err := store.Issue(ctx, tx, *current.Parent)
-		if err != nil {
-			return false, err
-		}
-		if parent == nil || parent.Tree != issue.Tree {
-			return architectOf(issue.Tree), nil
-		}
-		current = parent
+	managers, err := store.IssueManagers(ctx, tx, keys)
+	if err != nil {
+		return false, err
 	}
+	return walkManagingParents(byKey(parents), managers, *issue, tree, func(parent Issue) bool {
+		return parent.Key == key && isManagingArchitect(parent, tree, managers)
+	}), nil
+}
+
+func ArchitectOfManagingRoot(ctx context.Context, store Store, tx pgx.Tx, architect claim.Token, issue Issue) (bool, error) {
+	authority, err := ReadArchitectAuthority(ctx, store, tx, architect, &issue)
+	return authority.OfManagingRoot(), err
+}
+
+func (a ArchitectAuthority) OfManagingRoot() bool {
+	return a.key != "" && a.key == a.tree && managesRoot(a.tree, a.managers)
 }
 
 // FillIdleClaims gives each of claims, the claims of the pod of the issue keyed key as the idle

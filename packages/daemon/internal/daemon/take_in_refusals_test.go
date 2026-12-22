@@ -14,51 +14,71 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func TestRefusedTakeInStillLetsIndependentAdmissionPromote(t *testing.T) {
-	for _, tc := range []struct {
-		name, code string
-		status     int
-	}{
-		{"architect of another tree", "ISSUE_OUTSIDE_TREE", http.StatusForbidden},
-		{"plan from another tree", "TAKE_IN_PLANNED", http.StatusConflict},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			r := newTakeInRig(t, 2, nil)
-			root, other := r.key, r.issues[1].key
-			child := newTakeInChild(r)
-			path := "/api/v1/issues/" + child
-			architect := r.workerOf(other, claim.RoleArchitect)
-			if tc.status == http.StatusConflict {
-				r.person(http.MethodPatch, path, map[string]any{"parent": other, "status": "backlog"}, http.StatusOK, nil)
-				r.on(other)
-				artifact := r.documentOf(child, "plan.md", planOf("implementer"))
-				if status, body := r.registerPlanOf(child, artifact, 1); status != http.StatusOK {
-					t.Fatalf("register plan in %s = %d %s", other, status, body)
-				}
-				r.person(http.MethodPatch, path, map[string]any{"parent": nil}, http.StatusOK, nil)
-				architect = r.workerOf(root, claim.RoleArchitect)
-			}
-			var before, after createdIssue
-			r.person(http.MethodGet, path, nil, http.StatusOK, &before)
-			status, body := r.d.request(http.MethodPost, takeInPath, takeInBody(architect.grant(), root, child), false)
-			if status != tc.status || !strings.Contains(string(body), tc.code) {
-				t.Fatalf("take-in = %d %s, want %d %s", status, body, tc.status, tc.code)
-			}
-			r.person(http.MethodGet, path, nil, http.StatusOK, &after)
-			if before.LastSeq != after.LastSeq {
-				t.Fatalf("refused take-in moved %s from Dispatch sequence %d to %d", child, before.LastSeq, after.LastSeq)
-			}
-			queueTakeInRoot(r, child)
-			awaitTakeInSlot(r, child)
-			r.awaitLaunch(r.tokenOf(child, claim.RoleArchitect))
-		})
+	r := newTakeInRig(t, 2, nil)
+	root, other := r.key, r.issues[1].key
+	child := newTakeInChild(r)
+	architect := r.workerOf(other, claim.RoleArchitect)
+	grant := architect.grant()
+	before := readTakeoverSnapshot(r, child)
+	status, body := r.d.request(http.MethodPost, takeInPath, takeInBody(grant, root, child), false)
+	requireTakeoverRefusal(t, "take_in by the architect of another tree", status, body, http.StatusForbidden, "ISSUE_OUTSIDE_TREE")
+	before.unchanged(r, child)
+	queueTakeInRoot(r, child)
+	awaitTakeInSlot(r, child)
+	r.awaitLaunch(r.tokenOf(child, claim.RoleArchitect))
+}
+
+func TestTakeInKeepsAPlanFromAnotherTree(t *testing.T) {
+	r := newTakeInRig(t, 2, nil)
+	root, other := r.key, r.issues[1].key
+	child := newTakeInChild(r)
+	path := "/api/v1/issues/" + child
+	r.person(http.MethodPatch, path, map[string]any{"parent": other, "status": "backlog"}, http.StatusOK, nil)
+	r.on(other)
+	artifact := r.documentOf(child, "plan.md", planOf("implementer"))
+	if status, body := r.registerPlanOf(child, artifact, 1); status != http.StatusOK {
+		t.Fatalf("register plan in %s = %d %s, want 200", other, status, body)
 	}
+	r.person(http.MethodPatch, path, map[string]any{"parent": nil}, http.StatusOK, nil)
+	before := r.storedPlan(child, 0)
+	owner := r.workerOf(root, claim.RoleArchitect)
+	takeOver(r, takeoverTerms{Issue: child, Tree: root, Parent: root, Operation: uuid.NewString()}, owner, &root)
+	assertTakeoverJoined(r, child, root, 1)
+	assertTakeoverPlanKept(r, child, before)
+	if got := r.storedPlan(child, 0); !slices.Contains(got.Version.Givers(), owner.token) {
+		t.Fatalf("the receiving architect %s was not added to the givers of the waiting plan: %v", owner.token, got.Version.Givers())
+	}
+	r.on(root)
+	r.openGate(phase.Planning)
+	r.person(http.MethodPatch, path, map[string]string{"status": "todo"}, http.StatusOK, nil)
+	r.key = child
+	worker, step := r.stepWhere("the taken-over plan's first step", func(s taskStep) bool {
+		return s.task == "a" && s.phase == string(phase.Implementing) && s.place == 1
+	})
+	generation := r.d.state().Issues[child].Generation
+	if got := r.storedPlan(child, generation); worker.issue != child || worker.tree != root ||
+		got == nil || got.Version.ArtifactID != artifact || got.Version.Version != 1 || !slices.Contains(got.Version.Givers(), owner.token) {
+		t.Fatalf("%s's first worker ran in %s on %s with plan %+v, want the taken-over plan v1 in %s on %s", step.task, worker.tree, worker.issue, got, root, child)
+	}
+	r.editPlan(artifact, map[string]any{"op": "replace", "find": "Make the change the issue asks for.", "with": "Keep the diagnostic on its original line."}, 2)
+	r.on(root)
+	if status, body := r.registerPlanOf(child, artifact, 2); status != http.StatusOK {
+		t.Fatalf("register version 2 by the taking architect = %d %s, want 200", status, body)
+	}
+	if got := r.storedPlan(child, generation); got == nil || got.Version.ArtifactID != artifact || got.Version.Version != 2 {
+		t.Fatalf("the taking architect's version did not replace version 1 at generation %d: %+v", generation, got)
+	}
+	r.key = child
+	r.workStep(worker, step)
 }
 
 func TestPendingTakeInSettlesWhenDispatchRefuses(t *testing.T) {

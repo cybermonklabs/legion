@@ -229,6 +229,33 @@ func staleEntryOf(fact intake.Fact, now record.StepEntry) *intake.Refusal {
 		describe(move.Entry), move.Issue, move.Issue, describe(now))}
 }
 
+func TestAnArchitectRequestCannotInheritAReplacementSessionsAuthority(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	issue := subTreeTarget(t, pool, engine, phase.Accepting)
+	architect := subArchitect(t, "LEGION-208")
+	fact := intake.SignOff{Issue: issue.Key, By: architect, Generation: issue.Generation, Entry: openStepOf(t, pool, engine, issue.Key)}
+	const old, replacement = "original-architect-session", "replacement-architect-session"
+	seedClaimSessionAs(t, pool, architect, claim.RoleArchitect, old)
+	inFlight := intake.WithArchitectSession(t.Context(), architect, old)
+	seedClaimSessionAs(t, pool, architect, claim.RoleArchitect, replacement)
+	before := standingOf(t, pool, engine, issue.Key, true)
+	result, err := intake.ApplyFact(inFlight, countedFixturePool(pool), "api", "sign-off", fact, engine)
+	if err != nil || result.Refusal == nil || result.Refusal.Code != "GRANT_REVOKED" || !result.Unspent {
+		t.Fatalf("sign-off from replaced session = %+v, %v; want unspent GRANT_REVOKED", result, err)
+	}
+	if after := standingOf(t, pool, engine, issue.Key, true); !reflect.DeepEqual(after, before) {
+		t.Fatalf("stale sign-off changed standing: before %+v, after %+v", before, after)
+	}
+	fresh := intake.WithArchitectSession(t.Context(), architect, replacement)
+	result, err = intake.ApplyFact(fresh, countedFixturePool(pool), "api", "sign-off", fact, engine)
+	after := issueOf(t, pool, engine, issue.Key)
+	if err != nil || result.Refusal != nil || after.Phase == phase.Accepting {
+		t.Fatalf("sign-off from current session = %+v, %v, phase %s; want taken", result, err, after.Phase)
+	}
+}
+
 // The same requests on an issue held for its plan (record.HoldPlanSinks), whose answer names the
 // plan's tasks and their needs: the record judges each request before the hold does (Engine.apply:
 // requestRefusal, then sinksHeldCall), and so does the sign_off route's judgement before it writes

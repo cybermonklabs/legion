@@ -41,8 +41,10 @@ A test that carries a patch it never applies names no patch, so the inventory fa
 | | `unknown-off` | `//packages/envoy/cmd/dispatch:control_issue_create_receiver_unknown_off` |
 | [`composed-workflows.sh`](composed-workflows.md) | `drop-client-issue` | `//packages/daemon/internal/dispatch:control_composed_workflows_drop_client_issue` |
 | | `remove-issue` | `//packages/envoy/internal/dispatch/pmdoc:control_composed_workflows_remove_issue` |
-| | `exclusive-ownership`, `plan-before-start` | `//packages/daemon/internal/record:control_composed_workflows_*` |
-| | `silent-holder`, `live-manager` | `//packages/daemon/internal/core/workflow:control_composed_workflows_*` |
+| | `exclusive-ownership`, `plan-before-start`, `management-fence` (ownership read) | `//packages/daemon/internal/record:control_composed_workflows_*` |
+| | `silent-holder`, `live-manager`, `skip-acknowledgement` | `//packages/daemon/internal/core/workflow:control_composed_workflows_*` |
+| | `fresh-adoption` | `//packages/daemon/internal/admit:control_composed_workflows_fresh_adoption` |
+| | `forget-skipped`, `management-fence` (claim end) | `//packages/daemon/internal/workflow:control_composed_workflows_*` |
 | [`live-conversation.ts`](live-conversation.md) | `send-order-case1`, `send-order-case3` | `//scripts:control_live_conversation_send_order_*` |
 
 Two patches under those directories have no control test, each for the reason `excluded` gives: `hook-prompt-two-builds-legacy.patch` applies only to the archived base tree, and `daemon-go-job-planted.patch` only adds two test files, so only a new file of one of those names stops it applying, and `go_control_test` refuses a patch that adds files.
@@ -61,3 +63,15 @@ The script saves the triggering failure, the patch, and `control.json`.
 
 The holder controls inspect the daemon's durable reservation before Dispatch acts.
 The Dispatch holder check remains in force in these two mutants.
+
+## Handover assertions
+
+Run each control with `bash scripts/e2e/composed-workflows.sh --control NAME --evidence-dir DIR`.
+The driver applies both `management-fence` patches in the same run.
+
+| Control | Mutation | Assertion text that must appear |
+| --- | --- | --- |
+| `fresh-adoption` | Use the take-in settlement that creates a new generation. | `handover preservation: saved position, branch, attempt or verdict changed` |
+| `management-fence` | Read the environment tree as the managing tree and keep the old architect's claim alive. | `handover management fence: the old manager's late register_plan was not refused` |
+| `skip-acknowledgement` | Treat the live architect as having acknowledged without checking its terms. | `handover acknowledgement: a live manager without acknowledgement did not prevent reservation` |
+| `forget-skipped` | Suspend the old architect without forgetting its session. Let the environment join and the next architect start proceed without a cleared session. | `handover fresh architect: the taken issue's next architect start resumed the old session` |

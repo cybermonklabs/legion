@@ -4,9 +4,27 @@
     "block_id": {
       "type": "string"
     },
+    "issues": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "kind": {
+      "enum": [
+        "take_in",
+        "takeover"
+      ],
+      "type": "string"
+    },
     "operation": {
       "format": "uuid",
       "type": "string"
+    },
+    "revision": {
+      "format": "int64",
+      "minimum": 0,
+      "type": "integer"
     },
     "session": {
       "type": "string"
@@ -19,7 +37,9 @@
     "operation",
     "session",
     "block_id",
-    "tree"
+    "tree",
+    "kind",
+    "revision"
   ],
   "type": "object"
 }

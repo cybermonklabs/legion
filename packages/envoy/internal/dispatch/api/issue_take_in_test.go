@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -467,6 +468,352 @@ func TestIssueTakeInAlreadyUnderTheParentAnswersAfterArchitectReplacement(t *tes
 	requireChildStatusUnchanged(t, rig, before, root, issue)
 }
 
+func TestIssueTakeoverKeepsTheWorkerAndWritesOneReceipt(t *testing.T) {
+	t.Parallel()
+	rig := newIssueTakeInRig(t, true, true)
+	newRoot := rig.issue(t, []string{"legion"}, "", "in_progress")
+	newBranch := rig.issue(t, nil, newRoot, "in_progress")
+	oldRoot := rig.issue(t, []string{"legion"}, "", "in_progress")
+	rig.publishRoles(t, newRoot, architectOf(childStatusArchitect))
+	rig.publishRoles(t, oldRoot, architectOf(oldTakeInArchitect))
+	const worker = "ses-running-implementer"
+	daemon := rig.credential(t, legionDaemonToken)
+	send := issueTakeInKeyedDaemon(t, rig)
+	for _, row := range []struct {
+		name, beforeParent, afterParent, authorityParent string
+		parent                                           any
+	}{
+		{"new parent", oldRoot, newBranch, newBranch, newBranch},
+		{"same parent", oldRoot, oldRoot, newRoot, oldRoot},
+		{"null keeps the parent", oldRoot, oldRoot, newRoot, nil},
+		{"null keeps a root", "", "", newRoot, nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			issue := rig.issue(t, nil, row.beforeParent, "in_progress")
+			child := rig.issue(t, nil, issue, "triage")
+			closed := rig.issue(t, nil, issue, "done")
+			requireTaken(t, "publish the implementer working its step", daemon.send(t, http.MethodPut,
+				"/api/v2/issues/"+issue+"/role-holder-session-set", map[string]any{"holders": []issueRoleHolderSetEntry{
+					{Role: "implementer", Session: worker, Claim: claimTokenOf(issue, "implementer"), WorksStep: true},
+				}}), http.StatusOK)
+			beforeWorker := takeoverWorkerRow(t, rig, issue, worker)
+			body := issueTakeoverTestBody(row.parent, nil, newRoot, childStatusArchitect, true, 0, oldTakeInArchitect)
+			if row.beforeParent != "" {
+				body["expected_parent"] = row.beforeParent
+			}
+			path := "/api/v2/issues/" + issue + "/take-in"
+			first := send(t, path, body)
+			requireTaken(t, "take over with the worker still running", first, http.StatusOK)
+			answer := decodeBody[struct {
+				Issue   model.Issue `json:"issue"`
+				TakenIn struct {
+					Operation string   `json:"operation"`
+					Session   string   `json:"session"`
+					BlockID   string   `json:"block_id"`
+					Tree      string   `json:"tree"`
+					Kind      string   `json:"kind"`
+					Revision  *int     `json:"revision"`
+					Issues    []string `json:"issues"`
+				} `json:"taken_in"`
+				Changed bool `json:"changed"`
+			}](t, first)
+			wantParent := (*string)(nil)
+			if row.afterParent != "" {
+				wantParent = &row.afterParent
+			}
+			receipt := answer.TakenIn
+			if !answer.Changed || answer.Issue.Key != issue || !stringPointersEqual(answer.Issue.Parent, wantParent) ||
+				answer.Issue.Status != "in_progress" || receipt.Kind != "takeover" || receipt.Revision == nil || *receipt.Revision != 1 ||
+				receipt.Operation != body["operation"] || receipt.Session != childStatusArchitect || receipt.BlockID != body["block_id"] || receipt.Tree != newRoot {
+				t.Fatalf("bad takeover receipt or issue: %s", first.Body.String())
+			}
+			wantIssues := []string{issue, child}
+			slices.Sort(wantIssues)
+			if !slices.Equal(receipt.Issues, wantIssues) {
+				t.Fatalf("takeover receipt issues = %v, want %v", receipt.Issues, wantIssues)
+			}
+			requireIssueManager(t, rig, issue, newRoot, row.authorityParent, 1, receipt.Operation)
+			requireIssueManager(t, rig, child, newRoot, issue, 1, receipt.Operation)
+			if count := countRows(t, rig.database, `select count(*) from issue_managers where issue_key = $1`, closed); count != 0 {
+				t.Fatalf("closed descendant %s has a management row", closed)
+			}
+			if afterWorker := takeoverWorkerRow(t, rig, issue, worker); afterWorker != beforeWorker {
+				t.Fatalf("takeover changed the worker role row: before %s, after %s", beforeWorker, afterWorker)
+			}
+			var seq, count int
+			raw := decodeBody[map[string]json.RawMessage](t, first)
+			if err := rig.database.Pool.QueryRow(t.Context(), `select count(*), coalesce(max(seq), 0)
+				from events where issue_key = $1 and type = 'issue.updated' and payload->'taken_in' = $2::jsonb`,
+				issue, raw["taken_in"]).Scan(&count, &seq); err != nil || count != 1 || seq != answer.Issue.LastSeq {
+				t.Fatalf("receipt events: count=%d seq=%d, want one at %d: %v", count, seq, answer.Issue.LastSeq, err)
+			}
+			keys := []string{issue, child, closed, oldRoot, newRoot, newBranch}
+			after := childStatusSnapshotOf(t, rig, keys...)
+			again := send(t, path, body)
+			if !replayed(again) || again.Code != first.Code || again.Body.String() != first.Body.String() {
+				t.Fatalf("repeat did not return the stored answer: %d %s", again.Code, again.Body.String())
+			}
+			requireChildStatusUnchanged(t, rig, after, keys...)
+			setChildStatusAsPerson(t, rig, child, "done")
+			after = childStatusSnapshotOf(t, rig, keys...)
+			loseAnswer(t, rig.database, receipt.Operation)
+			recovered := send(t, path, body)
+			requireTaken(t, "recover a committed takeover after losing its answer", recovered, http.StatusOK)
+			recoveredBody := decodeBody[map[string]json.RawMessage](t, recovered)
+			if !replayed(recovered) || string(recoveredBody["taken_in"]) != string(raw["taken_in"]) ||
+				string(recoveredBody["issue"]) != string(raw["issue"]) || string(recoveredBody["changed"]) != "true" {
+				t.Fatalf("repeat after losing the answer did not recover it: %s", recovered.Body.String())
+			}
+			requireChildStatusUnchanged(t, rig, after, keys...)
+
+			stale := issueTakeoverTestBody(nil, wantParent, newRoot, childStatusArchitect, true, 0, childStatusArchitect)
+			requireRefused(t, send(t, path, stale), http.StatusConflict, "ISSUE_CHANGED")
+			requireChildStatusUnchanged(t, rig, after, keys...)
+		})
+	}
+}
+
+func TestIssueTakeoverRequiresEveryArchitectsAcknowledgement(t *testing.T) {
+	t.Parallel()
+	rig := newIssueTakeInRig(t, true, true)
+	newRoot := rig.issue(t, []string{"legion"}, "", "in_progress")
+	rig.publishRoles(t, newRoot, architectOf(childStatusArchitect))
+	const holder = "ses-unacknowledged-manager"
+	send := issueTakeInKeyedDaemon(t, rig)
+	for _, name := range []string{"issue", "old authority chain", "open descendant"} {
+		t.Run(name, func(t *testing.T) {
+			oldRoot := rig.issue(t, []string{"legion"}, "", "in_progress")
+			issue := rig.issue(t, nil, oldRoot, "in_progress")
+			child := rig.issue(t, nil, issue, "triage")
+			held := map[string]string{"issue": issue, "old authority chain": oldRoot, "open descendant": child}[name]
+			rig.publishRoles(t, held, architectOf(holder))
+			path := "/api/v2/issues/" + issue + "/take-in"
+			keys := []string{issue, child, oldRoot, newRoot}
+			before := childStatusSnapshotOf(t, rig, keys...)
+			body := issueTakeoverTestBody(nil, oldRoot, newRoot, childStatusArchitect, true, 0, "ses-not-the-manager")
+			refused := send(t, path, body)
+			requireRefused(t, refused, http.StatusConflict, "TAKE_IN_HELD")
+			for _, detail := range []string{held, holder, "architect"} {
+				if !strings.Contains(decodeBody[refusalAnswer](t, refused).Error, detail) {
+					t.Errorf("refusal did not name %q: %s", detail, refused.Body.String())
+				}
+			}
+			requireChildStatusUnchanged(t, rig, before, keys...)
+			body = issueTakeoverTestBody(nil, oldRoot, newRoot, childStatusArchitect, true, 0, holder)
+			requireTaken(t, "take over with the exact holder's acknowledgement", send(t, path, body), http.StatusOK)
+			requireIssueManager(t, rig, issue, newRoot, newRoot, 1, body["operation"].(string))
+		})
+	}
+}
+
+func TestIssueTakeoverFencesTheCurrentManagerAtTheNextRevision(t *testing.T) {
+	t.Parallel()
+	rig := newIssueTakeInRig(t, true, true)
+	originalRoot := rig.issue(t, []string{"legion"}, "", "in_progress")
+	firstRoot := rig.issue(t, []string{"legion"}, "", "in_progress")
+	secondRoot := rig.issue(t, []string{"legion"}, "", "in_progress")
+	issue := rig.issue(t, nil, originalRoot, "in_progress")
+	child := rig.issue(t, nil, issue, "triage")
+	rig.publishRoles(t, originalRoot, architectOf(oldTakeInArchitect))
+	rig.publishRoles(t, firstRoot, architectOf(childStatusArchitect))
+	rig.publishRoles(t, secondRoot, architectOf(foreignTakeInArchitect))
+	path := "/api/v2/issues/" + issue + "/take-in"
+	send := issueTakeInKeyedDaemon(t, rig)
+	first := issueTakeoverTestBody(nil, originalRoot, firstRoot, childStatusArchitect, true, 0, oldTakeInArchitect)
+	requireTaken(t, "transfer to the first manager without changing the physical parent", send(t, path, first), http.StatusOK)
+
+	keys := []string{issue, child, originalRoot, firstRoot, secondRoot}
+	before := childStatusSnapshotOf(t, rig, keys...)
+	oldAcknowledges := issueTakeoverTestBody(nil, originalRoot, secondRoot, foreignTakeInArchitect, true, 1, oldTakeInArchitect)
+	response := send(t, path, oldAcknowledges)
+	requireRefused(t, response, http.StatusConflict, "TAKE_IN_HELD")
+	if refusal := decodeBody[refusalAnswer](t, response); !strings.Contains(refusal.Error, childStatusArchitect) {
+		t.Fatalf("refusal did not name the current manager %s: %s", childStatusArchitect, response.Body.String())
+	}
+	requireChildStatusUnchanged(t, rig, before, keys...)
+
+	currentAcknowledges := issueTakeoverTestBody(nil, originalRoot, secondRoot, foreignTakeInArchitect, true, 1, childStatusArchitect)
+	requireTaken(t, "transfer again with the current manager's acknowledgement", send(t, path, currentAcknowledges), http.StatusOK)
+	operation := currentAcknowledges["operation"].(string)
+	requireIssueManager(t, rig, issue, secondRoot, secondRoot, 2, operation)
+	requireIssueManager(t, rig, child, secondRoot, issue, 2, operation)
+}
+
+func TestIssueTakeoverStillRefusesClaimsAndRequiresIncludeChildren(t *testing.T) {
+	t.Parallel()
+	rig := newIssueTakeInRig(t, true, true)
+	root := rig.issue(t, []string{"legion"}, "", "in_progress")
+	rig.publishRoles(t, root, architectOf(childStatusArchitect))
+	issue := rig.issue(t, nil, "", "in_progress")
+	child := rig.issue(t, nil, issue, "todo")
+	keys := []string{root, issue, child}
+	send := issueTakeInKeyedDaemon(t, rig)
+	path := "/api/v2/issues/" + issue + "/take-in"
+	before := childStatusSnapshotOf(t, rig, keys...)
+	body := issueTakeoverTestBody(nil, nil, root, childStatusArchitect, false, 0)
+	requireRefused(t, send(t, path, body), http.StatusConflict, "TAKE_IN_CHILDREN")
+	requireChildStatusUnchanged(t, rig, before, keys...)
+
+	const holder = "ses-dispatch-task-claim"
+	claimant := rig.provenSession(t, holder)
+	requireTaken(t, "claim an open descendant", claimant.send(t, http.MethodPost,
+		"/api/v1/issues/"+child+"/claim", map[string]any{}), http.StatusOK)
+	before = childStatusSnapshotOf(t, rig, keys...)
+	body = issueTakeoverTestBody(nil, nil, root, childStatusArchitect, true, 0, holder)
+	refused := send(t, path, body)
+	requireRefused(t, refused, http.StatusConflict, "TAKE_IN_HELD")
+	if refusal := decodeBody[refusalAnswer](t, refused); !strings.Contains(refusal.Error, holder) {
+		t.Fatalf("refusal did not name the Dispatch claim holder %s: %s", holder, refused.Body.String())
+	}
+	requireChildStatusUnchanged(t, rig, before, keys...)
+}
+
+func TestIssueTakeoverLeavesForeignDescendantManagementUntouched(t *testing.T) {
+	t.Parallel()
+	rig := newIssueTakeInRig(t, true, true)
+	root := rig.issue(t, []string{"legion"}, "", "in_progress")
+	rig.publishRoles(t, root, architectOf(childStatusArchitect))
+	issue := rig.issue(t, nil, "", "in_progress")
+	createTestProject(t, rig.handler, legionOtherProject)
+	created := rig.asPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": legionOtherProject, "title": "Child managed by another project", "parent": issue, "force": true,
+	})
+	requireTaken(t, "file the child in the other project", created, http.StatusCreated)
+	child := decodeBody[tourIssue](t, created).Key
+	foreignDaemon := rig.brokerCredential(t, "other project daemon", func(answer *ciphertoken.Introspection) {
+		answer.Session, answer.Scope = legionDaemonSessionPrefix+legionOtherProject, ciphertoken.ScopeLegionStatus
+		answer.Projects = []string{legionOtherProject}
+	})
+	requireTaken(t, "publish the child's architect", foreignDaemon.send(t, http.MethodPut,
+		"/api/v1/issues/"+child+"/role-holders", map[string]any{
+			"holders": []issueRoleHolder{architectOf(foreignTakeInArchitect)},
+		}), http.StatusOK)
+
+	send := issueTakeInKeyedDaemon(t, rig)
+	path := "/api/v2/issues/" + issue + "/take-in"
+	keys := []string{issue, child, root}
+	before := childStatusSnapshotOf(t, rig, keys...)
+	requireRefused(t, send(t, path, issueTakeoverTestBody(nil, nil, root, childStatusArchitect, false, 0)),
+		http.StatusConflict, "TAKE_IN_CHILDREN")
+	requireChildStatusUnchanged(t, rig, before, keys...)
+
+	foreignBefore := childStatusSnapshotOf(t, rig, child)
+	response := send(t, path, issueTakeoverTestBody(nil, nil, root, childStatusArchitect, true, 0))
+	requireTaken(t, "take over without the foreign architect's acknowledgement", response, http.StatusOK)
+	answer := decodeBody[struct {
+		TakenIn struct {
+			Issues []string `json:"issues"`
+		} `json:"taken_in"`
+	}](t, response)
+	if !slices.Equal(answer.TakenIn.Issues, []string{issue}) {
+		t.Fatalf("takeover receipt issues = %v, want only %s", answer.TakenIn.Issues, issue)
+	}
+	requireChildStatusUnchanged(t, rig, foreignBefore, child)
+}
+
+func TestIssueTakeoverPreservesInheritedRepository(t *testing.T) {
+	t.Parallel()
+	rig := newIssueTakeInRig(t, true, true)
+	oldParent := rig.issue(t, nil, "", "in_progress")
+	newRoot := rig.issue(t, []string{"legion"}, "", "in_progress")
+	newParent := rig.issue(t, nil, newRoot, "in_progress")
+	const oldRepo, newRepo = "acme/previous", "acme/receiving"
+	for key, repo := range map[string]string{oldParent: oldRepo, newRoot: newRepo} {
+		requireTaken(t, "set the ancestor's repository", rig.asPerson(t, http.MethodPatch,
+			"/api/v1/issues/"+key, map[string]any{"repo": repo}), http.StatusOK)
+	}
+	rig.publishRoles(t, newRoot, architectOf(childStatusArchitect))
+	if before := readTestIssue(t, rig.handler, newParent); before.Repo != nil || repoName(before.ResolvedRepo) != newRepo {
+		t.Fatalf("the receiving parent must inherit %s, got own=%v resolved=%s", newRepo, before.Repo, repoName(before.ResolvedRepo))
+	}
+	send := issueTakeInKeyedDaemon(t, rig)
+	for _, kind := range []string{"takeover", "take_in"} {
+		t.Run(kind, func(t *testing.T) {
+			issue := rig.issue(t, nil, oldParent, "todo")
+			before := readTestIssue(t, rig.handler, issue)
+			if before.Repo != nil || repoName(before.ResolvedRepo) != oldRepo {
+				t.Fatalf("the original issue must inherit %s, got own=%v resolved=%s", oldRepo, before.Repo, repoName(before.ResolvedRepo))
+			}
+			body := issueTakeInTestBody(newParent, oldParent, newRoot, childStatusArchitect, false)
+			want, wantOwn := newRepo, before.Repo
+			if kind == "takeover" {
+				body = issueTakeoverTestBody(newParent, oldParent, newRoot, childStatusArchitect, false, 0)
+				want, wantOwn = oldRepo, before.ResolvedRepo
+			}
+			response := send(t, "/api/v2/issues/"+issue+"/take-in", body)
+			requireTaken(t, "move the issue to the receiving parent", response, http.StatusOK)
+			for _, after := range []model.Issue{decodeBody[issueTakeInAnswer](t, response).Issue, readTestIssue(t, rig.handler, issue)} {
+				if after.Parent == nil || *after.Parent != newParent || !stringPointersEqual(after.Repo, wantOwn) || repoName(after.ResolvedRepo) != want {
+					t.Fatalf("%s: parent=%v own repository=%s resolved=%s, want parent %s and repository %s (own %s)",
+						kind, after.Parent, repoName(after.Repo), repoName(after.ResolvedRepo), newParent, want, repoName(wantOwn))
+				}
+			}
+			if event := lastIssueEventPayload(t, rig.database, issue); event["resolved_repo"] != want {
+				t.Fatalf("%s event resolved_repo = %v, want %s", kind, event["resolved_repo"], want)
+			}
+		})
+	}
+	t.Run("no original repository", func(t *testing.T) {
+		issue := rig.issue(t, nil, "", "todo")
+		if before := readTestIssue(t, rig.handler, issue); before.ResolvedRepo != nil {
+			t.Fatalf("%s already resolves to %s, want no repository", issue, repoName(before.ResolvedRepo))
+		}
+		response := send(t, "/api/v2/issues/"+issue+"/take-in",
+			issueTakeoverTestBody(newParent, nil, newRoot, childStatusArchitect, false, 0))
+		requireTaken(t, "take over a workflow with no resolved repository", response, http.StatusOK)
+		after := decodeBody[issueTakeInAnswer](t, response).Issue
+		if after.Repo != nil || repoName(after.ResolvedRepo) != newRepo {
+			t.Fatalf("issue with no original repository must inherit %s, got own=%v resolved=%s", newRepo, after.Repo, repoName(after.ResolvedRepo))
+		}
+	})
+}
+
+func TestIssueTakeoverCannotMakeTheReceivingRootItsOwnAuthorityParent(t *testing.T) {
+	t.Parallel()
+	rig := newIssueTakeInRig(t, true, true)
+	issue := rig.issue(t, nil, "", "in_progress")
+	receiving := rig.issue(t, []string{"legion"}, issue, "in_progress")
+	rig.publishRoles(t, receiving, architectOf(childStatusArchitect))
+	keys := []string{issue, receiving}
+	before := childStatusSnapshotOf(t, rig, keys...)
+	body := issueTakeoverTestBody(nil, nil, receiving, childStatusArchitect, true, 0, childStatusArchitect)
+	requireRefused(t, issueTakeInKeyedDaemon(t, rig)(t, "/api/v2/issues/"+issue+"/take-in", body), http.StatusConflict, "ISSUE_CYCLE")
+	requireChildStatusUnchanged(t, rig, before, keys...)
+}
+
+func issueTakeoverTestBody(parent, expected any, tree, session string, include bool, revision int, acknowledged ...string) map[string]any {
+	body := issueTakeInTestBody("", expected, tree, session, include)
+	body["parent"], body["kind"], body["expected_revision"] = parent, "takeover", revision
+	if len(acknowledged) != 0 {
+		body["acknowledged"] = acknowledged
+	}
+	return body
+}
+
+func takeoverWorkerRow(t *testing.T, rig *legionStatusRig, issue, session string) string {
+	t.Helper()
+	var row string
+	if err := rig.database.Pool.QueryRow(t.Context(), `select to_jsonb(h)::text from issue_role_session_holders h
+		where issue_key = $1 and role = 'implementer' and session = $2 and works_step`, issue, session).Scan(&row); err != nil {
+		t.Fatalf("read %s's running implementer %s: %v", issue, session, err)
+	}
+	return row
+}
+
+func requireIssueManager(t *testing.T, rig *legionStatusRig, key, tree, authorityParent string, revision int, operation string) {
+	t.Helper()
+	var gotTree, gotParent, gotOperation string
+	var gotRevision int
+	if err := rig.database.Pool.QueryRow(t.Context(), `select tree, authority_parent, revision, operation::text
+		from issue_managers where issue_key = $1`, key).Scan(&gotTree, &gotParent, &gotRevision, &gotOperation); err != nil {
+		t.Fatalf("read %s's manager: %v", key, err)
+	}
+	if gotTree != tree || gotParent != authorityParent || gotRevision != revision || gotOperation != operation {
+		t.Fatalf("manager of %s: %s %s %d %s; want %s %s %d %s", key, gotTree, gotParent, gotRevision, gotOperation,
+			tree, authorityParent, revision, operation)
+	}
+}
+
 func issueTakeInTestBody(parent string, expected any, tree, session string, include bool) map[string]any {
 	return map[string]any{"parent": parent, "expected_parent": expected, "tree": tree, "session": session,
 		"operation": uuid.NewString(), "block_id": "taking-task-block", "include_children": include}
@@ -492,12 +839,21 @@ func assertIssueTakeInAnswer(t *testing.T, response *httptest.ResponseRecorder, 
 			Key    string `json:"key"`
 			Parent string `json:"parent"`
 		} `json:"issue"`
-		TakenIn map[string]string `json:"taken_in"`
-		Changed *bool             `json:"changed"`
+		TakenIn struct {
+			Operation string   `json:"operation"`
+			Session   string   `json:"session"`
+			BlockID   string   `json:"block_id"`
+			Tree      string   `json:"tree"`
+			Kind      string   `json:"kind"`
+			Revision  *int     `json:"revision"`
+			Issues    []string `json:"issues"`
+		} `json:"taken_in"`
+		Changed *bool `json:"changed"`
 	}](t, response)
 	if answer.Changed == nil || *answer.Changed != changed || answer.Issue.Key != issue || answer.Issue.Parent != parent ||
-		answer.TakenIn["operation"] != body["operation"] || answer.TakenIn["session"] != body["session"] ||
-		answer.TakenIn["block_id"] != body["block_id"] || answer.TakenIn["tree"] != tree {
+		answer.TakenIn.Operation != body["operation"] || answer.TakenIn.Session != body["session"] ||
+		answer.TakenIn.BlockID != body["block_id"] || answer.TakenIn.Tree != tree ||
+		answer.TakenIn.Kind != "take_in" || answer.TakenIn.Revision == nil || *answer.TakenIn.Revision != 0 || len(answer.TakenIn.Issues) != 0 {
 		t.Fatalf("bad take-in answer: %s", response.Body.String())
 	}
 }
