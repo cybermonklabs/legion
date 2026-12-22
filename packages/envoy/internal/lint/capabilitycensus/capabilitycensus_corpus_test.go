@@ -466,13 +466,10 @@ const (
 	corpusDrops
 )
 
-// corpusStop is one walk or route stop. dropsToday is today's census's reading of a Drops stop
-// ("own" for a function that drops its callees' errors, "callers" for one whose callers drop its
-// error), which the adapter reads until r3-drops.
+// corpusStop is one walk or route stop.
 type corpusStop struct {
-	kind       corpusKind
-	dropsToday string
-	reason     string
+	kind   corpusKind
+	reason string
 }
 
 type corpusCount struct {
@@ -1030,11 +1027,11 @@ var corpusTables = map[string]corpusTable{
 			"api.callerContext": "it adds the caller's name, a plain string, which carries no refusal",
 		},
 		walk: map[string]corpusStop{
-			"api.notifyWatchers": {kind: corpusDrops, dropsToday: "own",
+			"api.notifyWatchers": {kind: corpusDrops,
 				reason: "the write drops it at notifyWatchers too: a refusal of the watch rule is only logged, and the write goes on"},
-			"api.notifyFollowers": {kind: corpusDrops, dropsToday: "own",
+			"api.notifyFollowers": {kind: corpusDrops,
 				reason: "the write drops it at notifyFollowers too: a refusal of the follow rule is only logged, and the write goes on"},
-			"api.watchNotice.notify": {kind: corpusDrops, dropsToday: "own",
+			"api.watchNotice.notify": {kind: corpusDrops,
 				reason: "the write drops it at watchNotice.notify too: a refusal of the watch rule is only logged, and the write goes on"},
 		},
 		carryHelpers: map[string]string{
@@ -1058,18 +1055,18 @@ var corpusTables = map[string]corpusTable{
 		resultOnlyFuncs: frameResultOnlyFuncs,
 		resultOnly:      frameResultOnly,
 		walk: map[string]corpusStop{
-			"api.server.storeTreesDetached": {kind: corpusDrops, dropsToday: "own",
+			"api.server.storeTreesDetached": {kind: corpusDrops,
 				reason: "the display tree is a cache the next read builds again: the store runs detached from the request, drops its failure, " +
 					"and the write answers on; its insert of display_trees skips a key already held, so no later insert meets it as 23505"},
-			"api.server.storeStepTree": {kind: corpusDrops, dropsToday: "own",
+			"api.server.storeStepTree": {kind: corpusDrops,
 				reason: "the display tree is a cache the next read builds again: the store drops its failure, and the write answers on"},
 			"api.server.runStepHook": {kind: corpusHolds,
 				reason: "a hook a deployment registers for a step's route answers no refusal of the write"},
-			"api.server.storeCommentTree": {kind: corpusDrops, dropsToday: "own",
+			"api.server.storeCommentTree": {kind: corpusDrops,
 				reason: "the display tree is a cache the next read builds again: the store runs detached from the request and drops its failure"},
-			"api.server.storeCommentTreeRows": {kind: corpusDrops, dropsToday: "own",
+			"api.server.storeCommentTreeRows": {kind: corpusDrops,
 				reason: "the display tree is a cache the next read builds again: the store drops its failure, and the write answers on"},
-			"api.server.markCommentsSeen": {kind: corpusDrops, dropsToday: "own",
+			"api.server.markCommentsSeen": {kind: corpusDrops,
 				reason: "the seen mark is a hint the next read sets again: the mark drops its failure, and the write answers on"},
 			"api.server.gateCommentKey": {kind: corpusHolds,
 				reason: "the layer judges the request's Idempotency-Key, which no step sends"},
@@ -1269,23 +1266,23 @@ var corpusTables = map[string]corpusTable{
 			"api.settleChan":               {kind: corpusDrops, reason: "a corpus row of the drops tree"},
 			"api.settleAny":                {kind: corpusDrops, reason: "a corpus row of the drops tree"},
 			"plantstore.Store.Settle":      {kind: corpusDrops, reason: "a corpus row of the drops tree"},
-			"api.readBlocks":               {kind: corpusDrops, dropsToday: "own", reason: "a corpus row of the drops tree"},
-			"api.server.settleReturns":     {kind: corpusDrops, dropsToday: "callers", reason: "a corpus row of the drops tree"},
-			"api.server.settleWrapped":     {kind: corpusDrops, dropsToday: "callers", reason: "a corpus row of the drops tree"},
-			"api.server.settleJoined":      {kind: corpusDrops, dropsToday: "callers", reason: "a corpus row of the drops tree"},
-			"api.server.settleAssigned":    {kind: corpusDrops, dropsToday: "callers", reason: "a corpus row of the drops tree"},
-			"api.server.settleBuilt":       {kind: corpusDrops, dropsToday: "callers", reason: "a corpus row of the drops tree"},
-			"api.server.settleClosure":     {kind: corpusDrops, dropsToday: "callers", reason: "a corpus row of the drops tree"},
-			"api.server.settleGroup":       {kind: corpusDrops, dropsToday: "callers", reason: "a corpus row of the drops tree"},
-			"api.server.settleDeferred":    {kind: corpusDrops, dropsToday: "callers", reason: "a corpus row of the drops tree"},
-			"api.server.settleSwitched":    {kind: corpusDrops, dropsToday: "callers", reason: "a corpus row of the drops tree"},
-			"api.server.settleAsserted":    {kind: corpusDrops, dropsToday: "callers", reason: "a corpus row of the drops tree"},
-			"api.server.settleAsOwn":       {kind: corpusDrops, dropsToday: "callers", reason: "a corpus row of the drops tree"},
-			"api.server.settleAsOther":     {kind: corpusDrops, dropsToday: "callers", reason: "a corpus row of the drops tree"},
-			"api.server.settleIsOther":     {kind: corpusDrops, dropsToday: "callers", reason: "a corpus row of the drops tree"},
-			"api.server.settleNamed":       {kind: corpusDrops, dropsToday: "callers", reason: "a corpus row of the drops tree"},
-			"api.server.settleMethodValue": {kind: corpusDrops, dropsToday: "callers", reason: "a corpus row of the drops tree"},
-			"api.server.settleThrough":     {kind: corpusDrops, dropsToday: "callers", reason: "a corpus row of the drops tree"},
+			"api.readBlocks":               {kind: corpusDrops, reason: "a corpus row of the drops tree"},
+			"api.server.settleReturns":     {kind: corpusDrops, reason: "a corpus row of the drops tree"},
+			"api.server.settleWrapped":     {kind: corpusDrops, reason: "a corpus row of the drops tree"},
+			"api.server.settleJoined":      {kind: corpusDrops, reason: "a corpus row of the drops tree"},
+			"api.server.settleAssigned":    {kind: corpusDrops, reason: "a corpus row of the drops tree"},
+			"api.server.settleBuilt":       {kind: corpusDrops, reason: "a corpus row of the drops tree"},
+			"api.server.settleClosure":     {kind: corpusDrops, reason: "a corpus row of the drops tree"},
+			"api.server.settleGroup":       {kind: corpusDrops, reason: "a corpus row of the drops tree"},
+			"api.server.settleDeferred":    {kind: corpusDrops, reason: "a corpus row of the drops tree"},
+			"api.server.settleSwitched":    {kind: corpusDrops, reason: "a corpus row of the drops tree"},
+			"api.server.settleAsserted":    {kind: corpusDrops, reason: "a corpus row of the drops tree"},
+			"api.server.settleAsOwn":       {kind: corpusDrops, reason: "a corpus row of the drops tree"},
+			"api.server.settleAsOther":     {kind: corpusDrops, reason: "a corpus row of the drops tree"},
+			"api.server.settleIsOther":     {kind: corpusDrops, reason: "a corpus row of the drops tree"},
+			"api.server.settleNamed":       {kind: corpusDrops, reason: "a corpus row of the drops tree"},
+			"api.server.settleMethodValue": {kind: corpusDrops, reason: "a corpus row of the drops tree"},
+			"api.server.settleThrough":     {kind: corpusDrops, reason: "a corpus row of the drops tree"},
 			"api.treeStore.countChannel":   {kind: corpusDrops, reason: "a corpus row of the drops tree"},
 			"api.countNode":                {kind: corpusDrops, reason: "a corpus row of the drops tree"},
 			"api.countPanics":              {kind: corpusDrops, reason: "a corpus row of the drops tree"},
