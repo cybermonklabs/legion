@@ -183,8 +183,8 @@ theorem merged_gate_takes_merge (x : Stepping) (j : Nat) (c : Handoff) (n : Noti
   obtain ⟨hj, hN, ha, hr, hw, hs, hm, ho, hc, hmerge, hhold⟩ := h
   generalize hT : x.s.tasks.getD j default = T at hr hw hs hm ho hmerge hhold
   have hTmem : T ∈ x.s.tasks := hT ▸ getD_mem hj
-  obtain ⟨-, hpst, hpib⟩ := hL T hTmem hr hw
-  have hm' : T.pullState = PullRequestMerged ∧ T.pullMergedIntoIssueBase = false := by
+  obtain ⟨-, hpst, -⟩ := hL T hTmem hr hw
+  have hm' : T.pullState = PullRequestMerged := by
     unfold onMainByOwnPullRequest at hm
     simpa using hm
   obtain ⟨hf, hB, hMF⟩ := merged_never_waits x j c n w hj hN ha (hT ▸ hw) (hT ▸ hs) (hT ▸ hm) (hT ▸ ho)
@@ -230,13 +230,13 @@ theorem merged_gate_takes_merge (x : Stepping) (j : Nat) (c : Handoff) (n : Noti
   have hout := h5 (by show (retroHoldOf (passAttested x j).2.s _).2 = false; rw [hrh]; exact hhold)
     (by
       unfold childrenHold
-      simp [Leaves, hpr, hpst, hpib, hm'.1, hm'.2])
+      simp [Leaves, hpr, hpst, hm', hph, openChildHolds])
     (by rw [hph]; decide)
     (fun hb => hb.2.2.1 hph)
     (by
       rw [hph]
       unfold takesMergeAtMove onMainByOwnPullRequest
-      split <;> simp [Leaves, hpr, hcl, hpst, hpib, hm'.1, hm'.2, hc])
+      split <;> simp [Leaves, hpr, hcl, hpst, hm', hc])
   obtain ⟨hs', he'⟩ := hout
   refine ⟨?_, ?_, ?_⟩
   · rw [hs']

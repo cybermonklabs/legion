@@ -163,17 +163,17 @@ def MergeHeld (s : State) (t : Task) : Prop :=
 
 theorem onMain_samePull {t' t : Task} (h : SamePull t' t) :
     onMainByOwnPullRequest t' = onMainByOwnPullRequest t := by
-  unfold onMainByOwnPullRequest; rw [h.1, h.2]
+  unfold onMainByOwnPullRequest; rw [h.1]
 
 theorem onMain_false_of {t : Task} (h : t.pullState ≠ PullRequestMerged) : onMainByOwnPullRequest t = false := by
   unfold onMainByOwnPullRequest; simp [h]
 
-theorem onMain_true_of {t : Task} (h1 : t.pullState = PullRequestMerged) (h2 : t.pullMergedIntoIssueBase = false) :
+theorem onMain_true_of {t : Task} (h : t.pullState = PullRequestMerged) :
     onMainByOwnPullRequest t = true := by
-  unfold onMainByOwnPullRequest; simp [h1, h2]
+  unfold onMainByOwnPullRequest; simp [h]
 
 theorem merged_of_onMain {t : Task} (h : onMainByOwnPullRequest t = true) :
-    t.pullState = PullRequestMerged ∧ t.pullMergedIntoIssueBase = false := by
+    t.pullState = PullRequestMerged := by
   unfold onMainByOwnPullRequest at h; simpa using h
 
 theorem mergeHeld_keeps {s s' : State} {t' t : Task} (hp : SamePull t' t) (hc : s'.closeHeld = s.closeHeld)
@@ -433,7 +433,7 @@ theorem carried_gitHub {s : State} {pr : PullRequest} {linked : List PullRequest
       · exact Or.inl hb
       · by_cases hch : s.closeHeld = true
         · exact Or.inr hch
-        · exact (hmt hi hph (onMain_false_of htm) (onMain_true_of hm' (by simpa using hb)) (by simpa using hch)).elim
+        · exact (hmt hi hph (onMain_false_of htm) (onMain_true_of hm') (by simpa using hch)).elim
   · rcases hc with h | h | h | ⟨h1, h2, h3⟩ | ⟨h1, h2⟩ | h
     · exact Or.inl (startOwed_of rfl hS.1 hS.2.2.1 h)
     · exact Or.inr (Or.inl (openRunAt_of (fun r hr => hr) rfl hS.1 hS.2.2.1 h))
@@ -450,17 +450,15 @@ theorem carried_gitHub {s : State} {pr : PullRequest} {linked : List PullRequest
         · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨hph', Or.inr (Or.inl h4)⟩))))
         · by_cases hb : t'.pullMergedIntoIssueBase = true
           · exact Or.inr (Or.inr (Or.inr (Or.inl ⟨hph', h4, hb⟩)))
-          · have hb' : t'.pullMergedIntoIssueBase = false := by simpa using hb
-            by_cases hch : s.closeHeld = true
-            · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨hph', Or.inr (Or.inr ⟨onMain_true_of h4 hb', hch⟩)⟩))))
-            · exact (hmt hi h1 (onMain_false_of hnm) (onMain_true_of h4 hb') (by simpa using hch)).elim
+          · by_cases hch : s.closeHeld = true
+            · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨hph', Or.inr (Or.inr ⟨onMain_true_of h4, hch⟩)⟩))))
+            · exact (hmt hi h1 (onMain_false_of hnm) (onMain_true_of h4) (by simpa using hch)).elim
       rcases h2 with h2 | h2 | ⟨h2, h3⟩
       · exact key (Or.inl h2)
       · exact key (Or.inr h2)
-      · obtain ⟨hm1, hm2⟩ := merged_of_onMain h2
-        obtain ⟨h4, h5⟩ := hmerged hm1
+      · obtain ⟨h4, -⟩ := hmerged (merged_of_onMain h2)
         exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl
-          ⟨hph', Or.inr (Or.inr ⟨onMain_true_of h4 (h5.trans hm2), h3⟩)⟩))))
+          ⟨hph', Or.inr (Or.inr ⟨onMain_true_of h4, h3⟩)⟩))))
     · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (hS.2.2.1.trans h)))))
   · refine heldStart_of (s := s) rfl rfl hS.1 hS.2.2.1 (fun w _ => invalidAgentWait_eq (s := s) rfl rfl ?_ ?_) hi
     · exact C5Frames.taskIndex_ids (ids_of_same hlen hSall) _

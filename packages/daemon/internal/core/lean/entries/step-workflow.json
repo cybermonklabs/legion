@@ -1060,9 +1060,9 @@
       "test": "TestLean_Witnesses_MergedGate_open_lacking_returns"
     },
     {
-      "name": "Workflow.Witnesses.MergedGate.issue_base_lacking_returns",
+      "name": "Workflow.Witnesses.MergedGate.own_merge_to_another_branch_lacking_moves",
       "module": "Cores.Workflow.Witnesses.MergedGate",
-      "test": "TestLean_Witnesses_MergedGate_issue_base_lacking_returns"
+      "test": "TestLean_Witnesses_MergedGate_own_merge_to_another_branch_lacking_moves"
     },
     {
       "name": "Workflow.Witnesses.MergedGate.merged_unread_moves",
@@ -1080,9 +1080,9 @@
       "test": "TestLean_Witnesses_MergedGateUnloaded_control"
     },
     {
-      "name": "Workflow.Witnesses.MergedGate.issue_base_passed_returns",
+      "name": "Workflow.Witnesses.MergedGate.own_merge_to_another_branch_keeps_passed",
       "module": "Cores.Workflow.Witnesses.MergedGate",
-      "test": "TestLean_Witnesses_MergedGate_issue_base_passed_returns"
+      "test": "TestLean_Witnesses_MergedGate_own_merge_to_another_branch_keeps_passed"
     },
     {
       "name": "Workflow.UnreadRules.unread_returns",

@@ -57,7 +57,7 @@ theorem onMainFacts_of_fields {T T' : Task} (hps : T'.pullState = T.pullState)
     (hpm : T'.pullMergedIntoIssueBase = T.pullMergedIntoIssueBase)
     (hph : T'.passedHeadOnMain = T.passedHeadOnMain) (hhd : T'.passedHead = T.passedHead) :
     onMainFacts T' = onMainFacts T := by
-  unfold onMainFacts onMainByOwnPullRequest; rw [hps, hpm, hph, hhd]
+  unfold onMainFacts onMainByOwnPullRequest; rw [hps, hph, hhd]
 
 /-- `T`, written at index `i` of a stepping from `a`: `a`'s task there in shape and own pull request merged to main as
 it, with the loader's ancestry fact only where `a`'s task holds it at the same passed head (the fact falls where the
@@ -82,7 +82,7 @@ theorem merges_of_shape {T T' : Task} (h : shape T' = shape T) : merges T' = mer
 theorem onMain_of_fields {T T' : Task} (hps : T'.pullState = T.pullState)
     (hpm : T'.pullMergedIntoIssueBase = T.pullMergedIntoIssueBase)
     (hph : T'.passedHeadOnMain = T.passedHeadOnMain) : onMain T' = onMain T := by
-  unfold onMain onMainByOwnPullRequest; rw [hps, hpm, hph]
+  unfold onMain onMainByOwnPullRequest; rw [hps, hph]
 
 theorem isDone_of_state {T T' : Task} (h : T'.state = T.state) : isDone T' = isDone T := by
   unfold isDone; rw [h]

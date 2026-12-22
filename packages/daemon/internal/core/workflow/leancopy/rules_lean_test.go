@@ -845,9 +845,9 @@ var witnessesMergedGate = leanlink.NewTheorems("../../lean", "Cores.Workflow.Wit
 	"Workflow.Witnesses.MergedGate.merged_lacking_moves",
 	"Workflow.Witnesses.MergedGate.merged_holding_moves",
 	"Workflow.Witnesses.MergedGate.open_lacking_returns",
-	"Workflow.Witnesses.MergedGate.issue_base_lacking_returns",
+	"Workflow.Witnesses.MergedGate.own_merge_to_another_branch_lacking_moves",
 	"Workflow.Witnesses.MergedGate.merged_unread_moves",
-	"Workflow.Witnesses.MergedGate.issue_base_passed_returns")
+	"Workflow.Witnesses.MergedGate.own_merge_to_another_branch_keeps_passed")
 
 func TestLean_Witnesses_MergedGate_merged_lacking_moves(t *testing.T) {
 	witnessesMergedGate.Check(t, "Workflow.Witnesses.MergedGate.merged_lacking_moves")
@@ -861,16 +861,16 @@ func TestLean_Witnesses_MergedGate_open_lacking_returns(t *testing.T) {
 	witnessesMergedGate.Check(t, "Workflow.Witnesses.MergedGate.open_lacking_returns")
 }
 
-func TestLean_Witnesses_MergedGate_issue_base_lacking_returns(t *testing.T) {
-	witnessesMergedGate.Check(t, "Workflow.Witnesses.MergedGate.issue_base_lacking_returns")
+func TestLean_Witnesses_MergedGate_own_merge_to_another_branch_lacking_moves(t *testing.T) {
+	witnessesMergedGate.Check(t, "Workflow.Witnesses.MergedGate.own_merge_to_another_branch_lacking_moves")
 }
 
 func TestLean_Witnesses_MergedGate_merged_unread_moves(t *testing.T) {
 	witnessesMergedGate.Check(t, "Workflow.Witnesses.MergedGate.merged_unread_moves")
 }
 
-func TestLean_Witnesses_MergedGate_issue_base_passed_returns(t *testing.T) {
-	witnessesMergedGate.Check(t, "Workflow.Witnesses.MergedGate.issue_base_passed_returns")
+func TestLean_Witnesses_MergedGate_own_merge_to_another_branch_keeps_passed(t *testing.T) {
+	witnessesMergedGate.Check(t, "Workflow.Witnesses.MergedGate.own_merge_to_another_branch_keeps_passed")
 }
 
 var faultsMergedGateWaits = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.MergedGateWaits",

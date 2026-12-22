@@ -1233,8 +1233,8 @@ theorem passAttested_key (st : Stepping) (j : Nat) :
 
 /-- The fields of a task the reading of a recorded failure reads of the tasks (`namedFailed`, `onMainFailure`): its id,
 needs and line, and whether its work is on main. -/
-def mview (u : Task) : String × List String × List LineStep × String × Bool × Bool :=
-  (u.id, u.needs, u.line, u.pullState, u.pullMergedIntoIssueBase, u.passedHeadOnMain)
+def mview (u : Task) : String × List String × List LineStep × String × Bool :=
+  (u.id, u.needs, u.line, u.pullState, u.passedHeadOnMain)
 
 /-- The task an entry writes (`Entry`): the entered task, with its state, its told retro holds or its wait for an agent
 written, and nothing else. -/
@@ -1590,9 +1590,9 @@ theorem ids_of_mview {a b : List Task} (h : b.map mview = a.map mview) : b.map (
 
 theorem onMain_of_mview {u v : Task} (h : mview u = mview v) : onMain u = onMain v := by
   simp only [mview, Prod.mk.injEq] at h
-  obtain ⟨-, -, -, h1, h2, h3⟩ := h
+  obtain ⟨-, -, -, h1, h2⟩ := h
   unfold onMain onMainByOwnPullRequest
-  rw [h1, h2, h3]
+  rw [h1, h2]
 
 theorem taskOf_mview {a b : List Task} (h : b.map mview = a.map mview) (id : String) :
     (taskOf b id).2 = (taskOf a id).2 ∧ mview (taskOf b id).1 = mview (taskOf a id).1 := by
@@ -1649,7 +1649,7 @@ theorem forIn_congr_ids {β : Type} {a b : List Task} (h : a.map (·.id) = b.map
 theorem implementationInputs_mview {a b : List Task} (h : b.map mview = a.map mview) (t : Task) :
     implementationInputs b t = implementationInputs a t := by
   have hneeds : b.map (fun u => u.needs.length) = a.map (fun u => u.needs.length) := by
-    have := congrArg (List.map (fun v : String × List String × List LineStep × String × Bool × Bool =>
+    have := congrArg (List.map (fun v : String × List String × List LineStep × String × Bool =>
       v.2.1.length)) h
     simpa [List.map_map, Function.comp_def, mview] using this
   have hfuel : needsFuel b t = needsFuel a t := by unfold needsFuel; rw [hneeds]

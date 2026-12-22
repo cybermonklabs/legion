@@ -5,8 +5,8 @@ import Cores.Workflow.Witnesses.OwnHeadRead
 
 LEGION's decision of 2026-12-17 04:13Z (INFRA-3570), after cybermonklabs/legion#9982's review: a task that merges and
 whose own pull request merged to main stands as merged at its merge's gate, so its merge moves the issue to verifying
-also where the read of its own head lacks one of its inputs (the spec's R7 and R24 at v104); a merge into another
-issue's branch is no merge of the task's work (v105). Each case is read on the copy's step at a `Settle`.
+also where the read of its own head lacks one of its inputs, regardless of the pull request's target branch.
+Each case is read on the copy's step at a `Settle`.
 
 The fixture: a plan that attests; `a` implements and is done at `head-a`; `m` implements, needs `a`, merges, and waits
 for attestation at its implementing place 1, before its merge at place 2, its implementer's row completed at `h`, its
@@ -20,8 +20,8 @@ state its case names.
 - `merged_holding_moves`: the same with the read holding `a`: the same answer, as before the decision.
 - `open_lacking_returns`: `m`'s pull request open, the read lacking `a`: the settle returns `m` to its implementation
   step, its count of returns raised, its start owed carrying `h` as the head that failed (LEGION 2026-12-16 22:53Z).
-- `issue_base_lacking_returns`: `m`'s pull request merged into another issue's branch, the read lacking `a`: no merge
-  of `m`'s work (v105), so the settle returns `m` as in `open_lacking_returns`, and it does not stand as merged.
+- `own_merge_to_another_branch_lacking_moves`: `m` takes its own merge at the gate even if the target branch was
+  another issue's. The open pull request in `open_lacking_returns` is the contrasting case.
 - `merged_unread_moves`: `m`'s pull request merged to main and no read of `h`: `m` stands as merged at the gate whatever
   a read would find, so it moves as in `merged_lacking_moves`, and no read of `h` is asked: no read of its head can send
   merged work back (main's `mergeAttested`, `workflow/attestation.go:867-871` at cybermonklabs/legion#9982's 22fa0ba1).
@@ -29,9 +29,8 @@ state its case names.
   `Settle` loads the own pull request of a task at its merge's gate). The same gate with no pull request loaded takes
   the same merge, since the move reads `m`'s own pull request (LEGION 2026-12-18 01:51Z):
   `Witnesses/MergedGateUnloaded.lean`'s `unloaded_takes_merge`.
-- `issue_base_passed_returns`: #9982's `c`, passed with its read lacking `a`, its pull request merged into another
-  issue's branch: it does not stand as on main (v105), so the settle returns it, where `read_lacking_input_keeps_passed`
-  leaves `c` whose pull request merged to main.
+- `own_merge_to_another_branch_keeps_passed`: a passed `c` with a read lacking `a` keeps its pass when its own
+  pull request merged, regardless of the target branch.
 -/
 
 namespace Workflow.Witnesses.MergedGate
@@ -119,7 +118,15 @@ theorem open_lacking_returns : ReturnedM openLackingOut := by
 def issueBaseLackingOut : State × List Effect :=
   step (atGate lackingRead PullRequestMerged true (mPull PullRequestMerged true)) (NewSettle 100)
 
-theorem issue_base_lacking_returns : ReturnedM issueBaseLackingOut := by
+theorem own_merge_to_another_branch_lacking_moves :
+    (issueBaseLackingOut.1.tasks.getD 1 default).«at» = 2 ∧
+    (issueBaseLackingOut.1.tasks.getD 1 default).state = TaskVerifying ∧
+    (issueBaseLackingOut.1.tasks.getD 1 default).wait = "" ∧
+    (issueBaseLackingOut.1.tasks.getD 1 default).pass = 0 ∧
+    issueBaseLackingOut.2.map (·.kind) = [EffectNotice, EffectTakeMerge, EffectEndStep] ∧
+    (issueBaseLackingOut.2.getD 1 default).merge.number = 7 ∧
+    (issueBaseLackingOut.2.getD 1 default).step.task = "m" ∧
+    (issueBaseLackingOut.2.getD 1 default).step.place = 2 := by
   decide +kernel
 
 def mergedUnreadOut : State × List Effect :=
@@ -138,10 +145,9 @@ def cIssueBase : State :=
 
 def cIssueBaseOut : State × List Effect := step cIssueBase (NewSettle 100)
 
-theorem issue_base_passed_returns :
-    (cIssueBaseOut.1.tasks.getD 1 default).state = TaskRunning ∧ (cIssueBaseOut.1.tasks.getD 1 default).«at» = 1 ∧
-    (cIssueBaseOut.1.tasks.getD 1 default).pass = 1 ∧
-    cIssueBaseOut.2.map (·.kind) = [EffectOweTask, EffectOpen] ∧ (cIssueBaseOut.2.getD 0 default).owe.failed = cFailed := by
+theorem own_merge_to_another_branch_keeps_passed :
+    (cIssueBaseOut.1.tasks.getD 1 default).state = TaskPassed ∧ (cIssueBaseOut.1.tasks.getD 1 default).«at» = 1 ∧
+    (cIssueBaseOut.1.tasks.getD 1 default).pass = 0 ∧ cIssueBaseOut.2 = [] := by
   decide +kernel
 
 /-- info: 'Workflow.Witnesses.MergedGate.merged_lacking_moves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -151,14 +157,14 @@ theorem issue_base_passed_returns :
 /-- info: 'Workflow.Witnesses.MergedGate.open_lacking_returns' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms open_lacking_returns
 /--
-info: 'Workflow.Witnesses.MergedGate.issue_base_lacking_returns' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'Workflow.Witnesses.MergedGate.own_merge_to_another_branch_lacking_moves' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
-#guard_msgs in #print axioms issue_base_lacking_returns
+#guard_msgs in #print axioms own_merge_to_another_branch_lacking_moves
 /-- info: 'Workflow.Witnesses.MergedGate.merged_unread_moves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms merged_unread_moves
 /--
-info: 'Workflow.Witnesses.MergedGate.issue_base_passed_returns' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'Workflow.Witnesses.MergedGate.own_merge_to_another_branch_keeps_passed' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
-#guard_msgs in #print axioms issue_base_passed_returns
+#guard_msgs in #print axioms own_merge_to_another_branch_keeps_passed
 
 end Workflow.Witnesses.MergedGate

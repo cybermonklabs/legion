@@ -63,12 +63,9 @@ theorem aTaskVerifies_eq_false {tasks : List Task} :
   unfold aTaskVerifies
   simp [List.any_eq_false]
 
-/-- Go's `onMainByOwnPullRequest`: `t`'s own pull request merged to main, whoever merged it: merged (`PullState`), and
-not into another issue's branch (`PullMergedIntoIssueBase`, which the engine decides when it records the merge), which
-is no merge of the task's work. Since LEGION's decisions of 2026-12-17 23:45Z and 2026-12-18 00:51Z this is no longer
-what "on main" means (`onMain`): a merge of the task's own pull request is one of the two ways its work reaches main. -/
+/-- Go's `onMainByOwnPullRequest`: the task's own pull request is merged, regardless of its target branch. -/
 def onMainByOwnPullRequest (t : Task) : Bool :=
-  t.pullState == PullRequestMerged && !t.pullMergedIntoIssueBase
+  t.pullState == PullRequestMerged
 
 /-- Go's `onMain`: `t`'s work is already on main, by either way R7 names ("it merged by itself, or a person merged it
 outside Legion's merge"): its own pull request merged to main (`onMainByOwnPullRequest`), or its last passed head is an
@@ -103,9 +100,8 @@ theorem onMain_of_own {t : Task} (h : onMainByOwnPullRequest t = true) : onMain 
   rw [h]
   rfl
 
-/-- Go's `revocable`: an input a failure sends back to its last implementation step: its steps passed (passed,
-verifying or done) and its work is not on main (`onMain`, LEGION 2026-12-18 00:51Z; a merge into another issue's branch
-leaves it revocable, spec v105). -/
+/-- Go's `revocable`: an input whose steps passed (passed, verifying or done) and whose work is not on main
+(`onMain`) can return to its last implementation step. -/
 def revocable (t : Task) : Bool :=
   stepsPassed t && !onMain t
 
@@ -533,8 +529,8 @@ def recordDefect (st : Stepping) (t : Task) (failed role head summary record key
 /-- Go's `recordMergedDefects`: record each named task on main, and mark this run's failure only where all named tasks
 are on main: the marked row keeps the report's key, by which the runner ties the mark to the defect it recorded for
 that report. No other row keeps a key. -/
-def recordMergedDefects (st : Stepping) (t : Task) (row : Row) (r : Report) : Bool × Stepping :=
-  let named := namedFailed st.s t row
+def recordMergedDefects (st : Stepping) (t : Task) (row : Row) (r : Report)
+    (named : List String := namedFailed st.s t row) : Bool × Stepping :=
   let merged := onMainFailure st.s named
   let key := if merged then r.key else ""
   let ids := named.filter fun id => onMain (taskOf st.s.tasks id).1
@@ -622,6 +618,25 @@ def attestationOf (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) 
         proved) then
       return ([], "ATTESTATION_OLD_HEAD", oldHeadWords r.commit «in».key «in».head)
   return (attestationsKept s t row entry r, "", "")
+
+/-- Read a failed report at the ended run's place without replacing current evidence. -/
+def lateFailureOfMain (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) : List String := Id.run do
+  if entry.task != t.id || entry.place != row.place || entry.claim != r.claim ||
+      entry.entry == 0 || r.entry != entry.entry || !isStepPlace t entry.place ||
+      !ranUnreported row entry r.claim then
+    return []
+  if r.role == Tester then
+    if r.verdict != VerdictFail then return []
+  else if r.role == Reviewer then
+    if r.failedTasks.isEmpty || row.decision.state == DecisionApproved then return []
+  else
+    return []
+  let inputs := attestedInputs s t entry.place
+  let (failed, code, _) := attestationReport t.id inputs r.failedTasks true
+  if code != "" then return []
+  if inputs.isEmpty && onMain t then return [t.id]
+  if failed.any (fun id => onMain (taskOf s.tasks id).1) then return failed
+  return []
 
 /-- doc.go rule 14b: the late review is judged on "the reviewer's run of T's place" and T's row of that place, so the
 run and the row are T's (`entry.task == t.id`, `row.task == t.id`). Model first: LEGION chose this reading on

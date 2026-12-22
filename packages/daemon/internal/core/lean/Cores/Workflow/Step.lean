@@ -880,7 +880,8 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   if fenced then
     return refuseSpent st r "HANDOFF_HEAD_MERGED_FORWARD" words
   let lateReview := current && lateReviewReport s t row entry r
-  let (kept, code, words) := attestationOf s t row entry r current lateReview
+  let lateFailed := if !current || lateReview then lateFailureOfMain s t row entry r else []
+  let (kept, code, words) := if lateFailed.isEmpty then attestationOf s t row entry r current lateReview else ([], "", "")
   if code != "" then
     return refuse st 409 code words
   let (word, writer) := handoffOf reported
@@ -899,21 +900,24 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   let before := reviewRound s t row «at»
   row := { row with reviews := reviewHistory s t row r.role }
   st := spend st r
-  row := { row with claim := r.claim, commit := r.commit, verdict := r.verdict, summary := r.summary }
+  row := { row with claim := r.claim, commit := r.commit,
+                    verdict := if lateFailed.isEmpty then r.verdict else VerdictFail, summary := r.summary }
   row := { row with record := r.record, version := r.version, report := r.body, session := r.session }
   row := { row with
     completed := «at», failedTasks := r.failedTasks, reportKey := "",
     mainFailureRecorded := false, mainFailureNoRun := false, mainFailureEntry := 0, mainFailureAttempt := 0 }
   if endsRetro then
     row := { row with rating := r.rating, reason := r.reason }
-  let deferred := current && technicalReadOwed s t row
+  let deferred := current && lateFailed.isEmpty && technicalReadOwed s t row
   if deferred then
     row := { row with decision.deferred := deferredStuck s.pullRequest row }
   st := { st with s.rows := putRow st.s.rows row }
   st := { st with s.movedAt := «at» }
   st := closeOwed st (fun o => o.task == entry.task && o.place == entry.place && o.role == r.role &&
     o.entry == entry.entry) Core.Advanced
-  if current && s.attests then
+  if !lateFailed.isEmpty then
+    st := (recordMergedDefects st { t with «at» := row.place } row r lateFailed).2
+  else if current && s.attests then
     st := keepAttestations st ti r kept
   if !current then
     if r.role == Merger && stands == Verifying && s.mergerOwed then
@@ -925,7 +929,7 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
         step := { (default : StepRecord) with
           task := entry.task, place := entry.place, role := r.role, claim := row.claim, entry := entry.entry,
           record := row.record } }).2
-    return settleStep st
+    return if lateFailed.isEmpty then settleStep st else (st.s, st.effects)
   if !takes then
     word := ""
   let carried : Handoff := { word, version := row.version, role := row.role, session := row.session,
@@ -939,7 +943,7 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
         step := { (default : StepRecord) with
           task := entry.task, place := entry.place, role := r.role,
           claim := row.claim, entry := entry.entry, record := row.record } }).2
-    return settleStep st
+    return if lateFailed.isEmpty then settleStep st else (st.s, st.effects)
   -- A later current report supersedes earlier defect markers without erasing the earlier reports.
   st := { st with s.rows := st.s.rows.map fun earlier =>
     if earlier.task == t.id && earlier.place < t.«at» && earlier.mainFailureRecorded then { earlier with

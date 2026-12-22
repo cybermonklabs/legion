@@ -3727,16 +3727,15 @@ func stepCases() []stepCase {
 			},
 		},
 		{
-			// The spec's R24 at v105, the copy's issue_base_lacking_returns: m's pull request merged into another
-			// issue's branch, which is no merge of its work: the settle returns m as merge_gate_lacking_returns.
-			name:   "issue_base_gate_lacking_returns",
+			// The task's own merged pull request also takes the gate when its target was another issue's branch.
+			name:   "own_merge_to_another_branch_lacking_moves",
 			start:  gateMergedHead(true, true),
 			events: []workflow.Event{workflow.NewSettle(100)},
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
-				wantKinds(t, "the settle of a gate merged into another issue's branch", effects[0], workflow.EffectOweTask,
-					workflow.EffectOpen)
-				if m := states[0].Tasks[1]; m.State != workflow.TaskRunning || m.At != 1 || m.Pass != 1 {
-					t.Fatalf("the settle left m %s at %d, Pass %d; want it returned to 1 at Pass 1", m.State, m.At, m.Pass)
+				wantKinds(t, "the settle of a gate merged into another issue's branch", effects[0],
+					workflow.EffectNotice, workflow.EffectTakeMerge, workflow.EffectEndStep)
+				if m := states[0].Tasks[1]; m.State != workflow.TaskVerifying || m.At != 2 || m.Pass != 0 {
+					t.Fatalf("the settle left m %s at %d, Pass %d; want it verifying at 2 at Pass 0", m.State, m.At, m.Pass)
 				}
 			},
 		},
@@ -3857,6 +3856,22 @@ func stepCases() []stepCase {
 				}
 				if !stepped {
 					t.Fatalf("the late report's effects = %+v, want the report's step", effects[0])
+				}
+			},
+		},
+		{
+			name:  "late_report_naming_merged_input_records_defect",
+			start: lateReportOfMergedInput(false),
+			events: []workflow.Event{workflow.NewReport(200, func() workflow.Report {
+				r := lateReviewReport()
+				r.FailedTasks = []string{"a"}
+				return r
+			}())},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				got := effects[0]
+				if len(got) != 2 || got[0].Kind != workflow.EffectRecordDefect || got[0].Defect.Task != "a" ||
+					got[1].Kind != workflow.EffectReportStep {
+					t.Fatalf("late failure effects = %+v, want the defect for a and the step report", got)
 				}
 			},
 		},

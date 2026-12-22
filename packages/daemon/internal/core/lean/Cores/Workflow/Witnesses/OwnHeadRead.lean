@@ -24,10 +24,9 @@ back as `readCompared` (`a@head-a`, the inputs `c` needs now, so the read stands
 - `read_holding_input_finishes`: the read found `a` at `head-a`: `c` is done, and no read is asked.
 - `open_head_unread_is_read`: the control, `c`'s pull request open at `head-c`, no read: as in the first case.
 - `merge_gate_waits_for_read`: `m` waits for attestation at its implementing place, before its merge, its pull request
-  merged at `h` into another issue's branch, no read of `h`, and the issue's other task done: the merge's gate stays
-  shut, `m` still waits at place 1 with its step not ended, and the read of `h` is asked. A merge into another issue's
-  branch is no merge of the task's work (the spec's R24 at v105); a task whose own pull request merged to main stands as
-  merged at its gate instead (LEGION's decision of 2026-12-17 04:13Z, `Witnesses/MergedGate.lean`).
+  open at `h`, no read of `h`, and the issue's other task done. The gate stays shut, `m` still waits at place 1
+  with its step not ended, and the read of `h` is asked. An own pull request already merged takes the merge instead
+  (`Witnesses/MergedGate.lean`).
 - `read_lacking_input_returns`: the read of `head-c` found `a` missing, `c`'s pull request open: the settle returns `c`
   to its implementation step, running, its count of returns raised, its start owed carrying `head-c` as the head that
   failed and `a@head-a` as the input it does not contain (LEGION 22:36Z; main's start words, 22fa0ba1).
@@ -107,22 +106,21 @@ theorem open_head_unread_is_read :
   decide +kernel
 
 /-- `m` waits for attestation at its implementing place 1, before its merge at place 2: its implementer's row
-completed, its pull request merged at `h` into another issue's branch, which its pass records (`passAttested` reads the
-pull request's head where the row names no commit), and no read of `h`. `o` is done. -/
-def gateMerged : State :=
+completed, its pull request is open at `h`, and there is no read of `h`. `o` is done. -/
+def gateOpen : State :=
   { (default : State) with
     attests := true,
     tasks := [
       { (default : Task) with
         id := "m", «at» := 1, state := TaskRunning, wait := WaitAttestation, passedHead := "h", joinedHead := "h",
-        pullState := PullRequestMerged, pullHead := "h", pullMergedIntoIssueBase := true,
+        pullState := PullRequestOpen, pullHead := "h",
         line := [implStep, { (default : LineStep) with phase := Merging, role := Merger, claim := "merger" }] },
       { (default : Task) with id := "o", line := [implStep], «at» := 1, state := TaskDone }],
     rows := [{ (default : Row) with task := "m", place := 1, role := Implementer, completed := 1 }],
     runs := [{ (default : Run) with
       task := "m", place := 1, role := Implementer, claim := "impl-m", entry := 1, given := true }] }
 
-def gateOut : State × List Effect := step gateMerged (NewSettle 100)
+def gateOut : State × List Effect := step gateOpen (NewSettle 100)
 
 theorem merge_gate_waits_for_read :
     (gateOut.1.tasks.getD 0 default).«at» = 1 ∧ (gateOut.1.tasks.getD 0 default).state = TaskRunning ∧

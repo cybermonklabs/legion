@@ -102,7 +102,7 @@ def Low (a : State) (i : Nat) : Prop :=
 theorem onMain_follows {A T : Task} (h : Kept A T) (hm : onMain T = true) : onMain A = true := by
   obtain ⟨-, hps, hpm, hf, -⟩ := h
   unfold onMain onMainByOwnPullRequest at hm ⊢
-  rw [hps, hpm] at hm
+  rw [hps] at hm
   simp only [Bool.or_eq_true] at hm ⊢
   rcases hm with hm | hm
   · exact Or.inl hm
@@ -113,7 +113,7 @@ theorem not_passed_of_off {A T : Task} (h : Kept A T) (hA : onMain A = true) (hT
     stepsPassed A = false := by
   obtain ⟨-, hps, hpm, -, hfall⟩ := h
   unfold onMain onMainByOwnPullRequest at hA hT
-  rw [hps, hpm] at hT
+  rw [hps] at hT
   simp only [Bool.or_eq_true, Bool.or_eq_false_iff] at hA hT
   rcases hA with hA | hA
   · exact absurd hA (by rw [hT.1]; decide)
@@ -129,7 +129,7 @@ theorem Kept.of_shape {A T T' : Task} (h : Kept A T) (hsh : shape T' = shape T) 
 
 theorem onMain_of_shape {T T' : Task} (hsh : shape T' = shape T) (hps : T'.pullState = T.pullState)
     (hpm : T'.pullMergedIntoIssueBase = T.pullMergedIntoIssueBase) : onMain T' = onMain T := by
-  unfold onMain onMainByOwnPullRequest; rw [hps, hpm, (shape_onMainFact hsh).1]
+  unfold onMain onMainByOwnPullRequest; rw [hps, (shape_onMainFact hsh).1]
 
 theorem stepsPassed_of_isDone {T : Task} (h : isDone T = true) : stepsPassed T = true := by
   unfold isDone at h; unfold stepsPassed
@@ -243,7 +243,7 @@ theorem TaskOK.record {a : State} {i : Nat} {T T' : Task} (hT : TaskOK a i T) (h
   refine ⟨hK, fun hm => ?_⟩
   have hmT : onMain T = true := by
     unfold onMain onMainByOwnPullRequest at hm ⊢
-    rw [hps, hpm] at hm
+    rw [hps] at hm
     simp only [Bool.or_eq_true] at hm ⊢
     rcases hm with hm | hm
     · exact Or.inl hm
