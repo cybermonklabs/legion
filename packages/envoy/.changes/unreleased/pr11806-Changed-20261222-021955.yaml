@@ -1,0 +1,5 @@
+kind: Changed
+body: The descriptions of the results routes (`GET` and `POST /api/v1/issues/{key}/results`, `POST /api/v2/issues/{key}/results` and both `results/dry-run` routes) call `line` the result line, as `dispatch result` prints it, in place of the pull-request body line. The `GET` description adds that `dispatch results` prints that line under `Pull request line:` in every case but `no_head`.
+time: 2026-12-22T02:19:55.90749561Z
+custom:
+    Issue: pr11806
