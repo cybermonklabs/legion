@@ -15,149 +15,24 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// verdictNames is how the state table's test names what the helper does next.
-var verdictNames = map[verdict]string{
-	goOn: "go on", reopen: "open a new connection", refuse: "refuse, closing nothing", rollBack: "roll back and return",
-	tryAgain: "close and try again", giveUp: "close and return the bound", closeAndReturn: "close and return",
-}
-
-// The state table of one transaction of the client (inTransaction), one row for each stage of a try
-// and what it met, read from decide, the pure function the helper asks after each stage: a Conn its
-// holder closed and a live connection already in a transaction are refused, nothing closed; a
-// connection pgx closed is opened again from its configuration, and a refused open ends the call; a
-// refused opening, any SQLSTATE, a 25006 or a 42501 of the read-only check or of the work, and a
-// connection that ended before COMMIT (no server error on a connection pgx closed, or a FATAL or
-// PANIC one) are closed with no ROLLBACK and tried again, and on the fourth try closed and returned
-// as the bound; the read-only default, any other SQLSTATE and fn's own error roll back and return; a
-// context that ended, and any error once COMMIT was sent, ErrTxCommitRollback included, close and
-// return. Each row's comment names the database test that drives it on a real server, where one
-// does. Last, the errors of the helper's own steps: one carrying 42P01 is no "no table", and a
-// failed COMMIT's says whether the transaction did not commit or whether that is not known.
-func TestEachFailureOfATransactionIsClosedRetriedOrReturned(t *testing.T) {
+// The errors of the helper's own steps: one carrying 42P01 is no "no table", and a failed COMMIT's
+// says whether the transaction did not commit or whether that is not known. What each outcome of a
+// try leads to is pg.DecideSessionStep's, which platform/pg's
+// TestEachFailureOfATransactionIsClosedRetriedOrReturned holds row by row.
+func TestEachErrorOfTheHelpersOwnStepsSaysWhatIsKnown(t *testing.T) {
 	t.Parallel()
 	server := func(severity, code, message string) *pgconn.PgError {
 		return &pgconn.PgError{Severity: severity, SeverityUnlocalized: severity, Code: code, Message: message}
 	}
 	refusedRole := server("ERROR", "42501", "permission denied for table omp_session_files")
-	readOnly := server("ERROR", "25006", "cannot execute INSERT in a read-only transaction")
 	ended := server("FATAL", "57P01", "terminating connection due to administrator command")
 	panicked := server("PANIC", "XX000", "could not write to file")
 	lost := fmt.Errorf("write failed: %w", io.ErrUnexpectedEOF)
-	for _, row := range []struct {
-		row   int
-		what  string
-		steps []step
-		want  verdict
-	}{
-		// planted_test.go's dead-connection subtest closes by its holder after; the bound test's last call.
-		{1, "start: the holder closed the Conn", []step{
-			{at: atStart, try: 1, held: true, closed: true},
-			{at: atStart, try: 2, held: true, closed: true, ended: context.Canceled},
-		}, refuse},
-		// planted_test.go's nested-call subtest.
-		{2, "start: a live connection already in a transaction", []step{
-			{at: atStart, try: 1, busy: true},
-			{at: atStart, try: 1, busy: true, ended: context.Canceled},
-		}, refuse},
-		// planted_test.go's dead-connection subtest; every retry of the bound test.
-		{3, "start: pgx closed the connection", []step{{at: atStart, try: 1, closed: true}, {at: atStart, try: 4, closed: true}}, reopen},
-		// TestALostConnectionIsTriedAgainBeforeCommitAndNotAfter, its login made NOLOGIN.
-		{4, "reopen: the open fails", []step{
-			{at: atReopen, try: 2, err: server("FATAL", "28000", `role "legion" is not permitted to log in`)},
-			{at: atReopen, try: 4, err: lost},
-		}, refuse},
-		// Cloud SQL can refuse an opening under its locked read-only session
-		// (cloudsql_session_read_only = locked), and the protocol backend of
-		// TestOpeningMetadataRefusalAfterAReplacementSendsNoSQL refuses one with XX000.
-		{5, "opening: the server refuses it, any SQLSTATE", []step{
-			{at: atOpening, try: 1, err: server("ERROR", "42704", `unrecognized configuration parameter "restrict_nonsystem_relation_kind"`)},
-			{at: atOpening, try: 2, err: readOnly},
-			{at: atOpening, try: 3, err: server("ERROR", "0A000", "permission denied to set parameter")},
-		}, tryAgain},
-		// TestALostConnectionIsTriedAgainBeforeCommitAndNotAfter, ended at the opening.
-		{6, "opening: the connection ends before the answer", []step{
-			{at: atOpening, try: 1, err: lost, closed: true},
-			{at: atOpening, try: 3, err: ended, closed: true},
-		}, tryAgain},
-		// TestAWriteUnderAReadOnlyDefaultRefusesAndKeepsItsConnection.
-		{7, "read-only check: reset_val reads on", []step{{at: atCheck, try: 1, readOnlyDefault: true}}, rollBack},
-		// TestTheClientClosesEachConnectionItCannotRepairAndTriesATransactionAtMostFourTimes (42501).
-		{8, "check or work: 25006 or 42501", []step{
-			{at: atWork, try: 1, err: refusedRole},
-			{at: atWork, try: 3, err: fmt.Errorf("look up session: %w", readOnly)},
-			{at: atCheck, try: 2, err: readOnly},
-			{at: atCheck, try: 1, err: refusedRole},
-		}, tryAgain},
-		// TestTheClientClosesEachConnectionItCannotRepairAndTriesATransactionAtMostFourTimes and
-		// TestALostConnectionIsTriedAgainBeforeCommitAndNotAfter, ended before a work statement.
-		{9, "check or work: the connection ends", []step{
-			{at: atWork, try: 1, err: lost, closed: true},
-			{at: atWork, try: 2, err: ended, closed: true},
-			{at: atWork, try: 2, err: ended},
-			{at: atWork, try: 3, err: panicked},
-			{at: atCheck, try: 1, err: lost, closed: true},
-		}, tryAgain},
-		// ompsessions_test.go's TestImportRefusesContentNoTextValueHolds and TestWrittenFindsOnly….
-		{10, "work: another SQLSTATE", []step{
-			{at: atWork, try: 1, err: server("ERROR", "42P01", `relation "public.omp_session_files" does not exist`)},
-			{at: atWork, try: 4, err: server("ERROR", "22021", `invalid byte sequence for encoding "UTF8": 0x00`)},
-			{at: atWork, try: 2, err: server("ERROR", "23505", "duplicate key value violates unique constraint")},
-			{at: atWork, try: 1, err: server("ERROR", "55000", `access to non-system view "omp_session_files" is restricted`)},
-			{at: atCheck, try: 1, err: server("ERROR", "57014", "canceling statement due to statement timeout")},
-		}, rollBack},
-		// ompsessions_test.go's TestAClaudeSaveRefusesAStaleWriter; Written of a session the table lacks.
-		{11, "work: fn's own error", []step{
-			{at: atWork, try: 1, err: &MovedError{Path: claudeTranscript, Saved: Absent, Held: 3}},
-			{at: atWork, try: 4, err: pgx.ErrNoRows},
-			{at: atWork, try: 1, err: errors.New("public.omp_session_files is a view, not a table")},
-		}, rollBack},
-		// TestALostConnectionIsTriedAgainBeforeCommitAndNotAfter, its context cancelled inside a try.
-		{12, "any stage: the context ended", []step{
-			{at: atStart, try: 1, ended: context.Canceled},
-			{at: atStart, try: 2, closed: true, ended: context.DeadlineExceeded},
-			{at: atReopen, try: 2, err: context.Canceled, ended: context.Canceled},
-			{at: atOpening, try: 1, err: lost, closed: true, ended: context.DeadlineExceeded},
-			{at: atCheck, try: 1, err: context.Canceled, ended: context.Canceled},
-			{at: atWork, try: 4, err: refusedRole, ended: context.Canceled},
-			{at: atWork, try: 1, err: &MovedError{Path: claudeTranscript, Saved: 3, Held: 5}, ended: context.Canceled},
-			{at: atCommit, try: 1, err: lost, closed: true, ended: context.Canceled},
-		}, closeAndReturn},
-		// TestALostConnectionIsTriedAgainBeforeCommitAndNotAfter, ended at COMMIT.
-		{13, "commit: the connection ends, or any error after the mark", []step{
-			{at: atCommit, try: 1, err: lost, closed: true},
-			{at: atCommit, try: 2, err: ended, closed: true},
-			{at: atCommit, try: 1, err: refusedRole},
-			{at: atCommit, try: 1, err: server("ERROR", "40001", "could not serialize access")},
-		}, closeAndReturn},
-		{14, "commit: ErrTxCommitRollback", []step{{at: atCommit, try: 1, err: pgx.ErrTxCommitRollback}}, closeAndReturn},
-		// TestTheClientClosesEachConnectionItCannotRepairAndTriesATransactionAtMostFourTimes, its login without rights.
-		{15, "try 4: an unusable connection", []step{
-			{at: atOpening, try: tries, err: readOnly},
-			{at: atOpening, try: tries, err: lost, closed: true},
-			{at: atCheck, try: tries, err: readOnly},
-			{at: atWork, try: tries, err: refusedRole},
-			{at: atWork, try: tries, err: ended, closed: true},
-		}, giveUp},
-		// Every passing test.
-		{16, "commit: success", []step{{at: atCommit, try: 1}, {at: atCommit, try: tries}}, goOn},
-	} {
-		for i, s := range row.steps {
-			if got := decide(s); got != row.want {
-				t.Errorf("row %d, %s, case %d (%+v): the helper would %s, want %s", row.row, row.what, i+1, s, verdictNames[got], verdictNames[row.want])
-			}
-		}
-	}
-
-	// A start on a live idle connection, and each stage that met no error, go on to the next.
-	for _, s := range []step{{at: atStart, try: 1}, {at: atReopen, try: 2}, {at: atOpening, try: 1}, {at: atCheck, try: 1}, {at: atWork, try: 3}} {
-		if got := decide(s); got != goOn {
-			t.Errorf("%+v: the helper would %s, want it to go on", s, verdictNames[got])
-		}
-	}
 
 	// Errors in the transaction helper's own steps preserve diagnostics without exposing
 	// a PgError that the missing-table policy could mistake for one from the caller's SQL.
@@ -229,15 +104,17 @@ func TestEachFailureOfATransactionIsClosedRetriedOrReturned(t *testing.T) {
 // tracer is a pgx QueryTracer and ConnectTracer on the client's connection configuration, which
 // every connection the helper opens in place of one keeps (Conn.Config answers a copy that holds
 // it): it records each statement the client sends with the backend pid it went to, the connection
-// it went on and how it ended, counts the connections opened, runs its hook, where one is set,
-// before a statement is sent, and its end hook, where one is set, once the statement answered or
-// failed.
+// it went on and how it ended, counts the connections opened and keeps the last one opened (raw),
+// runs its hook, where one is set, before a statement is sent, and its end hook, where one is set,
+// once the statement answered or failed.
 type tracer struct {
 	mu       sync.Mutex
 	sent     []sentTo
 	connects int
-	before   func(conn *pgx.Conn, sql string)
-	after    func(sql string, err error)
+	// latest is the connection opened last, which the client holds now.
+	latest *pgx.Conn
+	before func(conn *pgx.Conn, sql string)
+	after  func(sql string, err error)
 	// running is the statement sent last, which the end hook is told of: pgx runs one statement at
 	// a time on a connection, and the test's client uses one connection at a time.
 	running string
@@ -284,7 +161,21 @@ func (r *tracer) TraceConnectStart(ctx context.Context, _ pgx.TraceConnectStartD
 	return ctx
 }
 
-func (r *tracer) TraceConnectEnd(context.Context, pgx.TraceConnectEndData) {}
+func (r *tracer) TraceConnectEnd(_ context.Context, data pgx.TraceConnectEndData) {
+	if data.Err != nil || data.Conn == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.latest = data.Conn
+}
+
+// current is the connection the tracer saw open last.
+func (r *tracer) current() *pgx.Conn {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.latest
+}
 
 // hook sets what runs before each statement the client sends, nil for nothing.
 func (r *tracer) hook(before func(conn *pgx.Conn, sql string)) {
@@ -414,40 +305,53 @@ func repairDatabase(t *testing.T, prefix string) (string, *pgx.Conn) {
 	return dsn, admin
 }
 
-// tracedConn is the package's own kind of connection, a Conn around one pgx connection as
-// ConnectURL builds one, opened from dsn with trace as its tracer, and closed when the test ends.
-// It sends in the query mode ConnectURL gives a connection (clientMode), not one written here
-// again, so it sends as the client does whatever mode ConnectURL sets, and the pooled cases of
-// TestTheClientHoldsUnderEveryLeftSetting fail where ConnectURL stops setting execMode.
+func TestConnectURLUsesDescribeExec(t *testing.T) {
+	t.Parallel()
+	testdb.RequireUnderBazel(t)
+	address, err := url.Parse(testdb.PlainDatabase(t, "legion_session_query_mode"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	query := address.Query()
+	query.Set("default_query_exec_mode", "cache_statement")
+	address.RawQuery = query.Encode()
+	dsn := address.String()
+	want := pgx.QueryExecModeDescribeExec
+
+	t.Run("public connection", func(t *testing.T) {
+		ctx := context.Background()
+		conn, err := ConnectURL(ctx, dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = conn.Close(ctx) }()
+		if got := conn.c.Config().DefaultQueryExecMode; got != want {
+			t.Fatalf("ConnectURL query mode = %v, want %v", got, want)
+		}
+	})
+	t.Run("traced fixture", func(t *testing.T) {
+		if got := raw(tracedConn(t, dsn, &tracer{})).Config().DefaultQueryExecMode; got != want {
+			t.Fatalf("traced fixture query mode = %v, want %v", got, want)
+		}
+	})
+}
+
+// tracedConn uses the same dial as ConnectURL and adds trace. A reopen carries the tracer to the
+// replacement, which raw can read.
 func tracedConn(t *testing.T, dsn string, trace *tracer) *Conn {
 	t.Helper()
-	mode := clientMode(t, dsn)
 	config, err := pgx.ParseConfig(dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
 	config.Tracer = trace
-	config.DefaultQueryExecMode = mode
-	c, err := pgx.ConnectConfig(context.Background(), config)
+	c, err := pg.DialSessionStore(context.Background(), config, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	conn := &Conn{c: c}
 	t.Cleanup(func() { _ = conn.Close(context.Background()) })
 	return conn
-}
-
-// clientMode is the query mode ConnectURL gives a connection to dsn: it opens one, reads the mode
-// from the connection's configuration, and closes it.
-func clientMode(t *testing.T, dsn string) pgx.QueryExecMode {
-	t.Helper()
-	ctx := context.Background()
-	conn, err := ConnectURL(ctx, dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = conn.Close(ctx) }()
-	return conn.c.Config().DefaultQueryExecMode
 }
 
 // testLogin is a login of the test's own, signed in with a password of its own that the test draws
@@ -554,8 +458,8 @@ func TestTheClientClosesEachConnectionItCannotRepairAndTriesATransactionAtMostFo
 					"want %d ended, %d opened and %d distinct backends", ended, connects, pids, ends, ends, ends+1)
 			}
 			gone(t, admin, pids[:ends])
-			if last := pids[ends]; conn.IsClosed() || conn.c.PgConn().PID() != last || !alive(t, admin, last) {
-				t.Errorf("after the write the Conn is closed %t on backend %d, want it open on %d, the try that committed", conn.IsClosed(), conn.c.PgConn().PID(), last)
+			if last := pids[ends]; conn.IsClosed() || raw(conn).PgConn().PID() != last || !alive(t, admin, last) {
+				t.Errorf("after the write the Conn is closed %t on backend %d, want it open on %d, the try that committed", conn.IsClosed(), raw(conn).PgConn().PID(), last)
 			}
 			if failure := noRollback(sent); failure != "" {
 				t.Error(failure)
@@ -579,12 +483,12 @@ func TestTheClientClosesEachConnectionItCannotRepairAndTriesATransactionAtMostFo
 		_, _, err := Written(ctx, conn, podSessionFile)
 		sent, connects := trace.take()
 		pids := openings(sent)
-		if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("%d tries", tries)) || !strings.Contains(err.Error(), "SQLSTATE 42501") ||
+		if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("%d tries", pg.SessionStoreTries)) || !strings.Contains(err.Error(), "SQLSTATE 42501") ||
 			!strings.Contains(err.Error(), "permission denied for table omp_session_files") {
-			t.Errorf("Written as a login without rights = %v; want it to fail after %d tries, naming SQLSTATE 42501 and the server's message", err, tries)
+			t.Errorf("Written as a login without rights = %v; want it to fail after %d tries, naming SQLSTATE 42501 and the server's message", err, pg.SessionStoreTries)
 		}
-		if connects != tries-1 || len(pids) != tries || !distinct(pids) {
-			t.Fatalf("the client opened %d connections and opened its transaction on %v; want %d opened and %d distinct backends", connects, pids, tries-1, tries)
+		if connects != pg.SessionStoreTries-1 || len(pids) != pg.SessionStoreTries || !distinct(pids) {
+			t.Fatalf("the client opened %d connections and opened its transaction on %v; want %d opened and %d distinct backends", connects, pids, pg.SessionStoreTries-1, pg.SessionStoreTries)
 		}
 		gone(t, admin, pids)
 		if !conn.IsClosed() {
@@ -602,9 +506,9 @@ func TestTheClientClosesEachConnectionItCannotRepairAndTriesATransactionAtMostFo
 		if err != nil || !found || at.UnixMilli() != podSessionWritten {
 			t.Fatalf("Written on the same Conn once the login may read = %v, %t, %v; want the row's %d", at, found, err, podSessionWritten)
 		}
-		if next := openings(sent); connects != 1 || len(next) != 1 || slices.Contains(pids, next[0]) || conn.c.PgConn().PID() != next[0] || conn.IsClosed() {
+		if next := openings(sent); connects != 1 || len(next) != 1 || slices.Contains(pids, next[0]) || raw(conn).PgConn().PID() != next[0] || conn.IsClosed() {
 			t.Errorf("the next call opened %d connections and opened its transaction on %v, the Conn on %d (closed %t); "+
-				"want one new backend, none of %v, which the Conn holds open", connects, next, conn.c.PgConn().PID(), conn.IsClosed(), pids)
+				"want one new backend, none of %v, which the Conn holds open", connects, next, raw(conn).PgConn().PID(), conn.IsClosed(), pids)
 		}
 
 		if err := conn.Close(ctx); err != nil {
@@ -639,9 +543,9 @@ func TestALostConnectionIsTriedAgainBeforeCommitAndNotAfter(t *testing.T) {
 	tried := func(t *testing.T, conn *Conn, sent []sentTo, connects int) {
 		t.Helper()
 		pids := openings(sent)
-		if connects != 1 || len(pids) != 2 || !distinct(pids) || conn.c.PgConn().PID() != pids[1] {
+		if connects != 1 || len(pids) != 2 || !distinct(pids) || raw(conn).PgConn().PID() != pids[1] {
 			t.Fatalf("the client opened %d connections and opened its transaction on %v, the Conn on %d; "+
-				"want one more connection and two distinct backends, the Conn on the second", connects, pids, conn.c.PgConn().PID())
+				"want one more connection and two distinct backends, the Conn on the second", connects, pids, raw(conn).PgConn().PID())
 		}
 		gone(t, admin, pids[:1])
 		if failure := noRollback(sent); failure != "" {
@@ -808,7 +712,7 @@ func TestACommitTheServerRefusesOnALiveConnectionSaysTheTransactionDidNotCommit(
 	}
 	trace := &tracer{}
 	conn := tracedConn(t, dsn, trace)
-	pid := conn.c.PgConn().PID()
+	pid := raw(conn).PgConn().PID()
 	trace.take()
 	mtime := time.UnixMilli(podSessionWritten)
 	err := Replace(ctx, conn, claudeTranscript, Absent, claudeContent, mtime)
@@ -840,9 +744,9 @@ func TestACommitTheServerRefusesOnALiveConnectionSaysTheTransactionDidNotCommit(
 		t.Fatalf("Replace on the same Conn once the trigger is dropped = %v; want it written", err)
 	}
 	sent, connects = trace.take()
-	if next := openings(sent); connects != 1 || len(next) != 1 || next[0] == pid || conn.IsClosed() || conn.c.PgConn().PID() != next[0] {
+	if next := openings(sent); connects != 1 || len(next) != 1 || next[0] == pid || conn.IsClosed() || raw(conn).PgConn().PID() != next[0] {
 		t.Errorf("the next call opened %d connections and opened its transaction on %v, the Conn on %d (closed %t); "+
-			"want one new backend, not %d, which the Conn holds open", connects, next, conn.c.PgConn().PID(), conn.IsClosed(), pid)
+			"want one new backend, not %d, which the Conn holds open", connects, next, raw(conn).PgConn().PID(), conn.IsClosed(), pid)
 	}
 	if got, want := stored(ctx, admin, claudeTranscript), storedRow("", len(claudeContent), mtime, [2]string{"0", string(claudeContent)}); got != want {
 		t.Errorf("the row is %s; want %s", got, want)
@@ -863,7 +767,7 @@ func TestAWriteUnderAReadOnlyDefaultRefusesAndKeepsItsConnection(t *testing.T) {
 	// and answering each read.
 	refusesEachWrite := func(t *testing.T, conn *Conn, trace *tracer, admin *pgx.Conn) {
 		t.Helper()
-		pid := conn.c.PgConn().PID()
+		pid := raw(conn).PgConn().PID()
 		before := testdb.TableRows(t, admin)
 		trace.take()
 		for _, write := range []struct {
@@ -889,11 +793,11 @@ func TestAWriteUnderAReadOnlyDefaultRefusesAndKeepsItsConnection(t *testing.T) {
 				t.Errorf("%s under a read-only default = %v; want a *ReadOnlyDefaultError naming default_transaction_read_only = on", write.name, err)
 			}
 			statements := texts(sent)
-			if want := []string{openingFor(conn.c, false), readOnlyCheck, "rollback"}; !slices.Equal(statements, want) {
+			if want := []string{openingFor(raw(conn), false), readOnlyCheck, "rollback"}; !slices.Equal(statements, want) {
 				t.Errorf("%s sent %d statements, %q; want the opening, the read-only check and ROLLBACK alone", write.name, len(statements), statements)
 			}
-			if connects != 0 || conn.IsClosed() || conn.c.PgConn().PID() != pid {
-				t.Errorf("%s opened %d connections, and the Conn is closed %t on backend %d; want none, open, on %d", write.name, connects, conn.IsClosed(), conn.c.PgConn().PID(), pid)
+			if connects != 0 || conn.IsClosed() || raw(conn).PgConn().PID() != pid {
+				t.Errorf("%s opened %d connections, and the Conn is closed %t on backend %d; want none, open, on %d", write.name, connects, conn.IsClosed(), raw(conn).PgConn().PID(), pid)
 			}
 		}
 		if changed := testdb.ChangedTables(before, testdb.TableRows(t, admin)); len(changed) > 0 {
@@ -908,8 +812,8 @@ func TestAWriteUnderAReadOnlyDefaultRefusesAndKeepsItsConnection(t *testing.T) {
 		if content, found, err := Read(ctx, conn, podSessionFile); err != nil || !found || string(content) != podSession {
 			t.Errorf("Read under a read-only default = %q, %t, %v; want the session", content, found, err)
 		}
-		if _, connects := trace.take(); connects != 0 || conn.c.PgConn().PID() != pid || !alive(t, admin, pid) {
-			t.Errorf("the reads opened %d connections, and the Conn is on backend %d; want none, and %d still in pg_stat_activity", connects, conn.c.PgConn().PID(), pid)
+		if _, connects := trace.take(); connects != 0 || raw(conn).PgConn().PID() != pid || !alive(t, admin, pid) {
+			t.Errorf("the reads opened %d connections, and the Conn is on backend %d; want none, and %d still in pg_stat_activity", connects, raw(conn).PgConn().PID(), pid)
 		}
 	}
 
@@ -921,7 +825,7 @@ func TestAWriteUnderAReadOnlyDefaultRefusesAndKeepsItsConnection(t *testing.T) {
 		trace := &tracer{}
 		conn := tracedConn(t, roleURL, trace)
 		var reset string
-		if err := conn.c.QueryRow(ctx, readOnlyCheck).Scan(&reset); err != nil || reset != "on" {
+		if err := raw(conn).QueryRow(ctx, readOnlyCheck).Scan(&reset); err != nil || reset != "on" {
 			t.Fatalf("control: as %s the reset value of default_transaction_read_only is %q, %v; want on, the login's default", role, reset, err)
 		}
 		refusesEachWrite(t, conn, trace, admin)
@@ -933,7 +837,7 @@ func TestAWriteUnderAReadOnlyDefaultRefusesAndKeepsItsConnection(t *testing.T) {
 		trace := &tracer{}
 		conn := tracedConn(t, dsn, trace)
 		var reset string
-		if err := conn.c.QueryRow(ctx, readOnlyCheck).Scan(&reset); err != nil || reset != "on" {
+		if err := raw(conn).QueryRow(ctx, readOnlyCheck).Scan(&reset); err != nil || reset != "on" {
 			t.Fatalf("control: in the database the reset value of default_transaction_read_only is %q, %v; want on, the database's default", reset, err)
 		}
 		refusesEachWrite(t, conn, trace, admin)
@@ -943,11 +847,11 @@ func TestAWriteUnderAReadOnlyDefaultRefusesAndKeepsItsConnection(t *testing.T) {
 		dsn, admin := repairDatabase(t, "legion_ompsessions_roleft")
 		trace := &tracer{}
 		conn := tracedConn(t, dsn, trace)
-		if _, err := conn.c.Exec(ctx, "SET default_transaction_read_only = on"); err != nil {
+		if _, err := raw(conn).Exec(ctx, "SET default_transaction_read_only = on"); err != nil {
 			t.Fatal(err)
 		}
 		var setting, reset string
-		if err := conn.c.QueryRow(ctx, "SELECT setting, reset_val FROM pg_catalog.pg_settings WHERE name = 'default_transaction_read_only'").Scan(&setting, &reset); err != nil ||
+		if err := raw(conn).QueryRow(ctx, "SELECT setting, reset_val FROM pg_catalog.pg_settings WHERE name = 'default_transaction_read_only'").Scan(&setting, &reset); err != nil ||
 			setting != "on" || reset != "off" {
 			t.Fatalf("control: under the left SET default_transaction_read_only reads setting %q, reset_val %q, %v; want on and off", setting, reset, err)
 		}
@@ -1022,13 +926,13 @@ func TestTheOpeningStopsALeftTransactionTimeout(t *testing.T) {
 
 			trace := &tracer{}
 			conn := tracedConn(t, dsn, trace)
-			if _, err := conn.c.Exec(ctx, "SET default_transaction_isolation = 'serializable'; SET default_transaction_read_only = on"); err != nil {
+			if _, err := raw(conn).Exec(ctx, "SET default_transaction_isolation = 'serializable'; SET default_transaction_read_only = on"); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := conn.c.Exec(ctx, left); err != nil {
+			if _, err := raw(conn).Exec(ctx, left); err != nil {
 				t.Fatal(err)
 			}
-			pid := conn.c.PgConn().PID()
+			pid := raw(conn).PgConn().PID()
 			trace.take()
 			trace.hook(func(_ *pgx.Conn, sql string) {
 				if isWork(sql) && !strings.HasPrefix(sql, testMark) {
@@ -1041,9 +945,9 @@ func TestTheOpeningStopsALeftTransactionTimeout(t *testing.T) {
 			if err != nil || !found || string(content) != podSession {
 				t.Fatalf("Read paused %s under a left transaction_timeout of 300ms = %q, %t, %v; want the session", pause, content, found, err)
 			}
-			if connects != 0 || conn.IsClosed() || conn.c.PgConn().PID() != pid {
+			if connects != 0 || conn.IsClosed() || raw(conn).PgConn().PID() != pid {
 				t.Fatalf("the Read opened %d connections and its Conn is on backend %d, closed %t; want none, on %d: a Read the server ended and "+
-					"the client ran again elsewhere would hide the timer", connects, conn.c.PgConn().PID(), conn.IsClosed(), pid)
+					"the client ran again elsewhere would hide the timer", connects, raw(conn).PgConn().PID(), conn.IsClosed(), pid)
 			}
 			trace.hook(func(_ *pgx.Conn, sql string) {
 				if isWork(sql) && !strings.HasPrefix(sql, testMark) {
@@ -1053,9 +957,9 @@ func TestTheOpeningStopsALeftTransactionTimeout(t *testing.T) {
 			err = Replace(ctx, conn, podSessionFile, int64(len(podSession)), []byte(session), leftReplacedAt)
 			trace.hook(nil)
 			_, connects = trace.take()
-			if err != nil || connects != 0 || conn.IsClosed() || conn.c.PgConn().PID() != pid {
+			if err != nil || connects != 0 || conn.IsClosed() || raw(conn).PgConn().PID() != pid {
 				t.Fatalf("Replace paused %s = %v, %d reconnects, backend %d, closed %t; want the same open backend %d",
-					pause, err, connects, conn.c.PgConn().PID(), conn.IsClosed(), pid)
+					pause, err, connects, raw(conn).PgConn().PID(), conn.IsClosed(), pid)
 			}
 			if got := stored(ctx, admin, podSessionFile); got != storedRow("", len(session), leftReplacedAt, [2]string{"0", session}) {
 				t.Errorf("Replace did not preserve the original session content: %s", got)
@@ -1075,7 +979,7 @@ func TestTheOpeningStopsALeftTransactionTimeout(t *testing.T) {
 				t.Errorf("inside the client's transaction transaction_timeout reads %q, %v; want %q, the reset value", inside, err, database.want)
 			}
 			var after string
-			if err := conn.c.QueryRow(ctx, "SELECT pg_catalog.current_setting('transaction_timeout')").Scan(&after); err != nil || after != "300ms" {
+			if err := raw(conn).QueryRow(ctx, "SELECT pg_catalog.current_setting('transaction_timeout')").Scan(&after); err != nil || after != "300ms" {
 				t.Errorf("after the client's transactions the session's transaction_timeout reads %q, %v; want 300ms, the left value, "+
 					"which the opening set for its transaction alone", after, err)
 			}
@@ -1085,15 +989,15 @@ func TestTheOpeningStopsALeftTransactionTimeout(t *testing.T) {
 				if err != callbackFailure {
 					t.Errorf("callback refusal = %v, want the original error", err)
 				}
-				assertTimerRestored(t, conn.c, leftValue)
-				tx, err := conn.c.BeginTx(ctx, pgx.TxOptions{BeginQuery: openingFor(conn.c, read)})
+				assertTimerRestored(t, raw(conn), leftValue)
+				tx, err := raw(conn).BeginTx(ctx, pgx.TxOptions{BeginQuery: openingFor(raw(conn), read)})
 				if err != nil {
 					t.Fatal(err)
 				}
 				if err := tx.Rollback(ctx); err != nil {
 					t.Fatal(err)
 				}
-				assertTimerRestored(t, conn.c, leftValue)
+				assertTimerRestored(t, raw(conn), leftValue)
 			}
 
 			for _, opening := range []struct{ name, text string }{{"OpenRead17", OpenRead17}, {"OpenWrite17", OpenWrite17}} {

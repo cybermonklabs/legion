@@ -110,7 +110,7 @@ The broker reads each typed secret’s value once for each new version or type, 
 
 - `cmd/listener` — per-machine listener service, which serves the webhook routes
 
-- `rolegeneration` — a role's holder generation in one Cloud Storage object, raised by `envoy-infra roles generation` (`infra/`); it sits outside `internal/` so that the `infra/` CLI and the role service can import one implementation, and its fake of Cloud Storage is `rolegeneration/rolegenerationtest`
+- `rolegeneration` — a role's holder generation in one Cloud Storage object, raised by `envoy-infra roles generation` (`infra/`); its fake of Cloud Storage is `rolegeneration/rolegenerationtest`
 
 - `docker/Dockerfile` — the Envoy image, including `event-jobs`; `docker/merge-window.Dockerfile` — the merge window's conflict worker, `envoy-merge-window`
 

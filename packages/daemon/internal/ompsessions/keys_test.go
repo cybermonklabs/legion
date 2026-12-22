@@ -32,21 +32,22 @@ var (
 
 // connectWithKeys is connectWithTables' database with statements, each of idTable or refTables,
 // run in it as their owner would.
-func connectWithKeys(t *testing.T, statements ...[]string) *Conn {
+func connectWithKeys(t *testing.T, statements ...[]string) (*Conn, *pgx.Conn) {
 	t.Helper()
-	conn := connectWithTables(t)
+	conn, dsn := connectWithTables(t)
+	fixture := connectFor(t, dsn)
 	for _, statement := range slices.Concat(statements...) {
-		if _, err := conn.c.Exec(context.Background(), statement); err != nil {
+		if _, err := fixture.Exec(context.Background(), statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)
 		}
 	}
-	return conn
+	return conn, fixture
 }
 
 // idOf is path's row of the id table: the id it holds, and whether there is one.
-func idOf(t *testing.T, conn *Conn, path string) (string, bool) {
+func idOf(t *testing.T, fixture *pgx.Conn, path string) (string, bool) {
 	t.Helper()
-	rows, err := conn.c.Query(context.Background(), "SELECT session_id FROM omp_session_files_ids WHERE path = $1", path)
+	rows, err := fixture.Query(context.Background(), "SELECT session_id FROM omp_session_files_ids WHERE path = $1", path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,9 +62,9 @@ func idOf(t *testing.T, conn *Conn, path string) (string, bool) {
 }
 
 // refsOf is each blob path's references name, in sha256 order.
-func refsOf(t *testing.T, conn *Conn, path string) []string {
+func refsOf(t *testing.T, fixture *pgx.Conn, path string) []string {
 	t.Helper()
-	rows, err := conn.c.Query(context.Background(), "SELECT sha256 FROM omp_session_files_refs WHERE path = $1 ORDER BY sha256 COLLATE \"C\"", path)
+	rows, err := fixture.Query(context.Background(), "SELECT sha256 FROM omp_session_files_refs WHERE path = $1 ORDER BY sha256 COLLATE \"C\"", path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,10 +82,10 @@ func blobHash(content string) string {
 }
 
 // putBlobs puts a row of the blob table for each of hashes, as the store lands a blob.
-func putBlobs(t *testing.T, conn *Conn, hashes ...string) {
+func putBlobs(t *testing.T, fixture *pgx.Conn, hashes ...string) {
 	t.Helper()
 	for _, hash := range hashes {
-		if _, err := conn.c.Exec(context.Background(), "INSERT INTO omp_session_files_blobs (sha256, content, byte_len, mime_type, created_ms) "+
+		if _, err := fixture.Exec(context.Background(), "INSERT INTO omp_session_files_blobs (sha256, content, byte_len, mime_type, created_ms) "+
 			"VALUES ($1, '\\x00'::bytea, 1, 'image/png', 0)", hash); err != nil {
 			t.Fatal(err)
 		}
@@ -138,9 +139,9 @@ func TestTheHeaderIDIsTheStoresRule(t *testing.T) {
 const baseFindByID = "SELECT path FROM public.omp_session_files WHERE right(path, $1) = $2 ORDER BY mtime_ms DESC, path ASC LIMIT 1"
 
 // explain is the plan the server gives statement with arguments, one line of it per element.
-func explain(t *testing.T, conn *Conn, statement string, arguments ...any) []string {
+func explain(t *testing.T, fixture *pgx.Conn, statement string, arguments ...any) []string {
 	t.Helper()
-	rows, err := conn.c.Query(context.Background(), "EXPLAIN (COSTS OFF) "+statement, arguments...)
+	rows, err := fixture.Query(context.Background(), "EXPLAIN (COSTS OFF) "+statement, arguments...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,14 +163,14 @@ func explain(t *testing.T, conn *Conn, statement string, arguments ...any) []str
 // session, and its plan reads the whole session table.
 func TestFindByIDReadsTheIDTableByItsIndexAndEachCandidatesHeader(t *testing.T) {
 	ctx := context.Background()
-	conn := connectWithKeys(t, idTable, refTables)
-	if _, err := conn.c.Exec(ctx, "INSERT INTO omp_session_files (path, content, mtime_ms, byte_len) "+
+	conn, fixture := connectWithKeys(t, idTable, refTables)
+	if _, err := fixture.Exec(ctx, "INSERT INTO omp_session_files (path, content, mtime_ms, byte_len) "+
 		"SELECT $1::text || '/--other-' || (g % 40) || '--/2026-11-19T22-12-27-829Z_' || md5(g::text) || '.jsonl', c, $2::bigint + g, octet_length(c) "+
 		"FROM generate_series(1, 4000) g, LATERAL (SELECT '{\"type\":\"session\",\"version\":3,\"id\":\"' || md5(g::text) || '\"}' || E'\\n' AS c) s",
 		podSessions, podSessionWritten); err != nil {
 		t.Fatalf("seed the other sessions: %v", err)
 	}
-	if _, err := conn.c.Exec(ctx, "INSERT INTO omp_session_files_ids (path, session_id) "+
+	if _, err := fixture.Exec(ctx, "INSERT INTO omp_session_files_ids (path, session_id) "+
 		"SELECT path, (split_part(content, E'\\n', 1)::json)->>'id' FROM omp_session_files"); err != nil {
 		t.Fatalf("seed the other sessions' id rows: %v", err)
 	}
@@ -212,18 +213,18 @@ func TestFindByIDReadsTheIDTableByItsIndexAndEachCandidatesHeader(t *testing.T) 
 	if err := Replace(ctx, conn, foreign, Absent, []byte(header(other)), at(3)); err != nil {
 		t.Fatal(err)
 	}
-	if id, ok := idOf(t, conn, foreign); !ok || id != other {
+	if id, ok := idOf(t, fixture, foreign); !ok || id != other {
 		t.Fatalf("Replace of a file whose header names %s left the id row %q, %t; want %s", other, id, ok, other)
 	}
 	for _, statement := range []string{
 		"UPDATE omp_session_files_ids SET session_id = $1 WHERE path = $2",
 		"INSERT INTO omp_session_files_ids (path, session_id) VALUES ($2 || '.gone', $1)",
 	} {
-		if _, err := conn.c.Exec(ctx, statement, podSessionID, foreign); err != nil {
+		if _, err := fixture.Exec(ctx, statement, podSessionID, foreign); err != nil {
 			t.Fatalf("%s: %v", statement, err)
 		}
 	}
-	if _, err := conn.c.Exec(ctx, "ANALYZE omp_session_files, omp_session_files_ids"); err != nil {
+	if _, err := fixture.Exec(ctx, "ANALYZE omp_session_files, omp_session_files_ids"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -233,7 +234,7 @@ func TestFindByIDReadsTheIDTableByItsIndexAndEachCandidatesHeader(t *testing.T) 
 	})
 
 	t.Run("the id table is read through its index", func(t *testing.T) {
-		plan := explain(t, conn, byIDTable, podSessionID)
+		plan := explain(t, fixture, byIDTable, podSessionID)
 		t.Logf("EXPLAIN of FindByID's candidates:\n%s", strings.Join(plan, "\n"))
 		if !slices.ContainsFunc(plan, func(line string) bool {
 			return strings.Contains(line, "Index") && strings.Contains(line, "omp_session_files_sid")
@@ -248,14 +249,14 @@ func TestFindByIDReadsTheIDTableByItsIndexAndEachCandidatesHeader(t *testing.T) 
 	t.Run("control: the statement before the id table answers the other session's file and scans the table", func(t *testing.T) {
 		suffix := "_" + podSessionID + ".jsonl"
 		var path string
-		if err := conn.c.QueryRow(ctx, baseFindByID, utf8.RuneCountInString(suffix), suffix).Scan(&path); err != nil {
+		if err := fixture.QueryRow(ctx, baseFindByID, utf8.RuneCountInString(suffix), suffix).Scan(&path); err != nil {
 			t.Fatal(err)
 		}
 		t.Logf("control: the statement before the id table answers %s", path)
 		if path != foreign {
 			t.Errorf("the statement before the id table answers %s, want %s, the newer file of another session: the fixture shows nothing", path, foreign)
 		}
-		plan := explain(t, conn, baseFindByID, utf8.RuneCountInString(suffix), suffix)
+		plan := explain(t, fixture, baseFindByID, utf8.RuneCountInString(suffix), suffix)
 		t.Logf("control: EXPLAIN of the statement before the id table:\n%s", strings.Join(plan, "\n"))
 		if !slices.ContainsFunc(plan, func(line string) bool { return strings.Contains(line, "Seq Scan on omp_session_files") }) {
 			t.Errorf("the plan of the statement before the id table does not scan omp_session_files whole")
@@ -271,17 +272,17 @@ func TestFindByIDReadsTheIDTableByItsIndexAndEachCandidatesHeader(t *testing.T) 
 // references the content no longer names, and an Append adds to them.
 func TestEachWriteKeepsTheIDRowAndTheReferences(t *testing.T) {
 	ctx := context.Background()
-	conn := connectWithKeys(t, idTable, refTables)
+	conn, fixture := connectWithKeys(t, idTable, refTables)
 	h1, h2, h3, absent := blobHash("one"), blobHash("two"), blobHash("three"), blobHash("absent")
-	putBlobs(t, conn, h1, h2, h3)
+	putBlobs(t, fixture, h1, h2, h3)
 	sorted := func(hashes ...string) []string { return slices.Sorted(slices.Values(hashes)) }
 	keeps := func(t *testing.T, what, path, wantID string, wantRefs []string) {
 		t.Helper()
-		id, ok := idOf(t, conn, path)
+		id, ok := idOf(t, fixture, path)
 		if wantID == "" && ok || wantID != "" && (!ok || id != wantID) {
 			t.Errorf("after %s the id row of %s is %q (%t); want %q", what, path, id, ok, wantID)
 		}
-		if refs := refsOf(t, conn, path); !slices.Equal(refs, wantRefs) {
+		if refs := refsOf(t, fixture, path); !slices.Equal(refs, wantRefs) {
 			t.Errorf("after %s the references of %s are %q; want %q", what, path, refs, wantRefs)
 		}
 	}
@@ -321,7 +322,7 @@ func TestEachWriteKeepsTheIDRowAndTheReferences(t *testing.T) {
 		"INSERT INTO omp_session_files_ids (path, session_id) VALUES ($1, 'stale')",
 		"INSERT INTO omp_session_files_refs (path, sha256) VALUES ($1, '" + h1 + "')",
 	} {
-		if _, err := conn.c.Exec(ctx, statement, imported); err != nil {
+		if _, err := fixture.Exec(ctx, statement, imported); err != nil {
 			t.Fatalf("%s: %v", statement, err)
 		}
 	}
@@ -344,22 +345,22 @@ func TestEachWriteKeepsTheIDRowAndTheReferences(t *testing.T) {
 	keeps(t, "an append at offset 0", empty, "first-line", []string{h1})
 
 	t.Run("a database with no id table", func(t *testing.T) {
-		conn := connectWithKeys(t, refTables)
-		putBlobs(t, conn, h1)
+		conn, fixture := connectWithKeys(t, refTables)
+		putBlobs(t, fixture, h1)
 		if err := Replace(ctx, conn, path, Absent, []byte(header("no-ids")+imageLine(h1)), time.Now()); err != nil {
 			t.Fatal(err)
 		}
-		if refs := refsOf(t, conn, path); !slices.Equal(refs, []string{h1}) {
+		if refs := refsOf(t, fixture, path); !slices.Equal(refs, []string{h1}) {
 			t.Errorf("the references are %q; want %q", refs, []string{h1})
 		}
 	})
 
 	t.Run("a database with no reference table", func(t *testing.T) {
-		conn := connectWithKeys(t, idTable)
+		conn, fixture := connectWithKeys(t, idTable)
 		if err := Replace(ctx, conn, path, Absent, []byte(header("no-refs")+imageLine(h1)), time.Now()); err != nil {
 			t.Fatal(err)
 		}
-		if id, ok := idOf(t, conn, path); !ok || id != "no-refs" {
+		if id, ok := idOf(t, fixture, path); !ok || id != "no-refs" {
 			t.Errorf("the id row is %q (%t); want no-refs", id, ok)
 		}
 	})
@@ -373,13 +374,7 @@ func TestEachWriteKeepsTheIDRowAndTheReferences(t *testing.T) {
 // tables on a connection of its own.
 func TestAWriteThatRollsBackLeavesNeitherTheIDRowNorTheReferences(t *testing.T) {
 	ctx := context.Background()
-	conn := connectWithKeys(t, idTable, refTables)
-	raw, err := pgx.ConnectConfig(ctx, conn.c.Config().Copy())
-	if err != nil {
-		t.Fatal(err)
-	}
-	inspect := &Conn{c: raw}
-	t.Cleanup(func() { _ = inspect.Close(context.Background()) })
+	conn, inspect := connectWithKeys(t, idTable, refTables)
 	h1 := blobHash("one")
 	putBlobs(t, inspect, h1)
 	empty := podSessions + "/--rollback--/2026-12-05T00-00-00-000Z_append.jsonl"
@@ -392,7 +387,7 @@ func TestAWriteThatRollsBackLeavesNeitherTheIDRowNorTheReferences(t *testing.T) 
 		"CREATE CONSTRAINT TRIGGER refuse_commit AFTER INSERT ON public.omp_session_files_refs " +
 			"DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public.refuse_commit()",
 	} {
-		if _, err := inspect.c.Exec(ctx, statement); err != nil {
+		if _, err := inspect.Exec(ctx, statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)
 		}
 	}

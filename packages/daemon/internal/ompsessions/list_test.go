@@ -57,7 +57,8 @@ func TestListReadsOnlyThePathAndTitleColumns(t *testing.T) {
 // Read answer.
 func TestListOfADatabaseWithoutTheTableIsEmpty(t *testing.T) {
 	t.Parallel()
-	if listed, err := List(context.Background(), connect(t)); err != nil || listed != nil {
+	conn, _ := connect(t)
+	if listed, err := List(context.Background(), conn); err != nil || listed != nil {
 		t.Errorf("List before any table = %+v, %v; want no session and no error", listed, err)
 	}
 }
@@ -68,7 +69,7 @@ func TestListOfADatabaseWithoutTheTableIsEmpty(t *testing.T) {
 // without the table and a path the table does not hold hold no session.
 func TestDescribeHeadReadsTheTitleAndHeaderOfASessionByItsPath(t *testing.T) {
 	t.Parallel()
-	conn := connect(t)
+	conn, dsn := connect(t)
 	ctx := context.Background()
 	const path = "/s/omp.jsonl"
 	if _, found, err := DescribeHead(ctx, conn, path); err != nil || found {
@@ -81,7 +82,7 @@ func TestDescribeHeadReadsTheTitleAndHeaderOfASessionByItsPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	var contentLen, parts int
-	if err := conn.c.QueryRow(ctx, "SELECT length(content), (SELECT count(*) FROM omp_session_files_parts WHERE path = $1) FROM omp_session_files WHERE path = $1",
+	if err := connectFor(t, dsn).QueryRow(ctx, "SELECT length(content), (SELECT count(*) FROM omp_session_files_parts WHERE path = $1) FROM omp_session_files WHERE path = $1",
 		path).Scan(&contentLen, &parts); err != nil {
 		t.Fatal(err)
 	}
