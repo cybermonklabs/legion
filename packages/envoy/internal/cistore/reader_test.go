@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // readerRig is one NATS server whose CI bucket the listener's own store opened (openListener, a
@@ -81,13 +82,17 @@ func (r *readerRig) webhook(run contracts.CIObservation) {
 	}
 }
 
-// status records a commit status of h through the listener's store, as its status route does.
-func (r *readerRig) status(h readerHead) {
+// status records a commit status of h through the listener's store, as its status route does, and
+// answers how many records it wrote: the store writes a status only into the records its copy
+// already holds of h's commit.
+func (r *readerRig) status(h readerHead) int {
 	r.t.Helper()
-	if _, err := r.store.RecordStatusHeld(testnats.Context(r.t), contracts.StatusObservation{Owner: h.owner, Repo: h.repo, Number: h.number,
-		SHA: h.sha(), Context: "ci/preview", State: "success", CreatedAt: "2026-12-01T09:00:00Z"}); err != nil {
+	records, err := r.store.RecordStatusHeld(testnats.Context(r.t), contracts.StatusObservation{Owner: h.owner, Repo: h.repo, Number: h.number,
+		SHA: h.sha(), Context: "ci/preview", State: "success", CreatedAt: "2026-12-01T09:00:00Z"})
+	if err != nil {
 		r.t.Fatalf("record a commit status of %s/%s#%s: %v", h.owner, h.repo, h.number, err)
 	}
+	return records
 }
 
 // stored is the bucket's revision and put time of h's record.
@@ -261,13 +266,18 @@ func TestAReaderFindsARecordUnderGitHubsCaseWithoutCallingGitHub(t *testing.T) {
 // case the status's repository is spelled in (the commit index case-folds it), and makes no record
 // under the status's own spelling: after a webhook's record of acme/widgets#79 under GitHub's case,
 // a success of ci/preview spelled lower-cased leaves one record, under GitHub's case, holding the
-// run and the status. Mutant: Store.RecordStatusHeld writing nothing (no status; fails).
+// run and the status. The status is written again until the store's copy holds the webhook's
+// record, which its watch takes up after the put, and it writes the one record. Mutant:
+// Store.RecordStatusHeld writing nothing (no record ever written; fails at its wait).
 func TestAStatusUnderAnotherSpellingIsWrittenIntoTheHeldRecord(t *testing.T) {
 	r := newReaderRig(t)
 	reader := r.reader()
 	upper, lower := readerHead{"Acme", "Widgets", "79"}, readerHead{"acme", "widgets", "79"}
 	r.webhook(upper.run("build", 7, "completed", "success", "2026-12-01T09:00:00Z"))
-	r.status(lower)
+	testwait.Until(t, "the store to write the status into the record it holds of #79", func() (int, bool) {
+		records := r.status(lower)
+		return records, records == 1
+	})
 	folded, records := r.fold(reader, upper.number, spellings)
 	if got := runOf(folded, "build"); got != "run 7 completed/success" || len(folded.Statuses) != 1 || records != 1 {
 		t.Fatalf("the fold of %d records holds %s, %d statuses; want run 7 completed/success, 1 status, 1 record", records, got, len(folded.Statuses))
