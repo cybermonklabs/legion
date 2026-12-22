@@ -358,7 +358,7 @@ func inboxDismissSeenOf[Drawn any](drawn map[string]Drawn, rows []string) []Draw
 func (s *server) dismissInboxUnder(
 	w http.ResponseWriter, r *http.Request, actor model.Actor, plan inboxDismissPlan, rows inboxDismissRows, scope inboxReadScope,
 ) {
-	dismissed, events, err := s.dismissInboxThreads(r.Context(), actor, plan, rows, scope)
+	dismissed, events, err := s.dismissInboxThreads(r, actor, plan, rows, scope)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -393,8 +393,16 @@ func (s *server) dismissInboxUnder(
 // same owners' locks in shared mode: every comment, answer and issue message on those owners waits
 // behind a statement that hangs, so one that cannot finish is better killed.
 func (s *server) dismissInboxThreads(
-	ctx context.Context, actor model.Actor, plan inboxDismissPlan, rows inboxDismissRows, scope inboxReadScope,
+	r *http.Request, actor model.Actor, plan inboxDismissPlan, rows inboxDismissRows, scope inboxReadScope,
 ) (int, []model.Event, error) {
+	ctx := r.Context()
+	if !rows.named() && scope.wantsReplyThreads() {
+		credential, err := s.requestCredentialArgument(r)
+		if err != nil {
+			return 0, nil, err
+		}
+		scope.replyCredential = credential
+	}
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return 0, nil, err
