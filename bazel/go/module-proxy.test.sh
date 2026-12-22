@@ -120,7 +120,7 @@ run_sums() {
   fi
 }
 
-# example.com/t v1.0.0, which no go.mod in the tree requires, is named by its go.mod line alone.
+# example.com/t v1.0.0 is named by its go.mod line alone.
 run_sums "sums: each version the sums name is fetched, and only the go.mod of one they name by it alone" \
   'example.com/m v1.0.0 h1:abc=\nexample.com/m v1.0.0/go.mod h1:def=\nexample.com/t v1.0.0/go.mod h1:ghi=\n' \
   "example.com/m/@v/v1.0.0.zip example.com/m/@v/v1.0.0.mod example.com/t/@v/v1.0.0.mod" "example.com/t/@v/v1.0.0.zip"

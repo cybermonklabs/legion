@@ -1,7 +1,7 @@
 // Command registryinputs projects the Git facts the registry test needs. Of a move map an entry
 // adds it reads only the fields that name what lies outside the entry's two trees: patches_base,
-// a commit the test reads, and a module_merge map's sources, whose go mod tidy reads the module
-// versions that their go.sum files and the head's root go.sum name.
+// a commit the test reads, and a module_merge map's sources, whose go mod tidy reads module
+// versions that their go.sum files, the root go.work.sum and the head's root go.sum name.
 package main
 
 import (
@@ -412,9 +412,9 @@ func (r gitRepo) collect(mode, base, head string, pack io.Writer) (projection, e
 					continue
 				}
 				// The test folds the sources on the entry's base and, for a patch's preimages, on
-				// patches_base. Each tidy starts from what those sources require, so it can read any
-				// version that their go.sum files name, or that the workspace they shared selects
-				// (the root go.work.sum); the base's tidy ends at what the head's root go.sum names.
+				// patches_base. Each tidy starts from what those sources require, so it reads versions
+				// that their go.sum files name and, where the sources share a workspace, versions that
+				// the root go.work.sum names; the base's tidy ends at what the head's root go.sum names.
 				reads := [][2]string{{span.after, "go.sum"}, {span.before, "go.work.sum"}}
 				if patchesBase != "" {
 					reads = append(reads, [2]string{patchesBase, "go.work.sum"})

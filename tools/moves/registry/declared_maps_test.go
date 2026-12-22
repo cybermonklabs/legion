@@ -21,12 +21,19 @@ import (
 
 // foldTestdata holds the files the projector writes for the fold fixture, from which the fixture's
 // declared module tree is made (//tools/moves/internal/registryinputs:fixture_modules): go.sum, the
-// head's root go.sum; base/go.sum, the folded module's at the entry's base, which also names the
-// go.mod of a version that the fold's tidy drops; patches-base/go.sum, the folded module's at
-// patches_base; and workspace/go.work.sum, the root go.work.sum at the entry's base.
+// head's root go.sum; base/go.sum, the folded module's at the entry's base, which also names a
+// go.mod that no requirement of the fold reaches; patches-base/go.sum, the folded module's at
+// patches_base; and workspace/go.work.sum and patches-base/go.work.sum, the root go.work.sum at the
+// entry's base and at patches_base. The two go.work.sum files name go.mod lines alone.
 var foldTestdata = filepath.Join("..", "internal", "registryinputs", "testdata", "fold")
 
-var foldSums = []string{"go.sum", filepath.Join("base", "go.sum"), filepath.Join("patches-base", "go.sum"), filepath.Join("workspace", "go.work.sum")}
+var foldSums = []string{
+	"go.sum",
+	filepath.Join("base", "go.sum"),
+	filepath.Join("patches-base", "go.sum"),
+	filepath.Join("workspace", "go.work.sum"),
+	filepath.Join("patches-base", "go.work.sum"),
+}
 
 const foldID = "20261222120000-fold"
 
@@ -38,6 +45,7 @@ func TestDeclaredRegistryReadsPatchesBaseFromThePack(t *testing.T) {
 	testrepo.Isolate(t)
 	projector := fixtureProjector(t)
 	ctx := context.Background()
+	fixtureGo(t, "")
 	dir := testrepo.Init(t, map[string]string{
 		"go.mod":                "module example.com/m\n\ngo 1.27\n",
 		"internal/asks/asks.go": "package asks\n\nfunc Followers() int { return 1 }\n",
@@ -88,10 +96,11 @@ func TestDeclaredRegistryReadsPatchesBaseFromThePack(t *testing.T) {
 // github.com/google/go-cmp: the fold's go mod tidy reads go-cmp, which the head's go.sum names and
 // the fold's root go.mod does not require. The map also patches the fold, against its transform of
 // patches_base, where the module required golang.org/x/mod v0.40.0 alone, so making the patch's
-// preimages tidies that older fold too. The projector writes the go.sum files those folds can read,
-// the declared module tree holds every module version they name, and the declared comparison makes
-// both folds offline from it. The same comparison fails, naming the module, with go-cmp left out of
-// the module cache, and again with golang.org/x/mod v0.40.0 left out.
+// preimages tidies that older fold too. Both trees hold the module in a workspace. The projector
+// writes the go.sum and go.work.sum files those folds can read, the declared module tree holds every
+// module version they name, and the declared comparison makes both folds offline from it. The same
+// comparison fails, naming the module, with go-cmp left out of the module cache, and again with
+// golang.org/x/mod v0.40.0 left out.
 func TestDeclaredRegistryTidiesAFoldFromTheDeclaredModules(t *testing.T) {
 	testrepo.Isolate(t)
 	projector := fixtureProjector(t)
@@ -107,10 +116,12 @@ func TestDeclaredRegistryTidiesAFoldFromTheDeclaredModules(t *testing.T) {
 		sums[name] = string(raw)
 	}
 	dir := testrepo.Init(t, map[string]string{
-		"a/go.mod":  "module example.com/a\n\ngo 1.27\n\nrequire golang.org/x/mod v0.40.0\n",
-		"a/go.sum":  sums[foldSums[2]],
-		"a/a.go":    "package a\n\nimport \"golang.org/x/mod/semver\"\n\nvar Valid = semver.IsValid(\"v1.0.0\")\n",
-		"a/doc.txt": "the folded module\n",
+		"a/go.mod":    "module example.com/a\n\ngo 1.27\n\nrequire golang.org/x/mod v0.40.0\n",
+		"a/go.sum":    sums[foldSums[2]],
+		"a/a.go":      "package a\n\nimport \"golang.org/x/mod/semver\"\n\nvar Valid = semver.IsValid(\"v1.0.0\")\n",
+		"a/doc.txt":   "the folded module\n",
+		"go.work":     "go 1.27\n\nuse ./a\n",
+		"go.work.sum": sums[foldSums[4]],
 	})
 	r, err := gitx.Open(ctx, dir)
 	if err != nil {
@@ -151,6 +162,16 @@ func TestDeclaredRegistryTidiesAFoldFromTheDeclaredModules(t *testing.T) {
 	if want := slices.Sorted(maps.Values(sums)); !slices.Equal(slices.Sorted(slices.Values(got)), want) {
 		t.Fatalf("the projector wrote the go.sum files\n%q\nwant those the fixture's module tree is made from,\n%q", got, want)
 	}
+	// golang.org/x/text is named by go.mod lines alone, in base/go.sum and the two go.work.sum files.
+	for _, version := range []string{"v0.20.0", "v0.21.0", "v0.22.0"} {
+		at := filepath.Join(modules, "golang.org", "x", "text", "@v", version)
+		if _, err := os.Stat(at + ".mod"); err != nil {
+			t.Errorf("the module tree holds no go.mod of golang.org/x/text %s: %v", version, err)
+		}
+		if _, err := os.Stat(at + ".zip"); err == nil {
+			t.Errorf("the module tree holds a zip of golang.org/x/text %s, which no h1: line pins", version)
+		}
+	}
 	report, err := compareProjected(t, out, "head")
 	if err != nil || len(report.Problems) != 0 || !slices.Equal(report.Moves, []string{foldID}) {
 		t.Fatalf("declared comparison of the fold = %+v, %v; want %s regenerated", report, err, foldID)
@@ -184,7 +205,12 @@ func TestDeclaredRegistryTidiesAFoldWithNoRequirementFromNoModules(t *testing.T)
 	testrepo.Isolate(t)
 	projector := fixtureProjector(t)
 	ctx := context.Background()
-	fixtureGo(t, "")
+	// The file @registry_inputs//:modules aliases where a run's maps fold nothing.
+	unused := filepath.Join(t.TempDir(), "unused")
+	if err := os.WriteFile(unused, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fixtureGo(t, unused)
 	dir := testrepo.Init(t, map[string]string{
 		"a/go.mod": "module example.com/a\n\ngo 1.27\n",
 		"a/a.go":   "package a\n\nconst N = 1\n",

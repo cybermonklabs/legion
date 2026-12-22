@@ -12,10 +12,10 @@ registry_test_files(
     ),
 )
 
-# The repository rule reads CI's selection before the sandbox runs. The test reads only its
-# directory/path facts, the complete Git trees, patches_base commits and ordering logs for new move
-# maps, and, for their module_merge maps, a module tree that a build action downloads from the
-# go.sum files those folds can read.
+# The repository rule reads CI's selection before the sandbox runs. Of the checkout, the test reads
+# only its directory/path facts, the complete Git trees, patches_base commits and ordering logs for
+# new move maps, and, for their module_merge maps, a module tree that a build action downloads from
+# the go.sum files those folds can read. Its own fixtures read their testdata and fixture_modules.
 go_test(
     name = "registry_test",
     srcs = [
@@ -31,6 +31,7 @@ go_test(
         "//tools/moves/internal/registryinputs:testdata/fold/base/go.sum",
         "//tools/moves/internal/registryinputs:testdata/fold/go.sum",
         "//tools/moves/internal/registryinputs:testdata/fold/patches-base/go.sum",
+        "//tools/moves/internal/registryinputs:testdata/fold/patches-base/go.work.sum",
         "//tools/moves/internal/registryinputs:testdata/fold/workspace/go.work.sum",
         "@registry_inputs//:bun",
         "@registry_inputs//:comparison.json",

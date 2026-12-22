@@ -26,12 +26,12 @@
 # tree reaches every module of that tree and its checked-in sums pin what its own builds read.
 # Either way the tree this script writes holds only modules those sums pin.
 #
-# <mode> is sums for go.sum files that name more than any go.mod in the tree requires: the go.sum
-# files that a module_merge map's go mod tidy can read (tools/moves/registry/inputs.bzl), which
-# name versions such as a module that only a dependency's tests import. There the download fetches,
-# in a module of its own that holds the sums so that go holds each file to them, the zip and go.mod
-# of each version a line pins with h1:, and the go.mod alone of each version named by its go.mod
-# line only.
+# <mode> is sums for go.sum and go.work.sum files that name more than any go.mod in the tree
+# requires: the files a module_merge map's go mod tidy can read (tools/moves/registry/inputs.bzl),
+# which name versions such as a module that only a dependency's tests import. There the download
+# fetches, in a module of its own that holds the sums so that go holds each file to them, the zip
+# and go.mod of each version a line pins with h1:, and the go.mod alone of each version named by
+# its go.mod line only.
 #
 # Every mode takes the sums as the tree holds them before the download: `go mod download` in
 # workspace mode writes a sum to go.work.sum for every module it downloads that no sums file
