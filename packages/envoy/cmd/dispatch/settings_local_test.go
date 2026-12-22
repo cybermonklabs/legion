@@ -807,6 +807,16 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			name+`="11s" (expected at most 10s`)
 		refusedWith(t, map[string]string{name: "500ms"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
 	},
+	"DISPATCH_TEST_SEARCH_FILL_SHORT_HOLD": func(t *testing.T) {
+		const name = "DISPATCH_TEST_SEARCH_FILL_SHORT_HOLD"
+		refusedWith(t, map[string]string{name: "1"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "1"}); !boot.SearchFillShortHold {
+			t.Errorf("%s=1 did not select the shorter hold", name)
+		}
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1"}); boot.SearchFillShortHold {
+			t.Errorf("%s unset selected the shorter hold", name)
+		}
+	},
 	"DISPATCH_TEST_SEARCH_INDEX_BACKGROUND": func(t *testing.T) {
 		const name = "DISPATCH_TEST_SEARCH_INDEX_BACKGROUND"
 		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "1"}); !boot.SearchIndexBackground {
