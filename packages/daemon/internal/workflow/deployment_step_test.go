@@ -1359,8 +1359,9 @@ func TestAConfigWithoutADeploymentStartsLegionsRoles(t *testing.T) {
 	})
 }
 
-// A completion that arrives after an event moved the issue on to a step of a role the deployment
-// defines is the first report of a run that event ended, as before any other step: in `implementer
+// A completion that arrives after an event moved the issue on to a step of a role the issue's plan
+// or its repository's .legion/roles defines is the first report of a run that event ended, as
+// before any other step: in `implementer
 // reviewer checker`, the approving review moves the task from the reviewer's step 2 to the checker's
 // step 3 before the reviewer completes, and the reviewer's completion is taken onto its row and
 // moves nothing: the task stays at step 3, the checker running.
