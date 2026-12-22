@@ -24,12 +24,13 @@ func TestRuntimeAndAPIAccessSameMetrics(t *testing.T) {
 	o.workflowTokens, o.githubAPI = &workflowTokenRecorder{}, repositoriesGitHub(t)
 	factory := o.runtime
 	o.runtime = func(ctx context.Context, listener *stream.Listener, address string, apps appauth.Source, roleApps appauth.RoleApps,
-		repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository) (runtime.Runtime, error) {
+		repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository,
+		held func() bool) (runtime.Runtime, error) {
 		if deadline, ok := ctx.Deadline(); ok {
 			t.Errorf("supervision inherited boot deadline %v", deadline)
 		}
 		metrics.From(ctx).IntakeMessage("dispatch", "delivered", "own")
-		return factory(ctx, listener, address, apps, roleApps, repository, st, cached)
+		return factory(ctx, listener, address, apps, roleApps, repository, st, cached, held)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
