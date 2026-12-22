@@ -10,6 +10,3 @@ func listOpenAsks(query func(string, ...any)) {
 
 // myRepliesOwner names the constant in a value.
 var myRepliesOwner = " and " + askedOfPersonExpression + " = $1"
-
-// askPartyRead names the constant in a value.
-var askPartyRead = "select exists (select 1 from asks a" + askedOfPersonJoins + " where " + askedOfPersonExpression + " = $1)"
