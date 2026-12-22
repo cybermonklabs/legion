@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // respellCandidate is a block the document's index holds whose text's sum a version moved, and
@@ -61,25 +62,26 @@ func aloneCandidates(blocks []model.ArtifactBlock, candidates []respellCandidate
 // It returns the candidates it keeps, and writes nothing: each such block's row takes the new
 // text's sha256 and excerpt and keeps its changed version and time in the write phase
 // (BlockIndexing.Queue). One query reads the recorded text of every candidate, and one the stored
-// markdown of each distinct version the candidates whose text reads alone name; neither runs when
-// it has nothing to read, so a version with no candidate reads nothing here. The candidates'
-// changed versions are stored ones, written before the transaction that indexes this version, so
-// both reads see them as they stand. It filters candidates in place.
-func respelledBlocks(ctx context.Context, q store.Queryer, artifactID string, candidates []respellCandidate) ([]respellCandidate, error) {
+// markdown of each distinct version the candidates whose text reads alone name, in form, the
+// database's form (PlanBlocks, Form.Texts); neither runs when it has nothing to read, so a
+// version with no candidate reads nothing here. The candidates' changed versions are stored ones,
+// written before the transaction that indexes this version, so both reads see them as they stand.
+// It filters candidates in place.
+func respelledBlocks(ctx context.Context, q store.Queryer, form versions.Form, artifactID string, candidates []respellCandidate) ([]respellCandidate, error) {
 	if len(candidates) == 0 {
 		return nil, nil
 	}
 	ids := make([]string, len(candidates))
-	versions := make([]int, len(candidates))
+	recordedAt := make([]int, len(candidates))
 	for index, candidate := range candidates {
-		ids[index], versions[index] = candidate.block.ID, candidate.storedAt
+		ids[index], recordedAt[index] = candidate.block.ID, candidate.storedAt
 	}
 	rows, err := q.Query(ctx, `
 		select t.block_id, t.text
 		from unnest($2::text[], $3::integer[]) as c (id, version)
 		join document_block_texts t on t.artifact_id = $1 and t.block_id = c.id and t.version = c.version
 		where t.text is not null
-	`, artifactID, ids, versions)
+	`, artifactID, ids, recordedAt)
 	if err != nil {
 		return nil, fmt.Errorf("read the recorded texts of the blocks of %s: %w", artifactID, err)
 	}
@@ -111,26 +113,13 @@ func respelledBlocks(ctx context.Context, q store.Queryer, artifactID string, ca
 	if len(readsAlone) == 0 {
 		return nil, nil
 	}
-	rows, err = q.Query(ctx, `
-		select number, markdown from artifact_versions
-		where artifact_id = $1 and number = any($2::integer[]) and markdown is not null
-	`, artifactID, numbers)
+	stored, err := form.Texts(ctx, q, artifactID, numbers)
 	if err != nil {
 		return nil, fmt.Errorf("read the stored markdown of the versions of %s its blocks were recorded at: %w", artifactID, err)
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var number int
-		var markdown string
-		if err := rows.Scan(&number, &markdown); err != nil {
-			return nil, fmt.Errorf("scan a stored version of %s: %w", artifactID, err)
-		}
-		markdowns[number] = markdown
+	for number, version := range stored {
+		markdowns[number] = version.Text
 	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read the stored markdown of the versions of %s its blocks were recorded at: %w", artifactID, err)
-	}
-	rows.Close()
 	kept := readsAlone[:0]
 	for _, candidate := range readsAlone {
 		if startsLinesOnly(markdowns[candidate.storedAt], recorded[candidate.block.ID]) {

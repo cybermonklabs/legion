@@ -20,6 +20,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // dbFlags are a check's flags: the stack (for its Postgres URL) and the database.
@@ -52,6 +54,18 @@ func (f *dbFlags) connect(ctx context.Context) (*pgx.Conn, error) {
 		return nil, err
 	}
 	return pgx.Connect(ctx, u)
+}
+
+// versionForm is the form the Dispatch database behind q stores a document version in, read from
+// whether public holds the table of the versions' forms, artifact_version_forms
+// (versions.ReadFormIn), public being the schema every statement of this package names. One
+// loadgen runs against the Dispatch of another checkout too (README, "Before and after across
+// commits"), whose database may hold neither that table nor the version form's functions, so each
+// statement of this package that reads a version's text or its size is written for the form read
+// here (versions.Form.TextOf, SizeOf, DocumentSizeOf): on such a database it reads the markdown and
+// size columns alone.
+func versionForm(ctx context.Context, q versions.Querier) (versions.Form, error) {
+	return versions.ReadFormIn(ctx, q, "public")
 }
 
 // --- replay-check-seed ---------------------------------------------------------------------------
@@ -96,11 +110,15 @@ func runReplayCheckSeed(args []string) error {
 	if err != nil {
 		return err
 	}
-	r, err := checkSeed(ctx, conn, b, plans, ids)
+	form, err := versionForm(ctx, conn)
 	if err != nil {
 		return err
 	}
-	sa, err := checkSizesAndAnchors(ctx, conn, b, plans, ids)
+	r, err := checkSeed(ctx, conn, form, b, plans, ids)
+	if err != nil {
+		return err
+	}
+	sa, err := checkSizesAndAnchors(ctx, conn, form, b, plans, ids)
 	if err != nil {
 		return err
 	}
@@ -192,8 +210,8 @@ type sizeAnchorCheck struct {
 	Outside                                []anchorOutside
 }
 
-// checkSizesAndAnchors compares each seeded document's version size changes (Dispatch's
-// coalesce(size, octet_length(markdown))) with production's (VersionSizes): equal, or equal with
+// checkSizesAndAnchors compares each seeded document's version size changes (Dispatch's size of a
+// version, versions.Form.SizeOf) with production's (VersionSizes): equal, or equal with
 // the sign flipped (counted, not a mismatch), else a mismatch; and checks every anchored item the
 // seed should have placed: its branch is recorded in public.loadtest_replay_anchors and its
 // stored quote lies, once, inside the span of the text at At its rule chose. An answer version's
@@ -201,13 +219,14 @@ type sizeAnchorCheck struct {
 // the time of the answer with its trailing zeros trimmed, so its length is not production's (the
 // text comparison leaves out every server-owned attribute of an ask block, this one among them:
 // servedText). A resolve version needs no such count: a resolve writes only state="resolved" into
-// its block, no time.
-func checkSizesAndAnchors(ctx context.Context, conn *pgx.Conn, b *replayBundle, plans []seedIssuePlan, ids map[[2]string]string) (sizeAnchorCheck, error) {
+// its block, no time. form is the database's (versionForm).
+func checkSizesAndAnchors(ctx context.Context, conn *pgx.Conn, form versions.Form, b *replayBundle, plans []seedIssuePlan, ids map[[2]string]string) (sizeAnchorCheck, error) {
 	r := sizeAnchorCheck{Rules: map[string]int{}}
 	recorded, err := readReplayAnchors(ctx, conn)
 	if err != nil {
 		return r, err
 	}
+	sizesOfVersions := `select ` + form.SizeOf("") + ` from public.artifact_versions where artifact_id = $1 order by number`
 	for _, p := range plans {
 		if p.placeholder() {
 			continue
@@ -229,7 +248,7 @@ func checkSizesAndAnchors(ctx context.Context, conn *pgx.Conn, b *replayBundle, 
 			if !ok {
 				continue
 			}
-			vrows, err := conn.Query(ctx, `select coalesce(size, octet_length(markdown)) from public.artifact_versions where artifact_id = $1 order by number`, local)
+			vrows, err := conn.Query(ctx, sizesOfVersions, local)
 			if err != nil {
 				return r, err
 			}
@@ -393,11 +412,17 @@ func textDigest(s string) string {
 	return fmt.Sprintf("%d bytes sha256 %s", len(s), sha256Hex([]byte(s))[:12])
 }
 
-func checkSeed(ctx context.Context, conn *pgx.Conn, b *replayBundle, plans []seedIssuePlan, ids map[[2]string]string) (seedCheck, error) {
+// checkSeed compares each seeded document with its bundle: its latest version's number and text
+// (versions.Form.TextOf, of the database's form, versionForm), its open anchored items and its
+// answered or resolved ask blocks' answers.
+func checkSeed(ctx context.Context, conn *pgx.Conn, form versions.Form, b *replayBundle, plans []seedIssuePlan, ids map[[2]string]string) (seedCheck, error) {
 	var r seedCheck
 	diff := func(issue, artifact, what, expected, found string) {
 		r.Differences = append(r.Differences, seedDifference{issue, artifact, what, expected, found})
 	}
+	latestVersion := `select coalesce(max(number), 0),
+				coalesce((select ` + form.TextOf("") + ` from public.artifact_versions where artifact_id = $1 order by number desc limit 1), '')
+				from public.artifact_versions where artifact_id = $1`
 	ww := countWindowWrites(b.Window)
 	var atSeed, withWindow, weights []int
 	for _, p := range plans {
@@ -429,9 +454,7 @@ func checkSeed(ctx context.Context, conn *pgx.Conn, b *replayBundle, plans []see
 			}
 			var maxV int
 			var latest string
-			err := conn.QueryRow(ctx, `select coalesce(max(number), 0),
-				coalesce((select markdown from public.artifact_versions where artifact_id = $1 order by number desc limit 1), '')
-				from public.artifact_versions where artifact_id = $1`, local).Scan(&maxV, &latest)
+			err := conn.QueryRow(ctx, latestVersion, local).Scan(&maxV, &latest)
 			if err != nil {
 				return r, err
 			}
@@ -554,8 +577,15 @@ func md5Fields(h io.Writer, fields ...string) {
 	}
 }
 
+// replayChecksum counts the rows of the seed's tables and digests every version, by its
+// document, its number, its text (versions.Form.TextOf, of the database's form, versionForm) and
+// its file hash, and every comment's body.
 func replayChecksum(ctx context.Context, conn *pgx.Conn) (replaySum, error) {
 	var s replaySum
+	form, err := versionForm(ctx, conn)
+	if err != nil {
+		return s, err
+	}
 	if err := conn.QueryRow(ctx, `select (select count(*) from public.issues), (select count(*) from public.artifacts),
 		(select count(*) from public.artifact_versions), (select count(*) from public.comments), (select count(*) from public.asks),
 		(select count(*) from public.events)`).Scan(&s.Issues, &s.Artifacts, &s.ArtifactVersions, &s.Comments, &s.Asks, &s.Events); err != nil {
@@ -564,7 +594,7 @@ func replayChecksum(ctx context.Context, conn *pgx.Conn) (replaySum, error) {
 	h := md5.New()
 	var key, name, slug, md, sha string
 	var number int
-	rows, err := conn.Query(ctx, `select coalesce(a.issue_key, ''), a.name, a.slug, v.number, coalesce(v.markdown, ''), coalesce(v.sha256, '')
+	rows, err := conn.Query(ctx, `select coalesce(a.issue_key, ''), a.name, a.slug, v.number, coalesce(`+form.TextOf("v")+`, ''), coalesce(v.sha256, '')
 		from public.artifact_versions v join public.artifacts a on a.id = v.artifact_id
 		order by 1, 2, 3, 4`)
 	if err != nil {
