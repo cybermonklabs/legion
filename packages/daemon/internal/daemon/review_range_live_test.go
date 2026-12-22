@@ -317,8 +317,7 @@ func (r *reviewRangeLive) roundTwo(issue *reviewRangeIssue, head string) string 
 
 // pass has issue's tester complete round with a pass carrying its report, which the daemon writes
 // as version round of the issue's test record under the tester's session, and waits for the issue
-// to reach reviewing. Its turn ends with its completion, as a worker's does: the reviewer's task is
-// held while another role of the issue is in a turn (supervise's sendPending).
+// to reach reviewing. Its turn ends with its completion, as a worker's does.
 func (r *reviewRangeLive) pass(issue *reviewRangeIssue, round int) handoffRecord {
 	t := r.t
 	t.Helper()
