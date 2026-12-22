@@ -138,6 +138,19 @@ func TestLegionGhChecksPrivateNamesBeforeWritingHistory(t *testing.T) {
 	}
 }
 
+func TestLegionGhRefusesDuplicateRESTHistoryKeys(t *testing.T) {
+	t.Parallel()
+	run := privateNamesGh(t)
+	rules := writeGhPrivateNamesTestFile(t, filepath.Join(t.TempDir(), "rules.toml"), ghPrivateNamesTestRules)
+	body := `{"message":"Add contents","content":"` + base64.StdEncoding.EncodeToString([]byte(fakePrivateName)) +
+		`","content":"Y2xlYW4="}`
+	code, sent, stderr := run(t, map[string]string{"PRIVATE_NAMES_GITLEAKS_CONFIG": rules}, body,
+		"api", "repos/cybermonklabs/legion/contents/docs/example.md", "-X", "PUT", "--input", "-")
+	if code != 2 || sent != "" || !strings.Contains(stderr, "cannot read the history content") {
+		t.Errorf("duplicate REST content: exit %d, sent %q, stderr %q; want a refusal before the write", code, sent, stderr)
+	}
+}
+
 func TestLegionGhChecksPrivateNamesBeforeReverting(t *testing.T) {
 	t.Parallel()
 	run := privateNamesGh(t)
@@ -193,19 +206,22 @@ func TestLegionGhChecksGraphQLCommitText(t *testing.T) {
 				"PRIVATE_NAMES_GITLEAKS_CONFIG": rules, "GH_STANDIN_NODE_RECORD": record,
 				"GH_STANDIN_NODE_RESPONSE": `{"data":{"nodes":[{"__typename":"Ref","repository":{"nameWithOwner":"cybermonklabs/legion"}}]}}`,
 			}
-			// A file distinguishes the trusted --input - node read from this test's mutation.
 			file := writeGhPrivateNamesTestFile(t, filepath.Join(t.TempDir(), "commit.json"), input)
 			code, sent, stderr := run(t, env, "", "api", "graphql", "--input", file)
 			lookup := readRecord(t, record)
 			if tc.wantRefusal {
+				assertPrivateNamesStdinCalls(t, record, 1)
 				if code != 2 || sent != "" || !strings.Contains(stderr, "private-name rules match") || strings.Contains(stderr, fakePrivateName) {
 					t.Errorf("exit %d, sent %q, stderr %q; want a redacted refusal before the mutation", code, sent, stderr)
 				}
 				if strings.Count(lookup, ref) != 1 || strings.Contains(lookup, "createCommitOnBranch") {
 					t.Errorf("lookup %q; want one read for the ref alone", lookup)
 				}
-			} else if code != 0 || sent != "api graphql --input /dev/fd/3\n" || stderr != "" || lookup != "" {
-				t.Errorf("clean mutation: exit %d, sent %q, stderr %q, lookup %q", code, sent, stderr, lookup)
+			} else {
+				assertPrivateNamesStdinCalls(t, record, 0)
+				if code != 0 || sent != "api graphql --input /dev/fd/3\n" || stderr != "" || lookup != "" {
+					t.Errorf("clean mutation: exit %d, sent %q, stderr %q, lookup %q", code, sent, stderr, lookup)
+				}
 			}
 		})
 	}
@@ -287,13 +303,14 @@ func TestLegionGhChecksEveryGraphQLCommitDestination(t *testing.T) {
 			}
 			read := readRecord(t, lookup)
 			if tc.wantRead {
+				assertPrivateNamesStdinCalls(t, lookup, 1)
 				if strings.Count(read, commentID) != 1 || strings.Count(read, "query PrivateNamesRepositories") != 1 ||
 					!strings.Contains(read, `repo0: repository(owner:`) || !strings.Contains(read, `"owner0":"cybermonklabs"`) ||
 					strings.Contains(read, fakePrivateName) {
 					t.Errorf("lookup %q; want one read for both destinations, with no submitted text", read)
 				}
-			} else if read != "" {
-				t.Errorf("explicitly protected destination made a lookup: %q", read)
+			} else {
+				assertPrivateNamesStdinCalls(t, lookup, 0)
 			}
 		})
 	}

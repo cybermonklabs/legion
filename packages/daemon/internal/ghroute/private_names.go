@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 )
 
@@ -98,7 +99,7 @@ func isPrivateNamesRepository(raw string) bool {
 }
 
 func isLegionRepository(owner, repo string) bool {
-	return ghconfig.RepositoryName(repo) == "legion" && (strings.EqualFold(owner, "cybermonklabs") || strings.EqualFold(owner, "sjawhar"))
+	return ghrepo.IsLegion(owner, ghconfig.RepositoryName(repo))
 }
 
 // These REST routes write pull request or issue text, or write into the repository's history.
