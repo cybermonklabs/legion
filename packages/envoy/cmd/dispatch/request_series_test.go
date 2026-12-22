@@ -242,3 +242,27 @@ func TestTheRequestSeriesIsOnMetrics(t *testing.T) {
 		}
 	})
 }
+
+// A step-on process times its requests into the request series as a step-off one does. Its server
+// listens before the database, on an observer with no method yet, and serve mounts the router's
+// methods on it before the readiness gate opens, so a request to a route of the API table, once
+// /readyz is ready, is in the series under its own method and not under accesslog.OtherMethod.
+func TestAStepOnProcessTimesItsRequestsUnderTheirMethods(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	env := stepEnvironment(t, db)
+	releaseResult(t, env, 0, "", "migrate")
+	p := stepProcess(t, db, env)
+	waitReadyz(t, p)
+	const route = "/api/v1/whoami"
+	p.call(t, http.MethodGet, route, "", http.StatusOK)
+	want := accesslog.RequestDurationMetric + `_count{method="GET",route="` + route + `",code="2xx"} 1`
+	// A request is observed as its handler returns, which can come after its client read the
+	// answer: the scrape is read until it holds it.
+	testwait.Until(t, "the scrape to hold the GET of "+route, func() (string, bool) {
+		text := string(p.call(t, http.MethodGet, "/metrics", "", http.StatusOK))
+		return text, strings.Contains(text, want+"\n")
+	})
+	p.Terminate(t)
+	releaseProcessExit(t, p.Process, 0)
+}

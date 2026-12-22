@@ -149,7 +149,7 @@ def RestartFits (s : State) : Restart → Prop
   | .enter ti _ _ =>
     ti < s.tasks.length ∧ (stepAt (s.tasks.getD ti default) (s.tasks.getD ti default).«at»).2 = true ∧
       (s.tasks.getD ti default).state = TaskRunning ∧
-      runsFreeAt s.tasks (s.tasks.getD ti default).id (s.tasks.getD ti default).«at» = true
+      freeTaskAt s.tasks (s.tasks.getD ti default).id (s.tasks.getD ti default).«at» = true
   | .awaitChildren _ _ => s.openChildren ≠ []
   | _ => True
 
@@ -359,7 +359,7 @@ theorem restartOut_keeps {P : List (String × Int64)} {s : State} {at_ : Core.Ti
     obtain ⟨hi, hon, hrun, hfree⟩ := hf
     have hN : (s.tasks.map (·.id)).Nodup := (ProgressEntry.invAt_iff.mp h).1.contract.nodup
     have hw : (s.tasks.getD ti default).wait = "" := by
-      unfold runsFreeAt at hfree
+      unfold freeTaskAt at hfree
       rw [C5Frames.taskIndex_nodup hN hi] at hfree
       simp only [Bool.and_eq_true, beq_iff_eq] at hfree
       exact hfree.1.2

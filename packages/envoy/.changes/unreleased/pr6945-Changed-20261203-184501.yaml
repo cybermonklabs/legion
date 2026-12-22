@@ -3,8 +3,12 @@ body: |-
   Dispatch's `/api/v2` agents (`GET /api/v2/agents`), marks (`GET /api/v2/me/marks`) and comment
   (`GET /api/v2/issues/{key}/comments` and `GET /api/v2/artifacts/{id}/comments`) lists each read
   at most one page in SQL through indexes rather than reading the whole list into Go, backed by
-  trigger-maintained tables filled in short committed batches at boot before the server listens
-  (a batch that a deadlock with a serving writer ends runs again, logged at INFO):
+  trigger-maintained tables filled in short committed batches before a release serves, by the
+  release passes `agent-projection-fill`, `user-agent-unread-fill` and
+  `comment-anchor-artifacts-fill`, which `envoy-dispatch migrate` runs (a process that takes no
+  migrate step runs them before it listens) and each of which records a receipt for its build that
+  readiness waits for (a batch that a deadlock with a serving writer ends runs again, logged at
+  INFO):
   `agent_activity`, `agent_roster` and `agent_roster_state` (`20261218171501` through
   `20261218171505`, `store.FillAgentProjection`); `user_agent_unread` (`20261218171506` through
   `20261218171510`, `store.FillUserAgentUnread`); `comment_anchor_artifacts`, each anchored comment
