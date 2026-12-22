@@ -13,7 +13,7 @@
 -- and its own project in that order, then legion.apply_fact, and still sets no fence.
 --
 -- Keep the trigger classes and validated delete cascades from 20261222035058_tree_fence, except
--- that production_checks follows the current issue tree and listener_reports has no row trigger.
+-- that production_checks follows the current issue tree and listener_reports has no trigger.
 -- TRUNCATE requires an unfenced transaction: a project barrier cannot cover a whole table.
 -- A change to a design gate's basis or resting issues needs the keys of its old and new ancestors
 -- (or their project barriers in exclusive mode). A shared write may insert its own project's
@@ -92,6 +92,7 @@
 -- drop trigger production_checks_tree_fence on production_checks;
 -- create trigger production_checks_tree_fence after insert or update or delete on production_checks for each row execute function legion_tree_fence('tree', 'tree');
 -- create trigger listener_reports_tree_fence after insert or update or delete on listener_reports for each row execute function legion_tree_fence('exclusive');
+-- create trigger listener_reports_truncate_fence before truncate on listener_reports for each statement execute function legion_tree_fence();
 -- delete from schema_version where version = 20261222045352;
 -- commit;
 drop function legion_take_trees(text, text[], text[], text[], text[], int[], text[], text[], text[]);
@@ -273,3 +274,4 @@ create trigger production_checks_tree_fence after insert or update or delete on 
 
 -- The listener report is written alone by a greatest() upsert and read without a barrier.
 drop trigger listener_reports_tree_fence on listener_reports;
+drop trigger listener_reports_truncate_fence on listener_reports;

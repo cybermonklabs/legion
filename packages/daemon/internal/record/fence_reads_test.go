@@ -78,7 +78,7 @@ var joinedProjectReads = map[string]pgx.TxAccessMode{
 	"OwedLaunchesWithNoIssueRecord": pgx.ReadOnly,
 	"PausePodHoldsSince":            pgx.ReadOnly,
 	"PodReleaseRecords":             pgx.ReadOnly,
-	"PodReplacements":               pgx.ReadWrite,
+	"PodReplacements":               pgx.ReadOnly,
 	"ProjectReleaseStopSet":         pgx.ReadOnly,
 	"ReleasedOwnersWithNoBackstop":  pgx.ReadOnly,
 	"SessionConflicts":              pgx.ReadOnly,

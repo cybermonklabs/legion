@@ -476,8 +476,8 @@ func outboxRow(kind, issue string) string {
 		values ('` + kind + `', '` + issue + `', '{}', 0, now(), '')`
 }
 
-// openTables are the store's tables without a row-level write fence, each with the reason rows
-// may be written without tree keys.
+// openTables are the store's tables that no write fence trigger holds, each with the reason a write
+// of any tree may write them: none holds a row of one tree's state.
 var openTables = map[string]string{
 	"processed_events":            "the intake's mark of each event it applied, by source and event id",
 	"dispatch_issues":             "the copy of Dispatch's issues and their blockers that a Dispatch read writes; the daemon's own record of an issue is issues'",
@@ -501,9 +501,9 @@ var openTables = map[string]string{
 	"listener_reports":            "the project's listener-ready report; the greatest observation wins",
 }
 
-// Each table outside openTables has both write-fence triggers. The read check uses row triggers
-// to find tree state. Listener reports need no row trigger, but keep the statement trigger:
-// a table-wide truncate would remove every project's report.
+// Every table has both write-fence triggers or is listed in openTables. The read check uses
+// the row triggers to know which tables hold tree state. The controls add a table without a
+// trigger or drop a trigger from a fenced table.
 func TestEveryTableCarriesTheWriteFenceOrIsOpenWithAReason(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -527,15 +527,17 @@ func TestEveryTableCarriesTheWriteFenceOrIsOpenWithAReason(t *testing.T) {
 		t.Fatalf("read the tables and their fence triggers: %v", err)
 	}
 	for _, table := range tables {
-		_, open := openTables[table.Table]
-		if open && table.Row {
-			t.Errorf("openTables names %s, which has a row fence trigger", table.Table)
+		if _, open := openTables[table.Table]; open {
+			if table.Row || table.Truncate {
+				t.Errorf("openTables names %s, which has a fence trigger", table.Table)
+			}
+			continue
 		}
-		if !open && !table.Row {
+		if !table.Row {
 			t.Errorf("table %s has no %s_tree_fence trigger and openTables gives no reason it may stay open", table.Table, table.Table)
 		}
-		if want := !open || table.Table == "listener_reports"; table.Truncate != want {
-			t.Errorf("table %s has %s_truncate_fence BEFORE TRUNCATE trigger = %t, want %t", table.Table, table.Table, table.Truncate, want)
+		if !table.Truncate {
+			t.Errorf("table %s has no %s_truncate_fence BEFORE TRUNCATE trigger", table.Table, table.Table)
 		}
 	}
 	for table, reason := range openTables {
