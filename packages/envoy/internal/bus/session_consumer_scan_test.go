@@ -31,6 +31,10 @@ func TestASessionConsumerHandsOverItsOwnMessagesInBothFormsBehindOtherSessionsTr
 	})
 	t.Run("sent while the pull waits", func(t *testing.T) {
 		owner, consumers := scanConsumers(t)
+		consumers.pullExpires = pastTheDeadline(t)
+		consumers.SetBeforeNextPull(func(string) {
+			t.Fatal("the pending pull ended before the messages were delivered")
+		})
 		publishOthers(t, owner, 2)
 		pull := registerScanConsumer(t, consumers)
 		// Wait for the server to hold the pull request with nothing delivered,
