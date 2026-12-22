@@ -266,7 +266,7 @@ func newTokenModeBoot(t *testing.T, appOps bool, fail func(http.ResponseWriter, 
 			case call == "getApp" && body.PerPage == 0:
 				fmt.Fprint(w, `{"id":5341240,"slug":"`+slug+`","owner":{"login":"acme"}}`)
 			case call == "listInstallations:1" && body.PerPage == 100:
-				w.Header().Set("Link", `<https://api.github.com/app/installations?page=2&per_page=100>; rel="next"`)
+				w.Header().Set("Link", `<https://api.github.com/app/installations?page=2&per_page=100>; rel="next alternate"`)
 				fmt.Fprint(w, `[{"id":77,"app_id":5341240,"app_slug":"`+slug+`","account":{"login":"acme"},"permissions":{"metadata":"read"}}]`)
 			case call == "listInstallations:2" && body.PerPage == 100:
 				fmt.Fprint(w, `[{"id":79,"app_id":5341240,"app_slug":"`+slug+`","account":{"login":"globex"},"permissions":{"metadata":"read"}}]`)

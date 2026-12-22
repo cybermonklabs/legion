@@ -70,24 +70,10 @@ func listCipherInstallations(ctx context.Context, client *cipherappops.Client, a
 		if _, err := appendInstallations(&list, answer.Body, appID); err != nil {
 			return AppInstallations{}, fmt.Errorf("Cipher listInstallations page %d: %w", page, err)
 		}
-		if !hasNextInstallationPage(answer.Header) {
+		if !cipherappops.HasNext(answer) {
 			return list, nil
 		}
 	}
-}
-
-func hasNextInstallationPage(headers http.Header) bool {
-	for _, value := range headers.Values("Link") {
-		for link := range strings.SplitSeq(value, ",") {
-			_, params, _ := strings.Cut(link, ";")
-			for param := range strings.SplitSeq(params, ";") {
-				if strings.TrimSpace(param) == `rel="next"` {
-					return true
-				}
-			}
-		}
-	}
-	return false
 }
 
 func appOperationError(operation, path string, answer cipherappops.Answer, err error) error {
