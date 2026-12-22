@@ -1736,6 +1736,7 @@ func TestLean_Witnesses_ReachFinishedOnMain_control_flag_drops(t *testing.T) {
 }
 
 var progressModWitnessesReachMergeMissing = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.ReachMergeMissing",
+	"Workflow.Witnesses.ReachMergeMissing.route_stalls",
 	"Workflow.Witnesses.ReachMergeMissing.route_rejoins",
 	"Workflow.Witnesses.ReachMergeMissing.control_capture_before_enqueue",
 	"Workflow.Witnesses.ReachMergeMissing.changed_attestation_keeps_current_work",
@@ -1768,6 +1769,10 @@ var progressModWitnessesReachMergeMissing = leanlink.NewTheorems("../../lean", "
 	"Workflow.Witnesses.ReachMergeMissing.guard_takes",
 	"Workflow.Witnesses.ReachMergeMissing.answer_closes",
 	"Workflow.Witnesses.ReachMergeMissing.control_own_head_only")
+
+func TestLean_Witnesses_ReachMergeMissing_route_stalls(t *testing.T) {
+	progressModWitnessesReachMergeMissing.Check(t, "Workflow.Witnesses.ReachMergeMissing.route_stalls")
+}
 
 func TestLean_Witnesses_ReachMergeMissing_route_rejoins(t *testing.T) {
 	progressModWitnessesReachMergeMissing.Check(t, "Workflow.Witnesses.ReachMergeMissing.route_rejoins")

@@ -8218,6 +8218,11 @@
       "test": "TestLean_Witnesses_ReachFinishedOnMain_control_flag_drops"
     },
     {
+      "name": "Workflow.Witnesses.ReachMergeMissing.route_stalls",
+      "module": "Cores.Workflow.Witnesses.ReachMergeMissing",
+      "test": "TestLean_Witnesses_ReachMergeMissing_route_stalls"
+    },
+    {
       "name": "Workflow.Witnesses.ReachMergeMissing.route_rejoins",
       "module": "Cores.Workflow.Witnesses.ReachMergeMissing",
       "test": "TestLean_Witnesses_ReachMergeMissing_route_rejoins"

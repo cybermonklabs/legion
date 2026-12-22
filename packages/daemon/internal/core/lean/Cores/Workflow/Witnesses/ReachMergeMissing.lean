@@ -192,6 +192,13 @@ theorem acts2_ok : FactActs step 300 [] [] r1 [] (acts2 r1) := by
     (by decide +kernel), by contract_dec rank, by decide +kernel, by decide +kernel, ?_⟩
   refine ⟨by decide +kernel, by decide +kernel, rfl, by decide +kernel, rfl, trivial⟩
 
+/-- The old stall does not survive the partial answer: the merge task cannot remain unchanged at
+its attestation wait with `MergeMissingAttestationHead`. -/
+theorem route_stalls :
+    ¬ ((r2.tasks.getD 2 default).wait = WaitAttestation ∧
+      closeFact step r2 400 [] [] = r2 ∧ MergeMissingAttestationHead r2) := by
+  decide +kernel
+
 /-- The partial answer makes the merge task rejoin, leaving it waiting for its join. -/
 theorem route_rejoins :
     Inv r2 ∧ Progress.Kept r2 ∧
