@@ -86,6 +86,11 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 			slog.String("error", err.Error()))
 		return err
 	}
+	// fromLeader says the next read goes to the stream's leader: a held write (updateHeld) writes
+	// only a record the bucket holds, and a direct read that any copy near enough to current may
+	// answer can call a record missing that the leader holds, so a miss of a batch that carries a
+	// held write stands only on the leader's read, as casRecord's decline does.
+	fromLeader := false
 	for attempt := 0; ; attempt++ {
 		if retryErr != nil {
 			if s.clock.Now().After(deadline) {
@@ -98,11 +103,21 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 			}
 		}
 		kv := s.kv()
-		entry, err := kvCall(ctx, s.logger, s.nextRewatch(), func() (nats.KeyValueEntry, error) { return kv.Get(key) })
+		// The read runs on kvCall's goroutine, which a rewatch abandons unanswered, so it takes
+		// this attempt's choice of reader by value rather than reading fromLeader as a later
+		// attempt moves it.
+		read := kv.Get
+		if fromLeader {
+			read = func(key string) (nats.KeyValueEntry, error) { return kv.GetFromLeader(ctx, key) }
+		}
+		entry, err := kvCall(ctx, s.logger, s.nextRewatch(), func() (nats.KeyValueEntry, error) { return read(key) })
 		var rev uint64
 		switch {
 		case err == nil:
 			rev = entry.Revision()
+		case errors.Is(err, nats.ErrKeyNotFound) && !fromLeader && b.hasHeldOnlyMutation():
+			fromLeader = true
+			continue
 		case errors.Is(err, nats.ErrKeyNotFound):
 		case errors.Is(err, errKVUnanswered):
 			return spent(attempt+1, err)
@@ -130,7 +145,7 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 		}
 		beforeHash := st.Hash()
 		generation := st.Generation
-		if !b.apply(&st, true) {
+		if !b.apply(&st, true, rev != 0) {
 			return nil
 		}
 		checks = len(st.Checks)
@@ -290,7 +305,7 @@ func (s *Store) atBounds(key string, stored func() (State, error), existing bool
 		if drop {
 			st.Statuses = nil
 		}
-		if !b.apply(&st, false) {
+		if !b.apply(&st, false, existing) {
 			return nil, nil
 		}
 		return sealRecord(key, &st, existing, hash, generation)

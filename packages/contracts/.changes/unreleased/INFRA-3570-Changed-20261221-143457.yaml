@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  `CheckStateChangedEventPayloadSchema` documents three more events whose payload Dispatch marks
+  `quiet: true`, each from a version of the Verification document: a state `no` for `no_result`
+  before any CI run of its check ended where the check held no state at the head, which now takes
+  in a check a version adds at a head that holds the states of other checks; the `yes` of such a
+  check; and the set form of a head whose set lost checks, unless the loss made the head ready,
+  where no event at that head is quiet.
+  The schema does not change: `quiet` stays an optional `true`.
+time: 2026-12-21T14:34:57Z
+custom:
+  Issue: INFRA-3570

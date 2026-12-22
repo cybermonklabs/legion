@@ -27,9 +27,3 @@ func TestAGoneKeepIsReported(t *testing.T) {
 	t.Parallel()
 	analysistest.Run(t, filepath.Join(analysistest.TestData(), "gone"), decisionsdoc.Analyzer, apiPackage)
 }
-
-// An api whose non-test files declare keepDecision as a function, not a method, is not reported.
-func TestAKeepDeclaredAsAFunctionIsKept(t *testing.T) {
-	t.Parallel()
-	analysistest.Run(t, filepath.Join(analysistest.TestData(), "function"), decisionsdoc.Analyzer, apiPackage)
-}

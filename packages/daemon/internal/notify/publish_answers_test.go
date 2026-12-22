@@ -27,6 +27,7 @@ var capturedAnswerRules = map[string]capturedAnswerRule{
 	"403-capability":                          {reading: readRefusedByHolder},
 	"403-publish-denied":                      {reading: readPublishDenied},
 	"413-forward-too-large":                   {reading: readMessageRefused},
+	"413-forward-relay-room":                  {reading: readMessageRefused},
 	"500-claim-unreadable":                    {reading: readRetried},
 	"503-bus-unanswered":                      {reading: readRetried},
 	"503-maybe-stored-in-process":             {reading: readRetried},

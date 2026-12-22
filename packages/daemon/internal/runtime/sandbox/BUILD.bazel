@@ -32,10 +32,12 @@ go_library(
         "podimage.go",
         "podkind.go",
         "probe.go",
+        "project_release.go",
         "provisioning.go",
         "reap_guard.go",
         "relaunch.go",
         "repocache.go",
+        "retire_rules.go",
         "sandbox.go",
         "types.go",
         "watch.go",
@@ -71,6 +73,7 @@ go_library(
         "//packages/daemon/internal/workspace",
         "//packages/envoy/natsurl",
         "@com_github_google_uuid//:uuid",
+        "@in_gopkg_evanphx_json_patch_v4//:json-patch_v4",
         "@io_k8s_api//core/v1:core",
         "@io_k8s_apimachinery//pkg/api/equality",
         "@io_k8s_apimachinery//pkg/api/errors",
@@ -208,13 +211,17 @@ go_test(
         "podimage_test.go",
         "probe_test.go",
         "prober_test.go",
+        "project_release_test.go",
         "reap_guard_test.go",
         "refresh_overtaken_test.go",
+        "relaunch_deleted_pod_test.go",
         "relaunch_test.go",
+        "release_settle_test.go",
         "repocache_test.go",
         "restage_test.go",
         "resume_by_id_test.go",
         "resume_directory_test.go",
+        "retire_rules_test.go",
         "reviewer_launch_test.go",
         "rig_test.go",
         "roleconfig_test.go",
@@ -226,7 +233,6 @@ go_test(
         "slot_test.go",
         "spendattrs_test.go",
         "suspend_unconnected_test.go",
-        "task_branch_pod_test.go",
         "testpg_disk_test.go",
         "trimmer_lists_test.go",
         "uv_link_mode_uv_test.go",
@@ -243,22 +249,24 @@ go_test(
         "//packages/contracts:fixtures/dispatch-public-url.json",  # keep
         "//packages/daemon:docker/worker.Dockerfile",  # keep
         "//packages/daemon:files_docker_claude_code_all",  # keep
-        "//packages/daemon:legion_go_srcs",  # keep
+        "//packages/daemon/cmd/legion",  # keep
     ],
     deadline = 900,  # keep
     embed = [":sandbox"],
-    env_inherit = [
-        "LEGION_TEST_OMP",
-        "LEGION_TEST_UV",
-    ],  # keep
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    env = {
+        "LEGION_TEST_SANDBOX_LEGION": "$(rlocationpath //packages/daemon/cmd/legion)",
+    },  # keep
+    services = ["postgres"],  # keep
     # resources:memory: its processes held 1,859 MB at once (run 50601219288's test-x86_64 (10),
     # its leg's `ci-leg: machine` line at 08:34:56Z), with a tenth more (INFRA-6469).
     tags = [
-        "no-sandbox",
-        "requires-network",
         "resources:memory:2100",
         "x86_64",
+    ],  # keep
+    tools = [
+        "jj",
+        "omp",
+        "uv",
     ],  # keep
     deps = [
         "//packages/daemon/internal/api",
@@ -300,6 +308,7 @@ go_test(
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/supervise/supervisetest",
         "//packages/daemon/internal/testbin",
+        "//packages/daemon/internal/testbuild",
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testpg",
         "//packages/daemon/internal/testpg/testdb",
@@ -310,7 +319,6 @@ go_test(
         "//packages/daemon/internal/wait",
         "//packages/daemon/internal/workspace",
         "//packages/envoy/testcheckout",
-        "//packages/envoy/testparallel",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@in_gopkg_evanphx_json_patch_v4//:json-patch_v4",
