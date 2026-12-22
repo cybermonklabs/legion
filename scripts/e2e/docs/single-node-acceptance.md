@@ -40,6 +40,15 @@ An operator's `NATS_AUTH=broker` in a pane has the agent's plugin trade a machin
   `--expect two-merges` passes when the plan registers, the issue reaches `done`, [`several-merges-judge.ts`](several-merges-judge.md) passes the run's records, and the same judge fails them with `left`'s merge taken out (the one-merge control): the run on Feature 3's heads.
   The issue carries a Verification document with one check after the merges, so its close waits for that check's pass.
 
+- `taken-merge` (S5's case): the `two-merges` plan and its Verification document, with two acts of a person on purpose, which the deployment's `instructions` tell every role to leave alone.
+  Once the plan registers, the person links a draft pull request of their own to the issue (branch `sna-link/<KEY>`, outside the run's `legion/<KEY>-` branches), which holds the issue's close while it is linked and open.
+  Once `left`'s reviewer starts, the person squash-merges `left`'s own pull request as soon as GitHub takes the merge, so `left` enters its merge with its merge already made.
+  `--expect taken-merge` is the run on S5's head: it then waits for `combine`'s pull request to merge, removes the link, and waits for `done`.
+  It passes when [`several-merges-judge.ts`](several-merges-judge.md) `--early-merge left --link-removed-at <the removal>` passes the run's records, and the same judge fails them with `combine`'s merger put on `left`'s merge (`--merger-ran left`, the merger control).
+  `--expect merger-started` is the run on S5's base, Feature 3 without S5: it stops once `left`'s merge step is recorded, and passes when the judge fails the run because a merger agent ran `left`'s merge.
+  There a link that holds the close makes the move into merging start a merger on a pull request GitHub already merged (`startMove`'s `mergeClosesAtMove` and `setHolds` in `workflow/engine_phase_start.go`), where S5 takes that merge and ends `left` alone.
+  A person's merge that lands only after `left` entered its merge does not make the case: the judge says `UNKNOWN`, and the run fails.
+
 - `counter-control`: the counter's own controls on the live rig ([daemon-writes.md](daemon-writes.md#controls)), on one issue whose architect is told to register nothing.
 
 The plan is the issue's document `plan-md`, version 1, and the deployment's `instructions` tell the architect to register it unchanged and to stop on a refusal.
@@ -81,13 +90,14 @@ A run fails at once when the daemon gives up the architect's claim before it ans
 ## Evidence
 
 The evidence directory holds `transcript.log` (every check and note), `build-info.txt` (the commit and digest of each binary), `relay.jsonl`, `logs/` (each service's log, the daemon's among them), `transcripts/` (every Oh My Pi session), `counter/<label>/` (what the counter read and decided) and `runs/<case>/`:
-the runner's manifest, its capture under `snapshots/end/` (Dispatch's issue, events, steps, handoffs, the selected plan, the pull requests with their reviews and checks), `register-plan-answer.txt`, `agent-turns.txt` (each session's assistant turns), `started-at`, `ended-at` and `cleanup.json`.
+the runner's manifest, its capture under `snapshots/end/` (Dispatch's issue, events, steps, handoffs, the selected plan, the pull requests with their reviews and checks), `register-plan-answer.txt`, `agent-turns.txt` (each session's assistant turns), `started-at`, `ended-at` and `cleanup.json`, and each judge's verdict (`judge.txt` and its control's).
+A `taken-merge` run also keeps `early-merge.json` (the person's merge of `left`'s pull request), `left-steps-at-merge.json` (`left`'s step records once its merge step was recorded) and `link-removed-at`.
 Keep the transcripts private; share reviewed excerpts.
 
 ## Teardown
 
 A stop signal (`TERM`, `INT`, `HUP`) runs the same teardown at once, also during the runner's 90-minute watch, which runs in the background while the script waits on it.
-The `EXIT` trap first runs the runner's cleanup of each issue, which closes its open pull requests and deletes its branches on the test repository, and then closes every open pull request and deletes every branch of the run's project key.
+The `EXIT` trap first runs the runner's cleanup of each issue, which closes its open pull requests and deletes its branches on the test repository, and then closes every open pull request and deletes every branch of the run's project key, and a `taken-merge` run's linked pull request and its `sna-link/<KEY>` branch.
 It then stops the relay and every service by its recorded pid, ends the private tmux server, removes the two containers by name, sweeps every process carrying the run's mark, and copies the transcripts.
 The script's shell is a child subreaper ([`lib/subreaper.sh`](lib/subreaper.md)), so the sweep passes another session's process whose environment it cannot read by its line of parents.
 A line that changes under the sweep, such as a short test binary of another session whose parent exits during the read, reads as one that may carry the run's mark; the sweep is tried three times, 10 s apart, and only a third failure fails the run, since a process of the run that cannot be read stays and fails each try.

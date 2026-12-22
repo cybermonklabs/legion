@@ -125,3 +125,92 @@ describe("judge", () => {
     expect(() => judge(e)).toThrow(Unknown);
   });
 });
+
+// taken is run() as the taken-merge run records it: a person merged left's own pull request at
+// 06:07, during its review, and left's merge step at 06:08 is the record of that merge, written
+// whole with no agent; combine's merger merged #13 at 06:50; the person removed the link that held
+// the issue's close at 06:51, and the issue went to testing (verifying) at 06:52.
+function taken(): Evidence {
+  const e = run();
+  e.merges = e.merges.map((m) =>
+    m.task === "left" ? { ...m, mergedAt: "2026-12-22T06:07:00Z" } : m
+  );
+  e.steps = [
+    ...e.steps,
+    {
+      ...step("left", "merger", "2026-12-22T06:08:00Z", "2026-12-22T06:08:00Z"),
+      kind: "merge",
+      agent: "",
+      session: "",
+    },
+    {
+      ...step("combine", "merger", "2026-12-22T06:40:00Z", "2026-12-22T06:50:30Z"),
+      kind: "merge",
+      agent: "merger",
+      session: "s-merger",
+    },
+  ];
+  e.earlyMerge = "left";
+  e.linkRemovedAt = "2026-12-22T06:51:00Z";
+  e.statuses = [
+    { status: "in_progress", at: "2026-12-22T06:00:00Z" },
+    { status: "testing", at: "2026-12-22T06:52:00Z" },
+    { status: "done", at: "2026-12-22T07:00:00Z" },
+  ];
+  return e;
+}
+
+const leftMerge = (e: Evidence, change: Partial<Evidence["steps"][number]>) => {
+  e.steps = e.steps.map((s) => (s.task === "left" && s.kind === "merge" ? { ...s, ...change } : s));
+  return e;
+};
+
+describe("judge of a merge GitHub already made (--early-merge)", () => {
+  test("left's merge taken with no merger, the issue verifying after the link's removal, passes", () => {
+    expect(judge(taken())).toHaveLength(6);
+  });
+
+  test("the merger control: a merger agent on left's merge fails", () => {
+    expect(() => judge(leftMerge(taken(), { agent: "merger", session: "s-merger" }))).toThrow(
+      "a merger agent ran left's merge"
+    );
+    expect(() => judge(leftMerge(taken(), { session: "s-merger" }))).toThrow(
+      "a merger agent ran left's merge"
+    );
+  });
+
+  test("left's merge step that did not end passed fails", () => {
+    expect(() => judge(leftMerge(taken(), { result: "stopped" }))).toThrow("did not end passed");
+  });
+
+  test("left never entering its merge fails", () => {
+    const e = taken();
+    e.steps = e.steps.filter((s) => !(s.task === "left" && s.kind === "merge"));
+    expect(() => judge(e)).toThrow("never entered its merge");
+  });
+
+  test("a person's merge after left entered its merge is UNKNOWN: the run did not make the case", () => {
+    const e = taken();
+    e.merges = e.merges.map((m) =>
+      m.task === "left" ? { ...m, mergedAt: "2026-12-22T06:09:00Z" } : m
+    );
+    expect(() => judge(e)).toThrow(Unknown);
+  });
+
+  test("a capture whose merge steps name no merger is UNKNOWN, not a pass", () => {
+    const e = taken();
+    e.steps = e.steps.map((s) =>
+      s.task === "combine" && s.kind === "merge" ? { ...s, agent: "", session: "" } : s
+    );
+    expect(() => judge(e)).toThrow(Unknown);
+  });
+
+  test("the issue verifying while the link held its close, or before the last merge, fails", () => {
+    const held = taken();
+    held.statuses = [{ status: "testing", at: "2026-12-22T06:50:45Z" }];
+    expect(() => judge(held)).toThrow("while the person's link still held its close");
+    const early = taken();
+    early.statuses = [{ status: "testing", at: "2026-12-22T06:30:00Z" }];
+    expect(() => judge(early)).toThrow("before the last merge");
+  });
+});
