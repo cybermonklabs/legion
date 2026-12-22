@@ -81,13 +81,15 @@ Each prefix holds only letters, digits, `.`, `_`, `-` and `/`, and ends in `/`, 
 
 ```sh
 KUBECONFIG=<kubeconfig> scripts/e2e/dispatch-browser-timing/drive.sh \
-  --site <site.json> --out <empty directory> --fixed <commit> --base <commit> [--specs <commit>]
+  --site <site.json> --out <empty directory> --fixed <commit> --base <commit> \
+  --image <registry/image@sha256:digest> [--specs <commit>]
 ```
 
 - `--fixed` and `--base` are the two builds compared.
 
 - `--specs` is the commit whose browser rows, harness and server binaries run every case (default `--fixed`): it must hold `selection-in-view-cost.e2e.ts`, `block-places.e2e.ts` and `big-document.ts`.
-  Both Jobs run in the image that commit's `.github/workflows/dispatch-browser.yaml` gives its `alone` job, one of the CI images of `.github/ci-images.yaml`, named `ghcr.io/…` with the `:443` the workflow writes taken off.
+- `--image` supplies the browser runtime image to both Jobs.
+  Use the digest of the image for the browser harness at `--specs`.
 
 To measure a merged change, `--fixed` and `--specs` are the commit that holds the merge, and `--base` is the merge's first parent.
 A `--fixed` build that publishes no placement reports reads `no reading` on the two profiled verdicts.

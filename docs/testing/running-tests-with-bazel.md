@@ -50,13 +50,15 @@ In a Legion pod, pass `--output_user_root="$TMPDIR/bazel" --host_jvm_args=-Xmx15
 
 ## How many tests an edit reruns
 
-Use `bazel query` to list the test targets that depend on a package's Go library. For example:
+Use `bazel query` to list the test targets that depend on a package's Go library:
 
 ```sh
 bazel query 'tests(rdeps(//..., kind(go_library, //packages/envoy/internal/dispatch/api:*)))'
 ```
 
-Count the labels only after the query succeeds. An empty result is not a timing measurement. For observed duration, read the [Bazel build events](which-tests-a-ci-job-ran.md) for the targets that actually executed.
+Count the labels only after the query succeeds.
+An empty result is not a timing measurement.
+For observed duration, read the [Bazel build events](which-tests-a-ci-job-ran.md) for the targets that actually executed.
 
 ## Optional servers for a target
 
@@ -106,7 +108,8 @@ Without either opt-in, `tests3` keeps its container route.
 
 ## Tests that start containers
 
-A Bazel test that starts containers names each image in `images`. The corresponding `oci_load` target in `//bazel/images` reads the digest-pinned image from `MODULE.bazel` and loads it under the tag in `bazel/images/tags.bzl`.
+A Bazel test that starts containers names each image in `images`.
+The corresponding `oci_load` target in `//bazel/images` reads the digest-pinned image from `MODULE.bazel` and loads it under the tag in `bazel/images/tags.bzl`.
 Update the pull and its loader together when the image changes.
 `go_test`, `go_test_part`, `go_tagged_test`, `bun_test`, `with_tools_test` and `tool_harness_test` take `images`; a part starts its base's images unless it names its own, and `images = []` starts none.
 A `go_test_part` with `deadline = 0` or `shared = True` loads none, so it is refused images, its base's included.
@@ -225,7 +228,8 @@ A gate is a check in a Dispatch issue's Verification document that reads a bench
 A package with such a benchmark has a `go_test_part` of its go_test whose `args` are `BENCH_ONCE` (`bazel/go/defs.bzl`), as `docs_bench_test` and `pmdoc_bench_test` are.
 The part runs every benchmark of the package once and no test, in the plain build, so a benchmark that fails or does not finish fails that part, and Bazel reuses the part's result until one of the part's inputs changes.
 A benchmark that needs an outside input skips without it, so the part does not show that it runs; the part's BUILD comment names each such benchmark.
-Use a `-test.bench` expression that matches a benchmark in the package. Go's test binary succeeds with no benchmark if the expression matches nothing.
+Use a `-test.bench` expression that matches a benchmark in the package.
+Go's test binary succeeds with no benchmark if the expression matches nothing.
 
 ## Compiled types for a test that type-checks Go source
 
