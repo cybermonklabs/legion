@@ -59,14 +59,14 @@ func fixtureModel(t *testing.T, f *fixture) Model {
 	return m
 }
 
-// The serial sum of this entry's deep bounds is 514 minutes, above a 350-minute serial cap; the
-// runner's schedule ends them within 223 minutes on the hosted runner's 4 CPUs.
+// The serial sum of this entry's deep bounds is 534 minutes, above a 350-minute serial cap; the
+// runner's schedule ends them within 228 minutes on the hosted runner's 4 CPUs.
 func TestFitReplacesSerialCap(t *testing.T) {
 	m := agentsessionDeep(t, nil)
-	if serial := FitAt(m, "deep", "", HostedRunner, 1); serial.WorstMinutes != 514 {
-		t.Fatalf("W(1), the serial sum = %v minutes, want 514", serial.WorstMinutes)
+	if serial := FitAt(m, "deep", "", HostedRunner, 1); serial.WorstMinutes != 534 {
+		t.Fatalf("W(1), the serial sum = %v minutes, want 534", serial.WorstMinutes)
 	}
-	if got, want := Fit(m, "deep", "", HostedRunner), (FitResult{Jobs: 4, WorstMinutes: 223, HeapGiB: 10.5, Fits: true}); got != want {
+	if got, want := Fit(m, "deep", "", HostedRunner), (FitResult{Jobs: 4, WorstMinutes: 228, HeapGiB: 10.5, Fits: true}); got != want {
 		t.Fatalf("Fit = %+v, want %+v", got, want)
 	}
 	// Without simulation TLC runs the hold, the witness and the fault: 120 minutes each, 360 in
@@ -80,15 +80,15 @@ func TestFitReplacesSerialCap(t *testing.T) {
 	}
 }
 
-// At the re-reviewed bounds, simulate.timeout 30m, W(4) is 284 and 284 + 15 > 288.
+// At the re-reviewed bounds, simulate.timeout 30m, W(4) is 286 and 286 + 15 > 288.
 func TestFitRefusesOversizedLeg(t *testing.T) {
 	m := agentsessionDeep(t, func(entry map[string]any) { deepBounds(entry, "simulate")["timeout"] = "30m" })
-	if at := FitAt(m, "deep", "", HostedRunner, 4); at.WorstMinutes != 284 || at.Fits {
-		t.Fatalf("FitAt(4) = %+v, want W 284 and no fit", at)
+	if at := FitAt(m, "deep", "", HostedRunner, 4); at.WorstMinutes != 286 || at.Fits {
+		t.Fatalf("FitAt(4) = %+v, want W 286 and no fit", at)
 	}
 	got := Fit(m, "deep", "", HostedRunner)
-	if got.Fits || got.Jobs != 0 || !strings.Contains(got.Reason, "at --jobs 4, the time term: 299 of 288 minutes") {
-		t.Fatalf("Fit = %+v, want no fit, naming the time term and 299 of 288 minutes", got)
+	if got.Fits || got.Jobs != 0 || !strings.Contains(got.Reason, "at --jobs 4, the time term: 301 of 288 minutes") {
+		t.Fatalf("Fit = %+v, want no fit, naming the time term and 301 of 288 minutes", got)
 	}
 	for _, jobs := range []int{3, 2, 1} {
 		if at := FitAt(m, "deep", "", HostedRunner, jobs); at.Fits || !strings.Contains(at.Reason, "the time term") {
@@ -149,6 +149,21 @@ func TestFitExistingModels(t *testing.T) {
 	}
 	if len(want) != 0 {
 		t.Fatalf("models not in the manifest: %v", want)
+	}
+}
+
+func TestFitChargesResidentTranspilerOnlyWhereItCanStay(t *testing.T) {
+	f := newFixture(t)
+	f.depth("deep")["exhaustive"].(fields)["heap"] = "12G"
+	f.depth("deep")["exhaustive"].(fields)["workers"] = 2
+	m := fixtureModel(t, f)
+	fit := FitAt(m, "deep", "", HostedRunner, 2)
+	if !fit.Fits || fit.HeapGiB != 12.25 {
+		t.Fatalf("isolated: %+v, want fit with 12.25 GiB peak", fit)
+	}
+	resident := spanWithTranspiler(m, "deep", nil, m.Properties, 2, TranspileHeapGiB, false)
+	if resident.peakHeap != 14.25 || resident.peakHeap <= checkerHeapLimit(HostedRunner) {
+		t.Fatalf("resident control: %.2f GiB, want 14.25 GiB and no fit", resident.peakHeap)
 	}
 }
 

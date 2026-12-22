@@ -10,7 +10,7 @@ var _ = declareSettingGroup(settingGroup{
 	Order: 10,
 	Settings: []setting{
 		{Name: "DATABASE_URL", Required: "yes",
-			Description: "Postgres connection string. The server migrates the database before serving; `backfill-block-ids`, `backfill-anchor-blocks`, `backfill-graph-store`, `restore-answered-asks`, `convert-decisions`, `rebuild-refs`, `redeliver-webhooks`, `census`, `versions`, `backfill-files`, `lens-kind-add`, `premortem-convert`, `keyword-versions-restore`, `stored-order`, `delivery-audit`, `project-owner`, `issue-records` and `merge-window-tail` read it too. A `pool_max_conns` parameter is refused, and so is a URL holding an `@` after its user name and password, by the variable's name alone: write each `@` in a password, a user name or a query value as `%40`, and a `/` in a password as `%2F`; a database name holding an `@` is refused however it is written." +
+			Description: "Postgres connection string. The server migrates the database before serving; `backfill-block-ids`, `backfill-anchor-blocks`, `backfill-graph-store`, `restore-answered-asks`, `convert-decisions`, `rebuild-refs`, `redeliver-webhooks`, `census`, `versions`, `backfill-files`, `lens-kind-add`, `premortem-convert`, `keyword-versions-restore`, `stored-order`, `load-card-corpus`, `delivery-audit`, `project-owner`, `issue-records` and `merge-window-tail` read it too. A `pool_max_conns` parameter is refused, and so is a URL holding an `@` after its user name and password, by the variable's name alone: write each `@` in a password, a user name or a query value as `%40`, and a `/` in a password as `%2F`; a database name holding an `@` is refused however it is written." +
 				" Dispatch fixes the shared pool size in code. See the operating limits at " +
 				"https://cybermonklabs.github.io/legion/dispatch/reference/limits/."},
 		{Name: "DISPATCH_FILE_STORE_BUCKET", Required: "no",
@@ -19,6 +19,17 @@ var _ = declareSettingGroup(settingGroup{
 				"SHA-256 at `files/sha256/<hash>`. Document Markdown stays in PostgreSQL. Outside GKE, use " +
 				"Application Default Credentials, for example through `GOOGLE_APPLICATION_CREDENTIALS` or gcloud. " +
 				"`roles/storage.objectCreator` and `roles/storage.objectViewer` supply the Cloud Storage permissions. " +
+				"Cloud Storage uses `cloud.google.com/go/storage` over the JSON API with the `devstorage.read_write` " +
+				"scope. Dispatch builds the authenticated HTTP client and gives it to the library. It finds the " +
+				"credential at boot and fetches its first token at the first request. A well-formed " +
+				"`STORAGE_EMULATOR_HOST` does not redirect the store. A malformed value containing `://`, such as " +
+				"`http://%`, refuses boot with the library's parse error. Reads retry after a 408, 429, 5xx or " +
+				"broken connection: the metadata read before upload, health probe and read open each keep their " +
+				"corresponding bounds below. A file body that breaks after its first byte resumes from the byte " +
+				"it reached, with the same retries, for as long as the client's request lasts. An upload's write " +
+				"runs once because the single-request write keeps no body copy to resend. A 403, 404 or 412 is " +
+				"not retried. Leave `GO_STORAGE_DEV_OTEL_TRACING` unset: `true` makes the library read bucket " +
+				"metadata for its traces, which the object-only grant does not allow. " +
 				"For Cloud Storage, Dispatch reads object metadata before upload. It skips an existing object. It " +
 				"otherwise sends CRC32C and MD5 and uses `ifGenerationMatch=0`. If another writer creates the object " +
 				"first, Dispatch treats it as already stored. Dispatch never overwrites or deletes the object. A " +
@@ -45,5 +56,10 @@ var _ = declareSettingGroup(settingGroup{
 				"healthy. A missing bucket or denied permission fails the probe. The file store does not decide " +
 				"overall health. Use `envoy-dispatch backfill-files` to move earlier uploads to the bucket. Use " +
 				"`--restore` to put their bytes back in PostgreSQL."},
+		{Name: largeFileStorageVariable, Required: "no",
+			Description: "Where the deployment keeps a file larger than an upload may be (25 MiB): a place and, if the deployment wants, the command that puts a file there. " +
+				"The refusal of such an upload, `413 CAP_EXCEEDED` on /api/v1 and `413 REQUEST_TOO_LARGE` on /api/v2, ends `put a larger file in <this value>, and link it from the issue`. " +
+				fmt.Sprintf("At most %d bytes of UTF-8 text with no control character, so the refusal stays one line; a longer value, one that is not UTF-8, or one with a control character (a line break, a terminal escape) refuses the boot. ", largeFileStorageMaxBytes) +
+				"Unset, the refusal tells the agent to split the file into parts of at most 25 MiB, or to keep it outside Dispatch and link it from the issue."},
 	},
 })

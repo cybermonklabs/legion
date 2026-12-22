@@ -71,6 +71,7 @@ go_test(
         "//packages/daemon/internal/agentsession/event",
         "//packages/daemon/internal/agentsession/sessionlog",
         "//packages/daemon/internal/agentsession/toolwrap",
+        "//packages/daemon/internal/leakguard/leakguardtest",
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testport",
         "//packages/daemon/internal/testwait",
@@ -311,6 +312,7 @@ go_control_test(
 # keep
 go_control_run_test(
     name = "control_e2e_authenticate_first_caller_run",
+    size = "enormous",
     deadline = 900,
     env = E2E_ENV,
     filter = "TestActorsAcceptance",
@@ -352,6 +354,7 @@ _A18_CONTROLS = [
 [
     go_control_run_test(
         name = "control_e2e_" + patch.replace("-", "_") + "_run",
+        size = "enormous",
         deadline = 900,
         env = E2E_ENV,
         filter = "TestAcceptedInputsStaySendable/run/" + witness,

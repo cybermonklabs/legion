@@ -35,6 +35,7 @@ def audit_control(name, library, test, filter, message, patch = None, **kwargs):
     attrs = target.attrs | kwargs
     if test.startswith("e2e"):
         attrs["tags"] = attrs["tags"] + ["nightly-harness-control"]
+        attrs["size"] = "enormous"
         check = "check_" + patch.removesuffix(".patch").replace("-", "_")
         if not native.existing_rule(check):
             if library:

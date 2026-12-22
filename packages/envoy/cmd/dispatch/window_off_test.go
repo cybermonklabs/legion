@@ -40,6 +40,9 @@ func TestWindowWithNoRepositoryPostsNothing(t *testing.T) {
 	// subtests alone would still print this test's PASS line with no database, and that line is
 	// what the issue's check c-off reads.
 	if os.Getenv(storetest.DatabaseURLEnv) == "" {
+		if os.Getenv("GITHUB_ACTIONS") == "true" { // CI's target starts the server: a skip there tests nothing
+			t.Fatal(storetest.DatabaseURLEnv + " must be set to run this process test")
+		}
 		t.Skip(storetest.DatabaseURLEnv + " must be set to run this process test")
 	}
 	t.Parallel()

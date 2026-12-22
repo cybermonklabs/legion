@@ -156,8 +156,9 @@ type compactPane struct {
 // compaction the endpoint holds past the RPC timeout, every refusal through both doors, the
 // fresh sessions both doors start, and the fresh session that starts a worker whose process is
 // gone, which runs last because it kills the panes the steps before it drive.
+//
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestTheOperatorAndTheControllerCompactAClaimsSessionAndStartItFreshLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
 	r := newClaimCompactionLive(t)
 	r.step("step1-the-panes-run-the-deployments-overlays-and-a-short-session-can-be-compacted", r.overlaysAreTheDeployments)
@@ -1611,7 +1612,7 @@ func (r *claimCompactionLive) writeOmpProfile() {
 }
 
 // writeOverlays writes the Oh My Pi overlays each pane is told through PI_CONFIG_FILES, in the
-// shape a deployment renders them (docs/kubernetes.md, "Operator configuration"): the operator's
+// shape a deployment renders them (docs/kubernetes/operator-configuration.md, "Operator configuration"): the operator's
 // own, which every pane names first (`runtime.tmux.pi_config_files`, or the pod environment's
 // PI_CONFIG_FILES), then the claim's own (`role_config_files`), and nothing of Legion's after
 // them — Legion writes no overlay at all.

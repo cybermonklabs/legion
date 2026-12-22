@@ -1,23 +1,36 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel:tree_files.bzl", "tree_files")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+# The requests test that scans every non-test .go file and every .sh file of packages/envoy for a
+# write of the three record tables (one_writer_test.go): requests_one_writer_test runs it, the one
+# target that holds them.
+# keep
+ONE_WRITER = [
+    "TestOnlyTheRequestsPackageWritesTheRecordTables",
+]
 
 go_library(
     name = "requests",
     srcs = [
         "airlock.go",
+        "end_pending.go",
+        "event_subscriptions.go",
         "github_app.go",
         "hide.go",
         "kindreach.go",
         "machine_read.go",
         "machine_state.go",
         "minted.go",
+        "policy_fence.go",
         "profile_check.go",
         "project_access.go",
-        "project_repositories.go",
+        "record_writer.go",
         "redact.go",
         "release.go",
         "responsible.go",
         "restricted_approver.go",
         "revoke_approver.go",
+        "scope.go",
         "scope_tokens.go",
         "successor_progress.go",
         "sweeper.go",
@@ -35,6 +48,7 @@ go_library(
         "//packages/envoy/internal/cipher/oauthstore",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/placeholder",
+        "//packages/envoy/internal/cipher/podperson",
         "//packages/envoy/internal/cipher/policy",
         "//packages/envoy/internal/cipher/projectaccess",
         "//packages/envoy/internal/cipher/proxyrules",
@@ -52,6 +66,19 @@ go_library(
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@org_golang_x_sync//errgroup",
+    ],
+)
+
+# The one-writer scan reads every shell file and every non-test Go file under packages/envoy,
+# including the infra module and testdata. It reads no other file of that tree.
+# keep
+tree_files(
+    name = "record_writer_files",
+    srcs = ["//packages/envoy:tree"],
+    exclude_name_suffixes = ["_test.go"],
+    name_suffixes = [
+        ".go",
+        ".sh",
     ],
 )
 
@@ -75,9 +102,12 @@ go_test(
         "broker_moved_log_test.go",
         "broker_moved_test.go",
         "caller_gone_test.go",
+        "created_target_test.go",
         "decide_both_enrollments_test.go",
         "dormant_approval_test.go",
         "edge_audience_test.go",
+        "end_pending_test.go",
+        "event_subscriptions_test.go",
         "expired_listed_test.go",
         "export_give_back_test.go",
         "github_app_project_test.go",
@@ -85,6 +115,7 @@ go_test(
         "google_scopes_test.go",
         "googlelogin_release_test.go",
         "grant_chain_log_test.go",
+        "grant_end_fence_test.go",
         "grant_list_relationships_test.go",
         "grant_readers_test.go",
         "grantlog_test.go",
@@ -106,6 +137,7 @@ go_test(
         "judge_project_test.go",
         "judge_reason_project_test.go",
         "judge_recheck_test.go",
+        "judge_refusal_lost_commit_test.go",
         "judge_tag_end_test.go",
         "kept_member_kind_test.go",
         "kept_project_test.go",
@@ -127,13 +159,17 @@ go_test(
         "mint_line_test.go",
         "minted_installations_test.go",
         "moved_session_test.go",
+        "one_decision_test.go",
+        "one_writer_test.go",
         "page_session_test.go",
-        "parallel_rule_test.go",
         "person_pod_owner_test.go",
         "person_pod_projects_test.go",
         "person_pod_responsible_test.go",
         "person_pod_test.go",
+        "pod_person_test.go",
         "pod_project_record_test.go",
+        "policy_age_test.go",
+        "policy_fence_test.go",
         "profile_check_project_test.go",
         "profile_check_test.go",
         "profile_check_trouble_test.go",
@@ -153,17 +189,23 @@ go_test(
         "release_log_test.go",
         "release_race_test.go",
         "release_redact_test.go",
+        "release_retry_test.go",
         "release_test.go",
         "requesters_test.go",
+        "reread_revision_test.go",
         "responsible_project_test.go",
         "responsible_test.go",
         "restricted_approver_test.go",
         "restricted_member_test.go",
         "result_entry_test.go",
+        "reuse_covering_test.go",
         "reuse_lookup_test.go",
+        "revision_audit_test.go",
         "revoke_lock_wait_test.go",
         "revoke_race_test.go",
         "revoke_withhold_session_test.go",
+        "roster_snapshot_test.go",
+        "scope_digest_test.go",
         "scope_token_drop_test.go",
         "scope_token_grace_test.go",
         "scope_token_kms_test.go",
@@ -184,13 +226,22 @@ go_test(
         "withheld_race_test.go",
         "withheld_test.go",
     ],
+    # Every test but ONE_WRITER, which requests_one_writer_test runs on this binary.
+    args = [
+        "-test.skip",
+        anchored(ONE_WRITER),
+    ],  # keep
     # After its tests pass, the database-skip count over this run's log.
     check = "//packages/envoy/scripts:database_skips_check",  # keep
-    data = glob(["testdata/**"]),
+    # grant_end_fence_test.go parses this package's own non-test .go files, which its test_files
+    # hold.
+    data = glob(["testdata/**"]),  # keep
     deadline = 3600,  # keep
     embed = [":requests"],
     # Its tests use the Postgres server its services start (BROKER_TEST_DATABASE_URL).
     services = ["postgres"],
+    # requests_one_writer_test runs this test's inner with args of its own, compiled and linked once.
+    shared_inner = True,  # keep
     deps = [
         "//packages/envoy/internal/cipher/ciphertest",
         "//packages/envoy/internal/cipher/dispatchread",
@@ -206,11 +257,12 @@ go_test(
         "//packages/envoy/internal/cipher/oauthstore",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/placeholder",
+        "//packages/envoy/internal/cipher/podperson",
         "//packages/envoy/internal/cipher/policy",
         "//packages/envoy/internal/cipher/policy/policytest",
+        "//packages/envoy/internal/cipher/policyrev",
         "//packages/envoy/internal/cipher/projectaccess",
         "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
-        "//packages/envoy/internal/cipher/projectrepos",
         "//packages/envoy/internal/cipher/proof",
         "//packages/envoy/internal/cipher/proxyrules",
         "//packages/envoy/internal/cipher/proxyrules/proxyrulestest",
@@ -223,6 +275,7 @@ go_test(
         "//packages/envoy/internal/cipher/store",
         "//packages/envoy/internal/cipher/store/storetest",
         "//packages/envoy/internal/cipher/wire",
+        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/githubtest",
@@ -232,7 +285,6 @@ go_test(
         "//packages/envoy/internal/ratelimit",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
-        "//packages/envoy/testparallel",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
@@ -240,4 +292,20 @@ go_test(
         "@org_golang_x_oauth2//:oauth2",
         "@org_golang_x_sync//errgroup",
     ],
+)
+
+# ONE_WRITER runs on requests_test's shared binary. It reads non-test Go and shell files,
+# declared in record_writer_files, and uses no database.
+# keep
+go_test_part(
+    name = "requests_one_writer_test",
+    of = "requests_test",
+    args = [
+        "-test.run",
+        anchored(ONE_WRITER),
+    ],
+    data = [":record_writer_files"],
+    deadline = 600,
+    services = [],
+    shared = True,
 )

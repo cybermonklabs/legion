@@ -28,6 +28,7 @@ import (
 	"time"
 
 	gws "github.com/gorilla/websocket"
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	natsgo "github.com/nats-io/nats.go"
@@ -137,9 +138,9 @@ func TestDispatchArmsNATSExitBeforeClosingHTTPListener(t *testing.T) {
 // the document an edit has just left owing a settlement. An edit's settlement runs two seconds after
 // it (docs.Deps.Settle's default), so a signal sent as soon as the edit answers reaches the document
 // service with that settlement still owed, and Shutdown is the one that runs it.
+//
+//nolint:paralleltest // it holds a step to a wall-clock bound load could break (waitPromptExit's promptShutdown, 3 s).
 func TestSIGTERMWithOpenStreamsExitsPromptlyAndSettlesTheOwedDocument(t *testing.T) {
-	// Not parallel: it holds a step to a wall-clock bound load could break (waitPromptExit's
-	// promptShutdown, 3 s).
 	database := storetest.Open(t)
 	process := startDispatchProcess(t, database.Pool.Config().ConnString())
 	process.waitHealthy(t)
@@ -200,9 +201,9 @@ const inFlightSettleDelay = 400 * time.Millisecond
 // before the row took the lock; and for Shutdown's, which fails at once if Shutdown's drain budget
 // stopped it short of the lock. The row logs the time from the edit to the title change queued
 // behind the lock, which sizes inFlightSettleDelay.
+//
+//nolint:paralleltest // the test must take the issue's lock before the edit's timer fires, inFlightSettleDelay after the edit, and load could stretch the steps between past that.
 func TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument(t *testing.T) {
-	// Not parallel: the test must take the issue's lock before the edit's timer fires,
-	// inFlightSettleDelay after the edit, and load could stretch the steps between past that.
 	database := storetest.Open(t)
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
 		SettleDelay: inFlightSettleDelay,
@@ -804,8 +805,9 @@ func TestShutdownWaitsForTheOutboxToReleaseThePublisherHold(t *testing.T) {
 // outbox only through outboxStopped, so one that never closes is an outbox that never stops.
 // Once the wait is armed, the fake's wall clock moves past the deadline. Shutdown warns with
 // the supplied deadline, closes the pool and returns.
+//
+//nolint:paralleltest // it swaps the process-wide default logger (logtest.SetDefault).
 func TestShutdownGivesUpOnAnOutboxThatNeverStopsByTheExitDeadline(t *testing.T) {
-	// Not parallel: it swaps the process-wide default logger (logtest.SetDefault).
 	database := storetest.Open(t)
 	documentService := docs.New(docs.Deps{Store: database, Events: events.NewBroker()})
 	server := httptest.NewServer(http.NotFoundHandler())
@@ -1194,9 +1196,9 @@ const quickShutdownProbe = 120 * time.Millisecond
 // clocktest.Fake with a deployment's drain and probes, decides once silentProbes probes have failed,
 // and must decide by the exit deadline, stopGrace less shutdownExitReserve, which leaves the process
 // its reserve to close NATS and exit in before the runtime's kill.
+//
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault, in requireShutdownDecidesByTheExitDeadline).
 func TestSIGTERMWithTheDatabaseUnansweringExitsWithinTheShutdownBudget(t *testing.T) {
-	// Not parallel: it replaces the process's default logger (logtest.SetDefault, in
-	// requireShutdownDecidesByTheExitDeadline).
 	ctx := context.Background()
 	database := storetest.Open(t)
 	relay := startDatabaseRelay(t, database.Pool.Config().ConnString())
@@ -1496,8 +1498,9 @@ func TestAHealthProbeOverAnOpenConnectionToAFrozenDatabaseEndsAtTheStoresBound(t
 // the wall clock can end a probe before the row moves the fake. The pool
 // (relayedPool) pings every connection it hands out, so the late taker is held by a ping the frozen
 // database never answers.
+//
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault).
 func TestClosingThePoolGivesUpOnALateConnectionOnceTheDatabaseStopsAnswering(t *testing.T) {
-	// Not parallel: it replaces the process's default logger (logtest.SetDefault).
 	ctx := context.Background()
 	pool, relay := relayedPool(t)
 	if _, err := pool.Exec(ctx, "select 1"); err != nil {
@@ -1667,43 +1670,6 @@ func (p *dispatchProcess) checkSettledAtShutdown(t *testing.T, database *store.S
 	}
 }
 
-// A process that has exited is not healthy because its port answers: it released the port when it
-// exited, and whatever bound the port next answers /healthz in its place. That holds whether it
-// exited before it served (its listen failed) or after it logged that it serves. The wait takes
-// serving from the process's own output and refuses any process that has exited, so it refuses
-// both answers, and takes the same answer from a running process whose output says it serves on
-// the port.
-func TestTheHealthWaitTakesNoAnswerOnThePortForAProcessThatLostIt(t *testing.T) {
-	t.Parallel()
-	holder := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
-	t.Cleanup(holder.Close)
-	port := holder.Listener.Addr().(*net.TCPAddr).Port
-	address := "addr=127.0.0.1:" + strconv.Itoa(port)
-	listening := `level=INFO msg="dispatch: listening" ` + address
-	process := func(output string, exited bool) *dispatchProcess {
-		logged := &cmdtest.LockedBuffer{}
-		_, _ = logged.Write([]byte(output + "\n"))
-		done := make(chan struct{})
-		if exited {
-			close(done)
-		}
-		return &dispatchProcess{Process: &cmdtest.Process{Output: logged, Exited: done}, port: port}
-	}
-
-	lost := process(`level=ERROR msg="dispatch: listen" `+address+` error="DISPATCH_LISTEN_FD=3: serve on the inherited socket: bad file descriptor"`, true)
-	if err := lost.healthy(t); err == nil || !strings.Contains(err.Error(), "exited before it became healthy") {
-		t.Errorf("a process that exited on its listen passed as healthy on a port another server holds: %v", err)
-	}
-	gone := process(listening+"\n"+`level=INFO msg="dispatch: shutting down"`, true)
-	if err := gone.healthy(t); err == nil || !strings.Contains(err.Error(), "exited before it became healthy") {
-		t.Errorf("a process that logged it serves and then exited passed as healthy on a port another server holds: %v", err)
-	}
-	bound := process(listening, false)
-	if err := bound.healthy(t); err != nil {
-		t.Errorf("a running process that logged it serves, on a port that answers, was not healthy: %v", err)
-	}
-}
-
 // A process that exits before it is healthy fails its test with the reason at the head of the
 // failure, before the whole output. An exit for any reason quotes the output's last lines. An exit
 // on a connection Postgres refused for too many clients (SQLSTATE 53300) quotes that line instead
@@ -1711,8 +1677,9 @@ func TestTheHealthWaitTakesNoAnswerOnThePortForAProcessThatLostIt(t *testing.T) 
 // (connectionRefusalCause): the start's guard counts only this binary's Dispatch processes
 // (dispatchSlots) and reads only the server's settings, not the slots in use, so a server whose
 // slots other clients hold passes it, and the process fails later.
+//
+//nolint:paralleltest // its verdict reads every client backend of the Postgres server.
 func TestAProcessThatExitsBeforeItIsHealthySaysWhy(t *testing.T) {
-	// Not parallel: its verdict reads every client backend of the Postgres server.
 	exited := func(output, databaseURL string) error {
 		logged := &cmdtest.LockedBuffer{}
 		_, _ = logged.Write([]byte(output))
@@ -1753,7 +1720,7 @@ func TestAProcessThatExitsBeforeItIsHealthySaysWhy(t *testing.T) {
 		t.Fatalf("read the server's max_connections: %v", err)
 	}
 	refused := `level=ERROR msg="dispatch: register this server process" error="probe the database: failed to connect to ` +
-		"`user=postgres database=dispatch_test_0`: 127.0.0.1:5432 (127.0.0.1): server error: FATAL: sorry, too many clients already (SQLSTATE 53300)\""
+		"`user=postgres database=dispatch_test_0`: 127.0.0.1:5432 (127.0.0.1): server error: FATAL: sorry, too many clients already (SQLSTATE " + pgerrcode.TooManyConnections + ")\""
 	head = cause(exited(`level=INFO msg="dispatch: starting"`+"\n"+refused+"\n"+`level=INFO msg="dispatch duty: leased pass cut short by shutdown"`+"\n",
 		database.Pool.Config().ConnString()))
 	for _, want := range []string{"exited before it became healthy", refused, "max_connections=" + allowed, "client backends open"} {
@@ -1799,7 +1766,7 @@ func TestDispatchRefusesAListenFDThatIsNotASocketAndBindsNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	home := t.TempDir()
-	cmd := exec.Command(cmdtest.Build(t, "envoy-dispatch"))
+	cmd := exec.Command(cmdtest.Build(t, "envoy-dispatch", serverTag))
 	cmd.Dir = home
 	cmd.Env = []string{
 		"HOME=" + home,
@@ -1967,7 +1934,7 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 	home := t.TempDir()
 	binary := options.Binary
 	if binary == "" {
-		binary = cmdtest.Build(t, "envoy-dispatch")
+		binary = cmdtest.Build(t, "envoy-dispatch", serverTag)
 	}
 	webDist := options.WebDist
 	if webDist == "" {
@@ -2210,7 +2177,7 @@ func (p *dispatchProcess) exitCause() string {
 	}
 	lines := strings.Split(output, "\n")
 	for _, line := range lines {
-		if strings.Contains(line, tooManyConnections) {
+		if store.TextNamesSQLState(line, pgerrcode.TooManyConnections) {
 			return connectionRefusalCause(line, p.databaseURL, p.budget)
 		}
 	}

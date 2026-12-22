@@ -11,12 +11,16 @@ require (
 	github.com/aws/smithy-go v1.28.6
 	github.com/coder/acp-go-sdk v0.20.0
 	github.com/go-jose/go-jose/v4 v4.1.6
+	github.com/google/shlex v0.0.0-20191202100458-e7afc7fbc510
 	github.com/google/uuid v1.6.0
+	github.com/gorilla/websocket v1.5.4-0.20250319132907-e064f32e3674
 	github.com/jackc/pgservicefile v0.0.0-20240606120523-5a60cdf6a761
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/jackc/puddle/v2 v2.2.3
+	github.com/nats-io/nats-server/v2 v2.15.4
 	github.com/nats-io/nats.go v1.56.1-0.20261214110948-3817e088bf1f
 	github.com/nats-io/nkeys v0.5.1
+	github.com/nats-io/nuid v1.0.1
 	github.com/reearth/ygo v1.49.5
 	github.com/sjawhar/envoy v0.0.0
 	github.com/spf13/cobra v1.10.2
@@ -29,6 +33,7 @@ require (
 	go.opentelemetry.io/otel/trace v1.47.0
 	go.opentelemetry.io/proto/otlp v1.11.1
 	golang.org/x/image v0.49.0
+	go.uber.org/goleak v1.3.0
 	golang.org/x/net v0.65.0
 	golang.org/x/oauth2 v0.38.0
 	golang.org/x/sync v0.25.0
@@ -197,8 +202,6 @@ require (
 	github.com/muesli/termenv v0.16.0 // indirect
 	github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822 // indirect
 	github.com/nats-io/jwt/v2 v2.9.1 // indirect
-	github.com/nats-io/nats-server/v2 v2.15.4 // indirect
-	github.com/nats-io/nuid v1.0.1 // indirect
 	github.com/nwaples/rardecode/v2 v2.1.0 // indirect
 	github.com/openai/openai-go/v3 v3.96.0 // indirect
 	github.com/opencontainers/go-digest v1.0.0 // indirect
@@ -286,7 +289,7 @@ replace github.com/sjawhar/envoy => ../envoy
 // daemon, but a build of the daemon module on its own (GOWORK=off) reads only this one. Keep it
 // equal to envoy's: the root go.work refuses conflicting replacements of ygo, and overriding in
 // go.work would leave this line stale under GOWORK=off.
-replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.20
+replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.26
 
 // github.com/gorilla/websocket at the ygo fork's version, as the root go.work holds it, for a build
 // of this module with no workspace; its k8s.io/client-go requires a later one.

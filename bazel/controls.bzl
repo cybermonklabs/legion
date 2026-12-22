@@ -4,8 +4,8 @@ go_control_test: one control patch of a driver, applied to a copy of the Go pack
 compiled, with no run. A driver's control mutates a private copy of the tree and builds it before
 it runs the mutant, so a patch that no longer applies, or a mutant that no longer compiles, ends the
 driver's run at that control, after every step before it ran. This test makes the same apply and
-compile in the build graph, so a pull request that changes the patch, its driver, the package or
-anything the package's compile reads runs it, and fails, naming the control.
+compile in the build graph, so a merge group whose change touches the patch, its driver, the
+package or anything the package's compile reads runs it, and fails, naming the control.
 
 The patch applies to a copy of the package's sources and embedded files, each at its path from the
 repository root, with `patch --batch --forward --fuzz=0 -p1`: no fuzz, as each driver applies its
@@ -29,7 +29,7 @@ control rule gives as ControlPatchInfo, not for a patch its runfiles merely hold
 load("@rules_go//go:def.bzl", "GoInfo", "go_context", "go_rule")
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test")
 load("//bazel/control:defs.bzl", "apply_control")
-load("//bazel/go:services.bzl", "SERVICES", "job_service_urls", "service_env", "service_test_tags", "with_job_urls")
+load("//bazel/go:services.bzl", "SERVICES", "service_env", "service_test_tags")
 load("//bazel/sh:defs.bzl", "deadline_timeout", "job_url_inherit", "test_tags")
 
 ControlPatchInfo = provider(
@@ -355,7 +355,7 @@ _go_control_run = rule(
     executable = True,
 )
 
-def go_control_run_test(name, library, patch, test, filter, message, test_args = None, run_line = None, data_override = None, data_override_env = "", tags = [], services = [], job_services = [], env = {}, env_inherit = [], deadline = None, size = None, timeout = None, cacheable = False, inner = False, **kwargs):
+def go_control_run_test(name, library, patch, test, filter, message, test_args = None, run_line = None, data_override = None, data_override_env = "", tags = [], services = [], env = {}, env_inherit = [], deadline = None, size = None, timeout = None, cacheable = False, inner = False, **kwargs):
     """Run the named test against the mutant, accepting only its named failure."""
     if not filter or not message:
         fail("%s: filter and message must not be empty" % name)
@@ -381,11 +381,8 @@ def go_control_run_test(name, library, patch, test, filter, message, test_args =
     service_labels = []
     if services:
         env = env | service_env(str(test), services, env)
-        env_inherit = with_job_urls(env_inherit, job_service_urls(job_services))
-        normalized_tags = service_test_tags(normalized_tags, job_services)
+        normalized_tags = service_test_tags(normalized_tags)
         service_labels = [str(Label(SERVICES[service].label)) for service in services]
-    elif job_services:
-        fail("%s: job_services requires services" % name)
     elif "no-test-services" not in tags:
         env_inherit = [key for key in job_url_inherit(env_inherit, normalized_tags) if key not in env]
     if deadline != None:

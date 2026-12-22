@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
 # Tests for `mirror-ci-tools.sh`: a row the package holds is held and nothing is pushed, a row it
 # holds under no tag gets its manifest pushed, a row it lacks is filled with the layer, the config
-# and the manifest in that order and the blob is read back, a fill the package did not keep fails
+# and the manifest in that order and the blob is read back, again after a wait while the package
+# does not show it yet, a fill the package did not keep fails
 # naming the row, an asset that serves other bytes than the row pins fails naming both digests and
 # pushes nothing, a blob the package held and no longer holds fails naming the row, an asset that
 # does not answer leaves the row cold and the run green, a row with a mirror_member pushes and
-# checks the member's own digest, an upload location written as a path resolves against the host
-# the push went to and not against the path the registry base carries, a row whose second source
-# this repository reads from no service stops the run where that read failed, and a run with no
-# push credential refuses before it reads anything.
+# checks the member's own digest, from a tarball and from a zip alike, a zip that holds no such
+# member fails naming it and pushes nothing, an upload location written as a path resolves
+# against the host the push went to and not against the path the registry base carries, a row
+# whose second source this repository reads from no service stops the run where that read
+# failed, and a run with no push credential refuses before it reads anything.
 #
 # NO CASE REACHES THE NETWORK. Each case starts an HTTP origin of its own on 127.0.0.1, at a port
 # the kernel picks. It answers the registry API at its root, as ghcr.io does, and under /ghcr as
@@ -20,8 +22,10 @@
 # the path the seam carries, and the two readings differ nowhere else.
 # The origin's whole state is one directory: `blobs/sha256:<digest>` is what the package holds,
 # `manifests/<tag>` is what a tag resolves to, `assets/<path>` is what the release host serves,
-# and `flags/<name>` are the five answers a case asks the origin for — `blob-head-404` for a
-# package that keeps no blob, `blob-head-redirect` for one that answers a HEAD of a blob with a 302
+# and `flags/<name>` are the six answers a case asks the origin for — `blob-head-404` for a
+# package that keeps no blob, `blob-lag` for one whose first HEADs of a blob it has just taken
+# answer 404, as many as the flag's file says, as a registry answers for a moment after a write,
+# `blob-head-redirect` for one that answers a HEAD of a blob with a 302
 # to the address the flag's file holds, `store` for an origin that is the store such a redirect
 # points at, which answers a HEAD of a blob it holds with no bearer asked for, as a signed address
 # asks for none, `absolute-location` for an upload location written as a whole URL, and
@@ -90,10 +94,20 @@ exec "$real_curl" "\$@" --retry-max-time 1 \${forward[@]+"\${forward[@]}"}
 SH
 chmod 0755 "$work/bin/curl"
 
+# The cases' sleep, first on PATH beside that curl: the script waits between its reads of a blob
+# it has just pushed, and this sleep waits for nothing and appends each wait it was asked for to
+# a file a case reads, so a case reads the waits without taking them.
+sleeps="$work/sleeps"
+cat > "$work/bin/sleep" <<SH
+#!/usr/bin/env bash
+printf '%s\n' "\$1" >> "$sleeps"
+SH
+chmod 0755 "$work/bin/sleep"
+
 # digest_of <file>: the sha256 the manifest writes bare.
 digest_of() { sha256sum -- "$1" | awk '{ print $1 }'; }
 
-# The two payloads. The `whole` row pushes its asset as it stands, and the `inner` row pushes the
+# The payloads. The `whole` row pushes its asset as it stands, and the `inner` row pushes the
 # member its archive holds, so the archive's own digest is one no row names.
 printf 'the bytes a release asset would hold\n' > "$work/payloads/whole.tar.gz"
 mkdir -p "$work/inner-build"
@@ -101,20 +115,41 @@ printf 'the binary inside a release tarball\n' > "$work/inner-build/inner"
 tar -czf "$work/payloads/inner.tar.gz" -C "$work/inner-build" ./inner
 cp "$work/payloads/whole.tar.gz" "$work/payloads/other.tar.gz"
 printf 'X' | dd of="$work/payloads/other.tar.gz" bs=1 seek=0 conv=notrunc status=none
+# The `zipped` row's archive is a zip, as watchman's release is, so its member comes out by
+# python3's zipfile and never by tar, which reads no zip; `nomember.zip` is a zip of the same
+# shape whose one file has another name.
+mkdir -p "$work/zipped-build"
+printf 'the binary inside a release zip\n' > "$work/zipped-build/zipped"
+PYTHONDONTWRITEBYTECODE=1 python3 - "$work/zipped-build/zipped" "$work/payloads/zipped.zip" "$work/payloads/nomember.zip" <<'PY'
+import sys
+import zipfile
+
+binary, zipped, nomember = sys.argv[1:4]
+with zipfile.ZipFile(zipped, "w", zipfile.ZIP_DEFLATED) as archive:
+    archive.write(binary, "zipped-v5.0.0-linux/bin/zipped")
+with zipfile.ZipFile(nomember, "w", zipfile.ZIP_DEFLATED) as archive:
+    archive.write(binary, "zipped-v5.0.0-linux/bin/other")
+PY
 
 WHOLE=$(digest_of "$work/payloads/whole.tar.gz")
 INNER=$(digest_of "$work/inner-build/inner")
 OTHER=$(digest_of "$work/payloads/other.tar.gz")
+ZIPPED=$(digest_of "$work/zipped-build/zipped")
 WHOLE_TAG="tool-whole-1.0.0-${WHOLE:0:8}"
 INNER_TAG="tool-inner-2.0.0-${INNER:0:8}"
-# The two URLs the fixture rows name, written once, and the path the origin serves each asset
+ZIPPED_TAG="tool-zipped-5.0.0-${ZIPPED:0:8}"
+# The three URLs the fixture rows name, written once, and the path the origin serves each asset
 # at: the URL with the host the CI_TOOLS_GITHUB_BASE seam stands in for taken off its front.
 WHOLE_URL=https://github.com/example/whole/releases/download/v1.0.0/whole.tar.gz
 INNER_URL=https://github.com/example/inner/releases/download/v2.0.0/inner.tar.gz
+ZIPPED_URL=https://github.com/example/zipped/releases/download/v5.0.0/zipped-v5.0.0-linux.zip
+ZIPPED_MEMBER=zipped-v5.0.0-linux/bin/zipped
 WHOLE_ASSET=${WHOLE_URL#https://github.com/}
 INNER_ASSET=${INNER_URL#https://github.com/}
+ZIPPED_ASSET=${ZIPPED_URL#https://github.com/}
 WHOLE_SIZE=$(wc -c < "$work/payloads/whole.tar.gz")
 INNER_SIZE=$(wc -c < "$work/inner-build/inner")
+ZIPPED_SIZE=$(wc -c < "$work/zipped-build/zipped")
 
 # config_digest <layer digest>: the sha256 of the config blob the script builds for that layer.
 # Written out here, byte for byte, so a case reads the digest of the document the script must
@@ -125,6 +160,7 @@ config_digest() {
 }
 WHOLE_CONFIG=$(config_digest "$WHOLE")
 INNER_CONFIG=$(config_digest "$INNER")
+ZIPPED_CONFIG=$(config_digest "$ZIPPED")
 
 # The origin: the registry API at its root and the release host under /github, with every
 # request appended to requests.log. Its whole state is the directory it is given, so a case says
@@ -187,6 +223,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def read_body(self):
         length = int(self.headers.get("Content-Length") or 0)
         return self.rfile.read(length) if length else b""
+
+    def unseen(self, digest):
+        """Whether this HEAD of a blob the origin has just taken is one of the first the
+        `blob-lag` flag says answer 404, counting it."""
+        file = os.path.join(state, f"unseen-{digest}")
+        if not os.path.isfile(file):
+            return False
+        with open(file) as handle:
+            left = int(handle.read().strip() or 0)
+        if left <= 0:
+            return False
+        with open(file, "w") as handle:
+            handle.write(str(left - 1))
+        return True
 
     def bearer(self, method, path):
         """Whether the request carries the push token, which the script sends on curl's standard
@@ -252,7 +302,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.end_headers()
                 return
             file = os.path.join(state, "blobs", digest)
-            if flag("blob-head-404") or not os.path.isfile(file):
+            if flag("blob-head-404") or not os.path.isfile(file) or self.unseen(digest):
                 self.answer_head(404, 0)
                 return
             self.answer_head(200, os.path.getsize(file))
@@ -307,6 +357,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return
             with open(os.path.join(state, "blobs", read), "wb") as handle:
                 handle.write(body)
+            if flag("blob-lag"):
+                with open(os.path.join(state, "flags", "blob-lag")) as source:
+                    lag = source.read().strip()
+                with open(os.path.join(state, f"unseen-{read}"), "w") as handle:
+                    handle.write(lag)
             self.record(f"PUT blob {read}")
             self.answer(201, b"", (("Docker-Content-Digest", read),))
             return
@@ -333,9 +388,9 @@ with socketserver.TCPServer(("127.0.0.1", 0), Handler) as server:
 PY
 
 # row <name>: that row of the fixture manifest. The `whole` row pushes its archive as it stands,
-# the `inner` row pushes the member of its archive, the `packaged` row is an npm row, which
-# needs no copy at all, and the `odd` row names a second source this repository reads from no
-# service.
+# the `inner` row pushes the member of its archive, the `zipped` row pushes the member of its zip,
+# the `packaged` row is an npm row, which needs no copy at all, and the `odd` row names a second
+# source this repository reads from no service.
 row() {
   case "$1" in
     whole)
@@ -364,6 +419,20 @@ YAML
     max_time: 7
     mirror_from: $INNER_URL
     mirror_member: ./inner
+YAML
+      ;;
+    zipped)
+      cat <<YAML
+  - name: zipped
+    version: 5.0.0
+    digest: $ZIPPED
+    digest_of: the binary inside the fixture's release zip
+    primary_source: github-release
+    primary: ""
+    second_source: ghcr-mirror
+    max_time: 7
+    mirror_from: $ZIPPED_URL
+    mirror_member: $ZIPPED_MEMBER
 YAML
       ;;
     packaged)
@@ -412,7 +481,8 @@ fixture() {
     return 1
   fi
   mkdir -p "$root/.github/scripts" "$state/blobs" "$state/manifests" "$state/flags" \
-    "$state/assets/$(dirname "$WHOLE_ASSET")" "$state/assets/$(dirname "$INNER_ASSET")"
+    "$state/assets/$(dirname "$WHOLE_ASSET")" "$state/assets/$(dirname "$INNER_ASSET")" \
+    "$state/assets/$(dirname "$ZIPPED_ASSET")"
   ln -s "$mirror_script" "$root/.github/scripts/mirror-ci-tools.sh"
   ln -s "$helper_script" "$root/.github/scripts/ci-tools.sh"
   : > "$log"
@@ -425,6 +495,9 @@ fixture() {
         ;;
       inner)
         cp "$work/payloads/inner.tar.gz" "$state/assets/$INNER_ASSET"
+        ;;
+      zipped)
+        cp "$work/payloads/zipped.zip" "$state/assets/$ZIPPED_ASSET"
         ;;
     esac
   done
@@ -449,6 +522,7 @@ fixture() {
 run_mirror() {
   set +e
   : > "$curl_arguments"
+  : > "$sleeps"
   out=$(env \
     CI_TOOLS_GHCR_BASE="$base" \
     CI_TOOLS_GITHUB_BASE="$base/github" \
@@ -528,6 +602,31 @@ check "and the config blob it pushed" \
 check "read the blob back after the push" \
   "$(is "$(requests HEAD)" "HEAD blob sha256:$WHOLE HEAD manifest $WHOLE_TAG HEAD blob sha256:$WHOLE ")"
 check "and left no temporary file" "$(is "$(temporary_files)" "")"
+check "and waited for nothing" "$(is "$(tr '\n' ' ' < "$sleeps")" "")"
+
+echo "case: a fill the package shows only after a moment"
+# A registry can answer 404 for a blob it has just taken. The read-back runs again after a wait,
+# and nothing is pushed again.
+fixture fill-shows-late whole
+echo 1 > "$state/flags/blob-lag"
+run_mirror
+check "exits 0" "$(is "$status" 0)"
+check "says it reads the blob again" \
+  "$(contains "$out" "^wait whole: a HEAD of $base/v2/$REGISTRY_PATH/blobs/sha256:$WHOLE answered 404; reading it again in 1s$")"
+check "after a wait of one second" "$(is "$(tr '\n' ' ' < "$sleeps")" "1 ")"
+check "and fills the row" "$(contains "$out" "^filled whole sha256:$WHOLE ($WHOLE_TAG)$")"
+check "read the blob back twice after the push" \
+  "$(is "$(requests HEAD)" "HEAD blob sha256:$WHOLE HEAD manifest $WHOLE_TAG HEAD blob sha256:$WHOLE HEAD blob sha256:$WHOLE ")"
+check "pushing the layer, the config and the manifest once" \
+  "$(is "$(requests PUT)" "PUT blob sha256:$WHOLE PUT blob sha256:$WHOLE_CONFIG PUT manifest $WHOLE_TAG ")"
+
+echo "case: a fill the package shows only at the last read"
+fixture fill-shows-at-the-last-read whole
+echo 5 > "$state/flags/blob-lag"
+run_mirror
+check "exits 0" "$(is "$status" 0)"
+check "after waits of 1, 2, 4, 8 and 16 seconds" "$(is "$(tr '\n' ' ' < "$sleeps")" "1 2 4 8 16 ")"
+check "and fills the row" "$(contains "$out" "^filled whole sha256:$WHOLE ($WHOLE_TAG)$")"
 
 echo "case: a fill the package did not keep"
 fixture fill-does-not-land whole
@@ -540,6 +639,10 @@ check "says it is a defect of the fill" \
   "$(contains "$out" 'this is a defect of the fill and not an outage')"
 check "says nothing was filled" \
   "$(is "$(contains "$out" '^filled ')" false)"
+check "after six reads of the blob after the push" \
+  "$(is "$(requests HEAD)" "HEAD blob sha256:$WHOLE HEAD manifest $WHOLE_TAG $(printf 'HEAD blob sha256:%s ' "$WHOLE" "$WHOLE" "$WHOLE" "$WHOLE" "$WHOLE" "$WHOLE")")"
+check "with waits of 1, 2, 4, 8 and 16 seconds between them" \
+  "$(is "$(tr '\n' ' ' < "$sleeps")" "1 2 4 8 16 ")"
 
 echo "case: an asset that serves bytes of another digest"
 fixture asset-changed whole
@@ -608,6 +711,32 @@ check "and its media type, which is no archive" \
 check "and the member's own name" \
   "$(contains "$(cat "$state/manifests/$INNER_TAG")" '"org.opencontainers.image.title":"inner"')"
 check "and left no temporary file" "$(is "$(temporary_files)" "")"
+
+echo "case: a row with a mirror_member inside a zip"
+# A release that ships a zip names its member by one of the zip's paths, and the member comes
+# out as every install takes it out, by python3's zipfile: tar reads no zip, so a fill that read
+# the zip with tar would push nothing for such a row.
+fixture member-of-a-zip zipped
+run_mirror
+check "exits 0" "$(is "$status" 0)"
+check "fills the row" "$(contains "$out" "^filled zipped sha256:$ZIPPED ($ZIPPED_TAG)$")"
+check "pushed the member and not the zip" \
+  "$(is "$(requests PUT)" "PUT blob sha256:$ZIPPED PUT blob sha256:$ZIPPED_CONFIG PUT manifest $ZIPPED_TAG ")"
+check "the package holds the member's own bytes and not the zip's" \
+  "$(is "$(wc -c < "$state/blobs/sha256:$ZIPPED")" "$ZIPPED_SIZE")"
+check "and the member's own name" \
+  "$(contains "$(cat "$state/manifests/$ZIPPED_TAG")" '"org.opencontainers.image.title":"zipped"')"
+check "and left no temporary file" "$(is "$(temporary_files)" "")"
+
+echo "case: a zip that holds no member of the row's name"
+fixture zip-without-the-member zipped
+cp "$work/payloads/nomember.zip" "$state/assets/$ZIPPED_ASSET"
+run_mirror
+check "fails" "$(is "$status" 1)"
+check "names the row, the address and the member it lacks" \
+  "$(contains "$out" "::error file=.github/ci-tools.yaml::zipped: $ZIPPED_URL answered, and the archive at $ZIPPED_URL holds no $ZIPPED_MEMBER")"
+check "says nothing is pushed" "$(contains "$out" 'so nothing is pushed')"
+check "and pushes nothing" "$(is "$(requests PUT)$(requests POST)" "")"
 
 echo "case: an upload location written as a path, with the package behind a path of its own"
 # What the run puts in front of such a location is the scheme and host of the address it pushed

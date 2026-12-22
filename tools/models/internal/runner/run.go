@@ -125,12 +125,13 @@ type session struct {
 	leanEnv  checker.Env
 	// The one --jobs pool of the model's checkers, and the transpiled TLA+ of its entries. A stage
 	// that runs beside others gets a copy of the session that shares both, and the model's clock,
-	// and records into lane. The run's one Apalache server serves every transpile of every model.
-	slots  *slots
-	tla    *tlaCache
-	server *apalacheServer
-	clock  *clock
-	lane   *lane
+	// and records into lane. Models that can keep a transpiler resident share the run's server.
+	slots       *slots
+	tla         *tlaCache
+	server      *apalacheServer
+	isolateJava bool
+	clock       *clock
+	lane        *lane
 }
 
 func noResult(detail string) verdict.Verdict {
@@ -154,6 +155,10 @@ func (s *session) model(ctx context.Context, model selection.Model, toolsErr err
 	if s.options.Depth == "sim" {
 		depth = s.simDepth(depth)
 		depth.Limit = m.Depths["sim"].Limit
+	}
+	s.isolateJava = slices.Contains(model.Stages, "exhaustive") && depth.Exhaustive.NeedsIsolatedTLC()
+	if s.isolateJava {
+		s.server.stop()
 	}
 	checks := checksFor(model, depth)
 	if checks.lean {

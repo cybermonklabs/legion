@@ -19,20 +19,14 @@ go_library(
 go_test(
     name = "selection_test",
     srcs = [
-        "depths_test.go",
-        "legs_test.go",
-        "replacement_link_test.go",
-        "select_test.go",
-        "stages_test.go",
+        "matrix_test.go",
         "test_fault_test.go",
-        "workspace_test.go",
     ],
     data = ["//tests/models:manifest.json"],  # keep
     deadline = 900,  # keep
     embed = [":selection"],
     deps = [
         "//tools/models/internal/buildjob",
-        "//tools/models/internal/checker",
         "//tools/models/internal/manifest",
     ],
 )

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"time"
 )
 
 const ToolRows = ".github/ci-tools.yaml"
@@ -184,8 +185,14 @@ type Depth struct {
 // Leg is one CI leg of a depth: a run of these stages of the model, which reports the checks they
 // decide.
 type Leg struct {
-	Name   string
-	Stages []string
+	Name       string
+	Stages     []string
+	Properties []string
+}
+
+func (l Leg) ChecksProperty(p Property) bool {
+	return (l.Properties == nil || slices.Contains(l.Properties, p.Name)) &&
+		slices.ContainsFunc(p.DecidingStages(), func(stage string) bool { return slices.Contains(l.Stages, stage) })
 }
 
 // Leg returns the leg of the depth named name.
@@ -200,8 +207,8 @@ func (d Depth) Leg(name string) (Leg, bool) {
 type Search struct {
 	Main, Module, TraceModule, TemporalModule, Seed, Heap string
 	Samples, Steps, Workers                               json.Number
-	// Timeout bounds each `quint run` of the simulate stage, where set.
-	Timeout string
+	// SimulateTimeout bounds each simulator command; zero leaves the runner's default.
+	SimulateTimeout time.Duration
 	// Timeouts bounds each exhaustive run by kind: one TLC check, or the entry's `transpile`.
 	Timeouts map[string]string
 	// View names the definition TLC reads as its VIEW in each non-temporal exhaustive run.
@@ -297,7 +304,7 @@ func runnerDepth(o object) Depth {
 			Seed: s.text("seed"), Heap: s.text("heap"), Samples: number(s, "samples"), Steps: number(s, "steps"), Workers: number(s, "workers")}
 		switch stage {
 		case "simulate":
-			bounds.Timeout = s.text("timeout")
+			bounds.SimulateTimeout = duration(s.get("timeout"))
 		case "exhaustive":
 			bounds.View = s.text("view")
 			bounds.Timeouts = make(map[string]string, len(tlcKinds))
@@ -319,7 +326,13 @@ func runnerDepth(o object) Depth {
 	}
 	var legs []Leg
 	if o.has("legs") {
-		legs = array(o, "legs", func(l object) Leg { return Leg{Name: l.text("name"), Stages: texts(l, "stages")} })
+		legs = array(o, "legs", func(l object) Leg {
+			leg := Leg{Name: l.text("name"), Stages: texts(l, "stages")}
+			if l.has("properties") {
+				leg.Properties = texts(l, "properties")
+			}
+			return leg
+		})
 	}
 	var inductive *Inductive
 	if o.has("inductive") {

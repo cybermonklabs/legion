@@ -64,13 +64,16 @@ type PullRequestReview struct {
 // or, in a row an event created, that no event or read has given yet, until a read or an event
 // carries it, and holds mergewindow.UnreadReviews while the snapshot ReadWindow read the pull
 // request's reviews in holds an approval no writers-only read has returned (readWindowPullRequests);
-// it is sorted, each name once. UnreadCauses keeps the last failed read's answer beside its fact.
+// it is sorted, each name once. UnreadCauses keeps the last failed read's answer beside its fact,
+// and, for reviews unread only for an opinion no writers-only read has returned, names that
+// opinion and its reviewer.
 // Mergeable is GitHub's answer for the current head and base branch.
 // UNKNOWN clears that affirmative answer but retains a known conflict. The window's conflict
 // worker checks against the current base.
 // SuccessfulChecks keeps strict GitHub successes separately from the window's PassedChecks,
 // which can also include neutral and skipped runs. StatusContexts are the contexts of the
-// commit statuses of that view, sorted, each once, nil where it holds none.
+// commit statuses of that view, sorted, each once, nil where it holds none. CheckRuns are the
+// view's check runs, each with its App (windowPullRequestCheckRuns).
 // approvalCheck is the reconcile's last read of the approval check, and approvalCheckAnswered
 // is the greatest run id of that check a read has answered. windowApprovalCheck reads them with
 // checkRuns, the check runs of the view ChecksHead's checks are read from. ReviewDecision is
@@ -87,6 +90,7 @@ type WindowFacts struct {
 	RunningChecks         []string
 	SuccessfulChecks      []string
 	StatusContexts        []string
+	CheckRuns             []mergewindow.CheckRun
 	ChecksHead            string
 	StackHead, StackBase  string
 	StackNumber           *int
@@ -166,6 +170,7 @@ type WindowPullRequest struct {
 	cross         *bool
 	closedRead    bool
 	linkedFrom    *string
+	claimIssue    *string
 	files         []string
 	filesRead     bool
 	filesUnread   string
@@ -186,6 +191,7 @@ type WindowRead struct {
 	QueueReadAt   *time.Time
 	ApprovalCheck mergewindow.ApprovalCheck
 	CodeOwners    *WindowCodeOwners
+	claimsOnly    bool
 }
 
 // unreadSet is the assignments of one edit of a facts row's unread array and of its
@@ -717,7 +723,7 @@ func ReadWindow(ctx context.Context, q store.Queryer, repo string) (WindowRead, 
 // answers each open pull request that is not a draft for itself too, as a repository whose merge
 // bot is on judges every one (Attributor.LoadEveryWindowSnapshot).
 func readWindow(ctx context.Context, q store.Queryer, pulls, repo string, check mergewindow.ApprovalCheck, every bool) (WindowRead, error) {
-	read := WindowRead{ApprovalCheck: check}
+	read := WindowRead{ApprovalCheck: check, claimsOnly: every}
 	var repository WindowRepository
 	var mergeQueue *bool
 	err := q.QueryRow(ctx, `
@@ -921,8 +927,9 @@ func windowApprovalCheck(p WindowPullRequest, check mergewindow.ApprovalCheck) (
 // settlement asks a read of a later change of run, so the window takes the stored read until a read
 // of the pull request reads run from GitHub, at the latest the next pass that reads the repository
 // whole, which reaches readRetained. A complete pass starts every WindowReconcileInterval (5
-// minutes) and ends within windowPassTimeout (4 minutes), and a pass that a rate limit, its
-// deadline or a failed read stops does not read the repository whole. Where no pass reads it whole,
+// minutes) and takes at most windowPassMost, its repository reads, the choosing of its file reads
+// and their least time, and a pass that a rate limit, its deadline or a failed read stops does not
+// read the repository whole. Where no pass reads it whole,
 // the window gives way mergewindow.GitHubReadBound (15 minutes) after the last complete read began,
 // and then holds no head (mergewindow.BuildSnapshot).
 func windowApprovalCheckOvertaken(f *WindowFacts, head, name string, run *mergewindow.ApprovalCheckRun) bool {
@@ -997,7 +1004,7 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 			&p.Head.CheckedAt, &p.LinkReadOwed, &factsHead, &f.Draft, &f.Queued, &f.QueueHead, &queueWaits,
 			&f.queueStay,
 			&f.StackHead, &f.StackBase, &f.StackNumber, &f.StackBaseRef, &f.Unread, &causes, &p.cross, &p.closedRead, &f.Mergeable, &mergeableReadAt,
-			&checksHead, &settlement, &checksUnread, &p.linkedFrom,
+			&checksHead, &settlement, &checksUnread, &p.linkedFrom, &p.claimIssue,
 			&checkHead, &checkName, &checkRun, &checkApp, &checkConclusion, &checkCompleted, &f.approvalCheckAnswered, &f.ReviewDecision); err != nil {
 			return p, err
 		}
@@ -1030,7 +1037,7 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 			}
 			f.ChecksHead = *checksHead
 			f.FailedChecks, f.PassedChecks, f.RunningChecks, f.SuccessfulChecks = windowCheckResults(view)
-			f.StatusContexts = windowStatusContexts(view)
+			f.StatusContexts, f.CheckRuns = windowStatusContexts(view), windowPullRequestCheckRuns(view)
 			f.checkRuns = view.CheckRuns
 		}
 		if checksUnread {
@@ -1079,6 +1086,13 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 			if k, found := slices.BinarySearch(p.Facts.Unread, mergewindow.UnreadReviews); !found {
 				p.Facts.Unread = slices.Insert(p.Facts.Unread, k, mergewindow.UnreadReviews)
 			}
+			if _, given := p.Facts.UnreadCauses[mergewindow.UnreadReviews]; !given {
+				opinion := "approval"
+				if r.State == "CHANGES_REQUESTED" {
+					opinion = "request for changes"
+				}
+				p.Facts.addCause(mergewindow.UnreadReviews, fmt.Sprintf("%s's %s, which a review event recorded, is one no writers-only read has returned yet", r.Reviewer, opinion))
+			}
 		}
 		return nil
 	}); err != nil {
@@ -1097,7 +1111,7 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 // statement reads that issue beside the row's own issue, its read time and whether a link's read
 // of it is owed, so a link change, which writes the link and owes the read in one commit
 // (Attributor.QueueLinkedReads), is either read whole or not at all.
-func windowPullRequestsQuery(linkedFrom string) string {
+func windowPullRequestsQuery(linkedFrom, claimIssue string) string {
 	return `
 		select h.repo, h.number, h.head_sha, h.head_ref, h.base_ref, h.state, h.issue_key, h.attribution_source, h.title, h.url,
 			h.checked_at, exists (select from pull_request_link_reads l where l.repo = lower(h.repo) and l.number = h.number),
@@ -1116,7 +1130,7 @@ func windowPullRequestsQuery(linkedFrom string) string {
 				else $5::text
 			end, f.mergeable_read_at,
 			c.head_sha, c.settlement, coalesce(c.unread, true),
-			` + linkedFrom + `,
+			` + linkedFrom + `, ` + claimIssue + `,
 			f.approval_check_head, f.approval_check_name, f.approval_check_run_id, f.approval_check_app_id,
 			f.approval_check_conclusion, f.approval_check_completed_at,
 			coalesce(f.approval_check_answered, 0),
@@ -1129,4 +1143,4 @@ func windowPullRequestsQuery(linkedFrom string) string {
 }
 
 // windowPullRequests is ReadWindow's statement of the head rows, which reads no linking issue.
-var windowPullRequests = windowPullRequestsQuery("null::text")
+var windowPullRequests = windowPullRequestsQuery("null::text", "null::text")

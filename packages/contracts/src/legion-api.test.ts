@@ -564,6 +564,25 @@ const schemas: Record<string, z.ZodType> = {
     code: z.literal("HANDOFF_RUN_SUPERSEDED"),
     instruction: z.string().min(1),
   }),
+  // Nor this one: the code of a completion of an issue held for its plan's tasks that no task
+  // needs and the words that refusal tells the worker to act on (`PlanSinksHeldInstruction` in
+  // `internal/record/record_holds.go`), written by `internal/api`'s
+  // TestPlanSinksHeldInstructionGolden so that `packages/pi-shared/src/legion-phase-ops.test.ts`
+  // can hold the `legion` tool's description for that code to the daemon's own text, word for word.
+  "plan-sinks-held.json": z.strictObject({
+    code: z.literal("PLAN_SINKS_HELD"),
+    instruction: z.string().min(1),
+  }),
+  // Nor this one: the code of a completion that is not of its task's own current run at the place
+  // the task stands at and the words that refusal tells the worker to act on
+  // (`NotCurrentStepInstruction` in `internal/core/workflow/words.go`), written by
+  // `internal/api`'s TestNotCurrentStepInstructionGolden so that
+  // `packages/pi-shared/src/legion-phase-ops.test.ts` can hold the `legion` tool's description for
+  // that code to the daemon's own text, word for word.
+  "not-current-step.json": z.strictObject({
+    code: z.literal("HANDOFF_NOT_CURRENT_STEP"),
+    instruction: z.string().min(1),
+  }),
   // Nor this one: the rules for ending a child (`record.EndChildRule` in
   // `internal/record/project.go`) and the sentence on a status the daemon has not taken yet
   // (`record.StatusNotTakenYet`), which the daemon's refusals and notices over children carry,
@@ -1590,13 +1609,9 @@ test("a move back may go to step and name the place it returns to", () => {
   expect(LegionPhaseBackwardRequest.safeParse({ ...move, returnTo: 0 }).success).toBeFalse();
 });
 
-// The held words are the daemon's `record.HeldReasons`, in its order: dispatch://INFRA-3320 added
-// `awaiting_children`, a parent waiting on its open children, between `root_awaiting_person` and
-// `design_gate`, contract 219 added `children_before_retro` and `task_stopped` after
-// `accepted_ancestor`, and the defect-calls entry added `close_waits`, a merged issue whose close
-// waits in verifying, after `task_stopped`.
-test("the held words are the daemon's, with awaiting_children before design_gate", () => {
+test("the held words include the older daemon's accepted_ancestor reason", () => {
   expect(LEGION_HELD_REASONS).toEqual([
+    "root_merge_read",
     "tree_closed",
     "tree_parked",
     "label_off",
@@ -1754,6 +1769,14 @@ test("the state golden carries the experiments each issue was drawn for", () => 
     (row) => row.experiment === "planning"
   );
   expect(planned?.plan).toBe("default");
+  const child = issueOf("LEGION-209");
+  const childDraws = child.assignments;
+  const selectedDraws = [
+    { experiment: "planning", variant: "baseline", plan: "default", ownerPlanSelected: true },
+  ];
+  child.assignments = selectedDraws;
+  expect(LegionStateResponse.parse(state).issues["LEGION-209"]?.assignments).toEqual(selectedDraws);
+  child.assignments = childDraws;
 
   const parses = () => LegionStateResponse.safeParse(state).success;
   expect(parses()).toBeTrue();
@@ -4403,6 +4426,11 @@ test("a reader at contract 152 parses the repositories block served below 202", 
     } = view;
     return kept;
   };
+  expect(
+    Object.values(rest.issues as Record<string, Record<string, unknown>>).some(
+      (issue) => issue.claims !== undefined
+    )
+  ).toBeTrue();
   const narrowedIssues = Object.fromEntries(
     Object.entries(rest.issues as Record<string, Record<string, unknown>>).map(([key, issue]) => {
       // A caller below the P0 start's contract entry is served each issue without the two keys it
@@ -4412,7 +4440,8 @@ test("a reader at contract 152 parses the repositories block served below 202", 
       // entry without its `startWaitsForPod` (the daemon's `withoutStartWaitsForPod`), a caller
       // below production-checks without its two lists, a caller below the pull-requests entry
       // without its `pullRequests` (the daemon's `withoutPullRequests`), and a caller below the
-      // phase-entry-role entry without its `phaseEntryRole` (the daemon's `withoutPhaseEntryRole`).
+      // phase-entry-role entry without its `phaseEntryRole`, and a caller below claim-identities
+      // without `claims`.
       const {
         podHold: _podHold,
         priority: _priority,
@@ -4428,6 +4457,7 @@ test("a reader at contract 152 parses the repositories block served below 202", 
         tasks: _tasks,
         pullRequests: _pullRequests,
         phaseEntryRole: _phaseEntryRole,
+        claims: _claims,
         ...kept
       } = issue;
       const narrowed: Record<string, unknown> = { ...kept };
@@ -4771,7 +4801,7 @@ test("the state golden names the claims nothing will wake, and the list may be l
 test("the state golden names the held lifecycle rows, and the list may be left out", () => {
   const state = LegionStateResponse.parse(fixture("state.json"));
   expect(state.heldOutboxRows).toEqual([
-    { id: 3, kind: "supervise", issue: "LEGION-208", waitedSeconds: 150, waitsOn: 2 },
+    { id: 4, kind: "supervise", issue: "LEGION-208", waitedSeconds: 150, waitsOn: 3 },
   ]);
   expect(LegionStateResponse.parse(fixture("state-stage3.json")).heldOutboxRows).toEqual([]);
 
@@ -5027,13 +5057,13 @@ test("the state goldens carry the pause that stands and the last pause, and both
     ],
     held: [
       {
-        id: 3,
+        id: 4,
         kind: "supervise",
         issue: "LEGION-208",
         claim: "legion-legion-legion-208-architect",
         waitedSeconds: 160,
       },
-      { id: 4, kind: "notice", issue: "LEGION-208", waitedSeconds: 7 },
+      { id: 5, kind: "notice", issue: "LEGION-208", waitedSeconds: 7 },
     ],
   });
   expect(paused.lastPause).toBeUndefined();
@@ -5678,6 +5708,34 @@ test("a state change carries the step role and a claim of a role the deployment 
       changeMessage({ field: "claim", role: "controller", old: null, new: "working" })
     ).success
   ).toBeFalse();
+});
+
+// A design gate's answer at one step moves as a change of `designGate`, which names the step, one
+// of the design gate's own, and goes between `open`, `closed` and `null`: the step's first
+// registration and the clear of its row. No other change names a step, and a value other than the
+// two answers is refused.
+test("a state change carries one step's design-gate answer and names that step", () => {
+  for (const change of [
+    { field: "designGate", step: "spec", old: null, new: "closed" },
+    { field: "designGate", step: "criteria", old: "closed", new: "open" },
+    { field: "designGate", step: "spec", old: "open", new: null },
+  ]) {
+    const message = changeMessage(change);
+    expect(legionStateMessage.safeParse(message).error?.issues ?? [], change.step).toEqual([]);
+    expect<unknown>(legionStateMessage.parse(message)).toEqual(message);
+  }
+  for (const change of [
+    { field: "designGate", old: "closed", new: "open" },
+    { field: "designGate", step: "decisions", old: "closed", new: "open" },
+    { field: "designGate", step: "spec", old: "closed", new: "approved" },
+    { field: "designGate", step: "spec", role: "architect", old: "closed", new: "open" },
+    { field: "phase", step: "spec", old: "planning", new: "implementing" },
+  ]) {
+    expect(
+      legionStateMessage.safeParse(changeMessage(change)).success,
+      JSON.stringify(change)
+    ).toBeFalse();
+  }
 });
 
 // A reader applies a message whose `firstSeq` follows the sequence it holds and reads a later one

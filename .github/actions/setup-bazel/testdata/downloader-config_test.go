@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -31,8 +32,8 @@ import (
 // The registry names each archive by an http URL, so Bazel sends that URL, and each rewrite of it,
 // to the stand-in proxy that http_proxy names (Bazel's ProxyHelper), which plays mirror.bazel.build
 // and github.com and records each URL asked. The rewrites keep the URL's scheme, so the lines that
-// reach Bazel here are the job's own. The rest of the module graph (bazel_tools' dependencies)
-// resolves from the Bazel Central Registry over https, which the proxy does not see.
+// reach Bazel here are the job's own. The rest of the module graph is read from the declared
+// registry snapshot and its archives, with their source URLs replaced by local file URLs.
 //
 // Each archive's path is written once, and both its addresses are composed from it as the
 // rewrites compose them: .github/scripts/check-ci-tools.sh reads a whole release-asset address
@@ -158,11 +159,11 @@ func (s *standIn) firstAsked() []string {
 }
 
 type fixture struct {
-	bazel, home, config, registry, proxy string
+	bazel, home, config, registry, builtinRegistry, proxy string
 }
 
 // env is the test's environment for Bazel, with the fixture home and no proxy but the stand-in.
-// Bazelisk keeps BAZELISK_HOME and BAZELISK_VERIFY_SHA256, which setup-bazel exports, and reads
+// bazelisk keeps BAZELISK_HOME and BAZELISK_VERIFY_SHA256, as setup-bazel exports them, and reads
 // the version from the workspace's .bazelversion.
 func (f *fixture) env() []string {
 	var env []string
@@ -185,15 +186,15 @@ func (f *fixture) run(workspace string, args ...string) (string, error) {
 	return string(out), err
 }
 
-// fetch runs `bazel fetch` of repos with the case's own output base and repository cache.
+// fetch runs `bazel fetch` of repos with the case's own output base and repository cache; every
+// other option comes from the fixture home's ~/.bazelrc, which --announce_rc prints.
 func (f *fixture) fetch(workspace, caseDir string, repos ...string) (string, error) {
 	args := []string{
-		"--batch", "--output_base=" + filepath.Join(caseDir, "output-base"),
+		"--batch", "--nosystem_rc", "--noworkspace_rc", "--output_base=" + filepath.Join(caseDir, "output-base"),
 		"fetch", "--announce_rc", "--lockfile_mode=off",
-		// Stand-in responses do not change on retry; keep the attempts, not the wait.
-		"--http_connector_retry_max_timeout=1ms",
 		"--repository_cache=" + filepath.Join(caseDir, "repository-cache"),
-		"--registry=" + f.registry, "--registry=https://bcr.bazel.build",
+		"--registry=" + f.registry,
+		"--registry=" + f.builtinRegistry,
 	}
 	for _, repo := range repos {
 		args = append(args, "--repo=@"+repo)
@@ -237,6 +238,87 @@ func addModule(t *testing.T, registry, name, version, url, prefix string, a arch
 	write(t, filepath.Join(dir, version, "source.json"), string(source))
 }
 
+// localRegistry copies the pinned metadata and redirects each pinned archive to its declared
+// runfile. Keeping the original archive basename lets Bazel infer its archive type. Patches and
+// overlays remain registry files, with their original integrity checks.
+func localRegistry(t *testing.T, source, destination string) {
+	t.Helper()
+	manifestBody, err := os.ReadFile(filepath.Join(source, "registry.json"))
+	if err != nil {
+		t.Fatalf("read pinned registry manifest: %v", err)
+	}
+	var manifest struct {
+		Files   map[string]string `json:"files"`
+		Modules []string          `json:"modules"`
+	}
+	if err := json.Unmarshal(manifestBody, &manifest); err != nil || len(manifest.Files) == 0 || len(manifest.Modules) == 0 {
+		t.Fatalf("invalid pinned registry manifest: %v", err)
+	}
+	write(t, filepath.Join(destination, "bazel_registry.json"), "{}")
+	for _, name := range manifest.Modules {
+		write(t, filepath.Join(destination, "modules", name, "metadata.json"), `{"yanked_versions":{}}`)
+	}
+	for path, digestName := range manifest.Files {
+		body, err := os.ReadFile(filepath.Join(source, "files", digestName))
+		if err != nil {
+			t.Fatalf("read pinned registry file %s: %v", path, err)
+		}
+		if filepath.Base(path) == "source.json" {
+			var metadata map[string]json.RawMessage
+			if err := json.Unmarshal(body, &metadata); err != nil {
+				t.Fatalf("%s: %v", path, err)
+			}
+			var integrity, original string
+			if err := json.Unmarshal(metadata["integrity"], &integrity); err != nil {
+				t.Fatalf("%s integrity: %v", path, err)
+			}
+			if err := json.Unmarshal(metadata["url"], &original); err != nil {
+				t.Fatalf("%s url: %v", path, err)
+			}
+			if !strings.HasPrefix(integrity, "sha256-") {
+				t.Fatalf("%s: unsupported integrity %q", path, integrity)
+			}
+			digest, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(integrity, "sha256-"))
+			if err != nil || len(digest) != sha256.Size {
+				t.Fatalf("%s: invalid integrity %q", path, integrity)
+			}
+			parsed, err := url.Parse(original)
+			if err != nil || filepath.Base(parsed.Path) == "." || filepath.Base(parsed.Path) == "/" {
+				t.Fatalf("%s: invalid archive URL %q", path, original)
+			}
+			archiveDigest := hex.EncodeToString(digest)
+			archivePath := filepath.Join(source, "archives", archiveDigest)
+			if _, err := os.Stat(archivePath); err != nil {
+				t.Fatalf("%s: pinned archive %s: %v", path, archivePath, err)
+			}
+			localArchive := filepath.Join(destination, "archives", archiveDigest, filepath.Base(parsed.Path))
+			if err := os.MkdirAll(filepath.Dir(localArchive), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(archivePath, localArchive); err != nil && !os.IsExist(err) {
+				t.Fatal(err)
+			}
+			localURL := (&url.URL{Scheme: "file", Path: localArchive}).String()
+			metadata["url"], err = json.Marshal(localURL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			delete(metadata, "mirror_urls")
+			body, err = json.Marshal(metadata)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		dest := filepath.Join(destination, path)
+		if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(dest, body, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func readFile(path string) (string, bool) {
 	body, err := os.ReadFile(path)
 	return string(body), err == nil
@@ -256,7 +338,13 @@ func TestTheJobsDownloaderConfigInBothWorkspaces(t *testing.T) {
 	version := strings.TrimSpace(string(pinned))
 	work := t.TempDir()
 
-	f := &fixture{home: filepath.Join(work, "home"), registry: "file://" + filepath.Join(work, "registry")}
+	builtinRegistry := filepath.Join(work, "builtin-registry")
+	localRegistry(t, os.Getenv("DOWNLOADER_REGISTRY_ROOT"), builtinRegistry)
+	f := &fixture{
+		home:            filepath.Join(work, "home"),
+		registry:        "file://" + filepath.Join(work, "registry"),
+		builtinRegistry: "file://" + builtinRegistry,
+	}
 	runnerTemp := filepath.Join(work, "runner-temp")
 	for _, dir := range []string{f.home, runnerTemp} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -290,15 +378,11 @@ func TestTheJobsDownloaderConfigInBothWorkspaces(t *testing.T) {
 		t.Errorf("home-rc.sh wrote ~/.bazelrc for a relative RUNNER_TEMP")
 	}
 
-	// The writer's checks above need no Bazel; the fetches below do.
-	bazel, err := exec.LookPath("bazel")
-	if err != nil {
-		if os.Getenv("CI") != "" {
-			t.Fatalf("no bazel on PATH: a CI job runs this harness after setup-bazel: %v", err)
-		}
-		t.Skipf("no bazel on PATH: %v", err)
+	// The writer's checks above need no Bazel; the fetches below run the declared bazelisk as bazel.
+	f.bazel = os.Getenv("BAZEL_BIN")
+	if f.bazel == "" {
+		t.Fatal("BAZEL_BIN does not name the declared bazelisk")
 	}
-	f.bazel = bazel
 
 	const goodMarker = "the archive the registry's integrity names\n"
 	good := makeArchive(t, "rules_jvm_external-6.3", goodMarker)
@@ -400,7 +484,6 @@ bazel_dep(name = "fixture_unrelated", version = "1.0")
 
 	for _, workspace := range []struct{ name, dir string }{{"the head checkout", head}, {"the detached base worktree", worktree}} {
 		t.Run(workspace.name, func(t *testing.T) {
-			// Bazelisk writes its own progress, a download among it, to stderr.
 			versionCmd := exec.Command(f.bazel, "--version")
 			versionCmd.Dir, versionCmd.Env = workspace.dir, f.env()
 			var versionErr bytes.Buffer

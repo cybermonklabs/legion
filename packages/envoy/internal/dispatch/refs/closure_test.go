@@ -2,7 +2,6 @@ package refs
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"math/rand/v2"
 	"reflect"
@@ -16,7 +15,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -824,21 +822,10 @@ func (s recordedStatement) head() string {
 	return ""
 }
 
-// oneHopBound is the bound the references route reads an issue's references under
-// (api.referencesClosureBound), written as `set local statement_timeout` takes it.
-const oneHopBound = "2s"
-
 // untimedAnalyze is the explain options the plans of TestTheReferencesReadReadsOnlyTheIssuesOwnLinks
 // are read with: timing off leaves the rows and loops every count reads, and spares the clock
 // reads of each row.
 const untimedAnalyze = "analyze, timing off, format json"
-
-// queryCanceled is whether err is a statement Postgres cancelled, as statement_timeout does
-// (SQLSTATE 57014).
-func queryCanceled(err error) bool {
-	var pgError *pgconn.PgError
-	return errors.As(err, &pgError) && pgError.Code == "57014"
-}
 
 // lineDiff says, of two sorted lists, how many lines each holds that the other does not, and the
 // first few of each.
@@ -894,13 +881,13 @@ func membersDiff(members, want []Member, wantName string) (string, []Member) {
 
 // The references read reads one hop in each direction, keyed by the issue and its own content,
 // however large the graph beyond them. On a graph of the size and shape of a real issue's closure
-// (newOneHopFixture), Closure answers under the route's 2 s bound: its links hold the 25
-// documents of the first layer, the other project's issue and its ask, each once with the kinds
-// of its links and the lowest of its near ends as via, the parent's document by its pointer's kind
-// alone; its linked_from holds each of the 400 sources outside the issue once, a block or a part
-// as its document or item, with the lowest of its targets as via; neither lists the issue or its
-// own content, and the members are the 25 documents, each at depth 1. It sends the out statement,
-// the in statement, and at most one statement for each kind of node the two fields name.
+// (newOneHopFixture), Closure answers: its links hold the 25 documents of the first layer, the
+// other project's issue and its ask, each once with the kinds of its links and the lowest of its
+// near ends as via, the parent's document by its pointer's kind alone; its linked_from holds each
+// of the 400 sources outside the issue once, a block or a part as its document or item, with the
+// lowest of its targets as via; neither lists the issue or its own content, and the members are
+// the 25 documents, each at depth 1. It sends the out statement, the in statement, and at most one
+// statement for each kind of node the two fields name.
 //
 // Each statement it sent is then explained, analyzed, under enable_seqscan off and under the
 // default settings, and read for three counts (planCounts): the rows of the link tables it reads
@@ -918,11 +905,21 @@ func membersDiff(members, want []Member, wantName string) (string, []Member) {
 // block's document through the mention.
 //
 // The control holds main's statement on the same fixture to reading ten times the rows of plan
-// nodes the out statement reads, or to ending at the same bound (SQLSTATE 57014), which shows the
-// fixture is as hard as the real graph. Its whole walk is explained first, with no bound of its
-// own: the test binary's -timeout guards it, and an explain that fails fails the test. It runs
-// under the bound only where its plan nodes did not read ten times as many: the one case where the
-// bound decides. Every count of every statement, and of main's, is printed.
+// nodes the out statement reads, which shows the fixture is as hard as the real graph. Every count
+// of every statement, and of main's, is printed.
+//
+// No verdict reads the clock: the read, each explain and main's walk run with no statement_timeout
+// of their own, the test binary's -timeout ends one that hangs, and the times of the read and of
+// main's walk are printed. The test runs beside the package's other tests, which share the
+// Postgres server and the runner's cores with it. Bound by the route's 2 s, the read failed
+// on test-arm64 leg 7 of CI run 49961551135: its in statement ended at the bound (SQLSTATE 57014),
+// 4.1 s after the read began, while the same statements, explained a moment later on the same
+// fixture, read 13,488.58 rows of plan nodes against count two's bound of 32,600. On a build pod's
+// Postgres the read took 110 to 114 ms alone, and 176 to 595 ms with seven copies of this test
+// beside it, its backend running or writing out buffers and never waiting on a lock. A count of
+// rows does not move with the load on the machine. The route's 2 s budget is held by api's
+// TestTheReferencesReadAnswersAnIssueLinkedIntoByTenThousandBlocks, which runs alone and reads the
+// median of three of the route's reads.
 func TestTheReferencesReadReadsOnlyTheIssuesOwnLinks(t *testing.T) {
 	t.Parallel()
 	fixture := newOneHopFixture(t)
@@ -938,16 +935,13 @@ func TestTheReferencesReadReadsOnlyTheIssuesOwnLinks(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin the read's transaction: %v", err)
 	}
-	if _, err := tx.Exec(ctx, "set local statement_timeout = '"+oneHopBound+"'"); err != nil {
-		t.Fatalf("set the read's bound: %v", err)
-	}
 	recorder := &statementRecorder{Queryer: tx}
 	read := time.Now()
 	references, err := Closure(ctx, recorder, model.Actor{}, fixture.issue, text.Origins{})
 	took := time.Since(read)
 	_ = tx.Rollback(ctx)
 	if err != nil {
-		t.Errorf("Closure did not answer within the read's %s bound (after %s): %v", oneHopBound, took.Round(time.Millisecond), err)
+		t.Errorf("Closure failed after %s: %v", took.Round(time.Millisecond), err)
 	} else {
 		t.Logf("Closure answered in %s", took.Round(time.Millisecond))
 	}
@@ -983,13 +977,12 @@ func TestTheReferencesReadReadsOnlyTheIssuesOwnLinks(t *testing.T) {
 		{"enable_seqscan off", []string{"set local enable_seqscan = off"}},
 		{"the default settings", nil},
 	} {
-		settings := append([]string{"set local statement_timeout = '" + oneHopBound + "'"}, setting.set...)
 		var total planCounts
 		for index, statement := range statements {
-			plan, err := explainAnalyzedWith(t, fixture.database.Pool, untimedAnalyze, statement, settings...)
+			plan, err := explainAnalyzedWith(t, fixture.database.Pool, untimedAnalyze, statement, setting.set...)
 			if err != nil {
-				t.Errorf("under %s, statement %d (%s) did not run within the %s bound, so none of its counts is read: %v",
-					setting.name, index+1, statement.head(), oneHopBound, err)
+				t.Errorf("under %s, statement %d (%s) failed, so none of its counts is read: %v",
+					setting.name, index+1, statement.head(), err)
 				continue
 			}
 			counts := countPlan(t, keys, plan)
@@ -1035,10 +1028,8 @@ func TestTheReferencesReadReadsOnlyTheIssuesOwnLinks(t *testing.T) {
 		t.Error(diff)
 	}
 
-	// The control. main's counts first, for the record of what this head reads against it: its
-	// whole walk, which the bound cuts, explained with no bound of its own. The run under the bound
-	// below decides only where those counts did not: it is skipped where main's plan nodes read ten
-	// times the out statement's.
+	// The control: main's whole walk, explained with no bound of its own, reads ten times the rows
+	// of plan nodes the out statement reads.
 	mainStatement := recordedStatement{sql: mainClosureQuery, args: []any{fixture.issue}}
 	mainNodeRows := -1.0
 	walked := time.Now()
@@ -1050,35 +1041,11 @@ func TestTheReferencesReadReadsOnlyTheIssuesOwnLinks(t *testing.T) {
 		t.Logf("mainClosureQuery, under the default settings and no bound (%s): count one %.2f rows of the link tables, count two %.2f rows of plan nodes, count three %d unkeyed reads",
 			time.Since(walked).Round(time.Millisecond), counts.linkRows, counts.nodeRows, len(counts.unkeyed))
 	}
-	if mainNodeRows >= 0 && outNodeRows >= 0 && mainNodeRows >= 10*outNodeRows {
+	if mainNodeRows < 0 || outNodeRows < 0 || mainNodeRows < 10*outNodeRows {
+		t.Errorf("control: main's statement's plan nodes read %.2f rows, not ten times the out statement's %.2f (-1: not read): the fixture is not as hard as the real graph",
+			mainNodeRows, outNodeRows)
+	} else {
 		t.Logf("control: main's statement read %.2f rows of plan nodes, ten times or more the out statement's %.2f", mainNodeRows, outNodeRows)
-		return
-	}
-	control, err := fixture.database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the control's transaction: %v", err)
-	}
-	if _, err := control.Exec(ctx, "set local statement_timeout = '"+oneHopBound+"'"); err != nil {
-		t.Fatalf("set the control's bound: %v", err)
-	}
-	started := time.Now()
-	mainRows, mainErr := control.Query(ctx, mainStatement.sql, mainStatement.args...)
-	if mainErr == nil {
-		for mainRows.Next() {
-		}
-		mainRows.Close()
-		mainErr = mainRows.Err()
-	}
-	mainTook := time.Since(started).Round(time.Millisecond)
-	_ = control.Rollback(ctx)
-	switch {
-	case queryCanceled(mainErr):
-		t.Logf("control: main's statement ran past the %s bound after %s (SQLSTATE 57014)", oneHopBound, mainTook)
-	case mainErr != nil:
-		t.Fatalf("control: run main's statement: %v", mainErr)
-	default:
-		t.Errorf("control: main's statement answered within the %s bound, in %s, and its plan nodes read %.2f rows, not ten times the out statement's %.2f (-1: not read): the fixture is not as hard as the real graph",
-			oneHopBound, mainTook, mainNodeRows, outNodeRows)
 	}
 }
 

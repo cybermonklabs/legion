@@ -203,16 +203,6 @@ func TestWorstCaseCountsInductiveFaults(t *testing.T) {
 	}
 }
 
-func TestSimulateTimeoutIsAnOptionalPositiveDuration(t *testing.T) {
-	f := newFixture(t)
-	f.depth("deep")["simulate"].(fields)["timeout"] = "5m"
-	if got := f.load().Models()[0].Depths["deep"].Simulate.Timeout; got != "5m" {
-		t.Fatalf("deep simulate timeout = %q, want 5m", got)
-	}
-	f.depth("deep")["simulate"].(fields)["timeout"] = "0s"
-	f.refused("depths.deep.simulate.timeout", "expected a positive Go duration")
-}
-
 // The searches of an inductive hold's fault read the inductive row, so they run in its leg.
 func TestInductiveFaultSearchesGoInTheInductiveLeg(t *testing.T) {
 	f := inductiveFixture(t)

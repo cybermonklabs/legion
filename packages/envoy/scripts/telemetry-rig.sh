@@ -14,10 +14,10 @@
 # Each case is delivered twice, in a subtest of its own (telemetrytest.Case.DeliverTwice):
 #   - first, the stream delivers each message again that the reader took and did not
 #     acknowledge: one publish at a time, each durable that reads it waits 1 s for an
-#     acknowledgement while the reader's insert takes 2.5 s. Each message must reach events.bus at
-#     least twice, the stream must hold only what the publish stored, each durable must deliver
-#     more than the messages it holds, and each owner id the publish gives a typed table must
-#     carry exactly the insert times of its copies in events.bus;
+#     acknowledgement while the reader's first insert takes 2.5 s. Redeliveries are not held.
+#     Each message must reach events.bus at least twice, the stream must hold only what the
+#     publish stored, each durable must deliver more than the messages it holds, and each owner
+#     id the publish gives a typed table must carry exactly the insert times of its copies;
 #   - then each publish is sent again through its route: the stream must store what the route
 #     answers, and the case's rows read with FINAL must not change.
 # After each way every check of every case must hold.
@@ -34,7 +34,16 @@
 # stored once, a workflow_job redelivery within the CI stream's 2-minute window stored once and
 # after it twice, an idempotency_key stored once, and a topic no stream captures refused.
 # A test that sends the cases through a real route, and reads TELEMETRY_RIG_EVENTS, is a row of
-# `runs`.
+# `runs`, and so is a test that sends a fixture of its own, such as c-github-use's below.
+#
+# c-github-use's views half: TestGithubUseViewsGiveTheHandCount
+# publishes the fixture of packages/envoy/internal/dispatch/telemetry/testdata/github-use, three
+# programs' github_rate messages over 3 hours on the notification stream, and one on the retired CI
+# subject, through the direct sender and the reader, and compares the views of GitHub API use,
+# read as legion_reader, with the hand count written beside the fixture; each of the
+# verification's six wrong copies of the views, and three more (a refused call counted as an
+# error, a hold's first detail kept, a refused-call row for each row of a caller's calls), must
+# fail that comparison. It reads no TELEMETRY_RIG_EVENTS: its fixture is its own.
 #
 # The controls, each a failure of the run. In each typed table a case reaches: its rows read with
 # FINAL are one for each owner id; keyed on nothing, each owner id is at least two rows; and where
@@ -59,10 +68,12 @@
 set -euo pipefail
 
 # The tests the rig runs, each with the package that holds it, one sender each. A test that sends
-# the cases through a real route is a row here, and telemetry-rig.test.sh records its output.
+# the cases through a real route, or a fixture of its own, is a row here, and telemetry-rig.test.sh
+# records its output.
 runs=(
   "TestOneRecord ./internal/dispatch/telemetry/"
   "TestOneRecordThroughTheListener ./cmd/listener/"
+  "TestGithubUseViewsGiveTheHandCount ./internal/dispatch/telemetry/"
 )
 
 usage() {

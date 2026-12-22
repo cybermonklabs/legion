@@ -33,20 +33,8 @@ func quintStagesAt(m object, facts modelFacts, name string, d object) []string {
 	return stages
 }
 
-// legs checks each depth's legs: at the depth ci each leg is a Bazel test target of its own
-// (tests/models/matrix-leg.sh), so the legs must split the depth's checks without dropping one
-// or running one twice. Every stage the depth
-// runs is in exactly one leg, except typecheck, which a leg may repeat; a leg names only stages
-// the depth runs; and of the stages the depth runs, those that decide one property
-// (Property.DecidingStages) are in one leg. An unstaged non-temporal property is decided by
-// simulate and exhaustive together where the depth runs both: a witness the samples miss waits for
-// TLC, and a run selects the property into each leg that runs either stage. An unstaged temporal
-// property is decided by exhaustive alone, and a property with a stage or a Go test by one stage,
-// so neither ties two legs. A planted fault is checked against its property's results, so it goes
-// with them; a fault with tests runs in the test stage, so test goes in the leg that decides its
-// property, which is the only leg that selects that property; and the searches of an inductive
-// hold's fault read its inductive row, so the stages that search it go in the leg that runs
-// inductive.
+// legs validates that every depth check has one owner. A deep property partition can repeat
+// search stages, but the stages that decide a property or check its faults must stay together.
 func (v validator) legs(m object, facts modelFacts) error {
 	depths := m.obj("depths")
 	for _, name := range []string{"ci", "deep"} {
@@ -66,12 +54,26 @@ func (v validator) legs(m object, facts modelFacts) error {
 			return v.error(field, "expected two or more legs; a depth without legs runs in one")
 		}
 		runs := quintStagesAt(m, facts, name, d)
+		scoped := name == "deep" && slices.ContainsFunc(items, func(item any) bool {
+			leg, _ := item.(object)
+			return leg.has("properties")
+		})
+		var legStages []set
+		var propertyLegs map[string]int
+		if scoped {
+			legStages = make([]set, 0, len(items))
+			propertyLegs = make(map[string]int, len(facts.props))
+		}
 		names := make(set)
 		in := map[string]int{}
 		typechecked := false
 		for i, item := range items {
 			legField := fmt.Sprintf("%s[%d]", field, i)
-			leg, err := v.fields(item, legField, "name stages", "")
+			required := "name stages"
+			if scoped {
+				required += " properties"
+			}
+			leg, err := v.fields(item, legField, required, "")
 			if err != nil {
 				return err
 			}
@@ -104,9 +106,32 @@ func (v validator) legs(m object, facts modelFacts) error {
 					continue
 				}
 				if other, ok := in[stage]; ok {
+					if scoped && (stage == "simulate" || stage == "exhaustive") {
+						continue
+					}
 					return v.error(stageField, fmt.Sprintf("%s also runs in %s[%d]; each stage but typecheck runs in one leg", stage, field, other))
 				}
 				in[stage] = i
+			}
+			if scoped {
+				legStages = append(legStages, seen)
+				properties, err := v.array(leg, "properties", legField+".properties")
+				if err != nil {
+					return err
+				}
+				if len(properties) == 0 {
+					return v.error(legField+".properties", "expected a non-empty array")
+				}
+				for _, value := range properties {
+					prop, ok := value.(string)
+					if !ok || !slices.ContainsFunc(facts.props, func(p property) bool { return p.name == prop && p.routing().ChecksAt(name) }) {
+						return v.error(legField+".properties", fmt.Sprintf("%v is not checked at %s", value, name))
+					}
+					if _, assigned := propertyLegs[prop]; assigned {
+						return v.error(legField+".properties", prop+" is already assigned to a leg")
+					}
+					propertyLegs[prop] = i
+				}
 			}
 		}
 		if !typechecked {
@@ -130,6 +155,18 @@ func (v validator) legs(m object, facts modelFacts) error {
 				continue
 			}
 			deciding := slices.DeleteFunc(slices.Clone(runs), func(stage string) bool { return !slices.Contains(p.routing().DecidingStages(), stage) })
+			if scoped {
+				leg, ok := propertyLegs[p.name]
+				if !ok {
+					return v.error(field, "no leg lists "+p.name)
+				}
+				for _, stage := range deciding {
+					if !legStages[leg][stage] {
+						return v.error(fmt.Sprintf("%s[%d].stages", field, leg), stage+" decides "+p.name+" and must run in its leg")
+					}
+				}
+				continue
+			}
 			for _, stage := range deciding[min(1, len(deciding)):] {
 				if in[stage] != in[deciding[0]] {
 					return v.error(field, fmt.Sprintf("%s[%d] runs %s and %s[%d] runs %s, which together decide properties[%d] (%s); put the stages that decide a property in one leg",
@@ -143,6 +180,13 @@ func (v validator) legs(m object, facts modelFacts) error {
 				continue
 			}
 			p := facts.props[i]
+			if scoped {
+				leg := propertyLegs[p.name]
+				if !legStages[leg]["test"] {
+					return v.error(fmt.Sprintf("%s[%d].stages", field, leg), "test must run in the leg that decides "+p.name+" to check fault "+f.name)
+				}
+				continue
+			}
 			deciding := slices.DeleteFunc(slices.Clone(runs), func(stage string) bool { return !slices.Contains(p.routing().DecidingStages(), stage) })
 			if len(deciding) != 0 && in["test"] != in[deciding[0]] {
 				return v.error(field, fmt.Sprintf("faults[%d] (%s) runs in test, which %s[%d] runs, but %s[%d] runs %s, which decides its property %s; put test in the leg that decides the property",
@@ -151,6 +195,14 @@ func (v validator) legs(m object, facts modelFacts) error {
 		}
 		for _, stage := range []string{"simulate", "exhaustive"} {
 			for _, j := range facts.inductiveFaults(name, stage) {
+				if scoped {
+					f := facts.faults[j]
+					leg := propertyLegs[f.violates]
+					if !legStages[leg][stage] {
+						return v.error(fmt.Sprintf("%s[%d].stages", field, leg), stage+" must run in the leg that decides "+f.violates+" to search fault "+f.name)
+					}
+					continue
+				}
 				if leg, ok := in[stage]; ok && leg != in["inductive"] {
 					f := facts.faults[j]
 					return v.error(field, fmt.Sprintf("faults[%d] (%s) is searched in %s, which %s[%d] runs, but %s[%d] runs inductive, which decides its property %s; put the stages that search it in the leg that runs inductive",
