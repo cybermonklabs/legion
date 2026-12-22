@@ -105,9 +105,10 @@ type Runtime struct {
 	// is Options.RoleApps, whose Deployed holds the App each role of the deployment acts as. Both
 	// are set once in configureProber and only read after, and no package variable holds either:
 	// two runtimes of one process keep their own.
-	issueRoles      []claim.Role
-	roleApps        appauth.RoleApps
-	roleConfigFiles map[claim.Role][]string
+	issueRoles          []claim.Role
+	roleApps            appauth.RoleApps
+	productionCheckRole claim.Role
+	roleConfigFiles     map[claim.Role][]string
 	// experimentVariants are every arm of every experiment the project declares
 	// (Options.ExperimentVariants), and variantFiles their overlay files as one list, in that
 	// same order: the union every reader that holds a pod or the deployment and no tree takes,
@@ -602,7 +603,8 @@ func configureProber(opts Options) (*Runtime, error) {
 		streamURL: opts.StreamURL, daemonURL: opts.DaemonURL, envoyURL: opts.EnvoyURL, dispatchURL: opts.DispatchURL,
 		dispatch: opts.Dispatch, listenerBroker: opts.ListenerBroker, natsURLs: opts.NATSURLs, tools: opts.Tools, agentSecrets: opts.AgentSecrets,
 		pod: opts.Pod, issueRoles: issueRoles, roleApps: opts.RoleApps,
-		roleConfigFiles: opts.RoleConfigFiles, experimentVariants: opts.ExperimentVariants,
+		productionCheckRole: opts.ProductionCheckRole,
+		roleConfigFiles:     opts.RoleConfigFiles, experimentVariants: opts.ExperimentVariants,
 		variantFiles: runtime.VariantOverlays(opts.ExperimentVariants),
 		providerKeys: opts.ProviderKeys, providersSecrets: slices.Sorted(slices.Values(opts.ProvidersSecrets)), natsUser: opts.NATSUser,
 		sessionStore: opts.SessionStore, controllerSlackChannels: slices.Clone(opts.ControllerSlackChannels),

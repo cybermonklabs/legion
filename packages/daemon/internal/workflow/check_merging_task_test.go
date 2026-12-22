@@ -122,6 +122,60 @@ func TestTheCheckOfAPlanOfTwoTestingTasksRunsOnTheMergingTasksTester(t *testing.
 	lookStartsOn(t, rig, waitRoot, tester2)
 }
 
+func TestAProductionCheckDoesNotBorrowAnUnfinishedTasksTester(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		state record.TaskState
+		input []string
+		wrote bool
+		reuse bool
+	}{
+		{name: "another task still needs the shared key", state: record.TaskRunning},
+		{name: "all tasks finished", state: record.TaskDone, reuse: true},
+		{name: "authored work of a merged input", state: record.TaskDone, input: []string{"b"}, wrote: true},
+		{name: "authored work of an unrelated task", state: record.TaskDone, wrote: true, reuse: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newWaitRig(t, claim.RoleTester)
+			rig.seedRoot(phase.Implementing, "in_progress")
+			seedTasks(t, rig.pool, waitRoot, waitGeneration,
+				planTask{id: "a", steps: []string{"implementer", "tester:shared"}, agents: []claim.Agent{"implementer", "tester-2"},
+					needs: tc.input, state: record.TaskDone, place: record.TaskPlace{Kind: record.PlaceMerge}},
+				planTask{id: "b", steps: []string{"implementer:shared", "tester:shared"}, agents: []claim.Agent{"tester-2", "tester-2"},
+					state: tc.state, place: stepPlace(1)})
+			tester := agentClaim(t, waitRoot, "tester-2")
+			seedRunAt(t, rig.pool, waitRoot, waitGeneration, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 2}, tester,
+				record.RunEntry{Entry: 1, Task: "Test A."}, waitMergedAt.Add(-time.Hour), false)
+			if tc.wrote {
+				seedRunAt(t, rig.pool, waitRoot, waitGeneration, record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: 1}, tester,
+					record.RunEntry{Entry: 2, Task: "Implement B."}, waitMergedAt.Add(-2*time.Hour), false)
+				if _, err := rig.pool.Exec(t.Context(), `update step_starts set start_commit = $1, end_commit = $2
+					where issue = $3 and task = 'b' and kind = 'step' and place = 1`, headOne, headTwo, waitRoot); err != nil {
+					t.Fatal(err)
+				}
+				seedRunAt(t, rig.pool, waitRoot, waitGeneration, record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: 1},
+					agentClaim(t, waitRoot, "implementer-2"), record.RunEntry{Entry: 3, Task: "Continue B."}, waitMergedAt.Add(-time.Hour), false)
+			}
+			issue := rig.issue(waitRoot)
+			factTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
+				return rig.engine.openTaskCheck(ctx, tx, issue, "a", record.Merge{Repo: waitRepo, Number: waitRootNumber, SHA: waitRootMerge}, false)
+			})
+			looks := rig.lookStarts(waitRoot)
+			if len(looks) != 1 {
+				t.Fatalf("started %d checking attempts, want one", len(looks))
+			}
+			got, err := looks[0].ClaimOf("legion", waitRoot)
+			if err != nil || (got == tester) != tc.reuse {
+				t.Fatalf("the look starts on %s (%v), reuse %s = %t, want %t", got, err, tester, got == tester, tc.reuse)
+			}
+			if recorded := rig.check(waitRoot).Worker; recorded != got {
+				t.Fatalf("the stored check names %s, want the same claim as its look %s", recorded, got)
+			}
+		})
+	}
+}
+
 // The failure of the claim a check's looks run on ends the open look, and the failure of another
 // claim of the role does not. a's tester-2 runs the looks: the failure of the tester's own claim,
 // b's, leaves the look open, and tester-2's failure ends it, a failed look. The fault: the failure
@@ -188,5 +242,40 @@ func TestTheLeaveSparesTheClaimTheChecksLooksRunOn(t *testing.T) {
 				t.Fatalf("the child's close queued a %s of %s, the claim the check's looks run on", op, tester2)
 			}
 		}
+	}
+}
+
+func TestParkingAMergedChildSparesBothOpenCheckWorkers(t *testing.T) {
+	t.Parallel()
+	rig, firstWorker := twoTestingTasksUnder(t)
+	rig.mergeChild()
+	rig.read(waitChild, answerOf(waitChild, nil, passing("c-after", waitChildMerge)))
+	if first := rig.check(waitChild); !first.Open() || first.Task != "a" {
+		t.Fatalf("premise: a's production check did not open: %+v", first)
+	}
+	secondWorker := agentClaim(t, waitChild, "tester")
+	child := rig.issue(waitChild)
+	rig.now = rig.now.Add(time.Second)
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		return record.NewStore().PutProductionCheck(t.Context(), tx, record.ProductionCheck{
+			Issue: waitChild, Project: child.Project, Tree: child.Tree, Repo: waitRepo, Number: 44, MergeSHA: waitLaterMerge,
+			OpenedAt: rig.now, BoundAt: rig.now.Add(time.Hour), Role: claim.RoleTester, Task: "b",
+			Generation: child.Generation, OpenedGeneration: child.Generation,
+		})
+	})
+	factTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
+		return rig.engine.leave(ctx, tx, child, "icebox", "the person")
+	})
+	for _, row := range superviseRowsOf(t, rig.pool, waitChild, "suspend") {
+		token, err := row.ClaimOf("legion", waitChild)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if token == firstWorker || token == secondWorker {
+			t.Fatalf("parking the child suspended %s while its production check is open", token)
+		}
+	}
+	if suspends := issueSuspensions(t, rig.pool, waitChild); len(suspends) != 0 {
+		t.Fatalf("parking the child suspended its pod while two production checks are open: %+v", suspends)
 	}
 }

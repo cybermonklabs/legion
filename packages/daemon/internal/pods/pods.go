@@ -509,6 +509,21 @@ func WithClaimRoles(ctx context.Context, roles []claim.Role) context.Context {
 	return context.WithValue(ctx, claimRolesKey{}, roles)
 }
 
+type productionCheckRoleKey struct{}
+
+// WithProductionCheckRole tells the slot inventory which checker role the project enables.
+func WithProductionCheckRole(ctx context.Context, role claim.Role) context.Context {
+	if role == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, productionCheckRoleKey{}, role)
+}
+
+func ProductionCheckRole(ctx context.Context) claim.Role {
+	role, _ := ctx.Value(productionCheckRoleKey{}).(claim.Role)
+	return role
+}
+
 // ClaimNameReserved says whether name is another configured role's canonical claim identity.
 // Exact identity, not a prefix or numbered-name grammar, protects retained role-shaped names.
 func ClaimNameReserved(ctx context.Context, name claim.Agent, role claim.Role) bool {

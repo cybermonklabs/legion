@@ -117,8 +117,8 @@ type Project struct {
 	// `memory` block is an experiment too and is not in this list: ExperimentsDeclared maps the
 	// block in and answers the one list every reader below the loader asks.
 	Experiments []Experiment
-	// ProductionCheck is `production_check`, the role that works the production check a merge
-	// closing one of the project's issues opens: the tester, which a project that names no key
+	// ProductionCheck is `production_check`, the role that checks a taken merge in production:
+	// the tester, which a project that names no key
 	// gets, or the empty role, which is the file's `off` and opens no check at all. The key
 	// decides the checks opened after a load, never one already open: a check running under the
 	// role the file named when it opened keeps that role, and moving the key to off ends no

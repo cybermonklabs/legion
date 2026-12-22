@@ -83,6 +83,8 @@ type ProductionCheck struct {
 	Generation uint64
 	// Task is the task whose merge opened the check, empty when no task is recorded.
 	Task string
+	// Worker is the claim assigned when the check opens. Older rows resolve the worker from Task.
+	Worker claim.Token
 	// LookID is the secret id of the current look: only the look's own task gives it to the
 	// checking role, and the role's report of the look gives it back (workflow's startLook makes
 	// it with crypto/rand's Text). LookIDLook and LookIDOpenedAt are the look number and the check

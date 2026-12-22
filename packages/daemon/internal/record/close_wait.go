@@ -3,6 +3,7 @@ package record
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -49,6 +50,8 @@ type CloseFacts struct {
 	Generation uint64
 	// Production holds every production check of the generation.
 	Production []ProductionCheck
+	// ProductionMerges are the other actual merges of this run, beside the newest snapshot.
+	ProductionMerges []Merge
 	// ProductionOn says that the issue's project runs a production check
 	// (Config.ProductionCheckRole != "").
 	ProductionOn bool
@@ -144,6 +147,8 @@ type CloseWait struct {
 	Unread bool
 	// Production is the first reason the production term holds, or "" when it does not hold.
 	Production string
+	// ProductionMissing lists the unchecked merges when the wait includes an earlier merge.
+	ProductionMissing []Merge
 	// Defects is the id of each reported defect that holds the close.
 	Defects []string
 	// Requests is the id of each open request for new work (DefectKindRequest) that holds the
@@ -296,7 +301,8 @@ const (
 //     apart, since it is no defect of the change.
 //   - OpenChange is taken as the facts give it.
 func CloseWaitOf(f CloseFacts) CloseWait {
-	wait := CloseWait{Production: productionTerm(f), OpenChange: f.OpenChange}
+	production, missing := productionTerm(f)
+	wait := CloseWait{Production: production, ProductionMissing: missing, OpenChange: f.OpenChange}
 	if len(f.Beneath) > 0 {
 		wait.Beneath = f.Beneath
 	}
@@ -611,17 +617,12 @@ func (f CloseFacts) subjectAtHead(check dispatch.CheckBlock, merge Merge) (dispa
 	return dispatch.PassStandsSubject{}, false
 }
 
-// productionTerm requires a check of the newest merge and a recorded pass from every check of
-// the generation when production checking is on. Generation zero binds no generation, so
-// neither it nor a check of an earlier generation meets the term, even after a recorded pass.
-// Before the newest check opens the term is awaiting_change if a next change is open, opening
-// otherwise. Once it opens, an open check, a not_run and a defect each still hold the close.
-// The check of the newest merge is the one ProductionCheck.CountsFor reads, which the workflow's
-// opening of a check in verifying reads too, so the term never waits for an opening that passes
-// over it.
-func productionTerm(f CloseFacts) string {
-	if !f.ProductionOn {
-		return ""
+// A check from an earlier generation cannot satisfy a merge of the current run.
+// Keep missing earlier merges separate from the newest snapshot so an operator
+// can see the exact merge that still owes a check.
+func productionTerm(f CloseFacts) (string, []Merge) {
+	if !f.ProductionOn || !f.Merge.Merged() && len(f.ProductionMerges) == 0 {
+		return "", nil
 	}
 	var holds string
 	var newest bool
@@ -634,13 +635,22 @@ func productionTerm(f CloseFacts) string {
 			holds = ProductionCheckState(check)
 		}
 	}
-	if !newest {
-		if f.OpenChange {
-			return ProductionAwaitingChange
+	var missing []Merge
+	for _, merge := range f.ProductionMerges {
+		if !slices.ContainsFunc(f.Production, func(check ProductionCheck) bool { return check.CountsFor(f.Generation, merge) }) {
+			missing = append(missing, merge)
 		}
-		return ProductionOpening
 	}
-	return holds
+	if len(missing) != 0 && !newest && f.Merge.Merged() {
+		missing = append(missing, f.Merge)
+	}
+	if !newest || len(missing) != 0 {
+		if f.OpenChange {
+			return ProductionAwaitingChange, missing
+		}
+		return ProductionOpening, missing
+	}
+	return holds, nil
 }
 
 // ProductionCheckState is how a check holds the close, or "" once it passes.

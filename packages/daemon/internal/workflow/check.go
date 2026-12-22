@@ -55,20 +55,16 @@ func (e *Engine) checkRole() claim.Role { return e.cfg.ProductionCheckRole }
 // (record.ProductionCheck, bound at the project's ProductionCheckBound from now, carrying the role
 // that works it and the issue's generation, as Generation and as OpenedGeneration: the run the
 // check belongs to (record.CheckGeneration), which tells a later leave whether the issue ran again
-// since (ranAgain), and the task whose merge it reads (mergingTask), whose run of the role the looks
-// run on (checkWorker), since two tasks of a plan can each have run the role), the check_bound row
-// due at that bound,
+// since (ranAgain), the task whose merge it reads, and the claim assigned to its looks),
+// the check_bound row due at its bound,
 // then the look (startLook). A project whose `production_check` is off has no role to work a check
 // (checkRole), and opens nothing at all: no record, no bound row and no look, only the line saying
 // it had nothing to check.
 // wake is only how the open is logged: a lingering tree's member has its claims suspended,
 // so the look's start row is a wake of the checking role's claim, where a running tree's is a task
 // handed to that role's live session; the rows are the same, since the start resumes either.
-// merge is the merge of one pull request of the issue's set whose check this is: the snapshot the
-// move into verifying wrote (keepMergeOfRun) or another merge of the run, which the read in
-// verifying and the end of a next change hand it (openChecksInVerifying), a merge of the run a
-// leave reads (mergesOfRun, through carriedMerge), or the later merge that carries a stacked merge
-// on (openStackedChecks).
+// merge is the taken task's merge, or a merge that an issue's close read or leave
+// recovers from its records, including a later merge that carried a stacked branch.
 // Each generation keeps one check per merge: a check that stands for the merge (checkStands) is
 // passed over. Other checks of this generation stay open; earlier runs' open checks close as not
 // run and keep their rows (closeEarlierChecks). The opening is truncated to Postgres's
@@ -79,6 +75,17 @@ func (e *Engine) openCheck(ctx context.Context, tx pgx.Tx, issue record.Issue, m
 
 func (e *Engine) openTaskCheck(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, merge record.Merge, wake bool) error {
 	return e.openCheckWithSeq(ctx, tx, issue, task, merge, wake, 0, wakeMerge, merge.SHA)
+}
+
+func (e *Engine) openTakenMergeCheck(ctx context.Context, tx pgx.Tx, s TaskScope, pr record.PullRequest, wake bool) error {
+	if e.checkRole() == "" {
+		return nil
+	}
+	members, err := e.treeMembers(ctx, tx, s.issue)
+	if err != nil || len(record.OpenBeneath(s.issue, members)) != 0 {
+		return err
+	}
+	return e.openTaskCheck(ctx, tx, s.issue, s.pullRequestTask(), e.mergeOf(s.issue, pr), wake)
 }
 
 // openCheckWithSeq is openCheck for an opening a recorded result asks (reassessAfterResult): seq,
@@ -131,6 +138,12 @@ func (e *Engine) openCheckWithSeq(ctx context.Context, tx pgx.Tx, issue record.I
 		Issue: issue.Key, Project: issue.Project, Tree: issue.Tree, Repo: merge.Repo, Number: merge.Number, MergeSHA: merge.SHA,
 		OpenedAt: now, BoundAt: now.Add(e.cfg.ProductionCheckBound), Role: role, Generation: issue.Generation, OpenedGeneration: issue.Generation,
 		Task: task, RelookSeq: seq,
+	}
+	if task != "" && seq == 0 {
+		check.Worker, err = e.productionCheckWorker(ctx, tx, issue, check, checks)
+		if err != nil {
+			return err
+		}
 	}
 	if err := e.enqueueAt(ctx, tx, issue.Key, record.CheckBound{OpenedAt: check.OpenedAt}, check.BoundAt); err != nil {
 		return err
@@ -1021,9 +1034,8 @@ func (e *Engine) closeCheck(ctx context.Context, tx pgx.Tx, check *record.Produc
 }
 
 // checkClosed ends the checking role's work after the check has closed. Its close (issue_close)
-// reaches the claim the looks ran on, the one that worked the checking role's step at the check's
-// generation (lookStart, checkWorkerNamed). The role stays live if it serves a retro or another
-// open check, including between looks. Ordinary idle release frees its unused pod. A new run keeps
+// reaches the assigned claim. That claim stays live if it serves a retro or
+// another open check, including between looks. Ordinary idle release frees its unused pod. A new run keeps
 // its claims and pod. A verifying issue asks for a new read, and its close owes the
 // close-wait-no-result judgement to the first usable read made after the close
 // (closeNoResultAtRead): the newest stored read can be older than a pass recorded just before the
@@ -1058,12 +1070,28 @@ func (e *Engine) checkClosed(ctx context.Context, tx pgx.Tx, check *record.Produ
 	if err != nil {
 		return err
 	}
-	roleStillChecks := slices.ContainsFunc(openChecks, func(c record.ProductionCheck) bool { return c.Role == check.Role })
+	worker, err := checkWorker(ctx, e.store, tx, issue, *check)
+	if err != nil {
+		return err
+	}
+	stillChecks := false
+	for _, other := range openChecks {
+		if other.Role != check.Role {
+			continue
+		}
+		assigned, err := checkWorker(ctx, e.store, tx, issue, other)
+		if err != nil {
+			return err
+		}
+		if stillChecks = worker == assigned; stillChecks {
+			break
+		}
+	}
 	retro, err := e.retroHoldsCheck(ctx, tx, issue, *check)
 	if err != nil {
 		return err
 	}
-	if !retro && !roleStillChecks {
+	if !retro && !stillChecks {
 		named, err := e.checkWorkerNamed(ctx, tx, issue, *check)
 		if err != nil {
 			return err
@@ -1161,7 +1189,7 @@ func (e *Engine) retireLook(ctx context.Context, tx pgx.Tx, check record.Product
 	issue := record.Issue{Key: check.Issue, Project: check.Project}
 	var named claim.Token
 	var err error
-	if token == "" {
+	if check.Worker != "" || token == "" {
 		named, err = e.checkWorkerNamed(ctx, tx, issue, check)
 	} else {
 		var project string

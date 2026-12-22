@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -254,6 +255,192 @@ func TestTheCloseWaitsForEachCheckOfTheGeneration(t *testing.T) {
 	}
 	rig.fact(intake.CheckReport{Issue: waitRoot, Look: 1, OpenedAt: first.OpenedAt, Verdict: "pass"})
 	rig.read(waitRoot, answer)
+	rig.stands(waitRoot, phase.Done, "done")
+}
+
+func TestATakenMergeOpensItsCheckBeforeTheFirstCloseRead(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, claim.RoleTester)
+	rig.seedRoot(phase.Merging, "retro")
+	rig.mergeRoot()
+	rig.stands(waitRoot, phase.Verifying, "testing")
+	checks := checkOfEachMerge(t, rig.pool, waitRoot, "taking the merge before reading Verification",
+		record.Merge{Repo: waitRepo, Number: waitRootNumber, SHA: waitRootMerge})
+	if got := checks[0]; !got.LookOpen || got.Looks != 1 {
+		t.Fatalf("the taken merge has check %+v, want its first look open before a close read", got)
+	}
+}
+
+func TestUnfinishedChildHoldsTheChecksOfTwoTaskMerges(t *testing.T) {
+	t.Parallel()
+	rig, a, b := twoMergingTasks(t, claim.RoleTester, record.TaskPlace{Kind: record.PlaceMerge})
+	rig.seedChild("LEGION-210", phase.Implementing, "in_progress")
+	mustTake(t, "GitHub's merge of a", rig.fact(a))
+	checkOfEachMerge(t, rig.pool, waitRoot, "a merges while the child is unfinished")
+	mustTake(t, "GitHub's merge of b", rig.fact(b))
+	rig.stands(waitRoot, phase.Verifying, "testing")
+	checkOfEachMerge(t, rig.pool, waitRoot, "b merges while the child is unfinished")
+	answer := answerOf(waitRoot, nil, passing("c-after", b.MergeSHA))
+	rig.read(waitRoot, answer)
+	checkOfEachMerge(t, rig.pool, waitRoot, "the close read while the child is unfinished")
+	rig.fact(intake.DispatchIssue{Key: "LEGION-210", Status: "done", Seq: 2})
+	rig.read(waitRoot, answer)
+	checks := checkOfEachMerge(t, rig.pool, waitRoot, "the child leaves",
+		record.Merge{Repo: a.Repo, Number: a.Number, SHA: a.MergeSHA},
+		record.Merge{Repo: b.Repo, Number: b.Number, SHA: b.MergeSHA})
+	if checks[0].Task != "a" || checks[1].Task != "b" {
+		t.Fatalf("the child released checks for the wrong tasks: %+v", checks)
+	}
+}
+
+func twoMergingTasks(t *testing.T, role claim.Role, bPlace record.TaskPlace) (*waitRig, intake.PullRequestMerged, intake.PullRequestMerged) {
+	t.Helper()
+	rig := newWaitRig(t, role)
+	rig.seedRoot(phase.Merging, "retro")
+	branch := claim.IssueBranch(waitRoot)
+	steps := []string{"implementer", "tester:shared", "acceptance:owner"}
+	seedTasks(t, rig.pool, waitRoot, waitGeneration,
+		planTask{id: "input", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-3"},
+			state: record.TaskDone, place: stepPlace(1)},
+		planTask{id: "a", steps: steps, agents: []claim.Agent{"implementer", "tester", "architect"},
+			needs: []string{"input"}, state: record.TaskRunning, place: record.TaskPlace{Kind: record.PlaceMerge}},
+		planTask{id: "b", steps: steps, agents: []claim.Agent{"implementer-2", "tester", "architect"},
+			state: record.TaskRunning, place: bPlace})
+	seedTaskBranch(t, rig.pool, waitRoot, "a", branch)
+	seedTaskBranch(t, rig.pool, waitRoot, "b", branch+".b")
+	seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestOpen, Issue: waitRoot, Repo: waitRepo,
+		Number: waitChildNumber, Branch: branch + ".b", Base: "main", HeadSHA: headTwo, Failing: []string{}})
+	seedRunAt(t, rig.pool, waitRoot, waitGeneration, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 2},
+		agentClaim(t, waitRoot, "tester"), record.RunEntry{Entry: 1, Task: "Test A."}, waitMergedAt.Add(-time.Hour), false)
+	// Only the test seeds these running tasks; the release's boot path predates several merge runs.
+	rig.apply = func(id string, fact intake.Fact) intake.Result {
+		t.Helper()
+		result, err := intake.ApplyFact(t.Context(), countedFixturePool(rig.pool), "api", id, fact, rig.engine, admissionStub{})
+		if err != nil {
+			t.Fatalf("apply %s: %v", id, err)
+		}
+		return result
+	}
+	return rig,
+		intake.PullRequestMerged{Repo: waitRepo, Number: waitRootNumber, MergeSHA: waitRootMerge, HeadSHA: headOne, MergedAt: waitMergedAt},
+		intake.PullRequestMerged{Repo: waitRepo, Number: waitChildNumber, MergeSHA: waitLaterMerge, HeadSHA: headTwo, MergedAt: waitMergedAt.Add(time.Second)}
+}
+
+func TestEachMergeOfTheTasksThatMergeHasItsOwnProductionCheck(t *testing.T) {
+	t.Parallel()
+	rig, a, _ := twoMergingTasks(t, claim.RoleTester, stepPlace(1))
+	mustTake(t, "GitHub's merge of a", rig.fact(a))
+	stillOpen(t, rig.pool, waitRoot, phase.Implementing, "a's early merge")
+	want := record.Merge{Repo: a.Repo, Number: a.Number, SHA: a.MergeSHA}
+	first := checkOfEachMerge(t, rig.pool, waitRoot, "a's merge while b implements", want)[0]
+	if first.Task != "a" || first.Generation != waitGeneration || !first.LookOpen || first.LookID == "" {
+		t.Fatalf("check after a merges = %+v, want a's first active look in this run", first)
+	}
+	starts := superviseRowsOf(t, rig.pool, waitRoot, "start")
+	if !slices.ContainsFunc(starts, func(start record.SuperviseRequest) bool {
+		return start.CheckLook == 1 && start.CheckOpenedAt.Equal(first.OpenedAt) && start.LookID == first.LookID &&
+			start.Claim != "" && start.Claim != agentClaim(t, waitRoot, "tester")
+	}) {
+		t.Fatalf("no first look on a separate tester claim; b still needs the tester shared with a")
+	}
+	_ = rig.fact(a)
+	if replay := checkOfEachMerge(t, rig.pool, waitRoot, "redelivery of a's merge", want)[0]; !reflect.DeepEqual(first, replay) {
+		t.Fatalf("replay changed a's existing check: got %+v, want %+v", replay, first)
+	}
+}
+
+func TestClosingAfterTwoTaskMergesWaitsForTheEarlierCheckToo(t *testing.T) {
+	t.Parallel()
+	rig, a, b := twoMergingTasks(t, claim.RoleTester, record.TaskPlace{Kind: record.PlaceMerge})
+	mustTake(t, "GitHub's merge of a", rig.fact(a))
+	mustTake(t, "GitHub's merge of b", rig.fact(b))
+	rig.stands(waitRoot, phase.Verifying, "testing")
+	checks := checkOfEachMerge(t, rig.pool, waitRoot, "both task merges, before the close read",
+		record.Merge{Repo: a.Repo, Number: a.Number, SHA: a.MergeSHA},
+		record.Merge{Repo: b.Repo, Number: b.Number, SHA: b.MergeSHA})
+	first, second := checks[0], checks[1]
+	if first.Task != "a" || second.Task != "b" || !first.LookOpen || !second.LookOpen || first.LookID == second.LookID {
+		t.Fatalf("checks after both merges = %+v, want each task and a distinct active look", checks)
+	}
+	// A timeout of the earlier look must not retire the later look or its task.
+	rig.fact(intake.CheckLookEnded{Issue: waitRoot, OpenedAt: first.OpenedAt, Look: first.Looks, Cause: wakeNamed})
+	if got := readNamedCheck(t, rig, second); !reflect.DeepEqual(got, second) {
+		t.Fatalf("timing out a's look changed b's check: got %+v, want %+v", got, second)
+	}
+	mustTake(t, "b's production pass", rig.fact(intake.CheckReport{Issue: waitRoot, Look: second.Looks, OpenedAt: second.OpenedAt, Verdict: "pass"}))
+	answer := answerOf(waitRoot, nil, passing("c-after", b.MergeSHA))
+	rig.read(waitRoot, answer)
+	rig.stands(waitRoot, phase.Verifying, "testing")
+	if holds := rig.stored(waitRoot).ProductionChecks; len(holds) != 1 || holds[0].MergeSHA != a.MergeSHA {
+		t.Fatalf("after b's pass the close waits for %+v, want only a's check", holds)
+	}
+	mustTake(t, "a's production pass", rig.fact(intake.CheckReport{Issue: waitRoot, Look: first.Looks, OpenedAt: first.OpenedAt, Verdict: "pass"}))
+	rig.read(waitRoot, answer)
+	rig.stands(waitRoot, phase.Done, "done")
+}
+
+func TestClosingOnChecksUsesTheRecordedVerifyingTask(t *testing.T) {
+	t.Parallel()
+	rig, a, b := twoMergingTasks(t, claim.RoleTester, record.TaskPlace{Kind: record.PlaceMerge})
+	ctx := t.Context()
+	branch := claim.IssueBranch(waitRoot)
+	for i, merge := range []intake.PullRequestMerged{a, b} {
+		branchOf := branch
+		if i == 1 {
+			branchOf += ".b"
+		}
+		seedPR(t, rig.pool, record.PullRequest{Issue: waitRoot, Repo: merge.Repo, Number: merge.Number, Branch: branchOf,
+			Base: "main", State: record.PullRequestMerged, HeadSHA: merge.HeadSHA, MergeSHA: merge.MergeSHA, MergedAt: merge.MergedAt,
+			MergedAsOwn: true, Failing: []string{}})
+	}
+	// Seed taken merges here so no earlier merge router can hide a failure in the close.
+	if _, err := rig.pool.Exec(ctx, `update plan_tasks set state = 'done', verifying_over = (task = 'b')
+		where issue = $1 and generation = $2`, waitRoot, int64(waitGeneration)); err != nil {
+		t.Fatal(err)
+	}
+	issue := rig.issue(waitRoot)
+	issue.OwnState, issue.Phase, issue.Status = record.IssueVerifying, phase.Verifying, "testing"
+	issue.Merge = record.Merge{Repo: b.Repo, Number: b.Number, SHA: b.MergeSHA, Head: b.HeadSHA, MergedAt: b.MergedAt, Base: "main"}
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		if err := record.NewStore().PutStanding(ctx, tx, issue, record.PhaseCopy{Phase: phase.Verifying}); err != nil {
+			return err
+		}
+		if _, err := record.NewStore().PutMergeSnapshot(ctx, tx, issue.Key, issue.Merge); err != nil {
+			return err
+		}
+		_, err := record.NewStore().PutCheckRead(ctx, tx, record.CheckRead{Issue: waitRoot, Generation: waitGeneration,
+			ReadAt: rig.now, RecordedAt: rig.now, Answer: []byte(`{"results":{"issue":"LEGION-208"}}`)})
+		return err
+	})
+	passed := func(merge intake.PullRequestMerged) {
+		t.Helper()
+		rig.now = rig.now.Add(time.Second)
+		seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+			return record.NewStore().PutProductionCheck(ctx, tx, record.ProductionCheck{
+				Issue: waitRoot, Project: issue.Project, Tree: issue.Tree, Repo: merge.Repo, Number: merge.Number, MergeSHA: merge.MergeSHA,
+				OpenedAt: rig.now, BoundAt: rig.now.Add(time.Hour), ClosedAt: &rig.now, Outcome: record.CheckRecorded, Role: claim.RoleTester,
+				Generation: issue.Generation, OpenedGeneration: issue.Generation,
+			})
+		})
+	}
+	judge := func() {
+		t.Helper()
+		factTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
+			current, err := rig.engine.store.Issue(ctx, tx, waitRoot)
+			if err != nil || current == nil {
+				return fmt.Errorf("read %s before closing on checks: issue=%v err=%v", waitRoot, current, err)
+			}
+			return rig.engine.judgeClose(ctx, tx, *current)
+		})
+	}
+	passed(b)
+	judge()
+	rig.stands(waitRoot, phase.Verifying, "testing")
+	if holds := rig.stored(waitRoot).ProductionHolds(); len(holds) != 1 || holds[0].MergeSHA != a.MergeSHA || holds[0].State != record.ProductionOpening {
+		t.Fatalf("the close's missing-check wait = %+v, want an opening for a's merge only", holds)
+	}
+	passed(a)
+	judge()
 	rig.stands(waitRoot, phase.Done, "done")
 }
 

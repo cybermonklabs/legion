@@ -415,22 +415,36 @@ func (s *Store) PlanAgents(ctx context.Context, project, issue string) (map[clai
 			join issues i on i.key = s.issue and i.generation = s.generation
 			where i.key = $2 and lower(i.project) = $1), `+
 			pods.AgentRolesCTE("role_steps"))+
-			(` select role, agent from agent_roles
+			(` select role, agent, '' as check_worker from agent_roles
 			union
-			select s.role, s.role from role_steps s
+			select s.role, s.role, '' from role_steps s
 			join plan_roles r on r.issue = s.issue and r.generation = s.generation and r.role = s.role `+
 				pods.AgentRoleJoinSQL("s")+
-				` where s.agent_key <> 'owner' and (s.agent = '' or `+pods.OfAnotherRoleSQL("s")+`)`),
+				` where s.agent_key <> 'owner' and (s.agent = '' or `+pods.OfAnotherRoleSQL("s")+`)
+			union all
+			select check_row.role, '', check_row.worker from production_checks check_row
+			join issues i on i.key = check_row.issue
+			where i.key = $2 and lower(i.project) = $1 and check_row.closed_at is null and check_row.worker <> ''`),
 			project, issue)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", what, err)
 		}
 		defer rows.Close()
 		agents := map[claim.Agent]claim.Role{}
+		var checkAgents map[claim.Agent]claim.Role
 		for rows.Next() {
-			var role, stored string
-			if err := rows.Scan(&role, &stored); err != nil {
+			var role, stored, worker string
+			if err := rows.Scan(&role, &stored, &worker); err != nil {
 				return nil, fmt.Errorf("%s: %w", what, err)
+			}
+			if worker != "" {
+				if _, name, ok := claim.Token(worker).Cut(); ok {
+					if checkAgents == nil {
+						checkAgents = make(map[claim.Agent]claim.Role)
+					}
+					checkAgents[name] = claim.Role(role)
+				}
+				continue
 			}
 			name := claim.Agent(stored)
 			// Reserved names use their step's canonical slot instead (record.PlaceAgents).
@@ -441,6 +455,33 @@ func (s *Store) PlanAgents(ctx context.Context, project, issue string) (map[clai
 		}
 		if err := rows.Err(); err != nil {
 			return nil, fmt.Errorf("%s: %w", what, err)
+		}
+		rows.Close()
+		if role := pods.ProductionCheckRole(ctx); role != "" {
+			var generation uint64
+			var count int
+			err = tx.QueryRow(ctx, `select i.generation, count(t.task) from issues i
+				left join plan_tasks t on t.issue = i.key and t.generation = i.generation
+				where i.key = $2 and lower(i.project) = $1 group by i.generation`, project, issue).Scan(&generation, &count)
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return nil, fmt.Errorf("%s: %w", what, err)
+			}
+			// Size the reserve before any of several tasks merges, so a checker need
+			// not wait for pod replacement while another task is implementing there.
+			if count > 1 {
+				for slot := 1; count > 0; slot++ {
+					name := claim.CheckAgentName(generation, slot)
+					if _, used := agents[name]; !used && !pods.ClaimNameReserved(ctx, name, role) {
+						agents[name] = role
+						count--
+					}
+				}
+			}
+		}
+		for name, role := range checkAgents {
+			if _, planned := agents[name]; !planned {
+				agents[name] = role
+			}
 		}
 		return agents, nil
 	})

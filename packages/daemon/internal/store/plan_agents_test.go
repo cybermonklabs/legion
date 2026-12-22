@@ -91,6 +91,57 @@ func TestThePlanAgentsAreTheAgentsOfThePlanInForce(t *testing.T) {
 	}
 }
 
+func TestProductionCheckSlotsAreProvisionedBeforeAnyCheckOpens(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx := t.Context()
+	records := record.NewStore()
+	const key = "LEGION-208"
+	if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		issue := record.Issue{Key: key, Tree: key, Project: "LEGION", Title: key, Generation: 1, Status: "in_progress", Rank: "A",
+			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
+		if err := recordtest.WriteIssue(ctx, tx, records, issue); err != nil {
+			return err
+		}
+		owner, err := claim.NewToken("legion", key, claim.RoleArchitect)
+		if err != nil {
+			return err
+		}
+		v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner, GivenBy: owner, GivenAt: time.Now()}
+		return records.PutPlan(ctx, tx, v, []record.PlanTask{
+			{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Make A.", State: record.TaskWaiting},
+			{Issue: key, Generation: 1, Task: "b", PlanVersion: 1, BlockText: "Make B.", State: record.TaskWaiting},
+		}, nil)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	enabled := pods.WithProductionCheckRole(ctx, claim.RoleTester)
+	want := map[claim.Agent]claim.Role{"chk-1-1": claim.RoleTester, "chk-1-2": claim.RoleTester}
+	if got, err := st.PlanAgents(enabled, "legion", key); err != nil || !maps.Equal(got, want) {
+		t.Fatalf("checker slots before a merge = %v (%v), want %v", got, err, want)
+	}
+	if got, err := st.PlanAgents(ctx, "legion", key); err != nil || len(got) != 0 {
+		t.Fatalf("checker slots while production checks are off = %v (%v), want none", got, err)
+	}
+	if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		opened := time.Now()
+		worker, err := claim.AgentToken("legion", key, "chk-1-1")
+		if err != nil {
+			return err
+		}
+		return records.PutProductionCheck(ctx, tx, record.ProductionCheck{
+			Issue: key, Tree: key, Project: "LEGION", Repo: "acme/widgets", Number: 3, MergeSHA: "merged",
+			OpenedAt: opened, BoundAt: opened.Add(time.Hour), Role: claim.RoleTester, Worker: worker, Generation: 1,
+		})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	want = map[claim.Agent]claim.Role{"chk-1-1": claim.RoleTester}
+	if got, err := st.PlanAgents(ctx, "legion", key); err != nil || !maps.Equal(got, want) {
+		t.Fatalf("checker slots after disabling new checks = %v (%v), want the still-open check's slot %v", got, err, want)
+	}
+}
+
 // A plan edit before claim creation changes the role its first start will use. Once the claim
 // exists, its recorded role survives removal of that first place. Slots and starts must agree.
 // Controls: always reading the current plan fails the claim-created case; always using run

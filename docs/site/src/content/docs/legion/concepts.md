@@ -942,12 +942,12 @@ for.
 
 ## The close
 
-After its merge, the issue stands in `verifying`, with the Dispatch status `testing`.
+After all of its tasks finish or are cancelled, a merged issue stands in `verifying`, with the Dispatch status `testing`.
 It holds no admission slot, no worker starts for the phase, and the move suspends no role.
 It stays there until all of these hold:
 
 - each check of its Verification document passes at a basis that counts for the recorded merge;
-- its [production check](#the-production-check) of that merge passes, where the project runs one;
+- every required [production check](#the-production-check) of its actual merges passes;
 - no issue beneath it is in the workflow, and no open child beneath it;
 - no defect waits, and no next change is open.
 
@@ -1222,17 +1222,15 @@ runs its tree again as a new generation, from its architect.
 
 ## The production check
 
-Where your project asks for it, the close also waits for a production check:
+Where your project asks for it, the close waits for a production check of each merge:
 `projects.<KEY>.production_check` in `legion.yaml` takes `off` or `tester` and is `tester` by
 default.
-The check opens at the first read of the issue's checks after its merge that counts, where no issue
-beneath it is in the workflow.
-A read counts only when each check's basis counts for the recorded merge under [the close rules](#the-close).
-It opens at no read where a check fails or a defect waits.
+Legion opens the check when it takes the task's merge. Other tasks keep working while the check runs.
+An unfinished issue beneath it holds the check until that issue leaves the workflow.
 A next change opens its own production check when it merges, or when it ends
 [without a pull request](#a-next-change-without-a-pull-request) at the retained merge.
-The tester is handed it in its own session or, where the issue's plan had no tester step, a fresh
-one.
+Legion reuses the task's tester unless that agent wrote part of the change or an unfinished task needs it.
+If the task has no eligible tester, Legion starts a fresh one.
 A project that sets `off` opens no check, and its close waits for none.
 In such a project no role runs a check after the merge: at the merge, the owning architect is told
 each such check, and that it must have an eligible agent run it.

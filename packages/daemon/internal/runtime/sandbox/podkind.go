@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -253,7 +254,7 @@ func (r *Runtime) issueSlots(ctx context.Context, l *launch) {
 	}
 	reading, cancel := call(ctx)
 	defer cancel()
-	agents, err := r.store.PlanAgents(reading, r.project, l.spec.Issue)
+	agents, err := r.issueAgents(reading, l.spec.Issue)
 	var slots []claim.Agent
 	if err == nil {
 		slots, err = r.agentSlots(reading, l.spec.Issue, l.roles, agents)
@@ -279,6 +280,11 @@ func (r *Runtime) issueSlots(ctx context.Context, l *launch) {
 			l.roles = append(l.roles, launcherOf(own))
 		}
 	}
+}
+
+func (r *Runtime) issueAgents(ctx context.Context, issue string) (map[claim.Agent]claim.Role, error) {
+	ctx = pods.WithClaimRoles(ctx, r.issueRoles)
+	return r.store.PlanAgents(pods.WithProductionCheckRole(ctx, r.productionCheckRole), r.project, issue)
 }
 
 // agentSlots are the plan agents beyond roles whose own role names an App on issue, in name order.
