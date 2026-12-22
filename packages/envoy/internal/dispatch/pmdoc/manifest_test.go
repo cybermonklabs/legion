@@ -758,7 +758,7 @@ func TestThisBuildCreatesTheTaskMerges(t *testing.T) {
 
 // This build creates the decision and reading blocks, every attribute of decision and an ask's
 // shaped, each read from version 12 and created from version 15, the release of the typed-node
-// pass that writes their nodes. It also creates the five elements that version 19, this build's,
+// pass that writes their nodes. It also creates the five elements that version 19
 // writes after the releases before it read them and staged them: the plan_role block, read from
 // version 13, check's ci_repo, read from version 14, plan_task's size, read from version 16,
 // plan_task's issue, read from version 17, and check's branches, read from version 18, each
@@ -839,7 +839,7 @@ const (
 )
 
 // Version 14 reads check.ci_repo without creating it, and versions 15 to 18 do the same; only
-// version 19, this build's, creates it (TestThisBuildCreatesTheDecisionGroupAndTheFiveElementsOf19):
+// version 19 creates it (TestThisBuildCreatesTheDecisionGroupAndTheFiveElementsOf19):
 // version 14 reads a stored check that names a repository and edits a document that holds one, and
 // refuses a write that puts ci_repo into a document that holds none, saying it cannot write it yet.
 // Version 13 reads and writes a check, but it cannot read or write one that holds ci_repo.
