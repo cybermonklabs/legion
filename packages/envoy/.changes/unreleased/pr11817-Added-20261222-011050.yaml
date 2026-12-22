@@ -4,4 +4,4 @@ body: |-
   A takeover retains the issue's resolved repository when it moves under a parent with a different repository.
 time: 2026-12-22T01:10:50Z
 custom:
-  Issue: INFRA-3570
+  Issue: pr11817
