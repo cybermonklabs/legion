@@ -8,8 +8,10 @@
  *  run in the verified OIDC two-process profile with `DISPATCH_E2E_GITHUB_EVENTS=1`
  *  (`verifiedGithubSpecs`, e2e/configurations.ts), whose stack runs the real listener with the CI
  *  copies on (e2e/run-github-listener.sh) on the bus both Dispatch processes read, and they post
- *  each head's CI to it as GitHub delivers it (e2e/github-events.ts). A run without that profile
- *  fails each row at `waitForListener`, naming the profile. */
+ *  each head's CI to it as GitHub delivers it (e2e/github-events.ts), after recording an activation
+ *  of Dispatch's CI lane long before that CI (activateCILane): the record reads no head whole
+ *  before an activation, nor a fact GitHub made before one. A run without that profile fails each
+ *  row at `waitForListener`, naming the profile. */
 import {
   createIssue,
   createIssueArtifact,
@@ -17,7 +19,7 @@ import {
   putProjectDefaultRepository,
 } from "./api";
 import { fakeGithubCheckRunReads, seedFakeGithub } from "./fake-github-helpers";
-import { postDelivery, waitForCIApplied, waitForListener } from "./github-events";
+import { activateCILane, postDelivery, waitForCIApplied, waitForListener } from "./github-events";
 import { sql } from "./psql";
 import { expect, test } from "./test";
 import { asUser } from "./users";
@@ -40,6 +42,12 @@ const ciRun = "go-checks";
  *  workflow run: here the one attempt of the pull_request run of `.github/workflows/ci.yaml`. */
 const actionsApp = { id: 15368, slug: "github-actions" };
 
+/** When GitHub created check suite 41: when its workflow run's one attempt started, before the
+ *  suite's run started. Each check_run and check_suite delivery carries it, as GitHub's do; it is
+ *  the GitHub time Dispatch's CI record reads the run and the suite as made at, long after the
+ *  lane's activation (activateCILane). */
+const suiteCreatedAt = "2026-11-12T09:00:00Z";
+
 /** Delivers the one check run `run` of `ciRun` at `head`, the head of pull request 7, to the real
  *  listener as GitHub delivers a whole head, and returns once Dispatch's CI record holds every
  *  delivery (waitForCIApplied): the run's completed check_run, in check suite 41; the suite's
@@ -47,7 +55,7 @@ const actionsApp = { id: 15368, slug: "github-actions" };
  *  completed; and the suite's completed check_suite, which counts the one run. Without the
  *  workflow_run or the check_suite the record holds a gap at the head, and the check reads unread
  *  for read_failed. Each row starts from an emptied database (e2e/reset.ts empties the record's
- *  tables), so the ids are the row's own. */
+ *  tables and the lane's controls), so the ids are the row's own. */
 async function feedHead(run: { conclusion: string; output: { title: string; summary: string } }) {
   const [owner = "", name = ""] = repository.split("/");
   const fields = {
@@ -66,7 +74,12 @@ async function feedHead(run: { conclusion: string; output: { title: string; summ
         action: "completed",
         check_run: {
           app: actionsApp,
-          check_suite: { head_branch: "legion/pr-7", head_sha: head, id: 41 },
+          check_suite: {
+            created_at: suiteCreatedAt,
+            head_branch: "legion/pr-7",
+            head_sha: head,
+            id: 41,
+          },
           completed_at: "2026-11-12T10:00:00Z",
           conclusion: run.conclusion,
           head_sha: head,
@@ -99,7 +112,7 @@ async function feedHead(run: { conclusion: string; output: { title: string; summ
           pull_requests: [],
           repository: fields.repository,
           run_attempt: 1,
-          run_started_at: "2026-11-12T09:00:00Z",
+          run_started_at: suiteCreatedAt,
           status: "completed",
         },
         ...fields,
@@ -112,6 +125,7 @@ async function feedHead(run: { conclusion: string; output: { title: string; summ
         check_suite: {
           app: actionsApp,
           conclusion: run.conclusion,
+          created_at: suiteCreatedAt,
           head_branch: "legion/pr-7",
           head_sha: head,
           id: 41,
@@ -137,11 +151,12 @@ async function feedHead(run: { conclusion: string; output: { title: string; summ
 }
 
 /** Seeds an issue whose Verification document holds one check CI proves, `c-ci`, which names
- *  `ciRun`; the issue's open pull request 7 at `head`; and the one check run `run` there, fed to
- *  Dispatch's CI record through the listener (feedHead). No `pull_request` delivery reaches the
- *  server and the results read only reads the heads Dispatch holds, so the head is staged as the
- *  `pull_request` envelope would have stored it: one `pull_request_heads` row, attributed to the
- *  issue by its title. The fake GitHub holds the pull request and serves no check runs. */
+ *  `ciRun`; the issue's open pull request 7 at `head`; an activation of Dispatch's CI lane long
+ *  before the run (activateCILane); and the one check run `run` there, fed to Dispatch's CI record
+ *  through the listener (feedHead). No `pull_request` delivery reaches the server and the results
+ *  read only reads the heads Dispatch holds, so the head is staged as the `pull_request` envelope
+ *  would have stored it: one `pull_request_heads` row, attributed to the issue by its title. The
+ *  fake GitHub holds the pull request and serves no check runs. */
 async function seedCICheck(
   title: string,
   run: { conclusion: string; output: { title: string; summary: string } }
@@ -172,13 +187,14 @@ Every check of the document is listed.
     `INSERT INTO pull_request_heads (repo, number, head_sha, state, issue_key, attribution_source, title, checked_at)
      VALUES ('${repository}', 7, '${head}', 'open', '${issue.key}', 'title_body', '${issue.key} the tab', now())`
   );
+  await activateCILane();
   await feedHead(run);
   return issue;
 }
 
 // SLOW(>=2s): a project, its default repository, a Verification document, a staged pull request
-// head, a seeded fake GitHub and three signed deliveries the CI intake applies, before one load of
-// the tab, whose results read takes the run from Dispatch's CI record.
+// head, a seeded fake GitHub, the CI lane's activation and three signed deliveries the CI intake
+// applies, before one load of the tab, whose results read takes the run from Dispatch's CI record.
 test("a check with ci_check shows the pass its CI run concluded at the issue's open head", async ({
   browser,
 }) => {
