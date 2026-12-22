@@ -304,6 +304,62 @@ func TestIssueRowReturnsWorkflowFields(t *testing.T) {
 	}
 }
 
+func TestBlockerEvidenceRequiresGenerationObserved(t *testing.T) {
+	t.Parallel()
+	const clearTime = "2026-01-02T01:20:03.123456Z"
+	for _, tc := range []struct {
+		name   string
+		value  any
+		valid  bool
+		clear  any
+		wantAt time.Time
+	}{
+		{name: "missing"},
+		{name: "null"},
+		{name: "false", value: false, valid: true},
+		{name: "cleared", value: false, valid: true, clear: clearTime, wantAt: time.Date(2026, 1, 2, 1, 20, 3, 123456000, time.UTC)},
+		{name: "true", value: true, valid: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const key = "LEGION-8"
+			evidence := map[string]any{
+				"created_at": "2026-01-02T00:00:00Z", "reopened_at": []any{},
+				"generations": []any{}, "plans": []any{}, "merges": []any{},
+				"pull_requests": []any{}, "dependents": []any{},
+			}
+			if tc.name != "missing" {
+				evidence["generation_observed"] = tc.value
+			}
+			if tc.name != "false" {
+				evidence["generation_cleared_at"] = tc.clear
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assertBearer(t, r)
+				if r.Method != http.MethodGet || r.URL.Path != "/api/v2/issues/"+key || r.URL.RawQuery != "exclude=artifacts&include=blocker_evidence" {
+					t.Errorf("unexpected blocker evidence request: %s %s", r.Method, r.URL)
+				}
+				writeJSON(t, w, map[string]any{
+					"key": key, "project": "LEGION", "status": "in_progress", "last_seq": 47,
+					"external_links": []any{}, "blocker_evidence": evidence,
+				})
+			}))
+			defer server.Close()
+
+			got, err := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).BlockerEvidence(t.Context(), key)
+			if !tc.valid {
+				if err == nil || !strings.Contains(err.Error(), "incomplete blocker evidence") {
+					t.Fatalf("read blocker evidence with %s generation_observed: got %v, want incomplete evidence", tc.name, err)
+				}
+			} else if err != nil || got.GenerationObserved != tc.value {
+				t.Fatalf("read blocker evidence = %v, %v; want generation_observed = %v", got, err, tc.value)
+			}
+			if tc.valid && !got.GenerationClearedAt.Equal(tc.wantAt) {
+				t.Errorf("generation_cleared_at = %s, want %s", got.GenerationClearedAt, tc.wantAt)
+			}
+		})
+	}
+}
+
 // madeRead is one request a stand-in Dispatch was sent: its method, its path and its raw query.
 type madeRead struct {
 	method, path, query string

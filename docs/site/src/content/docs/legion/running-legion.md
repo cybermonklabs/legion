@@ -470,10 +470,14 @@ accepts non-idle resets within five minutes of its first reset, so its stored ex
 beyond that bound. An accepted answer's own reset schedules its last-minute reading. Other
 non-idle resets on the reading's own answers produce a separate `github_rate_conflict` diagnostic.
 It carries `counter`, the raw `core_used`, `core_limit` and `core_reset` (or the `graphql_` fields),
-and the reading's `program`, `process`, `process_started_at`, `app_id`, `owner` and `installation_id`. The reason is
-in `conflict`, not an `error` field. Include those raw used counts in an owner's hourly peak,
-even when the normal reading keeps lower held counters without an error. A new window starts
-only after the stored reset passes.
+and the reading's `program`, `process`, `process_started_at`, `app_id`, `owner` and `installation_id`.
+The reason is in `conflict`, not an `error` field. Include those raw used counts in the owner's
+hourly peak, even when the normal reading keeps a lower count. Keep installations and resets
+separate, and do not add readings across processes.
+A paid core reply with a later reset also supplies the core tuple on the regular
+`github_rate_reading` line. That line omits `core_own`, because those calls belong to
+another window. The conflict does not move the own-call ledger or its schedule. A new window
+starts only after the stored reset passes.
 The own counts include idle answers in the live window but exclude conflicting non-idle answers.
 They count calls, not quota: GraphQL queries can spend several points, and GitHub can charge
 nothing for a REST call, so subtracting own counts measures nobody's use. The reading mints a
@@ -520,6 +524,35 @@ pass lists every App before it reads any installation, then reads the installati
 in a counter's last minute first, the soonest reset first, then the rest.
 When the reading starts, the daemon names the Apps it can list and the interval.
 The daemon also says when it skips an App on `token_command` because no App operations endpoint is configured for it and neither role holds its key.
+
+**Scrape the daemon's live GitHub quota.**
+Set `LEGION_GITHUB_QUOTA_METRICS_LISTEN_ADDR` to a TCP `host:port` in the environment of
+`legion start`. An unset or empty value opens no quota port. The daemon refuses to start if it
+cannot bind the address or if it runs without its own workflow GitHub counting transport.
+The daemon reserves the port before booting the workflow and releases it if startup fails.
+Scrape `GET /metrics` on that separate listener. It serves quota metrics only, without
+authentication, so use an address reachable only from the scraper. Do not expose it through
+the daemon API, the worker stream, or a public service.
+
+The `github_api_rate_limit_*` metrics come from real upstream replies to the daemon's existing
+GitHub traffic, including boot requests. Each reported reset keeps its highest observed
+utilization with the used, limit, and remaining values from the same reply. An absent series
+means no measurement for that installation and resource, not zero use or zero refusals.
+Scraping sends no GitHub requests and does not change the periodic reading above. It does not
+measure the short-lived `legion gh` child or a separate proxy's upstream calls.
+
+The daemon and Dispatch count a refusal from rate-limit evidence in a GitHub
+reply, not from the pacing decision that controls when to retry. A permission
+denial that only mentions rate limits does not count. If the body cannot be
+inspected, `github_quota_inspection_gap` records the response time, status,
+resource and known installation. Independently valid headers still count.
+
+When `legion gh` can open the worker's log pipe, it logs usable direct GitHub
+budgets as `legion_gh_quota_response` and confirmed refusals as `github_quota_refusal`.
+No log pipe means no receipt, not no traffic. A `legion_gh_quota_gap` with
+`uninspected` retains the response time, status, resource and known installation
+without claiming a refusal. An `unwritten` gap counts receipts lost before logging;
+it does not identify which replies were lost. The relay does not count cache replays.
 
 **Native GitHub costs.**
 The daemon's owned GitHub clients also emit `github-native-cost-receipt/v1` records through the
@@ -1894,9 +1927,10 @@ A role whose plan block or repository file names a `model` uses that model inste
 
 ## Check and start the daemon
 
-Validate the file first. `legion config check` makes every refusal boot would make from the
-configuration, the environment (but `LEGION_ALERT_TOPIC`, [Alerts](#alerts)) and the files it
-names, without starting anything, running a key command or writing a file:
+Validate the file first. `legion config check` checks the configuration, environment and files
+without starting anything, running a key command or writing a file. It does not check the
+boot-only alert or quota settings (`LEGION_ALERT_TOPIC` and `LEGION_GITHUB_QUOTA_METRICS_LISTEN_ADDR`).
+Daemon startup checks those settings and binds the quota port when enabled.
 
 ```sh
 legion config check --config legion.yaml

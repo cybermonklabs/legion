@@ -406,7 +406,7 @@ func TestTheBootStartsTheRetroBesideTheHeldLookOfAClaimTheProjectReleaseStoppedT
 		return record.NewStore().Enqueue(t.Context(), tx, row)
 	})
 	if look := (supervise.CheckLook{Look: held.CheckLook, OpenedAt: held.CheckOpenedAt}); !record.LookHolds(issueRecord(t, r.pool, "LEGION-209"),
-		productionCheck(t, r.pool, "LEGION-209"), look, held.LookID) {
+		productionCheck(t, r.pool, "LEGION-209"), held.Role, look, held.LookID) {
 		t.Fatalf("the held start of the look %+v does not hold against the closed issue's check, want one the outbox's fence lets run", held)
 	}
 	seedRunClaim(t, r.pool, "LEGION-209", claim.RoleImplementer, 3, "suspended", "project_release", "ses-implementer")

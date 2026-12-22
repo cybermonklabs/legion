@@ -805,7 +805,6 @@ describe("owner_cases_publish_notice", () => {
   const TOPIC = "notifications.role.legion-infra-infra-5535-architect";
   const MESSAGE = "catch-up on INFRA-5535";
   const KEY = "legion-outbox:4";
-  /** The rig's Envoy token, random as every fixture secret is (fixture-secrets.test.ts). */
   const ENVOY_TOKEN = fixtureSecret("envoy");
 
   /** owner_cases_publish_notice with curl stubbed to answer `misses` publishes 404 (no live holder
