@@ -491,13 +491,16 @@ func (st *stepping) enterReady(t Task, step LineStep, claim string, movedBack bo
 		}
 	}
 	st.mootOwed(func(o Owed) bool { return !o.Auxiliary && o.Task == t.ID && o.Place == t.At && o.Role == step.Role }, core.EntrySuperseded)
-	if entering && step.Phase == Merging && takesMergeAtMove(st.s, t) {
-		st.takeMerge(t, step, claim, ended)
+	if step.Phase == Merging && takesMergeAtMove(st.s, t) {
+		st.takeMerge(t, step, claim, ended, entering)
 		return
 	}
-	if entering && step.Phase == Merging && t.PullState == PullRequestMerged && t.PullMergedIntoIssueBase {
-		_, retro := st.enterMerge(&t, false)
-		st.keepEntryRetro(t, retro)
+	if step.Phase == Merging && t.PullState == PullRequestMerged && t.PullMergedIntoIssueBase {
+		var retro RetroBesideMerge
+		if entering {
+			_, retro = st.enterMerge(&t, false)
+			st.keepEntryRetro(t, retro)
+		}
 		st.tellEnded(ended)
 		st.openEntryRetro(retro)
 		return
@@ -633,10 +636,15 @@ func takesMergeAtMove(s State, t Task) bool {
 // after the owner is told of the step the move ended. t's running agent is forgotten: no merger
 // starts, and the record reads the occupant of a task at its merge from no step. t stands done at
 // its merge, and the issue goes on with its other tasks; the take that leaves no other task
-// unfinished (lastToFinish) stands t in verifying, the issue's final phase.
-func (st *stepping) takeMerge(t Task, step LineStep, claim string, ended Notice) {
+// unfinished (lastToFinish) stands t in verifying, the issue's final phase. Only the take at t's
+// entry into its merge (entering) consumes its sign-off and opens its retro beside the merge
+// (enterMerge); the take at a hand-off follows the entry that already selected them.
+func (st *stepping) takeMerge(t Task, step LineStep, claim string, ended Notice, entering bool) {
 	st.forgetRunningAgent(t.ID)
-	_, retro := st.enterMerge(&t, false)
+	var retro RetroBesideMerge
+	if entering {
+		_, retro = st.enterMerge(&t, false)
+	}
 	st.s.MergerOwed = slices.DeleteFunc(slices.Clone(st.s.MergerOwed), func(d MergerDebt) bool { return d.Task == t.ID })
 	if len(st.s.MergerOwed) == 0 {
 		st.s.MergerOwed = nil
