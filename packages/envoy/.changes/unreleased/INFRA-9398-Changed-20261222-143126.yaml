@@ -4,7 +4,7 @@ body: |-
   repository, kind and the time Envoy received each delivery, so a read of one kind of delivery over
   a window, such as the pull requests closed since a day, reads that window's granules rather than
   the whole table, through `events.github_deliveries_public` too. Migration
-  `20261222142340_github_deliveries_by_kind_time`, which Dispatch applies at boot with the store's
+  `20261222150031_github_deliveries_by_kind_time`, which Dispatch applies at boot with the store's
   other migrations, sets the table's `deduplicate_merge_projection_mode` to `rebuild` (a
   ReplacingMergeTree refuses a projection without it) and adds the projection. Parts inserted after
   it have the projection; REFERENCE.md gives the one-time statements that build it for the parts

@@ -361,7 +361,7 @@ var readerWithheld = slices.Concat([]string{"bus", "bus_in", "dispatch_events", 
 
 // timelineViews are the views of the timeline migration, 20261222030000_issue_timeline, of the
 // tree migration, 20261222030200_tree_facts, the visit versions of
-// 20261222063453_stage_visit_versions, the CI views of 20261222145357_issue_ci_wait and the visit
+// 20261222063453_stage_visit_versions, the CI views of 20261222150033_issue_ci_wait and the visit
 // segments of 20261222163556_stage_visit_segments; each has a public view, <name>_public, that
 // legion_reader reads.
 var timelineViews = []string{"issue_lives", "issue_state_spans", "issue_pull_requests", "person_waits", "stage_visits",
@@ -395,7 +395,7 @@ var repositoryCIViews = []string{"repository_ci_runs", "repository_ci_jobs", "re
 	"repository_ci_merges", "repository_ci_waits", "repository_ci_wait_summary", "repository_ci_wait_parts",
 	"repository_ci_wait_part_ranks", "repository_ci_r5_counts", "repository_ci_ceilings", "repository_ci_completeness"}
 
-// reviewRoundsViews are the views of the review rounds' migration, 20261222145342_review_rounds;
+// reviewRoundsViews are the views of the review rounds' migration, 20261222150032_review_rounds;
 // each has a public view, <name>_public, that legion_reader reads.
 var reviewRoundsViews = []string{"review_rounds"}
 

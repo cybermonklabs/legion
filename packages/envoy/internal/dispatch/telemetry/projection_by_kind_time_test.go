@@ -131,7 +131,7 @@ func TestAClosedPullRequestReadReadsTheKindTimeProjection(t *testing.T) {
 	if stored := store.Query(t, telemetrytest.Admin, "SELECT count(), countIf(received_at >= '2026-11-22 00:00:00') FROM events.github_deliveries"); stored != "160000\t32000" {
 		t.Fatalf("events.github_deliveries holds %q deliveries and in-window deliveries, want 160000 and 32000", stored)
 	}
-	text, err := telemetry.SchemaFiles.ReadFile("schema/20261222142340_github_deliveries_by_kind_time.up.sql")
+	text, err := telemetry.SchemaFiles.ReadFile("schema/20261222150031_github_deliveries_by_kind_time.up.sql")
 	if err != nil {
 		t.Fatal(err)
 	}

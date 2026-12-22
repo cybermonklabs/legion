@@ -3522,7 +3522,7 @@ One row for each project and deploy, the row as its newest `deploy.written` left
 
 ## Each issue's review rounds
 
-Migration `20261222145342_review_rounds` makes `events.review_rounds`: each review GitHub took on a pull request Dispatch credits to an issue, in order of submission (INFRA-979 plan row 59).
+Migration `20261222150032_review_rounds` makes `events.review_rounds`: each review GitHub took on a pull request Dispatch credits to an issue, in order of submission (INFRA-979 plan row 59).
 
 Its one source is GitHub's `pull_request_review` deliveries on the GitHub lane. They hold every review GitHub took on a repository the App is installed on, whoever posted it: a Legion reviewer, a reviewing session on a dev box or a person. A review GitHub refused is never delivered, so it is no round. The Legion daemon's own record of the reviews it posts (its table `submitted_reviews`) holds only the reviews it posted through `submit_review`, and only from daemon schema 20261217084901 on; a reviewing session's report says what it meant to post, not what GitHub took.
 
@@ -3620,7 +3620,7 @@ Each review GitHub took on a pull request credited to an issue (`events.pull_req
 
 ## GitHub's deliveries by kind and time
 
-Migration `20261222142340_github_deliveries_by_kind_time` gives `events.github_deliveries` a second order of its rows, the projection `by_kind_time`: every column, ordered by (`repository`, `kind`, `received_at`).
+Migration `20261222150031_github_deliveries_by_kind_time` gives `events.github_deliveries` a second order of its rows, the projection `by_kind_time`: every column, ordered by (`repository`, `kind`, `received_at`).
 A read of one kind of delivery over a window, such as the pull requests closed since a day, reads from it where it reads fewer granules than the table's own order, (`repository`, `fact_key`), through `events.github_deliveries_public` too; ClickHouse chooses (`optimize_use_projections`, on by default).
 `EXPLAIN indexes = 1, projections = 1` names the step that reads it, `ReadFromMergeTree (by_kind_time)`; on ClickHouse 26.8 `system.query_log`'s `projections` names no projection that a read through a view uses.
 The table's `deduplicate_merge_projection_mode` is `rebuild`: a ReplacingMergeTree takes a projection only with that setting, and a merge builds the merged part's projection again from the rows it keeps.

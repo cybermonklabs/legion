@@ -86,7 +86,7 @@ ALTER TABLE events.issue_timeline_rows
         next_check Tuple(state String, id String, at Nullable(DateTime64(3, 'UTC'))),
         public_next_check Tuple(state String, id String, at Nullable(DateTime64(3, 'UTC')))));
 
--- Each stage visit of each issue, as 20261222145917_handoff_waits' view of this name gives it, with
+-- Each stage visit of each issue, as 20261222150034_handoff_waits' view of this name gives it, with
 -- one change: the results recorded on the issue (events.check_results) are records of its visits.
 --   - A result joins the newest visit that has started and has not ended when it is recorded, of
 --     its role, of its session or of none where it names one, and of its own session where it holds
@@ -108,8 +108,8 @@ ALTER TABLE events.issue_timeline_rows
 --     revision, after the visit ended), and public_next_check is the same read from public
 --     projects' checks alone, which the public twin gives as its next_check.
 -- The rest of the rule, and why the view is written as it is, is as 20261222030000_issue_timeline
--- and 20261222145917_handoff_waits say above their views of this name; its check-run levels follow
--- 20261222145917's rule of computing each large array a level below what reads it.
+-- and 20261222150034_handoff_waits say above their views of this name; its check-run levels follow
+-- 20261222150034's rule of computing each large array a level below what reads it.
 CREATE OR REPLACE VIEW events.stage_visits
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 WITH
