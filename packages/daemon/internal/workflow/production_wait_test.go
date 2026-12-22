@@ -476,7 +476,7 @@ func TestTheDailyTurnNamesEachTermThatStands(t *testing.T) {
 
 		// Once the child closes, the daily notice names the remaining non-result term only.
 		rig.now = rig.now.Add(24 * time.Hour)
-		answer := answerOf(waitRoot, []dispatch.IssueChild{{Key: "LEGION-300", Status: record.DoneStatus}}, passing("c-after", waitRootMerge))
+		answer := answerOf(waitRoot, []dispatch.IssueChild{{Key: "LEGION-300", Status: record.DoneStatus}}, noResult("c-after", waitRootMerge))
 		blocks := []dispatch.DocumentBlock{{ID: "c-next", Type: record.CheckBlockType, Text: "the page stays available"}}
 		answer.Approval = &record.CheckApproval{Version: 1, Approved: blocks, Current: blocks}
 		rig.read(waitRoot, answer)

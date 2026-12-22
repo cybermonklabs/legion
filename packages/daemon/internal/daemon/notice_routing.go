@@ -146,10 +146,10 @@ type treeSnapshot struct {
 // closeWaitHolds is whether a notice of kind is still true of issue (holds), and whether the
 // delivery judges a notice of kind on its issue at all (judged, readNoticeTree); where a judged
 // notice does not hold, the delivery finishes the row with nothing published (deliverNotice).
-// The daily close notice is only true in verifying. A missing-results notice holds while the
-// issue is in the workflow, including on a next change after production checking is turned off.
-// setBackAndJudge can queue a close-waits notice on the architect's own issue, not the issue whose
-// status was set back. The delivery does not judge that notice by the issue it was queued on.
+// The daily close notice is only true in verifying. A missing-results notice from the end of a
+// production check can still be useful on a next change, including after a deployment turns
+// production checking off. The set-back form of close-waits is queued on the architect's issue,
+// so that issue's standing does not say whether the refusal still holds.
 func closeWaitHolds(kind record.NoticeKind, issue record.Issue) (holds, judged bool) {
 	switch kind {
 	case record.CloseWaitStandingNotice:

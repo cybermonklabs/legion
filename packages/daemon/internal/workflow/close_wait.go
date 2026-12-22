@@ -1185,9 +1185,9 @@ func (e *Engine) productionCheckOfMerge(ctx context.Context, tx pgx.Tx, issue re
 }
 
 // assessedChecksOf is each production check of issue's generation, oldest first, less each
-// assessment a corrective merge replaced (record.ProductionCheck.ReplacedAssessment): a reopened
-// look and a result's selection must never read a replaced assessment's outcome as the change's.
-// The close judge reads every check and excludes replaced assessments itself.
+// assessment a corrective merge replaced (assessedOf): a reopened look and a result's selection
+// must never read a replaced assessment's outcome as the change's. The close's judge reads every
+// check and leaves replaced assessments out itself.
 func (e *Engine) assessedChecksOf(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]record.ProductionCheck, error) {
 	checks, err := e.store.ProductionChecksOf(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
