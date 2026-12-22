@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
@@ -13,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
@@ -636,6 +639,107 @@ func (w *driveWorld) pairs() [][2]driveSend {
 	return [][2]driveSend{
 		{w.brokerSend("the machine login's narrowed token", w.readOnly), w.brokerSend("its writer", w.writer)},
 		{personalSend("P's personal token holding read and person", w.personalReadOnly), personalSend("P's personal token holding person", w.personalWriter)},
+	}
+}
+
+// Drive every keyed issue GET with the same populated row and secondary path values on a
+// missing key. The owner control fails if a route is not exercised or its fixture is absent.
+func TestKeyedIssueGETsHidePrivateIssueLikeMissing(t *testing.T) {
+	t.Parallel()
+	world := newDriveWorld(t)
+	handler := world.rig.handler
+	private, missing := world.values["issue"], driveProject+"-999999"
+	const privateTitle = "The drive reads every row"
+	actor := daemonSessionOf(driveProject)
+	run, report := uuid.NewString(), uuid.NewString()
+	putStepOK(t, handler, private, run, implementerStart(actor))
+	putStepOK(t, handler, private, run, withFields(stepIdentity(actor), map[string]any{
+		"result": "failed", "ended_at": stepEnd, "model": "anthropic/claude-opus-5",
+		"session": "ses_private_route_census", "report": report,
+	}))
+	public := createInteractionIssue(t, handler, "OPEN", "Visible issue census control", "Public notes")
+	world.as(t, "alice", http.MethodPatch, "/api/v1/issues/"+private, map[string]any{"parent": public.Key}, http.StatusOK)
+	createReferenceAPIComment(t, handler, public.Key, "Related issue: dispatch://"+private)
+	// Resolve the actor's access against the project's present policy, even for historical rows.
+	seedExec(t, world.raw, "hide census project from nonmembers", `update projects set owner='alice', visibility='private' where key=$1`, driveProject)
+	cut := databaseCut(t, world.raw)
+	broker := world.brokerSend("read-only agent", world.readOnly)
+	callers := []struct {
+		name string
+		read func(string) *httptest.ResponseRecorder
+	}{
+		{"person", func(path string) *httptest.ResponseRecorder {
+			return dispatchRequest(t, handler, http.MethodGet, path, nil, "bob")
+		}},
+		{broker.who, func(path string) *httptest.ResponseRecorder {
+			return world.rig.serve(broker.request(t, path))
+		}},
+	}
+	containsPrivateContent := func(body string) bool {
+		return strings.Contains(body, privateTitle) || strings.Contains(body, report)
+	}
+	normalize := func(body, key string) string { return strings.ReplaceAll(body, key, "<issue>") }
+	keyed := 0
+	for _, route := range readOnlyTable() {
+		if route.Method != http.MethodGet ||
+			(!strings.HasPrefix(route.Pattern+"/", "/api/v1/issues/{key}/") &&
+				!strings.HasPrefix(route.Pattern+"/", "/api/v2/issues/{key}/")) {
+			continue
+		}
+		keyed++
+		t.Run(route.Pattern, func(t *testing.T) {
+			name := route.Method + " " + route.Pattern
+			drive, ok := readRowDrives[name]
+			if !ok {
+				drive, ok = getWriteDrives[name]
+			}
+			if !ok {
+				t.Fatalf("no populated drive for %s", name)
+			}
+			target := world.fill(t, drive.target)
+			absent := strings.Replace(target, "/issues/"+private, "/issues/"+missing, 1)
+			if absent == target || !sendsItsRow(route.Pattern, target) || !sendsItsRow(route.Pattern, absent) {
+				t.Fatalf("incorrect route targets: %s and %s", target, absent)
+			}
+			reads := [][2]string{{target, absent}}
+			if rowAnswersAsOf(route) {
+				reads = append(reads, [2]string{withAsOf(t, target, cut), withAsOf(t, absent, cut)})
+			}
+			for _, pair := range reads {
+				owner := dispatchRequest(t, handler, http.MethodGet, pair[0], nil, "alice")
+				if owner.Code != cmp.Or(drive.status, http.StatusOK) {
+					t.Errorf("owner control for %s: %d %s", pair[0], owner.Code, owner.Body.String())
+				}
+				if strings.HasSuffix(route.Pattern, "/steps") && !strings.Contains(owner.Body.String(), report) {
+					t.Errorf("steps owner control did not show its report: %s", owner.Body.String())
+				}
+				for _, caller := range callers {
+					hidden, absentAnswer := caller.read(pair[0]), caller.read(pair[1])
+					if hidden.Code != absentAnswer.Code || normalize(hidden.Body.String(), private) != normalize(absentAnswer.Body.String(), missing) ||
+						containsPrivateContent(hidden.Body.String()) {
+						t.Errorf("%s GET %s: hidden %d %.200s; missing %d %.200s",
+							caller.name, pair[0], hidden.Code, hidden.Body.String(), absentAnswer.Code, absentAnswer.Body.String())
+					}
+				}
+			}
+		})
+	}
+	if keyed == 0 {
+		t.Fatal("the route table contained no keyed issue reads")
+	}
+	t.Logf("drove %d keyed issue read rows", keyed)
+	for _, path := range []string{
+		"/api/v1/issues?parent=" + public.Key,
+		"/api/v2/issues?parent=" + public.Key,
+		"/api/v2/issues/" + public.Key + "?include=children",
+		"/api/v2/issues/" + public.Key + "/references?relation=links",
+	} {
+		for _, caller := range callers {
+			got := caller.read(path)
+			if got.Code != http.StatusOK || containsPrivateContent(got.Body.String()) {
+				t.Errorf("%s related GET %s = %d %.200s", caller.name, path, got.Code, got.Body.String())
+			}
+		}
 	}
 }
 
