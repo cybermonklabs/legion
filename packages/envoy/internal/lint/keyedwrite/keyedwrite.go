@@ -115,7 +115,7 @@ var Stops = []Exception{
 	// request's caller before its key is claimed and hands the handler that resolution
 	// (resolvedCallerKey), so none of it runs under the key.
 	{Function: Function{"internal/dispatch/api/server.go", "server.optionalActor"}, Reason: "the caller is resolved before the key is claimed"},
-	{Function: Function{"internal/dispatch/api/credential_requests.go", "server.deciderHold"}, Reason: "checks the decision caller's hold again; its guarded sign-in bookkeeping belongs to the person, not to the keyed request"},
+	{Function: Function{"internal/dispatch/api/person_credential_write.go", "server.preparePersonCredential"}, Reason: "any guarded sign-in refresh belongs to the person, not to the keyed credential write"},
 	// The pull requests GitHub names for a recorded result's commit, read and stored after that
 	// result's own transaction committed and marked the request's key. The rows are keyed
 	// (repo, number) and hold what GitHub says, so a repeat after a takeover writes exactly the

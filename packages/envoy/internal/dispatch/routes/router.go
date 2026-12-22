@@ -79,11 +79,10 @@ type AppContext struct {
 	principals auth.PrincipalStore
 	// InsecureCookie drops the Secure attribute from every cookie the router sets, for browsers
 	// reaching Dispatch over plain http (cmd/dispatch: DISPATCH_INSECURE_COOKIE).
-	InsecureCookie bool
-	apiDeps        api.Deps
-	// outliving is the question a sign-out under a rule that holds people asks before it keeps or
-	// forgets the person's refresh token (api.OutlivingAsk); nil, with no Store, asks nothing.
-	outliving auth.OutlivingAsk
+	InsecureCookie  bool
+	apiDeps         api.Deps
+	outliving       auth.OutlivingAsk
+	signInOutliving auth.SignInOutlivingAsk
 	// lifetime is AppContextOptions.Lifetime, which New passes to api.Register.
 	lifetime context.Context
 	// devSignInHost is the dashboard origin's host:port when the dev sign-in route is mounted,
@@ -492,6 +491,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		trustedProxies:    opts.TrustedProxyRanges,
 		apiDeps:           apiDeps,
 		outliving:         api.OutlivingAsk(&apiDeps),
+		signInOutliving:   api.SignInOutlivingAsk(&apiDeps),
 		eventHead:         eventHead,
 		lifetime:          opts.Lifetime,
 		apiV1End:          opts.APIV1End,
@@ -774,14 +774,13 @@ func (r *router) authCallback(w http.ResponseWriter, req *http.Request) {
 // its issuer and subject) in the same transaction (SignInRule's WriteVerifiedSignIn), answering
 // the binding's run for the principal cookie. It answers no run where People keeps none, and for a
 // token naming no issuer or subject, so such a sign-in issues a session cookie alone, and the
-// person has no GitHub principal. It asks no question of another account's sign-in, so such a
-// sign-in records no hold.
+// person has no GitHub principal.
 func (r *router) writeSignIn(ctx context.Context, email, subject string, session oidc.Session) (string, error) {
 	principal, verified := identity.VerifiedPrincipal(session.Claims)
 	if r.ctx.principals == nil || !verified {
-		return "", r.ctx.SignInRule.WriteSignIn(ctx, r.ctx.People, email, subject, session.RefreshToken, session.Claims.Name, session.Claims.HostedDomain, nil)
+		return "", r.ctx.SignInRule.WriteSignIn(ctx, r.ctx.People, email, subject, session.RefreshToken, session.Claims.Name, session.Claims.HostedDomain, r.ctx.signInOutliving)
 	}
-	return r.ctx.SignInRule.WriteVerifiedSignIn(ctx, r.ctx.principals, email, subject, session.RefreshToken, session.Claims.Name, session.Claims.HostedDomain, nil, principal)
+	return r.ctx.SignInRule.WriteVerifiedSignIn(ctx, r.ctx.principals, email, subject, session.RefreshToken, session.Claims.Name, session.Claims.HostedDomain, r.ctx.signInOutliving, principal)
 }
 
 // issueSession ensures the person's session generation and sets the session cookie a sign-in

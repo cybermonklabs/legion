@@ -125,7 +125,7 @@ func (r DomainRule) ConfirmCookie(ctx context.Context, people auth.PeopleStore, 
 
 // WriteSignIn records a sign-in for the Workspace domain (auth.PeopleStore.SignInSubject), with
 // its hosted domain, asking outlives where another account takes the address.
-func (r DomainRule) WriteSignIn(ctx context.Context, people auth.PeopleStore, email, subject, refreshToken, name, hostedDomain string, outlives auth.OutlivingAsk) error {
+func (r DomainRule) WriteSignIn(ctx context.Context, people auth.PeopleStore, email, subject, refreshToken, name, hostedDomain string, outlives auth.SignInOutlivingAsk) error {
 	_, err := people.SignInSubject(ctx, email, subject, refreshToken, name, hostedDomain, outlives)
 	return err
 }
@@ -133,7 +133,7 @@ func (r DomainRule) WriteSignIn(ctx context.Context, people auth.PeopleStore, em
 // WriteVerifiedSignIn records a verified sign-in for the Workspace domain and binds its principal
 // (auth.PrincipalStore.SignInSubjectPrincipal), with its hosted domain, asking outlives where
 // another account takes the address.
-func (r DomainRule) WriteVerifiedSignIn(ctx context.Context, people auth.PrincipalStore, email, subject, refreshToken, name, hostedDomain string, outlives auth.OutlivingAsk, principal auth.Principal) (string, error) {
+func (r DomainRule) WriteVerifiedSignIn(ctx context.Context, people auth.PrincipalStore, email, subject, refreshToken, name, hostedDomain string, outlives auth.SignInOutlivingAsk, principal auth.Principal) (string, error) {
 	run, _, err := people.SignInSubjectPrincipal(ctx, email, subject, refreshToken, name, hostedDomain, outlives, principal)
 	return run, err
 }

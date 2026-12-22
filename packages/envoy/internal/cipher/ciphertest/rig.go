@@ -216,15 +216,17 @@ type Rig struct {
 type Option func(*rigConfig)
 
 type rigConfig struct {
-	lease               time.Duration
-	maxConns            int
-	minters             map[string]requests.Minter
-	accessLifetime      time.Duration
-	personPods          []personPod
-	exchangeAccounts    string
-	exchangeJobAccounts string
-	podRegistrars       api.PodRegistrars
-	projectAccess       *projectaccess.Client
+	lease                time.Duration
+	maxConns             int
+	minters              map[string]requests.Minter
+	accessLifetime       time.Duration
+	personPods           []personPod
+	exchangeAccounts     string
+	exchangeJobAccounts  string
+	exchangeListings     map[string]string
+	personSignInApproval *oauth.ApproveSettings
+	podRegistrars        api.PodRegistrars
+	projectAccess        *projectaccess.Client
 	// projectAccessNow is the clock WithDispatchAccess gives the client and the gate; nil is the
 	// wall clock.
 	projectAccessNow func() time.Time
@@ -322,6 +324,7 @@ type providerConfig struct {
 	accessLifetime time.Duration
 	projectAccess  projectaccess.Access
 	hold           *hold.Gate
+	approve        *oauth.ApproveSettings
 	// identities is the identity registry NewRig built and whose listed identities it gives the
 	// request machine too; nil has NewOAuthProvider build its own (newIdentities).
 	identities *identity.Registry
@@ -446,6 +449,11 @@ func WithPersonSignIn(google *oidctest.Issuer) Option {
 	return func(c *rigConfig) { c.personSignIn = google }
 }
 
+// WithPersonSignInApproval lets a test confirm a box sign-in's approve request.
+func WithPersonSignInApproval(settings *oauth.ApproveSettings) Option {
+	return func(c *rigConfig) { c.personSignInApproval = settings }
+}
+
 // WithProfiles serves file as the deployment's profiles file, the JSON BROKER_PROFILES_FILE
 // names (policytest.ProfilesFile builds one), so a test asks for a profile by its name as a session
 // of a deployment that lists it does. Every github-app secret the policy serves is a profile's or
@@ -471,6 +479,17 @@ type personPod struct {
 // names, so give an account other than WorkerAccount and a service other than legion-daemon.
 func WithPersonPod(account, service, person string) Option {
 	return func(c *rigConfig) { c.personPods = append(c.personPods, personPod{account, service, person}) }
+}
+
+// WithExchangeListings replaces the fixture's Kubernetes and GitHub exchange allowlists.
+// An empty list names nobody, so tests can isolate other kinds of access at the same address.
+func WithExchangeListings(accounts, workflows string) Option {
+	return func(c *rigConfig) {
+		c.exchangeListings = map[string]string{
+			"BROKER_EXCHANGE_ACCOUNTS":  accounts,
+			"BROKER_EXCHANGE_WORKFLOWS": workflows,
+		}
+	}
 }
 
 // WithSecretStore has the broker read store in place of its memory store, and its GET /v1/settings
@@ -670,10 +689,17 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	if config.personSignIn != nil {
 		signInDomain = SignInDomain
 	}
-	booted := newIdentities(t, issuer, config.personSignIn, second, signInDomain, map[string]string{
-		"BROKER_EXCHANGE_ACCOUNTS":     config.exchangeAccounts,
-		"BROKER_EXCHANGE_JOB_ACCOUNTS": config.exchangeJobAccounts,
-	})
+	exchangeListings := make(map[string]string)
+	if config.exchangeAccounts != "" {
+		exchangeListings["BROKER_EXCHANGE_ACCOUNTS"] = config.exchangeAccounts
+	}
+	if config.exchangeJobAccounts != "" {
+		exchangeListings["BROKER_EXCHANGE_JOB_ACCOUNTS"] = config.exchangeJobAccounts
+	}
+	for setting, value := range config.exchangeListings {
+		exchangeListings[setting] = value
+	}
+	booted := newIdentities(t, issuer, config.personSignIn, second, signInDomain, exchangeListings)
 	identities := booted.Registry
 	enr, err := enroll.New(&enroll.Service{
 		Store: st, Lease: config.lease, Pod: booted.Pods, Issuers: booted.Issuers,
@@ -712,6 +738,7 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	}
 	providerOptions := []ProviderOption{func(c *providerConfig) {
 		c.identities, c.personSignIns = identities, config.personSignIn != nil
+		c.approve = config.personSignInApproval
 	}}
 	// The hold gate, as main builds it where BROKER_PROJECT_ACCESS_URL is set: on the exchange's
 	// own Dispatch client, which keeps its answers in this rig's store, and on its registry, with
@@ -798,6 +825,23 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	return rig
 }
 
+// MintApproveGrantForTest runs the broker's proxy minting step for a grant the
+// test's own rig issued. Tests of Dispatch can then present the same credential
+// shape without also building a proxy and its certificate chain.
+func (r *Rig) MintApproveGrantForTest(t *testing.T, id, thumbprint string) string {
+	t.Helper()
+	grants := oauthstore.ApproveGrants{Store: oauthstore.New(r.Store.Pool)}
+	grant, err := grants.MintedByID(t.Context(), strings.TrimPrefix(id, "approve:"))
+	if err != nil {
+		t.Fatalf("read the test broker's approve grant: %v", err)
+	}
+	token, err := r.deps.OAuth.MintGrantToken(t.Context(), grant, thumbprint)
+	if err != nil {
+		t.Fatalf("mint the test broker's approve grant token: %v", err)
+	}
+	return token
+}
+
 // openSecretStore opens backend as cmd/cipherd opens the store it mounts: its configuration
 // parsed from this process's environment under prefix, its open settings read from the same
 // environment (Backend.ParseOpen, as config.Load reads them), and OpenStore lent the broker's
@@ -867,9 +911,7 @@ func newIdentities(t *testing.T, issuer, google, secondCluster *oidctest.Issuer,
 	}
 	for _, listing := range listings {
 		for setting, value := range listing {
-			if value != "" {
-				env[setting] = value
-			}
+			env[setting] = value
 		}
 	}
 	if secondCluster != nil {
@@ -1004,7 +1046,7 @@ func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, op
 	provider, err := oauth.New(oauth.Config{
 		Secret: secret, DeviceLifetime: DeviceLifetime, AccessLifetime: accessLifetime,
 		RefreshLifetime: 7 * 24 * time.Hour, VerificationURL: MachineLoginURL, ProofSkew: time.Minute,
-		Exchange: exchangeConfig, DispatchSignIn: config.dispatchSignIn,
+		Exchange: exchangeConfig, DispatchSignIn: config.dispatchSignIn, Approve: config.approve,
 	}, oauthStore)
 	if err != nil {
 		t.Fatalf("oauth.New: %v", err)

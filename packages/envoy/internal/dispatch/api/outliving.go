@@ -1,6 +1,10 @@
 package api
 
 import (
+	"context"
+
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cipher"
 )
@@ -14,4 +18,15 @@ func OutlivingAsk(deps *Deps) auth.OutlivingAsk {
 		return nil
 	}
 	return cipher.OutlivingAsk(deps.Store.Pool, deps.AgentSecrets)
+}
+
+// SignInOutlivingAsk reads the same access as sign-out using the sign-in transaction.
+func SignInOutlivingAsk(deps *Deps) auth.SignInOutlivingAsk {
+	if deps.Store == nil || deps.Store.Pool == nil {
+		return nil
+	}
+	client := deps.AgentSecrets
+	return func(ctx context.Context, tx pgx.Tx, email string) (bool, error) {
+		return cipher.Outliving(ctx, tx, client, email)
+	}
 }

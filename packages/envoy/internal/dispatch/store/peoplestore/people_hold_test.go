@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -77,7 +78,7 @@ func readMembership(t *testing.T, people *PgPeopleStore, email string) auth.Pers
 	return membership
 }
 
-func signInSubject(t *testing.T, people *PgPeopleStore, email, subject, refreshToken, hostedDomain string, outlives auth.OutlivingAsk) bool {
+func signInSubject(t *testing.T, people *PgPeopleStore, email, subject, refreshToken, hostedDomain string, outlives auth.SignInOutlivingAsk) bool {
 	t.Helper()
 	held, err := people.SignInSubject(context.Background(), email, subject, refreshToken, "", hostedDomain, outlives)
 	if err != nil {
@@ -342,8 +343,8 @@ type outlivingAsks struct {
 	locked []bool
 }
 
-func (a *outlivingAsks) answering(answer bool, err error) auth.OutlivingAsk {
-	return func(ctx context.Context, email string) (bool, error) {
+func (a *outlivingAsks) answering(answer bool, err error) auth.SignInOutlivingAsk {
+	return func(ctx context.Context, _ pgx.Tx, email string) (bool, error) {
 		var pgErr *pgconn.PgError
 		_, lockErr := a.database.Pool.Exec(ctx, `select 1 from people where email = $1 for update nowait`, email)
 		a.mu.Lock()
@@ -378,7 +379,7 @@ func TestASignInOfAnotherAccountAsksWhileItHoldsTheRow(t *testing.T) {
 	principalOf := func(subject string) auth.Principal {
 		return auth.Principal{Issuer: "https://accounts.google.example", Subject: subject}
 	}
-	signInVerified := func(subject, refreshToken string, outlives auth.OutlivingAsk) bool {
+	signInVerified := func(subject, refreshToken string, outlives auth.SignInOutlivingAsk) bool {
 		t.Helper()
 		_, held, err := people.SignInSubjectPrincipal(ctx, address, subject, refreshToken, "", "example.com", outlives, principalOf(subject))
 		if err != nil {
@@ -760,7 +761,7 @@ func TestBootPeopleCountsEachRowAndTheDomainsFullMembersRecord(t *testing.T) {
 		t.Fatalf("forget: ended %t, err %v", ended, err)
 	}
 	signInSubject(t, people, "another-account@example.com", "subject-9", "refresh", "a.example", nil)
-	signInSubject(t, people, "another-account@example.com", "subject-10", "refresh", "a.example", func(context.Context, string) (bool, error) { return true, nil })
+	signInSubject(t, people, "another-account@example.com", "subject-10", "refresh", "a.example", func(context.Context, pgx.Tx, string) (bool, error) { return true, nil })
 	if err := people.Record(ctx, "recorded@example.com"); err != nil {
 		t.Fatal(err)
 	}
@@ -836,7 +837,7 @@ func TestLockForShareOrdersAMintAndAnotherAccountsSignIn(t *testing.T) {
 	committed := false
 	signedIn := make(chan error, 1)
 	go func() {
-		_, err := people.SignInSubject(ctx, address, "subject-b", "refresh-b", "", "example.com", func(context.Context, string) (bool, error) {
+		_, err := people.SignInSubject(ctx, address, "subject-b", "refresh-b", "", "example.com", func(context.Context, pgx.Tx, string) (bool, error) {
 			asked.Lock()
 			askedBeforeTheMintCommitted = !committed
 			asked.Unlock()
@@ -862,7 +863,7 @@ func TestLockForShareOrdersAMintAndAnotherAccountsSignIn(t *testing.T) {
 	asking := make(chan struct{})
 	signedIn = make(chan error, 1)
 	go func() {
-		_, err := people.SignInSubject(ctx, address, "subject-b", "refresh-b2", "", "example.com", func(context.Context, string) (bool, error) {
+		_, err := people.SignInSubject(ctx, address, "subject-b", "refresh-b2", "", "example.com", func(context.Context, pgx.Tx, string) (bool, error) {
 			close(asking)
 			<-release
 			return true, nil

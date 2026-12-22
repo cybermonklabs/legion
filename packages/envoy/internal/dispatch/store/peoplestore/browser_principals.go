@@ -28,7 +28,7 @@ func (s *PgPeopleStore) SignInPrincipal(ctx context.Context, email, refreshToken
 // SignInSubject asks it, and in the same transaction binds principal to email's browsers
 // (auth.PrincipalStore.SignInSubjectPrincipal), answering the binding's run and whether the
 // sign-in recorded a hold.
-func (s *PgPeopleStore) SignInSubjectPrincipal(ctx context.Context, email, subject, refreshToken, name, hostedDomain string, outlives auth.OutlivingAsk, principal auth.Principal) (string, bool, error) {
+func (s *PgPeopleStore) SignInSubjectPrincipal(ctx context.Context, email, subject, refreshToken, name, hostedDomain string, outlives auth.SignInOutlivingAsk, principal auth.Principal) (string, bool, error) {
 	if !principal.Valid() {
 		return "", false, fmt.Errorf("record a verified sign-in: %w", errNoPrincipal)
 	}

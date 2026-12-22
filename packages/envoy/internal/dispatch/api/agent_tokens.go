@@ -173,51 +173,26 @@ func (s *server) createAgentTokenFrom(w http.ResponseWriter, r *http.Request, ac
 
 	plaintext, hash := newAgentToken()
 	prefix := plaintext[len(PersonalAgentTokenPrefix) : len(PersonalAgentTokenPrefix)+agentTokenPrefixLength]
-	tx, err := s.begin(r.Context())
+	write, err := s.beginPersonCredentialWrite(r, actor, scopes, "", false)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.writeCredentialGuardError(w, r, err)
 		return
 	}
-	defer tx.Rollback(r.Context())
-	if err := s.heldAtMint(r.Context(), tx, actor.ID); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
+	defer write.close()
 	args := []any{actor.ID, input.Name, hash[:], prefix, scopes, projects}
 	if readOnly {
 		args = args[:5]
 	}
-	token, err := scanAgentToken(tx.QueryRow(r.Context(), insert, args...))
+	token, err := scanAgentToken(write.tx.QueryRow(write.ctx, insert, args...))
 	if err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("create agent token: %w", err))
 		return
 	}
-	if err := tx.Commit(r.Context()); err != nil {
+	if err := write.tx.Commit(write.ctx); err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("create agent token: %w", err))
 		return
 	}
 	WriteJSON(w, http.StatusCreated, createAgentTokenResponse{AgentToken: token, Token: plaintext})
-}
-
-// heldAtMint refuses a mint or a scope change by person while another Google account's sign-in
-// holds the address, a hold that leaves the signing account its browser session. It takes the
-// people row `for share` in tx before it reads the hold (Deps.People): that sign-in takes the row
-// `for update` before it asks whether the address still has access that outlives the browser, so
-// it either counts the token this write makes or has recorded its hold before this read. Every
-// other hold ends the browser's session and refuses a held person's tokens, so no write reaches
-// here under one. It does nothing where the server holds nobody or locks no rows.
-func (s *server) heldAtMint(ctx context.Context, tx pgx.Tx, person string) error {
-	if s.deps.People == nil || !s.holdsPeople() {
-		return nil
-	}
-	membership, err := s.deps.People.LockForShare(ctx, tx, person)
-	if err != nil {
-		return fmt.Errorf("lock the people row of a token's owner: %w", err)
-	}
-	if membership.Held && membership.HeldEarlierSub != "" {
-		return heldRefusal(person, identity.Standing{Held: true, Rule: identity.RuleEarlierAccount})
-	}
-	return nil
 }
 
 // updateAgentTokenScopesInput is the body of the /api/v1 and /api/v2 token PATCHes.
@@ -272,17 +247,13 @@ func (s *server) updateAgentTokenScopesFrom(w http.ResponseWriter, r *http.Reque
 	if !ok {
 		return
 	}
-	tx, err := s.begin(r.Context())
+	write, err := s.beginPersonCredentialWrite(r, actor, scopes, r.PathValue("id"), false)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.writeCredentialGuardError(w, r, err)
 		return
 	}
-	defer tx.Rollback(r.Context())
-	if err := s.heldAtMint(r.Context(), tx, actor.ID); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	token, err := scanAgentToken(tx.QueryRow(r.Context(), `
+	defer write.close()
+	token, err := scanAgentToken(write.tx.QueryRow(write.ctx, `
 		update agent_tokens
 		set scopes = $3
 		where id = $1 and owner = $2
@@ -291,7 +262,7 @@ func (s *server) updateAgentTokenScopesFrom(w http.ResponseWriter, r *http.Reque
 		// No token of the caller's that writes. One of the caller's read-only tokens is still
 		// refused by name, so the person learns why rather than that it is not there.
 		var readOnly bool
-		if err := tx.QueryRow(r.Context(), `
+		if err := write.tx.QueryRow(write.ctx, `
 			select exists (select 1 from agent_read_tokens where id = $1 and owner = $2)
 		`, r.PathValue("id"), actor.ID).Scan(&readOnly); err != nil {
 			s.writeHandlerError(w, r, fmt.Errorf("update agent token scopes: %w", err))
@@ -309,7 +280,7 @@ func (s *server) updateAgentTokenScopesFrom(w http.ResponseWriter, r *http.Reque
 		s.writeHandlerError(w, r, fmt.Errorf("update agent token scopes: %w", err))
 		return
 	}
-	if err := tx.Commit(r.Context()); err != nil {
+	if err := write.tx.Commit(write.ctx); err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("update agent token scopes: %w", err))
 		return
 	}

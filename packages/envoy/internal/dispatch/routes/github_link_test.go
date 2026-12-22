@@ -27,7 +27,7 @@ func (s linkPrincipals) SignInPrincipal(context.Context, string, string, string,
 	return "", errors.New("the link start records no sign-in")
 }
 
-func (s linkPrincipals) SignInSubjectPrincipal(context.Context, string, string, string, string, string, auth.OutlivingAsk, auth.Principal) (string, bool, error) {
+func (s linkPrincipals) SignInSubjectPrincipal(context.Context, string, string, string, string, string, auth.SignInOutlivingAsk, auth.Principal) (string, bool, error) {
 	return "", false, errors.New("the link start records no sign-in")
 }
 

@@ -92,7 +92,9 @@ func TestTheRouterMainBuildsHoldsATokenOfAPersonGoogleRefused(t *testing.T) {
 		})
 		database := storetest.Open(t)
 		people := testPeople{PgPeopleStore: peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil), pool: database.Pool}
-		handler := routerFor(t, boot, routes.AppContextOptions{SignIn: signInFlow(boot), People: people, Store: database})
+		handler := routerFor(t, boot, routes.AppContextOptions{
+			SignIn: signInFlow(boot), People: people, Store: database, Sessions: peoplestore.NewPgSessionStore(database.Pool),
+		})
 		signIn := googleSignIn(t, handler, pool, "example.com")
 		if signIn.Code != http.StatusFound || !sessionCookieSet(signIn) {
 			t.Fatalf("alice's sign-in at the fake issuer: the callback answered %d %s, want a signed-in redirect", signIn.Code, signIn.Body.String())

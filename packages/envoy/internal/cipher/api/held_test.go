@@ -500,23 +500,23 @@ func TestHeldUpkeepIsServed(t *testing.T) {
 	b.serves(t, "bob", bob)
 }
 
-// TestHeldDeviceCodeRedemptionIsRefused: the device code of a machine login a held person
-// approved is refused membership_held, issuing nothing, and the same code is redeemed once
+// TestHeldDeviceCodeRedemptionIsRefused: a machine login approved before a hold
+// is refused membership_held at redemption, issuing nothing, and the same code is redeemed once
 // Dispatch releases her; a login revoked after its approval gets its own refusal first; bob's is
 // redeemed; and while Dispatch refuses the broker's own account, a redemption is server_error.
 func TestHeldDeviceCodeRedemptionIsRefused(t *testing.T) {
 	t.Parallel()
 	b := newHoldBroker(t)
-	b.hold()
 	adaKey := newSigningKey(t)
 	adaLogin := b.client.DeviceLogin(t, adaKey, heldAda, "ada-box")
 	b.client.ApproveMachineLogin(t, heldAda, adaLogin.UserCode)
-	_, err := b.client.DeviceToken(t, adaKey, adaLogin)
-	expectOAuthRefusal(t, "ada's device code while Dispatch holds her", err, http.StatusBadRequest, oauthwire.MembershipHeld, heldWords(heldAda))
-
 	endedKey := newSigningKey(t)
 	endedLogin := b.client.DeviceLogin(t, endedKey, heldAda, "ada-ended-box")
 	ended := b.client.ApproveMachineLogin(t, heldAda, endedLogin.UserCode)
+	b.hold()
+	_, err := b.client.DeviceToken(t, adaKey, adaLogin)
+	expectOAuthRefusal(t, "ada's device code while Dispatch holds her", err, http.StatusBadRequest, oauthwire.MembershipHeld, heldWords(heldAda))
+
 	if status, body := b.ui(t, http.MethodPost, "/v1/launcher-credentials/"+ended+"/revoke-by-approver", map[string]any{"approver": heldAda}); status != http.StatusOK {
 		t.Fatalf("revoke ada's second machine login = %d %s", status, body)
 	}
@@ -533,10 +533,10 @@ func TestHeldDeviceCodeRedemptionIsRefused(t *testing.T) {
 		t.Errorf("ada's device code once Dispatch released her answered %v, want her token pair: the refusal ended nothing", err)
 	}
 
-	b.refuseAccount()
 	bobKey := newSigningKey(t)
 	bobLogin := b.client.DeviceLogin(t, bobKey, servedBob, "bob-second-box")
 	b.client.ApproveMachineLogin(t, servedBob, bobLogin.UserCode)
+	b.refuseAccount()
 	_, err = b.client.DeviceToken(t, bobKey, bobLogin)
 	expectOAuthRefusal(t, "bob's device code while Dispatch refuses the broker's account", err, http.StatusInternalServerError, "server_error", "Dispatch refused the broker's own account token")
 }

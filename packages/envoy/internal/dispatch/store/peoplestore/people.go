@@ -129,7 +129,7 @@ func (s *PgPeopleStore) SignIn(ctx context.Context, email, refreshToken, name st
 // Where the row records another Google account, or holds the hold such a sign-in recorded, it asks
 // outlives first and may record a hold (signIn). Like SignIn it binds no browser principal and
 // moves the sign-in epoch.
-func (s *PgPeopleStore) SignInSubject(ctx context.Context, email, subject, refreshToken, name, hostedDomain string, outlives auth.OutlivingAsk) (bool, error) {
+func (s *PgPeopleStore) SignInSubject(ctx context.Context, email, subject, refreshToken, name, hostedDomain string, outlives auth.SignInOutlivingAsk) (bool, error) {
 	_, held, err := s.signIn(ctx, email, &subject, refreshToken, name, hostedDomain, outlives, nil)
 	return held, err
 }
@@ -157,7 +157,7 @@ func (s *PgPeopleStore) SignInSubject(ctx context.Context, email, subject, refre
 // later than the new signed_in_at, and held_earlier_sub the account already recorded there, else
 // the row's earlier subject; the second answer is then true. A row that records no Google account
 // asks nothing: no account is known to have had the address.
-func (s *PgPeopleStore) signIn(ctx context.Context, email string, subject *string, refreshToken, name, hostedDomain string, outlives auth.OutlivingAsk, principal *auth.Principal) (string, bool, error) {
+func (s *PgPeopleStore) signIn(ctx context.Context, email string, subject *string, refreshToken, name, hostedDomain string, outlives auth.SignInOutlivingAsk, principal *auth.Principal) (string, bool, error) {
 	if err := s.retirePlainBeforeSignIn(ctx, email); err != nil {
 		return "", false, err
 	}
@@ -181,7 +181,7 @@ func (s *PgPeopleStore) signIn(ctx context.Context, email string, subject *strin
 	held := false
 	var askErr error
 	if subject != nil && existed && outlives != nil && ((stored != "" && stored != *subject) || heldEarlier != nil) {
-		held, askErr = outlives(ctx, email)
+		held, askErr = outlives(ctx, tx, email)
 		held = held || askErr != nil
 	}
 	if revoked {
