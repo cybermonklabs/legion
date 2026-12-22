@@ -8,7 +8,7 @@
 # untested. The workflow's step starts ci.yaml on that line; this script makes no GitHub call and
 # reads every fact from its environment. It runs git only to parse the head's message for its
 # trailers, and ci-route.sh beside it only to route the accounts that started a dispatch's
-# attempts, so a test drives it from fixtures with no network.
+# attempts and to name the test jobs, so a test drives it from fixtures with no network.
 #
 # What there is to catch: the merge queue tests every change on the tree it lands as, and the
 # merge bot tests a staging ref of main and its whole batch before it lands any of it, so ci.yaml
@@ -109,8 +109,9 @@
 #     attempt that re-runs one leg runs ci-ok again over it. ci-ok judges the jobs of its own
 #     attempt alone only in a run of one attempt, so a run of more than one is held to the test
 #     jobs of its latest attempt, which lists each job a partial re-run did not run with the result
-#     it kept, and each must have succeeded. ci-route.sh routes each account, so its TRAIN_ACTORS
-#     is the one list; the workflow reads each attempt's account from GitHub's run attempts.
+#     it kept, and each must have succeeded. ci-route.sh routes each account and names the test
+#     jobs, the classes a dispatch may name, so its TRAIN_ACTORS and its WORK_JOBS are the one
+#     lists; the workflow reads each attempt's account from GitHub's run attempts.
 #   * 5: a run that failed, was cancelled or has not finished has no success conclusion.
 #   * 6: a run's conclusion counts a skipped job as passed, and ci-ok is the job that judges every
 #     other job against what the run selected. Read from the run's own check suite, a ci-ok
@@ -284,7 +285,7 @@
 #                 "event": "…", "headBranch": "…", "headSha": "…", "treeId": "…", "conclusion":
 #                 "success|failure|…|null", "ciOk": [{"name": "…", "conclusion": "…"}, …],
 #                 "inputs": {…} or null, "attempts": [{"actor": "…"}, …],
-#                 "testJobs": [{"name": "…", "conclusion": "…"}, …] or null, "history":
+#                 "latestJobs": [{"name": "…", "conclusion": "…"}, …] or null, "history":
 #                 [{"sha": "…", "tree": "…"}, …]}; a tree no such run names is []. The workflow lists the
 #                 dispatch runs of ci.yaml that concluded success, created in the last three days
 #                 (a re-run keeps its first attempt's date), and keeps those whose head commit's
@@ -301,10 +302,10 @@
 #                 It reads too the account that started each of its attempts, the first first, for
 #                 each n from 1 to its runAttempt:
 #                   gh api "repos/$GITHUB_REPOSITORY/actions/runs/<id>/attempts/<n>" --jq '[{actor: .triggering_actor.login}]'
-#                 and, for a run of more than one attempt, the test jobs of its latest attempt:
+#                 and, for a run of more than one attempt, the jobs of its latest attempt:
 #                   gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/<id>/jobs?filter=latest&per_page=100" \
-#                     --jq '.jobs[] | select(.name | test("^test-(arm64|x86_64|browser)( |$)")) | {name, conclusion}'
-#                 For other runs inputs and testJobs are null, and attempts and history are [].
+#                     --jq '.jobs[] | {name, conclusion}'
+#                 For other runs inputs and latestJobs are null, and attempts and history are [].
 #                 The decision holds every run to all of B, so a run the reads let through counts
 #                 only where it meets B.
 #   HEAD_PULLS_FILE path to a JSON array of the pull requests GitHub associates with HEAD_SHA, each
@@ -329,7 +330,7 @@
 #   TRAIN_RUN_FILE path to the JSON of the run HEAD_MESSAGE's Train-Run trailer names, {"id": …,
 #                 "path": "…", "event": "…", "headBranch": "…", "headSha": "…", "conclusion":
 #                 "success|failure|…|null", "triggeringActor": "…", "ciOk": [{"name": "…",
-#                 "conclusion": "…"}, …], "inputs": {…} or null, "attempts": […], "testJobs": […]
+#                 "conclusion": "…"}, …], "inputs": {…} or null, "attempts": […], "latestJobs": […]
 #                 or null, "history": [{"sha": "…", "parents": ["…", …]}, …]}, or null for a message with no
 #                 trailer `Train-Run: <digits>` or more than one, and for a run GitHub answers 404
 #                 for. From:
@@ -347,9 +348,9 @@
 #                     --jq '[.check_runs[] | select(.check_suite.id == <checkSuiteId>) | {name, conclusion}]'
 #                 Both are [] when GitHub no longer serves the head, which has no check runs to
 #                 read either. For a dispatch of a force-march/ branch it reads the dispatch inputs,
-#                 the attempts and, for a run of more than one attempt, the test jobs as for TREE_RUNS_FILE,
+#                 the attempts and, for a run of more than one attempt, the latest jobs as for TREE_RUNS_FILE,
 #                 the inputs null when the event-fields artifact cannot be read; for other runs
-#                 inputs and testJobs are null and attempts is [].
+#                 inputs and latestJobs are null and attempts is [].
 #                 The decision parses the message's trailers again and holds the run to all of D,
 #                 so a run this read lets through counts only where it meets D.
 #
@@ -452,6 +453,18 @@ done < <(jq -rn --slurpfile tree "$TREE_RUNS_FILE" --slurpfile train "$TRAIN_RUN
   | [((.attempts // [])[] | .actor), .triggeringActor] | unique[]
   | [$branch, (. // "")] | @tsv')
 
+# Whether ci-route.sh lets a dispatch name each job class of the latest jobs read here, its
+# WORK_JOBS, the test jobs: a class is a job's name without the matrix values in its brackets.
+# The decision takes that list from ci-route.sh rather than keep one of its own.
+work_jobs='{}'
+while IFS= read -r class; do
+  [ -n "$class" ] || continue
+  route=$(GITHUB_EVENT_NAME=workflow_dispatch GITHUB_REF=refs/heads/main-bypass-check GITHUB_TRIGGERING_ACTOR='' \
+    CI_JOB="$class" TWO_BUILDS_PREVIOUS='' "$script_dir/ci-route.sh" 2>/dev/null) || route=''
+  work_jobs=$(jq -c --arg class "$class" --arg route "$route" '. + {($class): ($route == "named")}' <<<"$work_jobs")
+done < <(jq -rn --slurpfile tree "$TREE_RUNS_FILE" --slurpfile train "$TRAIN_RUN_FILE" '
+  [$tree[0][], ($train[0] // empty)][] | (.latestJobs // [])[] | .name // "" | sub(" \\(.*\\)$"; "")' | sort -u)
+
 read -r -d '' program <<'JQ' || true
 def markers: ["[skip ci]", "[ci skip]", "[no ci]", "[skip actions]", "[actions skip]"];
 
@@ -508,19 +521,24 @@ def checks_said($checks):
 # Whether ci-route.sh routes a dispatch of the branch, started by the account, as the train.
 def train_route($branch; $account): $routes["\($branch) \($account // "")"] == "group";
 
+# Whether a job of a run's latest attempt is a test job: ci-route.sh lets a dispatch name its class.
+def work_job($name): $work_jobs[($name // "") | sub(" \\(.*\\)$"; "")] == true;
+
 # Part 4 of B, and part 17 of D for a dispatch: why the run's attempts, the first first, and the
 # test jobs of its latest attempt do not show a train run whose ci-ok judged every test job — the
 # first attempt ci-route.sh does not route as the train for its account, or, for a run of more
 # than one attempt, a test job of the latest attempt that did not succeed — or null when they show
-# one. $jobs is null when the workflow read no test job.
+# one. The test jobs are the jobs whose class ci-route.sh lets a dispatch name (its WORK_JOBS);
+# $jobs, the latest attempt's jobs, is null when the workflow read none.
 def attempts_miss($branch; $attempts; $jobs):
   ([range(0; $attempts | length) | select(train_route($branch; $attempts[.].actor) | not)] | first) as $other
-  | [($jobs // [])[] | select(.conclusion != "success")] as $unpassed
+  | [($jobs // [])[] | select(work_job(.name))] as $tests
+  | [$tests[] | select(.conclusion != "success")] as $unpassed
   | if ($attempts | length) == 0 then "has no attempts read, and so no account that started them"
     elif $other != null then
       "has attempt \($other + 1) of \($attempts | length) started by \($attempts[$other].actor // "no one"), for whom ci-route.sh does not route it as the train"
     elif ($attempts | length) == 1 then null
-    elif ($jobs // []) == [] then
+    elif $tests == [] then
       "has \($attempts | length) attempts, and no test job of its latest attempt was read"
     elif ($unpassed | length) > 0 then
       "has \($attempts | length) attempts, and of its latest attempt's test jobs \($unpassed | map("\(.name) concluded \(.conclusion // "nothing yet")") | join(", "))"
@@ -547,7 +565,7 @@ def inputs_miss($in):
 # group's merges, is the place of the run's migration-base in its head's first-parent history.
 def group_run_miss($tree; $before; $main):
   (.inputs // null) as $in
-  | attempts_miss(.headBranch; .attempts // []; .testJobs) as $attempts_miss
+  | attempts_miss(.headBranch; .attempts // []; .latestJobs) as $attempts_miss
   | (.history // []) as $group
   | (($in // {})["migration-base"] // "") as $base
   | ([range(0; $group | length) | select($group[.].sha == $base)] | first) as $k
@@ -705,8 +723,8 @@ def train_miss($claim; $run; $sha; $before; $main; $pulls):
       "names run \($id), a run of \($run.path // "no workflow"), not of .github/workflows/ci.yaml"
     elif (group_route($run) | not) then
       "names run \($id), a \($run.event // "no") run on \($run.headBranch // "no branch") started by \($run.triggeringActor // "no one"), which is neither a dispatch of a force-march/ branch that ci-route.sh routes as the train for that account nor a push of an automation/merge-bot/ branch"
-    elif $run.event == "workflow_dispatch" and attempts_miss($run.headBranch; $run.attempts // []; $run.testJobs) != null then
-      "names \($named), which \(attempts_miss($run.headBranch; $run.attempts // []; $run.testJobs))"
+    elif $run.event == "workflow_dispatch" and attempts_miss($run.headBranch; $run.attempts // []; $run.latestJobs) != null then
+      "names \($named), which \(attempts_miss($run.headBranch; $run.attempts // []; $run.latestJobs))"
     elif $run.event == "workflow_dispatch" and inputs_miss($run.inputs) != null then
       "names \($named), which \(inputs_miss($run.inputs))"
     elif $run.conclusion != "success" then "names \($named), which concluded \($run.conclusion // "nothing yet")"
@@ -773,7 +791,8 @@ rows=$(jq -rn --arg sha "$HEAD_SHA" --arg message "$HEAD_MESSAGE" --arg tree "$H
   --arg before "$BASE_SHA" --slurpfile main_file "$HEAD_HISTORY_FILE" \
   --argjson runs "$RUNS" --argjson ci_ok "$CI_OK" --slurpfile tree_runs_file "$TREE_RUNS_FILE" \
   --slurpfile pulls_file "$HEAD_PULLS_FILE" --arg trailers "$trailers" \
-  --slurpfile train_file "$TRAIN_RUN_FILE" --argjson limit "$TRAIN_HISTORY_LIMIT" --argjson routes "$routes" "$program")
+  --slurpfile train_file "$TRAIN_RUN_FILE" --argjson limit "$TRAIN_HISTORY_LIMIT" --argjson routes "$routes" \
+  --argjson work_jobs "$work_jobs" "$program")
 
 while IFS=$'\t' read -r kind text; do
   case $kind in

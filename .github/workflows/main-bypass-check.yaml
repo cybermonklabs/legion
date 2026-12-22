@@ -167,11 +167,11 @@ jobs:
             git log --first-parent -n "${2:-100}" --format='%H %T' "$1" | jq -nRc '[inputs | split(" ") | {sha: .[0], tree: .[1]}]'
           }
           # dispatch_reads <run id> <attempts>: what a dispatch of a force-march/ branch is read for
-          # besides its fields, as {"inputs": …, "attempts": […], "testJobs": […] or null}: the
+          # besides its fields, as {"inputs": …, "attempts": […], "latestJobs": […] or null}: the
           # dispatch inputs its targets job kept in the event-fields artifact, null when the artifact
           # cannot be downloaded or is not one JSON document holding an inputs object; the account
           # that started each attempt, the first first; and, for a run of more than one attempt, the
-          # test jobs of the latest attempt, which lists each job a partial re-run did not run too,
+          # jobs of the latest attempt, which lists each job a partial re-run did not run too,
           # with the result it kept. A failed read of an attempt or of the jobs fails the call, and
           # with it the step. A run that is one of the tree's runs and the one a Train-Run trailer
           # names is downloaded once, and its attempts and jobs are read twice.
@@ -189,11 +189,11 @@ jobs:
             done
             if jq -e 'length > 1' <<<"$attempts" >/dev/null; then
               jobs=$(gh_wait_reset gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$1/jobs?filter=latest&per_page=100" \
-                --jq '.jobs[] | select(.name | test("^test-(arm64|x86_64|browser)( |$)")) | {name, conclusion}') || return 1
+                --jq '.jobs[] | {name, conclusion}') || return 1
               jobs=$(jq -sc . <<<"$jobs") || return 1
             fi
             jq -nc --argjson inputs "$inputs" --argjson attempts "$attempts" --argjson jobs "$jobs" \
-              '{inputs: $inputs, attempts: $attempts, testJobs: $jobs}'
+              '{inputs: $inputs, attempts: $attempts, latestJobs: $jobs}'
           }
           # The tree the push's head names, and the head's history. The checkout fetched
           # github.sha, which is the push's head; this fetch adds the commits under it without
@@ -231,7 +231,7 @@ jobs:
             suite=$(jq -r .checkSuiteId <<<"$run")
             ci_ok=$(gh_wait_reset gh api "repos/$GITHUB_REPOSITORY/commits/$head/check-runs?check_name=ci-ok%20(dispatch)&filter=all&per_page=100" \
               --jq "[.check_runs[] | select(.check_suite.id == $suite) | {name, conclusion}]")
-            reads='{"inputs": null, "attempts": [], "testJobs": null}'
+            reads='{"inputs": null, "attempts": [], "latestJobs": null}'
             group='[]'
             if [[ $(jq -r .event <<<"$run") == workflow_dispatch && $(jq -r .headBranch <<<"$run") == force-march/* ]]; then
               reads=$(dispatch_reads "$id" "$(jq -r .runAttempt <<<"$run")")
@@ -269,7 +269,7 @@ jobs:
               else
                 train_ci_ok_name='ci-ok%20(dispatch)'
               fi
-              train_reads='{"inputs": null, "attempts": [], "testJobs": null}'
+              train_reads='{"inputs": null, "attempts": [], "latestJobs": null}'
               if [ "$(jq -r .event <<<"$train_run")" = workflow_dispatch ] && [[ $(jq -r .headBranch <<<"$train_run") == force-march/* ]]; then
                 train_reads=$(dispatch_reads "$train_run_id" "$(jq -r .runAttempt <<<"$train_run")")
               fi
