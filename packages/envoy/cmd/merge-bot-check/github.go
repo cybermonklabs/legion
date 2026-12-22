@@ -266,7 +266,7 @@ func (c *apiClient) artifactArchive(ctx context.Context, repo string, a artifact
 	}
 	size, err := io.Copy(file, io.LimitReader(resp.Body, artifactLimit+1))
 	if err != nil {
-		return fmt.Errorf("GitHub %s: download to a temporary file stopped after %d bytes", sent, size)
+		return fmt.Errorf("GitHub %s: download to a temporary file stopped after %d bytes: %w", sent, size, err)
 	}
 	if size > artifactLimit {
 		return fmt.Errorf("artifact %s (%d) is more than %d bytes, exceeds the limit", a.Name, a.ID, artifactLimit)

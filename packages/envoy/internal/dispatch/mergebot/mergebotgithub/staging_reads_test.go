@@ -93,7 +93,7 @@ func TestOneJobBEPRetainsFailedTargetWithoutNamingAMember(t *testing.T) {
 				case "/repos/" + repo + "/actions/runs/100/artifacts":
 					_, _ = fmt.Fprintf(w, `{"total_count":1,"artifacts":[{"id":1,"name":"bazel-bep","size_in_bytes":%d,"digest":"sha256:%x"}]}`, len(zipped), sha256.Sum256(zipped))
 				case "/repos/" + repo + "/actions/artifacts/1/zip":
-					w.Header().Set("Location", "http://"+r.Host+"/storage/1")
+					w.Header().Set("Location", githubtest.URL(r, "/storage/1"))
 					w.WriteHeader(http.StatusFound)
 				case "/storage/1":
 					_, _ = w.Write(zipped)
@@ -320,7 +320,7 @@ func recordedDrillReadsAt(t *testing.T, dir string) mergebotgithub.Reads {
 		case r.URL.Path == "/repos/"+repo+"/actions/runs/100/artifacts":
 			_, _ = w.Write(artifacts)
 		case archives[r.URL.Path] != nil:
-			w.Header().Set("Location", "http://"+r.Host+"/storage"+r.URL.Path)
+			w.Header().Set("Location", githubtest.URL(r, "/storage"+r.URL.Path))
 			w.WriteHeader(http.StatusFound)
 		case strings.HasPrefix(r.URL.Path, "/storage/") && archives[strings.TrimPrefix(r.URL.Path, "/storage")] != nil:
 			_, _ = w.Write(archives[strings.TrimPrefix(r.URL.Path, "/storage")])
