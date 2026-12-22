@@ -283,8 +283,8 @@ type Status struct {
 //  1. Held candidates and candidates based on branches outside the train do not ride.
 //     For a candidate on the default branch, start with its unique fork point from Main.
 //     On a synthetic base, start at a newer shared fork that contains the main fork, if one
-//     exists. Include lower layers not yet represented there when measuring a stack layer's
-//     change. Lower layers already squashed into Base are not dependencies.
+//     exists. Fold in active lower layers missing from that fork. If a landed lower layer
+//     has no squash in the shared history, its upper layer must merge Base before it can ride.
 //     Candidates with a base conflict or an unresolved dependency ride no round.
 //  2. Use changed paths to filter pairs. Probe pairs sharing a file or a file/directory
 //     prefix; use the stack merge base for immediate layers and omit more distant pairs in

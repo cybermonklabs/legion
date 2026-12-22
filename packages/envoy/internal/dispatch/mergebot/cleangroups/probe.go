@@ -116,20 +116,16 @@ func (p *planner) findStacks(riding []int, unique [][]string) {
 			owners[c.Head] = append(owners[c.Head], c.Number)
 		}
 	}
-	landedHeads := make(map[string]Landed, len(p.in.Landed))
-	for _, l := range p.in.Landed {
-		landedHeads[l.Head] = l
-	}
 	for _, i := range riding {
 		own := p.cands[i]
 		stacked, unlanded := map[int]bool{}, map[int]bool{}
-		explicit := 0
+		explicitHead := ""
 		if p.baseOf[i] == onLanded {
-			explicit = p.landedBelow[i][0].Number
+			explicitHead = p.landedBelow[i][0].Head
 		}
 		for _, commit := range unique[i] {
-			if l, ok := landedHeads[commit]; ok && l.Number != explicit {
-				p.landedBelow[i] = append(p.landedBelow[i], l)
+			if landed := p.landedByHead[commit]; len(landed) > 0 && commit != explicitHead {
+				p.landedBelow[i] = append(p.landedBelow[i], landed[0])
 			}
 			for _, number := range owners[commit] {
 				if number == own.Number {

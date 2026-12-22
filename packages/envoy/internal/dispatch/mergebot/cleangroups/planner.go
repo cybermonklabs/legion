@@ -12,17 +12,19 @@ import (
 )
 
 type planner struct {
-	git         Git
-	in          Input
-	opts        Options
-	cands       []Candidate // in tie order: priority, then rank, then number
-	n           int
-	index       map[int]int // by number
-	after       [][]int     // after[i]: the candidates i's After names, and the one whose branch it is based on
-	baseOf      []int
-	depth       []int
-	landed      map[int]Landed
-	landedBelow [][]Landed
+	git          Git
+	in           Input
+	opts         Options
+	cands        []Candidate // in tie order: priority, then rank, then number
+	n            int
+	index        map[int]int // by number
+	after        [][]int     // after[i]: the candidates i's After names, and the one whose branch it is based on
+	baseOf       []int
+	depth        []int
+	landed       map[int]Landed
+	landedByHead map[string][]Landed
+	landedBelow  [][]Landed
+	behindLanded []int // a lower layer whose squash is not in the candidate's synthetic fork
 
 	forks     [][]string // forks[i]: i's merge bases with what it is based on: Main, or baseOf's head
 	merged    []Merge    // each candidate merged onto the base with its active lower layers
@@ -63,6 +65,7 @@ func newPlanner(git Git, in Input, opts Options) (*planner, error) {
 		git: git, in: in, opts: opts, cands: cands, n: n, index: make(map[int]int, n), after: make([][]int, n),
 		baseOf: make([]int, n), depth: make([]int, n),
 		landed: make(map[int]Landed, len(in.Landed)), landedBelow: make([][]Landed, n),
+		landedByHead: make(map[string][]Landed, len(in.Landed)), behindLanded: make([]int, n),
 		forks: make([][]string, n), merged: make([]Merge, n), paths: make([][]string, n), adds: make([][]string, n),
 		stacked: make([][]int, n), unlanded: make([][]int, n), stackBase: make([]string, n),
 		anc: make([]bitset, n), desc: make([]bitset, n), stackAnc: make([]bitset, n), below: make([]int, n),
@@ -100,6 +103,7 @@ func newPlanner(git Git, in Input, opts Options) (*planner, error) {
 			return nil, refuse("cleangroups: #%d is both landed and a candidate", landed.Number)
 		}
 		p.landed[landed.Number] = landed
+		p.landedByHead[landed.Head] = append(p.landedByHead[landed.Head], landed)
 	}
 	if err := p.readBranches(); err != nil {
 		return nil, err
@@ -192,6 +196,10 @@ func (p *planner) plan(ctx context.Context) (Grouping, error) {
 		case len(p.forks[i]) != 1:
 			statuses[i] = Status{Number: c.Number, Class: ClassForkPoints, Do: DoMergeBaseBranch, Members: []int{}, Files: []string{},
 				Reason: fmt.Sprintf("has %d merge bases with %s, so no merge base names what it changes: merge its base branch", len(p.forks[i]), forkBranch)}
+		case p.behindLanded[i] != 0:
+			number := p.behindLanded[i]
+			statuses[i] = Status{Number: c.Number, Class: ClassBaseConflict, Do: DoMergeBase, Members: []int{number}, Files: []string{},
+				Reason: fmt.Sprintf("merged a state of the base from before #%d's squash: merge the current base", number)}
 		case !p.merged[i].Clean():
 			status := Status{Number: c.Number, Class: ClassBaseConflict, Do: DoMergeBase, Members: []int{}, Files: p.merged[i].Conflicts,
 				Reason: "conflicts with the base in " + fileList(p.merged[i].Conflicts)}
@@ -324,7 +332,7 @@ func (p *planner) probeHeads(ctx context.Context, riding []int) (bitset, error) 
 		}
 		for _, i := range layer {
 			tried.set(i)
-			if len(p.forks[i]) == 1 && p.merged[i].Clean() {
+			if len(p.forks[i]) == 1 && p.merged[i].Tree != "" && p.merged[i].Clean() {
 				clean.set(i)
 			}
 		}
@@ -377,6 +385,9 @@ func (p *planner) probeHead(ctx context.Context, i int) error {
 		m, err := p.stackMergeBase(ctx, i, lower, mergeBase)
 		if err != nil {
 			return err
+		}
+		if p.behindLanded[i] != 0 {
+			return nil
 		}
 		if !m.Clean() {
 			p.merged[i] = m
@@ -482,7 +493,13 @@ func (p *planner) stackMergeBase(ctx context.Context, i int, lower Landed, fork 
 	if err != nil {
 		return Merge{}, err
 	}
-	tips, err := p.stackTips(ctx, i, lower, fork)
+	if bf != "" {
+		p.behindLanded[i], err = p.landedAfterFork(ctx, i, bf)
+		if err != nil || p.behindLanded[i] != 0 {
+			return Merge{}, err
+		}
+	}
+	tips, err := p.stackTips(ctx, i, lower, fork, bf == "")
 	if err != nil {
 		return Merge{}, err
 	}
@@ -572,20 +589,25 @@ func (p *planner) foldLowers(ctx context.Context, number int, onto string, tips 
 	return merged, nil
 }
 
-func (p *planner) stackTips(ctx context.Context, i int, lower Landed, fork string) ([]Landed, error) {
-	lower.Head = fork
-	heads := []Landed{lower}
+func (p *planner) stackTips(ctx context.Context, i int, lower Landed, fork string, includeLanded bool) ([]Landed, error) {
+	var heads []Landed
+	if includeLanded || lower.Commit == "" {
+		lower.Head = fork
+		heads = append(heads, lower)
+	}
 	for _, j := range p.stacked[i] {
 		if p.cands[j].Number != lower.Number {
 			heads = append(heads, p.activeLower(j))
 		}
 	}
-	for _, l := range p.landedBelow[i] {
-		if l.Number != lower.Number {
-			heads = append(heads, l)
+	if includeLanded {
+		for _, l := range p.landedBelow[i] {
+			if l.Number != lower.Number {
+				heads = append(heads, l)
+			}
 		}
 	}
-	if len(heads) == 1 {
+	if len(heads) <= 1 {
 		return heads, nil
 	}
 	slices.SortFunc(heads, func(a, b Landed) int { return cmp.Compare(a.Number, b.Number) })
@@ -619,16 +641,30 @@ nextHead:
 	return tips, nil
 }
 
+// Check every landed lower before pruning stack ancestors. If the candidate merged only part
+// of a landed stack, folding the missing layers could mistake their changes for its own.
+func (p *planner) landedAfterFork(ctx context.Context, i int, fork string) (int, error) {
+nextHead:
+	for _, lower := range p.landedBelow[i] {
+		for _, record := range p.landedByHead[lower.Head] {
+			holds, err := p.git.Contains(ctx, fork, record.Commit)
+			if err != nil {
+				return 0, fmt.Errorf("check #%d's synthetic fork for #%d's squash: %w", p.cands[i].Number, record.Number, err)
+			}
+			if holds {
+				continue nextHead
+			}
+		}
+		return lower.Number, nil
+	}
+	return 0, nil
+}
+
 func (p *planner) foldSyntheticStack(ctx context.Context, number int, fork string, tips []Landed) (Merge, error) {
 	pending := tips[:0]
 	var bases []string
 	for _, tip := range tips {
-		ancestor := tip.Head
-		if tip.Commit != "" {
-			// The squash records when a landed layer entered the chain; its approved head is not a parent.
-			ancestor = tip.Commit
-		}
-		holds, err := p.git.Contains(ctx, fork, ancestor)
+		holds, err := p.git.Contains(ctx, fork, tip.Head)
 		if err != nil {
 			return Merge{}, fmt.Errorf("check #%d's synthetic fork against lower layer #%d: %w", number, tip.Number, err)
 		}
