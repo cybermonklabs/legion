@@ -3,8 +3,9 @@ body: >-
   The refusal of an implementer's completion at another head than its merged
   pull request now names the route that works: after a merge into another
   issue's branch, a pull request of the task's branch to its base; after a
-  merge to main, the implementer tells its architect, which stops the task
-  with `stop_task` and gives a plan version with a new task in its place.
+  merge to main, the implementer tells its architect what the merged head
+  lacks, the architect adds a new task for that work in a later plan version,
+  and the implementer completes the task again at the merged head.
 time: 2026-12-21T00:52:39Z
 custom:
     Issue: pr11352

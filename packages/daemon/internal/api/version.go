@@ -3636,9 +3636,10 @@ const DaemonAPIFirstFloor = 293
 // before ran gets the new answers. `readBody` refuses an unknown field, so a plugin sending
 // `returnTo` to a daemon below 219 would have the completion refused, and a daemon below 219 has
 // neither route; the bump is why the two never meet (`api.OwnerPlanContract`).
-// Every architect request of one issue — register_plan, stop_task, sign_off,
-// request_backward_move, retry_or_escalate, close_root and register_gate — names on its fact the
-// claim of the architect and the issue's generation its route read, and sign_off and
+// Every architect request of one issue — register_plan, stop_task (which task-stop-removed,
+// 20261222085102, takes away), sign_off, request_backward_move, retry_or_escalate, close_root and
+// register_gate — names on its fact the claim of the architect and the issue's generation its
+// route read, and sign_off and
 // request_backward_move the run of accepting it read too (`record.Store.OpenStep`). The workflow
 // judges each again under the fact lock (`intake.ArchitectRequest`, workflow's `requestRefusal`),
 // since an adoption, a new run, a re-parent or a new run of accepting can commit between the
@@ -3651,9 +3652,10 @@ const DaemonAPIFirstFloor = 293
 // `409 SIGNOFF_STALE_ENTRY` or `409 BACKWARD_STALE_ENTRY` for a run of accepting that is over.
 // The answers and the requests of the two new routes are recorded at 219 and at no contract below
 // it. register_plan's answer arrives whole with its route (answers.go's AnswerPlanRegister), and
-// stop_task answers the empty object every fact route answers (AnswerEmptyObject), an answer
-// older than its route. A refused plan's `409 PLAN_REFUSED` carries `reasons` beside its code and
-// its sentence (`api.PlanRefusal`), a key of the refusal answer: a caller below 219 is served
+// stop_task answered the empty object every fact route answers (AnswerEmptyObject), an answer
+// older than its route, until task-stop-removed took that route away. A refused plan's
+// `409 PLAN_REFUSED` carries `reasons` beside its code and its sentence (`api.PlanRefusal`), a key
+// of the refusal answer: a caller below 219 is served
 // that refusal as its Failure alone, as a PauseFailure is below 178 (shaping.go's refusal row,
 // placed by the caller's pod where it states no contract: placedByPod), although no plugin below
 // 219 calls the route. The completion's request gains `returnTo`, and the request records of 219
@@ -3721,8 +3723,9 @@ const DaemonAPIFirstFloor = 293
 // enumerates, so a plugin below 220 reads the code and its sentence as it reads every other one,
 // and no answer's shape moves for it. This entry also names what the two routes answer and 219's
 // entry leaves out: register_plan's `400 INVALID_ISSUE`, `400 INVALID_ARTIFACT_ID`,
-// `400 INVALID_VERSION` and `500 DISPATCH_UNAVAILABLE`, and stop_task's
-// `400 INVALID_ISSUE`. `TestEveryCodeThePlanRoutesAnswerIsInTheContractHistory` reads the codes the
+// `400 INVALID_VERSION` and `500 DISPATCH_UNAVAILABLE`, and stop_task's `400 INVALID_ISSUE`, until
+// task-stop-removed took that route away. `TestEveryCodeThePlanRoutesAnswerIsInTheContractHistory`
+// reads the codes the
 // two routes answer of their own from the source and holds each to this history.
 // `GET /legion/v1/state` and `GET /legion/v1/issues/{key}/record` gain one key: each assignment of
 // an issue's `assignments` carries `plan`, the group the arm of an experiment that sets how its

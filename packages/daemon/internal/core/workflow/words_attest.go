@@ -73,10 +73,12 @@ func closedPullRequestWords(task string, pr PullRequest) string {
 // request merged at another head, pr the merged pull request as the state holds it: they name the
 // merged head and the route that works. A merge into another issue's branch is no merge of the task
 // (record's pickOwnRow and followsMerge), so a pull request of the task's branch to its base takes its
-// place; after a merge to main the implementer tells its architect what the merged head lacks, which
-// stops the task with stop_task and gives a plan version with a new task in its place.
+// place; after a merge to main the implementer tells its architect what the merged head lacks, the
+// architect adds a new task for that work in a later plan version, and the implementer completes
+// the task again at the merged head.
 func mergedAtAnotherHeadWords(task, commit string, pr PullRequest) string {
-	next := fmt.Sprintf("otherwise tell your architect what %s lacks: it stops task %s with stop_task, then gives a plan version with a new task in its place for that work.", pr.Head, task)
+	next := fmt.Sprintf("otherwise tell your architect what %s lacks: it adds a new task for that work in a later plan version, and you complete task %s again with a report whose head is %s.",
+		pr.Head, task, pr.Head)
 	if pr.MergedIntoIssueBase {
 		next = "otherwise open a pull request of the task's branch to its base and complete again."
 	}

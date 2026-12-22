@@ -38,6 +38,23 @@ func TestTheRoutesRefusalsReadTheSameWords(t *testing.T) {
 	}
 }
 
+// The refusal of a completion at another head than its pull request's merge names a route that
+// works: no route of the daemon stops one task (the stop_task route is removed), so the words name
+// none. After a merge to main the architect adds a new task for the missing work, and the
+// implementer completes the task at the merged head. Its fault is the old words, which named
+// stop_task.
+func TestTheMergedAtAnotherHeadWordsNameNoRemovedRoute(t *testing.T) {
+	t.Parallel()
+	toMain := mergedAtAnotherHeadWords("a", "h2", PullRequest{Repo: "o/r", Number: 42, State: PullRequestMerged, Head: "h7"})
+	if strings.Contains(toMain, "stop_task") {
+		t.Errorf("the words of a merge to main at another head name the removed route stop_task:\n%q", toMain)
+	}
+	const route = "otherwise tell your architect what h7 lacks: it adds a new task for that work in a later plan version, and you complete task a again with a report whose head is h7."
+	if !strings.HasSuffix(toMain, route) {
+		t.Errorf("the words of a merge to main at another head =\n%q\nwant them to end with the route that works:\n%q", toMain, route)
+	}
+}
+
 func TestThePhaseAndRoleWordsAreTheDaemons(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {

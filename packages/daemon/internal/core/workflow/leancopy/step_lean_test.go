@@ -3518,7 +3518,7 @@ func stepCases() []stepCase {
 		},
 		{
 			// A pull request merged to main at h7 holds no completion at h2; it is refused with words naming h7
-			// and the route that works (tell the architect, stop_task, plan version).
+			// and the route that works (tell the architect, who adds a new task; complete again at h7).
 			name:   "merged_to_main_other_head_refused",
 			start:  mergedToMain,
 			events: []workflow.Event{workflow.NewReport(200, implemented)},
@@ -3527,7 +3527,7 @@ func stepCases() []stepCase {
 				want := mergedToMain
 				want.LastEffect = 1
 				words := "pull request " + genRepo + "#42 of task a is merged at head h7, not at this completion's commit h2, so this completion cannot move the task; nothing was recorded. " +
-					"If h7 holds your work, complete again with a report whose head is h7; otherwise tell your architect what h7 lacks: it stops task a with stop_task, then gives a plan version with a new task in its place for that work."
+					"If h7 holds your work, complete again with a report whose head is h7; otherwise tell your architect what h7 lacks: it adds a new task for that work in a later plan version, and you complete task a again with a report whose head is h7."
 				if r := effects[0][0].Refuse; r.Status != 409 || r.Code != "HANDOFF_NO_PULL_REQUEST" || r.Words != words || !reflect.DeepEqual(states[0], want) {
 					t.Fatalf("the completion was answered %+v and left %+v; want 409 HANDOFF_NO_PULL_REQUEST %q and the state as it was but for LastEffect 1",
 						r, states[0], words)
