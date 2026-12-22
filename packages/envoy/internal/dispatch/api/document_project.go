@@ -40,7 +40,7 @@ func holdsSegments(pattern, part string) bool {
 // does not read now answers as a document that does not exist, and on a route that names it by its
 // id exactly so - the status, every byte of the body and every header - by construction. Such a
 // route, whose handler reads the document by the id its path names (readsDocumentByID), reaches its
-// handler for a hidden document too, marked with that document's id (markDocumentHidden), and the
+// handler for a hidden document too, marked with that document's id (markedByID), and the
 // handler's read of the document by its id answers the marked id as an id no document has
 // (loadArtifactRowByID): so every refusal the handler makes before that read, of the credential,
 // the body or the input, is the one a missing id gets, and the 404 is the missing id's own. Every
@@ -69,23 +69,15 @@ func (s *server) withinSeenDocument(route apiRoute, handler http.HandlerFunc) ht
 
 // hiddenDocumentAnswer is what route answers a request withinSeenDocument finds naming a document
 // of a project its caller does not read: for a route whose handler reads the document by its id
-// (readsDocumentByID), the handler, with the request marked (markDocumentHidden); for every other
-// route, the answer of documents that do not exist (missingDocumentAnswer). A path {id} the mark
-// cannot read as an id, which no resolver finds a document under today, is given the route's answer
-// of documents that do not exist too, its own 404 in its own words, rather than the handler, so the
-// check fails closed: a mark that named no id would hide nothing from the handler's read by id.
+// (readsDocumentByID), the handler, with the request marked, or where the mark cannot read the
+// path's {id}, the answer of documents that do not exist, so the check fails closed (markedByID);
+// for every other route, the answer of documents that do not exist (missingDocumentAnswer).
 func (s *server) hiddenDocumentAnswer(route apiRoute, of projectPath, handler http.HandlerFunc) http.HandlerFunc {
 	missing := s.missingDocumentAnswer(route, of)
 	if !readsDocumentByID(route, of) {
 		return missing
 	}
-	return func(w http.ResponseWriter, r *http.Request) {
-		if marked, ok := markDocumentHidden(r); ok {
-			handler(w, marked)
-			return
-		}
-		missing(w, r)
-	}
+	return markedByID(handler, missing)
 }
 
 // readsDocumentByID is whether route's handler reads the document its path names, of, by the id
@@ -95,30 +87,6 @@ func (s *server) hiddenDocumentAnswer(route apiRoute, of projectPath, handler ht
 // (idRoute.Reason) is read by no such read.
 func readsDocumentByID(route apiRoute, of projectPath) bool {
 	return of == ProjectPathMarkedDocument || of == projectPathArtifact && route.IDs != nil && route.IDs.Kind == "artifact"
-}
-
-// hiddenDocumentKey is the request-context key of the document a request's path names by its id
-// whose project the request's caller does not read (withinSeenDocument), in canonical form.
-type hiddenDocumentKey struct{}
-
-// markDocumentHidden is r marked with the document its path's {id} names, which resolved to a
-// project its caller does not read, so it is read in canonical form (postgresUUID), as the
-// handler's read by id parses it, and false, with r as it was, for an {id} postgresUUID does not
-// read as a uuid.
-func markDocumentHidden(r *http.Request) (*http.Request, bool) {
-	id, ok := postgresUUID(r.PathValue("id"))
-	if !ok {
-		return r, false
-	}
-	return r.WithContext(context.WithValue(r.Context(), hiddenDocumentKey{}, id)), true
-}
-
-// hidesDocument answers whether ctx carries the mark markDocumentHidden puts on id, a document id
-// in canonical form: whether the request it belongs to names that document and its caller does not
-// read the document's project.
-func hidesDocument(ctx context.Context, id string) bool {
-	hidden, marked := ctx.Value(hiddenDocumentKey{}).(string)
-	return marked && hidden == id
 }
 
 // missingDocumentAnswer writes what route answers documents that do not exist, from the caller's
@@ -253,6 +221,20 @@ func (s *server) callerReadsIssue(ctx context.Context, caller model.Actor, key s
 	return s.callerReads(ctx, caller, project)
 }
 
+// unreadAsMissing is err, or pgx.ErrNoRows, the answer of a row that is not there, where err is nil
+// and caller does not read project now (callerReads): for a read that found the row of an object of
+// project, which an object of no project ("") is read by everyone.
+func (s *server) unreadAsMissing(ctx context.Context, caller model.Actor, project string, err error) error {
+	if err != nil || project == "" {
+		return err
+	}
+	reads, err := s.callerReads(ctx, caller, project)
+	if err == nil && !reads {
+		return pgx.ErrNoRows
+	}
+	return err
+}
+
 func documentAddressOf(ref text.Ref) (string, bool) {
 	switch {
 	case ref.Kind == "artifact":
@@ -265,13 +247,15 @@ func documentAddressOf(ref text.Ref) (string, bool) {
 	return "", false
 }
 
+// The statements hiddenFromCaller reads the projects of a request's documents by: by their address
+// or by their id.
 const (
 	documentProjectsByAddress = `select ref_key, project_key from public.artifacts where ref_key = any($1::text[]) and project_key is not null`
 	documentProjectsByID      = `select id::text, project_key from public.artifacts where id = any($1::uuid[]) and project_key is not null`
 )
 
 // hiddenDocumentRefs is, at the index of each of references, whether it names a document, or a
-// block of one, that documentsHiddenFrom answers hidden from the caller ctx carries; nil where none
+// block of one, that hiddenFromCaller answers hidden from the caller ctx carries; nil where none
 // is.
 func (s *server) hiddenDocumentRefs(ctx context.Context, references []text.Ref) ([]bool, error) {
 	addresses := make([]string, 0, len(references))
@@ -280,7 +264,7 @@ func (s *server) hiddenDocumentRefs(ctx context.Context, references []text.Ref) 
 			addresses = append(addresses, address)
 		}
 	}
-	hiddenAt, err := s.documentsHiddenFrom(ctx, documentProjectsByAddress, addresses)
+	hiddenAt, err := s.hiddenFromCaller(ctx, documentProjectsByAddress, addresses)
 	if err != nil || len(hiddenAt) == 0 {
 		return nil, err
 	}
@@ -292,20 +276,20 @@ func (s *server) hiddenDocumentRefs(ctx context.Context, references []text.Ref) 
 	return hidden, nil
 }
 
-// documentsHiddenFrom is the documents of keys, read by statement (documentProjectsByAddress or
+// hiddenFromCaller is the documents of keys, read by statement (documentProjectsByAddress or
 // documentProjectsByID), that belong to a project the caller does not read now (viewerReads), its
 // projects the ones ctx carries (requestViewer). A key no document holds and a document of no
 // project, a file of an agent's conversation, are not hidden. The documents are read in one
-// statement, as they stand now (asof.WithoutCut), since nothing moves a document between projects,
-// and the caller's projects are read only where one of them belongs to a project.
-func (s *server) documentsHiddenFrom(ctx context.Context, statement string, keys []string) (map[string]bool, error) {
+// statement, as they stand now (asof.WithoutCut), since nothing moves one between projects, and the
+// caller's projects are read only where one of them belongs to a project.
+func (s *server) hiddenFromCaller(ctx context.Context, statement string, keys []string) (map[string]bool, error) {
 	if len(keys) == 0 {
 		return nil, nil
 	}
 	ctx = asof.WithoutCut(ctx)
 	rows, err := s.deps.Store.Pool.Query(ctx, statement, keys)
 	if err != nil {
-		return nil, fmt.Errorf("read the projects of the documents a request names: %w", err)
+		return nil, fmt.Errorf("read the projects of the objects a request names: %w", err)
 	}
 	projects, err := pgx.CollectRows(rows, pgx.RowToStructByPos[struct{ Key, Project string }])
 	if err != nil || len(projects) == 0 {
@@ -316,9 +300,9 @@ func (s *server) documentsHiddenFrom(ctx context.Context, statement string, keys
 		return nil, err
 	}
 	hidden := map[string]bool{}
-	for _, document := range projects {
-		if !viewerReads(reads, document.Project) {
-			hidden[document.Key] = true
+	for _, object := range projects {
+		if !viewerReads(reads, object.Project) {
+			hidden[object.Key] = true
 		}
 	}
 	return hidden, nil
