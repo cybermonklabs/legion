@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
@@ -58,6 +59,26 @@ func readDispatchEvents(t *testing.T, name string) []json.RawMessage {
 		t.Fatalf("decode %s: %v", name, err)
 	}
 	return events
+}
+
+// createdAtOf is the moment Dispatch wrote the event of events whose sequence is seq (its
+// created_at), which StatusChangeOf reads as the change's At; the zero time where no event holds
+// that sequence.
+func createdAtOf(t *testing.T, events []json.RawMessage, seq int64) time.Time {
+	t.Helper()
+	for _, raw := range events {
+		var head struct {
+			Seq       int64     `json:"seq"`
+			CreatedAt time.Time `json:"created_at"`
+		}
+		if err := json.Unmarshal(raw, &head); err != nil {
+			t.Fatalf("decode an event's sequence and moment: %v", err)
+		}
+		if head.Seq == seq {
+			return head.CreatedAt
+		}
+	}
+	return time.Time{}
 }
 
 // StatusChangeOf reads each event Dispatch writes as the set-back's check needs it: a session's
@@ -198,12 +219,23 @@ func TestFirstStatusChangeIsTheFirstChangeOfTheDaemonOrOfAnotherActor(t *testing
 		{name: "no change of another actor's in a log that moved blocked_by alone", file: "acme-2766-after-40.json"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := FirstStatusChange(readDispatchEvents(t, tc.file)[tc.from:], tc.byDaemon)
+			events := readDispatchEvents(t, tc.file)
+			got, err := FirstStatusChange(events[tc.from:], tc.byDaemon)
 			if err != nil {
 				t.Fatalf("read the log: %v", err)
 			}
-			if (got == nil) != (tc.want == nil) || got != nil && *got != *tc.want {
-				t.Fatalf("FirstStatusChange(%s from #%d, byDaemon %v) = %+v, want %+v", tc.file, tc.from, tc.byDaemon, got, tc.want)
+			// The change carries the moment Dispatch wrote its event (StatusChangeOf's At).
+			var want *StatusChange
+			if tc.want != nil {
+				at := *tc.want
+				at.At = createdAtOf(t, events, at.Seq)
+				if at.At.IsZero() {
+					t.Fatalf("%s holds no event at sequence %d: the table no longer describes the fixture", tc.file, at.Seq)
+				}
+				want = &at
+			}
+			if (got == nil) != (want == nil) || got != nil && *got != *want {
+				t.Fatalf("FirstStatusChange(%s from #%d, byDaemon %v) = %+v, want %+v", tc.file, tc.from, tc.byDaemon, got, want)
 			}
 		})
 	}

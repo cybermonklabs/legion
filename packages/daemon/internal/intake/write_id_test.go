@@ -59,7 +59,9 @@ func TestAnIssueEventCarriesTheWriteIDOfTheWriteThatMadeIt(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read event #%d: %v", seq, err)
 		}
-		if got := (StatusChange{Seq: seq, Changed: want.changed, Actor: capturedWriter, WriteID: want.writeID}); change != got {
+		// The change carries the moment Dispatch wrote its event (StatusChangeOf's At).
+		at := createdAtOf(t, events, seq)
+		if got := (StatusChange{Seq: seq, At: at, Changed: want.changed, Actor: capturedWriter, WriteID: want.writeID}); at.IsZero() || change != got {
 			t.Errorf("event #%d (%s) reads %+v, want %+v", seq, want.typ, change, got)
 		}
 		if !IsIssueEvent(want.typ) {
