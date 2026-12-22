@@ -110,14 +110,21 @@ func TestACheckThatNamesNoBranchIsReadAtItsOwnSubjectWhereTheMergeIsOnANamedBran
 	t.Parallel()
 	facts := CloseFacts{Repo: cwRepo, Merge: Merge{Head: cwPartHead, Repo: cwRepo}}
 	for _, tc := range []struct {
-		name   string
-		merged bool
+		name         string
+		merged       bool
+		foreignBasis bool
 	}{
 		{name: "merged", merged: true},
 		{name: "open"},
+		{name: "merged with the same commit in another repository", merged: true, foreignBasis: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			check := cwBeforeMerge("c-whole", cwSubject(cwMergeHead, 7, tc.merged, dispatch.PassStandsYes, "", "r-whole"))
+			if tc.foreignBasis {
+				check.ComparedWith = append(check.ComparedWith, dispatch.CheckBasis{
+					Kind: dispatch.CheckBasisPullRequest, Commit: cwPartHead, Repo: cwLinkedRepo, Merged: true,
+				})
+			}
 			if facts.ReadAtMergeHead(check) {
 				t.Error("the close asks for a diagnostic read at a head the check does not apply to")
 			}
