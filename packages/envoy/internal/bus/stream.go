@@ -1693,6 +1693,9 @@ type StoreNotMadeError struct {
 func MissingStore(stream string, operatorMade, processMakesIt bool, answer error) error {
 	switch repair := MissingStoreRepair(stream); {
 	case repair == RepairBucketsCreate:
+		if stream == "KV_envoy_ci_state" {
+			return &missingStoreError{text: followedByAnswer(stream+" is missing", answer), reads: withAnswer([]error{ErrBucketMissing}, answer)}
+		}
 		return &missingStoreError{text: stream + ": " + ErrBucketMissing.Error(), reads: withAnswer([]error{ErrBucketMissing}, answer)}
 	case operatorMade:
 		return &StoreNotMadeError{Stream: stream, ProcessMakesIt: processMakesIt, answer: answer}
