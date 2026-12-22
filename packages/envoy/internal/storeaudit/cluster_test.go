@@ -39,10 +39,11 @@ type cluster struct {
 	sysSeed  string
 }
 
-// runAccount is one run's account and its admin's seed.
+// runAccount is one run's account and its admin's seed and public key, the user of the target's own
+// connections in that account.
 type runAccount struct {
-	name, seed string
-	used       bool
+	name, seed, public string
+	used               bool
 }
 
 // startCluster starts the shard's cluster with runs accounts.
@@ -64,7 +65,7 @@ func startCluster(t *testing.T, runs int) *cluster {
 	for i := range runs {
 		seed, public := testnats.User(t)
 		name := fmt.Sprintf("RUN%02d", i+1)
-		c.accounts = append(c.accounts, &runAccount{name: name, seed: seed})
+		c.accounts = append(c.accounts, &runAccount{name: name, seed: seed, public: public})
 		statics = append(statics, public)
 		accounts = append(accounts, fmt.Sprintf("  %q {\n    jetstream: enabled\n    users = [ { nkey: %q, %s } ]\n  }", name, public, everything))
 	}
@@ -108,10 +109,10 @@ func (c *cluster) account(t *testing.T) *runAccount {
 	return nil
 }
 
-// admin connects to member i as acc's admin, named so the run's reads leave its own requests out.
+// admin connects to member i as acc's admin, its replies under targetInbox.
 func (c *cluster) admin(t *testing.T, acc *runAccount, i int) *nats.Conn {
 	t.Helper()
-	conn, err := testnats.ConnectSeed(t, c.URLs[i], acc.seed, nats.Name(adminName(acc)))
+	conn, err := testnats.ConnectSeed(t, c.URLs[i], acc.seed, nats.Name(adminName(acc)), nats.CustomInboxPrefix(targetInbox))
 	if err != nil {
 		t.Fatalf("connect to n%d as %s's admin: %v", i+1, acc.name, err)
 	}
@@ -121,6 +122,13 @@ func (c *cluster) admin(t *testing.T, acc *runAccount, i int) *nats.Conn {
 
 // adminName is the connection name of acc's admin: the target's own user in that account.
 func adminName(acc *runAccount) string { return "storeaudit admin " + acc.name }
+
+// targetInbox is the prefix of the reply inboxes of the target's own connections in a run's
+// account, its admin's and `envoy-infra buckets create`'s, on which no grant the release renders for
+// a process of R1 may subscribe (TestNoProcessMaySubscribeOnTheTargetsInboxes). So a stream request
+// whose reply has it is the target's own, and no process's, and the request subscriber leaves it
+// out.
+const targetInbox = "_INBOX_storeaudit"
 
 // connection is one connection of a member's /connz, with the fields the account read keeps.
 type connection struct {
@@ -203,9 +211,11 @@ func (c *cluster) kick(t *testing.T, account, user string) int {
 }
 
 // violations are the lines of the members' output after the offsets marks gives that report a
-// publish permissions violation by a client of account (nats-server's client.go
-// pubPermissionViolation, whose line names the client's account and user).
-func (c *cluster) violations(marks []int, account string) []string {
+// publish permissions violation by a client of acc's account other than its admin, whose user the
+// target's own connections share (nats-server's client.go pubPermissionViolation, whose line names
+// the client's account and user).
+func (c *cluster) violations(marks []int, acc *runAccount) []string {
+	admin := `"` + acc.name + "/nkey:" + acc.public + `"`
 	var lines []string
 	for i, member := range c.Members {
 		out := member.Output.String()
@@ -213,7 +223,7 @@ func (c *cluster) violations(marks []int, account string) []string {
 			out = out[marks[i]:]
 		}
 		for line := range strings.Lines(out) {
-			if strings.Contains(line, "Publish Violation") && strings.Contains(line, `"`+account+`/`) {
+			if strings.Contains(line, "Publish Violation") && strings.Contains(line, `"`+acc.name+`/`) && !strings.Contains(line, admin) {
 				lines = append(lines, fmt.Sprintf("n%d: %s", i+1, strings.TrimSpace(line)))
 			}
 		}

@@ -100,15 +100,16 @@ func (c *cluster) makeStores(t *testing.T, list storesites.List, acc *runAccount
 	return did
 }
 
-// bucketsCreate runs `envoy-infra buckets create` of buckets on acc as its admin, the operator's
-// maker of a copied bucket, with an environment holding no ENVOY_STREAMS_OPERATOR_MADE.
+// bucketsCreate runs `envoy-infra buckets create` of buckets on acc as its admin, its replies under
+// targetInbox, the operator's maker of a copied bucket, with an environment holding no
+// ENVOY_STREAMS_OPERATOR_MADE.
 func (c *cluster) bucketsCreate(t *testing.T, acc *runAccount, buckets []string, replicas int) string {
 	t.Helper()
 	seed := filepath.Join(t.TempDir(), "admin.seed")
 	if err := os.WriteFile(seed, []byte(acc.seed), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	args := []string{"buckets", "create", "--nats", c.URLs[0], "--replicas", strconv.Itoa(replicas)}
+	args := []string{"buckets", "create", "--nats", c.URLs[0], "--inbox-prefix", targetInbox, "--replicas", strconv.Itoa(replicas)}
 	for _, bucket := range buckets {
 		args = append(args, "--bucket", bucket)
 	}
