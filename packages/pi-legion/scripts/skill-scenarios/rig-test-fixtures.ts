@@ -13,6 +13,16 @@ import { OWNER_CASES_FIXTURE } from "./owner-cases-fixture";
 export const SYSTEMCTL_USER_MANAGER =
   '#!/bin/sh\n[ "$#" = 2 ] && [ "$1" = --user ] && [ "$2" = show-environment ]\n';
 
+/**
+ * The bash line that sets `bun_bin` to `bun`, the running Bun unless given. rig.sh starts every Bun
+ * as `$bun_bin`, which pinned_bun (scripts/e2e/lib/rig.sh) sets at its top; a test that runs
+ * rig.sh's functions without that top puts this line above them. It sets a shell variable, not an
+ * environment variable, so a stand-in that records its environment records nothing of it.
+ */
+export function bunBinLine(bun: string = process.execPath): string {
+  return `bun_bin='${bun.replaceAll("'", "'\\''")}'`;
+}
+
 /** What the rows of a rig test file (rig.test.ts, rig-judge-omp.test.ts) start rig.sh with. */
 export interface RigChildren {
   /** The directory each rig.sh run's work directory goes in (below). */
@@ -23,10 +33,13 @@ export interface RigChildren {
   readonly operatorHome: string;
   /** The caller's PATH, which a row puts its stand-ins ahead of. */
   readonly callerPath: string;
-  /** The variables every child gets (below), the mise ones among them from the file's beforeAll. */
+  /** The variables every child gets (below). Its mise ones are added by the file's beforeAll, so it
+   *  is complete only in a test row or a later hook: callerMiseEnvironment makes the children's mise
+   *  state directory, and a directory is made in a hook, never at module scope
+   *  (docs/testing/bun-tests.md). */
   readonly childEnv: Readonly<Record<string, string>>;
-  /** The caller's mise configuration of childEnv (callerMiseEnvironment), which the file's
-   *  beforeAll fills. */
+  /** The caller's mise configuration of childEnv (callerMiseEnvironment), empty until the file's
+   *  beforeAll fills it, for the same reason. */
   readonly mise: Readonly<Record<string, string>>;
   /** Runs ARGV within WAIT's bound (spawnWithin), in the children's cwd, with childEnv and ENV over it. */
   childSpawn(

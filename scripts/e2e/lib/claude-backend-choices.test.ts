@@ -11,8 +11,11 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { hostGate, hostTool } from "@legion/test-fixtures/host-tools";
-import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { hostGate, hostTool, hostToolsBin } from "@legion/test-fixtures/host-tools";
+import {
+  temporaryDirectories,
+  temporaryDirectory,
+} from "@legion/test-fixtures/temporary-directories";
 import { firstInstallationToken } from "./app-logins";
 import { ownGroup } from "./own-group";
 import { rowWaitMarginMs, rowWaits } from "./row-waits";
@@ -650,14 +653,18 @@ host.describe("the Bun the run starts (pinned_bun)", () => {
   const reason = "the row runs on it";
   // An assignment, so the run ends where pinned_bun fails (set -e), as the script's own does.
   const call = `bun=$(pinned_bun ${shellQuote(reason)})\nfact bun "$bun"`;
-  let standIns = 0;
+  const standInDirectory = temporaryDirectories("claude-backend-choices-bun");
   /** A directory of a row's own holding only a `bun` that runs BODY, and that `bun`'s path. */
   function bunStandIn(body: string): { bin: string; bun: string } {
-    const bin = join(dir, `bun-stand-in-${++standIns}`);
-    mkdirSync(bin);
+    const bin = standInDirectory();
     standIn(join(bin, "bun"), body);
     return { bin, bun: join(bin, "bun") };
   }
+  /** Every host program of the run but bun. */
+  const noBun = hostToolsBin(
+    "claude-backend-choices-no-bun",
+    Object.fromEntries([...found].filter(([name]) => name !== "bun"))
+  );
   /** The scratch files for bun's stderr that pinned_bun left in the run's work directory. */
   const stderrLeft = (r: Run) =>
     readdirSync(join(r.run, "work")).filter((name) => name.startsWith("bun-stderr."));
@@ -719,10 +726,6 @@ host.describe("the Bun the run starts (pinned_bun)", () => {
   test(
     "refuses a PATH with no bun, naming the pinned release, and a checkout with no .bun-version",
     () => {
-      const noBun = join(dir, "no-bun");
-      mkdirSync(noBun);
-      for (const [name, path] of found)
-        if (name !== "bun" && path !== null) symlinkSync(path, join(noBun, name));
       const none = run(`pinned_bun ${shellQuote(reason)}`, [noBun]);
       expect(none.code).toBe(1);
       expect(none.err).toContain(

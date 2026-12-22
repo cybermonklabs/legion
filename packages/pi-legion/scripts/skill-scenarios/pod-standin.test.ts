@@ -4,11 +4,12 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { bunBinLine, runningBunFirst } from "@legion/test-fixtures/bun-child-environment";
+import { runningBunFirst } from "@legion/test-fixtures/bun-child-environment";
 import { hostTool } from "@legion/test-fixtures/host-tools";
 import { spawnWithin } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
+import { bunBinLine } from "./rig-test-fixtures";
 import { PodCallLine } from "./scored-runs-contracts";
 import { fileRowLimit, RIG_STEP } from "./test-limit";
 

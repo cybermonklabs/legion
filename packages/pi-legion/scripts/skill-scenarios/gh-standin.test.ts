@@ -1,12 +1,13 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { bunBinLine, runningBunFirst } from "@legion/test-fixtures/bun-child-environment";
+import { runningBunFirst } from "@legion/test-fixtures/bun-child-environment";
 import { skipWithout } from "@legion/test-fixtures/host-tools";
 import { spawnWithin } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
 import { REQUEST_TIMEOUT_MS } from "./production-dispatch";
+import { bunBinLine } from "./rig-test-fixtures";
 import { fileRowLimit, SCRIPT_RUN, VCS_COMMAND } from "./test-limit";
 
 // Each row runs the stand-in as a bun process of its own, a start a loaded machine stretches: each

@@ -2,9 +2,9 @@
 # owner-cases' functions of rig.sh (its header's "An owner-cases run"), which rig.sh sources as it
 # sources rpc.sh: a run's case and arm, its inputs, the run (run_owner_cases), the owner's session
 # in its case's replay (cmd_owner_cases_session, owner_cases_session), and the line of a case's
-# cell (owner_cases_cell). They run inside rig.sh alone, on its variables (here, work, maps, co, R)
-# and its functions (fail, load_label and the label's daemon, launch and session, run_rows,
-# scored_count, gateway_429_count), and on rpc.sh's launch_rpc.
+# cell (owner_cases_cell). They run inside rig.sh alone, on its variables (here, work, maps, co, R,
+# bun_bin) and its functions (fail, load_label and the label's daemon, launch and session,
+# run_rows, scored_count, gateway_429_count), and on rpc.sh's launch_rpc.
 
 # The repository every owner-cases case is a turn on (case-patch.ts's REPOSITORY) and its default
 # branch, which the owner's claim and launch record (owner_cases_session).

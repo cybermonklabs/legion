@@ -150,4 +150,4 @@ Each item below names a function, then what it does.
   It refuses a `$root` that holds no `.bun-version` file, and a `PATH` with no `bun` on it, the second naming the release the file pins.
   It also refuses a bun that cannot run with that run's own stderr, which it keeps in a scratch file under `$work`, another release naming REASON, what the caller runs on the pinned one, and a path that is no absolute executable.
   The Claude Code backend proof and pi-legion's skill-scenario rig each call it once, before the first Bun they start.
-  A test that runs such a caller's functions without its top sets `bun_bin` with `bunBinLine` (`@legion/test-fixtures/bun-child-environment`).
+  A test that runs the skill-scenario rig's functions without its top sets `bun_bin` with `bunBinLine` (`packages/pi-legion/scripts/skill-scenarios/rig-test-fixtures.ts`).

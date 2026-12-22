@@ -10,7 +10,6 @@ import {
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
-import { bunBinLine } from "@legion/test-fixtures/bun-child-environment";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { hostTool } from "@legion/test-fixtures/host-tools";
@@ -38,6 +37,7 @@ import {
 import { caseWorldReads, PLANS_ROUTE } from "./planning-capture";
 import { cutWhoami } from "./rebuild";
 import { StagedCase } from "./rebuild-case";
+import { bunBinLine } from "./rig-test-fixtures";
 import { OWNER_CASES } from "./run-names";
 import { clauseOf, planOf, sha256 } from "./scored-run-fixtures";
 import { OwnerCasesLaunchRequest, ReplayRunRow, RunRow } from "./scored-runs-contracts";
