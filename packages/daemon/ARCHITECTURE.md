@@ -130,7 +130,8 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 - A claim keeps its session across restarts.
   A notice goes to the nearest architect at or above its issue whose claim holds its role, else the tree root; child status and close notices start at the parent, and catch-ups and owner-step notices stay with the issue's own architect, in order across a relaunch or an idle release.
 
-- The daemon sends each task to the claim's role as an Envoy message under the task's delivery id, and holds no task while the agent is in a turn: Envoy hands the card to an idle session at once and to a running one at its next step.
+- The daemon sends each task to the claim's role as an Envoy message whose default dedupe key is the task's delivery id, and holds no task while the agent is in a turn: Envoy hands the card to an idle session at once and to a running one at its next step.
+  An explicit resend can use another key (after a take is undone, after a repeat's take bound runs out, or after the text changes); the payload's `delivery_id` stays the same.
   The agent's take is the card's `message_end` on the worker stream, naming the event id the publish stored; the task settles at the first run end after it that is the last of its turn, and stays owed where that run ended on a provider error.
   A publication stands until its take, the take's bound on a ready or idle claim, or the claim's process is let go.
   After a daemon restart, only a recorded publication that still stands for the claim's current launch suppresses a resend; the shim's backlog replays the card the daemon reads as the take.

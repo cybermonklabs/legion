@@ -1,8 +1,9 @@
 package api
 
 // 20261221155732 envoy-task-delivery: The daemon sends each task to the role its claim holds as an
-// Envoy message (topic `notifications.role.<claim token>`, payload `{delivery_id, claim, generation,
-// replaces, task}`, where `task` is the whole text), never as a `prompt` frame on the worker stream.
+// Envoy message on the topic `notifications.role.<claim token>`, never as a `prompt` frame on the
+// worker stream. The payload contains `delivery_id`, `claim`, `generation`, the full `task` text,
+// and `replaces` only when the task replaces an earlier delivery.
 // The delivery id stays the same on every send and is the default dedupe key. An explicit resend
 // can use a different dedupe key after a take is undone, after a repeat's take bound runs out,
 // or after the text changes.
