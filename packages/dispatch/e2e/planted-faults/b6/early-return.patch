@@ -1,0 +1,12 @@
+diff --git a/packages/dispatch/e2e/traffic.ts b/packages/dispatch/e2e/traffic.ts
+--- a/packages/dispatch/e2e/traffic.ts
++++ b/packages/dispatch/e2e/traffic.ts
+@@ -351,6 +351,8 @@ export async function expectQueriesSettled(
+   traffic: ApiRequests,
+   loaded: () => Promise<unknown>
+ ): Promise<void> {
++  // Planted fault (e2e/planted-faults/b6): the helper returns at once.
++  if (page !== undefined) return;
+   await loaded();
+   // Null means the build exposes no activity reader, which no later instant changes.
+   if ((await activityAfterFrames(page)) === null) {

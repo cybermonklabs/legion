@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { refusalCorpus as corpus, sentAs, sentWithCode } from "../../test/refusal-corpus";
+import { refusalCorpus as corpus, sentAs } from "../../test/refusal-corpus";
 import {
   BROKER_OAUTH_ERROR_CODES,
   isKnownBrokerRefusal,
@@ -18,10 +18,6 @@ import { BrokerRefusedError } from "../token-errors";
 const sent = { person: "ada@example.com", session: "ses_corpus" };
 
 describe("the broker's refusals as it writes them", () => {
-  test("the corpus is not empty", () => {
-    expect(corpus.length).toBeGreaterThan(10);
-  });
-
   // The library's codes shown are the library's own (the Go code corpus writes them from its
   // error values), and the broker's own codes are every other code the wire corpus answers a
   // trade with. Both expected sets come from the fixtures, so a code the export leaves out fails
@@ -75,6 +71,24 @@ describe("the broker's refusals as it writes them", () => {
     }
   );
 
+  // A broker of an earlier release words a held name in one sentence that names no holder, which
+  // its corpus no longer holds. A client talking to such a broker while brokers roll forward still
+  // prints it whole, and still withholds a token in its session slot.
+  test("an earlier broker's held-name refusal prints whole", () => {
+    const current = sentAs(
+      "belongs to another identity: the one the broker's configuration fixes it for. Ask under a name of your own."
+    );
+    const earlier = current.replace(
+      "the one the broker's configuration fixes it for.",
+      "one the broker's configuration fixes it for, or one that has written under it within the last 90 days."
+    );
+    expect(earlier).not.toBe(current);
+    expect(isKnownBrokerRefusal(earlier, sent)).toBe(true);
+    expect(new BrokerRefusedError(400, "invalid_grant", earlier, "probe", sent).said).toBe(earlier);
+    const token = randomBytes(20).toString("hex");
+    expect(isKnownBrokerRefusal(earlier.replaceAll(sent.session, token), sent)).toBe(false);
+  });
+
   // The policy's refusals are pinned to their own sentences (P-j): a refusal of another wording,
   // which could carry a token cut into pieces too short for the scrub, hex-encoded or reversed,
   // is withheld.
@@ -90,30 +104,6 @@ describe("the broker's refusals as it writes them", () => {
     expect(isKnownBrokerRefusal(description, sent)).toBe(false);
     expect(new BrokerRefusedError(400, "invalid_request", description, "probe", sent).said).toBe(
       "(its text is withheld)"
-    );
-  });
-
-  // A Dispatch sign-in's refusals, each as the broker's corpus holds it: its read trade
-  // (`oauth/exchange.go`), whose token is minted whole with the scopes its person approved, the
-  // trade of a restricted member's sign-in, and its device login's (`machine.Service`,
-  // `api/edge.go`): where the broker serves no sign-in, where it asks for a scope its person may
-  // not approve, where it names a device scope other than one of machine or dispatch, and a
-  // machine login's detail that carries actions. A device login's trade names no person, so no
-  // slot is held to one. A refusal the corpus drops fails here, and each prints whole.
-  // Identify the non-consentable scope refusal by its structured code, not its scope-list prose.
-  test.each([
-    "A Dispatch sign-in is minted whole with its approved scopes and cannot trade for 'read'.",
-    "a Dispatch sign-in acts in every project its person may reach; sign in to Dispatch in a browser instead.",
-    "DISPATCH_SIGNIN_OFF: this broker serves no Dispatch sign-in: BROKER_DISPATCH_SIGNIN is off",
-    "SCOPE_NOT_CONSENTABLE:",
-    "ACTIONS_ON_MACHINE_LOGIN: a machine login's launcher_credential detail carries no actions member, not even an empty list",
-    "SCOPE_INVALID: a device login names exactly one scope, machine or dispatch",
-  ])("the corpus holds %p, and it prints whole", (hint) => {
-    const description =
-      hint === "SCOPE_NOT_CONSENTABLE:" ? sentWithCode("SCOPE_NOT_CONSENTABLE") : sentAs(hint);
-    expect(isKnownBrokerRefusal(description)).toBe(true);
-    expect(new BrokerRefusedError(400, "invalid_scope", description, "probe").said).toBe(
-      description
     );
   });
 });

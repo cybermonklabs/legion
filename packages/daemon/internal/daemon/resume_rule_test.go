@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -95,19 +96,6 @@ func resumesOf(rt *fake.Runtime, token claim.Token) []fake.Call {
 		}
 	}
 	return of
-}
-
-// adoptionsOf is the App git name of every adoption of the working copy rt was asked to make for
-// token's claim, in order. An adoption runs in the claim's own process, so the locator it is made
-// over names that claim.
-func adoptionsOf(rt *fake.Runtime, token claim.Token) []string {
-	var made []string
-	for _, call := range rt.CallsOf("AdoptWorkingCopy") {
-		if call.Locator.Claim == token {
-			made = append(made, call.Identity.Name)
-		}
-	}
-	return made
 }
 
 // resumeTaskOf is the resume task engine sends the worker of key's phase, as the record holds
@@ -543,7 +531,7 @@ func TestReadmissionWaitsForTheOperatorToResumeTheClaimsItSuspended(t *testing.T
 // so a test may seed more than one running tree.
 func seedWorkflowTree(t *testing.T, dsn, project string, root record.Issue, claims ...supervise.Claim) {
 	t.Helper()
-	st, err := store.Open(context.Background(), dsn)
+	st, err := testpg.OpenStore(context.Background(), dsn)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}

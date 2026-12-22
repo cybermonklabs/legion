@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
@@ -140,10 +141,15 @@ type Client interface {
 	Ask(ctx context.Context, id string) (Ask, error)
 	// Reviews is every review Dispatch keeps of a document, newest first.
 	Reviews(ctx context.Context, artifactID string) ([]Review, error)
-	DocumentVersion(ctx context.Context, artifactID string, version int) (string, error)
-	// PlanDocument reads one version of a document with its typed blocks and the issue carrying
-	// it (the type DocumentVersion): what register_plan reads a plan from at the version its owner
-	// gave. A Dispatch that predates the read with blocks answers ErrNoBlocks.
+	// VersionBlocks reads one version of a document with its typed blocks, in one request: the
+	// daemon's read of the blocks a stored version holds, a design gate's requirements and checks
+	// and a close's check blocks among them, which Dispatch's own block read gives and the daemon
+	// never reads from the version's Markdown. A Dispatch that predates the read with blocks
+	// answers ErrNoBlocks.
+	VersionBlocks(ctx context.Context, artifactID string, version int) ([]DocumentBlock, error)
+	// PlanDocument reads one version of a document with its typed blocks (VersionBlocks) and the
+	// issue carrying it (the type DocumentVersion): what register_plan reads a plan from at the
+	// version its owner gave. A Dispatch that predates the read with blocks answers ErrNoBlocks.
 	PlanDocument(ctx context.Context, artifactID string, version int) (DocumentVersion, error)
 	// ArtifactChanges is what changed in a document between two of its stored versions, as
 	// Dispatch reads the two (GET /api/v1/artifacts/{id}/changes). A Dispatch that answers 404
@@ -990,7 +996,8 @@ type Artifact struct {
 }
 
 // Document says whether the artifact is a markdown document (Dispatch's kind `doc`), the one kind
-// whose version Client.DocumentVersion reads: a version of an image or a file is its bytes.
+// whose version has typed blocks to read (Client.VersionBlocks): a version of an image or a file is
+// its bytes.
 func (a Artifact) Document() bool { return a.Kind == "doc" }
 
 // DocumentVersion is one version of a document as the daemon reads a plan from it (PlanDocument on
@@ -1005,11 +1012,12 @@ type DocumentVersion struct {
 	Blocks     []DocumentBlock
 }
 
-// DocumentBlock is one typed block of a document version: its id, which its opening line writes
-// and so stays the same in every version that keeps the block; its type (plan_task, requirement,
-// check, ...); its attributes by name, each value as the opening line writes it (a block[]
-// attribute's references space-separated); and Text, its body: the markdown between its opening
-// line and its closing fence.
+// DocumentBlock is one typed block of a document version: its id as Dispatch's read gives it, the
+// id its opening line writes, which stays the same in every version that keeps the block, or for a
+// block whose line names none one Dispatch mints from that version's stored text; its type
+// (plan_task, requirement, check, ...); its attributes by name, each value as the opening line
+// writes it (a block[] attribute's references space-separated); and Text, its body: the markdown
+// between its opening line and its closing fence.
 type DocumentBlock struct {
 	ID         string
 	Type       string
@@ -1017,11 +1025,46 @@ type DocumentBlock struct {
 	Text       string
 }
 
-// ErrNoBlocks is PlanDocument's answer to a version read that carries no blocks: a Dispatch of a
+// RequirementBlockType is the type of Dispatch's requirement block, as its block schema names it
+// (pmdoc/schema/blocks.json in packages/envoy/internal/dispatch).
+const RequirementBlockType = "requirement"
+
+// RequirementIDs is the id of each requirement block of blocks, one version's typed blocks as
+// VersionBlocks reads them, in document order: the requirements a design gate's basis and a view
+// are read against.
+func RequirementIDs(blocks []DocumentBlock) []string {
+	var ids []string
+	for _, block := range blocks {
+		if block.Type == RequirementBlockType {
+			ids = append(ids, block.ID)
+		}
+	}
+	return ids
+}
+
+// ErrNoBlocks is VersionBlocks's answer to a version read that carries no blocks: a Dispatch of a
 // release before the version read with blocks ignores ?blocks=true and answers the version's text
-// alone. No plan can be read from that Dispatch until it is upgraded; an empty plan is never
-// assumed.
+// alone. No typed block can be read from that Dispatch until it is upgraded: a version is never
+// taken to hold no blocks, and its Markdown is never read for them.
 var ErrNoBlocks = errors.New("Dispatch answered the document version without its blocks: it predates the version read with ?blocks=true")
+
+// WithoutBlocks is why err, a failure of VersionBlocks, is Dispatch's answer that gives the version
+// without its blocks, in Dispatch's words, and whether it is one: no blocks key (ErrNoBlocks), or a
+// build's 409 refusal of the version's blocks, DOC_SCHEMA where the version holds what its schema
+// refuses and DOC_NEWER_CONTENT where it holds an element its schema does not declare. Each is an
+// answer that Dispatch gives that version again until the build that serves it reads its blocks,
+// where a failed request, a 404 or a 5xx, is not. A stored file's bytes (ErrStoredFile) is none: no
+// build reads blocks from it.
+func WithoutBlocks(err error) (string, bool) {
+	var refusal *Error
+	switch {
+	case errors.Is(err, ErrNoBlocks):
+		return err.Error(), true
+	case errors.As(err, &refusal) && refusal.Status == http.StatusConflict && (refusal.Code == "DOC_SCHEMA" || refusal.Code == "DOC_NEWER_CONTENT"):
+		return strconv.Itoa(refusal.Status) + " " + refusal.Error(), true
+	}
+	return "", false
+}
 
 // ArtifactChanges is what changed in a document from version From to version To, as Dispatch's
 // GET /api/v1/artifacts/{id}/changes answers it (its artifactChanges), whose JSON it decodes as it
@@ -1261,12 +1304,12 @@ type Caller struct {
 }
 
 // Error is a non-success response from Dispatch. Code is empty only when the response did not
-// carry Dispatch's normal error body. Issues is the children a refusal of an acceptance write
-// names as holding it (ForeignChildrenOpen): each open child of another project of a
-// ForeignChildOpen refusal, and each child entry of a ParentStatusConflict refusal; empty for
-// every other refusal. Echoed and Replayed are set on the answer to a keyed write alone
-// (HTTPClient.SetAcceptanceStatus): whether it named the request's key back, and whether Dispatch
-// replayed it from the key's first request (KeyedVerdict).
+// carry Dispatch's normal error body. Issues is the issues below the issue that a refusal of an
+// acceptance write names as holding it (ForeignChildrenOpen): each open child of another project
+// of a ForeignChildOpen refusal, and each child and descendant entry of a ParentStatusConflict
+// refusal; empty for every other refusal. Echoed and Replayed are set on the answer to a keyed
+// write alone (HTTPClient.SetAcceptanceStatus): whether it named the request's key back, and
+// whether Dispatch replayed it from the key's first request (KeyedVerdict).
 type Error struct {
 	Status   int
 	Code     string
@@ -1276,9 +1319,10 @@ type Error struct {
 	Replayed bool
 }
 
-// ForeignChild is one child that Dispatch names as holding an acceptance write: its key, its
-// project and the status it shows. A ForeignChildOpen refusal names its project; a
-// ParentStatusConflict refusal names none, and its key's project is taken.
+// ForeignChild is one issue below the issue written that Dispatch names as holding an acceptance
+// write: its key, its project and the status it shows. A ForeignChildOpen refusal names an open
+// child of another project, with its project; a ParentStatusConflict refusal names an open child
+// or the nearest open issue below a closed child, with no project, and its key's project is taken.
 type ForeignChild struct {
 	Key     string `json:"key"`
 	Project string `json:"project"`
@@ -1292,17 +1336,18 @@ type ForeignChild struct {
 // shares a value between this module and Dispatch's, so the spellings change together.
 const ForeignChildOpen = "FOREIGN_CHILD_OPEN"
 
-// ParentStatusConflict is Dispatch's refusal of a status write that its parent status rule
-// (R24, DISPATCH_PARENT_STATUS_RULE) refuses, which it judges before the open-child check: a done
-// is refused while any child is not done, in any project, an iceboxed child of another project
-// included, which ForeignChildOpen lets through. Its issues name each issue that holds the rule,
-// with its relation to the issue written, "parent" or "child".
+// ParentStatusConflict is Dispatch's refusal of a write that its parent status rule (R24,
+// DISPATCH_PARENT_STATUS_RULE_PROJECTS) refuses, which it judges before the open-child check: a
+// done of an issue of a listed project is refused while any issue below it is not done, in any
+// project, an iceboxed child of another project included, which ForeignChildOpen lets through.
+// Its issues name each issue that holds the rule, with its relation to the issue written: "child"
+// and "descendant" below a close, "parent" above a create or a move.
 const ParentStatusConflict = "PARENT_STATUS_CONFLICT"
 
-// ForeignChildrenOpen is the children that err, Dispatch's refusal of an acceptance write, names
-// as holding it, and whether err is such a refusal: a 409 ForeignChildOpen, or a 409
-// ParentStatusConflict that names at least one child (a parent entry holds no child, so one that
-// names only the parent is no such refusal).
+// ForeignChildrenOpen is the issues below the issue that err, Dispatch's refusal of an acceptance
+// write, names as holding it, and whether err is such a refusal: a 409 ForeignChildOpen, or a 409
+// ParentStatusConflict that names at least one issue below (a parent entry is above the write and
+// holds no close, so one that names only the parent is no such refusal).
 func ForeignChildrenOpen(err error) ([]ForeignChild, bool) {
 	var refusal *Error
 	if !errors.As(err, &refusal) || refusal.Status != http.StatusConflict {
@@ -1366,6 +1411,28 @@ const (
 	IssueClaimed   = "ISSUE_CLAIMED"
 	ClaimContended = "CLAIM_CONTENDED"
 )
+
+// StatusKept is a status write that Dispatch took and answered with the issue as it stands, at
+// another status than the write asked for and at the sequence the write was fenced on: it wrote
+// nothing and appended no event. Dispatch
+// answers so the daemon's undo of its own acceptance close once a person has closed an ancestor
+// after that close, whose close stays. The write never lands (Unlanded), so no event of it comes,
+// and the issue Dispatch shows is no write of the daemon's own.
+type StatusKept struct {
+	// Asked is the status the write asked for, and Issue the issue as Dispatch answered it.
+	Asked string
+	Issue Issue
+}
+
+func (k *StatusKept) Error() string {
+	return fmt.Sprintf("Dispatch kept %s %s at sequence %d and wrote no %s", k.Issue.Key, k.Issue.Status, k.Issue.LastSeq, k.Asked)
+}
+
+// Kept reports whether err is a *StatusKept.
+func Kept(err error) bool {
+	var kept *StatusKept
+	return errors.As(err, &kept)
+}
 
 // IssueNotFound is Dispatch's own spelling of the 404 its issue routes answer for an issue it
 // does not know. It is the one refusal a design-gates publish ends on, which is why the daemon

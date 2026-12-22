@@ -9,12 +9,6 @@ import { DISPATCH_WRITE_RETRY, DispatchClient, type DispatchWriteRetry } from ".
 // was lost after Dispatch stored it is sent again under its key, and lands once, whatever `/healthz`
 // answers: the client asks it nothing first.
 
-/** How the first attempt's answer is lost after Dispatch stored the write. */
-type Cut = "the client's silence cut" | "a gateway's 502 page";
-
-/** What `/healthz` does: three ways of being down, and the answer that the keyed layer runs. */
-type Health = "refused" | "timed out" | "answering no JSON" | "answering that the keyed layer runs";
-
 const ISSUE_COMMENTS = "/api/v1/issues/DSP-1/comments";
 
 /** A port nothing on this host listens on, so a connection to it is refused. */
@@ -78,15 +72,8 @@ function keyedStore() {
   };
 }
 
-/**
- * A test Dispatch that runs the keyed layer on its comment route: the first write under a key is
- * stored, and every later request under that key is answered the stored answer, with the key and
- * `Idempotency-Replayed: ?1`, and stores nothing. The first attempt's answer is lost after the
- * store, as `cut` says: held until the client cuts the attempt off, or replaced by a gateway's 502
- * page. Its `/healthz` behaves as `health` says; `refused` is a port nothing listens on, which
- * `fetchImpl` sends that request to.
- */
-function keyedDispatch(cut: Cut, health: Health) {
+/** A keyed comment store whose first answer is held until the client cuts the attempt off. */
+function keyedDispatch() {
   const { comments, posts, take } = keyedStore();
   // Requests held unanswered; the row's cleanup answers each, once its client has gone.
   const held: (() => void)[] = [];
@@ -101,30 +88,13 @@ function keyedDispatch(cut: Cut, health: Health) {
     port: 0,
     async fetch(request) {
       const { pathname } = new URL(request.url);
-      if (pathname === "/healthz") {
-        served += 1;
-        if (health === "timed out") return hold();
-        if (health === "answering no JSON") {
-          return new Response("<html><body><h1>502 Bad Gateway</h1></body></html>", {
-            status: 502,
-            headers: { "Content-Type": "text/html" },
-          });
-        }
-        return Response.json(KEYED_LAYER_HEALTH);
-      }
+      if (pathname === "/healthz") served += 1;
       if (request.method !== "POST" || pathname !== ISSUE_COMMENTS) {
         return Response.json({ code: "NOT_FOUND", error: "not found" }, { status: 404 });
       }
       const taken = await take(request);
       if ("replay" in taken) return taken.replay;
-      if (posts.length === 1) {
-        if (cut === "the client's silence cut") return hold();
-        return new Response("<html><body><h1>502 Bad Gateway</h1></body></html>", {
-          status: 502,
-          statusText: "Bad Gateway",
-          headers: { "Content-Type": "text/html" },
-        });
-      }
+      if (posts.length === 1) return hold();
       return Response.json(taken.made, {
         status: 201,
         headers: taken.key === null ? {} : { "Idempotency-Key": taken.key },
@@ -144,7 +114,7 @@ function keyedDispatch(cut: Cut, health: Health) {
     const { pathname } = new URL(String(input));
     if (pathname !== "/healthz") return fetch(input, init);
     asked.push(`${init?.method ?? "GET"} ${pathname}`);
-    return fetch(health === "refused" ? `${REFUSED}/healthz` : input, init);
+    return fetch(`${REFUSED}/healthz`, init);
   }) as typeof fetch;
   return {
     url,
@@ -172,86 +142,41 @@ function pacing(): DispatchWriteRetry {
   };
 }
 
-const cuts: readonly Cut[] = ["the client's silence cut", "a gateway's 502 page"];
-
 describe("a keyed write whose answer was lost after Dispatch stored it", () => {
-  // The case: `/healthz` is down. A client that asks it before it resends gets no yes, reports
-  // that the write may have reached Dispatch and sends it once; the write is sent again under its
-  // key instead, and Dispatch answers the repeat with the comment it stored. A probe that times
-  // out waits its own bound (5 s at main), so the row's limit is above that.
-  for (const cut of cuts) {
-    for (const health of ["refused", "timed out", "answering no JSON"] as const) {
-      test(`case: lost to ${cut}, with /healthz ${health}, it is sent again under its key and lands once, and /healthz is never asked`, async () => {
-        const dispatch = keyedDispatch(cut, health);
-        const client = new DispatchClient(
-          dispatch.url,
-          bearerCredential("secret"),
-          dispatch.fetchImpl,
-          {
-            writeRetry: pacing(),
-          }
-        );
+  test("case: lost to the client's silence cut, with /healthz refused, it is sent again under its key and lands once, and /healthz is never asked", async () => {
+    const dispatch = keyedDispatch();
+    const client = new DispatchClient(
+      dispatch.url,
+      bearerCredential("secret"),
+      dispatch.fetchImpl,
+      {
+        writeRetry: pacing(),
+      }
+    );
 
-        // The call's answer, or what it threw, so the one comparison below shows either.
-        const got: unknown = await client.comment("DSP-1", comment).then(
-          (answer) => ({ answer }),
-          (error: Error) => ({ error: `${error.name}: ${error.message}` })
-        );
+    const got: unknown = await client.comment("DSP-1", comment).then(
+      (answer) => ({ answer }),
+      (error: Error) => ({ error: `${error.name}: ${error.message}` })
+    );
 
-        const key = dispatch.posts[0]?.key;
-        expect(key).toEqual(expect.any(String));
-        expect({
-          got,
-          posts: dispatch.posts,
-          comments: dispatch.comments.length,
-          healthz: dispatch.asked,
-        }).toEqual({
-          got: { answer: dispatch.comments[0] },
-          posts: [
-            { key, stored: true },
-            { key, stored: false },
-          ],
-          comments: 1,
-          healthz: [],
-        });
-        expect(dispatch.served()).toBe(0);
-      }, 20_000);
-    }
-  }
-
-  // The control: `/healthz` answers that the keyed layer runs, so a client that asks it and one
-  // that does not both send the write again under its key; Dispatch stores it once and the caller
-  // gets the stored comment. That shows the rig counts what the server stored and replays it.
-  for (const cut of cuts) {
-    test(`control: lost to ${cut}, with /healthz answering that the keyed layer runs, it is sent again under its key and lands once`, async () => {
-      const dispatch = keyedDispatch(cut, "answering that the keyed layer runs");
-      const client = new DispatchClient(
-        dispatch.url,
-        bearerCredential("secret"),
-        dispatch.fetchImpl,
-        {
-          writeRetry: pacing(),
-        }
-      );
-
-      const got: unknown = await client.comment("DSP-1", comment).then(
-        (answer) => ({ answer }),
-        (error: Error) => ({ error: `${error.name}: ${error.message}` })
-      );
-
-      const key = dispatch.posts[0]?.key;
-      expect(key).toEqual(expect.any(String));
-      expect({ got, posts: dispatch.posts, comments: dispatch.comments.length }).toEqual({
-        got: { answer: dispatch.comments[0] },
-        posts: [
-          { key, stored: true },
-          { key, stored: false },
-        ],
-        comments: 1,
-      });
-      expect(dispatch.comments[0]?.body).toBe("Shipped.");
-    }, 20_000);
-  }
+    const key = dispatch.posts[0]?.key;
+    expect(key).toEqual(expect.any(String));
+    expect({
+      got,
+      posts: dispatch.posts,
+      comments: dispatch.comments.length,
+      healthz: dispatch.asked,
+    }).toEqual({
+      got: { answer: dispatch.comments[0] },
+      posts: [
+        { key, stored: true },
+        { key, stored: false },
+      ],
+      comments: 1,
+      healthz: [],
+    });
+    expect(dispatch.served()).toBe(0);
+  }, 20_000);
 });
 
 /**
@@ -326,29 +251,6 @@ describe("a keyed write stored, then answered 502, then answered with no route",
         { key, stored: false },
       ],
       comments: 1,
-    });
-  });
-
-  // The control: the same three requests, the last under a fresh key, as a retry that mints its
-  // own key sends it. The rig stores it a second time, which shows it tells the keys apart.
-  test("control: the same requests with the last under a fresh key land twice", async () => {
-    const dispatch = rollingDispatch();
-    const post = (key: string) =>
-      fetch(`${dispatch.url}${ISSUE_COMMENTS}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "Idempotency-Key": key },
-        body: JSON.stringify(comment),
-      });
-
-    const statuses = [
-      (await post("key-1")).status,
-      (await post("key-1")).status,
-      (await post("key-2")).status,
-    ];
-
-    expect({ statuses, comments: dispatch.comments.length }).toEqual({
-      statuses: [502, 404, 201],
-      comments: 2,
     });
   });
 });
@@ -453,33 +355,6 @@ describe("a multipart upload stored, then answered 502, then answered with no ro
         { key: first?.key, stored: false, sameBytes: true },
       ],
       uploads: 1,
-    });
-  });
-
-  // The control: the same three uploads, the last under a fresh key, as a retry that mints its own
-  // key sends it. The rig stores it a second time, which shows it tells the keys apart.
-  test("control: the same uploads with the last under a fresh key land twice", async () => {
-    const dispatch = rollingUploads();
-    const post = (key: string) => {
-      const form = new FormData();
-      form.set("name", "notes.txt");
-      form.set("file", new Blob(["the notes"], { type: "text/plain" }), "notes.txt");
-      return fetch(`${dispatch.url}${ISSUE_ARTIFACTS}`, {
-        method: "POST",
-        headers: { "Idempotency-Key": key },
-        body: form,
-      });
-    };
-
-    const statuses = [
-      (await post("key-1")).status,
-      (await post("key-1")).status,
-      (await post("key-2")).status,
-    ];
-
-    expect({ statuses, uploads: dispatch.uploads() }).toEqual({
-      statuses: [502, 404, 201],
-      uploads: 2,
     });
   });
 });

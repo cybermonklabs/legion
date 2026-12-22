@@ -458,9 +458,9 @@ theorem agentAvailable_midKeeps (X : State) (at_ : Core.Time) (g : Int64) (hN : 
     · rw [hw] at hw'; exact waitAgent_ne_attestation hw'
 
 /-- **The close's result stands to the state its settle's last pass read** as `CloseRel` says, and keeps the rows of
-each of its attesting tasks. While a task verifies, the last pass only writes tasks; otherwise it writes rows only
-for a return or a rejoin into a step. The engine's acts and the release of agents preserve the attesters' rows
-from the last pass's result (`MidKeeps`). -/
+each of its attesting tasks. While a task verifies, the last pass keeps the rows and may emit forward-read effects;
+otherwise it writes rows only for a return or a rejoin into a step. The engine's acts and the release of agents
+preserve the attesters' rows from the last pass's result (`MidKeeps`). -/
 theorem closeRel (s : State) («at» : Core.Time) (mid post : List Act) (hs : Inv s)
     (hS : Inv (closeFact step s «at» mid post)) (hM : CloseOK step «at» mid post s) :
     CloseRel (settleInput s «at»).s (closeFact step s «at» mid post) ∧
@@ -594,8 +594,8 @@ theorem closeRel (s : State) («at» : Core.Time) (mid post : List Act) (hs : In
       obtain ⟨hret, hrej⟩ := (hlp j).2 haA6 (hlp0 hv j).2
       rw [(hLeaves j).view.1]
       exact hrows6 j hj5 hret hrej p r
-    · obtain ⟨L, hL, -, -⟩ := SettleAttest.returnLacking_verifying A5 hc5.1 hv
-      rw [← hResult, hL]
+    · obtain ⟨-, -, hrows, -, -, -⟩ := SettleAttest.returnLacking_verifying A5 hc5.1 hv
+      rw [← hResult, hrows]
 
 /-- A task the carried joins wrote is moved from the settle's stepping's (`CloseMoved`): of the same view, running,
 waiting for its join. -/
@@ -783,10 +783,6 @@ theorem closeProgress_step : CloseProgressKept step := by
     -- after its pass and the approval re-entry (`infra-6532/pull-moved-after-pass`). Reached by:
     -- `Workflow.Progress.Stalls.approvalNotAtHead_stalls`
     sorry
-  by_cases h7 : TesterMissingAttestationHead (closeFact step s «at» mid post)
-  · -- SHARED stall: Attestation-head scope. After-cutover PR: attestation-head scope (`infra-6532/attest-head-scope`).
-    -- Reached by: `Workflow.Progress.Stalls.attestHeadScope_stalls`
-    sorry
   by_cases h8 : MergeMissingAttestationHead (closeFact step s «at» mid post)
   · -- SHARED stall: p-after-cutover's item, decided 2026-12-18 19:41Z. After-cutover PR: merge task whose read lacks
     -- an attestation head rejoins. Reached by: `Workflow.Progress.Stalls.mergeMissingHead_stalls`,
@@ -812,7 +808,7 @@ theorem closeProgress_step : CloseProgressKept step := by
   · -- GAP: SelfCovered. Closed by: the self-cover invariant over every engine write, proved on infra-6532/progress (05e22ad4: ProgressSelfCoveredStep10.runFacts_selfCovered, with KeptAll.frame in ProgressKeptAll.lean), ported to #10082 after the cutover
     sorry
   exact close_progress reaches s «at» mid post hs hX hS hM hK
-    ⟨fun t ht h => h1 ⟨t, ht, h⟩, fun t ht h => h2 ⟨t, ht, h⟩, h3, h4, h5, h6, h7, h8, h9,
+    ⟨fun t ht h => h1 ⟨t, ht, h⟩, fun t ht h => h2 ⟨t, ht, h⟩, h3, h4, h5, h6, h8, h9,
       Classical.not_not.mp h10, h11, h12, h13⟩ hR
 
 /-- info: 'Workflow.Progress.Close.close_progress' depends on axioms: [propext, Classical.choice, Quot.sound] -/

@@ -13,11 +13,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// Fixture documents A1 to A10 and their stored bytes. Their UUIDs and literals are fixed, so the
+// Fixture documents A1 to A11 and their stored bytes. Their UUIDs and literals are fixed, so the
 // identities the tests below expect are literal values, never ones this package computes. The ones
 // the tests of another package read too are docstest's.
 const (
@@ -27,6 +29,9 @@ const (
 	historyA9       = "80720000-0000-4000-8000-000000000009"
 	// historyA10 is the document whose first version stores no bytes at all.
 	historyA10 = docstest.HistoryA10
+	// historyA11 is the document whose second version declares a schema version after this
+	// build's.
+	historyA11 = "80720000-0000-4000-8000-000000000011"
 
 	historyA1Markdown  = docstest.HistoryA1Markdown
 	historyA2Markdown  = ":::plan_task{#t1 steps=\"implementer reviewer\" owner=\"ops\" merges=\"true\"}\nCafé 🧪 ship.\n:::\n\n:::plan_task{#t2 parent=\"dispatch://HIST-2/artifact/plan-md#b-t1\" needs=\"dispatch://HIST-2/artifact/plan-md#b-t1\"}\nCheck.\n:::\n"
@@ -459,5 +464,60 @@ func TestHistoricalSourceListingWritesNothing(t *testing.T) {
 	}
 	if later, err := ReadLegacySourceView(ctx, database.Pool, historyA1, 1); err != nil || !reflect.DeepEqual(later, first) {
 		t.Fatalf("A1 version 1 read after later writes = %+v (%v), want the first read, %+v", later, err, first)
+	}
+}
+
+// A version whose form row declares a schema version after the one this build reads has no source
+// view: it is refused before its markdown is parsed, as every other read of a stored version
+// refuses it, as newer content (documentSchemaError), though its markdown holds only elements this
+// build knows. The same markdown declaring this build's schema version reads as the builder gives
+// its bytes.
+func TestASourceViewOfAVersionDeclaringANewerSchemaVersionIsNewerContent(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	for _, statement := range []struct {
+		sql  string
+		args []any
+	}{
+		{sql: `insert into projects (key, name, default_assignee) values ('HIST', 'History', 'alice')`},
+		{sql: `insert into issues (key, project_key, number, title, created_by, rank) values
+			('HIST-11', 'HIST', 11, 'History eleven', '{"kind":"user","id":"alice"}', 'U')`},
+		{sql: `insert into artifacts (id, issue_key, project_key, slug, name, kind, is_primary, created_by) values
+			($1, 'HIST-11', 'HIST', 'spec', 'spec.md', 'doc', true, '{"kind":"user","id":"alice"}')`,
+			args: []any{historyA11}},
+	} {
+		if _, err := database.Pool.Exec(ctx, statement.sql, statement.args...); err != nil {
+			t.Fatalf("seed the document: %v\n%s", err, statement.sql)
+		}
+	}
+	const markdown = "# Title\n\nBody.\n"
+	reads := pmdoc.SchemaVersion()
+	// Version 1 declares the schema version this build reads, and version 2 the one after it.
+	for index, declared := range []int{reads, reads + 1} {
+		number := index + 1
+		statement, args, err := versions.Insert(versions.InsertParams{
+			Columns:       `artifact_id, number, authors`,
+			Values:        `$1::uuid, $2, '[]'`,
+			Args:          []any{historyA11, number},
+			Markdown:      markdown,
+			SchemaVersion: declared,
+		})
+		if err != nil {
+			t.Fatalf("write the insert of version %d: %v", number, err)
+		}
+		if _, err := database.Pool.Exec(ctx, statement, args...); err != nil {
+			t.Fatalf("store version %d, declaring schema version %d: %v", number, declared, err)
+		}
+	}
+
+	read, err := ReadLegacySourceView(ctx, database.Pool, historyA11, 1)
+	if built := buildLegacySource(t, LegacyVersion{ArtifactID: uuid.MustParse(historyA11), Number: 1, RefKey: "HIST-11/spec", Markdown: markdown}); err != nil || !reflect.DeepEqual(read, built) {
+		t.Fatalf("version 1, declaring schema version %d, = %+v (%v), want what the builder gives its bytes, %+v", reads, read, err, built)
+	}
+	newer, err := ReadLegacySourceView(ctx, database.Pool, historyA11, 2)
+	var refused *NewerContentError
+	if !errors.As(err, &refused) || !errors.Is(err, ErrDocNewerContent) {
+		t.Fatalf("version 2, declaring schema version %d, = %+v (%v), want a NewerContentError", reads+1, newer, err)
 	}
 }
