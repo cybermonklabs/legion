@@ -1,0 +1,34 @@
+load("//bazel/go:defs.bzl", "all_files")  # keep
+
+# The execution platforms of an operator's executor service (README.md), one for each architecture
+# a test runs on. The service receives an action's execution properties and never Bazel's
+# constraints, so each platform names its architecture in arch. A runner of one architecture passes
+# its platform as --extra_execution_platforms and --platforms, on a host of that architecture.
+platform(
+    name = "linux_x86_64",
+    constraint_values = [
+        "@platforms//cpu:x86_64",
+        "@platforms//os:linux",
+    ],
+    exec_properties = {
+        "OSFamily": "linux",
+        "arch": "x86_64",
+    },
+    visibility = ["//visibility:public"],
+)
+
+platform(
+    name = "linux_arm64",
+    constraint_values = [
+        "@platforms//cpu:aarch64",
+        "@platforms//os:linux",
+    ],
+    exec_properties = {
+        "OSFamily": "linux",
+        "arch": "arm64",
+    },
+    visibility = ["//visibility:public"],
+)
+
+# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
+all_files()

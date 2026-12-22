@@ -201,7 +201,7 @@ func TestAnApprovalCarriesAcrossTheRemovalOfTheServerOwnedAskAttributes(t *testi
 	ctx := context.Background()
 	databaseURL := storetest.Empty(t)
 	base := baseRelease(t)
-	head := cmdtest.BuildStamped(t, "envoy-dispatch", headBuildStamp)
+	head := cmdtest.BuildStamped(t, "envoy-dispatch", headBuildStamp, serverTag)
 	database, err := pgx.Connect(ctx, databaseURL)
 	if err != nil {
 		t.Fatalf("connect to the run's database: %v", err)

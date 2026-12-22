@@ -680,7 +680,7 @@ func TestVersionWriteRefreshesAnchorsByMark(t *testing.T) {
 	// Both refreshes are the work of the settlement the edit armed, which queues behind the
 	// room's appends and the document's locks: how long it takes is the machine's, so each wait
 	// ends on the refreshed anchor, with the test binary's deadline as its only bound
-	// (docs/testing.md, "A document test that waits for a room's appends").
+	// (docs/testing/a-document-test-that-waits-for-a-rooms-appends.md, "A document test that waits for a room's appends").
 	testwait.Until(t, `the settlement to refresh the ask and comment anchors over "browner"`, func() (string, bool) {
 		ask, inner := loadAskAnchor(t, service, askID), loadCommentAnchor(t, service, innerID)
 		return fmt.Sprintf("ask %#v, inner comment %#v", ask, inner),
@@ -1400,7 +1400,7 @@ func loadAnchor(t *testing.T, service *Service, table, id string) storedAnchor {
 // (awaitRoomAppends), which each append wakes, and sets no span of its own: the drain takes as
 // long as the machine needs - it runs at roughly a hundred appends a second, so five hundred
 // marks is seconds of work on an idle box and longer on a loaded one - while appends that have
-// stopped, or a run whose own deadline is at hand, still fail by name (docs/testing.md, "A
+// stopped, or a run whose own deadline is at hand, still fail by name (docs/testing/a-document-test-that-waits-for-a-rooms-appends.md, "A
 // document test that waits for a room's appends").
 func waitForPersistedUpdates(t *testing.T, service *Service, artifactID string, want int) {
 	t.Helper()

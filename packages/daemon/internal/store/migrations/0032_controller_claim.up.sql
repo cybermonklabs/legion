@@ -5,7 +5,7 @@
 -- workflow claim on none is ever stored.
 --
 -- It carries no way back. An unavoidable image rollback after controller: daemon must follow
--- docs/kubernetes.md, "Daemon-launched controller", "Rolling back the image", with every
+-- docs/kubernetes/daemon-launched-controller.md, "Daemon-launched controller", "Rolling back the image", with every
 -- configuration, boot, registration, retirement and exact-token cleanup check it requires.
 -- That conditional operator procedure is not an automatic rollback statement.
 alter table claims drop constraint claims_role_check;

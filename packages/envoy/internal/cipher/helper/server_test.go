@@ -55,7 +55,7 @@ type rig struct {
 // for the longest path these tests put there: the helper.sock their rigs bind (newLoggedRig,
 // contract_test.go). TMPDIR places it, and the helper falls back to /tmp for that length alone,
 // where t.TempDir()'s path carries the whole of the test's name and passes the limit
-// testtmp.Dir holds a unix socket path to (docs/testing.md).
+// testtmp.Dir holds a unix socket path to (docs/testing/unix-sockets-in-go-tests.md).
 func shortTempDir(t *testing.T) string {
 	t.Helper()
 	return testtmp.Dir(t, "helper.sock")

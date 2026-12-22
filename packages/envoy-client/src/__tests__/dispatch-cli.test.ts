@@ -82,6 +82,8 @@ const CHILD_BUN = { BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0" } as const;
 
 const PNG = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
 const requests: Recorded[] = [];
+let extraDashboardOrigin: string | undefined;
+let whoamiRequests = 0;
 /** Each request's `User-Agent`, in the order the requests came. */
 const userAgents: (string | null)[] = [];
 let triage = false;
@@ -92,6 +94,10 @@ const human = { kind: "human", id: "h" };
 /** The line the fake Dispatch answers a result's dry run with. */
 const RESULT_DRY_RUN_LINE =
   "- Check k1 (before_merge): pass at 1111111111111111111111111111111111111111, recorded by implementer. … open-items v14 lists every row.";
+/** What a record of a check of DSP-1, and its dry run, print after the line: where the pull request
+ *  body names the results instead. */
+const RESULT_BODY_NOTE =
+  "The pull request body holds no result line: its one `Checks:` line names `dispatch results --issue DSP-1` and the head, and the role that owns the body writes it at its handoff.";
 
 /** How the Dispatch server refuses a body whose block `block`, a paragraph, is `units` UTF-16
  *  units long, past the bound it holds each block to, worded as `itemblocks.CapExceeded` words
@@ -418,8 +424,14 @@ const server = Bun.serve({
   fetch: keyedLayer(async (request: Request) => {
     const { pathname, search, searchParams } = new URL(request.url);
     userAgents.push(request.headers.get("user-agent"));
-    // Every read command reads whoami first (`whoami-stand-in.ts`); it is not recorded.
-    if (asksWhoami(pathname)) return Response.json(WHOAMI_NO_CUT);
+    if (asksWhoami(pathname)) {
+      whoamiRequests++;
+      return Response.json(
+        extraDashboardOrigin === undefined
+          ? WHOAMI_NO_CUT
+          : { ...WHOAMI_NO_CUT, origins: [extraDashboardOrigin] }
+      );
+    }
     // An upload is multipart where it carries a file and JSON where it carries inline content,
     // as the route takes both: a file's part is recorded as the text it carried, since the
     // recorder below parses every body as JSON and would throw on those bytes.
@@ -704,6 +716,8 @@ afterAll(() => server.stop(true));
 let stateDir = "";
 beforeEach(() => {
   requests.length = 0;
+  extraDashboardOrigin = undefined;
+  whoamiRequests = 0;
   userAgents.length = 0;
   triage = false;
   blocksServer = { tableRows: true };
@@ -1545,17 +1559,18 @@ describe("the dispatch CLI", () => {
     expect(requests).toEqual([]);
   });
 
-  // A record's dry run asks Dispatch, on a path of its own, for the pull-request body line the
-  // record would print, and prints it after the arguments: the line is Dispatch's to write, so
-  // the CLI prints the one Dispatch answered and builds none. Nothing is recorded, and this
-  // session's ledger keeps no entry, as for every dry run that passed.
-  test("dispatch result --dry-run prints the pull-request body line Dispatch answers and records nothing", async () => {
+  // A record's dry run asks Dispatch, on a path of its own, for the result line the record would
+  // print, and prints it after the arguments: the line is Dispatch's to write, so the CLI prints
+  // the one Dispatch answered and builds none. Then it says where the pull request body names the
+  // results, as the record does. Nothing is recorded, and this session's ledger keeps no entry, as
+  // for every dry run that passed.
+  test("dispatch result --dry-run prints the result line Dispatch answers and records nothing", async () => {
     const observed = "DSP-1's open-items v14 lists every row.";
     const { code, stdout } = await run([...RESULT_ARGV, "--observed", observed, "--dry-run"], omp);
     expect(code, stdout).toBe(0);
     const args = { ...RESULT_ARGS, observed };
     expect(stdout).toBe(
-      `${JSON.stringify(args, null, 2)}\n\nNothing was recorded: this is a dry run.\n\nPull request body line:\n${RESULT_DRY_RUN_LINE}\n`
+      `${JSON.stringify(args, null, 2)}\n\nNothing was recorded: this is a dry run.\n\nResult line:\n${RESULT_DRY_RUN_LINE}\n\n${RESULT_BODY_NOTE}\n`
     );
     expect(requests.map((request) => `${request.method} ${request.path}`)).toEqual([
       "POST /api/v1/issues/DSP-1/results/dry-run",
@@ -1573,8 +1588,10 @@ describe("the dispatch CLI", () => {
     const recorded = [
       "Recorded pass for check k1 of DSP-1 at 1111111111111111111111111111111111111111, as implementer. Result res-1.",
       "",
-      "Pull request body line:",
+      "Result line:",
       RESULT_DRY_RUN_LINE,
+      "",
+      RESULT_BODY_NOTE,
       "",
     ].join("\n");
     const unsent =
@@ -2901,6 +2918,256 @@ describe("the dispatch CLI", () => {
     expect(artifact.stdout).toContain(`  --dry-run\n      ${artifactDryRun}\n`);
     const message = await run(["message", "--help"], omp);
     expect(message.stdout).toContain(`  --dry-run\n      ${DRY_RUN_HELP}\n`);
+  });
+
+  const askOnIssue = ["ask", "--issue", "DSP-1"];
+  const shipChoices = "- Ship Friday\n- Wait until Monday";
+  const twoChoices = `Which should we do?\n\n${shipChoices}`;
+  const optionProblem =
+    /^- The question offers choices without selectable options\. Give each choice its own --option\.$/m;
+  const postedAsks = () =>
+    requests.filter(({ method, path }) => method === "POST" && path.endsWith("/asks"));
+
+  test.each([
+    ["two bullets", twoChoices, "inline", []],
+    ...[
+      "Your options:",
+      "The options:",
+      "Two ways to finish:",
+      "Two options:",
+      "Here are the options:",
+      "Please choose one:",
+      "Options for the release:",
+      "Choices for Monday:",
+      "Alternatives to consider:",
+    ].map((lead) => [lead, `${lead}\n${shipChoices}`, "inline", []] as const),
+    [
+      "inline options after please choose",
+      "Please choose one: ship Friday or wait until Monday.",
+      "inline",
+      [],
+    ],
+    [
+      "inline options with a qualified heading",
+      "Options for the release: ship Friday or wait until Monday.",
+      "inline",
+      [],
+    ],
+    [
+      "two bullets after a recommendation",
+      "Which site should host the guide? I recommend the intranet.\n\n- Intranet: Staff access.\n- Partner portal: Partner access.",
+      "inline",
+      [],
+    ],
+    [
+      "two bullets after a separate recommendation",
+      "Which should we do?\n\nI recommend Friday.\n\n- Ship Friday\n- Wait until Monday",
+      "inline",
+      [],
+    ],
+    [
+      "two bullets after a multi-sentence recommendation",
+      "Which should we do? I recommend Friday. The team is ready.\n\n- Ship Friday\n- Wait until Monday",
+      "inline",
+      [],
+    ],
+    [
+      "two bullets after a separate multi-sentence recommendation",
+      "Which should we do?\n\nRecommendation: Friday. The team is ready.\n\n- Ship Friday\n- Wait until Monday",
+      "inline",
+      [],
+    ],
+    ["numbered choices", "Pick a release date:\n1. Friday\n2. Monday", "inline", []],
+    ["wrapped alternatives", "**Should we ship Friday,\nor wait until Monday?**", "file", []],
+    ["inline alternatives", "Should we ship Friday or wait until Monday?", "inline", []],
+    [
+      "alternatives after a leading condition",
+      "If the review slips, should we ship Friday or wait until Monday?",
+      "inline",
+      [],
+    ],
+    [
+      "alternatives after a name",
+      "Alex, should we ship Friday or wait until Monday?",
+      "inline",
+      [],
+    ],
+    [
+      "alternatives after a decision label",
+      "**Decision:** Should we ship Friday or wait until Monday?",
+      "inline",
+      [],
+    ],
+    [
+      "alternatives after a choice question's colon",
+      "Which should we do: ship Friday or wait until Monday?",
+      "inline",
+      [],
+    ],
+    [
+      "whether introducing two actions",
+      "Should we decide whether to ship Friday or wait until Monday?",
+      "inline",
+      [],
+    ],
+    [
+      "a choice after a condition",
+      "Should we ship Friday if staging passes, or wait until Monday?",
+      "inline",
+      [],
+    ],
+    [
+      "a choice after alternative triggers",
+      "Should we ship Friday if staging or production passes, or wait until Monday?",
+      "inline",
+      [],
+    ],
+    ["emphasized alternatives", "Should we ship **Friday** or **Monday**?", "inline", []],
+    ["inline code alternatives", "Should we use `deploy` or `stage`?", "inline", []],
+    ["alternatives in quotes", "Should we use “deploy” or “stage”?", "inline", []],
+    ["issue number alternatives", "Should we start with #12 or #13?", "inline", []],
+    ["a quoted decision prompt", "“Should we ship Friday or wait until Monday?”", "inline", []],
+    ["bare alternatives", "Ship Friday, or wait until Monday?", "inline", []],
+    [
+      "prose list",
+      "Two ways to finish: ship Friday, or wait until Monday. Which one?",
+      "inline",
+      [],
+    ],
+    ["explicit labels", "Which date? (A) Ship Friday; (B) Wait until Monday.", "stdin", []],
+    ["lettered choices", "Which option?\nA: Ship Friday\nB: Wait", "inline", []],
+    ["empty options", twoChoices, "inline", ["--options-json", "[]"]],
+  ] as const)(
+    "ask preflight refuses %s without selectable options",
+    async (_, text, source, flags) => {
+      const file = join(stateDir, "ask.txt");
+      if (source === "file") writeFileSync(file, text);
+      const question =
+        source === "inline"
+          ? ["--question", text]
+          : ["--question-file", source === "stdin" ? "-" : file];
+      const argv = [...askOnIssue, ...question, ...flags];
+      const stdin = source === "stdin" ? text : "";
+      const call = await run(argv, omp, stdin);
+      const dry = await run([...argv, "--dry-run"], omp, stdin);
+
+      expect(postedAsks()).toEqual([]);
+      expect(call.code, call.stdout).toBe(2);
+      expect(call.stdout).toMatch(optionProblem);
+      expect(dry).toEqual(call);
+    }
+  );
+
+  test("ask preflight leaves an unrelated artifact refusal alone", async () => {
+    const argv = [...askOnIssue, "--artifact", "spec", "--question", "Which section needs work?"];
+    const call = await run(argv, omp);
+    expect(call.code).toBe(2);
+    expect(call.stdout).toContain("would be dropped");
+    expect(call.stdout).toContain("--option");
+    expect(call.stdout).not.toMatch(optionProblem);
+    expect(postedAsks()).toEqual([]);
+  });
+
+  test("ask preflight refuses before looking up an unconfigured dashboard origin", async () => {
+    extraDashboardOrigin = "https://board.example.test";
+    const argv = ["ask", "--ref", `${extraDashboardOrigin}/issues/DSP-1`, "--question"];
+    const valid = await run([...argv, "When can the release ship?"], omp);
+    expect(valid.code, valid.stdout).toBe(0);
+    expect(whoamiRequests).toBe(1);
+    expect(postedAsks()).toHaveLength(1);
+    requests.length = 0;
+    whoamiRequests = 0;
+    userAgents.length = 0;
+
+    const call = await run([...argv, twoChoices], omp);
+    const dry = await run([...argv, twoChoices, "--dry-run"], omp);
+    expect(userAgents).toEqual([]);
+    expect(call.code, call.stdout).toBe(2);
+    expect(call.stdout).toMatch(optionProblem);
+    expect(dry).toEqual(call);
+  });
+
+  test.each([
+    "When can the release ship?",
+    "The build is green.\n- Staging passed\n- The queue is empty\n\nWhat should we measure next?",
+    "Could you review the release?\n- The build is green.\n- The queue is empty.",
+    "Should I rotate the token?",
+    "Should I rotate the token or not?",
+    "Do you want me to restart the worker if staging or production fails?",
+    "If staging or production fails, should I restart the worker?",
+    "Do you want me to check whether staging or production is slower?",
+    "Should I check whether the token needs rotation or has already expired?",
+    "What did the release check find?\n\nYour notes:\n- Staging passed\n- Production was not tested",
+    "What changed?\n\nOptions parsing changed:\n- Blank values now fail\n- Duplicate flags now fail",
+    "Which port is listening?\n- The staging probe passed.\n- Production was not tested.",
+    "Which version is running?\n- Staging: v1\n- Production: v2",
+    "What changed?\nA: v1\nB: v2",
+    "What does this example assert?\n\n```text\n(A) Ship Friday\n(B) Wait until Monday\n```",
+    "What does this excerpt say?\n\n> Option A: Ship Friday.\n> Option B: Wait until Monday.",
+    "Which should we do? We discussed the rollout last week.\n- Staging is green.\n- Production is idle.",
+    "Which should we do? I recommend Friday. What is the current state?\n- Staging is green.\n- Production is idle.",
+    "What does this example mean?\n\n*'Should we ship Friday or wait until Monday?'*",
+    "What does this example mean?\n\n“Should we ship Friday or wait until Monday?”",
+    "Can you check whether the token needs rotation or has already expired?",
+  ])("ask preflight accepts genuine free-text question %j", async (question) => {
+    const argv = [...askOnIssue, "--question", question];
+    const dry = await run([...argv, "--dry-run"], omp);
+    expect(dry.code, dry.stdout).toBe(0);
+    expect(JSON.parse(dry.stdout)).toEqual({ issue: "DSP-1", question });
+    expect(postedAsks()).toEqual([]);
+    const call = await run(argv, omp);
+    expect(call.code, call.stdout).toBe(0);
+    expect(postedAsks()).toEqual([
+      expect.objectContaining({ body: expect.objectContaining({ question }) }),
+    ]);
+  });
+
+  test("ask preflight sends the offered choices when repeated --option supplies them", async () => {
+    const argv = [
+      ...askOnIssue,
+      "--question",
+      twoChoices,
+      "--option",
+      "Ship Friday: No review",
+      "--option",
+      "Wait until Monday: Review first",
+    ];
+    const options = [
+      { label: "Ship Friday", description: "No review" },
+      { label: "Wait until Monday", description: "Review first" },
+    ];
+    const dry = await run([...argv, "--dry-run"], omp);
+    expect(dry.code, dry.stdout).toBe(0);
+    expect(JSON.parse(dry.stdout)).toEqual({ issue: "DSP-1", question: twoChoices, options });
+    expect(postedAsks()).toEqual([]);
+    const call = await run(argv, omp);
+    expect(call.code, call.stdout).toBe(0);
+    expect(postedAsks()).toEqual([
+      expect.objectContaining({ body: expect.objectContaining({ question: twoChoices, options }) }),
+    ]);
+  });
+
+  test("ask preflight measures UTF-16 units of the submitted question alone", async () => {
+    const exact = `${"x".repeat(985)}😀What changed?`;
+    const ref = "dispatch://DSP-1/spec";
+    const args = [...askOnIssue, "--ref", ref, "--option", `Review: ${"a".repeat(1001)}`];
+    const atLimit = await run([...args, "--question", exact], omp);
+    expect(atLimit.code, atLimit.stdout).toBe(0);
+    expect(postedAsks()).toEqual([
+      expect.objectContaining({
+        body: expect.objectContaining({ question: `${exact}\n\nRef: ${ref}` }),
+      }),
+    ]);
+    requests.length = 0;
+
+    const argv = [...askOnIssue, "--question-file", "-"];
+    const call = await run(argv, omp, `x${exact}`);
+    const dry = await run([...argv, "--dry-run"], omp, `x${exact}`);
+    expect(postedAsks()).toEqual([]);
+    expect(call.code, call.stdout).toBe(2);
+    expect(call.stdout).toMatch(/^- .*1001 UTF-16 .*1000/m);
+    expect(call.stdout).not.toMatch(optionProblem);
+    expect(dry).toEqual(call);
   });
 
   test("the follow notice is printed once per ask across processes", async () => {

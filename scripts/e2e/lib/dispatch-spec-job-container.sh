@@ -137,7 +137,7 @@ steps() {
   phase install "bun install"
   bun install --frozen-lockfile --ignore-scripts
   phase server "go build (packages/envoy)"
-  (cd packages/envoy && go build -o ./dispatch-e2e ./cmd/dispatch && go build -o /dev/null ./internal/dispatch/store/cmd/connections)
+  (cd packages/envoy && go build -tags testhooks -o ./dispatch-e2e ./cmd/dispatch && go build -o /dev/null ./internal/dispatch/store/cmd/connections)
   cd packages/dispatch
   phase contracts "build:contracts"
   bun run build:contracts

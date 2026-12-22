@@ -52,7 +52,7 @@ body: |-
   release releases no pod of it. A new pod restores a saved workspace only of an issue that its own
   project records, so it never takes the workspace another project's daemon saved for its own pod.
   The daemon API contract is 178. Before a rollback to an earlier release, do three things in this
-  order (docs/kubernetes.md, "Rolling back the project pause"). Resume the project. Resume one role
+  order (docs/rollbacks/20261115194357_project_pause.md, "Rolling back the project pause"). Resume the project. Resume one role
   of each pod that a pause still holds, because an earlier release reads no hold and deletes a held
   pod in which no role is live, with its unpushed work. Then, with the daemon stopped, run the
   three statements of the migration `20261115194357_project_pause.up.sql`.
