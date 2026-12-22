@@ -39,16 +39,14 @@ import (
 // issue applied. A task that breaks the core's contract on the tasks that merge is refused, naming
 // it (mergeContract).
 //
-// An issue whose change has not merged (record.ChangeMerged) and whose plan is two or more tasks
-// with every stored needs array empty (record.SinksHold, record.NeedsUnrecorded,
-// and not one of them standing at its merge with every other done) is held for it, at merging
-// included, and its load is refused with the hold's words (corerun.HeldSubject), so the core steps
-// no event of it and starts no merger. A plan whose needs are recorded loads, whatever number of
-// its tasks no task needs: intake holds such a version to one (plan.Supported), so the loader gives
-// the core a plan of several such tasks, for any event but the delivery of an owe, only of an issue
-// whose one such task at its merge takes the issue's merge (record.StoredPlan.MergingTask), of an
-// issue in verifying or at done, or from rows no writer of a plan stores (the copy's
-// Progress.OneSink states these cases). The engine writes the hold, and the write that
+// An issue whose change has not merged (record.ChangeMerged) and whose plan in force is a version
+// stored before intake recorded the needs of a plan's tasks (record.SinksHold,
+// record.StoredPlan.NeedsUnrecorded, the mark store migration 20261222060122_plan_needs_recorded
+// writes once), with no one task standing at its merge with every other done
+// (record.HeldPlanTakesMerge), is held for it, at merging included, and its load is refused with the
+// hold's words (corerun.HeldSubject), so the core steps no event of it and starts no merger. Every
+// plan intake took loads, whatever number of its tasks merge by themselves: each such task's line
+// ends with its own retro and merge (linesOf). The engine writes the hold, and the write that
 // begins it tells the architect once (Engine.HoldForSinks); the load of a completion's report, the
 // one event a caller sends, logs the refusal of that call once (Engine.RefusedForSinks), and the
 // load of any other event logs nothing. A worker lost on a held issue is no event the engine sends

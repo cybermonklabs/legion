@@ -509,22 +509,25 @@ func planBaseChange(t *testing.T, state record.TaskState) {
 	}
 }
 
-func TestAVersionThatNeedsTheMergingTaskAtItsRetroIsRefused(t *testing.T) {
+// A version that makes a task standing at its retro merge no more is taken: c, the plan's one task,
+// runs its retro, and a version adds d, which needs c. The version is taken, d waits for c, and c
+// stays at its retro, running, so its attempt there goes on (the new decision applies from its next
+// attempt). The fault it catches is a refusal of the version because it changes whether a task that
+// started its retro merges (its control: the release before's mergeMovedFromRunning, under which it
+// is refused naming c and d).
+func TestAVersionThatNeedsTheMergingTaskAtItsRetroIsTaken(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Retro)
 	seedTasks(t, pool, root.Key, root.Generation,
 		planTask{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"impl-c"}, state: record.TaskRunning, place: record.TaskPlace{Kind: record.PlaceRetro}})
-	result := applyFacts(t, pool, engine)("new-dependent", laterVersion(t, root.Key, root.Generation, 2,
+	mustTake(t, "the version that adds d, needing c", applyFacts(t, pool, engine)("new-dependent", laterVersion(t, root.Key, root.Generation, 2,
 		keyed(t, "c", "Do c.", []string{"implementer:c"}),
-		keyed(t, "d", "", []string{"tester:d"}, "c")))
-	if result.Refusal == nil || !strings.Contains(result.Refusal.Message, "task c") || !strings.Contains(result.Refusal.Message, "task d") {
-		t.Fatalf("the version returned %+v, want a refusal naming c and d", result.Refusal)
-	}
-	if _, ok := tasksOf(t, pool, engine, root.Key)["d"]; ok {
-		t.Fatal("refused plan added task d")
-	}
+		keyed(t, "d", "", []string{"tester:d"}, "c"))))
+	tasks := tasksOf(t, pool, engine, root.Key)
+	assertTask(t, tasks, "c", record.TaskRunning, record.TaskPlace{Kind: record.PlaceRetro})
+	assertTask(t, tasks, "d", record.TaskWaiting, record.TaskPlace{})
 }
 
 // keyedTesterStep seeds the root standing in testing at generation 1, whose plan holds tasks a,
