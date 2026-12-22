@@ -148,6 +148,7 @@
           "Withdrawn": false
         },
         "PullMergedIntoIssueBase": false,
+        "AttestationReplayPlace": 0,
         "AgentHeldByChildren": false,
         "RetroHeldMovedBack": false,
         "PassedHeadOnMain": false,
@@ -205,6 +206,7 @@
           "Withdrawn": false
         },
         "PullMergedIntoIssueBase": false,
+        "AttestationReplayPlace": 0,
         "AgentHeldByChildren": false,
         "RetroHeldMovedBack": false,
         "PassedHeadOnMain": false,
@@ -274,6 +276,7 @@
           "Withdrawn": false
         },
         "PullMergedIntoIssueBase": false,
+        "AttestationReplayPlace": 0,
         "AgentHeldByChildren": false,
         "RetroHeldMovedBack": false,
         "PassedHeadOnMain": false,
@@ -355,6 +358,7 @@
           "Withdrawn": false
         },
         "PullMergedIntoIssueBase": false,
+        "AttestationReplayPlace": 0,
         "AgentHeldByChildren": false,
         "RetroHeldMovedBack": false,
         "PassedHeadOnMain": false,
