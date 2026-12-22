@@ -1,6 +1,7 @@
 import { type ReactNode, type Ref, useId } from "react";
 
 import type { TextRewrite } from "../../api/types";
+import { heldPress } from "../../components/held-press";
 import { StripMeasure } from "../../components/strip-text";
 import { useTooltips, withoutEllipsis } from "../../components/tooltips";
 import {
@@ -111,7 +112,7 @@ export function RewriteBadge({
           {...tip.props}
           className={HIT}
           data-ask-rewrite="failed"
-          onClick={onRetry}
+          {...(onRetry === undefined ? {} : heldPress(false, onRetry))}
           type="button"
         >
           <span
