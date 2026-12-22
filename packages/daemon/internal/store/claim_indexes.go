@@ -37,6 +37,14 @@ type claimIndex struct {
 // those writes stay HOT (TestNoIndexOfClaimsReadsAColumnATurnStepOrSuspensionWrites). A database
 // that built it before 20261222043505_claims_over reads `NOT retired`, which that migration's
 // rename of the column makes `NOT over`, so the build keeps it.
+//
+// claims_relaunch_owed holds the claims of each project that owe the boot's relaunch of a launch
+// the boot released (relaunch_owed_at, supervise.Claim.OwedBootRelaunch), which
+// Store.OverClaimsOwingRelaunch reads: a claim whose issue left the workflow for good is over, and
+// claims_live holds no over claim, so the boot reads those claims here. It reads relaunch_owed_at,
+// which only the boot's release and the end of the relaunch it owes change, never a turn's or a
+// step's write, and a session's end only where the claim owes such a relaunch. Until its first build
+// ends, that read scans claims.
 var claimIndexes = []claimIndex{{
 	name:      "claims_architect",
 	build:     `create index concurrently if not exists claims_architect on claims (tree) with (deduplicate_items = off) where role = 'architect' and not over`,
@@ -44,6 +52,14 @@ var claimIndexes = []claimIndex{{
 	method:    "btree",
 	key:       "tree",
 	predicate: "((role = 'architect'::text) AND (NOT over))",
+	options:   "deduplicate_items=off",
+}, {
+	name:      "claims_relaunch_owed",
+	build:     `create index concurrently if not exists claims_relaunch_owed on claims (project) with (deduplicate_items = off) where relaunch_owed_at is not null`,
+	drop:      `drop index concurrently if exists claims_relaunch_owed`,
+	method:    "btree",
+	key:       "project",
+	predicate: "(relaunch_owed_at IS NOT NULL)",
 	options:   "deduplicate_items=off",
 }}
 
@@ -108,8 +124,9 @@ const claimIndexRead = `select pg_describe_object('pg_class'::regclass, c.oid, 0
 // ends, and the build leaves its index INVALID, which the next call drops and builds again.
 //
 // The way back from a release that builds an index here is `drop index concurrently if exists`
-// of its name, claims_architect's today: an older release builds nothing and keeps any INVALID
-// leftover a stopped build left.
+// of its name, claims_architect's and claims_relaunch_owed's today: an older release builds nothing
+// and keeps any INVALID leftover a stopped build left. The way back of
+// 20261222160527_claims_relaunch_owed drops relaunch_owed_at, and claims_relaunch_owed with it.
 func (s *Store) BuildClaimIndexes(ctx context.Context) error {
 	config := s.pool.Config().ConnConfig.Copy()
 	config.Tracer = nil

@@ -303,9 +303,21 @@ func shimAddress(bound, advertiseHost string) (string, error) {
 }
 
 // bootClaims is the claims the boot restores (supervisor.restore): every live claim of project
-// (store.LiveClaims).
+// (store.LiveClaims), then every over claim that owes the boot's relaunch of a launch the boot
+// before released (store.OverClaimsOwingRelaunch). The release writes the claim queued with
+// the relaunch owed, and where its issue left the workflow for good while the daemon was down, as a
+// phase retro that runs on after its issue's close does, that write also makes it over: a restart
+// before the relaunch must still relaunch it, and the launch gate judges it at that launch.
 func bootClaims(ctx context.Context, st *store.Store, project string) ([]supervise.Claim, error) {
-	return st.LiveClaims(ctx, project)
+	claims, err := st.LiveClaims(ctx, project)
+	if err != nil {
+		return nil, err
+	}
+	owed, err := st.OverClaimsOwingRelaunch(ctx, project)
+	if err != nil {
+		return nil, err
+	}
+	return append(claims, owed...), nil
 }
 
 // openSupervision reads the claims the store holds and their sessions' capability reports, takes
@@ -337,9 +349,10 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	pacer *wakepace.Pacer, interval time.Duration, refreshGate supervise.RefreshAdmitter, pauses *projectPause) (*supervision, error) {
 	// The boot builds a machine for every claim it reads (bootClaims): every live claim of the
 	// project, queued and failed ones too, so an operator's retry of a failed claim, and an outbox
-	// start of a queued role, find its machine after a restart. An over claim, queued on an issue that
-	// left the workflow for good, gets its machine on demand (supervisor.MachineOf), as a read of it
-	// does, and again once its issue comes back (supervisor.overMoved).
+	// start of a queued role, find its machine after a restart, and every over claim that owes the
+	// boot's relaunch, which this boot relaunches. Any other over claim, queued on an issue that left
+	// the workflow for good, gets its machine on demand (supervisor.MachineOf), as a read of it does,
+	// and again once its issue comes back (supervisor.overMoved).
 	claims, err := bootClaims(boot, st, p.project)
 	if err != nil {
 		return nil, err

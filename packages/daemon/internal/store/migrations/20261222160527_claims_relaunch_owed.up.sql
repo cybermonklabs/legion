@@ -14,7 +14,9 @@
 --
 -- Every row the table already holds takes null, no relaunch owed: a boot relaunch the release
 -- before left waiting in its memory is lost at the upgrade as it was at any restart of that
--- release. Adding a nullable column with no default rewrites no row, and no index reads it.
+-- release. Adding a nullable column with no default rewrites no row. The daemon builds the index
+-- claims_relaunch_owed over it while it serves (the store's claimIndexes), never this migration,
+-- and the way back's drop of the column drops that index with it.
 --
 -- Run the way back with every daemon sharing the database stopped, before the release before
 -- starts, in its place among the ways back the store's recorded application order determines ("The

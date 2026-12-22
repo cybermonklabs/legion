@@ -1081,6 +1081,18 @@ func (s *Store) TreeLiveClaims(ctx context.Context, project, tree string) ([]sup
 		" where c.project = $1 and c.tree = $2 and not c.over", project, tree)
 }
 
+// OverClaimsOwingRelaunch reads every claim of project that is over (claimLive) and owes the boot's
+// relaunch of a launch the boot released (supervise.Claim.OwedBootRelaunch), with its pending
+// delivery, in token order, through claims_relaunch_owed. The boot's release of such a launch
+// writes it queued, and where its issue left the workflow for good while the daemon was down, as a
+// phase retro that runs on after its issue's close does, that write makes it over, so LiveClaims
+// leaves it out: a daemon that restarts before the relaunch reads it here and relaunches it
+// (internal/daemon's bootClaims). The launch gate judges it again at that launch.
+func (s *Store) OverClaimsOwingRelaunch(ctx context.Context, project string) ([]supervise.Claim, error) {
+	return s.readClaimsOnly(ctx, "read the over claims of project "+project+" that owe the boot's relaunch",
+		" where c.project = $1 and c.over and c.relaunch_owed_at is not null", project)
+}
+
 // IssueClaims reads every claim of issue in project, in any state, in token order, through
 // claims_issue: IssueClaimsTx through a read-only transaction of its own. A claim of the issue
 // keeps the tree it was made in, so a child carried into a tree of its own still has its claims of

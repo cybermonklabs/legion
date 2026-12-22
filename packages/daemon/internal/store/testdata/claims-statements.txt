@@ -10,7 +10,8 @@
 # tree-live and live (claims_live), shown (claims_live or claims_issue_lifecycle, claims_issue and
 # claims_tree, with indexed roots), launch-replay (the boot's replay of unapplied launches:
 # claims_live, the project's live claims, and claims_pkey, each claim an open run of the project's
-# issues names), migration (the send of a migrations.Migration's SQL,
+# issues names), relaunch-owed (claims_relaunch_owed, the project's claims that owe the boot's
+# relaunch), migration (the send of a migrations.Migration's SQL,
 # which applies an embedded migration: no read at run time, so no plan row holds it, and migration
 # time and its tests prove it), and index-build (the daemon's build of an index of claims while it
 # serves, store.Store.BuildClaimIndexes: one create index concurrently, drop index concurrently or
@@ -89,6 +90,7 @@ internal/store Store.LeftPods 1 issue-probe
 internal/store Store.LiveClaimsTx 1 live
 internal/store Store.LongClaimIssues 1 shown
 internal/store Store.MergedHeads 1 issue
+internal/store Store.OverClaimsOwingRelaunch 1 relaunch-owed
 internal/store Store.PlanAgents 1 token
 internal/store Store.PodKeepOf 1 token
 internal/store Store.PutClaimActivity 1 token

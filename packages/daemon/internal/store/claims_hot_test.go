@@ -196,19 +196,22 @@ const indexColumnsSQL = `select i.indexrelid::regclass::text, pg_get_indexdef(i.
 // claimIndexColumns are the columns an index of claims may read: none that a turn's, a step's or a
 // suspension's write changes. No write changes a claim's role once the claim is made: the
 // supervisor writes a role only when it makes a claim, and an agent that works a step of another
-// role runs it on that role's own claim (record.PlanStep.RunsAsAgent).
-var claimIndexColumns = []string{"token", "project", "issue", "tree", "role", "boot_token_hash", "session", "over"}
+// role runs it on that role's own claim (record.PlanStep.RunsAsAgent). relaunch_owed_at changes at
+// the boot's release and at the end of the relaunch it owes, and a session's end clears it only
+// where the claim owes such a relaunch: an ordinary end writes it null as it stood.
+var claimIndexColumns = []string{"token", "project", "issue", "tree", "role", "boot_token_hash", "session", "over", "relaunch_owed_at"}
 
 // plannedClaimIndexes are the indexes of the claims reads, by name and definition: those
 // 20261205105245_claims_reads adds, with deduplication off on claims_issue and claims_live
-// (20261212194018_claims_without_deduplication), and claims_architect, which the daemon builds
-// while it serves (claimIndexes).
+// (20261212194018_claims_without_deduplication), and claims_architect and claims_relaunch_owed,
+// which the daemon builds while it serves (claimIndexes).
 var plannedClaimIndexes = map[string]string{
-	"claims_issue":     "CREATE INDEX claims_issue ON public.claims USING btree (issue, project) WITH (deduplicate_items=off)",
-	"claims_live":      "CREATE INDEX claims_live ON public.claims USING btree (project, tree) WITH (deduplicate_items=off) WHERE (NOT over)",
-	"claims_session":   "CREATE INDEX claims_session ON public.claims USING btree (md5(session)) WHERE (session <> ''::text)",
-	"claims_project":   `CREATE INDEX claims_project ON public.claims USING btree (project, token COLLATE "C")`,
-	"claims_architect": "CREATE INDEX claims_architect ON public.claims USING btree (tree) WITH (deduplicate_items=off) WHERE ((role = 'architect'::text) AND (NOT over))",
+	"claims_issue":         "CREATE INDEX claims_issue ON public.claims USING btree (issue, project) WITH (deduplicate_items=off)",
+	"claims_live":          "CREATE INDEX claims_live ON public.claims USING btree (project, tree) WITH (deduplicate_items=off) WHERE (NOT over)",
+	"claims_session":       "CREATE INDEX claims_session ON public.claims USING btree (md5(session)) WHERE (session <> ''::text)",
+	"claims_project":       `CREATE INDEX claims_project ON public.claims USING btree (project, token COLLATE "C")`,
+	"claims_architect":     "CREATE INDEX claims_architect ON public.claims USING btree (tree) WITH (deduplicate_items=off) WHERE ((role = 'architect'::text) AND (NOT over))",
+	"claims_relaunch_owed": "CREATE INDEX claims_relaunch_owed ON public.claims USING btree (project) WITH (deduplicate_items=off) WHERE (relaunch_owed_at IS NOT NULL)",
 }
 
 // indexFailures is each index of claims that reads a column outside claimIndexColumns, and each
