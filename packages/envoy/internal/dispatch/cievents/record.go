@@ -90,7 +90,7 @@ type Gap struct {
 // ordered by check-run id; every suite it holds a state of, ordered by id; Placed, the attempt of
 // its suite's workflow run each run id is placed in, by the run's ci_workflow_jobs row or else the
 // filter=latest listing that named it (listed_attempt), and no run's attempt inferred from its id;
-// Statuses, the newest status of each context the record holds a status of, in any state, with its
+// Statuses, the newest status of each context the record holds a status of, in any state, with no
 // creator, by context;
 // Known, whether the record holds any row of the head; Missing, its gaps; and Generation, the
 // stream sequence of the newest stream position among its rows, epoch first.

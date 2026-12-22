@@ -43,11 +43,14 @@ func (h *Head) readStatuses(ctx context.Context, q store.Queryer, repo, sha stri
 		r := &rows[i]
 		h.Known = true
 		newest.see(r.StreamEpoch, r.StreamSeq)
-		if r.State != nil {
-			h.Statuses = append(h.Statuses, r.status(r.Context))
-		}
+		// A context whose newest delivery was a marker reads incomplete and serves no status
+		// (Verification v19 c-one-writer (5)): the held status stays in the record for the repair
+		// to compare with, and is served again only once a delivery or a resolving answer clears
+		// the marker.
 		if r.BodyOmitted {
 			h.Missing = append(h.Missing, Gap{Name: r.Context, Reason: GapBodyOmitted})
+		} else if r.State != nil {
+			h.Statuses = append(h.Statuses, r.status(r.Context))
 		}
 		if ruled && gapTo != nil && r.LastMessageAt.Before(*gapTo) {
 			h.Missing = append(h.Missing, Gap{Name: r.Context, Reason: GapStatusBeforeLaneGap})

@@ -6,11 +6,11 @@ import (
 )
 
 // A status answer's body round-trips: StatusListAnswerBody of GitHub's REST statuses decodes, by
-// DecodeStatusListAnswer, to each status's id, state (lower-cased), context, times and texts, its
-// creator from the list's creator, and a null or ghost creator as an unknown one.
-// A body with no statuses member, or a status with no context, is an error. Mutant: the ghost login
-// kept as a creator (the third status names ghost; fails).
-func TestAStatusListAnswerCarriesEachStatusWithItsCreator(t *testing.T) {
+// DecodeStatusListAnswer, to each status's id, state (lower-cased), context, times and texts, and to
+// no creator, whatever the list names as one (INFRA-7179 v29 dropped the creator). A body with no
+// statuses member, or a status with no context, is an error. Mutant: the list's creator kept (the
+// first status names account-b; fails).
+func TestAStatusListAnswerCarriesEachStatusWithNoCreator(t *testing.T) {
 	t.Parallel()
 	body := StatusListAnswerBody([]map[string]any{
 		{"id": 41.0, "state": "FAILURE", "context": "ci/x", "created_at": "2026-12-20T02:00:00Z", "target_url": "https://example.invalid/b",
@@ -24,9 +24,8 @@ func TestAStatusListAnswerCarriesEachStatusWithItsCreator(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := StatusListAnswer{Statuses: []StatusObservation{
-		{ID: "41", Context: "ci/x", State: "failure", CreatedAt: "2026-12-20T02:00:00Z", URL: "https://example.invalid/b", Description: "B failed",
-			CreatorLogin: "account-b", CreatorID: "7"},
-		{ID: "40", Context: "ci/x", State: "success", CreatedAt: "2026-12-20T01:00:00Z", CreatorLogin: "bot-a[bot]", CreatorID: "5"},
+		{ID: "41", Context: "ci/x", State: "failure", CreatedAt: "2026-12-20T02:00:00Z", URL: "https://example.invalid/b", Description: "B failed"},
+		{ID: "40", Context: "ci/x", State: "success", CreatedAt: "2026-12-20T01:00:00Z"},
 		{ID: "39", Context: "ci/x", State: "pending", CreatedAt: "2026-12-20T00:30:00Z"},
 		{ID: "38", Context: "ci/x", State: "error", CreatedAt: "2026-12-20T00:00:00Z"},
 	}}
