@@ -284,7 +284,7 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 	var first *firstPlanChoice
 	switch {
 	case !target.walk.Stored && beforeItsWork(*issue):
-		var work issueWork
+		var work record.IssueWork
 		choice, err := e.selectFirstPlan(ctx, tx, issue, false, &work)
 		if err != nil {
 			return intake.Result{}, err

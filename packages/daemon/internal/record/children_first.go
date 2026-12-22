@@ -132,12 +132,15 @@ func readChildWaits(ctx context.Context, tx pgx.Tx, store Store, project string,
 	return nil
 }
 
-// firstPlanVersions is the plan version the first phase of each issue of keys takes, as
-// FirstPlanVersion selects it (the selection workflow's planFirstStep takes the plan by), and the
-// zero version where it takes the project's default steps. own holds the issues' records and
-// versions their current generations' newest plan versions. Whatever the number of issues, it reads
-// their plan groups, their plans in force and the trees of those whose givers are judged over their
-// tree in one statement each, since it runs under the fact lock, and nothing where keys is empty.
+// firstPlanVersions is the plan version the first phase of each issue of keys takes, and the zero
+// version where it takes the project's default steps: the version FirstPlanVersion selects, or the
+// plan the first step keeps in its place for its work (KeepFirstPlan), the selection workflow's
+// planFirstStep takes the plan by (selectFirstPlan). own holds the issues' records and versions
+// their current generations' newest plan versions. Whatever the number of issues, it reads their
+// plan groups, their plans in force and the trees of those whose givers are judged over their tree
+// in one statement each, since it runs under the fact lock, and nothing where keys is empty. Only
+// an issue that can keep a plan (keepCandidate) reads more, issue by issue: its stored plans and
+// the work its record holds (ReadIssueWork).
 func firstPlanVersions(ctx context.Context, tx pgx.Tx, store Store, own map[string]Issue, keys []string,
 	versions map[string]PlanVersion,
 ) (map[string]PlanVersion, error) {
@@ -174,11 +177,77 @@ func firstPlanVersions(ctx context.Context, tx pgx.Tx, store Store, own map[stri
 		ownersGave := func(version PlanVersion) (bool, error) {
 			return givenByOwner(version, issue, func() ([]Issue, error) { return members[issue.Tree], nil })
 		}
-		if selected[key], err = FirstPlanVersion(issue, PlanGroupOf(groups[key]).UsesDefaultPlan(), versions[key], inForce[key], ownersGave); err != nil {
+		usesDefault := PlanGroupOf(groups[key]).UsesDefaultPlan()
+		if selected[key], err = FirstPlanVersion(issue, usesDefault, versions[key], inForce[key], ownersGave); err != nil {
 			return nil, err
 		}
+		passed, can, err := keepCandidate(issue, usesDefault, selected[key], inForce[key], ownersGave)
+		if err != nil {
+			return nil, err
+		}
+		if !can {
+			continue
+		}
+		kept, err := keptFirstPlan(ctx, tx, store, issue, usesDefault, selected[key], passed)
+		if err != nil {
+			return nil, err
+		}
+		selected[key] = kept
 	}
 	return selected, nil
+}
+
+// keepCandidate is the versions the first step of issue would pass over (FirstStepPlansOf's
+// earlier owners', then, where its group runs the default steps, its owners'), and whether its first
+// step can keep one in place of selected (KeepFirstPlan): an issue not on a next change, whose
+// selected plan is no owner's, with a version above generation 0 to pass over. A kept plan is
+// always an owner's, so where selected is an owner's the source children-first reads cannot change.
+func keepCandidate(issue Issue, usesDefault bool, selected PlanVersion, inForce []PlanVersion,
+	ownersGave func(PlanVersion) (bool, error),
+) ([]PlanVersion, bool, error) {
+	if selected.Source == PlanSourceOwner || OnNextChange(issue) {
+		return nil, false, nil
+	}
+	var earlier, owners []PlanVersion
+	for _, version := range inForce {
+		owner, err := ownersGave(version)
+		if err != nil {
+			return nil, false, err
+		}
+		if !owner {
+			earlier = append(earlier, version)
+		} else if usesDefault {
+			owners = append(owners, version)
+		}
+	}
+	passed := append(earlier, owners...)
+	return passed, slices.ContainsFunc(passed, func(v PlanVersion) bool { return v.Generation != 0 }), nil
+}
+
+// keptFirstPlan is the version of the plan issue's first step takes where it can keep one
+// (keepCandidate): KeepFirstPlan over the issue's current stored plan and selected's, read as the
+// first step reads them, and the zero version for the default steps.
+func keptFirstPlan(ctx context.Context, tx pgx.Tx, store Store, issue Issue, usesDefault bool, selected PlanVersion,
+	passed []PlanVersion,
+) (PlanVersion, error) {
+	current, err := store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return PlanVersion{}, err
+	}
+	var chosen *StoredPlan
+	if selected.Source != "" {
+		if current != nil && current.Version.Generation == selected.Generation {
+			chosen = current
+		} else if chosen, err = store.Plan(ctx, tx, issue.Key, selected.Generation); err != nil {
+			return PlanVersion{}, err
+		}
+	}
+	var work IssueWork
+	keep, err := KeepFirstPlan(ctx, store, tx, &issue, false, usesDefault, current, chosen, passed, &work)
+	if err != nil || keep.Plan == nil {
+		return PlanVersion{}, err
+	}
+	return keep.Plan.Version, nil
 }
 
 // waitsOf is the entries of waits whose parent is one of parents, in a map of their own.

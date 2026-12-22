@@ -1,0 +1,283 @@
+package record
+
+import (
+	"context"
+	"fmt"
+	"slices"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/plan"
+)
+
+// TaskWork is a task of a plan an issue's first step would pass over, and the implementation work
+// its record holds (IssueWork.Of).
+type TaskWork struct {
+	Task   string
+	Pieces []string
+}
+
+// FirstPlanKeep is what an issue's first step takes under KeepFirstPlan: the plan it walks (nil
+// for the project's default steps), the versions it passes over, and, where it keeps an earlier
+// plan for its work, the work the selected plan would have left out.
+type FirstPlanKeep struct {
+	Plan    *StoredPlan
+	Passed  []PlanVersion
+	Omitted []TaskWork
+}
+
+// KeepFirstPlan is the one rule by which an issue's first step keeps a plan it would pass over,
+// so the workflow's first step (selectFirstPlan) and the admission pass's children-first read
+// (firstPlanVersions) choose one first plan. selected is the plan FirstPlanVersion selects, nil
+// for the project's default steps; current the stored plan of the issue's generation, nil where it
+// holds none or the plan waits at generation 0 (pending); passed the versions the step would pass
+// over: the earlier owners' and, for an issue whose group runs the default steps, its owners'
+// (FirstStepPlansOf). An issue on a next change, or one that passes nothing over above generation 0,
+// keeps nothing. Otherwise a passed plan whose tasks hold no work is passed over, and the newest
+// passed plan with a task whose work the selected plan would leave out is kept, or the current plan
+// where its own generation's tasks already hold work. work is read on its first need
+// (ReadIssueWork) and stays read for the caller.
+func KeepFirstPlan(ctx context.Context, store Store, tx pgx.Tx, issue *Issue, pending, defaultGroup bool,
+	current, selected *StoredPlan, passed []PlanVersion, work *IssueWork,
+) (FirstPlanKeep, error) {
+	keep := FirstPlanKeep{Plan: selected, Passed: passed}
+	if OnNextChange(*issue) || !slices.ContainsFunc(passed, func(v PlanVersion) bool { return v.Generation != 0 }) {
+		return keep, nil
+	}
+	var err error
+	if work.Generation == 0 {
+		generation := issue.Generation
+		if pending {
+			generation = 0
+		}
+		if *work, err = ReadIssueWork(ctx, store, tx, issue, generation); err != nil {
+			return FirstPlanKeep{}, err
+		}
+	}
+	// A pending generation-zero version owns no work. Among actual earlier plans, retain
+	// any rows that still have work, and prefer the newest run whose work would be omitted.
+	var retained *StoredPlan
+	pass := passed[:0]
+	for _, version := range passed {
+		stored := current
+		if version.Generation == 0 {
+			pass = append(pass, version)
+			continue
+		}
+		if stored == nil || stored.Version.Generation != version.Generation {
+			if stored, err = store.Plan(ctx, tx, issue.Key, version.Generation); err != nil {
+				return FirstPlanKeep{}, err
+			}
+		}
+		if stored == nil {
+			continue
+		}
+		var omitted []TaskWork
+		var hasWork bool
+		for _, task := range stored.Tasks {
+			pieces := work.Of(task)
+			if len(pieces) == 0 {
+				continue
+			}
+			hasWork = true
+			if _, keeps := selected.TaskOf(task.Task); defaultGroup || !keeps && (selected != nil || task.Task != plan.DefaultTask) {
+				omitted = append(omitted, TaskWork{Task: task.Task, Pieces: pieces})
+			}
+		}
+		if !hasWork {
+			pass = append(pass, version)
+		}
+		if len(omitted) != 0 && (retained == nil || version.Generation > retained.Version.Generation) {
+			retained, keep.Omitted = stored, omitted
+		}
+	}
+	keep.Passed = pass
+	if retained != nil {
+		keep.Plan = retained
+		// A plan already selected in this generation can itself hold work. Keep both plans'
+		// records rather than replacing the selected one to carry the earlier plan.
+		if current != nil && work.HasCurrentWork(current.Tasks) {
+			keep.Plan = current
+		}
+		keep.Passed = slices.DeleteFunc(keep.Passed, func(version PlanVersion) bool {
+			return version.Generation == keep.Plan.Version.Generation
+		})
+	}
+	return keep, nil
+}
+
+func (w IssueWork) HasCurrentWork(tasks []PlanTask) bool {
+	for _, task := range tasks {
+		if task.Generation != w.Generation {
+			continue
+		}
+		if task.Branch != "" || task.Place.Started() ||
+			slices.ContainsFunc(w.PRs, func(pr PullRequest) bool { return pr.Task == task.Task }) ||
+			slices.ContainsFunc(w.Runs, func(run Run) bool {
+				return run.Ref.Generation() == task.Generation && run.Ref.Task().String() == task.Task
+			}) {
+			return true
+		}
+	}
+	return false
+}
+
+// IssueWork is the implementation work an issue's record holds for a run of generation
+// Generation (ReadIssueWork): its tasks' pull requests, its runs, the version that last added each
+// task id and the plan tasks of earlier generations. One with Generation zero has not read the
+// record yet. The workflow's refusal of a version that removes a task with work and the first
+// step's kept plan (KeepFirstPlan) read it.
+type IssueWork struct {
+	Generation uint64
+	Issue      *Issue
+	PRs        []PullRequest
+	Runs       []Run
+	Added      map[string]int
+	Earlier    []PlanTask
+}
+
+func ReadIssueWork(ctx context.Context, store Store, tx pgx.Tx, issue *Issue, generation uint64) (IssueWork, error) {
+	prs, err := store.TaskPullRequestRows(ctx, tx, issue.Key)
+	if err != nil {
+		return IssueWork{}, err
+	}
+	runs, err := store.Runs(ctx, tx, []string{issue.Key})
+	if err != nil {
+		return IssueWork{}, err
+	}
+	// A plan waiting at generation zero is for a future run. The issue's recorded runs
+	// are older than that run even if the release or re-entry has not advanced it yet.
+	work := IssueWork{Generation: generation, Issue: issue, PRs: prs, Runs: runs}
+	if generation == 0 {
+		work.Generation = issue.Generation + 1
+	} else if work.Added, err = store.TasksAdded(ctx, tx, issue.Key, generation); err != nil {
+		return IssueWork{}, err
+	}
+	if work.Generation > 1 {
+		if work.Earlier, err = store.EarlierPlanTasks(ctx, tx, issue.Key, work.Generation); err != nil {
+			return IssueWork{}, err
+		}
+	}
+	return work, nil
+}
+
+// GitHub keeps a branch and its commits after its pull request closes. An older daemon may have
+// recorded a task's pull request on the issue's own branch without assigning the task a branch.
+// A run from before the version that last added the ID belongs to the earlier use of that ID.
+// A re-admission can keep unfinished work from an older run without carrying its task rows forward.
+// Only the older step runs count: a retro can start after a merge, and neither makes a commit.
+func (w IssueWork) Of(task PlanTask) []string {
+	var work []string
+	add := func(piece string) {
+		if !slices.Contains(work, piece) {
+			work = append(work, piece)
+		}
+	}
+	current := task.Generation == w.Generation
+	if current && task.Branch != "" {
+		add("the branch " + task.Branch)
+	}
+	for _, pr := range w.PRs {
+		if current && pr.Task == task.Task {
+			add(fmt.Sprintf("pull request #%d", pr.Number))
+		}
+	}
+	for _, run := range w.Runs {
+		if run.Ref.Task().String() != task.Task {
+			continue
+		}
+		var at string
+		switch generation := run.Ref.Generation(); {
+		case generation == w.Generation:
+			if !current || run.PlanVersion < w.Added[task.Task] {
+				continue
+			}
+		case generation < w.Generation && run.Ref.Place().Kind == PlaceStep && w.unmerged(run):
+			at = fmt.Sprintf(" in generation %d", generation)
+			if run.Branch != "" {
+				add("the branch " + run.Branch)
+				for _, pr := range w.PRs {
+					if pr.Branch == run.Branch && pr.State == PullRequestOpen {
+						add(fmt.Sprintf("pull request #%d", pr.Number))
+					}
+				}
+			}
+		default:
+			continue
+		}
+		if place := run.Ref.Place(); place.Kind == PlaceStep {
+			add(fmt.Sprintf("a run of step %d%s", place.Place, at))
+		} else {
+			add("a run of its " + place.Kind + at)
+		}
+	}
+	w.earlierEvidence(task.Task, add)
+	return work
+}
+
+// A task can hold a branch or pull request before its first step starts. Attribute a pull
+// request against the plan that held its branch, not against the pending or replacement plan.
+func (w IssueWork) earlierEvidence(id string, add func(string)) {
+	for tasks := w.Earlier; len(tasks) > 0; {
+		n := 1
+		for n < len(tasks) && tasks[n].Generation == tasks[0].Generation {
+			n++
+		}
+		prior := StoredPlan{Tasks: tasks[:n]}
+		tasks = tasks[n:]
+		task, found := prior.TaskOf(id)
+		if !found || w.coveredByMerge(task) {
+			continue
+		}
+		if task.Branch != "" {
+			add("the branch " + task.Branch)
+		}
+		for _, pr := range w.PRs {
+			if pr.State != PullRequestOpen {
+				continue
+			}
+			if name, ok := prior.TaskOfBranch(*w.Issue, pr.Repo, pr.Branch); ok && name == id {
+				add(fmt.Sprintf("pull request #%d", pr.Number))
+			}
+		}
+	}
+}
+
+func (w IssueWork) coveredByMerge(task PlanTask) bool {
+	if !w.Issue.Merge.Merged() {
+		return false
+	}
+	var started bool
+	for _, run := range w.Runs {
+		if run.Ref.Generation() != task.Generation || run.Ref.Task().String() != task.Task || run.Ref.Place().Kind != PlaceStep {
+			continue
+		}
+		if w.unmerged(run) {
+			return false
+		}
+		started = true
+	}
+	return started
+}
+
+func (w IssueWork) AppendUnlistedTasks(tasks []PlanTask, seen map[string]bool) []PlanTask {
+	for _, task := range w.Earlier {
+		if !seen[task.Task] {
+			seen[task.Task] = true
+			tasks = append(tasks, task)
+		}
+	}
+	for _, run := range w.Runs {
+		id := run.Ref.Task().String()
+		if run.Ref.Generation() < w.Generation && run.Ref.Place().Kind == PlaceStep && w.unmerged(run) && !seen[id] {
+			seen[id] = true
+			tasks = append(tasks, PlanTask{Issue: w.Issue.Key, Task: id})
+		}
+	}
+	return tasks
+}
+
+// If either time is missing, keep the work rather than assuming it merged.
+func (w IssueWork) unmerged(run Run) bool {
+	return run.StartedAt.IsZero() || !w.Issue.Merge.Merged() || !run.StartedAt.Before(w.Issue.Merge.MergedAt)
+}

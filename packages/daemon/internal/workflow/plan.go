@@ -122,7 +122,7 @@ func (e *Engine) groupOf(ctx context.Context, tx pgx.Tx, issue string) (record.A
 // names the group (tellNotTaken), unless an owner plan holds work, which it keeps
 // (record.Store.MarkOwnerPlanSelected).
 func (e *Engine) planFirstStep(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-	var work issueWork
+	var work record.IssueWork
 	choice, err := e.selectFirstPlan(ctx, tx, &issue, false, &work)
 	if err != nil {
 		return err
