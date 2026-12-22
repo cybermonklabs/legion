@@ -11,9 +11,12 @@ body: |-
   place of the one scoped to its project. A keyword fallback after the meaning statement now takes
   what is left of the same deadline, at most its 6 s, with no fresh budget. Where the deadline ended
   a statement, the search answers 503 `SEARCH_TIMEOUT` naming the whole bound, with no keyword
-  fallback. A search at a past time sends its settings in one round trip, each after a setting of
-  what is left of its deadline, as each statement of the progress read is, and sends two such
-  settings before its meaning or keyword statement. A search of the present is unchanged.
+  fallback. A search at a past time runs its settings in one pipeline, with no round trip between
+  their executions, each right after a setting of what is left of its deadline; a batch whose
+  statements the connection has not described yet first describes them in a round trip of its own.
+  Each statement of the progress read runs the same way but its `ROLLBACK TO`, which goes alone,
+  under the setting before it. The search sends two such settings before its meaning or keyword
+  statement. A search of the present is unchanged.
 time: 2026-12-20T05:15:32Z
 custom:
   Issue: INFRA-8087

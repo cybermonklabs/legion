@@ -224,8 +224,11 @@ func (t *cutTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResult
 // parse of its description come before the batch, and pgx runs it by that name in the batch; once
 // the batch has answered it is closed, since its text holds the cut and each cut would leave
 // another prepared statement on the connection (boundArgs). The close is a protocol message, which
-// a transaction a statement of the batch aborted still takes. No statement of batch may carry a
-// query mode among its arguments.
+// a transaction a statement of the batch aborted still takes, and a failed prepare closes the
+// statements prepared before it too. One statement escapes that close: one whose prepare failed
+// after Postgres had parsed it, at its description. pgx keeps the name it gave it to itself and
+// closes it only at that connection's next Prepare, so that one statement outlives the batch until
+// then. No statement of batch may carry a query mode among its arguments.
 func Pipeline(ctx context.Context, tx pgx.Tx, batch *pgx.Batch) error {
 	if cut, atCut := tx.(*cutTx); atCut {
 		return cut.pipeline(ctx, batch)

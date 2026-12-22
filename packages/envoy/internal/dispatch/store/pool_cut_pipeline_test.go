@@ -78,3 +78,44 @@ func TestAPipelineAtACutStopsAtItsFailedStatementAndTheSavepointHandsTheTransact
 		t.Errorf("the connection holds %d prepared statements of the failed statement's bound text, want 0: the pipeline closes each statement it prepared", left)
 	}
 }
+
+// A batch whose later statement Postgres refuses to parse, after the pipeline prepared an earlier
+// statement, answers that refusal and closes the earlier statement anyway: each statement of the
+// batch names a table Bind shadows, so each is prepared before the batch runs any of them.
+func TestAPipelineAtACutClosesWhatItPreparedWhenALaterPrepareFails(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	cut := asof.CutAt(time.Now())
+	atCut := asof.WithCut(context.Background(), cut)
+	tx, err := database.Pool.Begin(atCut)
+	if err != nil {
+		t.Fatalf("begin a transaction at the cut: %v", err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if _, err := tx.Exec(atCut, "savepoint pipeline_failure"); err != nil {
+		t.Fatalf("open the savepoint: %v", err)
+	}
+	const earlier, later = `select count(*) from issues`, `select no_such_column from issues`
+	bound, err := asof.Bind(earlier, cut)
+	if err != nil || bound == earlier {
+		t.Fatalf("asof.Bind(%q) = %q, %v, want the statement with its shadow in front", earlier, bound, err)
+	}
+
+	batch := &pgx.Batch{}
+	batch.Queue(earlier)
+	batch.Queue(later)
+	if err := Pipeline(atCut, tx, batch); !ReadSQLState(err).Is(pgerrcode.UndefinedColumn) {
+		t.Fatalf("Pipeline = %v, want the later statement's 42703", err)
+	}
+
+	if _, err := tx.Exec(atCut, "rollback to savepoint pipeline_failure"); err != nil {
+		t.Fatalf("roll back to the savepoint: %v", err)
+	}
+	var left int
+	if err := tx.QueryRow(atCut, "select count(*) from pg_prepared_statements where statement = $1", bound).Scan(&left); err != nil {
+		t.Fatalf("read the connection's prepared statements: %v", err)
+	}
+	if left != 0 {
+		t.Errorf("the connection holds %d prepared statements of the earlier statement's bound text, want 0: the pipeline closes each statement it prepared", left)
+	}
+}
