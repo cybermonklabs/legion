@@ -497,7 +497,7 @@ test("the description's HANDOFF_NO_PULL_REQUEST remedy runs jj in the task's wor
   const clause = description.slice(opens, description.indexOf("; one naming a closed", opens));
   expect([...clause.matchAll(/`(jj [^`]*)`/g)].map(([, command]) => command)).toEqual([
     "jj -R <copy> git fetch",
-    "jj -R <copy> new <branch>@origin",
+    'jj -R <copy> new \'exactly(remote_bookmarks(exact:"<branch>", exact:"origin"), 1)\'',
     "jj -R <copy> new --no-edit --insert-after @- -m '<issue>: carry the pull request to the pushed commit'",
   ]);
   expect(clause).toContain(

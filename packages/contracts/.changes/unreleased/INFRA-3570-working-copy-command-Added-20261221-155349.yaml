@@ -1,0 +1,5 @@
+kind: Added
+body: Record daemon contract entry `20261221154702` (working-copy-command). The daemon sends no `adopt-working-copy` and no `start-at-branch` frame, and a shim at this entry or above passes both from an older daemon through and changes no working copy for them. Oh My Pi refuses both, which the older daemon reads as its shim's refusal, so it delivers to a role at this entry or above no phase task of a committing role and no task of a next change on the issue's own branch; a rollback relaunches every role on the older image. Daemon HTTP answer shapes are unchanged.
+time: 2026-12-21T15:53:49Z
+custom:
+    Issue: INFRA-3570
