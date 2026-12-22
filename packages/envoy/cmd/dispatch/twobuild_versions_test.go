@@ -737,8 +737,10 @@ func recordManifest(t *testing.T, p *dispatchProcess, reads []versionRead) versi
 // holds. Each control first finds this build's answer to its read equal to the manifest's, then
 // changes one answer and must fail the comparison with a line naming that version and route.
 func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	builds := newTwoBuildsOnThePreviousSchema(t)
+	dispatchSlots.reserve(t, 2)
 	previous := builds.startPrevious(t, nil)
 	previousRecords := hasTable(t, builds.database, "artifact_version_forms")
 	world := writePreviousWorld(t, builds)
@@ -1109,8 +1111,10 @@ const registeredVersionForms = 2
 // server, reads the plan's former file version, the plan's document version and a version the
 // other build wrote (`dispatch doc-read --version <n>`), each as it is stored.
 func TestEachBuildReadsEveryVersionTheOtherWrites(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	builds := newTwoBuildsOnThePreviousSchema(t)
+	dispatchSlots.reserve(t, 2)
 	builds.startPrevious(t, nil)
 	previousRecords := hasTable(t, builds.database, "artifact_version_forms")
 	previousForms := "no row"
