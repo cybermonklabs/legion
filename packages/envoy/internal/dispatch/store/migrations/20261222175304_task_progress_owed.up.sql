@@ -1,4 +1,4 @@
--- 20261222114404_task_progress_owed.up.sql
+-- 20261222175304_task_progress_owed.up.sql
 --
 -- The issues whose stored task count (issues.tasks_done, tasks_total and tasks_version) may not be
 -- this build's count of their primary document's latest version: a row each time a writer owes an
@@ -9,8 +9,8 @@
 -- or once it finds the count current or the issue gone; a row of an issue it could not take, and a
 -- row that committed after it read, stay. Its writers: the deferred triggers that owe an issue at
 -- the commit of a version or of an issue whose count does not name the latest version
--- (task_progress_owe, 20261222114406 to 20261222114408), the migration that owes the drift standing
--- before them (20261222114409), and the loop's own step that owes each issue a stamp of another rule
+-- (task_progress_owe, 20261222175306 to 20261222175308), the migration that owes the drift standing
+-- before them (20261222175309), and the loop's own step that owes each issue a stamp of another rule
 -- vouches for.
 --
 -- No key of the table is the issue's and no foreign key names issues, so an owe takes no lock that

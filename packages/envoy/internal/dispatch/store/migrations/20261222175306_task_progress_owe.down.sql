@@ -1,4 +1,4 @@
--- The rollback an operator runs by hand after 20261222114408's and 20261222114407's: it drops the
+-- The rollback an operator runs by hand after 20261222175308's and 20261222175307's: it drops the
 -- function their triggers run. While either trigger stands, Postgres refuses the drop because the
 -- trigger depends on the function, and the refusal rolls back the whole script, which runs as one
 -- transaction, so it cannot run out of order. task_progress_owed and its rows stay: no earlier
@@ -8,5 +8,5 @@
 -- the triggers that run it.
 begin;
 drop function if exists task_progress_owe();
-delete from schema_migrations where version = 20261222114406;
+delete from schema_migrations where version = 20261222175306;
 commit;

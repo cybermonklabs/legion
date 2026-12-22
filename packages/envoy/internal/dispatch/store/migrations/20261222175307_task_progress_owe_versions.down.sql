@@ -1,5 +1,5 @@
 -- The rollback an operator runs by hand, once no process of a build that carries this migration
--- serves, after 20261222114408's: every earlier build counts a version's tasks in the version's own
+-- serves, after 20261222175308's: every earlier build counts a version's tasks in the version's own
 -- transaction and never reads task_progress_owed, so nothing it does depends on this trigger. It
 -- removes the reads this trigger adds to the commit of every insert into artifact_versions. The drop
 -- holds ACCESS EXCLUSIVE on artifact_versions for its catalog write alone; under the lock timeout
@@ -11,5 +11,5 @@
 begin;
 set local lock_timeout = '2s';
 drop trigger if exists task_progress_owe_versions on artifact_versions;
-delete from schema_migrations where version = 20261222114407;
+delete from schema_migrations where version = 20261222175307;
 commit;
