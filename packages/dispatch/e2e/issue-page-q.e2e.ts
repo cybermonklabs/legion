@@ -803,9 +803,17 @@ test("under Decisions the outline rows keep their layout and questions use whole
         await expect(row, `${where} draws no row for ${id}`).toHaveCount(1);
         const card = row.locator(`[data-ask-card="${id}"]`);
         await expect(card.locator("[data-ask-card-head]")).toHaveCount(1);
-        const question = card.getByText(words, { exact: true });
-        await expect(question).toBeVisible();
-        await assertWhole(question);
+        const expected = paragraphForm(words).split("\n\n");
+        const question = card.locator(RENDERED_BODY).filter({
+          has: page.getByText(expected[0] ?? "", { exact: true }),
+        });
+        await expect(question).toHaveCount(1);
+        const paragraphs = question.locator("p");
+        await expect(paragraphs).toHaveCount(expected.length);
+        await expect.poll(() => paragraphs.allTextContents()).toEqual(expected);
+        for (const paragraph of await paragraphs.all()) {
+          await assertWhole(paragraph, { scrollIntoView: true });
+        }
         await expect(row.locator("[data-node-more]")).toHaveCount(0);
       }
       await expect

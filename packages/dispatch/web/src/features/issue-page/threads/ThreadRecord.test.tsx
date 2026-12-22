@@ -784,7 +784,8 @@ describe("the boxes and the send (R9, R11)", () => {
     }
     const window = stubWindow(1440);
     let askPages: unknown = asksThreadBody;
-    let replies = [...thread.replies];
+    let replies: (Omit<(typeof thread.replies)[number], "edited_at"> &
+      Pick<CommentWithTrees, "edited_at">)[] = [...thread.replies];
     const sent = answerThreads({ asks: () => askPages });
     // The card reads the exact ask again after a write. Both routes reflect the same edit.
     answerRequests(http.get(`/api/v1/asks/${ask.id}`, () => Response.json({ ask, ...thread, replies })));

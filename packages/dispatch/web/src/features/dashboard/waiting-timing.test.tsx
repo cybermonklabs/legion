@@ -130,23 +130,6 @@ function serve(store: Store): void {
     spyOn(api, "whoAmI").mockImplementation(async () => ({ login: READER }) as never),
     spyOn(api, "getIssue").mockImplementation(async () => store.issue),
     spyOn(api, "listIssueAsks").mockImplementation(async () => store.asks),
-    spyOn(api, "listIssueAskThreads").mockImplementation(async () =>
-      store.asks.map((ask) => ({
-        ...ask,
-        mark: { id: ask.id, kind: "ask", snoozed_until: null },
-        thread: {
-          answers: [],
-          claimant: null,
-          edits: [],
-          followers: [],
-          replies: [],
-          route: null,
-          route_holder: null,
-          route_status: null,
-          route_status_reason: null,
-        },
-      }))
-    ),
     spyOn(api, "getIssueDecisions").mockImplementation(async () => store.decisions),
     spyOn(api, "listComments").mockImplementation(async () => store.changes as never),
     spyOn(api, "getIssueCoverage").mockImplementation(async () => store.coverage),
