@@ -96,7 +96,7 @@ func (e *Engine) retroAgent(ctx context.Context, tx pgx.Tx, s TaskScope) (claim.
 	step, planned := w.stepAt(w.Place)
 	role := record.PlaceRole(record.PlaceRetro, step)
 	if ownersRetro(w) {
-		agent, err := record.OwnerClaim(s.issue)
+		agent, err := record.TaskOwnerClaim(s.issue.Project, s.issue, s.plan, w.Task)
 		return role, agent, err
 	}
 	if !planned {

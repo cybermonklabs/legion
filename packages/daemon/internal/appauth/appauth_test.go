@@ -220,6 +220,24 @@ func TestAppRoleForEveryRole(t *testing.T) {
 	}
 }
 
+// Only the inline sub-owner reuses the implementer's profile; the architect of a bound child does
+// not need a profile for a new role.
+func TestSubOwnerNamesTheImplementerTokenCommandProfile(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		role claim.Role
+		want string
+	}{
+		{claim.RoleSubOwner, "implementer"},
+		{claim.RoleImplementer, "implementer"},
+		{claim.RoleArchitect, "architect"},
+	} {
+		if got, err := LeaseRoleFor(row.role, Planned{}); err != nil || got != row.want {
+			t.Errorf("%s token-command profile = %q, %v; want %q", row.role, got, err, row.want)
+		}
+	}
+}
+
 // A walk's memo refuses a role nothing defines (ErrRoleNotDefined) before it asks its credential
 // for anything.
 func TestAWalksMemoRefusesARoleNothingDefinesBeforeItsCredentialIsAsked(t *testing.T) {

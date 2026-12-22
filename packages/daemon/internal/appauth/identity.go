@@ -57,8 +57,8 @@ var legionTypes = plan.BuiltinTypes()
 
 // LeaseRoleFor is the role a lease of role tells its token_command (TokenCommandRole), the one
 // place that name is chosen. Whose definition the role's name takes is plan.SourceOf's, as for its
-// App (AppRoleFor): a name of Legion's own is told as it is, whatever type anything gives that
-// name; a role the issue's plan defines (planned) is told by its type, which decides its
+// App (AppRoleFor). An inline sub-owner uses the implementer's write profile. Other native roles
+// keep their names. A role the issue's plan defines is told by its type, which decides its
 // permission set: implementer for the type implementation, architect for each other of Legion's
 // five (plan.BuiltinTypes). Any other type names no permission set, so its lease gets no token
 // (ErrUnknownRoleType). A role nobody defines is ErrRoleNotDefined.
@@ -66,6 +66,9 @@ func LeaseRoleFor(role claim.Role, planned Planned) (string, error) {
 	var roleType plan.Type
 	switch plan.SourceOf(string(role), planned.Defines) {
 	case plan.SourceLegion:
+		if role == claim.RoleSubOwner {
+			return string(claim.RoleImplementer), nil
+		}
 		return string(role), nil
 	case plan.SourcePlan:
 		roleType = planned.Type
