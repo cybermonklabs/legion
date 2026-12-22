@@ -53,11 +53,10 @@ const idleRigURLVariable = "LEGION_IDLE_RIG_URL"
 const idleRigDeadlineVariable = "LEGION_IDLE_RIG_DEADLINE"
 
 // idleRigRole is one role process the rig has seen: the claim it registered, the session it
-// became, every message it was given — the daemon's prompts over the worker stream, and the
-// messages the session's own consumer was relayed — and every adopt-working-copy frame the daemon
-// sent it ahead of a prompt. Stopping is how many held stops its processes have begun
-// (idleRigPlan.StopDelaySeconds): each one's session record is gone from the listener while the
-// process still runs.
+// became, and every message it was given — the daemon's prompts over the worker stream, and the
+// messages the session's own consumer was relayed. Stopping is how many held stops its processes
+// have begun (idleRigPlan.StopDelaySeconds): each one's session record is gone from the listener
+// while the process still runs.
 type idleRigRole struct {
 	Claim       string
 	Secret      string
@@ -74,7 +73,6 @@ type idleRigRole struct {
 	// WirePrompts records stream reads, before the serial handler records Prompts or answers.
 	WirePrompts []idleRigMessage
 	Messages    []idleRigMessage
-	Adoptions   []idleRigAdoption
 }
 
 // idleRigMessage is one message a role process recorded, with the moment it arrived. Delivery is
@@ -88,18 +86,6 @@ type idleRigMessage struct {
 	Session  string
 	// DuringTurn is the delivery whose turn was running when a wire prompt was read, if any.
 	DuringTurn string
-}
-
-// idleRigAdoption is one adopt-working-copy frame a role process was sent, recorded before the
-// process answered it: the frame's id, the jj identity it named, and Ahead, how many tasks the
-// role had been given when it came. The daemon sends the frame ahead of the task it adopts the
-// working copy for and sends that task only once the frame is answered (supervise's startSend),
-// so Ahead is the index, in the role's prompts, of the task the frame came before: a count of the
-// frames ahead of a task is read from the rig's own order of arrival rather than from two clocks.
-type idleRigAdoption struct {
-	ID       string
-	Identity string
-	Ahead    int
 }
 
 // idleRigPlan is what a role process does with the next prompt it is given: take a turn on it, or
@@ -314,7 +300,6 @@ func (a *idleRigAgents) role(pod, role string) idleRigRole {
 	copied.Prompts = append([]idleRigMessage(nil), seen.Prompts...)
 	copied.WirePrompts = slices.Clone(seen.WirePrompts)
 	copied.Messages = append([]idleRigMessage(nil), seen.Messages...)
-	copied.Adoptions = append([]idleRigAdoption(nil), seen.Adoptions...)
 	copied.Resumes = slices.Clone(seen.Resumes)
 	copied.Turns = slices.Clone(seen.Turns)
 	return copied
@@ -326,11 +311,6 @@ func (a *idleRigAgents) prompts(pod, role string) []idleRigMessage { return a.ro
 // messages is every message the role's session was given, relayed from its own consumer.
 func (a *idleRigAgents) messages(pod, role string) []idleRigMessage {
 	return a.role(pod, role).Messages
-}
-
-// adoptions is every adopt-working-copy frame the daemon sent the role over the worker stream.
-func (a *idleRigAgents) adoptions(pod, role string) []idleRigAdoption {
-	return a.role(pod, role).Adoptions
 }
 
 // counting is how many of the role's prompts and pushed messages hold want.
@@ -438,12 +418,9 @@ func (a *idleRigAgents) registered(w http.ResponseWriter, r *http.Request) {
 	writeIdleRigJSON(w, map[string]string{})
 }
 
-// record files what a role process was given under the kind it names. An adopt-working-copy frame
-// is filed apart from both lists of what the role was told: it is no message, and a frame filed
-// under Messages would read as one the session was given, which is the list
-// ARoleMessageThatKeepsNothingStillWakesTheRole reads for a woken session that was given nothing.
+// record files what a role process was given under the kind it names.
 func (a *idleRigAgents) record(w http.ResponseWriter, r *http.Request) {
-	var request struct{ Pod, Role, Kind, ID, Delivery, Text, Identity, DuringTurn string }
+	var request struct{ Pod, Role, Kind, ID, Delivery, Text, DuringTurn string }
 	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -465,8 +442,6 @@ func (a *idleRigAgents) record(w http.ResponseWriter, r *http.Request) {
 	case "turn_start", "turn_end":
 		message.Text = request.Kind
 		seen.Turns = append(seen.Turns, message)
-	case "adopt":
-		seen.Adoptions = append(seen.Adoptions, idleRigAdoption{ID: request.ID, Identity: request.Identity, Ahead: len(seen.Prompts)})
 	default:
 		seen.Messages = append(seen.Messages, message)
 	}
@@ -564,8 +539,7 @@ func writeIdleRigJSON(w http.ResponseWriter, body any) {
 // worker stream the shim speaks (packages/daemon/internal/daemon/daemon_test.go's shim), claims
 // its role on the Envoy listener and takes the session's messages from the session's own
 // consumer over NATS, and records every message it is given — the daemon's prompts and the
-// consumer's frames alike — with the rig, and every adopt-working-copy frame the daemon sends it
-// as a thing apart, before it answers it.
+// consumer's frames alike — with the rig.
 //
 // It also does what the shim does on its own: it redials the worker stream when the daemon goes,
 // with the same hello (the shim's run loop), so a restarted daemon adopts it; and it answers a
@@ -1597,10 +1571,6 @@ func (p *idleRigRoleProcess) serve(ctx context.Context) (shutdown bool, err erro
 					fmt.Fprintf(os.Stderr, "idle rig role process: answer the read of %s's workspace: %v\n", p.pod, err)
 				}
 			}()
-		case shimwire.AdoptWorkingCopy:
-			if err := p.adopted(f); err != nil {
-				return false, err
-			}
 		case shimwire.Shutdown:
 			return true, nil
 		}
@@ -1639,20 +1609,6 @@ func (p *idleRigRoleProcess) readUnpushed(read shimwire.ReadUnpushed) error {
 		}
 	}
 	return p.write(answer)
-}
-
-// adopted records the adopt-working-copy frame and only then answers it, as a shim answers once
-// its jj commands are done. The daemon sends the task the frame is for only once this answer is
-// in (supervise's startSend), so every frame is on the rig's record before the task it came ahead
-// of is. A record that does not reach the rig ends the process, as a prompt's does, rather than
-// answer a frame the record lacks: a count of these frames must never miss one.
-func (p *idleRigRoleProcess) adopted(adopt shimwire.AdoptWorkingCopy) error {
-	if err := p.post(p.rig+"/agent/record", map[string]any{
-		"pod": p.pod, "role": p.role, "kind": "adopt", "id": adopt.ID, "identity": adopt.JJUser + " <" + adopt.JJEmail + ">",
-	}, nil); err != nil {
-		return err
-	}
-	return p.write(shimwire.AdoptWorkingCopyResult{ID: adopt.ID, OK: true})
 }
 
 // prompted records the task and, when the rig's plan says so, takes a turn on it. A plan that
