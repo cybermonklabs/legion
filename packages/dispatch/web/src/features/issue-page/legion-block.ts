@@ -30,6 +30,7 @@ const PHASE_WORD: Readonly<Record<LegionPhase | "awaiting_merge", string | null>
   accepting: PHASE_WORDS.steps.accepting,
   retro: PHASE_WORDS.steps.retro,
   merging: PHASE_WORDS.steps.merging,
+  awaiting_inclusion: PHASE_WORDS.awaiting_inclusion,
   verifying: PHASE_WORDS.verifying,
   integrating: PHASE_WORDS.integrating,
   done: null,

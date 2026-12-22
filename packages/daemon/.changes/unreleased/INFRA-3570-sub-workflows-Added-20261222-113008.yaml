@@ -3,6 +3,7 @@ body: |
   A task can name a sub-owner to plan, join and accept its parts, or refer to an existing child issue's workflow. A child reference becomes ready from the child's own work and does not create another execution. Required verification still holds the parent's close.
   A bound child's architect completes its own design before its workers start. A binding cannot leave live members behind in the child's existing tree.
   The parent's task list links to the child's original work even when no parent step starts.
+  A bound child whose work passed stays open without a worker or admission slot until the containing merge starts its verification.
 time: 2026-12-22T11:30:08Z
 custom:
   Issue: INFRA-3570

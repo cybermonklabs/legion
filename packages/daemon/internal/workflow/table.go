@@ -316,6 +316,8 @@ var phaseStatus = map[phase.Phase]string{
 	phase.Accepting:        "needs_review",
 	phase.Retro:            "retro",
 	phase.Merging:          "retro",
+	// Only the containing merge moves a bound child to verification. Until then it keeps its status.
+	phase.AwaitingInclusion: "",
 	// The issue's work merged and its close waits for the checks of its goal: Dispatch's own word for
 	// testing on a production-like surface.
 	phase.Verifying: "testing",

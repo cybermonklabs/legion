@@ -6,18 +6,19 @@ import "github.com/sjawhar/legion/daemon/internal/core"
 type Phase string
 
 const (
-	Admitted     Phase = "admitted"
-	Planning     Phase = "planning"
-	Implementing Phase = "implementing"
-	Testing      Phase = "testing"
-	Reviewing    Phase = "reviewing"
-	StepPhase    Phase = "step"
-	Accepting    Phase = "accepting"
-	Retro        Phase = "retro"
-	Merging      Phase = "merging"
-	Verifying    Phase = "verifying"
-	Done         Phase = "done"
-	Held         Phase = "held"
+	Admitted          Phase = "admitted"
+	Planning          Phase = "planning"
+	Implementing      Phase = "implementing"
+	Testing           Phase = "testing"
+	Reviewing         Phase = "reviewing"
+	StepPhase         Phase = "step"
+	Accepting         Phase = "accepting"
+	Retro             Phase = "retro"
+	Merging           Phase = "merging"
+	AwaitingInclusion Phase = "awaiting_inclusion"
+	Verifying         Phase = "verifying"
+	Done              Phase = "done"
+	Held              Phase = "held"
 )
 
 // Role words Step reads.

@@ -577,12 +577,8 @@ var strandedStates = []EnumeratedValue{
 // the list is the reader's: `integrating` is a member of that enumeration and no phase this
 // daemon writes, since phase.All has never held it. The field is older than the floor, and the
 // list has lost one value since: `awaiting_merge`, which contract 86 took out of the workflow and
-// out of that enumeration (version.go's 86). It has gained two: the gate-basis entry adds
-// `awaiting_children`, a parent that an open Dispatch child of it holds (dispatch://INFRA-3320),
-// in its own file (contract_20261125161152_gate-basis.go), and deploymentRolesContract's entry
-// adds `step`, a step of a role the issue's plan defines (its enumeratedValues), below which an
-// issue at step is served as implementing (shaping.go's withoutDeploymentRoles). The list is
-// written out value by value, sorted by value, as waitAnswers is.
+// out of that enumeration (version.go's 86). The numbered values below are sorted by value;
+// each entry that adds a phase records its own arrival and the way it is served down.
 //
 // A removed value needs no serving-down, which is why no row below records `awaiting_merge` at
 // any contract. This table records each value's arrival (`Since`) and nothing else, and the one
@@ -612,14 +608,9 @@ var phases = []EnumeratedValue{
 // an issue's `heldFrom` and the phase a claim's held task was queued for. It is the list of
 // `phases` without `unrecorded`, since `unrecorded` is what an issue the workflow holds no row
 // for reads its own `phase` as and is no phase a hold or a task names. Both fields arrived at
-// recordFieldsContract, so the list is recorded there, and it lost `awaiting_merge` with
-// `phases` for the reason that roster gives. Both fields gained `awaiting_children` with `phases`
-// too, in the gate-basis entry, which adds it to each of their rows: both read
-// `LEGION_WORKFLOW_PHASES`, which names the word, though the daemon writes it in neither
-// (shaping.go's withoutUnadmittedPhases says why). Both fields gain `step` with
-// deploymentRolesContract's entry, as `phases` does: a hold from step and a task queued for step
-// are served as of implementing below that entry. It stays literal for the reason `phases` does:
-// `integrating` is no phase.Phase constant.
+// recordFieldsContract. Each entry that adds a value to `phases` also adds it to these fields
+// where their shared reader enum admits it, even for phases no role works. It stays literal
+// for the reason `phases` does: `integrating` is no phase.Phase constant.
 var workflowPhases = []EnumeratedValue{
 	{Value: "accepting", Since: recordFieldsContract},
 	{Value: "admitted", Since: recordFieldsContract},

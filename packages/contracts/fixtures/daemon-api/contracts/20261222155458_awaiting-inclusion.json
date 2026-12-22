@@ -1,0 +1,118 @@
+{
+  "answers": [
+    {
+      "answer": "issue-record",
+      "addValues": {
+        "architect.pendingTask.phase": [
+          "awaiting_inclusion"
+        ],
+        "claims.*.claim.pendingTask.phase": [
+          "awaiting_inclusion"
+        ],
+        "heldFrom": [
+          "awaiting_inclusion"
+        ],
+        "phase": [
+          "awaiting_inclusion"
+        ],
+        "workers.*.claim.pendingTask.phase": [
+          "awaiting_inclusion"
+        ]
+      }
+    },
+    {
+      "answer": "state",
+      "addValues": {
+        "issues.*.architect.pendingTask.phase": [
+          "awaiting_inclusion"
+        ],
+        "issues.*.claims.*.claim.pendingTask.phase": [
+          "awaiting_inclusion"
+        ],
+        "issues.*.heldFrom": [
+          "awaiting_inclusion"
+        ],
+        "issues.*.phase": [
+          "awaiting_inclusion"
+        ],
+        "issues.*.workers.*.claim.pendingTask.phase": [
+          "awaiting_inclusion"
+        ]
+      }
+    }
+  ],
+  "routes": [],
+  "answerRows": [],
+  "enumeratedRows": [
+    {
+      "answer": "state",
+      "keyPath": "issues.*.phase",
+      "values": [
+        "awaiting_inclusion"
+      ]
+    },
+    {
+      "answer": "state",
+      "keyPath": "issues.*.heldFrom",
+      "values": [
+        "awaiting_inclusion"
+      ]
+    },
+    {
+      "answer": "state",
+      "keyPath": "issues.*.architect.pendingTask.phase",
+      "values": [
+        "awaiting_inclusion"
+      ]
+    },
+    {
+      "answer": "state",
+      "keyPath": "issues.*.workers.*.claim.pendingTask.phase",
+      "values": [
+        "awaiting_inclusion"
+      ]
+    },
+    {
+      "answer": "issue-record",
+      "keyPath": "phase",
+      "values": [
+        "awaiting_inclusion"
+      ]
+    },
+    {
+      "answer": "issue-record",
+      "keyPath": "heldFrom",
+      "values": [
+        "awaiting_inclusion"
+      ]
+    },
+    {
+      "answer": "issue-record",
+      "keyPath": "architect.pendingTask.phase",
+      "values": [
+        "awaiting_inclusion"
+      ]
+    },
+    {
+      "answer": "issue-record",
+      "keyPath": "workers.*.claim.pendingTask.phase",
+      "values": [
+        "awaiting_inclusion"
+      ]
+    },
+    {
+      "answer": "state",
+      "keyPath": "issues.*.claims.*.claim.pendingTask.phase",
+      "values": [
+        "awaiting_inclusion"
+      ]
+    },
+    {
+      "answer": "issue-record",
+      "keyPath": "claims.*.claim.pendingTask.phase",
+      "values": [
+        "awaiting_inclusion"
+      ]
+    }
+  ]
+}

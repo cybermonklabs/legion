@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -1173,6 +1174,9 @@ func tasksStandingOf(issue record.Issue, tasks []Walk) (phase.Phase, *record.Hol
 		return phase.Verifying, nil
 	case at == phase.Admitted && issue.OwnState == record.IssueDone:
 		return phase.Done, nil
+	case len(tasks) != 0 && coreworkflow.WaitsForContainingMerge(coreworkflow.Phase(at), tasks[0].Version.PartsOnly, string(issue.OwnState)) &&
+		record.InWorkflow(issue):
+		return phase.AwaitingInclusion, nil
 	}
 	return at, hold
 }

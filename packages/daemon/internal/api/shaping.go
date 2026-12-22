@@ -1622,20 +1622,14 @@ func withoutUnadmittedStepStatuses(issue Issue, restore int) (Issue, bool) {
 // withoutUnadmittedPhases is the issue with every phase word restore's reader does not admit
 // served down: a word the declared table holds back from restore (the arrivals of each field's
 // row, answers.go's phases and workflowPhases with the values entries add to them;
-// fieldArrivals.heldBack says which values and why). The architect's `pendingTask.phase` and each
-// worker's are one list at two rows, to which the same entries add the same values, so the
-// architect's row's arrivals answer for both. Today those are the `awaiting_children` of
-// gateBasisContract and the `verifying` of verifyingContract, and tomorrow any phase the table
-// gives a later arrival. The issue's own `phase` is a key every reader requires, so it is served
-// as the word phaseStandIn names for it. `heldFrom` and each claim view's `pendingTask.phase` are
-// `omitempty` and optional to every reader that has them, so a held-back word there is left off.
-// The daemon writes neither word in either, since no hold comes from either phase and no task is
-// queued for a phase no role works, and the strip holds them to the table all the same.
+// fieldArrivals.heldBack says which values and why). The architect's and workers' pending-task
+// phases share an arrival table. The later token-keyed claims field has its own arrival table.
+// Every reader requires the issue's own `phase`, so phaseStandIn supplies a value it knows.
+// `heldFrom` and each claim view's `pendingTask.phase` are optional, so a held-back word there
+// is left off.
 //
-// The issue is a value of its own, and a claim view's task and the worker map are copied before
-// one is written (withEachClaimView), so the state the source answered is left as it was. It
-// reports whether it took a word, which is what the log line of this strip is written from
-// (tookOff).
+// Claim views, tasks and maps are copied before they are written. The strip reports whether it
+// took a word so the shaping log can record it (tookOff).
 func withoutUnadmittedPhases(issue Issue, restore int) (Issue, bool) {
 	issuePhases := arrivalsAt(issueKeyPath + "phase")
 	heldFrom := arrivalsAt(issueKeyPath + "heldFrom")
@@ -1647,28 +1641,53 @@ func withoutUnadmittedPhases(issue Issue, restore int) (Issue, bool) {
 	if issue.HeldFrom != "" && heldFrom.heldBack(issue.HeldFrom, restore) {
 		issue.HeldFrom, moved = "", true
 	}
-	issue, tasks := withEachClaimView(issue, func(view ClaimView) ClaimView {
-		if task := view.PendingTask; task != nil && task.Phase != "" && taskPhases.heldBack(string(task.Phase), restore) {
+	stripTaskPhase := func(view ClaimView, phases fieldArrivals) ClaimView {
+		if task := view.PendingTask; task != nil && task.Phase != "" && phases.heldBack(string(task.Phase), restore) {
 			left := *task
 			left.Phase = ""
 			view.PendingTask = &left
 		}
 		return view
+	}
+	issue, tasks := withEachClaimView(issue, func(view ClaimView) ClaimView {
+		return stripTaskPhase(view, taskPhases)
 	})
+	if len(issue.Claims) == 0 {
+		return issue, moved || tasks
+	}
+	claimPhases := arrivalsAt(issueKeyPath + "claims.*.claim.pendingTask.phase")
+	var claims map[claim.Token]IssueClaimView
+	for token, view := range issue.Claims {
+		shaped := stripTaskPhase(view.Claim, claimPhases)
+		if shaped.PendingTask == view.Claim.PendingTask {
+			continue
+		}
+		if claims == nil {
+			claims = maps.Clone(issue.Claims)
+		}
+		view.Claim = shaped
+		claims[token] = view
+	}
+	if claims != nil {
+		issue.Claims, moved = claims, true
+	}
 	return issue, moved || tasks
 }
 
 // phaseStandIn is the phase an issue standing in at is served as to a reader that does not admit
 // at. `verifying` is served as `merging`: a merged issue whose close waits stood in merging before
 // verifyingContract gave the wait its own phase, and every reader before it knows that word.
-// Every other phase the table holds back is served as `admitted`, the status that names no
-// worker's phase, which is what dispatch://INFRA-3320 R13 gives a reader that knows no
-// awaiting_children.
+// A child whose work awaits a containing merge is served as `held`, which names no worker.
+// Other phases the table holds back are served as `admitted`.
 func phaseStandIn(at phase.Phase) phase.Phase {
-	if at == phase.Verifying {
+	switch at {
+	case phase.Verifying:
 		return phase.Merging
+	case phase.AwaitingInclusion:
+		return phase.Held
+	default:
+		return phase.Admitted
 	}
-	return phase.Admitted
 }
 
 // heldReasonStandIn is the word a held row of reason is served as to a reader that does not admit

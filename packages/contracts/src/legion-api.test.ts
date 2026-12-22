@@ -1621,6 +1621,27 @@ test("state accepts the existing done phase", () => {
   expect(LegionStateResponse.safeParse(completed).success).toBeTrue();
 });
 
+test("state and issue records read a child awaiting inclusion", () => {
+  const child = {
+    key: "LEGION-208",
+    phase: "awaiting_inclusion",
+    status: "in_progress",
+    workers: {},
+  };
+  const issues = { [child.key]: child };
+  const state = LegionStateResponse.parse({
+    ...(fixture("state.json") as Record<string, unknown>),
+    issues,
+  });
+  const observed = LegionObservedStateResponse.parse({
+    ...(fixture("observed-state.json") as Record<string, unknown>),
+    issues,
+  });
+  expect(state.issues[child.key]?.phase).toBe("awaiting_inclusion");
+  expect(observed.issues[child.key]?.phase).toBe("awaiting_inclusion");
+  expect(LegionIssueRecordResponse.parse(child).phase).toBe("awaiting_inclusion");
+});
+
 test("a backward move rejects future read-only phases", () => {
   expect(
     LegionPhaseBackwardRequest.safeParse({
@@ -1651,6 +1672,7 @@ test("the phase lists are the daemon's, with awaiting_person after admitted and 
     "accepting",
     "retro",
     "merging",
+    "awaiting_inclusion",
     "verifying",
     "integrating",
     "done",

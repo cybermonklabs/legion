@@ -100,6 +100,38 @@ func TestWaitingLinePartAndKeyOnEveryEntry(t *testing.T) {
 	}
 }
 
+func TestAwaitingInclusionDoesNotEnterTheLineOrKeepASlot(t *testing.T) {
+	t.Parallel()
+	root := linePartIssue("LEGION-10", "LEGION-10", "in_progress", phase.Implementing, "M")
+	admitted := linePartIssue("LEGION-11", root.Key, "todo", phase.Admitted, "N")
+	tester := linePartIssue("LEGION-12", root.Key, "testing", phase.Testing, "O")
+	waiting := linePartIssue("LEGION-13", root.Key, "testing", phase.AwaitingInclusion, "P")
+	opened := time.Date(2026, 11, 8, 6, 0, 0, 0, time.UTC)
+	approved := 1
+	gate := TreeGate{Rows: map[DesignStep]DesignGate{DesignStepSpec: {
+		Issue: root.Key, Step: DesignStepSpec, LatestVersion: 1, ApprovedVersion: &approved,
+		ApprovedMark: EventMark{Seq: 7, At: opened}, EverOpened: true}}}
+	facts := LineFacts{
+		Lifecycles: map[string]treelifecycle.Lifecycle{root.Key: {Tree: root.Key, Authority: treelifecycle.AuthorityWorkflow}},
+		Gates:      map[string]TreeGate{root.Key: gate},
+		Owed: map[string]OwedStart{
+			tester.Key: {Issue: tester.Key, ID: 42, CreatedAt: opened},
+			// A pending start left by the previous step must not put the finished child back in line.
+			waiting.Key: {Issue: waiting.Key, ID: 43, CreatedAt: opened},
+		},
+	}
+	line, _ := Waiting([]Issue{root, admitted, tester, waiting}, []Slot{{Issue: root.Key, AdmittedAt: opened}}, facts)
+	if got, want := keysOf(WaitingIssues(line)), []string{tester.Key, admitted.Key}; !slices.Equal(got, want) {
+		t.Fatalf("the live tree's line = %v, want the tester's owed start and the admitted child %v", got, want)
+	}
+	if !KeepsSlot(tester) || !AtWork(tester, gate) {
+		t.Fatal("the testing child did not count as work that keeps a slot")
+	}
+	if KeepsSlot(waiting) || AtWork(waiting, gate) {
+		t.Fatal("the child awaiting inclusion counted as work or kept a slot")
+	}
+}
+
 func TestWaitingBreaksReturnedAgeTiesByOwedRowThenKey(t *testing.T) {
 	at := time.Date(2026, 12, 1, 14, 0, 0, 0, time.UTC)
 	live := map[string]treelifecycle.Lifecycle{}

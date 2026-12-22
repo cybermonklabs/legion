@@ -89,6 +89,8 @@ export const PHASE_WORDS = freeze({
   awaiting_children: "Waiting on children",
   /** `integrating`, which marks Merging. */
   integrating: "Integrating",
+  /** `awaiting_inclusion`, whose work waits for a containing merge and marks no step. */
+  awaiting_inclusion: "Waiting for the containing merge",
   /** `verifying`, where a merged issue's close waits for its checks, which marks Merging. */
   verifying: "Verifying",
   /** `held`, which marks no step. */

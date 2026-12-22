@@ -103,6 +103,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   A task with `issue` instead refers to a child's own workflow; a binding without `owner` uses the child's architect.
   The parent selects the version and writes the binding in one transaction after Dispatch commits the management move; tasks written under the reference are still the parent's tasks.
   At first promotion, the parent publishes its plan with the child link even if the only work that starts is a step-less reference.
+  A bound child that contributes to a containing merge stands in `awaiting_inclusion` after its tasks pass. It keeps its open Dispatch status, runs no worker and holds no admission slot. The recorded containing merge, not the task pass, starts verification.
   A binding cannot move a tree root alone while other issues still use that tree; use ordinary takeover first.
   A report names the child work it joins, down to the attempts and nested reports; a return makes that report no longer current, even at the same commit.
   A task may repeat a role; steps with no key start their own agents, and those with the same role and key reuse one agent.

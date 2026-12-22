@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/ciphertest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -32,7 +33,12 @@ func composedIdentityOn(t *testing.T, board *scratchDispatch, dsn string) {
 	w.runChild(nonMergingChildPlan(), true, nil)
 	w.assertNoIdentityProxy()
 	runs := w.assertRetryRead()
+	w.r.waitPhaseOf(w.child, phase.AwaitingInclusion)
 	w.assertReplay()
+	if got := w.r.d.state().Issues[w.child].Phase; got != phase.AwaitingInclusion {
+		t.Fatalf("the child stands in %q after boot and replay, want %q before any containing merge", got, phase.AwaitingInclusion)
+	}
+	w.assertIdentityStartCount()
 	merge := w.beforeContainingMerge(nil)
 	w.captureIdentityProgress("pending", true, runs)
 	w.passVerification()
@@ -346,7 +352,7 @@ func composedMixed(t *testing.T) {
 // applies that scope check to the daemon's keyed view creation as if it were an ordinary create.
 func composedScopedView(t *testing.T) {
 	bus := os.Getenv(liveNATSURLEnv)
-	board := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: bus, env: []string{"DISPATCH_ISSUE_CREATE_SCOPE=1"}})
+	board := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: bus, env: []string{"DISPATCH_ISSUE_CREATE_SCOPE=on"}})
 	proof := newLiveProofWith(t, bus, false, true)
 	r := newTasksPodRig(t, &proof, false)
 	r.ownerStepsRig = seededOwnerStepsRig(t, proof, board, 1, config.Project{}, nil)

@@ -100,8 +100,9 @@ func TestPassedBoundChildStaysOpenForItsContainingMerge(t *testing.T) {
 			child = rig.issue(waitChild)
 			closes := rig.statusWrites(waitChild, "done")
 			if partsOnly {
-				if !record.InWorkflow(child) || child.Phase == phase.Done || child.Phase == phase.Verifying || closes != 0 {
-					t.Fatalf("passed child before any containing merge: phase %s, status %s, %d close writes; want an open issue not yet verifying", child.Phase, child.Status, closes)
+				writes := statusWrites(t, rig.pool, waitChild)
+				if !record.InWorkflow(child) || child.Phase != phase.AwaitingInclusion || child.Status != "testing" || len(writes) != 0 {
+					t.Fatalf("passed child before any containing merge: phase %s, status %s, writes %+v; want awaiting inclusion with its existing open Dispatch status", child.Phase, child.Status, writes)
 				}
 			} else if child.Phase != phase.Done || closes != 1 {
 				t.Fatalf("ordinary passed child: phase %s, %d close writes; want done and one write", child.Phase, closes)

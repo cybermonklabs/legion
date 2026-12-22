@@ -243,6 +243,14 @@ func issueStanding(s State) Phase {
 		return Verifying
 	case p == Admitted && s.OwnState == ownStateDone:
 		return Done
+	case !s.OutOfWorkflow && WaitsForContainingMerge(p, s.PartsOnly, s.OwnState):
+		return AwaitingInclusion
 	}
 	return p
+}
+
+// WaitsForContainingMerge distinguishes a passed parts-only plan from a completed issue.
+// The containing merge receipt, not local task completion, gives the child an own state.
+func WaitsForContainingMerge(standing Phase, partsOnly bool, ownState string) bool {
+	return standing == Done && partsOnly && ownState == ""
 }

@@ -84,7 +84,9 @@ export const LegionInstant = timestamp.regex(
  * of a role the issue's plan defines, which the issue names in `stepRole` (the
  * deployment roles' contract entry). `accepting` is the architect's acceptance, where the issue's
  * task places its `acceptance:owner` step (in the default steps, between the reviewer's approval
- * and retro): no worker runs it. The merger merges in `merging`, and an issue whose work merged
+ * and retro): no worker runs it. The merger merges in `merging`. A bound child stands in
+ * `awaiting_inclusion` after its work passes and until its containing merge includes it. It
+ * holds no slot and has no worker; older callers read its phase as `held`. An issue whose work merged
  * waits in `verifying` (the verifying entry) for what its close waits on (`closeWait` on the issue
  * record): its checks, its production check, the issues beneath it, its open children and its
  * open defects. The daemon closes the issue (`done`) once nothing is left; the production check
@@ -102,6 +104,7 @@ export const LEGION_WORKFLOW_PHASES = [
   "accepting",
   "retro",
   "merging",
+  "awaiting_inclusion",
   "verifying",
   "integrating",
   "done",
@@ -1474,9 +1477,9 @@ const legionIssue = z.object({
    * each minute, so the two are equal for a role holding its work and differ for one the daemon
    * has still to reach. A root carries them as a child does, since the architect is the role
    * that works `admitted` (contract 146); both are absent together for a phase no role works —
-   * `awaiting_person`, `awaiting_children`, `done` and `held` — and each is absent where it is 0,
-   * which is a role no entry has been raised for and one the daemon holds no claim row of; a
-   * daemon before contract 94 writes neither, and a caller in a pod whose plugin declares a
+   * such as `awaiting_person`, `awaiting_children`, `awaiting_inclusion`, `done` and `held`. Each
+   * is also absent where it is 0 (no entry has been raised or no claim row exists for that role).
+   * A daemon before contract 94 writes neither, and a caller in a pod whose plugin declares a
    * contract below 94 is served the state with neither (the daemon's `withoutPhaseEntries`),
    * which is why a reader takes both as optional. */
   phaseEntry: z.number().int().nonnegative().optional(),

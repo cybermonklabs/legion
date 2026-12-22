@@ -73,6 +73,11 @@ const verifying: LegionIssueResponse = {
   state: { ...another.state, phase: "verifying" },
 };
 
+const awaitingInclusion: LegionIssueResponse = {
+  ...another,
+  state: { ...another.state, phase: "awaiting_inclusion" },
+};
+
 const PHASE_TABLE: readonly PhaseRow[] = [
   {
     body: planning,
@@ -130,6 +135,13 @@ const PHASE_TABLE: readonly PhaseRow[] = [
     row: "awaiting_children",
     // R3's step and words as written, not through the page's list.
     track: { marked: "admitted", words: "Waiting on children" },
+  },
+  {
+    body: awaitingInclusion,
+    configured: true,
+    phase: "awaiting_inclusion",
+    row: "awaiting_inclusion",
+    track: { words: "Waiting for the containing merge" },
   },
   {
     body: atDeploymentStep,

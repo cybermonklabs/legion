@@ -9,7 +9,7 @@ import (
 func TestPhaseValuesMatchWorkflowWireContract(t *testing.T) {
 	want := []string{
 		"admitted", "awaiting_person", "awaiting_children", "planning", "implementing", "testing", "reviewing",
-		"step", "accepting", "retro", "merging", "verifying", "done", "held",
+		"step", "accepting", "retro", "merging", "awaiting_inclusion", "verifying", "done", "held",
 	}
 	got := make([]string, len(All))
 	for index, value := range All {
@@ -94,7 +94,7 @@ func TestMovesBackIgnoresPhasesOutsideOrder(t *testing.T) {
 	if MovesBack(Testing, Retro) {
 		t.Fatal("testing -> retro moves forward")
 	}
-	for _, outside := range []Phase{Admitted, AwaitingPerson, AwaitingChildren, Step, Verifying, Done, Held} {
+	for _, outside := range []Phase{Admitted, AwaitingPerson, AwaitingChildren, Step, AwaitingInclusion, Verifying, Done, Held} {
 		if MovesBack(Merging, outside) || MovesBack(outside, Planning) {
 			t.Fatalf("%s stands outside Order, so MovesBack answers no move into or out of it", outside)
 		}

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -106,6 +107,95 @@ func TestTheEntrySweepStartsNoRoleOfAWaitingParent(t *testing.T) {
 
 			if starts := convergeStarts(t, pool, spParent); len(starts) != tc.starts {
 				t.Fatalf("the start rows of %s in %s = %+v, want %d", spParent, tc.at, starts, tc.starts)
+			}
+		})
+	}
+}
+
+func TestAwaitingInclusionDoesNotResumeOrRetryThePassedStep(t *testing.T) {
+	t.Parallel()
+	const root, child, task = "LEGION-960", "LEGION-961", "work"
+	for _, at := range []phase.Phase{phase.Testing, phase.AwaitingInclusion} {
+		t.Run(string(at), func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			admission := pnAdmission(t, pool, 1)
+			ctx := t.Context()
+			records := record.NewStore()
+			seedTreeAndMember(t, pool, root, child, phase.Testing, 1, false)
+			seedGate(t, pool, record.DesignGate{Issue: root, Step: record.DesignStepSpec, ArtifactID: "spec",
+				LatestVersion: 1, ApprovedVersion: new(1), EverOpened: true})
+			inTx(t, pool, func(tx pgx.Tx) {
+				version := record.PlanVersion{Issue: child, Generation: 1, Version: 1, Source: record.PlanSourceOwner,
+					ArtifactID: "child-plan", GivenAt: fixedNow, PartsOnly: true}
+				tasks := []record.PlanTask{{Issue: child, Generation: 1, Task: task, PlanVersion: 1, State: record.TaskWaiting}}
+				steps := []record.PlanStep{
+					{Issue: child, Generation: 1, Task: task, Position: 1, Role: "implementer", Type: plan.TypeImplementation},
+					{Issue: child, Generation: 1, Task: task, Position: 2, Role: "tester", Type: plan.TypeTesting},
+				}
+				if err := replaceSeededPlan(ctx, tx, records, child, version, tasks, steps, phase.Testing); err != nil {
+					t.Fatalf("seed the child's parts-only plan at its tester: %v", err)
+				}
+			})
+			role := claim.RoleTester
+			token := putWorkerClaim(t, pool, root, child, role, 1, supervise.StateSuspended, supervise.SuspendedByDaemon)
+			markGivenEntry(t, pool, token, seededEntry)
+			seedStandingEntry(t, pool, record.PhaseRow{Issue: child, Role: role, Claim: token}, seededEntry, seededEntryTask(child), fixedNow)
+			takeSlot(t, pool, child)
+
+			if at == phase.AwaitingInclusion {
+				// Keep the tester's claim and its historical entry, but leave no open step to restart.
+				recorded := issue(t, pool, child)
+				run := entryRun(t, pool, child, role)
+				inTx(t, pool, func(tx pgx.Tx) {
+					if _, ended, err := records.EndRun(ctx, tx, run.Ref, "passed-head"); err != nil || !ended {
+						t.Fatalf("end the tester's run: ended=%t, err=%v", ended, err)
+					}
+					id := storedTaskID(t, tx, records, child, 1, task)
+					if err := records.MoveTask(ctx, tx, id, record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskPassed); err != nil {
+						t.Fatalf("store the passed task: %v", err)
+					}
+					if err := records.SetPassedHead(ctx, tx, child, 1, task, "passed-head"); err != nil {
+						t.Fatalf("store the passed head: %v", err)
+					}
+					if err := admission.engine.WriteIssue(ctx, tx, recorded); err != nil {
+						t.Fatalf("store the child's standing: %v", err)
+					}
+				})
+			}
+			if got := issue(t, pool, child).Phase; got != at {
+				t.Fatalf("before boot the child stands in %s, want %s", got, at)
+			}
+
+			pwApplied(t, pool, admission, "daemon", "boot", intake.DaemonBooted{Boot: 1})
+			if at == phase.Testing {
+				if !holdsSlot(t, pool, child) {
+					t.Fatal("boot took the active testing child's slot")
+				}
+				starts := taskedStarts(t, pool, child)
+				if len(starts) != 1 || !starts[0].RuleResume || starts[0].Role != role || starts[0].Entry != seededEntry {
+					t.Fatalf("boot did not resume the active control's tester on entry %d: %+v", seededEntry, starts)
+				}
+				runStart(t, pool, child)
+			} else if starts, slotted := startsOf(t, pool, child), holdsSlot(t, pool, child); len(starts) != 0 || slotted {
+				t.Fatalf("after boot the waiting child has starts %+v and holds a slot: %t; want neither", starts, slotted)
+			}
+
+			retry := intake.RestartPhase{Issue: child, Role: role, Claim: token}
+			result := pwApply(t, pool, admission, "api", "retry", retry)
+			if at == phase.Testing {
+				starts := taskedStarts(t, pool, child)
+				if result.Refusal != nil || len(starts) != 1 || !starts[0].ResendEntry || starts[0].Entry != seededEntry {
+					t.Fatalf("retry did not resend the active tester's entry: refusal %+v, starts %+v", result.Refusal, starts)
+				}
+				return
+			}
+			pwRefused(t, result, "PHASE_NOT_RESTARTED", "retry of the waiting child's tester")
+			if got := issue(t, pool, child).Phase; got != at {
+				t.Errorf("after boot and retry the child stands in %s, want %s", got, at)
+			}
+			if starts, slotted := startsOf(t, pool, child), holdsSlot(t, pool, child); len(starts) != 0 || slotted {
+				t.Fatalf("after retry the waiting child has starts %+v and holds a slot: %t; want neither", starts, slotted)
 			}
 		})
 	}
