@@ -140,6 +140,52 @@ func listedModels(t *testing.T, d Deployment, def Definition) []string {
 	return out
 }
 
+func TestAgentSkills(t *testing.T) {
+	t.Parallel()
+	deployment := Deployment{}
+	def, err := Parse([]byte("---\nname: worker\nmodel: p/m\nskills: [s1, s2]\n---\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	routes, err := deployment.Resolve(def)
+	if err != nil || !slices.Equal(routes, []Route{{Provider: "p", Model: "m"}}) {
+		t.Fatalf("resolved routes %v, error %v; want p/m only", routes, err)
+	}
+	dir := t.TempDir()
+	for _, name := range []string{"s1", "s2", "s3"} {
+		skill := filepath.Join(dir, name)
+		if err := os.Mkdir(skill, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(skill, "SKILL.md"), []byte("---\nname: "+name+"\ndescription: A test skill.\n---\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	skills, err := LoadSkills([]string{dir}, def.Skills)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, skill := range skills {
+		names = append(names, skill.Name)
+	}
+	slices.Sort(names)
+	if !slices.Equal(names, []string{"s1", "s2"}) {
+		t.Fatalf("the resolved skills differ from the definition's: %v", names)
+	}
+
+	missingModel, err := Parse([]byte("---\nname: worker\nskills: [s1, s2]\n---\n"))
+	if err == nil {
+		_, err = deployment.Resolve(missingModel)
+	}
+	if err == nil {
+		t.Fatal("a definition without a model resolved")
+	}
+	if !strings.Contains(err.Error(), "model") {
+		t.Fatalf("the refusal did not name model: %v", err)
+	}
+}
+
 func TestResolve(t *testing.T) {
 	t.Parallel()
 	deploy := Deployment{

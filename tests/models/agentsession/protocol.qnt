@@ -762,12 +762,19 @@ module protocol {
 
   // AppendResult from an exited record, unfenced: a fact about what a process did, or that the
   // tool never ran. The log keeps one result per call.
-  action exCollect(c: str): bool = all {
+  action exCollect(c: str): bool = exCollectEnding(c, false)
+
+  action exCollectEnding(c: str, ends: bool): bool = all {
     exited(records.get(c)),
     not(finished(c)),
     results' = results.set(c, results.get(c) + 1),
     statuses' = statuses.set(c, statuses.get(c).union(Set(records.get(c)))),
-    keepInputs, keepTurns, keepPlans, keepStarted, keepWriter, keepCheckpoint,
+    turns' = turns,
+    turnOver' = (turnOver or ends),
+    cancelAsked' = cancelAsked,
+    cancelledTurns' = cancelledTurns,
+    keepInputs, keepPlans, keepStarted, keepCheckpoint,
+    if (ends) noteWrite(leaseEpoch) else keepWriter,
     keepGw, keepLease, keepDrivers, keepEx, keepCrashes, keepGhost,
   }
 
@@ -1007,6 +1014,11 @@ module protocol {
   // An executor result says not_started only for a call whose tool was never released: the model
   // is never told that a tool which may have run did not.
   val NotStartedOnlyWithoutStart = CALLS.forall(c => statuses.get(c).contains("not_started") implies starts.get(c) == 0)
+
+  // The newest turn cannot end normally while one of its calls has no result.
+  val EndsTurnAfterAllResults =
+    (turnOver and not(cancelled(turns))) implies
+      CALLS.forall(c => turnOf(c) == turns implies finished(c))
 
   val Holds = all {
     NoLostInput, OneResultPerCall, NoSecondStart, FencedWrites, CheckpointKeepsPairs,

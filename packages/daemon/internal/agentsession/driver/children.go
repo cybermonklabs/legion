@@ -63,7 +63,7 @@ func (s *session) StartChild(ctx context.Context, c tools.Child) (uuid.UUID, err
 	actor := event.SessionActor(parent)
 	child, err := s.log().Create(ctx, actor, sessionlog.SessionSpec{
 		Parent: &parent, Root: s.head.Spec.Root, Key: c.Key, Detached: c.Detached,
-		Agent: c.Agent, AgentDigest: digest, AgentDefinitionPath: def.Path, AgentModels: models,
+		Agent: c.Agent, AgentDigest: digest, AgentOrigin: def.Path, AgentModels: models,
 		Workspace: s.workspace, Depth: c.Depth, Tools: c.Tools, Env: s.head.Spec.Env,
 	})
 	if err != nil {

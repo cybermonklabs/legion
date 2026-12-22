@@ -24,6 +24,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"sync"
 	"time"
 
@@ -48,6 +49,8 @@ import (
 const (
 	DefaultRenew = 5 * time.Second
 	DefaultStop  = 20 * time.Second
+	// DefaultExecutorCallTimeout bounds one HTTP request to an executor.
+	DefaultExecutorCallTimeout = 10 * time.Second
 	// DefaultModelTime bounds one model attempt, its one retry included.
 	DefaultModelTime = 10 * time.Minute
 	// DefaultOutputTokens bounds each reply: agentloop makes no call without a bound, and every
@@ -60,6 +63,14 @@ const (
 	CompactAtWindow = -1
 	windowShare     = 0.85
 )
+
+// NewExecutorDirectory bounds each request without changing the client's connection pool.
+func NewExecutorDirectory(log sessionlog.Log, timeout time.Duration) *executor.Directory {
+	if timeout <= 0 {
+		timeout = DefaultExecutorCallTimeout
+	}
+	return executor.NewDirectory(log.ResolveExecutor, &http.Client{Timeout: timeout})
+}
 
 // Config is a driver's setting. Log, Executor, Owner and Agents are required.
 type Config struct {

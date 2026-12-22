@@ -7,6 +7,7 @@ package sessionlog
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -33,13 +34,15 @@ type Log interface {
 	// about a process that did run. A chunk is stored by (call, n) and answers seq 0; a repeated
 	// chunk and a second result for one call append nothing, the latter answering the first
 	// result's seq.
+	// A chunk or result for a call this session never planned is refused with ErrNotPlanned.
 	AppendResult(ctx context.Context, sid uuid.UUID, evs ...event.Event) ([]int64, error)
 	// Write appends evs only while epoch is the session's lease epoch and the lease has not expired
 	// by the database's clock, else it appends nothing and answers ErrFenced. A result for a call
 	// that already has one appends nothing and answers the first result's seq.
 	Write(ctx context.Context, sid uuid.UUID, epoch int64, evs ...event.Event) ([]int64, error)
 	// WriteChunks stores a driver-side call's exact output as its chunks from, from+1, ..., fenced
-	// by epoch as Write is; a chunk already stored under (call, n) stays.
+	// by epoch as Write is. A chunk already stored under (call, n) stays; a call this session
+	// never planned is refused with ErrNotPlanned.
 	WriteChunks(ctx context.Context, sid uuid.UUID, epoch int64, callID string, from int, chunks [][]byte) error
 	// Acquire takes the session's lease for owner under a new epoch. ErrHeld while another lease is
 	// live.
@@ -73,6 +76,8 @@ type Log interface {
 	AgentDefinition(ctx context.Context, digest string) (name string, body []byte, err error)
 	// MCPServers reads client-supplied servers, including headers only the driver may read.
 	MCPServers(ctx context.Context, sid uuid.UUID) ([]mcpspec.ServerSpec, error)
+	// RecordAgentDefinition publishes the driver-resolved definition under its live lease.
+	RecordAgentDefinition(ctx context.Context, sid uuid.UUID, epoch int64, origin, digest string) error
 	// RegisterExecutor replaces the registration of e.ID and returns a new incarnation,
 	// regardless of e.Incarnation.
 	RegisterExecutor(ctx context.Context, e Executor) (uuid.UUID, error)
@@ -96,6 +101,9 @@ type AppendOpts struct {
 	WakeWhenAllOf []string
 	// ParentTask is set only by the driver appending the immediate parent's task to a new child.
 	ParentTask bool
+	// ValidateInput may refuse a new KindInput after permission, duplicate and state checks.
+	// It must do no I/O: it runs under the session row lock.
+	ValidateInput func() error
 }
 
 // SessionSpec is what a session is created with. Root is the session itself for a root session
@@ -110,9 +118,8 @@ type SessionSpec struct {
 	Detached    bool
 	Agent       string
 	AgentDigest string
-	// A digest pins the bytes, not their trust: deployment children are pinned too.
-	ClientDefinition    bool
-	AgentDefinitionPath string
+	// AgentOrigin is a deployment file path or an embedded:<name> client origin.
+	AgentOrigin string
 	// AgentModels pins the inherited selectors of a bundle child whose definition declares none.
 	AgentModels []string
 	Workspace   *event.WorkspaceRef
@@ -120,6 +127,11 @@ type SessionSpec struct {
 	Tools       []string
 	Env         map[string]string
 	MCPServers  []mcpspec.ServerSpec
+}
+
+// HasClientDefinition distinguishes an inline definition from a deployment file pinned by digest.
+func (s SessionSpec) HasClientDefinition() bool {
+	return strings.HasPrefix(s.AgentOrigin, "embedded:")
 }
 
 // Executor is an executor's record: where it serves, and the bearer token it accepts. Only the
@@ -142,12 +154,14 @@ const (
 )
 
 // Head is a session's row: its spec, its lease and what its log holds. ExpiresAt is zero when no
-// lease was ever taken. PendingInputs are the wake inputs no turn has taken, OpenCalls the planned
-// calls with no result, CompactPending a compaction request that no checkpoint or
+// lease was ever taken. PendingInputs are the wake inputs no turn has taken, OpenCalls the calls
+// that can still start or are waiting for a result, CompactPending a request that no checkpoint or
 // compaction_failed has answered, and ClosePending a close request.
 type Head struct {
 	ID                uuid.UUID
 	Spec              SessionSpec
+	DefinitionOrigin  string
+	DefinitionDigest  string
 	Owner             event.Actor
 	Ancestors         []uuid.UUID
 	LeaseOwner        string
@@ -177,6 +191,8 @@ type Snapshot struct {
 	Inputs     []event.Event
 	Calls      []event.Event
 	BytesRead  int64
+	Rows       int64
+	MinSeq     int64
 }
 
 var (
@@ -202,7 +218,7 @@ var (
 	ErrNoExecutor = errors.New("sessionlog: no such executor")
 	// ErrResultExists is a tool_started for a call that already has a result.
 	ErrResultExists = errors.New("sessionlog: the call already has a result")
-	// ErrNotPlanned is a start or a result for a call the session never planned.
+	// ErrNotPlanned refuses a start, result or output for a call the session never planned.
 	ErrNotPlanned = errors.New("sessionlog: the call was never planned")
 	// ErrStarted is a second tool_started for one call.
 	ErrStarted = errors.New("sessionlog: the call was already started")

@@ -124,7 +124,7 @@ func (s *session) resolveExtensions() error {
 	if s.workspace != nil {
 		workspace = s.workspace.Dir
 	}
-	resolved, err := bundle.Resolve(s.def, s.head.Spec.ClientDefinition, s.d.cfg.Extensions, s.d.cfg.Bundles, workspace)
+	resolved, err := bundle.Resolve(s.def, s.head.Spec.HasClientDefinition(), s.d.cfg.Extensions, s.d.cfg.Bundles, workspace)
 	if err != nil {
 		s.extensionHooks, s.extensionServers = nil, nil
 		s.bundleSkills, s.bundleAgents = nil, nil

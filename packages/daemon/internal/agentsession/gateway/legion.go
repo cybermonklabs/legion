@@ -148,7 +148,7 @@ func (c *conn) submit(ctx context.Context, actor event.Actor, p legionacp.Submit
 		return legionacp.SubmitResult{}, err
 	}
 	c.own(in.DeliveryID)
-	seq, dup, err := c.appendRequest(ctx, sid, actor, event.KindInput, in, opts)
+	seq, dup, err := c.appendPrompt(ctx, sid, actor, in, opts)
 	if err != nil {
 		return legionacp.SubmitResult{}, err
 	}
@@ -283,6 +283,9 @@ func (c *conn) state(ctx context.Context, actor event.Actor, p legionacp.Session
 		LeaseOwner:    h.LeaseOwner,
 		LeaseEpoch:    h.Epoch,
 		CreatedAt:     h.CreatedAt,
+	}
+	if h.DefinitionOrigin != "" {
+		r.AgentDefinition = &legionacp.DefinitionSource{Origin: h.DefinitionOrigin, Digest: h.DefinitionDigest}
 	}
 	if h.Spec.Parent != nil {
 		r.Parent = h.Spec.Parent.String()

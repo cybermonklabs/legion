@@ -4,6 +4,7 @@ package buildjob
 import (
 	"fmt"
 	"maps"
+	"math"
 	"math/big"
 	"strings"
 	"time"
@@ -50,7 +51,7 @@ type object = map[string]any
 // their bounds, and 1,800 s of setup. The caller has validated the model and depth.
 func Manifest(model manifest.Model, worst time.Duration, o Options) map[string]any {
 	deadline := 1800 + int64((worst+time.Second-1)/time.Second)
-	// The run takes --jobs 1, so its checks' JVMs run one at a time: the largest heap counts. The
+	// Exhaustive checks run TLC beside a persistent transpile server even with --jobs 1. The
 	// inductive check runs in a Job of either stage, as an exhaustive run checks the inductive
 	// baseline its faults' TLC searches read.
 	d := model.Depths[o.Depth]
@@ -61,7 +62,14 @@ func Manifest(model manifest.Model, worst time.Duration, o Options) map[string]a
 	if d.Inductive != nil && heapMiB(d.Inductive.Heap).Cmp(heap) > 0 {
 		heap = heapMiB(d.Inductive.Heap)
 	}
-	resources := map[string]string{"cpu": cpu, "memory": heap.Add(heap, big.NewInt(2049)).String() + "Mi"}
+	memory := heap.Add(heap, big.NewInt(2049))
+	if o.Stage == "exhaustive" {
+		fit := manifest.FitAt(model, o.Depth, "", manifest.HostedRunner, 1)
+		if fitMiB := big.NewInt(int64(math.Ceil((fit.HeapGiB + 1) * 1024))); fitMiB.Cmp(memory) > 0 {
+			memory = fitMiB
+		}
+	}
+	resources := map[string]string{"cpu": cpu, "memory": memory.String() + "Mi"}
 	container := object{
 		"name": "models", "image": o.Image, "workingDir": "/scratch",
 		"env":          []object{{"name": "MODELS_JAVA", "value": "1"}, {"name": "TMPDIR", "value": "/scratch"}},

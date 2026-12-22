@@ -108,6 +108,8 @@ type ToolResult struct {
 	Result    CallToolResult `json:"result"`
 	OutputRef *OutputRef     `json:"output_ref,omitempty"`
 	ExitCode  *int           `json:"exit_code,omitempty"`
+	RunNS     int64          `json:"run_ns,omitempty"`
+	Refused   bool           `json:"refused,omitempty"`
 }
 
 type OutputPreview struct {
@@ -235,8 +237,7 @@ type WorkspaceRef struct {
 }
 
 // CancelApplied is the body of KindCancelApplied: the driver stopped Turn and killed its running
-// calls, for Code, which is CodeCancelled, CodeCostLimit or CodeContextOverflow. A body with no
-// code, one written before Code existed or with Code left empty, reads as CodeCancelled.
+// calls. A missing "code" key reads as CodeCancelled. Go omits the key when Code is empty.
 type CancelApplied struct {
 	Turn   int      `json:"turn"`
 	Killed []string `json:"killed"`
@@ -271,7 +272,6 @@ type TurnCode string
 const (
 	CodeDone            TurnCode = "done"
 	CodeCancelled       TurnCode = "cancelled"
-	CodeBusy            TurnCode = "busy"
 	CodeCostLimit       TurnCode = "cost_limit"
 	CodeContextOverflow TurnCode = "context_overflow"
 	CodeModelRefused    TurnCode = "model_refused"
@@ -283,7 +283,7 @@ const (
 
 // turnCodes are the codes a turn_ended may carry.
 var turnCodes = []TurnCode{
-	CodeDone, CodeCancelled, CodeBusy, CodeCostLimit, CodeContextOverflow, CodeModelRefused, CodeProviderError,
+	CodeDone, CodeCancelled, CodeCostLimit, CodeContextOverflow, CodeModelRefused, CodeProviderError,
 	CodeRefusedLoop,
 }
 
@@ -306,7 +306,7 @@ type Checkpoint struct {
 	WindowHead  *WindowHead  `json:"window_head,omitempty"`
 	WindowItems []Item       `json:"window_items"`
 	Provider    *ProviderRef `json:"provider,omitempty"`
-	// Attempts are the methods that fell through before the one that wrote this checkpoint.
+	// Attempts records the tried methods whose result did not become this checkpoint.
 	Attempts []Attempt `json:"attempts,omitempty"`
 	// Turn is the turn open at CoversToSeq, else the last one that ended, with its served model and
 	// what it spent so far, compaction included.
@@ -353,9 +353,15 @@ type MCPServerStatus struct {
 
 // CheckpointTurn is a checkpoint's turn: its number, the model that served it and what it spent.
 type CheckpointTurn struct {
-	Turn  int    `json:"turn"`
-	Model string `json:"model"`
-	Usage Usage  `json:"usage"`
+	Turn    int           `json:"turn"`
+	Model   string        `json:"model"`
+	Usage   Usage         `json:"usage"`
+	Refusal RefusalStreak `json:"refusal,omitzero"`
+}
+
+type RefusalStreak struct {
+	Fingerprint [32]byte `json:"fingerprint"`
+	Count       int      `json:"count"`
 }
 
 // CheckpointTotals are a session's sums up to a checkpoint: tokens, cost and the files it changed.

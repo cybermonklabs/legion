@@ -2,7 +2,9 @@ package driver
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -41,7 +43,8 @@ func TestConfiguredExtensionsDoNotRunWithoutHandlers(t *testing.T) {
 	dir := t.TempDir()
 	file := filepath.Join(dir, "worker.md")
 	link := filepath.Join(dir, "alias.md")
-	if err := os.WriteFile(file, []byte("---\nmodel: fake/m1\nhooks: {PreToolUse: [{matcher: Bash, hooks: [{type: command, command: 'exit 2'}]}]}\n---\nTry the command."), 0o600); err != nil {
+	body := []byte("---\nmodel: fake/m1\nhooks: {PreToolUse: [{matcher: Bash, hooks: [{type: command, command: 'exit 2'}]}]}\n---\nTry the command.")
+	if err := os.WriteFile(file, body, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(file, link); err != nil {
@@ -82,8 +85,10 @@ func TestConfiguredExtensionsDoNotRunWithoutHandlers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if spec := r.head(child).Spec; spec.AgentDigest == "" || spec.ClientDefinition || spec.AgentDefinitionPath != canonical {
-		t.Fatalf("the child lost its trusted file provenance: %+v", spec)
+	digest := fmt.Sprintf("sha256:%x", sha256.Sum256(body))
+	if h := r.head(child); h.Spec.HasClientDefinition() || h.Spec.AgentOrigin != canonical ||
+		h.DefinitionDigest != digest || h.Spec.AgentDigest != digest {
+		t.Fatalf("the child lost its trusted file provenance: %+v", h)
 	}
 	task := decode[event.Input](t, r.await(child, "the parent task", kind(event.KindInput)))
 	var inherited []hooks.Spec

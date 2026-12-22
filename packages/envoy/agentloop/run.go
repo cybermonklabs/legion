@@ -190,15 +190,12 @@ func (req Request) validate() error {
 	}
 	named := make(map[string]bool, len(req.Tools))
 	for _, t := range req.Tools {
-		switch {
-		case t.Name == "":
-			return errors.New("agentloop: a tool has no name")
-		case t.Run == nil:
-			return fmt.Errorf("agentloop: tool %s runs nothing", t.Name)
-		case named[t.Name]:
-			return fmt.Errorf("agentloop: tool %s is registered twice", t.Name)
+		if err := rememberToolName(named, t.Name, "registered"); err != nil {
+			return err
 		}
-		named[t.Name] = true
+		if t.Run == nil {
+			return fmt.Errorf("agentloop: tool %s runs nothing", t.Name)
+		}
 	}
 	return nil
 }
@@ -714,7 +711,7 @@ func (r *run) prepareStep(state aisdk.PrepareStepState) (*aisdk.PrepareStepResul
 		result.ToolChoice = &provider.ToolChoice{Type: provider.ToolChoiceRequired}
 	}
 	messages := state.Messages
-	if anthropicKind(r.kind) && !r.req.NoCache && len(messages) > 0 {
+	if r.marksNewest(r.req.NoCache, messages) {
 		messages = slices.Clone(messages)
 		sdk := anthropicSDK()
 		for i := afterHistory(messages, r.history); i < len(messages); i++ {
@@ -731,6 +728,10 @@ func (r *run) prepareStep(state aisdk.PrepareStepState) (*aisdk.PrepareStepResul
 		result.Messages = slices.Concat(messages, []provider.Message{provider.UserText(r.req.LastCall)})
 	}
 	return result, nil
+}
+
+func (c *caller) marksNewest(noCache bool, messages []provider.Message) bool {
+	return anthropicKind(c.kind) && !noCache && len(messages) > 0
 }
 
 // afterHistory is the index, in a step's messages, of the first message after the run's own

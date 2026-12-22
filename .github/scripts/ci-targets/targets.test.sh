@@ -39,7 +39,7 @@
 # when the base predates its options, with an undefined-config refusal as a negative control.
 set -euo pipefail
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" <<'PY'
+PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" "$@" <<'PY'
 import importlib.util
 import json
 import math
@@ -109,11 +109,11 @@ FAKE_BAZEL = textwrap.dedent(r'''
         if unknown:
             sys.exit(f"ERROR: no such target {unknown[0]}")
         return [label for label in labels if is_test(label)]
-    match = re.fullmatch(r'let t = tests\((.*)\) in \$t except attr\(tags, "\\bci-inner\\b", \$t\) except attr\(tags, "\\bci-service-inner\\b", \$t\) except attr\(tags, "\\bci-step\\b", \$t\) except labels\(binaries, kind\("\^rig_binaries rule\$", //\.\.\.\)\)', text, re.S)
+    match = re.fullmatch(r'let t = tests\((.*)\) in \$t except attr\(tags, "\\bci-inner\\b", \$t\) except attr\(tags, "\\bci-service-inner\\b", \$t\) except attr\(tags, "\\bnightly-harness-control\\b", \$t\) except attr\(tags, "\\bci-step\\b", \$t\) except labels\(binaries, kind\("\^rig_binaries rule\$", //\.\.\.\)\)', text, re.S)
     steps = re.fullmatch(r'attr\(tags, "\\bci-step\\b", tests\((.*)\)\)', text, re.S)
     if match:
         labels = universe_tests(match.group(1))
-        labels = [label for label in labels if not ({"ci-inner", "ci-service-inner", "ci-step"} & set(graph[label].get("tags", [])))]
+        labels = [label for label in labels if not ({"ci-inner", "ci-service-inner", "ci-step", "nightly-harness-control"} & set(graph[label].get("tags", [])))]
         rig = {item for rule in graph.values() if rule["kind"] == "rig_binaries" for item in rule.get("binaries", [])}
         labels = [label for label in labels if label not in rig]
     elif steps:
@@ -454,12 +454,14 @@ class Routes(unittest.TestCase):
         self.assertEqual(answered.select("pull_request", impacted=["//a:arm_test"]).returncode, 0, answered.stderr)
         self.assertSelected(answered, ["//a:arm_test"], [], [])
 
-    def test_only_generated_service_internals_are_excluded(self):
+    def test_ordinary_route_keeps_compile_control_not_nightly_runtime(self):
         fixture = dict(GRAPH)
         fixture["//a:service_test"] = {"kind": "service_test", "tags": []}
         fixture["//a:service_test_run"] = {"kind": "sh_test", "tags": ["manual", "ci-service-inner"]}
         fixture["//a:service_test_service"] = {"kind": "service_test", "tags": ["manual", "ci-service-inner"]}
         fixture["//a:independent_manual_test"] = {"kind": "sh_test", "tags": ["manual"]}
+        fixture["//a:nightly_control_test"] = {"kind": "sh_test", "tags": ["nightly-harness-control"]}
+        fixture["//a:nightly_control_compile"] = {"kind": "sh_test", "tags": []}
         graph = Graph(fixture)
         self.assertEqual(graph.select("full", event="schedule").returncode, 0, graph.stderr)
         labels = graph.labels("test-arm64")
@@ -467,6 +469,8 @@ class Routes(unittest.TestCase):
         self.assertIn("//a:independent_manual_test", labels)
         self.assertNotIn("//a:service_test_run", labels)
         self.assertNotIn("//a:service_test_service", labels)
+        self.assertNotIn("//a:nightly_control_test", labels)
+        self.assertIn("//a:nightly_control_compile", labels)
 
     def test_a_rig_executable_is_no_test_run(self):
         # A test executable a rig_binaries collector holds is an input of the skill-scenario rig,
@@ -1940,5 +1944,5 @@ def tearDownModule():
         shutil.rmtree(made, ignore_errors=True)
 
 
-unittest.main(argv=[sys.argv[0]], verbosity=2)
+unittest.main(argv=[sys.argv[0], *sys.argv[2:]], verbosity=2)
 PY

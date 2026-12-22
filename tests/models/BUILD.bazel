@@ -1,4 +1,4 @@
-load("//bazel/sh:defs.bzl", "step_test")
+load("//bazel/sh:defs.bzl", "harness_test", "step_test")
 
 # The files the manifest names beside this package's own, which the models command reads to
 # validate and select the models: each model's code and model directory, its fault patches, the
@@ -25,6 +25,7 @@ _MANIFEST_READS = [
 # the command by its runfiles path, which checkout.sh expands.
 step_test(
     name = "formal_models_validate",
+    size = "small",
     command = [
         "env",
         "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
@@ -39,6 +40,7 @@ step_test(
 # ci` gives exactly these ids, so a model added to the manifest without its target fails here.
 step_test(
     name = "formal_models_listed",
+    size = "small",
     command = [
         "bash",
         "tests/models/matrix-leg.sh",
@@ -60,6 +62,7 @@ step_test(
 # keep
 step_test(
     name = "formal_model_agentsession",
+    size = "enormous",
     command = [
         "bash",
         "tests/models/matrix-leg.sh",
@@ -86,18 +89,12 @@ step_test(
 # The agent session model's proved step and its sampled step take the same branches: steps-agree.sh
 # fails, naming the branch, when one of protocol.qnt's four step lists names a branch the others do
 # not, and when it cannot read a list.
-step_test(
+harness_test(
     name = "agentsession_steps",
-    command = [
-        "bash",
-        "tests/models/agentsession/steps-agree.sh",
-        "tests/models/agentsession/protocol.qnt",
-    ],
-    data = [
-        "agentsession/protocol.qnt",
-        "agentsession/steps-agree.sh",
-    ],
-    tags = ["no-sandbox"],
+    size = "small",
+    src = "agentsession/steps-agree.sh",
+    args = ["tests/models/agentsession/protocol.qnt"],
+    data = ["agentsession/protocol.qnt"],
 )
 
 # Files the tests of other packages read, each named in the data of that test.

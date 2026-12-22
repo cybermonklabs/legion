@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
@@ -24,6 +25,7 @@ import (
 	"github.com/google/uuid"
 	"golang.org/x/sys/unix"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
@@ -203,6 +205,51 @@ func TestAnExecutorStopsWhenItsRecordDirIsLost(t *testing.T) {
 		if err := r.e.Kill(testwait.Context(t), Kill{Session: r.sid, Call: "not-running", Epoch: r.epoch}); !errors.Is(err, ErrRecordDirLost) {
 			t.Fatalf("Kill answered %v, want ErrRecordDirLost", err)
 		}
+	})
+}
+
+func TestNoStopAfterRecordLoss(t *testing.T) {
+	r := newRig(t)
+	r.run("lost-call", `echo ready > ready; `+waitForGo)
+	rec := r.record("lost-call")
+	r.stopRunningToolAtCleanup(rec)
+	testwait.Eventually(t, "the tool to run", func() bool { return fileExists(r.file("ready")) })
+	assertAlive := func() {
+		t.Helper()
+		if !toolwrap.Alive(rec.PID, rec.Start) {
+			t.Fatal("a group without a record was stopped")
+		}
+	}
+	assertAlive()
+	if err := os.Remove(recordPath(r.dir, r.sid, "lost-call")); err != nil {
+		t.Fatal(err)
+	}
+	ctx := testwait.Context(t)
+	select {
+	case <-r.e.Lost():
+	case <-ctx.Done():
+		t.Fatal("the executor did not report record loss")
+	}
+	assertAlive()
+	stop := Kill{Session: r.sid, Call: "lost-call", Epoch: r.epoch}
+	err := r.e.Kill(ctx, stop)
+	assertAlive()
+	if !errors.Is(err, ErrRecordDirLost) {
+		t.Fatalf("stop on the lost executor: %v, want ErrRecordDirLost", err)
+	}
+	if err := r.e.Close(); err != nil {
+		t.Fatal(err)
+	}
+	r.e = r.open()
+	if err := r.e.Kill(ctx, stop); err != nil {
+		t.Fatalf("stop on the restarted executor: %v, want no-op", err)
+	}
+	assertAlive()
+	if err := os.WriteFile(r.file("go"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Eventually(t, "the tool to exit on its own", func() bool {
+		return !toolwrap.Alive(rec.PID, rec.Start)
 	})
 }
 
@@ -529,6 +576,30 @@ func TestToolsRunUnderTheLegionToolwrapBinary(t *testing.T) {
 	}
 }
 
+func TestNewRefusesNonLinuxBeforeOpeningDirectories(t *testing.T) {
+	t.Parallel()
+	dir := filepath.Join(t.TempDir(), "records")
+	cfg := Config{
+		ID: "executor-test", Dir: dir, Toolwrap: toolwrapBin,
+		Resolve: shell, Log: &sessionlog.PG{}, Start: procgroup.NoReaper,
+	}
+	e, err := newOnOS(&cfg, "darwin")
+	if e != nil {
+		_ = e.Close()
+	}
+	if e != nil || err == nil || !strings.Contains(err.Error(), "darwin") {
+		t.Errorf("executor on darwin = %v, %v; want no executor and a platform refusal", e, err)
+	}
+	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("stat of record directory after platform refusal: %v; want not exist", err)
+	}
+	e, err = New(cfg)
+	if err != nil {
+		t.Fatalf("same config on Linux: %v", err)
+	}
+	t.Cleanup(func() { _ = e.Close() })
+}
+
 // With no Toolwrap set, the executor takes legion-toolwrap from beside its own executable: found
 // there, it is the supervisor; missing, New refuses to open and names the path it looked for.
 func TestTheSupervisorIsBesideTheExecutable(t *testing.T) {
@@ -541,7 +612,7 @@ func TestTheSupervisorIsBesideTheExecutable(t *testing.T) {
 	if err := supervisorPresent(beside); err == nil || !strings.Contains(err.Error(), beside) {
 		t.Fatalf("with no %s in %s: %v, want a refusal naming it", ToolwrapName, bin, err)
 	}
-	if err := os.WriteFile(beside, []byte("#!/bin/sh\n"), 0o755); err != nil {
+	if err := testexec.WriteFile(beside, []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := supervisorPresent(beside); err != nil {
@@ -1147,5 +1218,86 @@ func TestTheClientCarriesTheProtocol(t *testing.T) {
 	}
 	if fileExists(r.file("cancelled-ran")) || r.record("cancelled") != nil {
 		t.Fatal("a Run of a cancelled turn's call ran its tool or left its record")
+	}
+}
+
+func TestRunOverHTTPRefusesCallsWithResults(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		starts     int
+		wantStatus event.ResultStatus
+		wantCode   string
+		wantErr    error
+	}{
+		{"previously started", 1, event.StatusOK, "started", sessionlog.ErrStarted},
+		{"result without a start", 0, event.StatusNotStarted, "result_exists", sessionlog.ErrResultExists},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t)
+			const token = "the-executor's-token"
+			handler, err := Handler(r.e, token)
+			if err != nil {
+				t.Fatal(err)
+			}
+			server := httptest.NewServer(handler)
+			t.Cleanup(server.Close)
+			client := NewClient(server.URL, token, server.Client())
+			ctx := testwait.Context(t)
+
+			run := r.command("settled", shellArgs{Command: `touch first-run`})
+			if tc.starts > 0 {
+				if err := client.Run(ctx, run); err != nil {
+					t.Fatalf("first Run: %v", err)
+				}
+				if res := r.result(run.Call); res.Status != event.StatusOK || !fileExists(r.file("first-run")) {
+					t.Fatalf("first Run returned %s, want ok and a mark from the tool", res.Status)
+				}
+				testwait.Eventually(t, "the finished call's record to go", func() bool { return r.record(run.Call) == nil })
+			} else {
+				ev, err := event.New(event.KindToolResult, event.AuthorExecutor, event.ToolResult{
+					CallID: run.Call, Status: event.StatusNotStarted, Result: event.TextResult("tool never started", true),
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := r.log.AppendResult(ctx, r.sid, ev); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			run.Args = json.RawMessage(`{"command":"touch duplicate-ran"}`)
+			body, err := json.Marshal(run)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/run", bytes.NewReader(body))
+			req.Header.Set("Authorization", "Bearer "+token)
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, req)
+			var refusal struct {
+				Code string `json:"code"`
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &refusal); err != nil || w.Code != http.StatusConflict || refusal.Code != tc.wantCode {
+				t.Errorf("POST /run returned %d %s; want 409 with code %q", w.Code, w.Body.String(), tc.wantCode)
+			}
+			if err := client.Run(ctx, run); !errors.Is(err, tc.wantErr) {
+				t.Errorf("Client.Run returned %v; want %v", err, tc.wantErr)
+			}
+			if testwait.Holds(500*time.Millisecond, testwait.Poll, func() bool { return fileExists(r.file("duplicate-ran")) }) {
+				t.Error("the refused Run ran its tool")
+			}
+			if rec := r.record(run.Call); rec != nil {
+				t.Errorf("the refused Run left a record: %+v", rec)
+			}
+			starts := events(t, r.log, r.sid, event.KindToolStarted, func(b event.ToolStarted) string { return b.CallID }, run.Call)
+			if len(starts) != tc.starts {
+				t.Errorf("log has %d starts, want %d", len(starts), tc.starts)
+			}
+			if res, n, _ := r.log.result(t, r.sid, run.Call); n != 1 || res.Status != tc.wantStatus {
+				t.Errorf("log has %d results with first status %q; want one %q result", n, res.Status, tc.wantStatus)
+			}
+		})
 	}
 }

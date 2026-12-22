@@ -192,6 +192,9 @@ On an empty `test-arm64` leg 1 two steps set up Go and Bazel for the graph check
 A tiny pull request that an approving review asks to merge starts 7 jobs: `gate`, `targets`, `pr-title`, one leg a class and `ci-ok`.
 `.github/scripts/ci-route.test.sh` holds each route's count with every test job at its maximum (38 on a pull request, with its gate, and 38 on a merge group's first attempt), so a change that starts more jobs is seen.
 
+The E2E proofs schedule runs `nightly-harness-control` tests in one x86-64 job with a fresh Bazel output base per test.
+The normal selector omits those runtime controls but keeps their patch-and-compile checks, all package-test controls, and the runner's own end-to-end rebuild check.
+
 ## Slow tests and placements
 
 The graph's `slow` tag keeps a test out of pull requests; merge groups and the daily run still request it.

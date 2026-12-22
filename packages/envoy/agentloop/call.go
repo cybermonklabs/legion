@@ -12,7 +12,6 @@ import (
 
 	aisdk "github.com/grafana/ai-sdk"
 	"github.com/grafana/ai-sdk/provider"
-	"github.com/grafana/ai-sdk/schema"
 )
 
 // ToolSpec is a tool a Call offers the model: the name the model calls it by, what the model is
@@ -147,7 +146,7 @@ func Call(ctx context.Context, req CallRequest) (CallResult, error) {
 		return CallResult{}, err
 	}
 	// The newest message takes the fourth mark, as a Run's first call gives it (run.prepareStep).
-	if anthropicKind(c.kind) && !req.NoCache && len(c.messages) > 0 {
+	if c.marksNewest(req.NoCache, c.messages) {
 		markCache(c.messages, len(c.messages)-1)
 	}
 	// After the marks, so that the newest message's mark falls on the user turn, never on a tool
@@ -155,17 +154,11 @@ func Call(ctx context.Context, req CallRequest) (CallResult, error) {
 	if c.messages, c.transport.tools, err = plan.place(c.messages, c.at); err != nil {
 		return CallResult{}, err
 	}
-	opts := append(c.opts, aisdk.WithModelMessages(c.messages...), aisdk.WithStopWhen(aisdk.StepCountIs(1)))
 	tools, err := toolSpecs(req.Tools)
 	if err != nil {
 		return CallResult{}, err
 	}
-	if len(tools) > 0 {
-		opts = append(opts, aisdk.WithTools(tools))
-	}
-	if choice := providerChoice(req.Model, plan.choice); choice != nil {
-		opts = append(opts, aisdk.WithToolChoice(*choice))
-	}
+	opts := c.callOptions(tools, providerChoice(req.Model, plan.choice))
 
 	callCtx, cancel := c.clock.WithTimeout(ctx, req.Time)
 	defer cancel()
@@ -181,6 +174,22 @@ func Call(ctx context.Context, req CallRequest) (CallResult, error) {
 		return CallResult{Fault: end.fault, Detail: end.detail, Status: end.status, RetryAfter: end.retryAfter}, nil
 	}
 	return c.callResult(result, stream, req), nil
+}
+
+// callOptions adds options for one call without writing into the caller's shared options.
+func (c *caller) callOptions(tools aisdk.ToolSet, choice *provider.ToolChoice) []aisdk.StreamOption {
+	extra := [4]aisdk.StreamOption{
+		aisdk.WithModelMessages(c.messages...),
+		aisdk.WithStopWhen(aisdk.StepCountIs(1)),
+	}
+	opts := extra[:2]
+	if len(tools) > 0 {
+		opts = append(opts, aisdk.WithTools(tools))
+	}
+	if choice != nil {
+		opts = append(opts, aisdk.WithToolChoice(*choice))
+	}
+	return slices.Concat(c.opts, opts)
 }
 
 // callResult reads the one model call of a stream that ended on no fault of its own into a
@@ -222,13 +231,9 @@ func (req CallRequest) validate() error {
 	}
 	named := make(map[string]bool, len(req.Tools))
 	for _, t := range req.Tools {
-		switch {
-		case t.Name == "":
-			return errors.New("agentloop: a tool has no name")
-		case named[t.Name]:
-			return fmt.Errorf("agentloop: tool %s is offered twice", t.Name)
+		if err := rememberToolName(named, t.Name, "offered"); err != nil {
+			return err
 		}
-		named[t.Name] = true
 	}
 	switch choice := req.ToolChoice; choice.Type {
 	case ToolChoiceAuto, ToolChoiceNone:
@@ -299,11 +304,11 @@ func toolSpecs(specs []ToolSpec) (aisdk.ToolSet, error) {
 	}
 	set := make(aisdk.ToolSet, len(specs))
 	for _, t := range specs {
-		input, err := schema.SchemaFromJSON(t.Schema)
+		tool, err := sdkTool(t.Name, t.Description, t.Schema)
 		if err != nil {
-			return nil, fmt.Errorf("agentloop: tool %s's schema: %w", t.Name, err)
+			return nil, err
 		}
-		set[t.Name] = aisdk.Tool{Description: t.Description, InputSchema: input}
+		set[t.Name] = tool
 	}
 	return set, nil
 }

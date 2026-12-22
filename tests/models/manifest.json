@@ -293,6 +293,7 @@
         { "name": "NoMCPResend", "kind": "hold", "stage": "inductive" },
         { "name": "NoSendWithoutStarted", "kind": "hold", "stage": "inductive" },
         { "name": "ExecutorMayHaveRunOnlyAfterStart", "kind": "hold", "stage": "inductive" },
+        { "name": "EndsTurnAfterAllResults", "kind": "hold", "stage": "simulate" },
         { "name": "Agrees", "kind": "hold", "stage": "simulate", "depths": ["deep"] },
         { "name": "duplicateAcknowledged", "kind": "witness" },
         { "name": "staleDriverActive", "kind": "witness" },
@@ -311,6 +312,18 @@
           "name": "reconcile-starting-as-missing",
           "patch": "tests/models/agentsession/faults/reconcile-starting-as-missing.patch",
           "violates": "MayHaveRunOnlyWithoutRecord"
+        },
+        {
+          "name": "end-after-first-result",
+          "patch": "tests/models/agentsession/faults/end-after-first-result.patch",
+          "violates": "EndsTurnAfterAllResults",
+          "tests": ["endsTurnTwoResults"]
+        },
+        {
+          "name": "extra-model-call",
+          "patch": "tests/models/agentsession/faults/extra-model-call.patch",
+          "violates": "EndsTurnAfterAllResults",
+          "tests": ["endsTurnTwoResults"]
         },
         {
           "name": "start-without-fenced-write",

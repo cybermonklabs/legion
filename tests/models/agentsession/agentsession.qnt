@@ -213,6 +213,10 @@ module agentsession {
   val oNotStartedOnlyWithoutStart =
     log.foldl(true, (b, e) => b and ((e.kind == "tool_result" and e.status == "not_started") implies oActCount(e.call, false) == 0))
 
+  val oEndsTurnAfterAllResults =
+    (oTurnEnded(oTurns) and not(oCancelled(oTurns))) implies
+      CALLS.forall(c => oTurnOf(c) == oTurns implies oFinished(c))
+
   // dupSeen read as one flag, some delivery committed again, beside u1's acknowledgement: u1 is the
   // one delivery sent twice.
   val oDuplicateAcknowledged = P::dupSeen != Set() and P::acked.contains("u1")
@@ -246,6 +250,7 @@ module agentsession {
   val NoMCPResend = P::NoMCPResend
   val NoSendWithoutStarted = P::NoSendWithoutStarted
   val ExecutorMayHaveRunOnlyAfterStart = P::ExecutorMayHaveRunOnlyAfterStart
+  val EndsTurnAfterAllResults = P::EndsTurnAfterAllResults
   val duplicateAcknowledged = P::duplicateAcknowledged
   val staleDriverActive = P::staleDriverActive
   val attachedAfterReconcile = P::attachedAfterReconcile
@@ -308,6 +313,7 @@ module agentsession {
     NoStartAfterNewerReconcile == oNoStartAfterNewerReconcile,
     NoStartAfterCancel == oNoStartAfterCancel,
     NotStartedOnlyWithoutStart == oNotStartedOnlyWithoutStart,
+    EndsTurnAfterAllResults == oEndsTurnAfterAllResults,
     duplicateAcknowledged == oDuplicateAcknowledged,
     attachedAfterReconcile == oAttachedAfterReconcile,
     mayHaveRunMarked == oMayHaveRunMarked,
@@ -358,12 +364,26 @@ module agentsession {
     startList' = startList,
   }
 
-  action replyWithPlacement(d: str, calls: Set[str], beforeHooks: Set[str], driverMCP: Set[str], executorCalls: Set[str]): bool = all {
+  action replyWithEnding(d: str, calls: Set[str], ending: str): bool =
+    replyWithPlan(d, calls, Set(), Set(), Set(), ending)
+
+  action replyWithPlacement(d: str, calls: Set[str], beforeHooks: Set[str], driverMCP: Set[str], executorCalls: Set[str]): bool =
+    replyWithPlan(d, calls, beforeHooks, driverMCP, executorCalls, "")
+
+  action replyWithPlan(d: str, calls: Set[str], beforeHooks: Set[str], driverMCP: Set[str], executorCalls: Set[str], ending: str): bool = all {
     P::reply(d, calls, beforeHooks, driverMCP, executorCalls),
     val e = P::drvEpoch.get(d)
     val t = oRunning
     val plans = CALL_ORDER.select(c => calls.contains(c)).foldl([], (l, c) =>
-      l.append({ ...oDriverEntry("tool_planned", e), turn: t, call: c, hooked: beforeHooks.contains(c), mcp: driverMCP.contains(c), executorMCP: executorCalls.contains(c) }))
+      l.append({
+        ...oDriverEntry("tool_planned", e),
+        turn: t,
+        call: c,
+        status: if (c == ending) "ends_turn" else "",
+        hooked: beforeHooks.contains(c),
+        mcp: driverMCP.contains(c),
+        executorMCP: executorCalls.contains(c),
+      }))
     val end = if (calls == Set()) [{ ...oDriverEntry("turn_ended", e), turn: t, status: "done" }] else []
     log' = log.append({ ...oDriverEntry("model_reply", e), turn: t }).concat(plans).concat(end),
     startList' = startList,
@@ -486,10 +506,19 @@ module agentsession {
 
   action procExit(c: str): bool = all { P::procExit(c), keepHistory }
 
-  action exCollect(c: str): bool = all {
-    P::exCollect(c),
-    log' = log.append({ ...NO_ENTRY, kind: "tool_result", author: "executor", call: c, status: P::records.get(c), epoch: oStartedEpoch(c) }),
-    startList' = startList,
+  action exCollect(c: str): bool = {
+    val t = oRunning
+    val ends = t > 0 and oTurnOf(c) == t and
+      anyIn(log, e => e.kind == "tool_planned" and e.turn == t and e.status == "ends_turn") and
+      CALLS.forall(other => oTurnOf(other) != t or other == c or oFinished(other))
+    val result = { ...NO_ENTRY, kind: "tool_result", author: "executor", call: c, status: P::records.get(c), epoch: oStartedEpoch(c) }
+    val ending = if (ends) [{ ...oDriverEntry("turn_ended", P::leaseEpoch), turn: t, status: "done" }] else []
+    all {
+      ends implies P::leaseLive,
+      P::exCollectEnding(c, ends),
+      log' = log.append(result).concat(ending),
+      startList' = startList,
+    }
   }
 
   action exMCPLostResponse(c: str): bool = all {
@@ -1066,6 +1095,39 @@ module agentsession {
     .then(writeMCPResult("d1", "c1"))
     .expect(oStatuses("c1") == Set("ok") and oActCount("c1", true) == 1)
     .expect(NoMCPResend and NoSendWithoutStarted and Agrees)
+
+  action twoEndingResults =
+    init
+      .then(acquire("d1"))
+      .then(clientSend("u1"))
+      .then(gwCommit("u1"))
+      .then(startTurn("d1"))
+      .then(replyWithEnding("d1", Set("c1", "c2"), "c1"))
+      .then(sendRun("d1", "c1"))
+      .then(exRun({ kind: "run", call: "c1", calls: Set(), epoch: 1, driver: "d1" }))
+      .then(exStart)
+      .then(sendRun("d1", "c2"))
+      .then(exRun({ kind: "run", call: "c2", calls: Set(), epoch: 1, driver: "d1" }))
+      .then(exStart)
+      .then(procExit("c1"))
+      .then(exCollect("c1"))
+      .expect(oRunning == 1 and oFinished("c1") and not(oFinished("c2")) and not(oTurnEnded(1)))
+      .then(procExit("c2"))
+      .then(exCollect("c2"))
+      .expect(all {
+        oFinished("c2"),
+        oRunning == 0,
+        countIn(log, e => e.kind == "turn_ended" and e.turn == 1) == 1,
+        log[log.length() - 1].kind == "turn_ended",
+        log[log.length() - 1].status == "done",
+        countIn(log, e => e.kind == "model_call") == 0,
+        countIn(log, e => e.kind == "model_reply" and e.turn == 1) == 1,
+        EndsTurnAfterAllResults,
+        Agrees,
+      })
+
+  run endsTurnTwoResults = twoEndingResults
+  run endsTurnTwoResultsTest = twoEndingResults
 }
 
 // The module of the sampled runs: the witnesses, the holds again on Quint's evaluator, and the
@@ -1092,6 +1154,7 @@ module agentsessionSim {
   val NoMCPResend = P::NoMCPResend
   val NoSendWithoutStarted = P::NoSendWithoutStarted
   val ExecutorMayHaveRunOnlyAfterStart = P::ExecutorMayHaveRunOnlyAfterStart
+  val EndsTurnAfterAllResults = P::EndsTurnAfterAllResults
   val duplicateAcknowledged = P::duplicateAcknowledged
   val staleDriverActive = P::staleDriverActive
   val attachedAfterReconcile = P::attachedAfterReconcile

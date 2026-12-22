@@ -1,6 +1,5 @@
 // Package filetool runs the built-in file tools inside legion-toolwrap's held child,
 // so files are accessed as the tool user in the workspace.
-// It imports only the standard library to keep the tool supervisor small.
 package filetool
 
 import (
@@ -10,13 +9,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
-	"sync"
+
+	"github.com/sjawhar/envoy/programfile"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/toolargs"
 )
 
 const (
@@ -30,16 +29,16 @@ const (
 func Check(name string, args json.RawMessage) error {
 	switch name {
 	case Read:
-		_, err := decode[readArgs](args)
+		_, err := toolargs.Decode[readArgs](args)
 		return err
 	case Write:
-		_, err := decode[writeArgs](args)
+		_, err := toolargs.Decode[writeArgs](args)
 		return err
 	case Edit:
-		_, err := decode[editArgs](args)
+		_, err := toolargs.Decode[editArgs](args)
 		return err
 	case ApplyPatch:
-		a, err := decode[patchArgs](args)
+		a, err := toolargs.Decode[patchArgs](args)
 		if err != nil {
 			return err
 		}
@@ -55,7 +54,7 @@ type readArgs struct {
 	Limit  int    `json:"limit"`
 }
 
-func (a readArgs) missing() string {
+func (a readArgs) Missing() string {
 	if a.Path == "" {
 		return "path"
 	}
@@ -67,7 +66,7 @@ type writeArgs struct {
 	Content *string `json:"content"`
 }
 
-func (a writeArgs) missing() string {
+func (a writeArgs) Missing() string {
 	switch {
 	case a.Path == "":
 		return "path"
@@ -84,7 +83,7 @@ type editArgs struct {
 	ReplaceAll bool    `json:"replace_all"`
 }
 
-func (a editArgs) missing() string {
+func (a editArgs) Missing() string {
 	switch {
 	case a.Path == "":
 		return "path"
@@ -100,92 +99,11 @@ type patchArgs struct {
 	Input string `json:"input"`
 }
 
-func (a patchArgs) missing() string {
+func (a patchArgs) Missing() string {
 	if a.Input == "" {
 		return "input"
 	}
 	return ""
-}
-
-type required interface{ missing() string }
-
-func decode[T required](args json.RawMessage) (T, error) {
-	v, err := DecodeArguments[T](args)
-	if err != nil {
-		return v, fmt.Errorf("the arguments do not fit the tool: %w", err)
-	}
-	if name := v.missing(); name != "" {
-		return v, fmt.Errorf("the arguments miss %s", name)
-	}
-	return v, nil
-}
-
-var argumentFields sync.Map // reflect.Type -> map[string]int
-
-// DecodeArguments reads a flat, tagged tool argument struct. JSON field names are exact and may
-// appear once: otherwise a hook that reads an object by key can check a different value from the
-// tool's struct decoder.
-func DecodeArguments[T any](args json.RawMessage) (T, error) {
-	var value T
-	dest := reflect.ValueOf(&value).Elem()
-	typ := dest.Type()
-	fields, ok := argumentFields.Load(typ)
-	if !ok {
-		if typ.Kind() != reflect.Struct {
-			return value, fmt.Errorf("tool arguments need a struct, got %s", typ)
-		}
-		byName := make(map[string]int, typ.NumField())
-		for i := range typ.NumField() {
-			field := typ.Field(i)
-			name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
-			if field.IsExported() && name != "" && name != "-" {
-				byName[name] = i
-			}
-		}
-		fields, _ = argumentFields.LoadOrStore(typ, byName)
-	}
-	byName := fields.(map[string]int)
-	dec := json.NewDecoder(bytes.NewReader(args))
-	open, err := dec.Token()
-	if err != nil {
-		return value, err
-	}
-	if open != json.Delim('{') {
-		return value, errors.New("the arguments must be a JSON object")
-	}
-	var small [8]bool
-	seen := small[:]
-	if typ.NumField() > len(seen) {
-		seen = make([]bool, typ.NumField())
-	}
-	for dec.More() {
-		token, err := dec.Token()
-		if err != nil {
-			return value, err
-		}
-		name, ok := token.(string)
-		if !ok {
-			return value, errors.New("expected a JSON field name")
-		}
-		index, ok := byName[name]
-		if !ok {
-			return value, fmt.Errorf("unknown field %q", name)
-		}
-		if seen[index] {
-			return value, fmt.Errorf("duplicate field %q", name)
-		}
-		seen[index] = true
-		if err := dec.Decode(dest.Field(index).Addr().Interface()); err != nil {
-			return value, fmt.Errorf("field %q: %w", name, err)
-		}
-	}
-	if _, err := dec.Token(); err != nil {
-		return value, err
-	}
-	if len(bytes.TrimSpace(args[dec.InputOffset():])) != 0 {
-		return value, errors.New("unexpected data after the JSON object")
-	}
-	return value, nil
 }
 
 // Main reads the call's arguments on stdin inside the held child. It returns 0 for a
@@ -209,13 +127,13 @@ func Main(name string, stdin io.Reader, stdout io.Writer) int {
 func Run(name string, args json.RawMessage, out io.Writer) error {
 	switch name {
 	case Read:
-		a, err := decode[readArgs](args)
+		a, err := toolargs.Decode[readArgs](args)
 		if err != nil {
 			return err
 		}
 		return read(a, out)
 	case Write:
-		a, err := decode[writeArgs](args)
+		a, err := toolargs.Decode[writeArgs](args)
 		if err != nil {
 			return err
 		}
@@ -225,13 +143,13 @@ func Run(name string, args json.RawMessage, out io.Writer) error {
 		fmt.Fprintf(out, "wrote %d bytes to %s\n", len(*a.Content), a.Path)
 		return nil
 	case Edit:
-		a, err := decode[editArgs](args)
+		a, err := toolargs.Decode[editArgs](args)
 		if err != nil {
 			return err
 		}
 		return edit(a, out)
 	case ApplyPatch:
-		a, err := decode[patchArgs](args)
+		a, err := toolargs.Decode[patchArgs](args)
 		if err != nil {
 			return err
 		}
@@ -301,17 +219,13 @@ func read(a readArgs, out io.Writer) error {
 
 // writeFile replaces path's content, keeping an existing file's mode, and makes its directories.
 func writeFile(path string, content []byte) error {
-	mode := fs.FileMode(0o644)
-	if info, err := os.Stat(path); err == nil {
-		if info.IsDir() {
-			return fmt.Errorf("%s is a directory", path)
-		}
-		mode = info.Mode().Perm()
+	if info, err := os.Stat(path); err == nil && info.IsDir() {
+		return fmt.Errorf("%s is a directory", path)
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	return os.WriteFile(path, content, mode)
+	return programfile.Write(path, os.O_TRUNC, 0o644, bytes.NewReader(content), programfile.RespectUmask)
 }
 
 func edit(a editArgs, out io.Writer) error {

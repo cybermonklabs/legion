@@ -656,6 +656,7 @@ harness_test(
 # keep
 harness_test(
     name = "forced_order_linked_test",
+    size = "enormous",
     timeout = "long",
     src = "forced-order.sh",
     args = [
@@ -685,6 +686,7 @@ harness_test(
     ],
     deadline = 900,
     env = {"GO_TEST_TIMEOUT": "10m"},
+    services = ["postgres"],
     tags = [
         "no-sandbox",
         "requires-network",

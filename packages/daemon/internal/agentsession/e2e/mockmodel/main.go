@@ -93,15 +93,37 @@ func (m *mock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	prompt, step := req.promptAndStep()
+	if sid, ok := strings.CutPrefix(prompt, "e2e-resume: history-memory "); ok {
+		w.Header().Set("X-Legion-Mock-History-Session", sid)
+	}
 	a := m.scenario.answer(req.Model, prompt, step)
+	var requestFault string
+	if _, checksImages := m.scenario.ImageLimits[req.Model]; checksImages {
+		requestFault = req.imageFault(m.scenario.ImageLimits)
+	}
+	if requestFault == "" {
+		requestFault = req.contextFault(m.scenario.ContextWindows[req.Model])
+	}
+	tooManyBytes := m.scenario.RequestBytes[req.Model] > 0 && len(body) > m.scenario.RequestBytes[req.Model]
+	var delay time.Duration
 	if a.Do.DelayMS > 0 {
+		start := time.Now()
 		select {
 		case <-time.After(time.Duration(a.Do.DelayMS) * time.Millisecond):
+			delay = time.Since(start)
 		case <-r.Context().Done():
 			return
 		}
 	}
 	switch {
+	case tooManyBytes:
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusRequestEntityTooLarge)
+		_, _ = io.WriteString(w, `{"type":"error","error":{"type":"request_too_large","message":"provider request byte limit exceeded"}}`)
+		a.Do.Fail = "provider request byte limit exceeded"
+	case requestFault != "":
+		invalidRequest(w, requestFault)
+		a.Do.Fail = requestFault
 	case a.Do.Fail != "" && a.Do.Fail != "cut":
 		failure(w, a.Do.Fail)
 	case req.Stream:
@@ -112,6 +134,7 @@ func (m *mock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	m.rec.add(entry{
 		Received: received, Answered: time.Now(), Path: r.URL.Path, Model: req.Model, Stream: req.Stream,
 		Prompt: prompt, Step: step, Rule: a.Rule, Fail: a.Do.Fail, Calls: callNames(a.Do), Request: body,
+		Delay: delay,
 	})
 }
 
@@ -131,6 +154,7 @@ type entry struct {
 	N        int             `json:"n"`
 	Received time.Time       `json:"received"`
 	Answered time.Time       `json:"answered"`
+	Delay    time.Duration   `json:"delay_ns,omitempty"`
 	Path     string          `json:"path"`
 	Model    string          `json:"model"`
 	Stream   bool            `json:"stream"`

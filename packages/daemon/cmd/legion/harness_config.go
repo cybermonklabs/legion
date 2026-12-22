@@ -29,14 +29,19 @@ type harnessConfig struct {
 	Lease           time.Duration        `yaml:"lease"`
 	Renew           time.Duration        `yaml:"renew"`
 	Stop            time.Duration        `yaml:"stop"`
-	ToolEnv         map[string]string    `yaml:"tool_env"`
-	CompactAt       *int                 `yaml:"compact_at"`
-	OutputTokens    *int                 `yaml:"output_tokens"`
-	CostLimit       *float64             `yaml:"cost_limit"`
-	Operators       []string             `yaml:"operators"`
-	StdioActor      string               `yaml:"stdio_actor"`
-	RecordDir       string               `yaml:"record_dir"`
-	OutputDir       string               `yaml:"output_dir"`
+	Driver          struct {
+		// Maximum time for one HTTP request to an executor, including its response (default 10s).
+		ExecutorCallTimeout time.Duration `yaml:"executor_call_timeout"`
+		ToolUser            string        `yaml:"tool_user"`
+	} `yaml:"driver"`
+	ToolEnv      map[string]string `yaml:"tool_env"`
+	CompactAt    *int              `yaml:"compact_at"`
+	OutputTokens *int              `yaml:"output_tokens"`
+	CostLimit    *float64          `yaml:"cost_limit"`
+	Operators    []string          `yaml:"operators"`
+	StdioActor   string            `yaml:"stdio_actor"`
+	RecordDir    string            `yaml:"record_dir"`
+	OutputDir    string            `yaml:"output_dir"`
 	// Toolwrap is the legion-toolwrap binary; empty is the one beside the executable.
 	Toolwrap string `yaml:"toolwrap"`
 	Executor struct {
@@ -47,9 +52,6 @@ type harnessConfig struct {
 		URL       string `yaml:"url"`
 		TokenFile string `yaml:"token_file"`
 	} `yaml:"executor"`
-	Driver struct {
-		ToolUser string `yaml:"tool_user"`
-	} `yaml:"driver"`
 	Gateway struct {
 		Agent      string          `yaml:"agent"`
 		Listen     string          `yaml:"listen"`
@@ -66,7 +68,7 @@ type harnessCaller struct {
 
 // registerHarnessConfig gives cmd --config. Before cmd runs, the file's values fill each of cmd's
 // flags the command line left unset and supply the driver its model and extension sources.
-func registerHarnessConfig(cmd *cobra.Command, driver *driverFlags, gateway *harnessFlags) {
+func registerHarnessConfig(cmd *cobra.Command, routes *routeFlags, gateway *harnessFlags) {
 	var path string
 	cmd.Flags().StringVar(&path, "config", "", "the harness's configuration file (keys under harness:); a flag given here wins over the file")
 	cmd.PreRunE = func(cmd *cobra.Command, _ []string) error {
@@ -77,11 +79,11 @@ func registerHarnessConfig(cmd *cobra.Command, driver *driverFlags, gateway *har
 		if err != nil {
 			return err
 		}
-		if driver != nil {
-			driver.models = cfg.Models
-			driver.extensions = cfg.Extensions
+		if routes != nil {
+			routes.models = cfg.Models
+			routes.extensions = cfg.Extensions
 			if cmd.Name() == "driver" && !cmd.Flags().Changed("tool-user") {
-				driver.toolUserSetting = "harness.driver.tool_user"
+				routes.toolUserSetting = "harness.driver.tool_user"
 			}
 		}
 		return applyHarnessConfig(cmd, cfg, gateway)
@@ -130,6 +132,7 @@ func applyHarnessConfig(cmd *cobra.Command, cfg harnessConfig, gateway *harnessF
 		{"lease", cfgDuration(cfg.Lease)},
 		{"renew", cfgDuration(cfg.Renew)},
 		{"stop", cfgDuration(cfg.Stop)},
+		{"executor-call-timeout", cfgDuration(cfg.Driver.ExecutorCallTimeout)},
 		{"tool-env", cfgEnv(cfg.ToolEnv)},
 		{"compact-at", cfgInt(cfg.CompactAt)},
 		{"output-tokens", cfgInt(cfg.OutputTokens)},

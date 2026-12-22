@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/filetool"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/toolargs"
 )
 
 // Tool is one tool as the model is offered it, and where it runs.
@@ -235,9 +236,9 @@ func (r *Registry) Plan(callID, name string, args json.RawMessage, allowed []str
 	return planned, nil
 }
 
-// check decodes args into a built-in tool's argument type, refusing a key the tool does not take
-// or a required one missing, and returns the call's deadline. A compiled-in tool's arguments need
-// only be a JSON object: its Run reads them.
+// check validates a built-in tool's exact argument names and required fields before it can run,
+// and returns the call's deadline. A compiled-in tool's arguments need only be a JSON object:
+// its Run reads them.
 func check(t Tool, args json.RawMessage) (time.Duration, error) {
 	if t.Run != nil {
 		var object map[string]json.RawMessage
@@ -262,28 +263,14 @@ func check(t Tool, args json.RawMessage) (time.Duration, error) {
 	case Read, Write, Edit, ApplyPatch:
 		return t.Deadline, filetool.Check(t.Name, args)
 	case Task:
-		_, err := decode[taskArgs](args)
+		_, err := toolargs.Decode[taskArgs](args)
 		return 0, err
 	case Notes:
-		_, err := decode[notesArgs](args)
+		_, err := toolargs.Decode[notesArgs](args)
 		return 0, err
 	case History:
-		_, err := decode[historyArgs](args)
+		_, err := toolargs.Decode[historyArgs](args)
 		return 0, err
 	}
 	return t.Deadline, nil
-}
-
-// required is implemented by an argument type whose fields the model must give.
-type required interface{ missing() string }
-
-func decode[T required](args json.RawMessage) (T, error) {
-	v, err := filetool.DecodeArguments[T](args)
-	if err != nil {
-		return v, fmt.Errorf("the arguments do not fit the tool: %w", err)
-	}
-	if name := v.missing(); name != "" {
-		return v, fmt.Errorf("the arguments miss %s", name)
-	}
-	return v, nil
 }

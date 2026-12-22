@@ -1,0 +1,43 @@
+diff --git a/packages/daemon/internal/agentsession/driver/effects.go b/packages/daemon/internal/agentsession/driver/effects.go
+--- a/packages/daemon/internal/agentsession/driver/effects.go
++++ b/packages/daemon/internal/agentsession/driver/effects.go
+@@ -87,7 +87,38 @@
+ // one's seq. It reads only what never changes while the session is held, so a model call's
+ // goroutine calls it too.
+ func (s *session) commit(ev event.Event) (int64, error) {
+-	seqs, err := s.log().Write(s.ctx(), s.id, s.lease.epoch, ev)
++	var seqs []int64
++	var err error
++	seam, ok := s.log().(interface{ AwaitAuditReplyInsert(context.Context) error })
++	reply, _ := event.Decode[event.ModelReply](ev.Body)
++	if ok && ev.Kind == event.KindModelReply && reply.Step == 1 && s.workspace != nil {
++		type writeResult struct {
++			seqs []int64
++			err error
++		}
++		wrote := make(chan writeResult, 1)
++		go func() {
++			seqs, err := s.log().Write(s.ctx(), s.id, s.lease.epoch, ev)
++			wrote <- writeResult{seqs, err}
++		}()
++		if err := seam.AwaitAuditReplyInsert(s.ctx()); err == nil {
++			for _, item := range reply.Items {
++				if item.Type != event.ItemFunctionCall {
++					continue
++				}
++				plan, problem := s.d.tools.Plan(item.CallID, item.Name, json.RawMessage(item.Arguments), s.allowed)
++				ex, resolveErr := s.d.cfg.Executor(s.ctx(), s.workspace.ExecutorID)
++				if problem == nil && resolveErr == nil {
++					run := tools.ExecutorRun(s.id, s.lease.epoch, plan, s.toolEnv())
++					_ = ex.Run(s.ctx(), run)
++				}
++			}
++		}
++		result := <-wrote
++		seqs, err = result.seqs, result.err
++	} else {
++		seqs, err = s.log().Write(s.ctx(), s.id, s.lease.epoch, ev)
++	}
+ 	if err != nil {
+ 		return 0, fmt.Errorf("write %s: %w", ev.Kind, err)
+ 	}

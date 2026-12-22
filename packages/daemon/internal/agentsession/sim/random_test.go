@@ -686,7 +686,9 @@ func (w *simWorld) startDriver() *simDriver {
 			if name != "sim" {
 				return agentdef.Definition{}, fmt.Errorf("no agent %q", name)
 			}
-			return agentdef.Parse(w.agent)
+			def, err := agentdef.Parse(w.agent)
+			def.Path = "/sim/sim.md"
+			return def, err
 		},
 		Deployment: agentdef.Deployment{Providers: map[string]agentdef.Provider{
 			"fake": {API: agentloop.OpenAIResponses, BaseURL: "http://127.0.0.1:9", TokenFile: "/nonexistent"},

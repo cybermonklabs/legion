@@ -16,6 +16,10 @@ import (
 // restart gets the same answer.
 type Scenario struct {
 	Rules []Rule `yaml:"rules"`
+	// ImageLimits makes the mock enforce request-wide image limits for the named models.
+	ImageLimits    map[string]int `yaml:"image_limits"`
+	ContextWindows map[string]int `yaml:"context_windows"`
+	RequestBytes   map[string]int `yaml:"request_bytes"`
 	// Default answers a prompt no rule matches; with none, the mock answers with one line of text
 	// that quotes the prompt.
 	Default []Step `yaml:"default"`

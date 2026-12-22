@@ -1,0 +1,9 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "credfixture",
+    srcs = ["credfixture.go"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/agentsession/e2e/credfixture",
+    visibility = ["//packages/daemon/internal/agentsession/e2e:__subpackages__"],
+    deps = ["//packages/envoy/testexec"],
+)

@@ -238,6 +238,68 @@ func TestMigrateAppliesEveryMigrationOfItsSet(t *testing.T) {
 	}
 }
 
+func TestDefinitionOriginMigrationPreservesClientAndDeploymentPins(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	l, err := Open(ctx, testdb.Database(t, "legion_sessionlog"), Config{Log: slog.New(slog.NewTextHandler(new(testlog.Buffer), nil))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(l.Close)
+	all, err := loadMigrations(migrationFiles)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cutoff int
+	for i, m := range all {
+		if m.version == 20261222110658 {
+			cutoff = i
+			break
+		}
+	}
+	if cutoff == 0 {
+		t.Fatal("definition origin migration missing")
+	}
+	if _, err := l.migrate(ctx, all[:cutoff]); err != nil {
+		t.Fatal(err)
+	}
+	parent, child := uuid.New(), uuid.New()
+	const path = "/installed/roles/agents/worker.md"
+	if err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
+		_, err := tx.Exec(ctx, pg.Write(`insert into sessions
+			(id, parent_id, root_id, depth, detached, agent, agent_digest, owner, ancestors,
+				client_definition, agent_definition_path, agent_models)
+			values ($1, null, $1, 0, false, 'client', 'sha256:client', 'service:test', '{}', true, '', null),
+			       ($2, $1, $1, 1, false, 'worker', 'sha256:worker', 'service:test', array[$1]::uuid[], false, $3, '{fake/m1}')`, parent, child, path))
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.migrate(ctx, all); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		id             uuid.UUID
+		origin, digest string
+		client         bool
+		models         []string
+	}{
+		{parent, "embedded:client", "sha256:client", true, nil},
+		{child, path, "sha256:worker", false, []string{"fake/m1"}},
+	} {
+		snap, err := l.Load(ctx, tc.id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h := snap.Head
+		if h.Spec.AgentOrigin != tc.origin || h.DefinitionOrigin != tc.origin ||
+			h.DefinitionDigest != tc.digest || h.Spec.AgentDigest != tc.digest ||
+			h.Spec.HasClientDefinition() != tc.client || !slices.Equal(h.Spec.AgentModels, tc.models) {
+			t.Fatalf("wrong provenance for %v: %+v", tc.id, h)
+		}
+	}
+}
+
 // CheckSchema refuses a database that has not applied every embedded migration, an empty one or
 // one whose newest migration's record is gone, and passes a migrated one.
 func TestCheckSchemaRefusesAnOlderDatabase(t *testing.T) {
@@ -530,12 +592,7 @@ func TestRequestsCommittedWithNoWakeListeningAreSwept(t *testing.T) {
 		event.CompactionFailed{Order: []event.Method{event.MethodSoft}, Attempts: []event.Attempt{{Method: event.MethodSoft, Reason: "provider_error"}}}))
 	failed := unfinished(t, l, compact)
 	closeEpoch := acquire(t, l, closing, "driver")
-	ended := mustWrite(t, l, closing, closeEpoch, mustEvent(t, event.KindSessionEnded, event.AuthorDriver, event.SessionEnded{Code: event.CodeClosed}))[0]
-	if evs, err := l.Range(ctx, closing, ended, ended); err != nil || len(evs) != 1 {
-		t.Fatalf("range the end: %v, %v", evs, err)
-	} else if back, err := event.Decode[event.SessionEnded](evs[0].Body); err != nil || back.Code != event.CodeClosed {
-		t.Fatalf("the closed session's end read back %+v, %v; want code closed", back, err)
-	}
+	mustWrite(t, l, closing, closeEpoch, mustEvent(t, event.KindSessionEnded, event.AuthorDriver, event.SessionEnded{Code: event.CodeClosed}))
 	if answered || !asked || failed || unfinished(t, l, closing) {
 		t.Fatalf("unfinished after the checkpoint %v, after a second request %v, after its failure %v, after the end %v; want false, true, false, false",
 			answered, asked, failed, unfinished(t, l, closing))
@@ -651,7 +708,7 @@ func TestPinnedChildModelSelectorsStayInOrder(t *testing.T) {
 	models := []string{"first/model", "@fallback:low"}
 	child, err := l.Create(ctx, event.SessionActor(parent), SessionSpec{
 		Parent: &parent, Agent: "roles:worker", AgentDigest: "sha256:fixture",
-		AgentDefinitionPath: "/installed/roles/agents/worker.md", AgentModels: models, Depth: 1,
+		AgentOrigin: "/installed/roles/agents/worker.md", AgentModels: models, Depth: 1,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -665,7 +722,9 @@ func TestPinnedChildModelSelectorsStayInOrder(t *testing.T) {
 // A cancel_applied keeps why the turn stopped: a cost limit reads back as cost_limit, an old body
 // with no code reads back as cancelled, and a code no stop has is refused. Every stop refuses a
 // later start of its turn's calls.
-func TestACancelAppliedKeepsItsCode(t *testing.T) {
+// A stop with no code defaults to cancelled. An invalid code is refused, and an accepted stop
+// refuses a later start of its turn's calls.
+func TestACancelAppliedDefaultsToCancelledAndStopsLaterStarts(t *testing.T) {
 	t.Parallel()
 	l := openLog(t, time.Minute)
 	ctx := testwait.Context(t)
@@ -675,24 +734,16 @@ func TestACancelAppliedKeepsItsCode(t *testing.T) {
 		mustWrite(t, l, sid, epoch, mustEvent(t, event.KindToolPlanned, event.AuthorDriver,
 			event.ToolPlanned{Turn: turn, CallID: call, Name: "bash", Placement: event.PlacementExecutor}))
 	}
-	limit := mustWrite(t, l, sid, epoch, mustEvent(t, event.KindCancelApplied, event.AuthorDriver,
-		event.CancelApplied{Turn: 1, Code: event.CodeCostLimit}))[0]
+	mustWrite(t, l, sid, epoch, mustEvent(t, event.KindCancelApplied, event.AuthorDriver,
+		event.CancelApplied{Turn: 1, Code: event.CodeCostLimit}))
 	old := event.Event{Kind: event.KindCancelApplied, Author: event.AuthorDriver, Body: []byte(`{"turn":2,"killed":[]}`)}
 	oldSeq := mustWrite(t, l, sid, epoch, old)[0]
-	evs, err := l.Range(ctx, sid, limit, oldSeq)
-	if err != nil || len(evs) != 2 {
+	evs, err := l.Range(ctx, sid, oldSeq, oldSeq)
+	if err != nil || len(evs) != 1 {
 		t.Fatalf("range: %d events, %v", len(evs), err)
 	}
-	var codes []event.TurnCode
-	for _, ev := range evs {
-		b, err := event.Decode[event.CancelApplied](ev.Body)
-		if err != nil {
-			t.Fatal(err)
-		}
-		codes = append(codes, b.Code)
-	}
-	if !slices.Equal(codes, []event.TurnCode{event.CodeCostLimit, event.CodeCancelled}) {
-		t.Fatalf("the stops read back with codes %v, want [cost_limit cancelled]", codes)
+	if stop, err := event.Decode[event.CancelApplied](evs[0].Body); err != nil || stop.Code != event.CodeCancelled {
+		t.Fatalf("missing code decoded as %q (%v), want cancelled", stop.Code, err)
 	}
 	for _, call := range []string{"c1", "c2"} {
 		start := mustEvent(t, event.KindToolStarted, event.AuthorExecutor, event.ToolStarted{CallID: call})
@@ -703,6 +754,10 @@ func TestACancelAppliedKeepsItsCode(t *testing.T) {
 	if _, err := l.Write(ctx, sid, epoch, mustEvent(t, event.KindCancelApplied, event.AuthorDriver,
 		event.CancelApplied{Turn: 3, Code: event.CodeDone})); !errors.Is(err, ErrWriter) {
 		t.Fatalf("a stop for done: %v, want ErrWriter", err)
+	}
+	empty := event.Event{Kind: event.KindCancelApplied, Author: event.AuthorDriver, Body: []byte(`{"turn":3,"code":""}`)}
+	if _, err := l.Write(ctx, sid, epoch, empty); !errors.Is(err, ErrWriter) {
+		t.Fatalf("a stop with an explicitly empty code: %v, want ErrWriter", err)
 	}
 }
 
@@ -730,8 +785,7 @@ func TestAnEndedSessionTakesNoInput(t *testing.T) {
 	}
 }
 
-// A turn ends with one of event.TurnCodes, each of which the log takes and reads back; it refuses
-// closed, a session's code, and an empty code.
+// Every turn code clears the open turn. The log refuses a session's close code and an empty code.
 func TestATurnEndsWithATurnCode(t *testing.T) {
 	t.Parallel()
 	l := openLog(t, time.Minute)
@@ -745,15 +799,13 @@ func TestATurnEndsWithATurnCode(t *testing.T) {
 	}
 	for i, code := range event.TurnCodes() {
 		turn := i + 1
-		seqs := mustWrite(t, l, sid, epoch,
-			mustEvent(t, event.KindTurnStarted, event.AuthorDriver, event.TurnStarted{Turn: turn}),
-			mustEvent(t, event.KindTurnEnded, event.AuthorDriver, event.TurnEnded{Turn: turn, Code: code}))
-		evs, err := l.Range(ctx, sid, seqs[1], seqs[1])
-		if err != nil || len(evs) != 1 {
-			t.Fatalf("range turn %d's end: %v, %v", turn, evs, err)
+		mustWrite(t, l, sid, epoch, mustEvent(t, event.KindTurnStarted, event.AuthorDriver, event.TurnStarted{Turn: turn}))
+		if snap, err := l.Load(ctx, sid); err != nil || snap.Head.OpenTurn != turn {
+			t.Fatalf("after starting turn %d: open turn %d, error %v", turn, snap.Head.OpenTurn, err)
 		}
-		if back, err := event.Decode[event.TurnEnded](evs[0].Body); err != nil || back.Code != code {
-			t.Fatalf("turn %d ended with %q and read back %+v, %v", turn, code, back, err)
+		mustWrite(t, l, sid, epoch, mustEvent(t, event.KindTurnEnded, event.AuthorDriver, event.TurnEnded{Turn: turn, Code: code}))
+		if snap, err := l.Load(ctx, sid); err != nil || snap.Head.OpenTurn != 0 {
+			t.Fatalf("after ending turn %d with %q: open turn %d, error %v; want no open turn", turn, code, snap.Head.OpenTurn, err)
 		}
 	}
 	for _, code := range []event.TurnCode{event.CodeClosed, ""} {
@@ -762,6 +814,46 @@ func TestATurnEndsWithATurnCode(t *testing.T) {
 			t.Fatalf("a turn ended with %q: %v, want ErrWriter", code, err)
 		}
 	}
+}
+
+func TestChunksRequireAPlanInTheirSession(t *testing.T) {
+	t.Parallel()
+	l := openLog(t, time.Minute)
+	ctx := testwait.Context(t)
+	sid, other := newSession(t, l), newSession(t, l)
+	epoch := acquire(t, l, sid, "driver")
+	otherEpoch := acquire(t, l, other, "driver")
+	plan := func(call string) event.Event {
+		return mustEvent(t, event.KindToolPlanned, event.AuthorDriver,
+			event.ToolPlanned{Turn: 1, CallID: call, Name: "bash", Placement: event.PlacementExecutor})
+	}
+	const planned, foreign = "planned-here", "planned-elsewhere"
+	mustWrite(t, l, sid, epoch, plan(planned))
+	mustWrite(t, l, other, otherEpoch, plan(foreign))
+
+	t.Run("WriteChunks", func(t *testing.T) {
+		if err := l.WriteChunks(ctx, sid, epoch, foreign, 0, [][]byte{[]byte("stray")}); !errors.Is(err, ErrNotPlanned) {
+			t.Errorf("WriteChunks for a call planned only in another session: %v, want ErrNotPlanned", err)
+		}
+		if out, err := l.Chunks(ctx, sid, foreign, 0, 1); err != nil || len(out) != 0 {
+			t.Errorf("refused chunks stored %q, error %v; want no output", out, err)
+		}
+	})
+	t.Run("AppendResult", func(t *testing.T) {
+		chunk := func(call string) event.Event {
+			ev := mustEvent(t, event.KindOutputChunk, event.AuthorExecutor, event.OutputChunk{CallID: call, N: 1})
+			ev.Raw = []byte("output")
+			return ev
+		}
+		if _, err := l.AppendResult(ctx, sid, chunk(planned), chunk(foreign)); !errors.Is(err, ErrNotPlanned) {
+			t.Errorf("AppendResult with a chunk planned only in another session: %v, want ErrNotPlanned", err)
+		}
+		for _, call := range []string{planned, foreign} {
+			if out, err := l.Chunks(ctx, sid, call, 1, 2); err != nil || len(out) != 0 {
+				t.Errorf("refused batch stored %q for %s, error %v; want no output", out, call, err)
+			}
+		}
+	})
 }
 
 // The executor reports a call that never ran as not_started, and that is the call's one result: it

@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,29 +14,32 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/legion/daemon/internal/testport"
 )
 
-// mockModel is the mockmodel command serving a scenario and recording each request it answers.
+// mockModel serves a scenario and can record the requests it answers.
 type mockModel struct {
 	url    string
 	record string
 }
 
-func startMockModel(t *testing.T, dir, scenarioFile string) *mockModel {
+func startMockModel(t *testing.T, dir, scenarioFile string, record bool) *mockModel {
 	t.Helper()
 	scenario, err := filepath.Abs(filepath.Join("testdata", scenarioFile))
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := &mockModel{record: filepath.Join(dir, "model-requests.jsonl")}
+	m := &mockModel{}
 	logFile, err := os.Create(filepath.Join(dir, "mockmodel.log"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	listen := net.JoinHostPort(testport.LoopbackIP().String(), "0")
-	cmd := exec.Command(binary(t, "mockmodel"), "--scenario", scenario, "--listen", listen, "--record", m.record)
+	// The Foundry SDK permits plain HTTP only for localhost and literal 127.0.0.1.
+	args := []string{"--scenario", scenario, "--listen", "127.0.0.1:0"}
+	if record {
+		m.record = filepath.Join(dir, "model-requests.jsonl")
+		args = append(args, "--record", m.record)
+	}
+	cmd := exec.Command(binary(t, "mockmodel"), args...)
 	cmd.Stderr = logFile
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -74,6 +76,7 @@ type modelRequest struct {
 	N        int             `json:"n"`
 	Received time.Time       `json:"received"`
 	Answered time.Time       `json:"answered"`
+	Delay    time.Duration   `json:"delay_ns"`
 	Model    string          `json:"model"`
 	Prompt   string          `json:"prompt"`
 	Step     int             `json:"step"`

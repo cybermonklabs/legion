@@ -140,14 +140,17 @@ Keep each list on one line.
 | `NoMCPResend` | At most one MCP send occurs for a call, whether the driver or executor sends it, even after takeover. |
 | `NoSendWithoutStarted` | At each driver-side MCP send, the call's `tool_started` at the sender's own epoch is already committed. |
 | `ExecutorMayHaveRunOnlyAfterStart` | An executor writes `may_have_run` only for an executor-side MCP request issued after its fenced `tool_started` commits. |
+| `EndsTurnAfterAllResults` | When the newest turn ends without cancellation, every call of that turn has a result. |
+
+The inductive check does not cover `EndsTurnAfterAllResults`; the model checks it in sampled runs and the scripted trace below.
 
 The witnesses cover acknowledgement, stale drivers, executor reconciliation, checkpoints, cancellation and driver recovery. `executorMayHaveRunWithRecord`, `executorMCPCancelInDoubt` and `executorMCPRestartInDoubt` distinguish a lost response with a retained record, cancellation after issue, and driver recovery after restart drops the record.
 
 ## The inductive invariant
 
 `agentsessionInd`'s `IndInv` combines the core types, bounds and clauses with `ExtensionTypes` and `InvExtensions`.
-Apalache checks three things: `IndInv` holds in the initial state; every step from any state where it holds leads to a state where it holds; and it implies each property.
-So each property holds in every reachable state of the model at these bounds, at any depth.
+Apalache checks three things: `IndInv` holds in the initial state; every step from any state where it holds leads to a state where it holds; and it implies each property registered for the inductive stage.
+Those properties hold in every reachable state of the model at these bounds, at any depth.
 `P::Inv` names no property, so the third check can fail: without its `InvSafety` group the first two pass and the third fails.
 
 - `TypeOK` gives each variable a finite set, and `Bounds` keeps two of those ranges closed under a step: there are at most as many turns as committed deliveries, and at most as many call-planning replies as planned calls.
@@ -179,8 +182,8 @@ Run that pair again after any change to either step.
 
 ## Where each check runs
 
-At the `ci` depth, typecheck, run the scripted tests and their fault checks, prove the holds, and sample executions for the witnesses and search faults.
-At the `deep` depth, also check `Agrees`, refute the inductive invariant with every planted fault, and use TLC to search for witnesses and search faults that sampling misses. TLC does not prove these properties.
+At the `ci` depth, typecheck, run the scripted tests and their fault checks, prove the inductive properties, and sample holds, witnesses and search faults. The witness search uses four shards.
+At the `deep` depth, also sample `Agrees`, check that faults on inductive properties break `IndInv`, and use TLC to search for witnesses and search faults that sampling misses. TLC does not prove these properties.
 
 Random runs stay because the inductive check cannot show that a state is reachable.
 They show that the properties are not vacuous (the witnesses), that a planted fault breaks its property and not only the invariant, that the summary agrees with the log (`Agrees`), and they check the holds on a second engine.
@@ -194,9 +197,13 @@ The fenced write now refuses a call whose `tool_started` or result the log holds
 
 Random simulation did not find this trace, before or after the fix's fault was planted. On the log model with `start-without-log-refusals` applied, no run broke `NoSecondStart` in 10,000 samples of 40 steps on seeds 0x51a7, 0x1 and 0x2, in 10,000 samples of 60 and of 80 steps, or in 50,000 samples of 40 steps (seed 0x51a7); nor `NotStartedOnlyWithoutStart` in 10,000 samples of 40 steps. On this model, with the same patch, 10,000 runs of 40 steps found no violation either. Two other weightings (`exRunCrash` listed three times; also `toolwrapGateClosed` and `toolwrapDie` among the executor's steps) missed it on all three seeds, and the second stopped reaching `attachedWhileStarting`. A probe counted how far 10,000 runs got along the path: a `Run` crashed before its fenced write in 102, a newer epoch held the lease with that call unstarted in 51, a newer epoch's `Run` of the call was queued in 5, the call then had its result in 1, and the record was also gone in 0. A sampled run is no evidence for a path this narrow; the inductive check over every state is.
 
+`endsTurnTwoResults` starts two calls from one reply, marks the first as turn-ending, and collects both results.
+It requires no turn end on the first result and exactly one `done` end, without a further model call, on the last result.
+Sampled runs check `EndsTurnAfterAllResults` on the ordinary reply path; the scripted run covers the path where a tool ends the turn.
+
 ## Fault patches
 
-Each patch in [`faults/`](faults/) changes `protocol.qnt`.
+The patches in [`faults/`](faults/) change `protocol.qnt` or `agentsession.qnt`.
 
 | Patch | Change | Refutes |
 | --- | --- | --- |
@@ -217,9 +224,11 @@ Each patch in [`faults/`](faults/) changes `protocol.qnt`.
 | `hook-rerun-on-recovery` | A replacement driver reruns a hook with a committed allow fact and can append another fact without fencing it. | `OneHookFact`; also `FencedWrites` if the replacement pauses before the write |
 | `mcp-resend-on-recovery` | A replacement driver treats the previous driver's `tool_started` as its own permit to send. | `NoMCPResend` after a previous send, `NoSendWithoutStarted` even without one |
 | `executor-may-have-run-without-start` | The executor treats an unreleased call as a lost MCP response. | `ExecutorMayHaveRunOnlyAfterStart`, exercised by `executorRefusesInDoubtBeforeStartTest` |
+| `end-after-first-result` | The driver ends the turn as soon as the turn-ending call returns. | `endsTurnTwoResults` before the last result |
+| `extra-model-call` | The driver calls the model again after emitting `turn_ended`. | `endsTurnTwoResults` after the last result |
 
 Every fault on an inductive property must also break `IndInv`.
-The two faults on `NoSecondStart` are test-stage faults (`tests` in `tests/models/manifest.json`): the runner applies each patch and reruns the named scripted run, which must fail. Random simulation misses both (above, and below).
+The runner applies each test-stage patch and reruns its named scripted run, which must fail.
 `summary-drifts` changes no property; only `Agrees` sees it, after an input commits while a turn runs, which no scripted run does.
 
 `start-despite-refused-write` is the `c-model` check's two-runs control ("Let the executor start a tool without checking the token: Quint must report a trace with two runs of one call"). On the patched model this trace runs one call twice: acquire d1, `clientSend` u1, `gwCommit` u1, `startTurn` d1, `replyWith(d1, {c1})`, `sendRun(d1, c1)`, `pause` d1, acquire d2, d1's `exRun` of c1 at epoch 1 (its write refused, the tool released), `exStart`, `machineLost`, `sendRun(d2, c1)`, d2's `exRun` at epoch 2, `exStart`: two starts of c1, and `NoSecondStart` false. A committed scripted run cannot reach the second start, because on the correct model the refused `Run` starts nothing; the check CI runs is `staleRunStartsNothingTest` failing on the patched model. Random simulation missed it (10,000 samples of 40 steps at seed 0x51a7): the record check holds d2's `Run` back until a machine loss takes it.

@@ -2,6 +2,7 @@ package driver
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"maps"
@@ -319,6 +320,8 @@ func (s *session) resume() error {
 			return err
 		}
 	}
+	// A holder that lost its lease before recording the cancellation left only its spend.
+	s.stopAtCostLimit()
 	if s.head.State == sessionlog.StateEnded {
 		// A holder that died between session_ended and the children's close requests left them
 		// running; the requests are kept once each.
@@ -365,31 +368,51 @@ func (s *session) setup() {
 	}
 }
 
-// definition reads either the deployment file or the bytes the session pinned when it opened.
+// definition reads either the current deployment file or the exact bytes pinned at creation.
 func (s *session) definition() (agentdef.Definition, error) {
 	spec := s.head.Spec
-	if spec.AgentDigest == "" {
-		for _, b := range s.d.cfg.Bundles {
-			if def, ok := bundledAgent(b.Agents, spec.Agent); ok {
-				return def, nil
-			}
+	if spec.AgentDigest != "" {
+		_, body, err := s.log().AgentDefinition(s.ctx(), spec.AgentDigest)
+		if err != nil {
+			return agentdef.Definition{}, err
 		}
-		return s.d.cfg.Agents(spec.Agent)
+		parse := agentdef.Parse
+		if len(spec.AgentModels) != 0 {
+			parse = agentdef.ParseBundleAgent
+		}
+		def, err := parse(body)
+		if len(spec.AgentModels) != 0 {
+			def.Models = spec.AgentModels
+		}
+		if !spec.HasClientDefinition() {
+			def.Path = spec.AgentOrigin
+		}
+		return def, err
 	}
-	_, body, err := s.log().AgentDefinition(s.ctx(), spec.AgentDigest)
-	if err != nil {
-		return agentdef.Definition{}, err
+	var def agentdef.Definition
+	var found bool
+	for _, b := range s.d.cfg.Bundles {
+		if def, found = bundledAgent(b.Agents, spec.Agent); found {
+			break
+		}
 	}
-	parse := agentdef.Parse
-	if len(spec.AgentModels) != 0 {
-		parse = agentdef.ParseBundleAgent
+	if !found {
+		var err error
+		def, err = s.d.cfg.Agents(spec.Agent)
+		if err != nil {
+			return agentdef.Definition{}, err
+		}
 	}
-	def, err := parse(body)
-	if len(spec.AgentModels) != 0 {
-		def.Models = spec.AgentModels
+	if def.Path != "" {
+		digest := fmt.Sprintf("sha256:%x", sha256.Sum256(def.Raw))
+		if def.Path != s.head.DefinitionOrigin || digest != s.head.DefinitionDigest {
+			if err := s.log().RecordAgentDefinition(s.ctx(), s.id, s.lease.epoch, def.Path, digest); err != nil {
+				return agentdef.Definition{}, err
+			}
+			s.head.DefinitionOrigin, s.head.DefinitionDigest = def.Path, digest
+		}
 	}
-	def.Path = spec.AgentDefinitionPath
-	return def, err
+	return def, nil
 }
 
 // refreshAllowed sets the tools the session may call now, after its window or workspace changed.
@@ -443,9 +466,9 @@ func (s *session) newWindowHead() event.WindowHead {
 // reconcile asks each executor that holds an unfinished call where it stands: the one that
 // started it, else the workspace's. The workspace's executor is asked with no calls too: its
 // answer tells it the new epoch, after which it refuses every command of an older one. A started
-// call whose executor the log no longer knows is missing. The registry snapshot must succeed
-// before retrying executor requests. A call that ran in a former driver and has no result is
-// missing too: nobody can say how far it got.
+// call whose executor the log no longer knows is missing. If the executor registry read fails,
+// resume returns its error without retrying any executor request. A call that ran in a former
+// driver and has no result is missing too: nobody can say how far it got.
 func (s *session) reconcile() (executor.Reconciliation, error) {
 	byExecutor := map[string][]string{}
 	if s.workspace != nil {
@@ -525,13 +548,10 @@ func (s *session) reconcileOnce(id string, calls []string) (executor.Reconciliat
 	return ex.Reconcile(s.ctx(), executor.Reconcile{Session: s.id, Epoch: s.lease.epoch, Calls: calls})
 }
 
-// apply is the one call of Step: it moves the state and answers the effects. A cost limit takes
-// effect in the core only when it reads the cancel_applied record (LimitReached is no log record,
-// and a replay recomputes it), so from the moment the driver owes a cancel_applied it holds the
-// turn's model calls; the record itself releases the hold. Other stops set the core's state at
-// once, and the hold changes nothing for them. No model call runs when a stop is decided: the
-// loop feeds nothing while one runs, and a cancel or close request read meanwhile stops the call
-// in catchUp.
+// apply steps the core. A cost limit takes effect only when the core reads cancel_applied,
+// so the driver holds model calls from the moment it owes that record until it reads it back.
+// The loop does not feed new events while a model call runs; catchUp aborts the call if it
+// sees a cancel or close request in the meantime.
 func (s *session) apply(e core.Event) []core.Effect {
 	if s.d.cfg.Stepped != nil {
 		s.d.cfg.Stepped(s.id, s.state, e)
@@ -609,19 +629,24 @@ func (s *session) feed(ev event.Event, act, inWindow bool) error {
 	s.facts = s.facts.add(ev, s.planned)
 	switch ce.(type) {
 	case core.Reply, core.Checkpoint:
-		// The limit is judged after each reply and each compaction, on what the log records the
-		// turn spent. A resume does not judge it again: the cancel_applied the limit wrote
-		// replays its end.
-		t := s.facts.turn
-		if act && s.d.cfg.CostLimit > 0 && s.state.Phase == core.Running && s.state.Cancel == core.CancelNone &&
-			int64(t.Turn) == s.state.Turn && t.Usage.CostUSD >= s.d.cfg.CostLimit {
-			s.queue = append(s.queue, s.apply(core.LimitReached{Turn: s.state.Turn})...)
+		if act {
+			s.stopAtCostLimit()
 		}
 	}
 	if cp, ok := ce.(core.Checkpoint); ok {
 		s.rebase(cp.CoversTo)
 	}
 	return nil
+}
+
+// stopAtCostLimit puts the cancellation ahead of queued work, including compaction's model call.
+// The stopping flag keeps another cost check from queuing the same cancellation before it commits.
+func (s *session) stopAtCostLimit() {
+	t := s.facts.turn
+	if !s.stopping && s.d.cfg.CostLimit > 0 && s.state.Phase == core.Running && s.state.Cancel == core.CancelNone &&
+		int64(t.Turn) == s.state.Turn && t.Usage.CostUSD >= s.d.cfg.CostLimit {
+		s.queue = slices.Insert(s.queue, 0, s.apply(core.LimitReached{Turn: s.state.Turn})...)
+	}
 }
 
 // liveOwn says whether the loop hands ev to the live sink when it reads it back: an event this

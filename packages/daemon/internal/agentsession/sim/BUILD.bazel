@@ -47,6 +47,7 @@ go_test(
         "block-network",  # keep
         "x86_64",  # keep
     ],
+    visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],  # keep
     deps = [
         "//packages/daemon/internal/agentsession/agentdef",
         "//packages/daemon/internal/agentsession/bundle",
@@ -79,6 +80,7 @@ go_test(
 # keep
 go_test_part(
     name = "sim_model_replay_test",
+    size = "enormous",
     of = "sim_test",
     args = [
         "-test.run",
