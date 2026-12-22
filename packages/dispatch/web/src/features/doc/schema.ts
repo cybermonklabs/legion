@@ -11,5 +11,50 @@ import { schemaCreatable } from "./schema-creatable";
  */
 export const compiledBlockSchema = manifest as unknown as BlockSchema;
 
-/** R for the manifest this page was built with, which its document connections present. */
+/** R for the compiled manifest, independent of the server's boot creation mode. */
 export const compiledSchemaCreatable = schemaCreatable(compiledBlockSchema);
+
+interface EditorSchema {
+  schema: BlockSchema;
+  creatable: number;
+}
+
+const compiledEditorSchema: EditorSchema = {
+  schema: compiledBlockSchema,
+  creatable: compiledSchemaCreatable,
+};
+let stagedEditorSchema: EditorSchema | undefined;
+
+/** The live editor uses the build's reader schema with just the deployment's creation limit. */
+export function liveEditorSchema(): EditorSchema {
+  const mode = document.head.querySelector<HTMLMetaElement>(
+    'meta[name="dispatch-create-task-pull-request"]'
+  )?.content;
+  if (mode === "on") return compiledEditorSchema;
+  stagedEditorSchema ??= stageTaskPullRequest();
+  return stagedEditorSchema;
+}
+
+function stageTaskPullRequest(): EditorSchema {
+  const { types, version } = compiledBlockSchema;
+  const index = types.findIndex(({ name }) => name === "plan_task");
+  const task = types[index];
+  const pullRequest = task?.attributes.pull_request;
+  if (
+    task === undefined ||
+    pullRequest === undefined ||
+    (pullRequest.creatable_since ?? 1) > version
+  ) {
+    return compiledEditorSchema;
+  }
+  const stagedTypes = types.slice();
+  stagedTypes[index] = {
+    ...task,
+    attributes: {
+      ...task.attributes,
+      pull_request: { ...pullRequest, creatable_since: version + 1 },
+    },
+  };
+  const schema = { ...compiledBlockSchema, types: stagedTypes };
+  return { schema, creatable: schemaCreatable(schema) };
+}

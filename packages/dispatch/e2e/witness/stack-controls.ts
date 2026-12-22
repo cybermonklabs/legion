@@ -89,6 +89,10 @@ export async function runStackControl(
       expect(probe.closes, `observer ${probe.process}`).toEqual([]);
       expect(probe.synced(), `observer ${probe.process}`).toBe(true);
       expect(probe.scope(), `observer ${probe.process}`).toBe("read-write");
+      expect(
+        probe.sent.map(({ frame }) => (frame.kind === "sync" ? frame.step : frame.kind)),
+        `observer ${probe.process} sends no update`
+      ).toEqual(["auth", "step1"]);
       expect(missingWords(probe.tree(), control.fixture.words)).toEqual([]);
     }
     // Before opening any editor, each document socket is a raw observer. The proxy log proves

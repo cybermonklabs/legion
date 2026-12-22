@@ -86,8 +86,9 @@ func BlockPointers(tree *Node) []BlockPointer {
 			declared := typ.Attributes.Get(name)
 			policy := issueTreeDisabled
 			if version := declared.IssueTreeCreatableSince; version > 0 {
+				element := Element{Kind: AttributeElement, Block: node.Type, Name: name}
 				switch {
-				case manifest.taskQualifiedNeedsStaged && node.Type == taskPullRequestElement.Block && name == taskQualifiedNeedsAttribute:
+				case element == manifest.stagedIssueTreeAttribute:
 					policy = issueTreeDeploymentOff
 				case version <= manifest.schema.Version:
 					policy = issueTreeWritable

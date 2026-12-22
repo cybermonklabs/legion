@@ -28,8 +28,8 @@ Only after the control passes does the proof start a new process with `DISPATCH_
 Both runs use the issue's registered architect session with the fixture's Dispatch agent token and run the real command-line client under Bun.
 In each run the architect submits `plan.md` with task `t`, the bot's pull request, and the steps `reviewer acceptance:owner`.
 
-- `served-schema`: Both processes return schema version 23 from `GET /api/v1/schema/blocks`, with `plan_task.pull_request` declared as a string readable since version 20.
-  The control reports a `creatable_since` above 23; the enabled process reports 23.
+- `served-schema`: Both processes return the same schema version, 23 or later, from `GET /api/v1/schema/blocks`, with `plan_task.pull_request` declared as a string readable since version 20.
+  The control reports a `creatable_since` above the served version; the enabled process reports 23.
 
 - `architect-cli-write`: In the control, the command fails with the attribute's exact write refusal.
   The issue summary must list the spec but no `plan.md`, the Dispatch artifact row count for the issue must not change, and the daemon must hold no plan, task or plan-step rows.

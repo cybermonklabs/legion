@@ -346,7 +346,9 @@ func (b *twoBuilds) startPrevious(t *testing.T, env map[string]string) *dispatch
 // startCurrent starts a process of this tree and returns once it answers /healthz.
 func (b *twoBuilds) startCurrent(t *testing.T, env map[string]string) *dispatchProcess {
 	t.Helper()
-	b.b = b.executable.start(t, b.databaseURL(t), b.options(env))
+	options := b.options(env)
+	options.WebDist = schemaAdmissionPageDist(t)
+	b.b = b.executable.start(t, b.databaseURL(t), options)
 	waitTwoBuildHealthy(t, b.b)
 	return b.b
 }

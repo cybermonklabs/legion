@@ -61,18 +61,16 @@ func RegisterWake(hub *pglisten.Hub) <-chan struct{} {
 	return hub.Wake(Channel)
 }
 
-// InstallFromStore reads and installs the schema for a command outside the server.
-func InstallFromStore(ctx context.Context, db Beginner) error {
-	return (&Installer{Store: db}).Install(ctx)
-}
-
-// Install reads and installs the schema before the server starts serving.
-func (i *Installer) Install(ctx context.Context) error {
-	value, err := Read(ctx, i.Store)
+// InstallFromStore reads and installs the schema beside the migration run, at server boot and
+// in commands that read or write documents. A read or install error stops the caller: an
+// outdated schema would judge writes against types the deployment no longer uses. A store a
+// newer build migrated is supported; pmdoc installs only the elements this build reads.
+func InstallFromStore(ctx context.Context, db Beginner, options pmdoc.InstallOptions) error {
+	value, err := Read(ctx, db)
 	if err != nil {
 		return err
 	}
-	return i.Options.Install(value)
+	return options.Install(value)
 }
 
 // Run installs the store's schema at once, then each time the wake is signalled, until ctx ends.

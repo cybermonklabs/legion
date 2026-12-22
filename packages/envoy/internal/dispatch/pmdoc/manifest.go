@@ -70,6 +70,14 @@ func (e Element) Versions() (BlockElementVersions, bool) {
 	return versions, declared
 }
 
+type creationBlock uint8
+
+const (
+	creationAllowed creationBlock = iota
+	creationBlockedBySchema
+	creationBlockedByDeployment
+)
+
 // compiledManifest is a manifest decoded, checked and indexed. It is built whole, off to the
 // side, and published by storing one pointer (install), so nothing in it is written after it is
 // stored.
@@ -81,10 +89,9 @@ type compiledManifest struct {
 	nodes                    map[string]bool
 	marks                    map[string]bool
 	versions                 map[Element]BlockElementVersions
-	uncreatable              map[Element]bool
+	uncreatable              map[Element]creationBlock
 	creatable                int
-	taskPullRequestStaged    bool
-	taskQualifiedNeedsStaged bool
+	stagedIssueTreeAttribute Element
 	// linkKinds is the edge kinds the manifest's `block[]` attributes make, sorted (LinkKinds),
 	// and pointerAttributes maps each typed block declaring such an attribute to those
 	// attributes' names, sorted.
@@ -134,13 +141,11 @@ func (m *compiledManifest) install() {
 
 // InstallOptions are the deployment's write restrictions. They do not change what a build reads.
 type InstallOptions struct {
-	StageTaskPullRequest    bool
-	StageTaskQualifiedNeeds bool
+	// StageAttribute, when nonzero, names the attribute the deployment reads but does not create.
+	StageAttribute Element
+	// StageIssueTreeAttribute stages only the cross-issue form of an attribute.
+	StageIssueTreeAttribute Element
 }
-
-var taskPullRequestElement = Element{Kind: AttributeElement, Block: "plan_task", Name: "pull_request"}
-
-const taskQualifiedNeedsAttribute = "needs"
 
 func Install(value BlockSchema) error {
 	return (InstallOptions{}).Install(value)
@@ -159,7 +164,13 @@ func (options InstallOptions) Install(value BlockSchema) error {
 	if built := embedded.schema.Version; value.Version > built {
 		value = asOfVersion(value, built)
 	}
-	value, taskPullRequestStaged := options.stageTaskWrites(value)
+	if e := options.StageAttribute; e != (Element{}) && e.Kind != AttributeElement {
+		return fmt.Errorf("cannot stage %s as an attribute", e)
+	}
+	if e := options.StageIssueTreeAttribute; e != (Element{}) && e.Kind != AttributeElement {
+		return fmt.Errorf("cannot stage %s as an issue-tree attribute", e)
+	}
+	value = options.stageAttributes(value)
 	value.Nodes, value.Marks = embeddedElements()
 	// The value is compiled from its encoding, which is also what SchemaJSON serves, so the
 	// manifest compileManifest normalizes in place shares no slice with value's caller.
@@ -167,57 +178,52 @@ func (options InstallOptions) Install(value BlockSchema) error {
 	if err != nil {
 		return fmt.Errorf("encode block schema: %w", err)
 	}
-	compiled, err := compileManifest(encoded)
+	compiled, err := compileManifestWithStage(encoded, options.StageAttribute)
 	if err != nil {
 		return fmt.Errorf("block schema: %w", err)
 	}
-	compiled.taskPullRequestStaged = taskPullRequestStaged
-	compiled.taskQualifiedNeedsStaged = options.StageTaskQualifiedNeeds
+	compiled.stagedIssueTreeAttribute = options.StageIssueTreeAttribute
 	compiled.install()
 	return nil
 }
 
-// stageTaskWrites moves only the effective creation thresholds. Their read versions and the
-// installed schema version stay the same.
-func (options InstallOptions) stageTaskWrites(value BlockSchema) (BlockSchema, bool) {
-	if !options.StageTaskPullRequest && !options.StageTaskQualifiedNeeds {
-		return value, false
-	}
-	var pullRequestStaged bool
+// stageAttributes moves only effective creation thresholds. It leaves reads and the installed
+// schema version unchanged.
+func (options InstallOptions) stageAttributes(value BlockSchema) BlockSchema {
+	clonedTypes := false
 	for i, typ := range value.Types {
-		if typ.Name != taskPullRequestElement.Block {
+		if typ.Name != options.StageAttribute.Block && typ.Name != options.StageIssueTreeAttribute.Block {
 			continue
 		}
-		cloned := false
+		var attributes BlockAttributes
 		for j, attr := range typ.Attributes {
-			switch attr.Name {
-			case taskPullRequestElement.Name:
-				if !options.StageTaskPullRequest {
-					continue
-				}
-				pullRequestStaged = true
-				if attr.CreatableSince > value.Version {
-					continue
-				}
-				attr.CreatableSince = value.Version + 1
-			case taskQualifiedNeedsAttribute:
-				if !options.StageTaskQualifiedNeeds || attr.IssueTreeCreatableSince == 0 || attr.IssueTreeCreatableSince > value.Version {
-					continue
-				}
-				attr.IssueTreeCreatableSince = value.Version + 1
-			default:
+			element := Element{Kind: AttributeElement, Block: typ.Name, Name: attr.Name}
+			stage := element == options.StageAttribute && attr.CreatableSince <= value.Version
+			stageIssueTree := element == options.StageIssueTreeAttribute &&
+				attr.IssueTreeCreatableSince > 0 && attr.IssueTreeCreatableSince <= value.Version
+			if !stage && !stageIssueTree {
 				continue
 			}
-			if !cloned {
-				value.Types = slices.Clone(value.Types)
-				value.Types[i].Attributes = slices.Clone(typ.Attributes)
-				cloned = true
+			if attributes == nil {
+				attributes = slices.Clone(typ.Attributes)
 			}
-			value.Types[i].Attributes[j] = attr
+			if stage {
+				attr.CreatableSince = value.Version + 1
+			}
+			if stageIssueTree {
+				attr.IssueTreeCreatableSince = value.Version + 1
+			}
+			attributes[j] = attr
 		}
-		break
+		if attributes != nil {
+			if !clonedTypes {
+				value.Types = slices.Clone(value.Types)
+				clonedTypes = true
+			}
+			value.Types[i].Attributes = attributes
+		}
 	}
-	return value, pullRequestStaged
+	return value
 }
 
 // asOfVersion is value as a build of version reads it: at that version, holding each typed
@@ -403,6 +409,10 @@ func EmbeddedWaitingTypes() []string {
 const readingType = "reading"
 
 func compileManifest(raw []byte) (*compiledManifest, error) {
+	return compileManifestWithStage(raw, Element{})
+}
+
+func compileManifestWithStage(raw []byte, staged Element) (*compiledManifest, error) {
 	var value BlockSchema
 	if err := json.Unmarshal(raw, &value); err != nil {
 		return nil, fmt.Errorf("decode: %w", err)
@@ -421,7 +431,7 @@ func compileManifest(raw []byte) (*compiledManifest, error) {
 		nodes:                    make(map[string]bool, len(value.Nodes)),
 		marks:                    make(map[string]bool, len(value.Marks)),
 		versions:                 make(map[Element]BlockElementVersions),
-		uncreatable:              make(map[Element]bool),
+		uncreatable:              make(map[Element]creationBlock),
 		pointerAttributes:        map[string][]string{},
 		serverAttributes:         map[string][]string{},
 		markdownServerAttributes: map[string][]string{},
@@ -439,9 +449,12 @@ func compileManifest(raw []byte) (*compiledManifest, error) {
 		}
 		compiled.versions[element] = versions
 		compiled.maxSince = max(compiled.maxSince, versions.Since)
-		if versions.CreatableSince > value.Version {
-			compiled.uncreatable[element] = true
-		} else {
+		switch {
+		case element == staged:
+			compiled.uncreatable[element] = creationBlockedByDeployment
+		case versions.CreatableSince > value.Version:
+			compiled.uncreatable[element] = creationBlockedBySchema
+		default:
 			compiled.creatable = max(compiled.creatable, versions.Since)
 		}
 		return nil
@@ -680,7 +693,7 @@ func SchemaCreatable() int {
 }
 
 func creatable(element Element) bool {
-	return !active.Load().uncreatable[element]
+	return active.Load().uncreatable[element] == creationAllowed
 }
 
 // createsElement reports whether this build may write element now: one its manifest creates, or
@@ -690,7 +703,8 @@ func createsElement(element Element) bool {
 }
 
 func (m *compiledManifest) creates(element Element, createStaged bool) bool {
-	return !m.uncreatable[element] || createStaged && !(m.taskPullRequestStaged && element == taskPullRequestElement)
+	reason := m.uncreatable[element]
+	return reason == creationAllowed || createStaged && reason == creationBlockedBySchema
 }
 
 // bridgesMinutes reports whether this build writes element, a `minutes` attribute of a typed block
@@ -819,7 +833,7 @@ func refuseUncreatableIn(nodes []*Node, held func() *Node, whole bool) error {
 	}
 	manifest := active.Load()
 	staged := createStaged.Load()
-	if len(manifest.uncreatable) == 0 || (staged && !manifest.taskPullRequestStaged) {
+	if len(manifest.uncreatable) == 0 {
 		return nil
 	}
 	var made []Element
@@ -856,8 +870,8 @@ func refuseUncreatableIn(nodes []*Node, held func() *Node, whole bool) error {
 }
 
 func (m *compiledManifest) uncreatableRefusal(element Element) error {
-	if m.taskPullRequestStaged && element == taskPullRequestElement {
-		return fmt.Errorf("%w: this Dispatch build reads %s but cannot write it yet. Remove it from your markdown, or write it again after the deployment enables pull-request task writes", ErrSchema, element)
+	if m.uncreatable[element] == creationBlockedByDeployment {
+		return fmt.Errorf("%w: this Dispatch build reads %s but cannot write it yet. Remove it from your markdown, or write it again after the deployment enables its creation", ErrSchema, element)
 	}
 	return fmt.Errorf("%w: this Dispatch build reads %s but cannot write it yet. Remove it from your markdown, or write it again once Dispatch serves block schema version %d, the version that creates it", ErrSchema, element, m.versions[element].CreatableSince)
 }

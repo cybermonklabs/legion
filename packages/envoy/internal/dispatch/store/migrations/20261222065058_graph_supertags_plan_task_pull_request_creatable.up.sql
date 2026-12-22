@@ -16,10 +16,13 @@
 -- TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema cover the stored result.
 -- A second run by hand raises no type and writes no tuple.
 --
--- Enable the setting in production only after the release check confirms every daemon
--- reading production Dispatch contains the pull-request task reader. Turning the setting
--- off preserves reads and edits that keep a stored pull_request. Do not roll a daemon
+-- Enable the setting in production only after every Dispatch process serves schema 20 or
+-- later and the release check confirms every daemon reading production Dispatch contains
+-- the pull-request task reader. Turning the setting off preserves reads and edits that keep
+-- a stored pull_request. Do not roll a daemon
 -- below the reader while any plan holds one: the old daemon starts new work beside it.
+-- While the setting is on or any plan holds a pull_request, keep Dispatch at schema 20
+-- or later: earlier builds cannot read such plans and freeze editor pages beside a writer.
 --
 -- A process of 23 registers 23/18 with the setting off and 23/20 with it on. One
 -- transaction publishes the new schema at commit. The tuples retain history and use

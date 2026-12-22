@@ -246,15 +246,38 @@ function pageCarriesManifest(process: DispatchProcess): boolean {
 /** The two numbers a page presents on its document socket: V, the schema version it reads, and
  *  R, the highest `since` among what it may create (`schemaCreatable`). A page that carries no
  *  manifest of its own takes V from the schema route of the server it talks to and presents an R
- *  of 1, since every element before the manifest has `since` 1. */
-function pageNumbers(
+ *  of 1, since every element before the manifest has `since` 1. A shell with the mode off
+ *  withholds creation of plan_task.pull_request. Older shells have no marker and use the build's
+ *  manifest as it is. */
+async function pageNumbers(
   pageProcess: DispatchProcess,
   server: DispatchProcess
-): { version: number; creatable: number } {
+): Promise<{ version: number; creatable: number }> {
   if (!pageCarriesManifest(pageProcess)) {
     return { creatable: 1, version: manifestOf(server).version };
   }
   const manifest = manifestOf(pageProcess);
+  const shell = await fetch(new URL("/index.html", baseUrl), { headers: pinnedTo(pageProcess) });
+  if (!shell.ok) {
+    throw new Error(`${builds[pageProcess]}'s index.html answered ${shell.status}`);
+  }
+  const mode = /<meta name="dispatch-create-task-pull-request" content="(on|off)">/.exec(
+    await shell.text()
+  )?.[1];
+  if (pageProcess !== "b" || buildB === undefined) {
+    expect(
+      ["on", "off"],
+      `${builds[pageProcess]}'s shell must declare the boot creation mode`
+    ).toContain(mode);
+  }
+  if (mode === "off") {
+    const types = manifest.types.map((type) => {
+      if (type.name !== "plan_task") return type;
+      const { pull_request: _withheld, ...attributes } = type.attributes;
+      return { ...type, attributes };
+    });
+    return { creatable: schemaCreatable({ ...manifest, types }), version: manifest.version };
+  }
   return { creatable: schemaCreatable(manifest), version: manifest.version };
 }
 
@@ -285,18 +308,12 @@ async function liveFleet(): Promise<{ minVersion: number; maxCreatable: number }
  * least the highest live R (the document holds a heading and a paragraph, whose `since` is 1).
  * A previous build that registers numbers equal to this tree's leaves every page of either
  * build writable on either server.
- *
- * With no previous build - both processes run this tree - the fleet is two processes of one
- * build, and a page of that build is writable on either.
  */
 async function pageWritable(
   pageProcess: DispatchProcess,
   server: DispatchProcess
 ): Promise<boolean> {
-  if (binaryB === undefined) {
-    return true;
-  }
-  const page = pageNumbers(pageProcess, server);
+  const page = await pageNumbers(pageProcess, server);
   const fleet = await liveFleet();
   return (
     page.creatable <= Math.min(fleet.minVersion, fleet.maxCreatable) &&

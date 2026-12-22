@@ -54,10 +54,14 @@ func openServerStore(ctx context.Context, boot bootConfig) (*store.Store, error)
 }
 
 func (boot bootConfig) blockSchemaOptions() pmdoc.InstallOptions {
-	return pmdoc.InstallOptions{
-		StageTaskPullRequest:    !boot.CreateTaskPullRequest,
-		StageTaskQualifiedNeeds: !boot.CreateTaskQualifiedNeeds,
+	var options pmdoc.InstallOptions
+	if !boot.CreateTaskPullRequest {
+		options.StageAttribute = pmdoc.Element{Kind: pmdoc.AttributeElement, Block: "plan_task", Name: "pull_request"}
 	}
+	if !boot.CreateTaskQualifiedNeeds {
+		options.StageIssueTreeAttribute = pmdoc.Element{Kind: pmdoc.AttributeElement, Block: "plan_task", Name: "needs"}
+	}
+	return options
 }
 
 func (startup *startupState) openDatabase() {
@@ -120,8 +124,7 @@ func (startup *startupState) openDatabase() {
 	// transactions, so each marks its context for the pool's nested-acquire guard
 	// (poolguard.WithTransactionTracking).
 	// Boot pass.
-	schema := schemanodes.Installer{Store: database.Pool, Options: boot.blockSchemaOptions()}
-	if err := schema.Install(poolguard.WithTransactionTracking(ctx)); err != nil {
+	if err := schemanodes.InstallFromStore(poolguard.WithTransactionTracking(ctx), database.Pool, boot.blockSchemaOptions()); err != nil {
 		slog.Error("dispatch: install the block schema from the store", "error", err)
 		os.Exit(1)
 	}

@@ -66,14 +66,12 @@ func TestAReinstallRefreshesThisProcesssRegistryRow(t *testing.T) {
 	// Not parallel: it installs pmdoc's process-wide block schema.
 	ctx := context.Background()
 	database := storetest.Open(t)
-	server := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
-		Env: map[string]string{"DISPATCH_CREATE_TASK_PULL_REQUEST": "on"},
-	})
+	server := startDispatchProcess(t, database.Pool.Config().ConnString())
 	server.waitHealthy(t)
 	built := pmdoc.BuiltSchemaVersion()
 	before := registeredSchema(t, ctx, database.Pool)
-	if before != (schemaNumbers{built, pmdoc.SchemaCreatable()}) {
-		t.Fatalf("the process registered schema numbers %+v at boot, want this build's version %d and creatable %d", before, built, pmdoc.SchemaCreatable())
+	if want := installedNumbersOf(t, ctx, database.Pool); before != want {
+		t.Fatalf("the process registered schema numbers %+v at boot, want the default mode's %+v", before, want)
 	}
 
 	if _, err := database.Pool.Exec(ctx, `
@@ -120,7 +118,7 @@ func registeredSchema(t *testing.T, ctx context.Context, pool *store.Pool) schem
 func installedNumbersOf(t *testing.T, ctx context.Context, pool *store.Pool) schemaNumbers {
 	t.Helper()
 	pmdoctest.UseBlockSchema(t, decodeSchema(t, pmdoc.SchemaJSON()))
-	if err := schemanodes.InstallFromStore(ctx, pool); err != nil {
+	if err := schemanodes.InstallFromStore(ctx, pool, (bootConfig{}).blockSchemaOptions()); err != nil {
 		t.Fatalf("install the store's schema in the test's process: %v", err)
 	}
 	return schemaNumbers{pmdoc.SchemaVersion(), pmdoc.SchemaCreatable()}

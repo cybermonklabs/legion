@@ -75,7 +75,7 @@ func TestANewerSchemaStoreInstallsAtTheBuiltVersion(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	ctx := context.Background()
 	plantFutureSchemaAttribute(t, ctx, pool, "callout")
-	if err := InstallFromStore(ctx, pool); err != nil {
+	if err := InstallFromStore(ctx, pool, pmdoc.InstallOptions{}); err != nil {
 		t.Fatalf("install the newer block schema: %v", err)
 	}
 	if got, want := pmdoc.SchemaVersion(), pmdoc.BuiltSchemaVersion(); got != want {
@@ -91,7 +91,7 @@ func TestStoreTypesInReadsAStoreANewerBuildMigrated(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	ctx := context.Background()
 	plantFutureSchemaAttribute(t, ctx, pool, "callout")
-	if err := InstallFromStore(ctx, pool); err != nil {
+	if err := InstallFromStore(ctx, pool, pmdoc.InstallOptions{}); err != nil {
 		t.Fatalf("install the newer block schema: %v", err)
 	}
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
@@ -108,7 +108,7 @@ func TestANewerSupertagThatIsNoBlockTypeKeepsTheDecodeStrict(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	ctx := context.Background()
 	plantFutureSchemaAttribute(t, ctx, pool, "issue")
-	if err := InstallFromStore(ctx, pool); err == nil || !strings.Contains(err.Error(), futureAttributeKey) {
+	if err := InstallFromStore(ctx, pool, pmdoc.InstallOptions{}); err == nil || !strings.Contains(err.Error(), futureAttributeKey) {
 		t.Fatalf("install with only a newer non-block supertag: %v, want an error naming %q", err, futureAttributeKey)
 	}
 }

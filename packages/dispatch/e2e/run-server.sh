@@ -612,6 +612,12 @@ else
   nats_env=(DISPATCH_NATS_DISABLED=1)
 fi
 
+# Only a caller that tests creation opts in. With no override the server uses its boot default.
+task_pull_request_env=()
+if [ -n "${DISPATCH_E2E_CREATE_TASK_PULL_REQUEST:-}" ]; then
+  task_pull_request_env=(DISPATCH_CREATE_TASK_PULL_REQUEST="$DISPATCH_E2E_CREATE_TASK_PULL_REQUEST")
+fi
+
 mapfile -t inherited < <(compgen -e)
 for name in "${inherited[@]}"; do
   case "$name" in
@@ -672,7 +678,6 @@ fi
 if [ -n "$server_log" ]; then
   exec 2> >(tee -a "$server_log" >&2)
 fi
-# The task-form browser proof writes a plan task with a pull request through this fixture server.
 exec "${listen[@]}" env \
   "${broker_env[@]}" \
   "${file_store_env[@]}" \
@@ -682,7 +687,7 @@ exec "${listen[@]}" env \
   "${rum_env[@]}" \
   DISPATCH_AGENT_TOKEN=e2e-token \
   DISPATCH_APP_CLIENT_ID=Iv1.e2efake \
-  DISPATCH_CREATE_TASK_PULL_REQUEST=on \
+  "${task_pull_request_env[@]}" \
   DISPATCH_GITHUB_API_BASE="http://127.0.0.1:$fake_github_port" \
   "${github_link_env[@]}" \
   "${iap_env[@]}" \

@@ -506,7 +506,8 @@ func TestQualifiedNeedsFollowTheWriterSchema(t *testing.T) {
 			}
 			useTestBlockSchema(t, schema)
 			if c.off {
-				if err := (InstallOptions{StageTaskQualifiedNeeds: true}).Install(schema); err != nil {
+				options := InstallOptions{StageIssueTreeAttribute: Element{Kind: AttributeElement, Block: "plan_task", Name: "needs"}}
+				if err := options.Install(schema); err != nil {
 					t.Fatal(err)
 				}
 			}

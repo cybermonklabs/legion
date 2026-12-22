@@ -9,9 +9,13 @@ body: |-
   `theorem-labs/agent-infra` against a commit no released daemon holds. The control must end
   with `K of N members failed`, with `K` greater than zero. Then run it with the merge commit
   of the daemon's pull-request reader (#11898) and require `all N members passed`.
+  Confirm that every Dispatch process serves schema 20 or later before enabling the setting.
   To stop new writes, turn the setting off and restart Dispatch. Stored `pull_request` values
   stay readable and an edit can keep them. Do not downgrade a daemon below the reader while
   any plan holds one: the old daemon would start new work beside the pull request it names.
+  While the setting is on or any plan holds a `pull_request`, roll Dispatch back only to
+  schema 20 or later. A build below 20 answers `409 DOC_NEWER_CONTENT` for those plans and
+  leaves every editor page read-only while it serves beside an enabled process.
   Migration `20261222065058_graph_supertags_plan_task_pull_request_creatable` moves every block
   type from 22 to 23 and requires `20261222062556_graph_supertags_plan_task_workspace` first.
 time: 2026-12-22T07:01:33Z

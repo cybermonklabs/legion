@@ -1,6 +1,10 @@
 /** @stack real the server stores fixture versions, counts their tasks, resolves box quotes and
  *  publishes Markdown writes; Chromium reads the real editor's paste, setMarkdown and version drawing */
+import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
+
+import type { BlockSchema } from "@legion/contracts";
+
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
 import {
   createAsk,
@@ -8,6 +12,7 @@ import {
   createIssue,
   createMessage,
   createProject,
+  devSignInPath,
   getArtifactText,
   getArtifactVersion,
   getArtifactVersionBlocks,
@@ -18,8 +23,12 @@ import {
   getMessage,
 } from "./api";
 import { installedSchema, shippedTaskPullRequest } from "./block-schema";
-import { connectedDot, documentEditor, paste, pickVersion } from "./editor";
-import { sql } from "./psql";
+import { connectedDot, documentEditor, paste, pickVersion, typeAtEnd } from "./editor";
+import { harnessListeners, harnessSigningKey } from "./harness-listeners";
+import { stacksVariable, stackValue } from "./harness-ports";
+import { type Harness, startHarness } from "./harness-start";
+import { withDatabase } from "./pg-url";
+import { dropDatabase, sql, sqlAt } from "./psql";
 import { resetDatabase } from "./reset";
 import { storeVersion } from "./task-drawing/seed";
 import {
@@ -59,7 +68,7 @@ import {
   storedRows,
   taskBoxReading,
 } from "./task-form/storage";
-import { expect, test } from "./test";
+import { expect, type Page, test } from "./test";
 import { keepDocumentView } from "./unread-caret";
 
 /** The rows run in `GROUPS` groups, one for each worker of the browser target that runs this file.
@@ -514,68 +523,199 @@ for (let group = 0; group < GROUPS; group++) {
   });
 }
 
-// SLOW(>=2s): opens a live editor and waits for a persisted edit.
-test("a task pull request survives a prose edit, and a paste puts one into a new task", async ({
-  page,
-}) => {
-  const pullRequestAttribute = async () => {
-    const schema = await installedSchema();
-    return schema.types.find(({ name }) => name === "plan_task")?.attributes.pull_request;
-  };
-  const shipped = shippedTaskPullRequest();
-  await expect
-    .poll(pullRequestAttribute, {
-      message: "Dispatch serves the plan task pull request attribute this build creates",
-    })
-    .toMatchObject(shipped);
-  expect(shipped.creatable_since).toBeLessThanOrEqual((await installedSchema()).version);
+async function createTaskPullRequestDatabase() {
+  const stackDatabase = stackValue(process.env, "DATABASE_URL");
+  if (!stackDatabase) throw new Error("task-form requires the stack's DATABASE_URL");
+  const admin = withDatabase(stackDatabase, "postgres");
+  const name = `dispatch_task_pull_request_${randomUUID().replaceAll("-", "")}`;
+  const url = withDatabase(stackDatabase, name);
+  await sqlAt(admin, [`create database ${name}`]);
+  return { admin, name, url };
+}
 
-  await createProject({ key: "FORM", name: "Task forms" });
-  const title = "Preserve the task's pull request";
-  const markdown = readFileSync(
-    new URL(
-      "../../envoy/internal/dispatch/pmdoc/testdata/plan-with-pull-request.md",
-      import.meta.url
+/** Starts either mode over the row's own database, using the same test key across restarts. */
+async function startTaskPullRequestServer(database: string, mode: "on" | "off", logDir: string) {
+  const dispatch = harnessListeners.find(({ key }) => key === "dispatch");
+  if (dispatch === undefined) throw new Error("task-form requires a single-process stack");
+  return startHarness({
+    env: {
+      [stacksVariable]: "",
+      DATABASE_URL: database,
+      DISPATCH_E2E_AGENT_SECRETS_URL: "",
+      DISPATCH_E2E_CREATE_TASK_PULL_REQUEST: mode === "on" ? "on" : "",
+      DISPATCH_E2E_DEV_SIGNIN_SHARED_KEY: harnessSigningKey,
+      DISPATCH_E2E_EMBEDDER: "",
+      DISPATCH_E2E_FILE_STORE_ENDPOINT: "",
+      DISPATCH_E2E_NATS_URLS: "",
+      DISPATCH_E2E_PORT: "",
+      DISPATCH_E2E_SERVER_URL: "",
+      DISPATCH_E2E_STACK_COUNT: stackValue(process.env, "DISPATCH_E2E_STACK_COUNT") ?? "",
+      FAKE_ENVOY_PORT: stackValue(process.env, "FAKE_ENVOY_PORT") ?? "",
+      FAKE_GITHUB_PORT: stackValue(process.env, "FAKE_GITHUB_PORT") ?? "",
+    },
+    listeners: [dispatch],
+    logDir,
+  });
+}
+
+async function taskPullRequests(page: Page): Promise<string[]> {
+  const values: unknown[] = [];
+  walk(await editorTree(page), (node) => {
+    if (node.type === "plan_task") values.push(node.attrs?.pull_request);
+  });
+  return values.map(String).sort();
+}
+
+async function openTaskPullRequestSpec(page: Page, path: string, mode: "off" | "on") {
+  const [socket] = await Promise.all([
+    page.waitForEvent("websocket", (socket) =>
+      new URL(socket.url()).pathname.startsWith("/ws/doc/")
     ),
-    "utf8"
+    page.goto(path),
+  ]);
+  await expect(page.locator('meta[name="dispatch-create-task-pull-request"]')).toHaveAttribute(
+    "content",
+    mode
   );
-  const issue = await createIssue({ project: "FORM", title, spec: markdown });
-  const id = issue.primary_artifact_id;
-  await page.goto(`/issues/${issue.key}/spec`);
+  expect(new URL(socket.url()).searchParams.get("schema_creatable")).toBe(
+    mode === "on" ? "20" : "18"
+  );
   const editor = documentEditor(page);
   await expect(editor).toBeEditable();
   await expect(connectedDot(page)).toHaveText("connected");
   await keepDocumentView(page, editor);
-  const readPullRequests = async () => {
-    const values: unknown[] = [];
-    walk(await editorTree(page), (node) => {
-      if (node.type === "plan_task") values.push(node.attrs?.pull_request);
-    });
-    return values.map(String).sort();
-  };
-  await expect.poll(readPullRequests).toEqual(["acme/widgets#41"]);
-  await editor.getByText("Original prose.", { exact: true }).click();
-  await editor.press("End");
-  await page.keyboard.insertText(" Edited.");
-  await expect
-    .poll(async () => (await getArtifactText(id)).markdown)
-    .toContain("Original prose. Edited.");
-  expect((await getArtifactText(id)).markdown).toContain('pull_request="acme/widgets#41"');
+  return editor;
+}
 
-  const errors: string[] = [];
-  const onError = (error: Error) => errors.push(error.message);
-  page.on("pageerror", onError);
+// SLOW(>=2s): starts both boot modes, opens live editors and waits for persisted edits.
+test("a task pull request survives a prose edit, and a paste puts one into a new task", async ({
+  browser,
+  page,
+}, info) => {
+  // A deployed run uses its supplied server, which must already enable creation for this row.
+  const database = process.env.PLAYWRIGHT_BASE_URL
+    ? undefined
+    : await createTaskPullRequestDatabase();
+  const current: { harness: Harness | undefined; page: Page } = { harness: undefined, page };
+  const login = "alice@example.com";
+  const boot = async (url: string, mode: "on" | "off") => {
+    const harness = await startTaskPullRequestServer(
+      url,
+      mode,
+      info.outputPath(`task-pull-request-${mode}`)
+    );
+    current.harness = harness;
+    const baseUrl = `http://127.0.0.1:${harness.env.DISPATCH_E2E_PORT}`;
+    current.page = await browser.newPage({ baseURL: baseUrl });
+    const signIn = await current.page.request.get(devSignInPath(login), { maxRedirects: 0 });
+    expect(signIn.status()).toBe(302);
+    return { as: "agent", baseUrl } as const;
+  };
   try {
-    await paste(page, {
-      html: "",
-      text: markdown.replace("#imported", "#pasted").replace("acme/widgets#41", "acme/widgets#42"),
-    });
-    await expect.poll(readPullRequests).toEqual(["acme/widgets#41", "acme/widgets#42"]);
+    const on = database === undefined ? undefined : await boot(database.url, "on");
+    const writer = current.page;
+    const shipped = shippedTaskPullRequest();
+    const pullRequestAttribute = async () => {
+      const response = await writer.request.get("/api/v1/schema/blocks");
+      await expect(response).toBeOK();
+      const schema = (await response.json()) as BlockSchema;
+      expect(shipped.creatable_since).toBeLessThanOrEqual(schema.version);
+      return schema.types.find(({ name }) => name === "plan_task")?.attributes.pull_request;
+    };
     await expect
-      .poll(async () => (await getArtifactText(id)).markdown)
-      .toContain('pull_request="acme/widgets#42"');
-    expect(errors).toEqual([]);
+      .poll(pullRequestAttribute, {
+        message: "Dispatch serves the plan task pull request attribute this build creates",
+      })
+      .toMatchObject(shipped);
+
+    await createProject(
+      { key: "FORM", name: "Task forms", ...(on === undefined ? {} : { default_assignee: login }) },
+      on
+    );
+    const title = "Preserve the task's pull request";
+    const markdown = readFileSync(
+      new URL(
+        "../../envoy/internal/dispatch/pmdoc/testdata/plan-with-pull-request.md",
+        import.meta.url
+      ),
+      "utf8"
+    );
+    const issue = await createIssue({ project: "FORM", title, spec: markdown }, on);
+    const id = issue.primary_artifact_id;
+    const spec = `/issues/${issue.key}/spec`;
+    const editor = await openTaskPullRequestSpec(writer, spec, "on");
+    await expect.poll(() => taskPullRequests(writer)).toEqual(["acme/widgets#41"]);
+    await editor.getByText("Original prose.", { exact: true }).click();
+    await editor.press("End");
+    await writer.keyboard.insertText(" Edited.");
+    await expect
+      .poll(async () => (await getArtifactText(id, on)).markdown)
+      .toContain("Original prose. Edited.");
+    expect((await getArtifactText(id, on)).markdown).toContain('pull_request="acme/widgets#41"');
+
+    const errors: string[] = [];
+    const onError = (error: Error) => errors.push(error.message);
+    writer.on("pageerror", onError);
+    try {
+      await paste(writer, {
+        html: "",
+        text: markdown
+          .replace("#imported", "#pasted")
+          .replace("acme/widgets#41", "acme/widgets#42"),
+      });
+      await expect
+        .poll(() => taskPullRequests(writer))
+        .toEqual(["acme/widgets#41", "acme/widgets#42"]);
+      await expect
+        .poll(async () => (await getArtifactText(id, on)).markdown)
+        .toContain('pull_request="acme/widgets#42"');
+      expect(errors).toEqual([]);
+    } finally {
+      writer.off("pageerror", onError);
+    }
+
+    if (database !== undefined) {
+      await writer.close();
+      await current.harness?.stop();
+      current.harness = undefined;
+      const off = await boot(database.url, "off");
+      const reader = current.page;
+      await openTaskPullRequestSpec(reader, spec, "off");
+      await expect
+        .poll(() => taskPullRequests(reader))
+        .toEqual(["acme/widgets#41", "acme/widgets#42"]);
+      await typeAtEnd(reader, "Still editable.");
+      await expect
+        .poll(async () => (await getArtifactText(id, off)).markdown)
+        .toContain("Still editable.");
+      const beforePaste = await editorTree(reader);
+      const [refusal] = await Promise.all([
+        reader.waitForEvent("pageerror"),
+        paste(reader, {
+          html: "",
+          text: markdown
+            .replace("#imported", "#withheld")
+            .replace("acme/widgets#41", "acme/widgets#43"),
+        }),
+      ]);
+      expect(refusal.message).toBe(
+        'this editor cannot write "acme/widgets#43" into typed block "plan_task" attribute "pull_request" yet'
+      );
+      expect(await editorTree(reader)).toEqual(beforePaste);
+      const stored = (await getArtifactText(id, off)).markdown;
+      expect(stored).toContain('pull_request="acme/widgets#41"');
+      expect(stored).toContain('pull_request="acme/widgets#42"');
+      expect(stored).not.toContain('pull_request="acme/widgets#43"');
+    }
   } finally {
-    page.off("pageerror", onError);
+    try {
+      if (current.page !== page && !current.page.isClosed()) await current.page.close();
+    } finally {
+      try {
+        await current.harness?.stop();
+      } finally {
+        if (database !== undefined) await dropDatabase(database.admin, database.name);
+      }
+    }
   }
 });

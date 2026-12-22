@@ -260,7 +260,7 @@ test("the compiled manifest creates the task's size and issue, plan_role, ci_rep
   );
 });
 
-test("the task's pull_request raises the page's creation version at 23, its attests and workspace at 25", () => {
+test("the compiled manifest creates the task's pull_request from 23, its attests and workspace from 25", () => {
   const task = compiledBlockSchema.types.find(({ name }) => name === "plan_task");
   expect(task?.attributes.pull_request).toMatchObject({
     kind: "string",
