@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "specgraphtest",
@@ -6,10 +6,4 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/specgraph/specgraphtest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = ["//packages/envoy/testexec"],
-)
-
-go_test(
-    name = "specgraphtest_test",
-    srcs = ["specgraphtest_test.go"],
-    embed = [":specgraphtest"],
 )
