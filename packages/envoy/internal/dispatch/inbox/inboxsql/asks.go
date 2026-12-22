@@ -96,11 +96,14 @@ end`
 // issues.assignee (store/migrations/0034_issue_assignee.up.sql:6) serves a filter on it.
 const AskedOfPersonExpression = `coalesce(a.asked_of, i.assignee, p.default_assignee)`
 
+// AskOwnerProject is the project of the ask's joined issue i or its artifact ar.
+const AskOwnerProject = "coalesce(i.project_key, ar.project_key)"
+
 // OwnerProjectJoin attaches the projects row as p for a row already joined to its issue as i and
 // its document as ar. Both AskedOfPersonJoins and projectOfComment (api/project_scope.go) append
 // it so the join has one spelling across the module.
 const OwnerProjectJoin = `
-	left join projects p on p.key = coalesce(i.project_key, ar.project_key)`
+	left join projects p on p.key = ` + AskOwnerProject
 
 // AskedOfPersonJoins keeps the aliases required by AskedOfPersonExpression in one SQL fragment.
 //
@@ -207,7 +210,7 @@ var InboxOpenAsk = AskOpenOf("a") + `
 // InboxListedAsks is the filter of the asks the Inbox lists, over the ask aliased a, its issue i and
 // its own document ar (the joins of AskReadFrom): an open ask on an open issue (InboxOpenAsk), of
 // the project project names, or of any where project is empty, which the viewer bound at viewer
-// sees (ProjectVisible). listInbox reads it twice, as its own filter and as the filter of
+// sees (InboxAskVisible). listInbox reads it twice, as its own filter and as the filter of
 // `subjects`, the issues its priority walk climbs from, so the walk climbs from the issue of every
 // ask the read can list: a change of which asks the Inbox lists moves the walk with it, and no
 // listed ask reads a resolved priority of null for want of a climb. The count reads take it as the
@@ -215,22 +218,33 @@ var InboxOpenAsk = AskOpenOf("a") + `
 // asks this read lists, and GET /api/v2/me/inbox's ask half takes it with no project.
 func InboxListedAsks(project, viewer string) string {
 	return InboxOpenAsk + `
-		  and (` + project + ` = '' or coalesce(i.project_key, ar.project_key) = ` + project + `)
-		  and ` + ProjectVisible("coalesce(i.project_key, ar.project_key)", viewer)
+		  and (` + project + ` = '' or ` + AskOwnerProject + ` = ` + project + `)
+		  and ` + InboxAskVisible(viewer)
 }
 
-// ProjectVisible passes a row of the project projectExpr names when the viewer bound at viewer
-// (access.VisibilityArgument) sees that project, and a row of no project when that viewer is open,
-// as access's rules let a viewer read (access.ProjectClause, access.OpenClause).
-func ProjectVisible(projectExpr, viewer string) string {
-	return `(` + access.ProjectClause(projectExpr, viewer) + ` or (` + projectExpr + ` is null and ` + access.OpenClause(viewer) + `))`
+// InboxAskVisible checks the project of the ask's joined issue and artifact.
+func InboxAskVisible(viewer string) string {
+	return askProjectVisible(AskOwnerProject, "ar.session_id", viewer)
 }
 
-// ThreadVisible passes a thread row u (user_threads) of a project the viewer bound at viewer sees.
-// Every row names its project (user_threads.project_key is not null), so a thread of a project the
-// reader lost, or never saw, keeps no subject and no newest reply on their Inbox.
-func ThreadVisible(viewer string) string {
-	return access.ProjectClause("u.project_key", viewer)
+// InboxAskVisibleByLookup applies the same rule without joining the artifact when counting.
+func InboxAskVisibleByLookup(viewer string) string {
+	return askProjectVisible(
+		"coalesce(i.project_key, (select ar.project_key from artifacts ar where ar.id = a.artifact_id))",
+		"(select ar.session_id from artifacts ar where ar.id = a.artifact_id)", viewer,
+	)
+}
+
+// A stored conversation-file ask keeps its visibility without a session ownership record.
+func askProjectVisible(project, session, viewer string) string {
+	return `(case when ` + project + ` is null then ` + session + ` is not null
+		else ` + access.ProjectClause(project, viewer) + ` end)`
+}
+
+// ThreadVisible limits a stored thread to projects the viewer can read. Use the project of the
+// thread itself for reads and for read or dismissal selectors.
+func ThreadVisible(project, viewer string) string {
+	return access.ProjectClause(project, viewer)
 }
 
 // AskThreadTypeOf is the type an ask's thread row carries (displaymodel.MyReplyRow.AskType) for the ask

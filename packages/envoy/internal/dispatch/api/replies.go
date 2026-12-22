@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
@@ -32,13 +33,11 @@ import (
 // thread by its root, an issue message thread by its root - that somebody else has written in;
 // user_threads (migration 0095) keeps one row per person per thread, maintained by the triggers
 // 0095-0097 install, so the Reply reads touch only the person's own rows, each state through its
-// own partial index: user_threads_unread (0095) under state=unread, user_threads_inbox
-// (20261105093502) under state=inbox and user_threads_dismissed (20261105093503) under
-// state=dismissed. An Agent row is one of the person's one-off messages to an agent session - a
-// BTW, a broadcast's copy, or a Send or Aside the session did not take as a turn of its live
-// conversation - holding a reply from that session; its dismissal is a row of
-// user_agent_thread_dismissed (20261105093505), since an Agent row has no user_threads row to
-// carry one.
+// own partial index: user_threads_unread_covering for Unread, user_threads_inbox for Inbox,
+// and user_threads_dismissed_covering for Dismissed. An Agent row is a person's direct message
+// to an agent session holding a reply from that session, excluding commands taken as turns.
+// Its dismissal is a row of user_agent_thread_dismissed (20261105093505), since an Agent row has
+// no user_threads row.
 //
 // Marking a thread read changes its unread state, not its Inbox membership, and so does the
 // person's own reply in it. Dismissing it removes it from the Inbox, whether the person presses
@@ -50,13 +49,10 @@ import (
 // /api/v1 route's handler, listMyReplies (v2_logs.go holds /api/v2's listMyThreadsV2), the Reply
 // half and what the two share.
 
-// myRepliesDismissedCursor resumes a Dismissed page where the last one ended ($5 the dismissal
-// time as the caller's own text, $6 the thread id), written as one row comparison so it is the
-// index's own condition rather than a filter over it. It is a constant of its own, beside the
-// first page's query, for the reason the states are: `($5 is null or ...)` would leave the
-// planner a filter and read every dismissed row of the caller's to answer page two.
+// A row comparison lets a Dismissed page resume through the index instead of reading the
+// caller's whole dismissal history and filtering it in the statement.
 const myRepliesDismissedCursor = `
-	  and (u.dismissed_at, u.thread_id) < ($5::text::timestamptz, $6::uuid)`
+	  and (u.dismissed_at, u.thread_id) < ($6::text::timestamptz, $7::uuid)`
 
 // myRepliesCount counts the caller's Reply rows in one state: the answer's total and the Inbox's
 // unread-thread count. It reads them into a materialized set first, so the planner reads them
@@ -68,9 +64,12 @@ const myRepliesCountRest = `
 	)
 	select count(*) from matched`
 
+var myRepliesVisible = `
+	  and ` + inboxsql.ThreadVisible("u.project_key", "$4")
+
 var (
-	myRepliesCountQuery      = myRepliesCount + inboxsql.MyRepliesUnread + myRepliesCountRest
-	myRepliesInboxCountQuery = myRepliesCount + inboxsql.MyRepliesInbox + myRepliesCountRest
+	myRepliesCountQuery      = myRepliesCount + inboxsql.MyRepliesUnread + myRepliesVisible + myRepliesCountRest
+	myRepliesInboxCountQuery = myRepliesCount + inboxsql.MyRepliesInbox + myRepliesVisible + myRepliesCountRest
 )
 
 // myRepliesPage reads the caller's Reply rows in one state, newest reply first, and what a row
@@ -85,8 +84,8 @@ var (
 // 20261105093500). Its ref always names the thread's root, never the reply: a reply carries no
 // anchor, so a link to it would skip the document redirect an anchored root takes.
 //
-// $4 is the number of rows to read, null for every row; a Dismissed page resumes from $5 and $6
-// (myRepliesDismissedCursor).
+// $4 is the caller's visibility, $5 limits the rows (null for every row), and a Dismissed page
+// resumes from $6 and $7 (myRepliesDismissedCursor).
 //
 // The unread count is one lateral over the thread's own writes, so the read stays one statement:
 // an ask's replies and its answer, a comment thread's root and replies (every reply is stored
@@ -95,15 +94,9 @@ var (
 // than once per row. "Somebody else" is user_threads_login, the function the triggers key a row
 // on, so the count and the row's own unread flag can never disagree about who wrote a write.
 //
-// It is read in two steps. The first picks the page's thread ids out of the state's own index and
-// nothing else: every column that step reads of user_threads - the login it narrows by, the mark it
-// orders by and the thread id - is one the state's partial index holds, and its only other test is
-// keyed on the thread id too (myRepliesOwner), so the read is an index-only scan of that index in
-// the order the state answers in, with no sort and no row of the table touched. The second fetches
-// the rows the cut kept, by their primary key. One step would be neither: with the Inbox's own read
-// taking every undismissed row, a plan that fetches each row as it walks the index costs more than
-// one that scans the table, so the planner scans it - 101,540 rows read to answer 1,540 of them at
-// INFRA-450's a14 seed - and sorts what it keeps.
+// The first step filters visible thread IDs in the order of the state's partial index and applies
+// the limit. The second fetches the full rows by primary key and reads their replies. Keeping the
+// expensive reply reads after the limit prevents a small page from doing the work of a full read.
 //
 // Neither step carries an order over the joins: readMyReplies sorts the two kinds of row together
 // whatever order each half read them in, so an order here would be one sort for nothing.
@@ -135,24 +128,24 @@ const myRepliesPageRows = `
 
 // myRepliesPageCut and myRepliesDismissedCut are the two orders a state is read in, which are the
 // two the states' indexes answer in: newest reply first for the Inbox's own states, newest
-// dismissal first for the Dismissed view. Each cuts the read to $4 rows before any row of the
-// table is fetched, so a page costs one primary-key read and one set of joins per row it answers.
+// dismissal first for the Dismissed view. Cut only after filtering what the caller can read,
+// so a hidden reply does not use a place on the page.
 const myRepliesPageCut = `
 		order by u.replied_at desc, u.thread_id desc
-		limit $4`
+		limit $5`
 const myRepliesDismissedCut = `
 		order by u.dismissed_at desc, u.thread_id desc
-		limit $4`
+		limit $5`
 
 var (
-	myRepliesPageQuery      = myRepliesPage + inboxsql.MyRepliesUnread + myRepliesPageCut + myRepliesPageRows + inboxsql.MyRepliesPageRest
-	myRepliesInboxPageQuery = myRepliesPage + inboxsql.MyRepliesInbox + myRepliesPageCut + myRepliesPageRows + inboxsql.MyRepliesPageRest
+	myRepliesPageQuery      = myRepliesPage + inboxsql.MyRepliesUnread + myRepliesVisible + myRepliesPageCut + myRepliesPageRows + inboxsql.MyRepliesPageRest
+	myRepliesInboxPageQuery = myRepliesPage + inboxsql.MyRepliesInbox + myRepliesVisible + myRepliesPageCut + myRepliesPageRows + inboxsql.MyRepliesPageRest
 	// The Dismissed view's first page and the page that follows a cursor, two statements for the
 	// reason the states are three: a cursor behind a parameter is a filter, not an index
 	// condition.
-	myRepliesDismissedPageQuery = myRepliesPage + inboxsql.MyRepliesDismissed +
+	myRepliesDismissedPageQuery = myRepliesPage + inboxsql.MyRepliesDismissed + myRepliesVisible +
 		myRepliesDismissedCut + myRepliesPageRows + inboxsql.MyRepliesPageRest
-	myRepliesDismissedFromQuery = myRepliesPage + inboxsql.MyRepliesDismissed + myRepliesDismissedCursor +
+	myRepliesDismissedFromQuery = myRepliesPage + inboxsql.MyRepliesDismissed + myRepliesVisible + myRepliesDismissedCursor +
 		myRepliesDismissedCut + myRepliesPageRows + inboxsql.MyRepliesPageRest
 )
 
@@ -166,7 +159,7 @@ var (
 const (
 	myRepliesDismissedForwardCut = `
 		order by u.dismissed_at, u.thread_id
-		limit $4`
+		limit $5`
 	myAgentDismissedForwardCut = `
 		order by d.dismissed_at, d.message_id
 		limit $4
@@ -184,9 +177,9 @@ func dismissedAbove(markColumn, idColumn string, first int) string {
 // myRepliesDismissedForwardQuery is the Reply half's page of the Dismissed view read forward from
 // an after, below before where it is given.
 func myRepliesDismissedForwardQuery(before *myRepliesCursor) string {
-	query, next := myRepliesPage+inboxsql.MyRepliesDismissed, 5
+	query, next := myRepliesPage+inboxsql.MyRepliesDismissed+myRepliesVisible, 6
 	if before != nil {
-		query, next = query+myRepliesDismissedCursor, 7
+		query, next = query+myRepliesDismissedCursor, 8
 	}
 	return query + dismissedAbove("u.dismissed_at", "u.thread_id", next) + myRepliesDismissedForwardCut +
 		myRepliesPageRows + inboxsql.MyRepliesPageRest
@@ -426,7 +419,7 @@ func (s *server) listMyReplies(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	response, err := s.readMyReplies(r.Context(), caller, myRepliesRead{
+	response, err := s.readMyReplies(r, caller, myRepliesRead{
 		reply: wantReply, agent: wantAgent, state: state,
 		limit: limit, offset: offset, from: from, issue: issue, artifact: artifact, trees: wantsDisplayTrees(r),
 	})
@@ -516,7 +509,8 @@ type myRepliesRead struct {
 // error of its own to report. One block over a per-kind callback would hide four differences
 // behind one parameter list to save six lines. The unpaged total is the one line the two would
 // have shared, and it is taken once, after both.
-func (s *server) readMyReplies(ctx context.Context, caller model.Actor, read myRepliesRead) (displaymodel.MyRepliesResponse, error) {
+func (s *server) readMyReplies(r *http.Request, caller model.Actor, read myRepliesRead) (displaymodel.MyRepliesResponse, error) {
+	ctx := r.Context()
 	limit, offset, from, after, state := read.limit, read.offset, read.from, read.after, read.state
 	// A Dismissed read with an after reads forward, oldest dismissal first; every other read
 	// answers the state's own order, newest first.
@@ -526,6 +520,14 @@ func (s *server) readMyReplies(ctx context.Context, caller model.Actor, read myR
 	}
 	// An Agent row has no issue and no document, so a read narrowed to one owner holds none.
 	wantReply, wantAgent := read.reply, read.agent && read.issue == "" && read.artifact == nil
+	var credential model.Actor
+	if wantReply {
+		var err error
+		credential, _, err = s.optionalActor(r.WithContext(accesslog.Detached(ctx)))
+		if err != nil {
+			return displaymodel.MyRepliesResponse{}, err
+		}
+	}
 
 	login := model.CanonicalLogin(caller.ID)
 	response := displaymodel.MyRepliesResponse{Rows: []displaymodel.MyReplyRow{}, Offset: offset}
@@ -563,19 +565,24 @@ func (s *server) readMyReplies(ctx context.Context, caller model.Actor, read myR
 	// /api/v2/me/threads answers as null (listMyThreadsV2).
 	counted := limit != nil && state != myRepliesStateDismissed
 	if wantReply {
+		// Resolve access in the read snapshot so that the page and the total use the same grants.
+		viewer, err := access.Resolve(ctx, tx, credential)
+		if err != nil {
+			return displaymodel.MyRepliesResponse{}, err
+		}
 		countQuery, pageQuery := myRepliesQueries(state, from)
 		if forward {
 			pageQuery = myRepliesDismissedForwardQuery(from)
 		}
-		countArgs := []any{login, read.issue, read.artifact}
+		args := []any{login, read.issue, read.artifact, access.VisibilityArgument(viewer)}
 		if counted {
 			var total int
-			if err := tx.QueryRow(ctx, countQuery, countArgs...).Scan(&total); err != nil {
+			if err := tx.QueryRow(ctx, countQuery, args...).Scan(&total); err != nil {
 				return displaymodel.MyRepliesResponse{}, fmt.Errorf("count my replies: %w", err)
 			}
 			response.Total += total
 		}
-		replyRows, err := s.readMyReplyRows(ctx, tx, pageQuery, withAfter(myRepliesPageArgs(countArgs, reach, from), after))
+		replyRows, err := s.readMyReplyRows(ctx, tx, pageQuery, withAfter(myRepliesPageArgs(args, reach, from), after))
 		if err != nil {
 			return displaymodel.MyRepliesResponse{}, err
 		}
@@ -860,8 +867,8 @@ func scanMyReplyRow(scanned pgx.Row, origins text.Origins) (displaymodel.MyReply
 // answerReplyRows sets the reply of each row of read that answered names, a row whose newest write
 // by somebody else is its ask's answer, from that answer as the ask's node holds it
 // (asks.ReadAnswer), as every read of an answer reads it (R3): kind answer, the answerer as its
-// author, and the answer's options and then its text, joined by " - ", as its first line, cut as
-// the page cuts every other first line (refs.FirstLine), so no reference is cut in half. A row
+// author, and the answer's one line (model.AskAnswer.Line) as its first line, cut as the page
+// cuts every other first line (refs.FirstLine), so no reference is cut in half. A row
 // whose ask holds no answer as its node holds it keeps the reply the page's statement read for it,
 // a reply with no author and no line. It is a statement of its own, over the asks of those rows
 // alone, rather than a lateral of the page's: the node's facts are read through one text
@@ -914,14 +921,7 @@ func answerReply(reply *model.MyReplyReply, ask model.Ask, origins text.Origins)
 	}
 	reply.Kind = "answer"
 	reply.Author = model.Actor{Kind: "user", ID: ask.Answer.User}
-	var line []string
-	if selected := strings.Join(ask.Answer.Selected, ", "); selected != "" {
-		line = append(line, selected)
-	}
-	if ask.Answer.Text != nil && *ask.Answer.Text != "" {
-		line = append(line, *ask.Answer.Text)
-	}
-	reply.FirstLine, _ = refs.FirstLine(strings.Join(line, " - "), origins)
+	reply.FirstLine, _ = refs.FirstLine(ask.Answer.Line(), origins)
 }
 
 // threadReadInput is the body of PUT /api/v1/me/threads/{id}/read.
@@ -1002,7 +1002,9 @@ func (s *server) putThreadRead(w http.ResponseWriter, r *http.Request) {
 // caller's own RFC3339 text, already checked, and answers, where it moved, the event that
 // announces it, for its caller to append: the work of PUT /api/v1/me/threads/{id}/read and of a
 // thread mark's write under /api/v2. A thread the caller has no row for writes nothing, and
-// neither does a mark already at or past readThrough.
+// neither does a mark already at or past readThrough, nor an ask's thread whose project the
+// request's caller does not read (hidesID), which is answered as a thread the caller has no row
+// for, reading nothing.
 //
 // The two lock orders differ. PUT /api/v1/me/threads/{id}/read takes the thread's owner here and
 // then, only once the mark moves, its project. Under /api/v2 the write of every mark has taken the
@@ -1010,6 +1012,9 @@ func (s *server) putThreadRead(w http.ResponseWriter, r *http.Request) {
 // (writeMarksIn's steps 2 and 4), and calls this only for a thread it took (markHeld), so both
 // locks below are taken again and wait on nothing.
 func (s *server) moveThreadReadIn(ctx context.Context, tx pgx.Tx, actor model.Actor, threadID, readThrough string) (*model.Event, error) {
+	if hidesID(ctx, threadID) {
+		return nil, nil
+	}
 	login := model.CanonicalLogin(actor.ID)
 	// On PUT /api/v1/me/threads/{id}/read the read phase holds no transaction id; under /api/v2
 	// the row locks of writeMarksIn's step 2 already gave it one. The caller's row is read first

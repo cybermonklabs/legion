@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -28,9 +29,10 @@ type statement struct {
 	counting, atCut bool
 }
 
-// half names which of the read's two statements a build writes (Read runs them side by side over
-// one snapshot): the asks that wait, with their counts and every record their items draw, or the
-// reader's threads and agent conversations, with theirs. A read at a cut writes the ask half alone.
+// half names one of the read's two statements: the asks that wait, or the reader's threads and
+// agent conversations, each with its counts and every record its items draw. A list shares one
+// snapshot between the halves; a counts-only read gives each statement its own snapshot. A read
+// at a cut writes the ask half alone.
 type half int
 
 const (
@@ -91,6 +93,9 @@ var templates sync.Map
 // first time a request of that shape is read, bound to r. A read at a cut is built each time, since
 // its text names the cut (asof.AskEventsAtCut).
 func statementOf(ctx context.Context, r Request, which half) (statement, error) {
+	if len(r.Credential) == 0 {
+		return statement{}, fmt.Errorf("read the inbox: authenticated credential is required")
+	}
 	if _, atCut := asof.CutFrom(ctx); atCut {
 		built, err := build(ctx, r, which)
 		if err != nil {
@@ -183,10 +188,7 @@ func (b *binder) lazy(value argument) func() string {
 // shape (shapeOf): each choice of text it makes reads a field of the shape, and each value of r it
 // sends is an argument taken from the request it is bound to.
 //
-// Its first three arguments are what the agent and thread fragments name as $1 to $3
-// (unreadDirectRepliesArgs): the reader's canonical login, the raw id of the actor and the
-// session an agent read narrows to, none here. Every fragment is bound to the statement's own
-// placeholders (bindFragment).
+// Every fragment is bound to the statement's own placeholders (bindFragment).
 //
 // The half's entries are read first, without what they draw: each open ask the Inbox lists that
 // the request keeps, or each of the reader's thread rows in the request's state and each of their
@@ -198,7 +200,7 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 	var b binder
 	login := b.bind(func(r Request) any { return r.Reader })
 	rawID := b.lazy(func(r Request) any { return r.Who.ID })
-	viewer := b.lazy(func(r Request) any { return r.Viewer })
+	credential := b.bind(func(r Request) any { return r.Credential })
 	_, atCut := asof.CutFrom(ctx)
 	sh := shapeOf(r, which)
 	st := template{counting: sh.counting, atCut: atCut}
@@ -230,7 +232,12 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 		snoozeColumn, snoozeJoin = `sn.snoozed_until`, `
 		left join user_ask_snooze sn on sn.ask_id = a.id and sn.login = `+login
 	}
-	var ctes, entries, needing, asksWaiting, threadsUnread string
+	// Read access once per statement, in the same snapshot as the rows it admits.
+	// At a cut the resolver still reads the present ACL tables, not the historical row shadows.
+	ctes := `
+	request_visibility as materialized (select ` + access.ResolveArgumentSQL(credential) + ` as arg)`
+	const viewer = `(select arg from request_visibility)`
+	var entries, needing, asksWaiting, threadsUnread string
 	if asks && st.counting && !atCut {
 		// A statement that counts reads the asks waiting on the reader and nothing of the others':
 		// the open asks on open issues, of the projects the viewer sees, as the list keeps them,
@@ -238,9 +245,9 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 		//
 		// It reads them in two steps, the cheap tests first. `mine` keeps the asks whose own row
 		// is open (AskRowOpenOf, the asks_open index) on an open issue (InboxIssueOpen), of a
-		// project the viewer sees (ProjectVisible, with the document's project looked up rather
-		// than joined), whose person is the reader (AskedOfPersonLookup: the person through the
-		// issue, and the project only for an ask whose recipient and issue name nobody). Only
+		// project or conversation the viewer sees (InboxAskVisibleByLookup), whose person is the
+		// reader (AskedOfPersonLookup: the person through the issue, and the project only for an
+		// ask whose recipient and issue name nobody). Only
 		// then does `waiting_asks` test those rows' node state (AskOpenOf, unchanged), which costs
 		// a probe of graph_tuples per ask: run on every open ask, those probes were most of this
 		// statement's time at scale 1, for the one ask in seven that is the reader's. The CTE is
@@ -251,7 +258,7 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 		// rows, and it keeps PostgreSQL from pulling the subquery up into a hash over every issue,
 		// which it chose for the 1,080 open asks (EXPLAIN, store key landi1152a-var3-20261219T151157Z;
 		// the probe's plan, landi1152a-var5-20261219T154122Z).
-		ctes = `
+		ctes += `,
 	mine as materialized (
 		select a.*
 		from asks a
@@ -261,7 +268,7 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 		) i on true
 		where ` + inboxsql.AskRowOpenOf("a") + `
 		  and ` + inboxsql.InboxIssueOpen + `
-		  and ` + inboxsql.ProjectVisible("coalesce(i.project_key, (select ar.project_key from artifacts ar where ar.id = a.artifact_id))", viewer()) + `
+		  and ` + inboxsql.InboxAskVisibleByLookup(viewer) + `
 		  and ` + inboxsql.AskedOfPersonLookup + ` = ` + login + `
 	),
 	waiting_asks as materialized (
@@ -274,7 +281,7 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 		needing = `select w.type from waiting_asks w`
 		asksWaiting, threadsUnread = `(select count(*) from waiting_asks)`, `0`
 	} else if asks {
-		listed := inboxsql.InboxListedAsks(`''`, viewer())
+		listed := inboxsql.InboxListedAsks(`''`, viewer)
 		// open_asks is every open ask the Inbox lists, with whom it waits on, whose turn it is and
 		// the reader's snooze, read once for the entries and for the counts, which are the reader's
 		// whole Inbox whatever the request narrows. Where the entries are the reader's own asks too
@@ -284,7 +291,7 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 			mine = `
 		  and ` + inboxsql.AskedOfPersonExpression + ` = ` + login
 		}
-		ctes = `
+		ctes += `,
 	open_asks as materialized (
 		select a.id, a.issue_key, a.artifact_id,
 		       ` + askType + ` as type, coalesce(lr.created_at, a.created_at) as at,
@@ -313,11 +320,11 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 		needing = `select w.type from waiting_asks w`
 		asksWaiting, threadsUnread = `(select count(*) from waiting_asks)`, `0`
 	} else {
-		ctes = `
+		ctes += `,
 	unread_threads as materialized (
 		select coalesce((select ` + askType + ` from asks a where u.kind = 'ask' and a.id = u.thread_id), 'thread') as type
 		` + bindFragment(inboxsql.MyRepliesUnread, login, `''`, `null`) + `
-		  and ` + inboxsql.ThreadVisible(viewer()) + `
+		  and ` + inboxsql.ThreadVisible("u.project_key", viewer) + `
 	),
 	unread_agents as materialized (
 		` + bindFragment(inboxsql.MyAgentUnreadRoots, login, rawID(), `null`) + `
@@ -333,7 +340,7 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 	thread_rows as materialized (
 		select u.thread_id, u.kind, u.replied_at
 		` + bindFragment(threadRows, login, issue(), artifactParam()) + `
-		  and ` + inboxsql.ThreadVisible(viewer()) + `
+		  and ` + inboxsql.ThreadVisible("u.project_key", viewer) + `
 	),
 	thread_entries as (
 		select 'thread'::text as kind, t.thread_id::text as id,

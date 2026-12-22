@@ -87,14 +87,39 @@ func seedInbox(t *testing.T) seeded {
 	return s
 }
 
-// request is a read of reader's Inbox by an open viewer that sees every project, so the tests of
-// this file read every row the seed wrote; TestReadKeepsTheViewersProjects reads as a viewer that
-// does not.
-func request(reader, waitingOn, state string) inbox.Request {
+func request(t *testing.T, reader, waitingOn, state string) inbox.Request {
+	t.Helper()
 	return inbox.Request{
 		Reader: reader, Who: model.Actor{Kind: "user", ID: reader}, State: state, WaitingOn: waitingOn,
-		Viewer: access.VisibilityArgument(model.Viewer{Open: true, All: true}), RewriteBound: time.Minute,
+		Credential: credentialFor(t, model.BrowserActor(reader)), RewriteBound: time.Minute,
 	}
+}
+
+func credentialFor(t *testing.T, actor model.Actor) []byte {
+	t.Helper()
+	credential, err := access.CredentialArgument(actor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return credential
+}
+
+func aliceCredential(t *testing.T, projects ...string) []byte {
+	t.Helper()
+	owner := alice
+	return credentialFor(t, model.Actor{
+		Kind: "session", ID: "session-alice", Owner: &owner,
+		Credential: &model.Credential{Session: "session-alice", Scopes: []string{model.ScopePerson}, Projects: projects},
+	})
+}
+
+// Alice is listed on SECRET but does not own it. Her browser can see it; a token that lists only
+// CORE cannot.
+func makeSecretPrivate(t *testing.T, db *store.Store) {
+	t.Helper()
+	exec(t, db, `update projects set visibility = 'private', owner = $1 where key = 'SECRET'`, bob)
+	exec(t, db, `insert into project_access (project_key, principal_kind, principal, added_by)
+		values ('SECRET', 'person', $1, '{"kind":"user","id":"bob@example.com"}')`, alice)
 }
 
 // TestReadKeepsTheViewersProjects: a viewer that does not see project SECRET gets none of its
@@ -109,6 +134,10 @@ func TestReadKeepsTheViewersProjects(t *testing.T) {
 	secretAsk := idOf(created(t, send(t, s.handler, http.MethodPost, "/api/v1/issues/"+secretKey+"/asks", map[string]any{
 		"question": "Hidden?", "asked_of": bob, "actor": sessionActor,
 	}, "")))
+	created(t, send(t, s.handler, http.MethodPost, "/api/v1/issues/"+secretKey+"/asks", map[string]any{
+		"question": "Hidden for you?", "asked_of": alice, "actor": sessionActor,
+	}, ""))
+	makeSecretPrivate(t, s.db)
 	var secretThread string
 	if err := s.db.Pool.QueryRow(t.Context(), `
 		insert into user_threads (login, thread_id, kind, project_key, issue_key, replied_at, read_through)
@@ -119,15 +148,15 @@ func TestReadKeepsTheViewersProjects(t *testing.T) {
 	holdsAsk := func(page inbox.Page, id string) bool {
 		return slices.ContainsFunc(page.Asks, func(row inbox.AskRow) bool { return row.ID == id })
 	}
-	coreOnly := access.VisibilityArgument(model.Viewer{Open: true, Sees: []string{"CORE"}})
+	coreOnly, browser := aliceCredential(t, "CORE"), credentialFor(t, model.BrowserActor(alice))
 	for _, waitingOn := range []string{inbox.WaitingOnAnyone, bob} {
 		for _, test := range []struct {
-			name   string
-			viewer []byte
-			sees   bool
-		}{{"a viewer that sees only CORE", coreOnly, false}, {"a viewer that sees every project", request(alice, "", "").Viewer, true}} {
-			r := request(alice, waitingOn, inbox.StateInbox)
-			r.Viewer = test.viewer
+			name       string
+			credential []byte
+			sees       bool
+		}{{"a token that lists only CORE", coreOnly, false}, {"Alice's browser", browser, true}} {
+			r := request(t, alice, waitingOn, inbox.StateInbox)
+			r.Credential = test.credential
 			page := read(t, s.db.Pool, r)
 			if holdsAsk(page, secretAsk) != test.sees || holdsThread(page, secretThread) != test.sees {
 				t.Fatalf("%s, waiting on %s: SECRET's ask held %t, its thread held %t; want %t", test.name, waitingOn,
@@ -142,17 +171,14 @@ func TestReadKeepsTheViewersProjects(t *testing.T) {
 	// An ask of SECRET that waits on the reader is in no count of a viewer that does not see
 	// SECRET, and in both shapes' counts of one that does: the counts alone and the list's counts
 	// are one number for each viewer (R23).
-	created(t, send(t, s.handler, http.MethodPost, "/api/v1/issues/"+secretKey+"/asks", map[string]any{
-		"question": "Hidden for you?", "asked_of": alice, "actor": sessionActor,
-	}, ""))
 	for _, test := range []struct {
 		name        string
-		viewer      []byte
+		credential  []byte
 		asksWaiting int
-	}{{"a viewer that sees only CORE", coreOnly, 2}, {"a viewer that sees every project", request(alice, "", "").Viewer, 3}} {
+	}{{"a token that lists only CORE", coreOnly, 2}, {"Alice's browser", browser, 3}} {
 		for _, countsOnly := range []bool{false, true} {
-			r := request(alice, inbox.WaitingOnMe, inbox.StateInbox)
-			r.Viewer, r.CountsOnly = test.viewer, countsOnly
+			r := request(t, alice, inbox.WaitingOnMe, inbox.StateInbox)
+			r.Credential, r.CountsOnly = test.credential, countsOnly
 			if counts := read(t, s.db.Pool, r).Counts; counts.AsksWaiting != test.asksWaiting {
 				t.Fatalf("%s, counts only %t: %d asks waiting, want %d (%+v)", test.name, countsOnly, counts.AsksWaiting, test.asksWaiting, counts)
 			}
@@ -174,25 +200,26 @@ func TestTheCountsAreTheListsCounts(t *testing.T) {
 	created(t, send(t, s.handler, http.MethodPost, "/api/v1/issues/"+secretKey+"/asks", map[string]any{
 		"question": "Hidden for you?", "asked_of": alice, "actor": sessionActor,
 	}, ""))
+	makeSecretPrivate(t, s.db)
 	exec(t, s.db, `
 		insert into user_threads (login, thread_id, kind, project_key, issue_key, replied_at, read_through)
 		values ($1, gen_random_uuid(), 'comment', 'SECRET', $2, now(), now() - interval '1 day')`, alice, secretKey)
 	for _, viewer := range []struct {
-		name   string
-		viewer []byte
-		want   inbox.Counts
+		name       string
+		credential []byte
+		want       inbox.Counts
 	}{
 		// Two asks of CORE wait on alice; her unread CORE thread and her agent conversation are
 		// unread. SECRET adds one ask and one thread for a viewer that sees it.
-		{"a viewer that sees only CORE", access.VisibilityArgument(model.Viewer{Open: true, Sees: []string{"CORE"}}),
+		{"a token that lists only CORE", aliceCredential(t, "CORE"),
 			inbox.Counts{AsksWaiting: 2, ThreadsUnread: 2, NeedsYou: 4, ByType: map[string]int{"question": 2, "thread": 2}}},
-		{"a viewer that sees every project", request(alice, "", "").Viewer,
+		{"Alice's browser", credentialFor(t, model.BrowserActor(alice)),
 			inbox.Counts{AsksWaiting: 3, ThreadsUnread: 3, NeedsYou: 6, ByType: map[string]int{"question": 3, "thread": 3}}},
 	} {
 		for _, state := range []string{inbox.StateInbox, inbox.StateUnread} {
 			for _, waitingOn := range []string{inbox.WaitingOnMe, inbox.WaitingOnAnyone} {
-				r := request(alice, waitingOn, state)
-				r.Viewer = viewer.viewer
+				r := request(t, alice, waitingOn, state)
+				r.Credential = viewer.credential
 				list := read(t, s.db.Pool, r).Counts
 				r.CountsOnly = true
 				counts := read(t, s.db.Pool, r).Counts
@@ -284,7 +311,7 @@ func TestReadIsTwoStatementsOverOneSnapshot(t *testing.T) {
 		ctx  context.Context
 		pool *store.Pool
 	}{{inbox.WithImportFirst(t.Context()), shared}, {t.Context(), single}} {
-		if _, err := inbox.Read(warm.ctx, warm.pool, request(alice, inbox.WaitingOnMe, inbox.StateInbox)); err != nil {
+		if _, err := inbox.Read(warm.ctx, warm.pool, request(t, alice, inbox.WaitingOnMe, inbox.StateInbox)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -301,7 +328,7 @@ func TestReadIsTwoStatementsOverOneSnapshot(t *testing.T) {
 		{"counts", shared, t.Context(), true, 0, 0, 0, 2},
 	} {
 		for _, trees := range []bool{false, true} {
-			r := request(alice, inbox.WaitingOnMe, inbox.StateInbox)
+			r := request(t, alice, inbox.WaitingOnMe, inbox.StateInbox)
 			r.CountsOnly, r.Trees = want.countsOnly, trees
 			before := recorded.count()
 			page, err := inbox.Read(want.ctx, want.pool, r)
@@ -343,8 +370,8 @@ func TestReadOnOneConnectionAnswersTheSharedPoolsPage(t *testing.T) {
 	s := seedInbox(t)
 	single := storetest.SingleConnection(t, s.db).Pool
 	for _, r := range []inbox.Request{
-		request(alice, inbox.WaitingOnMe, inbox.StateInbox),
-		request(alice, inbox.WaitingOnAnyone, inbox.StateUnread),
+		request(t, alice, inbox.WaitingOnMe, inbox.StateInbox),
+		request(t, alice, inbox.WaitingOnAnyone, inbox.StateUnread),
 	} {
 		want, got := read(t, s.db.Pool, r), read(t, single, r)
 		if !reflect.DeepEqual(entryKeys(got), entryKeys(want)) || !reflect.DeepEqual(got.Counts, want.Counts) || got.Total != want.Total {
@@ -378,10 +405,10 @@ func TestReadRowsAreTheReadersOwn(t *testing.T) {
 		r                     inbox.Request
 		asks, threads, agents int
 	}{
-		{"waiting on me", request(alice, inbox.WaitingOnMe, inbox.StateInbox), 2, 2, 1},
-		{"waiting on anyone", request(alice, inbox.WaitingOnAnyone, inbox.StateInbox), 3, 2, 1},
-		{"waiting on bob", request(alice, bob, inbox.StateInbox), 1, 2, 1},
-		{"unread", request(alice, inbox.WaitingOnMe, inbox.StateUnread), 2, 1, 1},
+		{"waiting on me", request(t, alice, inbox.WaitingOnMe, inbox.StateInbox), 2, 2, 1},
+		{"waiting on anyone", request(t, alice, inbox.WaitingOnAnyone, inbox.StateInbox), 3, 2, 1},
+		{"waiting on bob", request(t, alice, bob, inbox.StateInbox), 1, 2, 1},
+		{"unread", request(t, alice, inbox.WaitingOnMe, inbox.StateUnread), 2, 1, 1},
 	} {
 		page := read(t, s.db.Pool, test.r)
 		if len(page.Asks) != test.asks || len(page.Threads) != test.threads || len(page.Agents) != test.agents {
@@ -410,7 +437,7 @@ func TestReadRowsAreTheReadersOwn(t *testing.T) {
 			t.Fatalf("%s: agent row %+v, want the conversation %s with its row", test.name, page.Agents[0], s.agentRoot)
 		}
 	}
-	if page := read(t, s.db.Pool, request(alice, bob, inbox.StateInbox)); page.Asks[0].ID != s.others[0] {
+	if page := read(t, s.db.Pool, request(t, alice, bob, inbox.StateInbox)); page.Asks[0].ID != s.others[0] {
 		t.Fatalf("waiting on bob answered ask %s, want %s", page.Asks[0].ID, s.others[0])
 	}
 }
@@ -420,7 +447,7 @@ func TestReadCounts(t *testing.T) {
 	s := seedInbox(t)
 	for _, waitingOn := range []string{inbox.WaitingOnMe, inbox.WaitingOnAnyone, bob} {
 		for _, countsOnly := range []bool{false, true} {
-			r := request(alice, waitingOn, inbox.StateInbox)
+			r := request(t, alice, waitingOn, inbox.StateInbox)
 			r.CountsOnly = countsOnly
 			counts := read(t, s.db.Pool, r).Counts
 			if counts.AsksWaiting != 2 || counts.ThreadsUnread != 2 || counts.NeedsYou != 4 {
@@ -429,7 +456,7 @@ func TestReadCounts(t *testing.T) {
 		}
 	}
 	exec(t, s.db, `insert into user_ask_snooze (ask_id, login, snoozed_until) values ($1::uuid, $2, now() + interval '1 day')`, s.mine[0], alice)
-	if counts := read(t, s.db.Pool, request(alice, inbox.WaitingOnMe, inbox.StateInbox)).Counts; counts.AsksWaiting != 1 || counts.NeedsYou != 3 {
+	if counts := read(t, s.db.Pool, request(t, alice, inbox.WaitingOnMe, inbox.StateInbox)).Counts; counts.AsksWaiting != 1 || counts.NeedsYou != 3 {
 		t.Fatalf("counts %+v after a snooze past now, want 1 ask waiting and 3 in all", counts)
 	}
 }
@@ -439,7 +466,7 @@ func TestReadCounts(t *testing.T) {
 func TestCountReadJoinsNoEntryColumns(t *testing.T) {
 	t.Parallel()
 	s := seedInbox(t)
-	r := request(alice, inbox.WaitingOnMe, inbox.StateInbox)
+	r := request(t, alice, inbox.WaitingOnMe, inbox.StateInbox)
 	r.CountsOnly, r.Trees = true, true
 	for _, threads := range []bool{false, true} {
 		statement, args, err := inbox.StatementForTest(t.Context(), r, threads)
@@ -482,7 +509,7 @@ func TestReadClosedIssueAsk(t *testing.T) {
 	created(t, send(t, s.handler, http.MethodPost, "/api/v1/issues/"+closing+"/comments", map[string]any{"body": "Thinking.", "ask_id": ask}, alice))
 	created(t, send(t, s.handler, http.MethodPost, "/api/v1/issues/"+closing+"/comments", map[string]any{"body": "Any news?", "ask_id": ask}, bob))
 	exec(t, s.db, `update issues set closed_at = now() where key = $1`, closing)
-	page := read(t, s.db.Pool, request(alice, inbox.WaitingOnMe, inbox.StateInbox))
+	page := read(t, s.db.Pool, request(t, alice, inbox.WaitingOnMe, inbox.StateInbox))
 	if len(page.Asks) != 2 || page.Counts.AsksWaiting != 2 {
 		t.Fatalf("an open ask on a closed issue: %d ask rows, %d waiting; want 2 and 2", len(page.Asks), page.Counts.AsksWaiting)
 	}
@@ -502,7 +529,7 @@ func TestReadKeepsAnsweredOutAndRepliedIn(t *testing.T) {
 	}
 	created(t, send(t, s.handler, http.MethodPost, "/api/v1/issues/"+s.issue+"/comments", map[string]any{"body": "Bob knows.", "ask_id": s.others[0]}, alice))
 	created(t, send(t, s.handler, http.MethodPost, "/api/v1/issues/"+s.issue+"/comments", map[string]any{"body": "I do.", "ask_id": s.others[0]}, bob))
-	page := read(t, s.db.Pool, request(alice, inbox.WaitingOnMe, inbox.StateInbox))
+	page := read(t, s.db.Pool, request(t, alice, inbox.WaitingOnMe, inbox.StateInbox))
 	if len(page.Asks) != 1 || page.Asks[0].ID != s.mine[1] || page.Counts.AsksWaiting != 1 {
 		t.Fatalf("after an answer: asks %+v, %d waiting; want %s alone", page.Asks, page.Counts.AsksWaiting, s.mine[1])
 	}
@@ -522,11 +549,11 @@ func TestReadFollowsAHandOn(t *testing.T) {
 	if response := send(t, s.handler, http.MethodPut, "/api/v1/asks/"+s.mine[0]+"/asked-of", map[string]any{"asked_of": bob}, alice); response.Code != http.StatusOK {
 		t.Fatalf("hand on: status=%d body=%s", response.Code, response.Body.String())
 	}
-	mine := read(t, s.db.Pool, request(alice, inbox.WaitingOnMe, inbox.StateInbox))
+	mine := read(t, s.db.Pool, request(t, alice, inbox.WaitingOnMe, inbox.StateInbox))
 	if len(mine.Asks) != 1 || mine.Asks[0].ID != s.mine[1] || mine.Counts.AsksWaiting != 1 {
 		t.Fatalf("the reader's asks after a hand-on: %+v, %d waiting; want %s alone", mine.Asks, mine.Counts.AsksWaiting, s.mine[1])
 	}
-	bobs := read(t, s.db.Pool, request(bob, inbox.WaitingOnMe, inbox.StateInbox))
+	bobs := read(t, s.db.Pool, request(t, bob, inbox.WaitingOnMe, inbox.StateInbox))
 	if len(bobs.Asks) != 2 || bobs.Counts.AsksWaiting != 2 {
 		t.Fatalf("bob's asks after a hand-on: %+v, %d waiting; want 2", bobs.Asks, bobs.Counts.AsksWaiting)
 	}
@@ -557,7 +584,7 @@ func TestReadPriorityRank(t *testing.T) {
 		}
 	}
 	want[s.mine[0]], want[s.mine[1]] = "", ""
-	page := read(t, s.db.Pool, request(alice, inbox.WaitingOnMe, inbox.StateInbox))
+	page := read(t, s.db.Pool, request(t, alice, inbox.WaitingOnMe, inbox.StateInbox))
 	if len(page.Asks) != len(want) {
 		t.Fatalf("%d ask rows, want %d", len(page.Asks), len(want))
 	}
@@ -590,7 +617,7 @@ func TestReadApprovalGate(t *testing.T) {
 	if requested.Code != http.StatusCreated {
 		t.Fatalf("request approval: status=%d body=%s", requested.Code, requested.Body.String())
 	}
-	page := read(t, s.db.Pool, request(alice, inbox.WaitingOnMe, inbox.StateInbox))
+	page := read(t, s.db.Pool, request(t, alice, inbox.WaitingOnMe, inbox.StateInbox))
 	approval := ""
 	for _, entry := range page.Entries {
 		if entry.Kind == inbox.KindAsk && entry.Type == inbox.TypeApproval {
@@ -633,7 +660,9 @@ func TestReadAtACut(t *testing.T) {
 		"question": "After the cut?", "asked_of": alice, "actor": sessionActor,
 	}, "")))
 	ctx := asof.WithCut(t.Context(), asof.CutAt(at))
-	page, err := inbox.Read(ctx, s.db.Pool, request(alice, inbox.WaitingOnMe, inbox.StateInbox))
+	r := request(t, alice, inbox.WaitingOnMe, inbox.StateInbox)
+	r.Credential = aliceCredential(t)
+	page, err := inbox.Read(ctx, s.db.Pool, r)
 	if err != nil {
 		t.Fatalf("read at the cut: %v", err)
 	}
@@ -650,9 +679,31 @@ func TestReadAtACut(t *testing.T) {
 	if strings.Join(page.Absent, ",") != strings.Join(inbox.AbsentAtACut, ",") || !page.AsOf.Equal(asof.CutAt(at).Time()) {
 		t.Fatalf("at the cut: absent %v as of %s; want %v as of the cut", page.Absent, page.AsOf, inbox.AbsentAtACut)
 	}
-	present := read(t, s.db.Pool, request(alice, inbox.WaitingOnMe, inbox.StateInbox))
+	present := read(t, s.db.Pool, r)
 	if len(present.Asks) != 2 || present.Absent != nil {
 		t.Fatalf("at the present: %d asks, absent %v; want 2 and none", len(present.Asks), present.Absent)
+	}
+	countRequest := r
+	countRequest.CountsOnly = true
+	counted, err := inbox.Read(ctx, s.db.Pool, countRequest)
+	if err != nil {
+		t.Fatalf("count at the cut: %v", err)
+	}
+	if len(counted.Asks) != 0 || counted.Counts.AsksWaiting != 2 {
+		t.Fatalf("count at the cut: %d ask rows, %d waiting; want 0 rows and 2 waiting", len(counted.Asks), counted.Counts.AsksWaiting)
+	}
+	// Reuse the same credential and cut. Old ask rows are still there, but the project is
+	// private now and the token does not list it.
+	exec(t, s.db, `update projects set visibility = 'private', owner = $1 where key = 'CORE'`, alice)
+	for _, countsOnly := range []bool{false, true} {
+		r.CountsOnly = countsOnly
+		hidden, err := inbox.Read(ctx, s.db.Pool, r)
+		if err != nil {
+			t.Fatalf("read at the cut after CORE became private: %v", err)
+		}
+		if len(hidden.Asks) != 0 || hidden.Counts.AsksWaiting != 0 {
+			t.Fatalf("counts only %t: historical read returned %d asks and counted %d now-private asks", countsOnly, len(hidden.Asks), hidden.Counts.AsksWaiting)
+		}
 	}
 }
 

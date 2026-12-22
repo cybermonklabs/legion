@@ -82,13 +82,18 @@ func (reader readerPlan) holdsComment(index int) bool {
 
 // planInboxReader adds the reader's asks and comment threads at the end of the plan, after every
 // base row and after the mention targets, so the base corpus at a scale is the same with and
-// without the flag. Each ask and thread is on an open issue, or a decision on a document of no
-// closed issue, so the Inbox lists it; a decision takes a paragraph of a brief or note that no base
-// block ask takes (asks_block_id_unique), and an approval request an issue whose spec it names.
+// without the flag. The heavy reader has no private-project grant, so use public projects only.
+// Each issue is open; decisions use free paragraphs of briefs and notes (asks_block_id_unique),
+// and approval requests name their issue's spec.
 func (p *seedPlan) planInboxReader(login string) error {
+	private := p.expertPressPrivateProjects()
+	isPrivate := func(project int) bool {
+		key := p.projects[project].Key
+		return key == private[0].Key || key == private[1].Key
+	}
 	var open, specced []int
 	for index, issue := range p.issues {
-		if issue.closed() {
+		if issue.closed() || isPrivate(issue.Project) {
 			continue
 		}
 		open = append(open, index)
@@ -97,7 +102,7 @@ func (p *seedPlan) planInboxReader(login string) error {
 		}
 	}
 	if len(open) == 0 || len(specced) == 0 {
-		return fmt.Errorf("--inbox-reader needs an open issue with a spec, and this scale plans %d open issues, %d with a spec", len(open), len(specced))
+		return fmt.Errorf("--inbox-reader needs an open public issue with a spec, and this scale plans %d open public issues, %d with a spec", len(open), len(specced))
 	}
 	taken := map[[2]string]bool{}
 	for _, ask := range p.asks {
@@ -107,6 +112,9 @@ func (p *seedPlan) planInboxReader(login string) error {
 	}
 	var blocks [][2]int
 	for document := len(p.issues); document < len(p.documents) && len(blocks) < inboxReaderAsksOfEachType; document++ {
+		if isPrivate(p.documents[document].Project) {
+			continue
+		}
 		if owner := p.documents[document].Issue; owner >= 0 && p.issues[owner].closed() {
 			continue
 		}
@@ -117,7 +125,7 @@ func (p *seedPlan) planInboxReader(login string) error {
 		}
 	}
 	if len(blocks) < inboxReaderAsksOfEachType {
-		return fmt.Errorf("--inbox-reader needs %d free paragraphs of briefs and notes for its decisions, and this scale plans %d", inboxReaderAsksOfEachType, len(blocks))
+		return fmt.Errorf("--inbox-reader needs %d free paragraphs of public briefs and notes for its decisions, and this scale plans %d", inboxReaderAsksOfEachType, len(blocks))
 	}
 	total := len(p.asks) + inboxReaderAsks
 	p.reader = readerPlan{login: login, firstAsk: len(p.asks), firstComment: len(p.comments)}

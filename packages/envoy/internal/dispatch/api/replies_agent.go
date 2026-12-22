@@ -28,17 +28,17 @@ import (
 // What the split costs is that a change to the answer's shape (displaymodel.MyReplyRow) touches two
 // files, which is what the route's own comment on the two blocks already says of its two reads.
 
-// myAgentRootIsOneOff asks inboxsql.MyAgentRootFilter of the root a dismissal mark names, read by the message's primary
-// key. Two fences, both load-bearing. The outer `offset 0` stops the planner pulling the test up
-// into a join, which would drive the read from messages_direct_roots - every one-off message the
+// myAgentRootIsDirect applies inboxsql.MyAgentRootFilter to the root a dismissal mark names,
+// read by the message's primary key. The outer `offset 0` stops the planner pulling the test
+// into a join, which would drive the read from messages_direct_roots - every direct message the
 // person ever sent - rather than from the marks the page is cut from. The inner one leaves the
 // lookup with one condition, the id, so it is a primary-key read: given the author test as well,
 // the planner reads messages_direct_roots and filters it by id instead, which walks that index to
 // wherever the root sits - 0.6 ms a root 50,000 marks deep, against 0.02 ms by key.
-var myAgentRootIsOneOff = `
+var myAgentRootIsDirect = `
 		exists (
 			select 1 from (
-				select m.id, m.issue_key, m.in_reply_to, m.target, m.author
+				select m.id, m.issue_key, m.in_reply_to, m.target, m.author, m.body
 				from messages m where m.id = d.message_id
 				offset 0
 			) root
@@ -57,7 +57,7 @@ var (
 		select d.message_id as root_id, d.dismissed_at
 		from user_agent_thread_dismissed d
 		where d.login = $1
-		  and ` + myAgentRootIsOneOff
+		  and ` + myAgentRootIsDirect
 	myAgentDismissedCursor = `
 		  and (d.dismissed_at, d.message_id) < ($5::text::timestamptz, $6::uuid)`
 	// The list's own cut. A write route over the same marks appends a narrowing of its own
@@ -91,11 +91,11 @@ const myAgentCountedColumns = inboxsql.MyAgentRowColumns + `,
 var myAgentCountedRowsSelect = myAgentCountedColumns + inboxsql.MyAgentRootsWithFacts
 
 var (
-	// myAgentRowsQuery reads the one-off roots holding a reply the caller has not read, and
+	// myAgentRowsQuery reads the direct roots holding a reply the caller has not read, and
 	// myAgentCountedRowsQuery the same rows with the state's own total beside each.
 	myAgentRowsQuery        = inboxsql.MyAgentUnreadRoots + inboxsql.MyAgentRowsSelect + myAgentRowsOrder
 	myAgentCountedRowsQuery = inboxsql.MyAgentUnreadRoots + myAgentCountedRowsSelect + myAgentRowsOrder
-	// myAgentInboxRowsQuery reads every undismissed one-off root holding a session reply, read or
+	// myAgentInboxRowsQuery reads every undismissed direct root holding a session reply, read or
 	// not, and myAgentDismissedRowsQuery the dismissed ones, newest dismissal first, from the
 	// cursor in myAgentDismissedFromQuery's case.
 	myAgentInboxRowsQuery        = inboxsql.MyAgentInboxRoots + inboxsql.MyAgentRowsSelect + myAgentRowsOrder

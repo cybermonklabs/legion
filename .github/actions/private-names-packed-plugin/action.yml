@@ -2,8 +2,8 @@ name: Check a packed plugin for private names
 description: >-
   The private-name check of a packed plugin, over the tarball's own bytes. It takes the one
   tarball of the package the package input selects, sjawhar-claude-envoy (the Claude Code plugin,
-  the default), sjawhar-codex-envoy (the Codex CLI plugin), sjawhar-pi-envoy or sjawhar-pi-legion
-  (the Oh My Pi plugins), from the directory the calling job packed it into, or from the artifact
+  the default), sjawhar-codex-envoy (the Codex CLI plugin), or sjawhar-pi-legion (an Oh My Pi
+  plugin), from the directory the calling job packed it into, or from the artifact
   another job uploaded it as, and refuses a source that holds no single such tarball. It lays out
   the Claude tarball's dist/ and legion/, or each other tarball's whole package/ tree, below a
   directory of its own for that package under the runner's temporary directory, and runs
@@ -11,14 +11,10 @@ description: >-
   (PRIVATE_NAME_SCAN_ROOT). The check reports and matches each path from its scan root.
   The vendored NATS client's exception is a path, packages/claude-envoy/dist/envoy-channel.js,
   so Claude and Codex sit at packages/claude-envoy below that root: Codex's dist/envoy-channel.js
-  is the same bundle. Each Pi plugin sits at its own repository path, which the check's two
-  audited upstream exceptions name. In packages/pi-envoy/dist/envoy.js, the NATS client's
-  property passes the host rule once, only while it stands in the 62 bytes the client compiles
-  to. Six files of the compound-engineering package below
-  packages/pi-legion/node_modules/compound-engineering keep their listed matches of the
-  company's capitalized word only while each file's whole bytes are the audited ones. The check's
-  header (rules 2 and 3) says the rest; neither exception depends on the package input, and
-  neither excuses a term of the list.
+  is the same bundle. Pi Legion sits at its own repository path. Six files of the
+  compound-engineering package below packages/pi-legion/node_modules/compound-engineering
+  keep their listed matches of the company's capitalized word only while each file's whole
+  bytes are the audited ones. Neither exception excuses a term of the list.
   Of the Claude tarball it leaves out of that tree, and so out of the scan, the skills/ directory
   of each role's superpowers and compound-engineering plugin (legion/roles/<role>/<package>/skills):
   scripts/build.ts copies those skills from the community packages' pinned releases in
@@ -34,16 +30,15 @@ description: >-
   (.github/scripts/check-release-credentials.sh reads these steps).
   release.yaml's claude_envoy_names calls it with artifact and the list from the release
   Environment. It checks the Claude tarball, then the Codex tarball with package codex-envoy.
-  pi_envoy_names and pi_legion_names call it the same way over their own tarballs, with package
-  pi-envoy and pi-legion. No caller passes directory. Each caller keeps its own needs, conditions,
-  permissions and checkout.
+  pi_legion_names calls it the same way with package pi-legion. No caller passes directory.
+  Each caller keeps its own needs, conditions, permissions and checkout.
 
 inputs:
   package:
     description: >-
       The package whose tarball is checked: claude-envoy, the Claude Code plugin's
       sjawhar-claude-envoy tarball, whose dist/ and legion/ are checked but for the community
-      skills the description names, or codex-envoy, pi-envoy or pi-legion, whose
+      skills the description names, or codex-envoy or pi-legion, whose
       sjawhar-<package> tarball is checked in full.
     required: false
     default: claude-envoy
@@ -101,8 +96,8 @@ runs:
             members=(package/dist package/legion)
             left_out=(--wildcards --exclude='package/legion/roles/*/superpowers/skills'
               --exclude='package/legion/roles/*/compound-engineering/skills') ;;
-          codex-envoy|pi-envoy|pi-legion) members=(package) left_out=() ;;
-          *) echo "::error::give the action package claude-envoy, codex-envoy, pi-envoy or pi-legion: it was given '$PACKAGE'"; exit 1 ;;
+          codex-envoy|pi-legion) members=(package) left_out=() ;;
+          *) echo "::error::give the action package claude-envoy, codex-envoy or pi-legion: it was given '$PACKAGE'"; exit 1 ;;
         esac
         case ${ARTIFACT:+artifact}${DIRECTORY:+directory} in
           artifact) source_dir=$RUNNER_TEMP/private-names-packed-plugin/$PACKAGE/artifact source_name="the $ARTIFACT artifact" ;;
@@ -116,11 +111,8 @@ runs:
         fi
         mkdir -p "$TREE" && tar -xzf "${tarballs[0]}" -C "$TREE" --strip-components=1 "${left_out[@]}" "${members[@]}"
 
-    # Claude and Codex keep the path the vendored client's exception names; each Pi plugin keeps
-    # its own, which the audited upstream exceptions name. With a path argument the check reads
-    # no git repository there, and find lists every file below it, dot directories included. By
-    # the script's path behind $GITHUB_WORKSPACE, the one form check-release-credentials.sh
-    # classes as no dependency code.
+    # The script's path behind $GITHUB_WORKSPACE is the form check-release-credentials.sh
+    # recognizes as running no dependency code.
     - name: Check the packed files name nothing private
       shell: bash
       working-directory: ${{ runner.temp }}/private-names-packed-plugin/${{ inputs.package }}/tree

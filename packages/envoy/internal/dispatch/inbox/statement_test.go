@@ -3,11 +3,66 @@ package inbox
 import (
 	"context"
 	"reflect"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
+
+// Every row statement must derive project visibility once from the request credential, not
+// take permission decisions from another statement's snapshot.
+func TestEachRowStatementResolvesInboxAccess(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		which       half
+		counts, cut bool
+	}{
+		{name: "ask list", which: askHalf},
+		{name: "thread list", which: threadHalf},
+		{name: "ask count", which: askHalf, counts: true},
+		{name: "thread count", which: threadHalf, counts: true},
+		{name: "historical ask list", which: askHalf, cut: true},
+		{name: "historical ask count", which: askHalf, counts: true, cut: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			if tc.cut {
+				ctx = asof.WithCut(ctx, asof.CutAt(time.Unix(1700000000, 0)))
+			}
+			caller := model.BrowserActor("alice@example.com")
+			credential, err := access.CredentialArgument(caller)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := Request{Reader: caller.ID, Who: caller, Credential: credential, CountsOnly: tc.counts}
+			st, err := statementOf(ctx, r, tc.which)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Count(st.text, `request_visibility as materialized (`) != 1 ||
+				strings.Count(st.text, `jsonb_to_record(`) != 1 ||
+				!strings.Contains(st.text, `(select arg from request_visibility)`) ||
+				!strings.Contains(st.text, `from public.projects`) {
+				t.Fatal("row statement must resolve access once against present tables and use the result")
+			}
+			if !slices.ContainsFunc(st.args, func(arg any) bool {
+				raw, ok := arg.([]byte)
+				return ok && slices.Equal(raw, credential)
+			}) {
+				t.Fatal("row statement did not bind the request credential")
+			}
+			// Reject an absent credential even when this request shape has a cached template.
+			r.Credential = nil
+			if _, err := statementOf(ctx, r, tc.which); err == nil {
+				t.Fatal("row statement accepted an absent request credential")
+			}
+		})
+	}
+}
 
 // TestAKeptStatementIsTheStatementBuiltForItsRequest holds statementOf's kept templates to build:
 // over requests that vary every field build reads, the statement statementOf answers each, from
@@ -16,6 +71,18 @@ import (
 func TestAKeptStatementIsTheStatementBuiltForItsRequest(t *testing.T) {
 	ctx := context.Background()
 	const reader, other = "alice@example.com", "bob@example.com"
+	owner := reader
+	credentials := map[string][]byte{}
+	for _, who := range []model.Actor{
+		model.BrowserActor(reader),
+		{Kind: "session", ID: "dispatch-agent", Owner: &owner, Credential: &model.Credential{Projects: []string{"INFRA"}}},
+	} {
+		credential, err := access.CredentialArgument(who)
+		if err != nil {
+			t.Fatal(err)
+		}
+		credentials[who.ID] = credential
+	}
 	owners := []struct{ issue, artifact string }{{}, {"INFRA-1", ""}, {"", "6f0c6f3e-0f6e-4a43-9a0e-9b2e3c1d2a10"}}
 	var requests []Request
 	for _, counting := range []bool{false, true} {
@@ -27,7 +94,8 @@ func TestAKeptStatementIsTheStatementBuiltForItsRequest(t *testing.T) {
 							for _, who := range []string{reader, "dispatch-agent"} {
 								requests = append(requests, Request{
 									Reader: reader, Who: model.Actor{ID: who}, State: state, WaitingOn: waitingOn,
-									Types: types, Issue: owner.issue, Artifact: owner.artifact, CountsOnly: counting,
+									Credential: credentials[who],
+									Types:      types, Issue: owner.issue, Artifact: owner.artifact, CountsOnly: counting,
 									Trees: trees, RewriteBound: time.Duration(len(requests)+1) * time.Second,
 								})
 							}

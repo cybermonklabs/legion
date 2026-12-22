@@ -607,12 +607,7 @@
         ["contracts/src/dispatch-api-v2.ts", "export type * from \"./dispatch-api-v2.generated\";"]
       ],
       "mode": "types only",
-      "held": [
-        [
-          "contracts/src/approval-readers.test.ts",
-          "generated review and approval types keep old members"
-        ]
-      ],
+      "held": [],
       "later": []
     },
     {
@@ -865,13 +860,6 @@
     "dispatch/web/src",
     "pi-envoy/extensions",
     "pi-envoy/src",
-    "pi-legion/extensions",
-    "pi-legion/src",
-    "pi-shared/src",
     "claude-envoy/src"
-  ],
-  "other_approvals": {
-    "daemon/internal/intake/decode.go": "an ask's approval request (askPayload), beside D3's decoder",
-    "daemon/internal/record/close_wait.go": "a check's approval (CheckApproval), no document's"
-  }
+  ]
 }

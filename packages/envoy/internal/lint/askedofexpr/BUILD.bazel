@@ -16,8 +16,10 @@ go_analysis_test(
     name = "askedofexpr_test",
     srcs = ["askedofexpr_test.go"],
     data = glob(["testdata/**"]) + [
-        # A census test stats each module file or package directory the analyzer's data names.
-        "//packages/envoy:go_tree",  # keep
+        # The census test stats each module file or package directory the analyzer's data names:
+        # the go_files of each package that holds one (internal/lint/internal/linttest).
+        "//packages/envoy/internal/dispatch/api:go_files",  # keep
+        "//packages/envoy/internal/dispatch/inbox/inboxsql:go_files",  # keep
     ],
     deps = [
         ":askedofexpr",

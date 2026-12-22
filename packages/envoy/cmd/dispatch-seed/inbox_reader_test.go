@@ -28,14 +28,35 @@ func TestInboxReaderSeedsAHeavyReadersInbox(t *testing.T) {
 		"--scale", "0.001", "--no-migrate", "--inbox-reader", reader}, &stdout, &stderr); code != 0 {
 		t.Fatalf("seed exited %d: %s\n%s", code, stderr.String(), stdout.String())
 	}
-	// The seed writes no people row for the reader, whom access.Resolve would therefore read as a
-	// credential of no member, seeing no project; a signed-in person sees every project the seed
-	// writes, none of which is private, so the read is made as a viewer that sees every project.
-	// TestMeInboxNoSlowerOnSeededCorpus reads the same corpus through the route, which resolves
-	// the signed-in reader's own viewer.
+	// The seed writes no people row for the reader. Register the signed-in person so
+	// the Inbox read resolves access against the same snapshot as the seeded rows.
+	if _, err := database.Pool.Exec(ctx, `insert into people (email, member_kind) values ($1, 'full')`, reader); err != nil {
+		t.Fatalf("register the Inbox reader: %v", err)
+	}
+	actor := model.BrowserActor(reader)
+	credential, err := access.CredentialArgument(actor)
+	if err != nil {
+		t.Fatalf("bind the Inbox reader credential: %v", err)
+	}
+	// The heavy reader sees the eight public projects, not either private project
+	// that expert-press seeds for its separate access cases.
+	var publicSeen, privateSeen, privateHidden int
+	if err := database.Pool.QueryRow(ctx, `
+		with viewer as materialized (select `+access.ResolveArgumentSQL("$1")+` as arg)
+		select count(*) filter (where p.visibility = 'public' and visible),
+		       count(*) filter (where p.visibility = 'private' and visible),
+		       count(*) filter (where p.visibility = 'private' and not visible)
+		from viewer cross join projects p
+		cross join lateral (select `+access.ProjectClause("p.key", "viewer.arg")+` as visible) seen`,
+		credential).Scan(&publicSeen, &privateSeen, &privateHidden); err != nil {
+		t.Fatalf("resolve the Inbox reader's project access: %v", err)
+	}
+	if publicSeen != 8 || privateSeen != 0 || privateHidden != 2 {
+		t.Fatalf("reader sees %d public and %d private projects, with %d private hidden; want 8, 0, 2",
+			publicSeen, privateSeen, privateHidden)
+	}
 	page, err := inbox.Read(ctx, database.Pool, inbox.Request{
-		Reader: reader, Who: model.Actor{Kind: "user", ID: reader},
-		Viewer: access.VisibilityArgument(model.Viewer{Open: true, All: true}), State: inbox.StateInbox,
+		Reader: reader, Who: actor, Credential: credential, State: inbox.StateInbox,
 		WaitingOn: inbox.WaitingOnMe, RewriteBound: time.Minute,
 	})
 	if err != nil {
@@ -49,7 +70,7 @@ func TestInboxReaderSeedsAHeavyReadersInbox(t *testing.T) {
 	}
 	if types[inbox.TypeQuestion] != 50 || types[inbox.TypeDecision] != 50 || types[inbox.TypeApproval] != 50 || len(page.Asks) != 150 {
 		t.Errorf("ask entries by type %v (%d), want 50 of each of question, decision and approval; the reader's asks not listed: %s",
-			types, len(page.Asks), unlistedReaderAsks(t, database, reader))
+			types, len(page.Asks), unlistedReaderAsks(t, database, page.Asks))
 	}
 	if len(page.Threads) != 600 || len(page.Agents) != 40 {
 		t.Errorf("%d thread entries and %d agent entries, want 600 and 40", len(page.Threads), len(page.Agents))
@@ -73,22 +94,31 @@ func TestInboxReaderSeedsAHeavyReadersInbox(t *testing.T) {
 	}
 }
 
-// unlistedReaderAsks names each of the reader's asks the plan opened that is not open or is on a
-// closed issue, with its kind, its state, its node's state, who it waits on and its issue's
-// status, for a failure to say why the Inbox does not list it.
-func unlistedReaderAsks(t *testing.T, database *store.Store, reader string) string {
+// unlistedReaderAsks describes the planned open asks absent from the actual page,
+// including their project and stored states.
+func unlistedReaderAsks(t *testing.T, database *store.Store, listed []inbox.AskRow) string {
 	t.Helper()
 	var opened []string
 	for k := range 3 * inboxReaderAsksOfEachType {
 		opened = append(opened, uuidFor("inbox-reader-ask", k))
 	}
+	present := make([]string, 0, len(listed))
+	for _, ask := range listed {
+		present = append(present, ask.ID)
+	}
 	rows, err := database.Pool.Query(t.Context(), `
-		select a.id::text || ' ' || a.kind || ' ' || a.state || ' node=' || coalesce(`+asks.NodeStateOf("a")+`, '-') ||
+		select planned.id::text || ' ' || coalesce(a.kind || ' ' || a.state, '<missing>') ||
+		       ' node=' || coalesce(`+asks.NodeStateOf("a")+`, '-') ||
 		       ' asked_of=' || coalesce(a.asked_of, '-') || ' issue ' ||
-		       coalesce(i.key || ' ' || i.status || ' closed_at=' || coalesce(i.closed_at::text, '-'), '-')
-		from asks a left join issues i on i.key = a.issue_key
-		where a.id = any($1::uuid[]) and (a.state <> 'open' or `+asks.NodeStateOf("a")+` <> 'open'
-		      or i.closed_at is not null or a.asked_of is distinct from $2)`, opened, reader)
+		       coalesce(i.key || ' ' || i.status || ' closed_at=' || coalesce(i.closed_at::text, '-'), '-') ||
+		       ' project ' || coalesce(p.key || ' ' || p.visibility, '-')
+		from unnest($1::uuid[]) as planned(id)
+		left join asks a on a.id = planned.id
+		left join issues i on i.key = a.issue_key
+		left join artifacts d on d.id = a.artifact_id
+		left join projects p on p.key = coalesce(i.project_key, d.project_key)
+		where not (planned.id = any($2::uuid[]))
+		order by planned.id`, opened, present)
 	if err != nil {
 		t.Fatal(err)
 	}

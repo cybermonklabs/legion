@@ -6,4 +6,4 @@ const AskedOfPersonExpression = `coalesce(a.asked_of, i.assignee, p.default_assi
 
 var AskReadColumns = AskedOfPersonExpression
 
-var MyRepliesOwner = AskedOfPersonExpression // allowed: each of inboxsql's two reads names the constant
+var myRepliesNotOpenAsk = AskedOfPersonExpression // allowed: each of inboxsql's two reads names the constant
