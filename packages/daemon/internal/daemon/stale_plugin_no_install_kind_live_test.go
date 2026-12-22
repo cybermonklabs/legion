@@ -540,7 +540,7 @@ func (r *noInstallKind) bootOlder() {
 		}
 		if err := r.stopOlder(); err != nil {
 			r.t.Errorf("stop the older daemon during cleanup: %v", err)
-			stopLegion(cmd, r.oldExited)
+			stopLegion(r.t, cmd, r.oldExited)
 		}
 	})
 	base := "http://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(noInstallAPIPort))
