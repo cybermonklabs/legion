@@ -9,7 +9,6 @@
 import * as Y from "yjs";
 import { BLOCK_ID_ATTR } from "./editor/schema/block-ids";
 import { type ItemId, type ItemRange, ItemRangeSet } from "./item-ranges";
-import type { PlanCarryOptions } from "./structural-carry";
 import { absentCandidate } from "./structural-carry-absent";
 import { fallsBackBySize, type TargetToken } from "./structural-carry-alignment";
 import {
@@ -43,6 +42,7 @@ import {
   type Marks,
   type PendingMoveRecord,
   type PendingMoves,
+  type PlanCarryOptions,
   type RecordedAttribute,
   type UnitOrder,
 } from "./structural-carry-types";

@@ -299,6 +299,40 @@ export interface PendingMoves {
 }
 
 /**
+ * What `planCarry` reads beside the transaction and the page's books, each where the page has
+ * it. `unwritten` yields the compensating deletes the page planned for earlier transactions and
+ * has not written yet, iterated only past the fast path: the plan reads their items as deleted
+ * before the transaction, as the page will leave them, so a second replacement that arrives
+ * before they are written finds the copy without them. `parksMore` is the relay-race guard: it
+ * answers whether the page's Yjs store parks a struct or a delete it did not park before the
+ * transaction, which a frame built on an update the page has not received leaves it; where it
+ * does, the plan places no logged character and reads no inline node absent from a copy, carries
+ * the rest, and says so (`CarryPlan.withheld`). A cut of a move in two transactions keeps the
+ * reading in its pending record, since its paste's frame parks nothing more, and the paste
+ * withholds the same placements. It is asked only where the plan would make such a placement, or
+ * keeps a record whose paste may. `earlierCopy` answers whether an earlier message of an answer
+ * the page cannot read in one frame added an item: the plan carries nothing for an element whose
+ * copy one did and the transaction, which may be a view of a reconnect's answer so far, did not
+ * (`ReplacedUnits.replaced`). Where `suppressed`, the transaction applies a frame that a join
+ * window with no marker held, the SyncStep2 that ended it, or a frame its socket brought after
+ * the bound until its marker or SyncStep2, read alone where the page may lack what that frame was
+ * built on (`AnswerSeriesReader.suppresses`): the plan carries nothing for an element it deletes.
+ * `frameDeleted` answers whether the delete set of the frame the transaction applies, as the
+ * connection read it from the frame, names an item (`AnswerSeriesReader.frameDeleted`): a token
+ * of the copy that came in collected stands only for a page token it names (`alignTokens`). The
+ * transaction's delete set cannot tell that: Yjs adds to it every child of an element the
+ * transaction deletes, so it names a letter the replacer never had as it names one she deleted
+ * with her element.
+ */
+export interface PlanCarryOptions {
+  readonly unwritten?: Iterable<ItemRange>;
+  readonly parksMore?: () => boolean;
+  readonly earlierCopy?: (id: ItemId) => boolean;
+  readonly suppressed?: boolean;
+  readonly frameDeleted?: (id: ItemId) => boolean;
+}
+
+/**
  * A letter of the page's own that `lostRuns` left out because the update held a spare copy of it,
  * by item, and the pool that copy came from: `spare`, the replacer's letters no token matched, or
  * `unlike`, hers that the alignment matched to another writer's letter in other marks.
