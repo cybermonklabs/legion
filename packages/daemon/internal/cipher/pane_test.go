@@ -139,12 +139,12 @@ func TestAPaneRegistrationSendsTheContractsBodyUnderTheMachineIdentity(t *testin
 	t.Parallel()
 	for _, generation := range []int64{7, 0} {
 		b, c, _ := newPaneBrokerStub(t)
-		expires, err := c.RegisterPaneSession(context.Background(), paneSession, testThumbprint, generation)
+		row, err := c.RegisterPaneSession(context.Background(), paneSession, testThumbprint, generation)
 		if err != nil {
 			t.Fatalf("RegisterPaneSession at generation %d: %v", generation, err)
 		}
-		if !expires.Equal(paneExpiry) {
-			t.Errorf("RegisterPaneSession at generation %d answered %v, want the row's expires_at %v", generation, expires, paneExpiry)
+		if !row.ExpiresAt.Equal(paneExpiry) || row.Machine != paneMachineSubject {
+			t.Errorf("RegisterPaneSession at generation %d answered %+v, want the row's machine %s and expires_at %v", generation, row, paneMachineSubject, paneExpiry)
 		}
 		calls := b.received()
 		if len(calls) != 1 {
@@ -206,9 +206,9 @@ func TestAPaneRegistrationRefusesAnAnswerOtherThanTheWrite(t *testing.T) {
 			t.Parallel()
 			b, c, _ := newPaneBrokerStub(t)
 			b.register = answering(http.StatusOK, tc.body)
-			expires, err := c.RegisterPaneSession(context.Background(), paneSession, testThumbprint, 4)
-			if !tc.check(err) || !expires.IsZero() {
-				t.Fatalf("RegisterPaneSession answered %v, %v; want the refusal of %s", expires, err, tc.name)
+			row, err := c.RegisterPaneSession(context.Background(), paneSession, testThumbprint, 4)
+			if !tc.check(err) || row != (PaneSessionRow{}) {
+				t.Fatalf("RegisterPaneSession answered %+v, %v; want the refusal of %s", row, err, tc.name)
 			}
 			if !strings.Contains(err.Error(), tc.phrase) {
 				t.Errorf("RegisterPaneSession = %q, want it to name %q", err, tc.phrase)

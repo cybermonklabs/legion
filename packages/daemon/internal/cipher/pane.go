@@ -55,12 +55,21 @@ type paneReleaseBody struct {
 	Generation int64  `json:"generation"`
 }
 
+// PaneSessionRow is a pane registration as the broker stored it: Machine, the registrar the broker
+// read from the machine identity the write presented, which keys the row and which the pane names
+// in its trades (the tmux runtime tells it as AGENT_SECRETS_PANE_REGISTRAR), and ExpiresAt, when the
+// broker stops honouring the registration unless it is written again.
+type PaneSessionRow struct {
+	Machine   string
+	ExpiresAt time.Time
+}
+
 // RegisterPaneSession is POST /v1/oauth/exchange/pane-sessions: it records at the broker that a
-// pane proving the key thumbprint names may trade the box's machine identity under session, at the
-// launch generation generation, and answers when the broker stops honouring that registration
-// unless it is written again (expires_at). It sends nothing for an empty thumbprint — a
-// registration with none would leave the session to every process of the box — and answers a
-// *MissingThumbprintError, permanent; nor with no machine identity, or one that cannot be read.
+// pane proving the key thumbprint names may trade under session for the box's machine, at the
+// launch generation generation, and answers the row as stored (PaneSessionRow). It sends nothing
+// for an empty thumbprint — a registration with none would leave the session to every process of
+// the box — and answers a *MissingThumbprintError, permanent; nor with no machine identity, or one
+// that cannot be read.
 //
 // The broker answers the row as it stands after the write. An answer for another session or another
 // key is an *AnswerMismatchError, and one at a later generation a *SupersededError (a later launch's
@@ -71,23 +80,23 @@ type paneReleaseBody struct {
 // *APIError, never permanent, and no registration goes to the broker before its wait has passed (a
 // call that arrives first waits for it inside ctx where ctx's deadline leaves room, and otherwise
 // answers the outage at once, sending nothing: awaitRoute).
-func (c *Client) RegisterPaneSession(ctx context.Context, session, thumbprint string, generation int64) (time.Time, error) {
+func (c *Client) RegisterPaneSession(ctx context.Context, session, thumbprint string, generation int64) (PaneSessionRow, error) {
 	if thumbprint == "" {
-		return time.Time{}, &MissingThumbprintError{Session: session}
+		return PaneSessionRow{}, &MissingThumbprintError{Session: session}
 	}
 	present, err := c.machineBearer(ctx)
 	if err != nil {
-		return time.Time{}, fmt.Errorf("agent-secrets pane registration: %w", err)
+		return PaneSessionRow{}, fmt.Errorf("agent-secrets pane registration: %w", err)
 	}
 	if err := c.awaitRoute(ctx, http.MethodPost, paneSessionsPath); err != nil {
-		return time.Time{}, err
+		return PaneSessionRow{}, err
 	}
 	status, _, raw, cut, err := c.do(ctx, http.MethodPost, paneSessionsPath, paneSessionBody{Session: session, Thumbprint: thumbprint, Generation: generation}, answerBytes, present)
 	if err != nil {
-		return time.Time{}, err
+		return PaneSessionRow{}, err
 	}
 	if status != http.StatusOK {
-		return time.Time{}, refusal(status, raw, cut)
+		return PaneSessionRow{}, refusal(status, raw, cut)
 	}
 	var answer struct {
 		Machine    string    `json:"machine"`
@@ -97,21 +106,21 @@ func (c *Client) RegisterPaneSession(ctx context.Context, session, thumbprint st
 		ExpiresAt  time.Time `json:"expires_at"`
 	}
 	if err := json.Unmarshal(raw, &answer); err != nil {
-		return time.Time{}, fmt.Errorf("broker answered %d with a body that is not the contract's shape: %w", status, err)
+		return PaneSessionRow{}, fmt.Errorf("broker answered %d with a body that is not the contract's shape: %w", status, err)
 	}
 	switch {
 	case answer.Session != session:
-		return time.Time{}, &AnswerMismatchError{Field: "session", Session: session, Sent: session, Answered: answer.Session}
+		return PaneSessionRow{}, &AnswerMismatchError{Field: "session", Session: session, Sent: session, Answered: answer.Session}
 	case answer.Generation > generation:
-		return time.Time{}, &SupersededError{Session: session, Sent: generation, Answered: answer.Generation}
+		return PaneSessionRow{}, &SupersededError{Session: session, Sent: generation, Answered: answer.Generation}
 	case answer.Thumbprint != thumbprint:
-		return time.Time{}, &AnswerMismatchError{Field: "thumbprint", Session: session, Sent: thumbprint, Answered: answer.Thumbprint}
+		return PaneSessionRow{}, &AnswerMismatchError{Field: "thumbprint", Session: session, Sent: thumbprint, Answered: answer.Thumbprint}
 	case answer.Machine == "":
-		return time.Time{}, fmt.Errorf("broker answered %d with no machine, the registrar a pane-session row is keyed by", status)
+		return PaneSessionRow{}, fmt.Errorf("broker answered %d with no machine, the registrar a pane-session row is keyed by", status)
 	case answer.ExpiresAt.IsZero():
-		return time.Time{}, fmt.Errorf("broker answered %d with no expires_at", status)
+		return PaneSessionRow{}, fmt.Errorf("broker answered %d with no expires_at", status)
 	}
-	return answer.ExpiresAt, nil
+	return PaneSessionRow{Machine: answer.Machine, ExpiresAt: answer.ExpiresAt}, nil
 }
 
 // ReleasePaneSession is POST /v1/oauth/exchange/pane-sessions/release: it tells the broker that the

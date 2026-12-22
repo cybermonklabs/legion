@@ -17,8 +17,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/cipherclient"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -320,10 +318,10 @@ type PaneInputs struct {
 	// check's absence.
 	LeakCheck, LeakCheckManifestSHA256 string
 	// DispatchBroker is what an Oh My Pi pane under dispatch_token_broker is told in place of
-	// DISPATCH_TOKEN_FILE, NAME=value each (paneBroker): the secrets broker, the box's machine
-	// identity, the pane's own key directory and DISPATCH_TOKEN_BROKER=1, under which its `dispatch`
-	// reads no bearer and trades for a token of its own session. Nil for a pane told the shared
-	// bearer.
+	// DISPATCH_TOKEN_FILE, NAME=value each (paneBroker.pairs): the secrets broker, the pane identity
+	// kind and its registrar, the pane's own key directory and DISPATCH_TOKEN_BROKER=1, under which
+	// its `dispatch` reads no bearer and trades for a token of its own session; nothing of the box's
+	// machine identity. Nil for a pane told the shared bearer.
 	DispatchBroker []string
 }
 
@@ -717,11 +715,11 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 	var broker []string
 	if identity != nil {
 		r.endPaneSession(spec.Claim, "")
-		keyDir, err := r.registerPane(ctx, spec.Claim, *identity)
+		keyDir, registrar, err := r.registerPane(ctx, spec.Claim, *identity)
 		if err != nil {
 			return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 		}
-		broker = append(slices.Clone(r.paneBroker.pairs), cipherclient.KeyDirVar+"="+keyDir)
+		broker = r.paneBroker.pairs(registrar, keyDir)
 		if identity.fresh {
 			host.Session = identity.registration.Session
 		}
