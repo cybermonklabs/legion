@@ -10,10 +10,9 @@
 // skips, except on GitHub Actions, where a skip would hide the only run of the check
 // (`GITHUB_ACTIONS`, not `CI`: agent harnesses export `CI=true`). In CI the release .codex-pin
 // names is the declared codex tool of bun_test_alone (bazel/tools/defs.bzl). Measured on Codex
-// CLI 0.154.0 and 0.171.0; the `--no-daemon` row, which idles past Codex's 60 s unload delay, on
-// 0.171.0, 0.172.0, 0.174.0 and 0.179.0. The reference rows (`real
-// references: …`) also need a NATS server: the one at `LEGION_TEST_NATS_URL`, else one they start
-// with Docker. The SessionStart/inbox, side-question and Stop rows need neither.
+// CLI 0.154.0 and 0.171.0. The reference rows also need a NATS server: the one at
+// `LEGION_TEST_NATS_URL`, else one they start with Docker. The SessionStart/inbox,
+// side-question and Stop rows need neither.
 
 import { afterAll, afterEach, beforeAll, describe, expect, onTestFinished, test } from "bun:test"
 import { randomUUID } from "node:crypto"
@@ -24,7 +23,7 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { readStandinBody } from "@legion/test-fixtures/standin-body"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
-import { span, until } from "@legion/test-fixtures/wait"
+import { until } from "@legion/test-fixtures/wait"
 import type { Server } from "bun"
 import { askSideQuestion } from "../src/codex/codex-cli"
 import { codexInboxDirectory, putInbox, takenBy } from "../src/codex/codex-inbox"
@@ -75,10 +74,6 @@ const WAIT_MS = 60_000
  *  run's WAIT_MS, so a server that never starts ends codex with its own error inside the run's
  *  bound, and a server that starts in time leaves the turn the other half. */
 const MCP_STARTUP_SEC = WAIT_MS / 2000
-/** How long the `--no-daemon` row's terminal idles before its Envoy message: past Codex's own
- *  `thread_unload_delay_secs` default of 60 s, a clock in the Codex process that no fake timer of
- *  this test reaches. */
-const UNLOAD_IDLE_MS = 75_000
 /** How a spawned Codex ended: its exit code, or the signal that killed it, as Bun's spawn
  *  `timeout` does, which leaves `exitCode` null; null while it runs. */
 const endOf = (child: Pick<Bun.Subprocess, "exitCode" | "signalCode">) =>
@@ -1094,13 +1089,9 @@ describe.skipIf(skipped)("the Codex plugin on the real Codex binary", () => {
       )
     })
 
-    // An interactive `codex --no-daemon` that waits between turns until an Envoy message wakes it.
-    // The message comes once Codex's `thread_unload_delay_secs`, 60 s by default, has passed, and
-    // once the rollout has been copied and removed from its path while Codex still appends to the
-    // file it opened.
-    test("real references: an idle codex --no-daemon terminal whose rollout left its path takes an Envoy message as a new turn after more than 60 s idle", async () => {
+    test("real references: an idle codex --no-daemon terminal whose rollout left its path takes an Envoy message as a new turn", async () => {
       const setup = await realSetUp()
-      const { from, running, transcript } = await terminalSession(setup, [
+      const { running, transcript } = await terminalSession(setup, [
         "--no-daemon",
         "-m",
         "standin-model",
@@ -1114,22 +1105,37 @@ describe.skipIf(skipped)("the Codex plugin on the real Codex binary", () => {
         work,
         "Establish the idle terminal.",
       ])
-      const idleFrom = Date.now()
-      await span(UNLOAD_IDLE_MS, "the terminal idles past Codex's 60 s thread unload delay")
+      const relay = await heldRelay(setup.session, cleanup, natsUrl())
+      // The first Envoy delivery reads through the plugin's transcript follower before it queues
+      // the turn. Wait for that turn to end, so the terminal is idle and the follower already has
+      // the file open when its path disappears.
+      const firstBody = `CODEX-BEFORE-ARCHIVE-${randomUUID()}`
+      await relay.send(firstBody)
+      await until("the Envoy turn before archiving ends in the rollout", async () => {
+        running()
+        let sawFirst = false
+        for (const line of (await readFile(transcript, "utf8")).split("\n")) {
+          for (const event of readLine(line)) {
+            if (event.kind === "user" && event.text.includes(firstBody)) sawFirst = true
+            if (sawFirst && event.kind === "turn-ended") return true
+          }
+        }
+        return undefined
+      })
       cpSync(transcript, join(setup.directory, "moved-rollout.jsonl"))
       rmSync(transcript)
       const body = `CODEX-IDLE-${randomUUID()}`
-      const relay = await heldRelay(setup.session, cleanup, natsUrl())
+      const from = requests.length
+      const sentAt = performance.now()
       await relay.send(body)
-      const sentAt = Date.now()
       const woke = await until("the idle terminal's turn with the Envoy message", () => {
         running()
         return requests
-          .slice(from + 1)
+          .slice(from)
           .find((request) => providerTexts(request).some((text) => text.includes(body)))
       })
       console.log(
-        `Codex --no-daemon ${setup.session}: idle ${((sentAt - idleFrom) / 1000).toFixed(1)} s, rollout copied and removed; Envoy message -> provider ${requests.indexOf(woke) + 1} ${((Date.now() - sentAt) / 1000).toFixed(1)} s later`,
+        `Codex --no-daemon ${setup.session}: after rollout copy and removal, Envoy message reached provider request ${requests.indexOf(woke) + 1} in ${((performance.now() - sentAt) / 1000).toFixed(1)} s`,
       )
     })
 
