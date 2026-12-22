@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "checks.go",
         "compare.go",
+        "events.go",
         "evidence.go",
         "expression.go",
     ],
@@ -34,6 +35,13 @@ go_test(
 go_test(
     name = "compare_test",
     srcs = ["compare_test.go"],
+    data = glob(["testdata/**"]),
+    embed = [":runner"],
+)
+
+go_test(
+    name = "runner_test",
+    srcs = ["events_test.go"],
     data = glob(["testdata/**"]),
     embed = [":runner"],
 )
