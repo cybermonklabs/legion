@@ -141,10 +141,11 @@ func replayedRecord(t *testing.T, pool *pgxpool.Pool, id int64) record.IntakeFai
 	return record.IntakeFailure{}
 }
 
-// processedFacts is how many facts processed_events holds, and how many of source's eventID.
+// processedFacts counts applied-fact receipts. The give-up notice receipt records no fact application.
 func processedFacts(t *testing.T, pool *pgxpool.Pool, source, eventID string) (all, these int) {
 	t.Helper()
-	if err := pool.QueryRow(context.Background(), `select count(*), count(*) filter (where source = $1 and event_id = $2) from processed_events`,
+	if err := pool.QueryRow(context.Background(), `select count(*), count(*) filter (where source = $1 and event_id = $2)
+		from processed_events where source <> 'intake-given-up-notice'`,
 		source, eventID).Scan(&all, &these); err != nil {
 		t.Fatalf("read processed_events: %v", err)
 	}
@@ -232,8 +233,8 @@ func TestAReplayAppliesTheStoredMessageOnceThroughTheLiveHandling(t *testing.T) 
 	if calls := applied.Load(); calls != 1 {
 		t.Errorf("the handler applied the fact %d times, want once", calls)
 	}
-	if all, these := processedFacts(t, raw, given.EventSource, given.EventID); all != 2 || these != 1 {
-		t.Errorf("processed_events holds %d receipts, %d of them %s/%s; want one fact and one give-up notice receipt", all, these, given.EventSource, given.EventID)
+	if all, these := processedFacts(t, raw, given.EventSource, given.EventID); all != 1 || these != 1 {
+		t.Errorf("processed_events holds %d fact receipts, %d of them %s/%s; want that fact once", all, these, given.EventSource, given.EventID)
 	}
 	var receipt bool
 	if err := raw.QueryRow(ctx, `select exists(select 1 from processed_events
