@@ -37,6 +37,14 @@ Each heading from here to "Build and run" is a section this README held, at the 
 
 ## [Webhook redelivery](../../../../docs/site/src/content/docs/dispatch/server/webhook-redelivery.md)
 
+## Results history fill
+
+After all Dispatch servers run the release that reads stored results evidence, run `envoy-dispatch results-history-fill` once to fill older non-CI evidence. Use the serving database and GitHub App configuration. The command does not apply database migrations.
+
+The command processes open issues and their linked pull requests, then recent merges. It keeps its position in the database. If it pauses at a rate limit, during delivery repair, or at the per-run key limit, run the same command again after the cause clears. A later run does not change the original merge date cutoff. The final line reports progress, followed by GitHub request counts. Stop when `exhausted=true`.
+
+The fill and non-CI delivery repair share 240 GitHub REST requests per hour across the App. Delivery repair takes priority. The fill does not read check runs or statuses.
+
 ## [Closing stale pull requests](../../../../docs/site/src/content/docs/dispatch/server/closing-stale-pull-requests.md)
 
 ## [Merge window](../../../../docs/site/src/content/docs/dispatch/server/merge-window.md)

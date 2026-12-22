@@ -1,14 +1,49 @@
 package ratelimit
 
 import (
+	"context"
+	"errors"
 	"os"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func TestMain(m *testing.M) { os.Exit(storetest.MainEager(m)) }
+
+func TestHistoryFillDefersToRepairWithTheSameSendAllowance(t *testing.T) {
+	pool := storetest.Open(t).Pool
+	ledger := New(pool)
+	ctx := t.Context()
+	fill := githubrate.WithCaller(ctx, githubrate.ResultsHistoryFillCaller)
+	repair, err := pool.Listener(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repair.Close(ctx)
+	lock := "select pg_advisory_lock_shared(hashtextextended('dispatch:results-repair-priority', 0))"
+	if _, err := repair.Exec(ctx, lock); err != nil {
+		t.Fatal(err)
+	}
+	admit := func(ctx context.Context, want bool) {
+		t.Helper()
+		allowed, err := ledger.AdmitReadSend(ctx, "results-repair:app", 2)
+		if err != nil || allowed != want {
+			t.Fatalf("admission for %s = %v, %v; want %v", githubrate.CallerOf(ctx), allowed, err, want)
+		}
+	}
+	if allowed, err := ledger.AdmitReadSend(fill, "results-repair:app", 2); allowed || !errors.Is(err, ErrResultsRepairActive) {
+		t.Fatalf("fill while repair has priority = %v, %v; want the priority refusal", allowed, err)
+	}
+	admit(ctx, true)
+	if _, err := repair.Exec(ctx, "select pg_advisory_unlock_all()"); err != nil {
+		t.Fatal(err)
+	}
+	admit(fill, true)
+	admit(ctx, false)
+}
 
 // scope is the one scope these tests strike. It is the webhook redelivery sweep's own name,
 // since that is the only caller Strike has.

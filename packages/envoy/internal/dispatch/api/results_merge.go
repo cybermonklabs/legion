@@ -190,6 +190,15 @@ func (s *server) recordRefresh(ctx context.Context, fills *mergeTimeFills, repo 
 		learned.pull, learned.found = pull, found
 		if found && delivery.PullRequestRefused(readErr) {
 			learned.causes[0].err = earlierReadErr(readErr, pull.Incomplete)
+		} else if found && githubrate.CallerOf(ctx) == githubrate.ResultsCaller && pull.Incomplete != (delivery.EarlierRead{}) {
+			cause := errNoMergeCommit
+			if pull.MergedAt == nil {
+				cause = errNoMergeTime
+			}
+			learned.causes = append(learned.causes, readCause{
+				key: causeKey{dependency: dependencyPull, repo: repo, number: number},
+				err: earlierReadErr(cause, pull.Incomplete),
+			})
 		}
 	}
 	if fills.refreshed == nil {

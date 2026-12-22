@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -117,5 +118,39 @@ func TestDeliveryReconcilePreparesThePairForAResultRecordedBeforeMerge(t *testin
 	reconcile.runOnce(ctx)
 	if holds.Load() != 1 || membership.Load() != 1 {
 		t.Fatalf("got %d merge and %d branch comparisons, want one each", holds.Load(), membership.Load())
+	}
+}
+
+func TestDeliveryRefreshRetainsFailureWithoutMakingMergeCurrent(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const (
+		repo   = "acme/widgets"
+		number = 381
+	)
+	issue := seedHeadIssue(t, ctx, pool, number)
+	now := time.Now()
+	if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
+		Repo: repo, Number: number, HeadSHA: strings.Repeat("c", 40), HeadRef: "work", BaseRef: "main",
+		State: "merged", IssueKey: &issue, AttributionComplete: false, EventAt: &now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	fake := newFakeGitHub(t)
+	fake.handle("GET /repos/acme/widgets/pulls/381", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+	})
+	reconcile := NewReconcile(pool, fake.newTestClient(), nil, NewAttributor())
+	ctx = WithReadID(ctx, "failed-real-reconcile")
+	if err := reconcile.reconcilePullRequestHeads(ctx, now.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	pull, found, err := MergedPullRequestOf(ctx, pool, repo, number, HeadAnswers{})
+	if err != nil || !found || pull.Incomplete.By != "failed-real-reconcile" || !strings.Contains(pull.Incomplete.Cause, "502") {
+		t.Fatalf("merged head has no failed refresh source: %+v, found=%t, err=%v", pull, found, err)
+	}
+	stale, err := ListStalePullRequestHeads(ctx, pool, 5)
+	if err != nil || len(stale) != 1 || stale[0].Number != number {
+		t.Fatalf("the failed row is no longer offered to reconcile: %v, %v", stale, err)
 	}
 }

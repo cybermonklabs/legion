@@ -29,6 +29,7 @@ const (
 // GitHub answers in the status/body/headers; a hold always returns an error.
 type restOptions struct {
 	scope, accept, etag    string
+	installationHold       string // The installation named by an App-authenticated grant or mint.
 	limit                  int64
 	pastHold, raw, oneTrip bool
 	wantStatus             int // A JSON destination decodes only this status when set.
@@ -138,8 +139,9 @@ func (c *Client) buildREST() error {
 			return counted.RoundTrip(req)
 		}
 		firstHop := call.bounded == nil
+		metered := githubrate.ResultsComparison(req.Context()) || githubrate.ResultsRepair(req.Context())
 		if firstHop {
-			if !call.pastHold {
+			if !metered && !call.pastHold {
 				if held := c.heldLimit(call.caller, call.scope); held != nil {
 					if req.Body != nil {
 						_ = req.Body.Close()
@@ -156,8 +158,8 @@ func (c *Client) buildREST() error {
 			// API origin must not inherit App attribution after its credential is removed.
 			bounded = githubrate.WithApp(bounded, c.rateApp)
 		}
-		if (githubrate.ResultsComparison(bounded) || githubrate.ResultsRepair(bounded)) && c.isAPIOrigin(req.URL) {
-			if err := c.admitResultsRead(bounded); err != nil {
+		if metered && c.isAPIOrigin(req.URL) {
+			if err := c.admitMeteredREST(bounded, call); err != nil {
 				if req.Body != nil {
 					_ = req.Body.Close()
 				}
@@ -382,6 +384,24 @@ func (c *Client) recordRESTLimit(ctx context.Context, scope string, limited *Rat
 	if err := c.limits.Record(record, scope, limited.Wait); err != nil {
 		slog.Error("dispatch githubapp: GitHub's rate limit was not recorded; other processes may ask GitHub inside it", "scope", scope, "wait", limited.Wait, "error", err)
 	}
+}
+
+func (c *Client) admitMeteredREST(ctx context.Context, call *restCall) error {
+	if !call.pastHold {
+		for _, scope := range [2]string{call.scope, call.installationHold} {
+			if scope == "" || c.limits == nil {
+				continue
+			}
+			wait, recorded, err := c.limitWait(ctx, scope)
+			if err != nil {
+				return fmt.Errorf("read GitHub's hold on %s: %w", scope, err)
+			}
+			if wait > 0 {
+				return &RateLimitError{Wait: wait, Scope: scope, Held: true, Recorded: recorded}
+			}
+		}
+	}
+	return c.admitResultsRead(ctx)
 }
 
 func (c *Client) newRESTRequest(ctx context.Context, method, target, token string, options restOptions, body []byte) (*restCall, error) {

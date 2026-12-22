@@ -312,3 +312,27 @@ func repairMergedResultPairs(ctx context.Context, pool *store.Pool, client *gith
 	}
 	return failed
 }
+
+func (r *Reconcile) reconcileResultsEvidence(ctx context.Context) error {
+	if r.github == nil {
+		return nil
+	}
+	claim, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	conn, err := r.pool.Listener(claim)
+	if err != nil {
+		return fmt.Errorf("open results repair priority connection: %w", err)
+	}
+	defer func() {
+		closeCtx, done := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		defer done()
+		_ = conn.Close(closeCtx)
+	}()
+	if _, err := conn.Exec(claim, `select pg_advisory_lock_shared(hashtextextended($1, 0))`, githubrate.ResultsRepairPriorityKey); err != nil {
+		return fmt.Errorf("hold results repair priority: %w", err)
+	}
+	return errors.Join(
+		repairResultsBranchAnswers(ctx, r.pool, r.github, "", ""),
+		repairMergedResultPairs(ctx, r.pool, r.github, "", 0),
+	)
+}

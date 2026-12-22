@@ -239,11 +239,8 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	defer githubreads.Finish(caller, attempt, r.gitHubReads, nil)
 	now := r.clock.Now()
 	headErr := r.reconcilePullRequestHeads(ctx, now)
-	if err := repairResultsBranchAnswers(ctx, r.pool, r.github, "", ""); err != nil {
-		slog.Warn("dispatch delivery: repair results branch evidence", "error", err)
-	}
-	if err := repairMergedResultPairs(ctx, r.pool, r.github, "", 0); err != nil {
-		slog.Warn("dispatch delivery: repair results merge evidence", "error", err)
+	if err := r.reconcileResultsEvidence(ctx); err != nil {
+		slog.Warn("dispatch delivery: repair stored results evidence", "error", err)
 	}
 	// The intake records the effects of each delivery it applies whether or not delivery is
 	// configured (a pull request's head among them), so their prune runs beside the head pass,
@@ -675,6 +672,9 @@ func (r *Reconcile) reconcilePullRequestHeads(ctx context.Context, now time.Time
 		if err == nil {
 			return nil
 		}
+		if stampErr := r.recordResultsHeadRefreshFailure(ctx, head, now, err); stampErr != nil {
+			slog.Warn("dispatch delivery: keep the failed pull request refresh", "repo", head.Repo, "number", head.Number, "error", stampErr)
+		}
 		if limited, ok := githubapp.AsRateLimit(err); ok {
 			return limited
 		}
@@ -690,6 +690,24 @@ func (r *Reconcile) reconcilePullRequestHeads(ctx context.Context, now time.Time
 		return fmt.Errorf("rate-limited re-reading pull request heads: %w", err)
 	}
 	return nil
+}
+
+// The failed read supplies a reason, not a refreshed head. Keep checked_at
+// unchanged so the ordinary delivery pass can retry it.
+func (r *Reconcile) recordResultsHeadRefreshFailure(ctx context.Context, head PullRequestHead, now time.Time, cause error) error {
+	stamp, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	_, err := r.pool.Exec(stamp, `
+		update pull_request_heads
+		set attribution_incomplete_by = nullif($4, ''),
+		    attribution_incomplete_at = $5,
+		    attribution_incomplete_cause = $6
+		where repo = $1 and number = $2 and head_sha = $3
+		  and not attribution_complete
+		  and (event_at is null or event_at <= $5)
+		  and (attribution_incomplete_at is null or attribution_incomplete_at <= $5)
+	`, head.Repo, head.Number, head.HeadSHA, ReadIDOf(ctx), now, causeText(cause))
+	return err
 }
 
 // attributionBackfillCalls bounds the GitHub calls reconcileAttributionInputs counts in one pass. A

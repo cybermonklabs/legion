@@ -1312,7 +1312,9 @@ func (c *Client) recordGraphQLLimit(ctx context.Context, installation string, li
 func (c *Client) installationGrant(ctx context.Context, id int64, jwt string) (map[string]string, error) {
 	return readInstallation(ctx, c.grants, id, func(ctx context.Context) (map[string]string, error) {
 		target := c.base + "/app/installations/" + strconv.FormatInt(id, 10)
-		body, status, _, err := c.readREST(ctx, http.MethodGet, target, jwt, restOptions{scope: c.appScope})
+		body, status, _, err := c.readREST(ctx, http.MethodGet, target, jwt, restOptions{
+			scope: c.appScope, installationHold: InstallationScope(id),
+		})
 		if err != nil {
 			return nil, err
 		}
@@ -1376,7 +1378,7 @@ func (c *Client) token(ctx context.Context, installationID int64) (cachedToken, 
 		return cachedToken{}, fmt.Errorf("encode installation token permissions: %w", err)
 	}
 	call, err := c.newRESTRequest(ctx, http.MethodPost, target, jwt,
-		restOptions{scope: c.appScope, wantStatus: http.StatusCreated}, requestBody)
+		restOptions{scope: c.appScope, installationHold: InstallationScope(installationID), wantStatus: http.StatusCreated}, requestBody)
 	if err != nil {
 		return cachedToken{}, err
 	}

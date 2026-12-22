@@ -109,6 +109,13 @@ func CallerOf(ctx context.Context) string {
 // ResultsCaller attributes GitHub requests to the two results GET routes.
 const ResultsCaller = "results"
 
+// ResultsHistoryFillCaller identifies the one-shot non-CI history writer.
+const ResultsHistoryFillCaller = "results_history_fill"
+
+// ResultsRepairPriorityKey is held shared by a running delivery repair and
+// exclusively by a history-fill admission statement.
+const ResultsRepairPriorityKey = "dispatch:results-repair-priority"
+
 type resultsComparisonKey struct{}
 
 // WithResultsComparison marks the immutable comparison and all HTTP sends needed for it.

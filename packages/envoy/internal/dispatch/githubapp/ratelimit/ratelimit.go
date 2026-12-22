@@ -20,6 +20,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -38,19 +39,38 @@ func (s *Store) AdmitReadSend(ctx context.Context, scope string, maximum int) (b
 	if maximum <= 0 {
 		return false, nil
 	}
-	tag, err := s.pool.Exec(ctx, `
-		insert into github_read_budgets as budget (scope, sends)
-		values ($1, array[clock_timestamp()])
-		on conflict (scope) do update
-		set sends = array(
-			select sent from unnest(budget.sends) as sent
-			where sent > clock_timestamp() - interval '1 hour'
-		) || clock_timestamp()
-		where (select count(*) from unnest(budget.sends) as sent
-			where sent > clock_timestamp() - interval '1 hour') < $2
-	`, scope, maximum)
-	return tag.RowsAffected() == 1, err
+	var admitted, priority bool
+	err := s.pool.QueryRow(ctx, `
+		with queued_fill as materialized (
+			select pg_advisory_xact_lock(hashtextextended($4, 1)) where $3::boolean
+		), admission as materialized (
+			select case when $3::boolean
+				then exists (select 1 from queued_fill) and pg_try_advisory_xact_lock(hashtextextended($4, 0))
+				else true
+			end as priority
+		), counted as (
+			insert into github_read_budgets as budget (scope, sends)
+			select $1, array[clock_timestamp()] from admission where priority
+			on conflict (scope) do update
+			set sends = array(
+				select sent from unnest(budget.sends) as sent
+				where sent > clock_timestamp() - interval '1 hour'
+			) || clock_timestamp()
+			where (select count(*) from unnest(budget.sends) as sent
+				where sent > clock_timestamp() - interval '1 hour') < $2
+			returning scope
+		)
+		select exists (select 1 from counted), priority from admission
+	`, scope, maximum, githubrate.CallerOf(ctx) == githubrate.ResultsHistoryFillCaller,
+		githubrate.ResultsRepairPriorityKey).Scan(&admitted, &priority)
+	if err == nil && !priority {
+		return false, ErrResultsRepairActive
+	}
+	return admitted, err
 }
+
+// ErrResultsRepairActive leaves the fill cursor unchanged while delivery has priority.
+var ErrResultsRepairActive = errors.New("delivery repair has priority over the results history fill")
 
 // Limit is one scope's row as it was read or written.
 type Limit struct {

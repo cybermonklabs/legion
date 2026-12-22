@@ -3,6 +3,7 @@ package githubapp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -10,9 +11,11 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
@@ -1029,6 +1032,120 @@ func TestARedeliveryStrikeDoesNotHoldATokenMint(t *testing.T) {
 	}
 	if got := fake.count("POST /app/installations/7/access_tokens"); got != 1 {
 		t.Fatalf("token mints that reached GitHub = %d, want 1", got)
+	}
+}
+
+func TestResultsComparisonBootstrapRespectsKnownInstallationHold(t *testing.T) {
+	fake := startLimitGitHub(t)
+	limits := ratelimit.New(storetest.Open(t).Pool)
+	ctx := githubrate.WithResultsComparison(t.Context())
+	if err := limits.Record(ctx, InstallationScope(7), time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	client := fake.newClient(t, WithLimits(limits))
+	_, err := client.Token(ctx, 7)
+	if limited, ok := AsRateLimit(err); !ok || limited.Scope != InstallationScope(7) || !limited.Held {
+		t.Errorf("metered token mint under the installation hold = %v, want the typed installation hold", err)
+	}
+	if got := fake.count("POST /app/installations/7/access_tokens"); got != 0 {
+		t.Errorf("metered token mints that reached GitHub = %d, want 0", got)
+	}
+	if _, err := client.Token(ctx, 9); err != nil {
+		t.Fatalf("the control installation without a hold could not mint: %v", err)
+	}
+	if got := fake.count("POST /app/installations/9/access_tokens"); got != 1 {
+		t.Errorf("control token mints that reached GitHub = %d, want 1", got)
+	}
+}
+
+func TestMeteredComparisonDoesNotReplayBelowAdmission(t *testing.T) {
+	for _, metered := range []bool{false, true} {
+		t.Run(fmt.Sprintf("metered=%t", metered), func(t *testing.T) {
+			var received atomic.Int32
+			fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/compare" && received.Add(1) == 1 {
+					conn, _, err := w.(http.Hijacker).Hijack()
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					_ = conn.Close()
+					return
+				}
+				_, _ = w.Write([]byte(`{"status":"behind"}`))
+			}))
+			defer fake.Close()
+			_, pem := githubtest.Key(t)
+			client, err := New(&auth.AppConfig{ClientID: "Iv1.comparison-replay", PEM: pem}, fake.URL,
+				WithLimits(ratelimit.New(storetest.Open(t).Pool)),
+				WithHTTPClient(&http.Client{Transport: &http.Transport{}}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx := t.Context()
+			if metered {
+				ctx = githubrate.WithResultsComparison(ctx)
+			}
+			if _, _, _, err := client.Read(ctx, "installation-token", "/warm"); err != nil {
+				t.Fatal(err)
+			}
+			_, _, _, err = client.Read(ctx, "installation-token", "/compare")
+			if metered {
+				if err == nil || received.Load() != 1 {
+					t.Fatalf("metered read: %d actual sends, err=%v; want one send and a dropped response", received.Load(), err)
+				}
+			} else if err != nil || received.Load() != 2 {
+				t.Fatalf("unmetered control: %d actual sends, err=%v; want two sends and a successful replay", received.Load(), err)
+			}
+		})
+	}
+}
+
+func TestResultsSendAllowanceIsSharedAcrossAppInstallations(t *testing.T) {
+	fake := startLimitGitHub(t)
+	usage := make(map[string]int)
+	counter := githubrate.NewCounter()
+	counter.SetRecorder(func(call githubrate.Call) {
+		if call.Caller == githubrate.ResultsCaller {
+			usage[call.Installation]++
+		}
+	})
+	_, a, b := twoProcesses(t, fake, WithRateCounter(counter))
+	ctx := githubrate.WithResultsComparison(githubrate.WithCaller(t.Context(), githubrate.ResultsCaller))
+	token7, err := a.Token(ctx, 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token9, err := b.Token(ctx, 9)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bootstrap := fake.count()
+	if bootstrap == 0 || bootstrap >= 60 {
+		t.Fatalf("receiving GitHub fake captured %d bootstrap requests", bootstrap)
+	}
+	for send := bootstrap; send < 60; send++ {
+		client, token := a, token7
+		if send%2 != 0 {
+			client, token = b, token9
+		}
+		if _, _, _, err := client.Read(ctx, token, "/repos/acme/web/compare/a...b"); err != nil {
+			t.Fatalf("send %d: %v", send+1, err)
+		}
+	}
+	for _, candidate := range []struct {
+		client *Client
+		token  string
+	}{{a, token7}, {b, token9}} {
+		if _, _, _, err := candidate.client.Read(ctx, candidate.token, "/repos/acme/web/compare/a...c"); !errors.Is(err, ErrComparisonBudgetExhausted) {
+			t.Fatalf("uncached comparison after exhaustion = %v, want shared budget refusal", err)
+		}
+	}
+	if actual := fake.count(); actual != 60 {
+		t.Fatalf("GitHub received %d requests, want exactly 60 including bootstrap", actual)
+	}
+	if usage["7"] == 0 || usage["9"] == 0 || usage["7"]+usage["9"] != 60-bootstrap {
+		t.Fatalf("installation request counts = %v, want both installations and %d comparison sends", usage, 60-bootstrap)
 	}
 }
 

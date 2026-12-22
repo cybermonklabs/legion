@@ -2560,7 +2560,7 @@ const PullRequestHeadBatch = 200
 // behind the merged backlog.
 func ListStalePullRequestHeads(ctx context.Context, pool *store.Pool, limit int) ([]PullRequestHead, error) {
 	heads, err := listStaleHeads(ctx, pool, `
-		select repo, number from pull_request_heads
+		select repo, number, head_sha from pull_request_heads
 		where (state = 'open' and checked_at is null)
 		   or (state = 'merged' and checked_at is null)
 		order by repo, number
@@ -2574,7 +2574,7 @@ func ListStalePullRequestHeads(ctx context.Context, pool *store.Pool, limit int)
 		return heads, nil
 	}
 	rejudged, err := listStaleHeads(ctx, pool, `
-		select repo, number from pull_request_heads
+		select repo, number, head_sha from pull_request_heads
 		where (state = 'open' and attribution_rule < $1 and checked_at is not null)
 		   or (state = 'merged' and attribution_rule < $1 and checked_at is not null)
 		order by attribution_complete, state <> 'open', checked_at, repo, number
@@ -2602,7 +2602,7 @@ func listStaleHeads(ctx context.Context, pool *store.Pool, query string, args ..
 	var heads []PullRequestHead
 	for rows.Next() {
 		var head PullRequestHead
-		if err := rows.Scan(&head.Repo, &head.Number); err != nil {
+		if err := rows.Scan(&head.Repo, &head.Number, &head.HeadSHA); err != nil {
 			return nil, fmt.Errorf("list the stale pull request heads: %w", err)
 		}
 		heads = append(heads, head)
