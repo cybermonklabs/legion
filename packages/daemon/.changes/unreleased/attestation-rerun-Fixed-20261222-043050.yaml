@@ -13,7 +13,8 @@ body: >-
   worker to retry once the read confirms the earlier head still counts. If the
   read finds new work, Legion restarts the stale steps at the new head.
   The comparison stays queued through a later forward merge, a base change,
-  a temporary suspension, or an undecided answer.
+  a temporary suspension, or an undecided answer. While the tree is
+  suspended, Legion logs the queued comparison as waiting, not failed.
 time: 2026-12-22T04:30:50Z
 custom:
     Issue: INFRA-3570

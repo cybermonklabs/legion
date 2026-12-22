@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"context"
-	"errors"
 	"slices"
 
 	"github.com/google/uuid"
@@ -13,9 +12,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-var errForwardReadLingering = errors.New("the tree is lingering; the waiting rerun's forward read is still owed")
+var errForwardReadLingering = wait.New("the tree is lingering; the waiting rerun's forward read is still owed")
 
 // ReadForward queues the read a pass of task waits for (the workflow core's read_forward): of the
 // task's own open pull request at head to, whether only merges of main lead from from to it

@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
 func TestSameHeadAttestersReturnBothReportsWhenOnlyOwnRerunFails(t *testing.T) {
@@ -272,8 +274,8 @@ func TestPassedReviewRerunWaitsForAndUsesItsForwardComparison(t *testing.T) {
 						return err
 					}
 					ready, err = ForwardMergeReadAt(t.Context(), w.engine.store, tx, w.issue.Key, queued)
-					if ready != nil || err == nil || !strings.Contains(err.Error(), "lingering") {
-						t.Fatalf("the read during linger returned row %+v, error %v; want the executor to retry, not spend the queued read", ready, err)
+					if ready != nil || !errors.Is(err, wait.ErrWaiting) {
+						t.Fatalf("the read during linger returned row %+v, error %v; want the outbox to classify it as a wait", ready, err)
 					}
 					_, err = tx.Exec(t.Context(), "update issues set linger_until = null where key = $1", w.issue.Tree)
 					return err
