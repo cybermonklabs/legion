@@ -1975,7 +1975,7 @@ WHERE issue_key != '' AND type IN ('result.recorded', 'result.retracted', 'deplo
 What Dispatch's events do not carry, and so these views do not hold:
 
 - **A result's reading.** `result.recorded` carries the result's id, check, check version and `when`, verdict, role and commit; its observed text, surface, run, negative control, counts and screenshots stay in Dispatch (`dispatch results` prints them).
-- **Every deploy of a repository.** Dispatch records a deploy (`dispatch deploy`, and the delivery timeline's production runs) in its `deploys` table and appends no event for it there (`delivery/deploys.go`, `RecordDeploy`, `RecordProductionDeploys`). It appends `deploy.recorded` later, and only on each open issue that holds a live production or graph result of the deploy's program (`delivery/deploy_fan_out.go`, `fanOutBatch` and `liveCheckIssues`), with the repository, program, commit, time and source, and no URL, run or generation. So `dispatch deploys --repo` lists programs whose deploys no event reaches, and a store holds an issue's deploys only for the programs it checks live. Reading every deploy from the store needs Dispatch to append an event when it records the deploy.
+- **Deploys of the programs an issue does not check live.** Dispatch appends `deploy.recorded` after it records a deploy, and only on each open issue that holds a live production or graph result of the deploy's program (`delivery/deploy_fan_out.go`, `fanOutBatch` and `liveCheckIssues`), with the repository, program, commit, time and source, and no URL, run or generation. So an issue holds the deploys of the programs it checks live alone. Every deploy, with its URL, run and generation, is in `events.project_deploys` (below), from the `deploy.written` Dispatch appends with each write of a deploy row.
 
 ### events.issue_check_results
 
@@ -2102,6 +2102,62 @@ Each edge of an issue's `blocked_by` set, from the event that put the blocker in
 | `added_by` | `String` | As `events.issue_blocked_by_edges`. |
 | `removed_event_id` | `UInt64` | As `events.issue_blocked_by_edges`. |
 | `removed_by` | `String` | As `events.issue_blocked_by_edges`. |
+
+## Every deploy of a project's repositories
+
+Migration `20261222073103_project_deploys` makes the views below: every deploy Dispatch records, as each project that names its repository holds it. Dispatch appends a `deploy.written` in the transaction of each write of a deploy row (`delivery/deploys.go`, `RecordDeploy` and `RecordProductionDeploys`): a deploy `dispatch deploy` records, and each row the delivery timeline writes for a production run or moves for its rerun. It appends one on each project that names the deploy's repository as its default (`projects.default_repo`) or as one of its issues' own (`issues.repo`), the projects whose repositories `events.private_repositories` lists too, and none on any other project; a repeat of a stored deploy records nothing and appends nothing. The event's payload is the row as the write left it, the shape `GET /api/v1/deploys` answers, so for a project that names a repository, the rows marked `current` are the lines `dispatch deploys --repo` prints. `events.project_deploys` is a plain view, as the timeline's are: name the projects in the query's `WHERE` by `project`, and ClickHouse moves that filter into `events.dispatch_events`, which the view reads by its sort key. It reads the live table alone: `deploy.written` is newer than the history load, so `events.dispatch_events_history` holds none. `legion_dispatch_reader` reads the view; `legion_reader` reads it through `events.project_deploys_public`, which keeps the rows of projects marked public.
+
+A deploy recorded before the Dispatch release that appends `deploy.written` has no event, so no row, until its program deploys again.
+
+### events.project_deploys
+
+One row for each project and deploy, the row as its newest `deploy.written` left it (the greatest event id): a production run's rerun writes the same deploy again, moved to its new build, time or attempt.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `project` | `LowCardinality(String)` | The project the event was appended on: one that names the deploy's repository. |
+| `deploy_id` | `UInt64` | Dispatch's id of the deploy. |
+| `repo` | `String` | The deployed repository, `owner/name` in lower case. |
+| `program` | `String` | The deployed program. |
+| `commit_sha` | `String` | The deployed build's commit. |
+| `deployed_at` | `DateTime64(6, 'UTC')` | The deployment time; for a production run, its production job's completion. |
+| `source` | `String` | `route` (a deploy `dispatch deploy` recorded) or `delivery_run` (a production run the delivery timeline recorded). |
+| `run_id` | `Nullable(UInt64)` | The production run; NULL for a route's deploy. |
+| `run_attempt` | `Nullable(UInt32)` | The run's attempt; NULL where GitHub has not supplied one, and for a route's deploy. |
+| `url` | `String` | The deploy's URL; empty where its writer gave none. |
+| `recorded_at` | `DateTime64(6, 'UTC')` | When Dispatch recorded the deploy. |
+| `recorded_by` | `String` | Its writer as `kind:id` (`session:<id>`, `user:<login>`, `system:delivery-timeline`). |
+| `generation` | `Nullable(UInt64)` | The roll's generation its sender gave; NULL where it gave none. |
+| `image_digest` | `Nullable(String)` | The image digest its sender gave; NULL where it gave none. |
+| `config_fingerprint` | `Nullable(String)` | The config fingerprint its sender gave; NULL where it gave none. |
+| `written_at` | `DateTime64(3, 'UTC')` | When Dispatch appended the newest `deploy.written` of the deploy on the project. |
+| `event_id` | `UInt64` | That event. |
+| `current` | `UInt8` | 1 for each program's deployed build as `GET /api/v1/deploys` reads it: of the deploys of its repository and program the project holds, the greatest `deployed_at`, then the greatest `deploy_id`. |
+
+### events.project_deploys_public
+
+`events.project_deploys`' rows of projects marked public.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `project` | `LowCardinality(String)` | As `events.project_deploys`. |
+| `deploy_id` | `UInt64` | As `events.project_deploys`. |
+| `repo` | `String` | As `events.project_deploys`. |
+| `program` | `String` | As `events.project_deploys`. |
+| `commit_sha` | `String` | As `events.project_deploys`. |
+| `deployed_at` | `DateTime64(6, 'UTC')` | As `events.project_deploys`. |
+| `source` | `String` | As `events.project_deploys`. |
+| `run_id` | `Nullable(UInt64)` | As `events.project_deploys`. |
+| `run_attempt` | `Nullable(UInt32)` | As `events.project_deploys`. |
+| `url` | `String` | As `events.project_deploys`. |
+| `recorded_at` | `DateTime64(6, 'UTC')` | As `events.project_deploys`. |
+| `recorded_by` | `String` | As `events.project_deploys`. |
+| `generation` | `Nullable(UInt64)` | As `events.project_deploys`. |
+| `image_digest` | `Nullable(String)` | As `events.project_deploys`. |
+| `config_fingerprint` | `Nullable(String)` | As `events.project_deploys`. |
+| `written_at` | `DateTime64(3, 'UTC')` | As `events.project_deploys`. |
+| `event_id` | `UInt64` | As `events.project_deploys`. |
+| `current` | `UInt8` | As `events.project_deploys`. |
 
 ## Queries
 
@@ -2290,4 +2346,13 @@ SELECT blocker_key, from_at, to_at, added_by, removed_by
 FROM events.issue_blocked_by_edges
 WHERE project = 'ACME' AND issue_key = 'ACME-12'
 ORDER BY from_at
+```
+
+Each program's deployed build in a repository a project names, the lines `dispatch deploys --repo acme/widgets` prints:
+
+```sql
+SELECT program, commit_sha, deployed_at, source, recorded_by, url
+FROM events.project_deploys
+WHERE project = 'ACME' AND repo = 'acme/widgets' AND current
+ORDER BY program
 ```
