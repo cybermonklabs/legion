@@ -148,6 +148,35 @@ test("compare-controls: each deliberate delete beside a typing page is compared 
   }
 });
 
+/** A writer-alone control of C-programmatic as both sides record it: its step is not producible,
+ *  so the row runs no step and stores no document. */
+function notProducible(): WitnessRecord {
+  const id = "control:C-programmatic:A-alone";
+  const witnessCase = witnessControls.find((candidate) => candidate.id === id);
+  if (witnessCase === undefined) throw new Error(`no control ${id}`);
+  const result = emptyRecord(witnessCase, "alone", "", "");
+  result.expectation = { class: "not producible", why: "the live schema cannot produce the step" };
+  return result;
+}
+
+test("compare-controls: a row main cannot produce is not compared, neither same nor a difference; one the head cannot produce beside main's document differs", () => {
+  const head = notProducible();
+  expect(compareControls([head], [structuredClone(head)])).toEqual([
+    {
+      control: "control:C-programmatic:A-alone alone 1 process(es) @default",
+      difference: null,
+      notCompared: "main cannot produce its step",
+    },
+  ]);
+  expect(compareControls([], [notProducible()])[0]?.difference).toBe("missing from head");
+  const base = notProducible();
+  base.expectation = { class: "recorded only", why: "a single-writer control" };
+  base.stored = { final: stored({ type: "doc", content: [] }), seed: null };
+  expect(compareControls([head], [base])).toEqual([
+    { control: expect.stringContaining("C-programmatic"), difference: "stored.final: missing" },
+  ]);
+});
+
 test("retype IDs: unchanged descendants and a changed untyped nested container keep their seed IDs", () => {
   const head = record(true);
   const paragraph = (value: string, id: string): DocumentJSON => ({
@@ -248,6 +277,42 @@ test(
     expect(result.code).toBe(3);
     expect(result.stdout).toBe("");
     expect(result.stderr).toContain("no control in either records directory");
+  },
+  rowLimit("short")
+);
+
+test(
+  "compare-controls command lists a row main cannot produce as not compared: beside a row the same on both sides it exits 0, alone 3",
+  async () => {
+    const run = async (name: string, records: readonly WitnessRecord[]) => {
+      const headDir = join(directory, `${name}-head`);
+      const baseDir = join(directory, `${name}-base`);
+      mkdirSync(headDir);
+      mkdirSync(baseDir);
+      records.forEach((each, index) => {
+        writeFileSync(join(headDir, `witness-${index}.json`), JSON.stringify(each));
+        writeFileSync(join(baseDir, `witness-${index}.json`), JSON.stringify(each));
+      });
+      return runBounded({
+        argv: ["bun", "e2e/witness/compare-controls.ts", headDir, baseDir],
+        bound: "short",
+        cwd: dispatchPackage,
+        env: { PATH: process.env.PATH ?? "", TMPDIR: process.env.TMPDIR ?? directory },
+        from: import.meta.url,
+      });
+    };
+    const notCompared =
+      "control:C-programmatic:A-alone alone 1 process(es) @default: not compared, main cannot produce its step";
+    const beside = await run("beside", [notProducible(), record()]);
+    expect(beside.code).toBe(0);
+    expect(beside.stdout.trim().split("\n")).toEqual([
+      notCompared,
+      "control:K-tab:B-alone alone 1 process(es) @default: same",
+    ]);
+    const alone = await run("alone", [notProducible()]);
+    expect(alone.code).toBe(3);
+    expect(alone.stdout.trim()).toBe(notCompared);
+    expect(alone.stderr).toContain("no control in either records directory that main can produce");
   },
   rowLimit("short")
 );

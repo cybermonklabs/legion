@@ -1373,6 +1373,7 @@ bun e2e/witness/compare-controls.ts e2e/test-results/witness-head/two e2e/test-r
 ```
 
 The command prints one line per ordinary row (`same` or its first differing path/byte), exits 1 on any difference, missing row or missing/error record, and exits 3, printing `no control in either records directory`, where neither directory holds an ordinary row, so nothing was compared.
+A row whose merge-base record is classed `not producible` prints `not compared, main cannot produce its step` and is no difference; where every row it holds is such a row, the command exits 3, printing `no control in either records directory that main can produce`.
 It compares stored final trees with every `blockId` masked and each process's live/version Markdown bytes exactly.
 The head's kept retype IDs are checked separately and unmasked against that head's seed, never against random IDs from another run.
 Base has no ID check: fresh IDs there are the intended behaviour change.

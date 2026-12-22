@@ -5,10 +5,13 @@
  *  page that types elsewhere (`deliberateDeletes`), whose result is main's.
  *  Retype controls also compare head's kept IDs, unmasked, with head's own seed IDs: main
  *  deliberately used fresh IDs and each run's seed IDs are random.
- *  Exits 0 where every ordinary row is the same on both sides, 1 where one differs, is missing
- *  from a side or recorded an error, 2 on a usage error, and 3 where neither directory holds an
- *  ordinary row, so nothing was compared: scripts/e2e/structural-witness-job.sh reads 3 as the
- *  comparison a run whose --grep selects no control cannot make. */
+ *  A row whose merge-base record is classed `not producible`, a control of a case whose step main's
+ *  schema cannot produce, ran no step there and stored no document, so it is listed as not compared.
+ *  Exits 0 where every ordinary row it compares is the same on both sides, 1 where one differs, is
+ *  missing from a side or recorded an error, 2 on a usage error, and 3 where it compares no
+ *  ordinary row, as neither directory holds one or main produces none of them:
+ *  scripts/e2e/structural-witness-job.sh reads 3 as the comparison a run whose --grep selects no
+ *  control cannot make. */
 import { readFileSync } from "node:fs";
 
 import { keptRetypeIdFailures, maskBlockIds } from "./control-ids";
@@ -18,8 +21,10 @@ import { recordFiles } from "./report";
 
 export interface ControlComparison {
   readonly control: string;
-  /** null where it is the same; otherwise the first difference. */
+  /** null where it is the same or not compared; otherwise the first difference. */
   readonly difference: string | null;
+  /** Where set, why the row is not compared. */
+  readonly notCompared?: string;
 }
 
 /** The first different byte/field, with its path. Object key order is not document content. */
@@ -84,6 +89,8 @@ export function compareControls(
       difference = `missing from ${a === undefined ? "head" : "merge-base"}`;
     } else if (a.errors.length > 0 || b.errors.length > 0) {
       difference = `record errors: head ${a.errors.join("; ")}; merge-base ${b.errors.join("; ")}`;
+    } else if (b.expectation?.class === "not producible") {
+      return { control, difference: null, notCompared: "main cannot produce its step" };
     } else if (a.stored.final === null || b.stored.final === null) {
       difference = "stored.final: missing";
     } else {
@@ -123,10 +130,17 @@ if (import.meta.main) {
       .map((path) => JSON.parse(readFileSync(path, "utf8")) as WitnessRecord)
       .filter((record) => record.witness === 1);
   const compared = compareControls(read(head), read(base));
-  for (const { control, difference } of compared)
-    console.log(`${control}: ${difference ?? "same"}`);
+  for (const { control, difference, notCompared } of compared) {
+    const result =
+      notCompared === undefined ? (difference ?? "same") : `not compared, ${notCompared}`;
+    console.log(`${control}: ${result}`);
+  }
   if (compared.length === 0) {
     console.error("no control in either records directory");
+    process.exit(3);
+  }
+  if (compared.every(({ notCompared }) => notCompared !== undefined)) {
+    console.error("no control in either records directory that main can produce");
     process.exit(3);
   }
   process.exit(compared.every(({ difference }) => difference === null) ? 0 : 1);
