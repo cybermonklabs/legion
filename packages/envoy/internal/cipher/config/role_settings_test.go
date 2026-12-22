@@ -143,6 +143,7 @@ var settingRoles = map[string]settingRole{
 	),
 	"BROKER_SERVICE_ACCOUNT_SECRETS":  givesNone("a Google account for each secret"),
 	"BROKER_KMS_APP_SECRETS":          givesNone("a Cloud KMS key version for each secret"),
+	"BROKER_SLACK_CHAIN_KMS_KEY":      givesNone("a Cloud KMS key for sealing Slack login chains"),
 	"BROKER_GITHUB_APP_OPERATIONS":    givesNone("a secret and an App id for each caller name, whose account BROKER_API_ACCOUNTS gives"),
 	"BROKER_GITHUB_APP_REPOSITORIES":  givesNone("repositories for each account BROKER_API_ACCOUNTS lists"),
 	"BROKER_DIRECTORY_URL":            givesNone("the Directory API's URL"),

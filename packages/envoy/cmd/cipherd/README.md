@@ -422,6 +422,22 @@ identity token at, and `BROKER_AIRLOCK_TEST_ANTHROPIC_TOKEN_URL` the token excha
 start (one whose `BROKER_SECRETS_STORE` is no development store) refuses either, naming it, as it
 refuses every `BROKER_AIRLOCK_TEST_*` setting.
 
+## Slack login grants
+
+A `slack-login` secret releases a Slack access token, never its refresh token.
+Its seed is one JSON object with `client_id`, `token_url` (either `https://slack.com/api/oauth.v2.user.access` or `https://slack.com/api/oauth.v2.access`) and an `xoxe-` `refresh_token`.
+It can also hold an HTTPS `resource` and a `client_secret`.
+Set `BROKER_SLACK_CHAIN_KMS_KEY` to a symmetric Cloud KMS key's full resource name; the broker needs permission to encrypt and decrypt with that key.
+Without the setting, releases of this type fail with `class=binding`.
+
+The first database transaction locks the chain and marks the refresh in flight before calling Slack.
+The second stores the new pair as ciphertext and clears the marker before the broker releases the access token.
+If Slack returns a pair but the second transaction fails, the broker returns no token and retries the store in the background.
+Other replicas wait for a live marker; after two minutes a replica can take over an abandoned refresh.
+
+The broker checks a cached token with Slack's `auth.test` while it has more than an hour left and refreshes it early only if Slack says the token is dead.
+If Slack refuses further refreshes and a sign-in is needed, the broker keeps that refusal until the operator stores a new seed.
+
 ## Test
 
 ```sh

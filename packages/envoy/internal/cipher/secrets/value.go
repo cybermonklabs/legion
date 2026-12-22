@@ -22,6 +22,7 @@ const (
 	typeGoogleServiceAccount = "google-service-account"
 	typeAzureLogin           = "azure-login"
 	typeAnthropicFederation  = "anthropic-federation"
+	typeSlackLogin           = "slack-login"
 )
 
 // Value is a type secret's stored value as ParseValue decodes it: the field of the type it was
@@ -34,6 +35,7 @@ type Value struct {
 	GoogleServiceAccount GoogleServiceAccountValue
 	AzureLogin           AzureLoginValue
 	AnthropicFederation  AnthropicFederationValue
+	SlackLogin           SlackLoginValue
 }
 
 // GitHubAppValue is a github-app secret's value: the App's id, a run of ASCII digits, and its
@@ -88,6 +90,16 @@ type AnthropicFederationValue struct {
 	WorkspaceID      string
 }
 
+// SlackLoginValue is the seed of a Slack refresh chain. It holds no access token.
+type SlackLoginValue struct{ ClientID, TokenURL, Resource, RefreshToken, ClientSecret string }
+
+const (
+	slackUserTokenURL = "https://slack.com/api/oauth.v2.user.access"
+	slackTokenURL     = "https://slack.com/api/oauth.v2.access"
+)
+
+var slackLoginKeyRule = &keyRule{keys: []string{"client_id", "token_url", "resource", "refresh_token", "client_secret"}}
+
 // githubAppSecret, githubAppKMSSecret, googleLoginSecret, googleServiceAccountSecret,
 // azureLoginSecret and anthropicFederationSecret are the JSON objects each type stores, as
 // ParseValue decodes them. githubAppKMSSecret's PrivateKey is read only to refuse a value that
@@ -122,10 +134,17 @@ type (
 		ServiceAccount   string `json:"service_account"`
 		WorkspaceID      string `json:"workspace_id"`
 	}
+	slackLoginSecret struct {
+		ClientID     string          `json:"client_id"`
+		TokenURL     string          `json:"token_url"`
+		Resource     json.RawMessage `json:"resource"`
+		RefreshToken string          `json:"refresh_token"`
+		ClientSecret json.RawMessage `json:"client_secret"`
+	}
 )
 
 // ParseValue is the one reader of a type secret's stored value: it decodes value as type stores
-// it and refuses every value that type's minter cannot mint from. The six minters call it
+// it and refuses every value that type's minter cannot mint from. Minters call it
 // before anything else they do with the value, and agent-secrets calls it before it writes one,
 // so a value one refuses the other refuses too, in the same words.
 //
@@ -145,6 +164,8 @@ type (
 //     federation_rule_id is an fdrl_ id and service_account_id an svac_ id, whose service_account
 //     is one account ValidServiceAccountEmail accepts, and whose workspace_id, when it names one,
 //     is a wrkspc_ id.
+//   - slack-login: a JSON object with a client_id, a Slack token_url and an xoxe- refresh_token.
+//     It can also name an HTTPS resource and a client_secret.
 //
 // Any other type is refused. Every error wraps ErrMintStoredValue and never holds a byte of the
 // value: encoding/json's syntax errors quote the byte they stopped at, so no decode's own error
@@ -172,9 +193,39 @@ func ParseValue(secretType, value string) (Value, error) {
 	case typeAnthropicFederation:
 		parsed, err := parseAnthropicFederation(value)
 		return Value{AnthropicFederation: parsed}, err
+	case typeSlackLogin:
+		parsed, err := parseSlackLogin(value)
+		return Value{SlackLogin: parsed}, err
 	default:
 		return Value{}, fmt.Errorf("%w: %q is no type a minter reads", ErrMintStoredValue, secretType)
 	}
+}
+
+func parseSlackLogin(value string) (SlackLoginValue, error) {
+	refuse := func(why string) (SlackLoginValue, error) {
+		return SlackLoginValue{}, fmt.Errorf("%w: decode Slack login secret: %s", ErrMintStoredValue, why)
+	}
+	var seed *slackLoginSecret
+	if json.Unmarshal([]byte(value), &seed) != nil || seed == nil {
+		return refuse("not a JSON object of its fields")
+	}
+	if why := walkKeys(json.NewDecoder(strings.NewReader(value)), slackLoginKeyRule); why != "" {
+		return refuse(why)
+	}
+	if strings.TrimSpace(seed.ClientID) == "" || !strings.HasPrefix(seed.RefreshToken, "xoxe-") {
+		return refuse("needs a client_id and a refresh_token starting with xoxe-")
+	}
+	if seed.TokenURL != slackUserTokenURL && seed.TokenURL != slackTokenURL {
+		return refuse("token_url must be a supported Slack token endpoint")
+	}
+	got := SlackLoginValue{ClientID: seed.ClientID, TokenURL: seed.TokenURL, RefreshToken: seed.RefreshToken}
+	if seed.Resource != nil && (json.Unmarshal(seed.Resource, &got.Resource) != nil || !strings.HasPrefix(got.Resource, "https://")) {
+		return refuse("resource must start with https://")
+	}
+	if seed.ClientSecret != nil && (json.Unmarshal(seed.ClientSecret, &got.ClientSecret) != nil || strings.TrimSpace(got.ClientSecret) == "") {
+		return refuse("client_secret must not be empty")
+	}
+	return got, nil
 }
 
 // parseGitHubApp is ParseValue for a github-app value. The JWT it signs proves the key signs

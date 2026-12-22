@@ -697,11 +697,11 @@ marked with tags or annotations:
   ids of an Azure identity, released with a one-hour token of the secret's own Kubernetes
   ServiceAccount (`system:serviceaccount:cipher-azure:<secret name>`, while `BROKER_AZURE_ISSUER`
   is set), or, for the one secret the deployment names in `BROKER_AZURE_LOGIN_SECRET`, with the
-  broker's own projected Azure token at human tier alone, `google-service-account` for one Google
-  service account the broker mints a token as, or `anthropic-federation` for an Anthropic token
-  the broker gets by federation as one Google service account. For each of the last two, the
-  account is the one the deployment binds the secret to (`BROKER_SERVICE_ACCOUNT_SECRETS`). A
-  secret with a type must have a current value.
+  broker's own projected Azure token at human tier alone.
+  A `google-service-account` secret mints a Google access token and an `anthropic-federation` secret mints an Anthropic token by federation.
+  In both cases the deployment binds the secret to a Google service account (`BROKER_SERVICE_ACCOUNT_SECRETS`).
+  A `slack-login` secret mints a Slack access token from a rotating Slack login.
+  A secret with a type must have a current value.
   For one release, when `type` is absent, the broker reads the old `kind` tag instead and logs
   one warning per secret per broker process. An explicitly empty `type` takes precedence too.
   Writers use `type` on both stores. Deploy this reader before changing production tags; then
@@ -1046,7 +1046,7 @@ and then retires the key; any other value, and no tag, leaves the profile refuse
 `github-owners` or `scopes`, `github.value` of `app` on a source that is no `github-app` secret, or
 a block behind a kind with no `mint` way), `profile-looser` (looser than the
 source in tier, `requesters` or `maxGrant`), `profile-source-not-proxied` (a stored-token,
-`google-login`, `azure-login` or `anthropic-federation` source with no `proxy` tag and no `proxy`
+`google-login`, `azure-login`, `anthropic-federation` or `slack-login` source with no `proxy` tag and no `proxy`
 string, refused with its source, or a profile whose `github.value` is `app` behind no kind,
 refused alone), one of the airlock's refusals ([The airlock](#the-airlock)), or
 a tag rule its own tags over its source's break,
@@ -1559,8 +1559,11 @@ The broker evaluates every name
 - Names that need approval must all need the same approver, else the request is refused
   `MIXED_APPROVERS`; request them separately.
 - A **type secret** has `type=github-app`, `type=github-app-kms`, `type=github-installations`,
-  `type=google-login`, `type=azure-login`, `type=google-service-account` or
-  `type=anthropic-federation`, and a current stored value. A GitHub App value holds an App
+  `type=google-login`, `type=azure-login`, `type=google-service-account`,
+  `type=anthropic-federation` or `type=slack-login`, and a current stored value.
+  For `slack-login`, the stored value seeds a refresh chain with a client ID, Slack OAuth token endpoint and refresh token.
+  The broker stores the rotating pair encrypted with `BROKER_SLACK_CHAIN_KMS_KEY` and releases only the access token.
+  A GitHub App value holds an App
   identifier and private key, or, for `github-app-kms`, an App identifier and a Cloud KMS key
   version ([A GitHub App key in Cloud KMS](#a-github-app-key-in-cloud-kms)).
   An [access word](#github-app-access-words) or a declared profile supplies installation tokens.
@@ -2244,7 +2247,7 @@ credential of it may go and how it goes in, for every secret of the kind:
 A stored secret is behind a kind when its `proxy` tag names that kind. Its `type` tag picks the
 way it takes, and the kind's `ways` must hold it: no type takes `swap`, or `sign` for an AWS key
 pair under a kind that lists `sign` and not `swap`; `github-app`, `github-app-kms`, `github-installations`,
-`google-login`, `google-service-account` and `anthropic-federation` take `mint`; `azure-login`
+`google-login`, `google-service-account`, `anthropic-federation` and `slack-login` take `mint`; `azure-login`
 takes `exchange`. A profile is behind its source's kind. Each policy load refuses the secret, by
 its name, when its `proxy` tag names no kind of the file (`proxy-kind-unknown`), when its way is
 not one of the kind's (`proxy-way-not-in-kind`), and, for a kind with a `max_grant`, when it sets
@@ -2265,7 +2268,7 @@ With no profile, with a profile that has no `allow`, or with more than one profi
 the secret and each of those profiles are refused (`proxy-narrowed-profiles`), and a
 `proxy-narrowed` tag of any value but `true` refuses the secret (`proxy-narrowed-malformed`). So
 a reviewed change of the file alone cannot take a narrowing away. A profile whose source is a
-stored token, a `google-login`, an `azure-login` or an `anthropic-federation` secret with no `proxy`
+stored token, a `google-login`, an `azure-login`, an `anthropic-federation` or a `slack-login` secret with no `proxy`
 tag is refused with its source (`profile-source-not-proxied`): without the refusal the source
 would be released to an approved command as its value, and the profile's `allow` would never be
 read.
@@ -3233,8 +3236,7 @@ Three things the log does not say, which a reviewer has to be told:
 - A minted token — `github-app`, `google-login` and `google-service-account` alike — lives its own
   hour from the moment it was minted, an `azure-login` token until the token it carries ends (an
   hour after its mint, or the end of the broker's projected token for the one secret
-  `BROKER_AZURE_LOGIN_SECRET` names), an `anthropic-federation` token as long as Anthropic's
-  answer gave it, and a
+  `BROKER_AZURE_LOGIN_SECRET` names), an `anthropic-federation` or `slack-login` token as long as the upstream answer gave it, and a
   `github-installations` token until the `expires_at` its minter stored, the broker handing it over
   only while more than 20 minutes of that are left.
   Revoking the grant stops the next release; it does not revoke a token the broker

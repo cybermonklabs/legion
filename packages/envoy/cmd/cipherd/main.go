@@ -1670,9 +1670,9 @@ func metricsHandler(registry *metrics.Registry, callout *atomic.Pointer[natscall
 // the profiles file is released as placeholders (the machine reads the airlock's rules from the
 // live policy), and every such release carries the proxy's URL and the authority's roots as they
 // are at that release (ReleaseRoots), since a pod on a pool learns its root from its first
-// intermediate. retry is the one retry policy and process-wide retry budget of the four minters
-// that retry a call over HTTP: the GitHub App, Google login and google-service-account minters,
-// and the azure-login minter's calls to the cluster's Kubernetes API (main's is
+// intermediate. retry is the one retry policy and process-wide retry budget of the minters
+// that retry a call over HTTP: the GitHub App, Google login, Google service account and Slack login
+// minters, and the azure-login minter's calls to the cluster's Kubernetes API (main's is
 // secrets.NewRetry on the process's registry, which broker_mint_attempts_total is counted on), so
 // a GitHub brownout that spends the budget leaves a Google mint's failure unretried too: each
 // holds the one pointer, which typeMinters' copies keep. kms is the broker's one Cloud KMS
@@ -1684,6 +1684,13 @@ func metricsHandler(registry *metrics.Registry, callout *atomic.Pointer[natscall
 // decisions, revokes and lists and its chain check ask who is a member of a group.
 func newRequestMachine(cfg config.Config, st *store.Store, current *policy.Current, secretStore secretstore.Store, replay func(context.Context, string, time.Time) (bool, error), ca *proxy.Authority, retry *secrets.Retry, kms *secrets.KMS, dispatch *judge.Dispatch, groupReader record.Directory) *requests.Machine {
 	githubApp := newGitHubApp(cfg, retry, kms)
+	slackLogin := &secrets.SlackLogin{Retry: retry}
+	if st != nil {
+		slackLogin.Chains = st.SecretStoreDatabase()
+	}
+	if cfg.SlackChainKMSKey != "" {
+		slackLogin.Sealer = (&kmssign.Client{}).Sealer(cfg.SlackChainKMSKey)
+	}
 	// The grant re-checks compare a frozen source under the two prefixes in the store's own source
 	// form (secretstore.Config.SourcePrefixes), the second one a store move leaves or reaches
 	// (BROKER_SECRETS_SECOND_PREFIX), and nothing else of the broker reads the second.
@@ -1722,7 +1729,9 @@ func newRequestMachine(cfg config.Config, st *store.Store, current *policy.Curre
 				IdentityToken: (&ciphertoken.GoogleAccounts{Audience: secrets.AnthropicAudience, IAMCredentialsURL: cfg.AirlockTestIAMCredentialsURL}).Read,
 				TokenURL:      cfg.AirlockTestAnthropicTokenURL,
 				Retry:         retry,
-			}),
+			},
+			slackLogin,
+		),
 		// A GitHub App token a release minted and hands to nobody - a release that failed after
 		// the mint, or a name behind the airlock - goes back to GitHub through the same minter's
 		// endpoint and retry, a github-app-kms secret's as a github-app secret's, each counted
@@ -2128,13 +2137,13 @@ func issuerKeys(ctx context.Context, issuer string) (*oidc.Keys, error) {
 // its own binding of each google-service-account and anthropic-federation secret to the account
 // that minter may mint for, which in production is BROKER_SERVICE_ACCOUNT_SECRETS; a minter given
 // no binding at all mints no secret of that type. The google-service-account and
-// anthropic-federation minters are pointers: a method value would otherwise copy the credentials
-// each caches away from the minter every later mint reads. The other three are copied, and each
+// anthropic-federation minters keep their credentials on the instance, and the Slack login minter
+// tracks background stores on its instance. The other three are copied, and each
 // Retry they hold is a pointer, so minters given one Retry still draw from its one budget; the
 // GitHub App minter's KMS is a pointer too, so every copy of its github-app-kms minter reuses the
 // one token KMS keeps for each App. The github-installations minter takes no setting and calls no
 // endpoint: it reads the tokens the secret stores, so it is built here.
-func typeMinters(githubApp secrets.GitHubApp, googleLogin secrets.GoogleLogin, azureLogin secrets.AzureLogin, googleServiceAccount *secrets.GoogleServiceAccount, anthropicFederation *secrets.AnthropicFederation) map[string]requests.Minter {
+func typeMinters(githubApp secrets.GitHubApp, googleLogin secrets.GoogleLogin, azureLogin secrets.AzureLogin, googleServiceAccount *secrets.GoogleServiceAccount, anthropicFederation *secrets.AnthropicFederation, slackLogin *secrets.SlackLogin) map[string]requests.Minter {
 	return map[string]requests.Minter{
 		policy.TypeGitHubApp:            githubApp.Mint,
 		policy.TypeGitHubAppKMS:         githubApp.MintKMS,
@@ -2143,6 +2152,7 @@ func typeMinters(githubApp secrets.GitHubApp, googleLogin secrets.GoogleLogin, a
 		policy.TypeAzureLogin:           azureLogin.Mint,
 		policy.TypeGoogleServiceAccount: googleServiceAccount.Mint,
 		policy.TypeAnthropicFederation:  anthropicFederation.Mint,
+		policy.TypeSlackLogin:           slackLogin.Mint,
 	}
 }
 
