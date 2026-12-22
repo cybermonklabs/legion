@@ -40,7 +40,8 @@ func (s *session) StartChild(ctx context.Context, c tools.Child) (uuid.UUID, err
 	actor := event.SessionActor(parent)
 	spec := sessionlog.SessionSpec{
 		Parent: &parent, Root: s.head.Spec.Root, Key: c.Key, Detached: c.Detached, ParentSeq: pos.started,
-		Workspace: s.workspace, Depth: c.Depth, Tools: c.Tools, Env: s.head.Spec.Env,
+		ParentEpoch: s.lease.epoch,
+		Workspace:   s.workspace, Depth: c.Depth, Tools: c.Tools, Env: s.head.Spec.Env,
 	}
 	var child uuid.UUID
 	var err error
@@ -78,7 +79,7 @@ func (s *session) giveTask(ctx context.Context, child uuid.UUID, text string) er
 	if err != nil {
 		return err
 	}
-	if _, _, err := s.log().AppendInput(ctx, child, event.SessionActor(s.id), task, sessionlog.AppendOpts{}); err != nil {
+	if _, _, err := s.log().AppendInput(ctx, child, event.SessionActor(s.id), task, sessionlog.AppendOpts{ParentEpoch: s.lease.epoch}); err != nil {
 		return fmt.Errorf("give the child %s its task: %w", child, err)
 	}
 	return nil

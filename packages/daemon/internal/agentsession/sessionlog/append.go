@@ -40,7 +40,20 @@ const (
 func (l *PG) AppendInput(ctx context.Context, sid uuid.UUID, actor event.Actor, in event.Event, opts AppendOpts) (int64, bool, error) {
 	var seq int64
 	var dup bool
+	var parent uuid.UUID
+	if opts.ParentEpoch != 0 {
+		var err error
+		parent, err = uuid.Parse(actor.ID)
+		if err != nil || actor != event.SessionActor(parent) || in.Kind != event.KindInput {
+			return 0, false, fmt.Errorf("%w: a task input needs its parent as author", ErrWriter)
+		}
+	}
 	err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
+		if opts.ParentEpoch != 0 {
+			if err := lockParentLease(ctx, tx, parent, opts.ParentEpoch); err != nil {
+				return err
+			}
+		}
 		seqs, dups, err := appendEvents(ctx, tx, sid, nil, gatewayDoor, actor, l.operators, opts, []event.Event{in})
 		if err != nil {
 			return err
@@ -404,12 +417,21 @@ func (h *lockedHead) applyGateway(ctx context.Context, tx pg.Tx, actor event.Act
 	var b struct {
 		DeliveryID         string                `json:"delivery_id"`
 		Wake               bool                  `json:"wake"`
+		Source             event.Source          `json:"source"`
 		Workspace          *event.WorkspaceRef   `json:"workspace"`
 		Reason             event.WorkspaceReason `json:"reason"`
 		OriginalDeliveryID json.RawMessage       `json:"original_delivery_id"`
 	}
 	if err := json.Unmarshal(ev.Body, &b); err != nil {
 		return 0, false, fmt.Errorf("%w: %w", ErrWriter, err)
+	}
+	task := ev.Kind == event.KindInput && b.Source == event.SourceParent
+	if task != (opts.ParentEpoch != 0) {
+		return 0, false, fmt.Errorf("%w: only task inputs carry a parent lease epoch", ErrWriter)
+	}
+	if task && (ev.Author != event.AuthorDriver || len(h.ancestors) == 0 ||
+		actor != event.SessionActor(h.ancestors[len(h.ancestors)-1]) || b.DeliveryID != "task:"+h.sid.String()) {
+		return 0, false, fmt.Errorf("%w: invalid task input for child %s", ErrWriter, h.sid)
 	}
 	if ev.Kind == event.KindWorkspaceSet && isForkWorktree(b.Reason) {
 		return 0, false, ErrWriter

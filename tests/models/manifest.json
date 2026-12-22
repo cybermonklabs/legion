@@ -383,6 +383,36 @@
       "inputs": []
     },
     {
+      "id": "agentsession-task-fence",
+      "kind": "quint",
+      "protocol": "Task child creation and input delivery under the parent's live epoch, including attempts by a paused writer after takeover.",
+      "owner": "INFRA-9156",
+      "dir": "tests/models/agentsession-task-fence",
+      "code": ["packages/daemon/internal/agentsession/sessionlog", "packages/daemon/internal/agentsession/driver/children.go"],
+      "quint": { "main": "task-fence.qnt", "module": "taskFence", "tests": ["task-fence.qnt"] },
+      "properties": [{ "name": "FencedTaskWrites", "kind": "hold", "stage": "inductive" }],
+      "faults": [
+        {
+          "name": "stale-task-writer",
+          "patch": "tests/models/agentsession-task-fence/faults/stale-task-writer.patch",
+          "violates": "FencedTaskWrites",
+          "tests": ["staleCreateTest", "staleDeliveryTest"]
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "5m",
+          "simulate": { "seed": "0x51a7", "samples": 64, "steps": 10, "timeout": "15s" },
+          "inductive": { "invariant": "IndInv", "timeout": "1m", "heap": "1G", "faults": false }
+        },
+        "deep": {
+          "simulate": { "samples": 256, "steps": 12, "timeout": "20s" },
+          "inductive": { "invariant": "IndInv", "timeout": "1m", "heap": "1G", "faults": true }
+        }
+      },
+      "inputs": []
+    },
+    {
       "id": "agentsession-fork",
       "kind": "quint",
       "protocol": "Forking a fixed agent-session prefix, stopping turns and children during rewind, and replacing cleared inputs atomically across crashes.",

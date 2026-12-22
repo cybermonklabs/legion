@@ -231,6 +231,12 @@ func (l *PG) create(ctx context.Context, id uuid.UUID, creator event.Actor, s Se
 	if !creator.CanAct() {
 		return uuid.Nil, fmt.Errorf("sessionlog: create: invalid actor %q (via %q): %w", creator, creator.Via, ErrWriter)
 	}
+	if s.ParentEpoch != 0 && (s.Parent == nil || creator != event.SessionActor(*s.Parent)) {
+		return uuid.Nil, fmt.Errorf("sessionlog: create: a task child needs its parent as creator: %w", ErrWriter)
+	}
+	if s.Parent != nil && s.ParentSeq != 0 && s.Key != "" && s.ParentEpoch == 0 {
+		return uuid.Nil, fmt.Errorf("sessionlog: create: a task child needs its parent's lease epoch: %w", ErrWriter)
+	}
 	if s.Depth < 0 {
 		return uuid.Nil, fmt.Errorf("sessionlog: create: depth %d is negative", s.Depth)
 	}
@@ -294,9 +300,13 @@ func (l *PG) create(ctx context.Context, id uuid.UUID, creator event.Actor, s Se
 			// the parent is closing or changing workspaces in another transaction.
 			err := tx.QueryRow(ctx, pg.Write(`select root_id, owner, ancestors, state = 'open' and workspace is not null,
 				coalesce(workspace ->> 'executor_id', ''), coalesce(workspace ->> 'dir', '')
-				from sessions where id = $1 for share`, *s.Parent)).
+				from sessions where id = $1 and ($2::bigint = 0 or (`+fence("$2", "clock_timestamp()")+`)) for share`,
+				*s.Parent, s.ParentEpoch)).
 				Scan(&parentRoot, &parentOwner, &ancestors, &parentHoldsWorkspace, &parentExecutor, &parentDir)
 			if errors.Is(err, pgx.ErrNoRows) {
+				if s.ParentEpoch != 0 {
+					return missingOr(ctx, tx, *s.Parent, ErrFenced)
+				}
 				return ErrNoSession
 			}
 			if err != nil {
@@ -359,11 +369,23 @@ func (l *PG) create(ctx context.Context, id uuid.UUID, creator event.Actor, s Se
 }
 
 // fence is the fenced-write predicate over a sessions row: epoch is the row's live lease epoch
-// and the lease has not expired at now. Write, Renew and Release take it with the database's
+// and the lease has not expired at now. Fenced events, task child writes, Renew and Release take the database's
 // clock_timestamp(); the differential test takes it with generated clocks and checks it against
 // the core's Accept.
 func fence(epoch, now string) string {
 	return "lease_epoch = " + epoch + " and lease_expires_at > " + now
+}
+
+// Hold the parent's lease row through the child write so a takeover cannot pass
+// between checking the parent's epoch and committing the write.
+func lockParentLease(ctx context.Context, tx pg.Tx, parent uuid.UUID, epoch int64) error {
+	var one int
+	err := tx.QueryRow(ctx, pg.Write(`select 1 from sessions where id = $1 and `+
+		fence("$2", "clock_timestamp()")+` for share`, parent, epoch)).Scan(&one)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return missingOr(ctx, tx, parent, ErrFenced)
+	}
+	return err
 }
 
 // Acquire takes the lease when none is live, under the next epoch, for the configured lease.

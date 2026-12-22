@@ -49,6 +49,8 @@ step_test(
         "agentsession",
         # //tests/models:formal_model_agentsession_fork
         "agentsession-fork",
+        # //tests/models:formal_model_agentsession_task_fence
+        "agentsession-task-fence",
         # //packages/envoy/internal/cipher/proxyrules:formal_model_airlock
         "airlock",
         # //packages/envoy/modelreplay/fixturelock:formal_model_fixture
@@ -95,6 +97,31 @@ step_test(
         "run",
         "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
         "agentsession-fork",
+    ],
+    data = [
+        "matrix-leg.sh",
+        ":tree",
+        "//.github/actions/install-model-tools:all_files",
+        "//:go_work",
+        "//tools/models/cmd/models",
+    ],
+    deadline = 1500,
+    env_inherit = ["MODELS_TOOLS_DIR"],
+    tags = [
+        "exclusive",
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+step_test(
+    name = "formal_model_agentsession_task_fence",
+    command = [
+        "bash",
+        "tests/models/matrix-leg.sh",
+        "run",
+        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+        "agentsession-task-fence",
     ],
     data = [
         "matrix-leg.sh",

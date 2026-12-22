@@ -51,6 +51,8 @@ The witnesses reach a fork during a turn, a rewind requested during a turn, a re
 
 The log serializes the head check, the pending-rewind guard, the checkpoint and its replacement inputs. The driver's close outbox is after that transaction and survives a crash. A client may select an abandoned event but not an event in a rewind gap. Open turn events only extend their current branch; no subsequent append can join a historical line.
 
+The [task-fence model](../agentsession-task-fence/task-fence.qnt) separates child creation from task delivery and lets a paused parent holder attempt either after a takeover. This replay still combines the successful pair in `startChild`.
+
 `agentsessionFork` samples `stepWeighted`; `agentsessionForkInd` and `agentsessionForkTlc` use `stepOnce`. [`steps-agree.sh`](steps-agree.sh) checks that repeated branches change weight only. `IndInv` combines bounded state with historical line agreement, the stopped-turn cut, child outbox state, input accounting and completed rewind requests. The continuous-integration leg checks the baseline by induction and samples the witnesses and faults. The deep leg also checks the patched invariants by induction; TLC searches for witnesses and fault traces, but does not decide the holds.
 
 Only the sampled and TLC instances record P's full log; no transition guard or inductive hold reads that observer. The inductive instance uses the same sub-actions over the committed workspace-request sequences, the two checkpoint edges, and the input and rewind slots. `LogAgrees` checks whether those summaries agree with the recorded events in the scripted traces and the deep sampled run.
