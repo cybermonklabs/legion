@@ -353,14 +353,14 @@ func (d *outboxDispatch) PutDesignGates(context.Context, string, []dispatch.Desi
 // close-wait.md its slug, a read of a plan document at a version finds none, since no executor of
 // the outbox reads one, and a read of an ask by its id Dispatch's 404, since it keeps no ask
 // either. The results read answers an issue with no Verification document, so no check, and the
-// read of an issue's children no child. It also takes every role-holder publication and every
-// write of a step record's commits and keeps none, lists no parked labelled issue, so a person's
-// approval prepared over it queues nothing, reads each page of an event log as holding no event,
-// so the boot's catch-up of check states over it applies nothing, and refuses every outage write
-// (errNoOutageRoute). Every fake of the client that no test drives through a message's document,
-// close-wait.md, the results read, the children's read, an ask's read, a role-holder publication,
-// a person's handover by approval, a record's commits, the catch-up of check states or an outage
-// write embeds it.
+// read of an issue's children no child. It also takes every role-holder publication, every write
+// of a step record's commits and every attestation and keeps none, lists no parked labelled issue,
+// so a person's approval prepared over it queues nothing, reads each page of an event log as
+// holding no event, so the boot's catch-up of check states over it applies nothing, and refuses
+// every outage write (errNoOutageRoute). Every fake of the client that no test drives through a
+// message's document, close-wait.md, the results read, the children's read, an ask's read, a
+// role-holder publication, a person's handover by approval, a record's commits, the catch-up of
+// check states or an outage write embeds it.
 type noArtifacts struct{}
 
 func (noArtifacts) DeliveryRank(_ context.Context, project string, returned, starting, holding, waiting []string) (dispatch.DeliveryRankAnswer, error) {
@@ -422,6 +422,9 @@ func (noArtifacts) EventsPage(_ context.Context, _ string, after int64) (dispatc
 	return dispatch.EventPage{Last: after}, nil
 }
 func (noArtifacts) PutStepCommits(context.Context, string, string, dispatch.StepWrite, dispatch.StepCommits) error {
+	return nil
+}
+func (noArtifacts) PutAttestation(context.Context, string, dispatch.AttestationKey, dispatch.AttestationWrite) error {
 	return nil
 }
 
@@ -2382,8 +2385,9 @@ func TestEveryOutboxKindIsClassifiedForTheRoleWait(t *testing.T) {
 		record.OutboxKindMergeRead:        false,
 		record.OutboxKindForwardMergeRead: false,
 		// Records write the history of work to Dispatch, not to a role.
-		record.OutboxKindStepRecord: false,
-		record.OutboxKindPlanRecord: false,
+		record.OutboxKindStepRecord:        false,
+		record.OutboxKindPlanRecord:        false,
+		record.OutboxKindAttestationRecord: false,
 		// State events publish on the project's state topic, never a role's.
 		record.OutboxKindStateChange:    false,
 		record.OutboxKindStateAdmission: false,

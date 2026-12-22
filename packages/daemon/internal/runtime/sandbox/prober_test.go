@@ -243,7 +243,8 @@ func TestAProberRunsNoRefresherPastARefreshTick(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Without this, a runtime that ignored the option would pass the wait below on its
-	// one-minute tick, since the wait gives up only near the binary's deadline.
+	// one-minute tick, since that wait gives up only after testwait.DefaultSpan, longer than that
+	// tick, or near the binary's deadline.
 	if control.gitHubRefresh != tick {
 		t.Fatalf("the control's refresh interval is %s, want the %s its Options set", control.gitHubRefresh, tick)
 	}

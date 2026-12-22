@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
+	"github.com/sjawhar/legion/daemon/internal/core/jjrevset"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -787,13 +788,18 @@ func joinToRepair(key, branch, where string, needs []string, told planTold) stri
 	push := func(to string) string {
 		return fmt.Sprintf("then `%s bookmark set %s -r @` and `%s git push --bookmark %s`", jj, to, jj, to)
 	}
+	var joinRev, joinWord string
+	if told.join != "" {
+		joinRev = jjrevset.OneOrigin(told.join)
+		joinWord = shellprefix.Literal(joinRev)
+	}
 	var lines string
 	if len(told.conflicts) > 0 {
 		tasks := make([]string, len(told.conflicts))
 		heads := make([]string, len(told.conflicts))
 		for i, conflict := range told.conflicts {
 			tasks[i] = "task " + conflict.task
-			heads[i] = conflict.branch + "@origin"
+			heads[i] = jjrevset.OneOriginShell(conflict.branch)
 		}
 		named := strings.Join(tasks, ", ")
 		joins := fmt.Sprintf("%s: join the work of %s", key, named)
@@ -809,20 +815,21 @@ func joinToRepair(key, branch, where string, needs []string, told planTold) stri
 		}
 		lines = fmt.Sprintf(" GitHub could not join the work of %s into the join branch %s%s: their changes conflict."+
 			" Before your own work, repair that join on %s%s:"+
-			" `%s git fetch`, `%s bookmark track %s@origin`, then `%s new %s@origin %s -m \"%s\"`, %s, %s.",
-			named, told.join, base, told.join, alone, jj, jj, told.join, jj, told.join, strings.Join(heads, " "), joins, resolve, push(told.join))
+			" `%s git fetch`, `%s bookmark track %s@origin`, then `%s new %s %s -m \"%s\"`, %s, %s.",
+			named, told.join, base, told.join, alone, jj, jj, told.join, jj, joinWord, strings.Join(heads, " "), joins, resolve, push(told.join))
 		if !told.unmerged {
-			return lines + fmt.Sprintf(" Then start your own work on the branch %s from the repaired join: `%s new 'heads(%s@origin | %s@origin)'`,"+
-				" and %s there; your first commit on %s is from that join.", branch, jj, branch, told.join, resolve, branch)
+			heads := "heads(" + jjrevset.OneOrigin(branch) + " | " + joinRev + ")"
+			return lines + fmt.Sprintf(" Then start your own work on the branch %s from the repaired join: `%s new %s`,"+
+				" and %s there; your first commit on %s is from that join.", branch, jj, shellprefix.Literal(heads), resolve, branch)
 		}
 		lines += " Then merge the repaired join into this branch, which GitHub could not do: its changes conflict with this task's own work:"
 	} else {
 		lines = fmt.Sprintf(" GitHub could not merge the join branch %s into this branch: its changes conflict with this task's own work."+
 			" Before your own work, merge it here: `%s git fetch`, then", told.join, jj)
 	}
-	return lines + fmt.Sprintf(" `%s new %s@origin %s@origin -m \"%s: join the work of tasks %s\"`, %s, %s."+
+	return lines + fmt.Sprintf(" `%s new %s %s -m \"%s: join the work of tasks %s\"`, %s, %s."+
 		" That merge is the first commit of your step, and the join branch takes none of it: start your own work after it with `%s new`.",
-		jj, branch, told.join, key, strings.Join(needs, ", "), resolve, push(branch), jj)
+		jj, jjrevset.OneOriginShell(branch), joinWord, key, strings.Join(needs, ", "), resolve, push(branch), jj)
 }
 
 // pullRequestBase is what a step of the type implementation is told of the base of its task's
