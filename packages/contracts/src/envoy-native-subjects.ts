@@ -45,6 +45,9 @@ export const ENVOY_SESSION_LIVE_PREFIX = "envoy.live.session." as const;
 export const ENVOY_AUTHORITY_RECORD_PREFIX = "notifications.envoy.authority.repository." as const;
 /** The authority writer's pass record, one subject for every pass. */
 export const ENVOY_AUTHORITY_PASS_SUBJECT = "notifications.envoy.authority.pass" as const;
+/** The authority index subject, whose one record fan-out's owner of partition 0 writes: one literal
+ *  subject of ENVOY_NOTIFICATIONS, with no token after it, a family that answers no project. */
+export const ENVOY_AUTHORITY_INDEX_SUBJECT = "notifications.envoy.authority.index" as const;
 /** A session context's head subject, where the source of `envoy_context_records` stores each
  *  value of the context's head key: `<prefix><sid>.<ctx>`. */
 export const ENVOY_CONTEXT_PREFIX = "notifications.envoy.context." as const;
@@ -59,11 +62,18 @@ export const ENVOY_CONTEXT_SYNC_SUBJECT =
 export const ENVOY_RETIRE_PREFIX = "notifications.envoy.retire." as const;
 /** The copy fence of one fan-out partition on the source stream: `<prefix><partition>`. */
 export const ENVOY_COPY_FENCE_PREFIX = "notifications.envoy.fanout.owner." as const;
-/** A session context's dead letters: `<prefix><sid>.<ctx>`. */
+/** The dead letters: a session context's at `<prefix><sid>.<ctx>`, and a role's under
+ *  ENVOY_ROLE_DEAD_LETTER_PREFIX. */
 export const ENVOY_DEAD_LETTER_PREFIX = "notifications.envoy.deadletter." as const;
+/** A role's dead letters: `<prefix><project>.<role>`, three tokens after ENVOY_DEAD_LETTER_PREFIX
+ *  where a session context's have two. */
+export const ENVOY_ROLE_DEAD_LETTER_PREFIX = `${ENVOY_DEAD_LETTER_PREFIX}r.` as const;
 /** Catch-up's request subjects: `<prefix><verb>.session.<sid>.<ctx>` for a session context and
  *  `<prefix>read.daemon.<token>` for a daemon's trusted read. */
 export const ENVOY_CATCHUP_PREFIX = "envoy.catchup.v1." as const;
+/** The role service's request subjects: `<prefix>catchup.session.<sid>.<ctx>` for a session
+ *  context's ordered role catch-up (`roleCatchupSubject`). */
+export const ENVOY_ROLE_SERVICE_PREFIX = "envoy.roles.v1." as const;
 /** The reply prefix of a session context's requests: `<prefix><sid>.<ctx>`. */
 export const ENVOY_SESSION_INBOX_PREFIX = "_INBOX_envoy.session." as const;
 /** The reply prefix of a daemon's requests: `<prefix><token>`. */
@@ -71,6 +81,9 @@ export const ENVOY_DAEMON_INBOX_PREFIX = "_INBOX_envoy.daemon." as const;
 /** The barrier the operator's `agent-input-cut` verb publishes, a named control family of
  *  ENVOY_NOTIFICATIONS that answers no project. */
 export const AGENT_INPUT_CUT_SUBJECT = "notifications.envoy.agentinput.cut" as const;
+/** The catch-up visibility subject, whose one record catch-up writes: one literal subject of
+ *  ENVOY_NOTIFICATIONS, with no token after it, a named control family that answers no project. */
+export const ENVOY_CATCHUP_VISIBILITY_SUBJECT = "notifications.envoy.catchup.visibility" as const;
 /** The KV buckets of presence, session positions, transfers and context records. */
 export const ENVOY_PRESENCE_BUCKET = "envoy_presence" as const;
 export const ENVOY_POSITIONS_BUCKET = "envoy_session_positions" as const;
@@ -114,10 +127,6 @@ export const ENVOY_CATCHUP_VERB_PATTERN = new RegExp(
   `^[a-z][a-z0-9_-]{0,${ENVOY_CATCHUP_VERB_MAX_BYTES - 1}}$`
 );
 
-/** The verb of the ordered role catch-up, whose request goes on the session service subject of the
- *  context that sends it (`roleCatchupSubject`). */
-export const ENVOY_ROLE_CATCHUP_VERB = "role" as const;
-
 /**
  * The most bytes a client instance id holds: twice the 32 hexadecimal characters every client
  * mints (`newClientInstanceID` in `@legion/envoy-client`'s transport). A presence key's instance
@@ -130,6 +139,8 @@ export const ENVOY_CLIENT_INSTANCE_ID_MAX_BYTES = 64;
 const CONTEXT_TOKEN_BYTES = 1 + DIGEST_HEX_LENGTH;
 /** What a session service subject holds between its verb and its session id. */
 const SESSION_SERVICE_TOKEN = ".session.";
+/** The role service's verb of the ordered role catch-up. */
+const ROLE_CATCHUP_VERB = "catchup";
 /** The longest instance token of a presence key: the base64url, with no padding, of the longest
  *  client instance id, 86 characters. */
 const PRESENCE_INSTANCE_TOKEN_MAX_BYTES = Math.ceil((ENVOY_CLIENT_INSTANCE_ID_MAX_BYTES * 8) / 6);
@@ -138,11 +149,12 @@ const PRESENCE_INSTANCE_TOKEN_MAX_BYTES = Math.ceil((ENVOY_CLIENT_INSTANCE_ID_MA
  * What the longest session subject these builders and envoy-native-records.ts's make holds besides
  * its session id, 106 bytes: the larger of the session mailbox subject (101), the live subject
  * (84), the head subject (93, as long as the head key's subject), the dead-letter subject (96),
- * the session service subject of the longest verb (106), the transfer key subject (20) and the
- * presence key subject of the longest instance token (19 + 1 + 86 = 106). The agent-input subject
- * and the project-less direct message hold fewer, and the native position key, the
- * predecessor-progress key and the context records' other keys are digests, as long whatever the
- * session id. envoy-native-subjects.test.ts measures each builder and holds this to them.
+ * the session service subject of the longest verb (106), the role catch-up subject (96), the
+ * transfer key subject (20) and the presence key subject of the longest instance token
+ * (19 + 1 + 86 = 106). The agent-input subject and the project-less direct message hold fewer, and
+ * the native position key, the predecessor-progress key and the context records' other keys are
+ * digests, as long whatever the session id. envoy-native-subjects.test.ts measures each builder
+ * and holds this to them.
  */
 const SESSION_SUBJECT_MAX_OVERHEAD = Math.max(
   ENVOY_SESSION_MAILBOX_PREFIX.length + CONTEXT_TOKEN_BYTES,
@@ -151,6 +163,10 @@ const SESSION_SUBJECT_MAX_OVERHEAD = Math.max(
   ENVOY_DEAD_LETTER_PREFIX.length + CONTEXT_TOKEN_BYTES,
   ENVOY_CATCHUP_PREFIX.length +
     ENVOY_CATCHUP_VERB_MAX_BYTES +
+    SESSION_SERVICE_TOKEN.length +
+    CONTEXT_TOKEN_BYTES,
+  ENVOY_ROLE_SERVICE_PREFIX.length +
+    ROLE_CATCHUP_VERB.length +
     SESSION_SERVICE_TOKEN.length +
     CONTEXT_TOKEN_BYTES,
   `$KV.${ENVOY_TRANSFERS_BUCKET}.`.length,
@@ -351,14 +367,20 @@ export function sessionMailboxSubject(sid: string, ctx: string): string {
   return `${ENVOY_SESSION_MAILBOX_PREFIX}${sessionAndContext(sid, ctx)}`;
 }
 
-/** A role's mailbox, under its project as a token of its own: a project key, or `NO_PROJECT` for a
- *  role of no project. */
-export function roleMailboxSubject(project: string, role: string): string {
+/** `prefix` followed by `project` and `role`, the two tokens a role's subjects end in, neither
+ *  changed: `project` a project key, or `NO_PROJECT` for a role of no project, and `role` one
+ *  subject token. A subject past SUBJECT_MAX_BYTES is refused. */
+function underRole(prefix: string, project: string, role: string): string {
   if (project !== NO_PROJECT && !PROJECT_KEY_PATTERN.test(project)) {
     refuse("not a project key", project);
   }
   if (!isSubjectToken(role)) refuse("not a role of one subject token", role);
-  return bounded(`${ENVOY_ROLE_MAILBOX_PREFIX}${project}.${role}`);
+  return bounded(`${prefix}${project}.${role}`);
+}
+
+/** A role's mailbox, under its project as a token of its own. */
+export function roleMailboxSubject(project: string, role: string): string {
+  return underRole(ENVOY_ROLE_MAILBOX_PREFIX, project, role);
 }
 
 export function sessionLiveSubject(sid: string, ctx: string): string {
@@ -402,11 +424,11 @@ export function sessionServiceSubject(verb: string, sid: string, ctx: string): s
 }
 
 /** A session context's ordered role catch-up request,
- *  `envoy.catchup.v1.role.session.<sid>.<ctx>`: the session service subject under
- *  ENVOY_ROLE_CATCHUP_VERB of the context that sends it, which may be any context of the session
- *  whose scope sees the role's project. */
+ *  `envoy.roles.v1.catchup.session.<sid>.<ctx>`: the role service's request subject under the verb
+ *  `catchup` for a session caller, of the context that sends it, which may be any context of the
+ *  session whose scope sees the role's project. */
 export function roleCatchupSubject(sid: string, ctx: string): string {
-  return sessionServiceSubject(ENVOY_ROLE_CATCHUP_VERB, sid, ctx);
+  return `${ENVOY_ROLE_SERVICE_PREFIX}${ROLE_CATCHUP_VERB}${SESSION_SERVICE_TOKEN}${sessionAndContext(sid, ctx)}`;
 }
 
 export function sessionReplyPrefix(sid: string, ctx: string): string {
@@ -423,6 +445,18 @@ export function mailboxFenceSubject(partition: number | bigint): string {
 
 export function deadLetterSubject(sid: string, ctx: string): string {
   return `${ENVOY_DEAD_LETTER_PREFIX}${sessionAndContext(sid, ctx)}`;
+}
+
+/**
+ * A role's dead letters, `notifications.envoy.deadletter.r.<project>.<role>`, under the grammar of
+ * `roleMailboxSubject`. Its three tokens after ENVOY_DEAD_LETTER_PREFIX, where `deadLetterSubject`
+ * makes two, keep `notifications.envoy.deadletter.r.*.*` and `notifications.envoy.deadletter.*.*`
+ * from matching one subject, a session id `r`'s included. Its prefix is as long as
+ * ENVOY_ROLE_MAILBOX_PREFIX, so a role whose mailbox subject fits has a dead-letter subject that
+ * fits.
+ */
+export function roleDeadLetterSubject(project: string, role: string): string {
+  return underRole(ENVOY_ROLE_DEAD_LETTER_PREFIX, project, role);
 }
 
 /** The subject of a session's transfer key, `<sid>` in the `envoy_transfers` bucket. */
@@ -450,9 +484,11 @@ export function envoyNativeFamilies(): string[] {
     `${ENVOY_CONTEXT_PREFIX}>`,
     `${ENVOY_AUTHORITY_RECORD_PREFIX}>`,
     ENVOY_AUTHORITY_PASS_SUBJECT,
+    ENVOY_AUTHORITY_INDEX_SUBJECT,
     `${ENVOY_COPY_FENCE_PREFIX}>`,
     `${ENVOY_DEAD_LETTER_PREFIX}>`,
     AGENT_INPUT_CUT_SUBJECT,
+    ENVOY_CATCHUP_VISIBILITY_SUBJECT,
     `${ENVOY_RETIRE_PREFIX}>`,
   ];
 }
