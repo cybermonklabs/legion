@@ -1,21 +1,16 @@
 package cleangroups
 
 import (
-	"cmp"
 	"maps"
 	"slices"
 )
 
 // landingOrder is set in landing order: each member after every member of set it must land
-// after; then, of the members that may come next, the first by rank and number whose oldest
-// migration in each directory is older than that of every member still to come that adds to
-// the directory, or, where no member is so, the first by rank and number, which then needs a new
-// stamp (renumbers).
+// after; then prefer members whose migrations can land before the others. A dependency can
+// force a newer stamp to land first, in which case renumbers reports the older one.
 func (p *planner) landingOrder(set bitset) []int {
 	left := set.members()
-	slices.SortFunc(left, func(a, b int) int {
-		return cmp.Or(cmp.Compare(p.cands[a].Rank, p.cands[b].Rank), cmp.Compare(p.cands[a].Number, p.cands[b].Number))
-	})
+	// Candidates are already indexed by priority, rank and number.
 	placed := newBitset(p.n)
 	order := make([]int, 0, len(left))
 	for len(left) > 0 {

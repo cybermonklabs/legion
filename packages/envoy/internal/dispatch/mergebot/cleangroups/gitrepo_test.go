@@ -2,7 +2,9 @@ package cleangroups
 
 import (
 	"context"
+	"fmt"
 	"maps"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -70,7 +72,6 @@ func (r *repo) commit(files map[string]*string, parents ...string) string {
 
 const lines = "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\n"
 
-// countingGit counts the merges of two trees a Repository makes.
 type countingGit struct {
 	*Repository
 	mu         sync.Mutex
@@ -90,6 +91,11 @@ func openRepo(t *testing.T, r *repo) *countingGit {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		if err := repository.Close(); err != nil {
+			t.Error(err)
+		}
+	})
 	return &countingGit{Repository: repository}
 }
 
@@ -294,10 +300,7 @@ func TestMissingAndResolveReadTheClone(t *testing.T) {
 	t.Parallel()
 	r := newRepo(t)
 	base := r.commit(map[string]*string{"a": new("a\n")})
-	repository, err := OpenRepository(t.Context(), r.dir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	repository := openRepo(t, r)
 	absent := strings.Repeat("0", 39) + "1"
 	tree := r.git(nil, "", "rev-parse", base+"^{tree}")
 	missing, err := repository.Missing(t.Context(), []string{base, absent, tree})
@@ -310,5 +313,256 @@ func TestMissingAndResolveReadTheClone(t *testing.T) {
 	}
 	if _, err := OpenRepository(t.Context(), t.TempDir()); err == nil {
 		t.Error("OpenRepository took a directory that is no repository")
+	}
+}
+
+// parseMergeTree refuses an answer whose message names more paths than follow it, however large
+// the count, rather than read past the end.
+func TestParseMergeTreeRefusesAMessageLongerThanTheAnswer(t *testing.T) {
+	t.Parallel()
+	tree := strings.Repeat("a", 40)
+	for _, count := range []string{"2", "9223372036854775807"} {
+		out := tree + "\x00f\x00\x00" + count + "\x00CONFLICT (content)\x00text\x00"
+		if m, err := parseMergeTree([]byte(out), true); err == nil {
+			t.Errorf("a message of %s paths read as %+v", count, m)
+		}
+	}
+}
+
+func TestARerunUsesTheSyntheticBaseAlreadyMergedByACandidate(t *testing.T) {
+	t.Parallel()
+	r := newRepo(t)
+	main := r.commit(map[string]*string{"f": new("main\n")})
+	lower := r.commit(map[string]*string{"f": new("lower\n")}, main)
+	git := openRepo(t, r)
+	first, err := Plan(t.Context(), git, Input{Base: main, Main: main, Candidates: []Candidate{{Number: 1, Head: lower}}}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	own := r.commit(map[string]*string{"f": new("candidate\n")}, main)
+	resolved := r.commit(nil, own, first.Chain.Head)
+	got, err := Plan(t.Context(), git, Input{Base: first.Chain.Head, Main: main, Candidates: []Candidate{{Number: 2, Head: resolved}}}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := statusOf(t, got, 2); s.Class != ClassRound1 {
+		t.Fatalf("candidate stands %+v, want round 1 over the synthetic fork point", s)
+	}
+	if content := r.git(nil, "", "cat-file", "-p", got.Chain.Tree+":f"); content != "candidate" {
+		t.Fatalf("combined tree has %q, want the candidate's approved resolution", content)
+	}
+}
+
+func TestCloneLocalMergeDriverCannotResolveAConflict(t *testing.T) {
+	t.Parallel()
+	r := newRepo(t)
+	base := r.commit(map[string]*string{"f": new("base\n")})
+	ours := r.commit(map[string]*string{"f": new("ours\n")}, base)
+	theirs := r.commit(map[string]*string{"f": new("theirs\n")}, base)
+	r.git(nil, "", "config", "merge.ours.driver", "true")
+	if err := os.WriteFile(filepath.Join(r.dir, "info", "attributes"), []byte("* merge=ours\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := openRepo(t, r).Merge(t.Context(), ours, theirs, base)
+	if err != nil || !slices.Equal(got.Conflicts, []string{"f"}) {
+		t.Fatalf("merge %+v, %v; want a conflict in f despite the clone's merge driver", got, err)
+	}
+}
+
+func TestChainLinksForTwoCandidatesAtOneHeadKeepTheirOwnNumbers(t *testing.T) {
+	t.Parallel()
+	r := newRepo(t)
+	base := r.commit(map[string]*string{"f": new("base\n")})
+	shared := r.commit(map[string]*string{"f": new("shared\n")}, base)
+	in := Input{Base: base, Main: base, DefaultBranch: "main", Candidates: []Candidate{
+		{Number: 1, Head: shared, HeadBranch: "one"}, {Number: 2, Head: shared, HeadBranch: "two"},
+	}}
+	git := openRepo(t, r)
+	p, err := newPlanner(git, in, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree := r.git(nil, "", "rev-parse", shared+"^{tree}")
+	var ids [2]string
+	for i := range 2 {
+		chain := Chain{Head: base}
+		if err := p.extend(t.Context(), &chain, i, tree); err != nil {
+			t.Fatal(err)
+		}
+		ids[i] = chain.Links[0].Commit
+		message := r.git(nil, "", "show", "-s", "--format=%s", ids[i])
+		if want := fmt.Sprintf("merge group: #%d at %s", i+1, shared); message != want {
+			t.Errorf("link %d names %q, want %q", i+1, message, want)
+		}
+	}
+	if ids[0] == ids[1] {
+		t.Errorf("both links use commit %s", ids[0])
+	}
+	first, err := Plan(t.Context(), git, in, Options{Workers: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.Reverse(in.Candidates)
+	again, err := Plan(t.Context(), git, in, Options{Workers: 4})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(first.Chain.Links) != 2 || !slices.Equal(first.Chain.Links, again.Chain.Links) {
+		t.Fatalf("same-head candidates produced links %v and %v; want both to ride with stable commits", first.Chain.Links, again.Chain.Links)
+	}
+}
+
+func TestTheHighestPriorityCandidateSurvivesAConflictOfThree(t *testing.T) {
+	t.Parallel()
+	r := newRepo(t)
+	base := r.commit(map[string]*string{"dir/a": new("a\n"), "dir/b": new("b\n")})
+	moveA := r.commit(map[string]*string{"dir/a": nil, "new/a": new("a\n")}, base)
+	moveB := r.commit(map[string]*string{"dir/b": nil, "new/b": new("b\n")}, base)
+	addC := r.commit(map[string]*string{"dir/c": new("c\n")}, base)
+	got, err := Plan(t.Context(), openRepo(t, r), Input{Base: base, Main: base, Candidates: []Candidate{
+		{Number: 1, Head: moveA, Rank: 1, Priority: 1},
+		{Number: 2, Head: moveB, Rank: 2, Priority: 1},
+		{Number: 3, Head: addC, Rank: 3, Priority: 0},
+	}}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Rounds) == 0 || got.Rounds[0].Members[0] != 3 {
+		t.Fatalf("rounds %v, moved %+v; want P0 #3 to land first", roundMembers(got), got.Moved)
+	}
+}
+
+func TestThePathFilterLeavesDirectoryRenameConflictsForTheChain(t *testing.T) {
+	t.Parallel()
+	r := newRepo(t)
+	base := r.commit(map[string]*string{"dir/a": new("a\n")})
+	rename := r.commit(map[string]*string{"dir/a": nil, "new/a": new("a\n")}, base)
+	add := r.commit(map[string]*string{"dir/b": new("b\n")}, base)
+	got, err := Plan(t.Context(), openRepo(t, r), Input{Base: base, Main: base, Candidates: []Candidate{
+		{Number: 1, Head: rename}, {Number: 2, Head: add},
+	}}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Pairs.Probed != 0 || len(got.Edges) != 0 || !slices.Equal(got.Rounds[0].Members, []int{1}) {
+		t.Fatalf("pairs %+v, edges %+v, rounds %v; want no pair probe and only #1 in the chain", got.Pairs, got.Edges, roundMembers(got))
+	}
+	if s := statusOf(t, got, 2); !slices.Equal(s.Members, []int{1}) || !strings.Contains(s.Reason, "changes") {
+		t.Errorf("status %+v, want #1 named as a path contributor, not a confirmed pair conflict", s)
+	}
+}
+
+func TestBranchLayerConflictTellsItsOwnerToMergeTheLowerBranch(t *testing.T) {
+	t.Parallel()
+	r := newRepo(t)
+	base := r.commit(map[string]*string{"f": new("base\n")})
+	fork := r.commit(map[string]*string{"g": new("common\n")}, base)
+	lower := r.commit(map[string]*string{"f": new("lower\n")}, fork)
+	upper := r.commit(map[string]*string{"f": new("upper\n")}, fork)
+	got, err := Plan(t.Context(), openRepo(t, r), Input{Base: base, Main: base, DefaultBranch: "main", Candidates: []Candidate{
+		{Number: 1, Head: lower, HeadBranch: "lower"}, {Number: 2, Head: upper, BaseBranch: "lower"},
+	}}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := statusOf(t, got, 2); s.Class != ClassBaseConflict || s.Do != DoMergeBaseBranch || !slices.Equal(s.Members, []int{1}) ||
+		!slices.Equal(s.Files, []string{"f"}) || !strings.Contains(s.Reason, "#1") {
+		t.Fatalf("status %+v, want a merge of lower branch #1, with conflict file f", s)
+	}
+}
+
+func TestALayerThatReaddsAMigrationGetsItsOwnRenumber(t *testing.T) {
+	t.Parallel()
+	r := newRepo(t)
+	const migration = "migrations/20260101000001_a.sql"
+	base := r.commit(map[string]*string{"migrations/20260101000005_b.sql": new("newer\n")})
+	first := r.commit(map[string]*string{migration: new("first\n")}, base)
+	second := r.commit(map[string]*string{migration: nil}, first)
+	third := r.commit(map[string]*string{migration: new("third\n")}, second)
+	got, err := Plan(t.Context(), openRepo(t, r), Input{Base: base, Main: base, DefaultBranch: "main", Candidates: []Candidate{
+		{Number: 1, Head: first, HeadBranch: "first"},
+		{Number: 2, Head: second, BaseBranch: "first", HeadBranch: "second"},
+		{Number: 3, Head: third, BaseBranch: "second"},
+	}}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rs := got.Rounds[0].Renumbers; len(rs) != 2 || rs[0].Number != 1 || rs[1].Number != 3 || !slices.Equal(rs[1].Stamps, []string{"20260101000001"}) {
+		t.Fatalf("renumbers %+v, want #1 and #3 to renumber the migration each adds", rs)
+	}
+}
+
+func TestAFileAndDirectoryPairIsProbed(t *testing.T) {
+	t.Parallel()
+	r := newRepo(t)
+	base := r.commit(map[string]*string{"x": new("base\n")})
+	file := r.commit(map[string]*string{"a": new("file\n")}, base)
+	dir := r.commit(map[string]*string{"a/b": new("child\n")}, base)
+	got, err := Plan(t.Context(), openRepo(t, r), Input{Base: base, Main: base, Candidates: []Candidate{
+		{Number: 1, Head: file}, {Number: 2, Head: dir},
+	}}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Pairs.Probed != 1 || len(got.Edges) != 1 || got.Edges[0].A != 1 || got.Edges[0].B != 2 {
+		t.Fatalf("pairs %+v, edges %+v; want a real pair probe and an edge #1–#2", got.Pairs, got.Edges)
+	}
+}
+
+func TestCrissCrossForkPointsRequireMergingMain(t *testing.T) {
+	t.Parallel()
+	r := newRepo(t)
+	root := r.commit(map[string]*string{"x": new("root\n")})
+	a := r.commit(map[string]*string{"a": new("a\n")}, root)
+	b := r.commit(map[string]*string{"b": new("b\n")}, root)
+	main := r.commit(map[string]*string{"b": new("b\n")}, a, b)
+	head := r.commit(map[string]*string{"a": new("a\n")}, b, a)
+	got, err := Plan(t.Context(), openRepo(t, r), Input{Base: main, Main: main, Candidates: []Candidate{{Number: 1, Head: head}}}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := statusOf(t, got, 1); s.Class != ClassForkPoints || s.Do != DoMergeBaseBranch || len(got.Rounds) != 0 {
+		t.Fatalf("status %+v, rounds %v; want a wrong fork point and no round", s, roundMembers(got))
+	}
+}
+
+func TestALandedBranchLayerKeepsItsResolutionOfTheSyntheticBase(t *testing.T) {
+	t.Parallel()
+	r := newRepo(t)
+	main := r.commit(map[string]*string{"f": new("main\n")})
+	lower := r.commit(map[string]*string{"f": new("lower\n")}, main)
+	squash := r.commit(map[string]*string{"f": new("landed resolution\n")}, main)
+	upper := r.commit(map[string]*string{"f": new("approved upper resolution\n")}, lower, squash)
+	got, err := Plan(t.Context(), openRepo(t, r), Input{Base: squash, Main: main, DefaultBranch: "main",
+		Landed:     []Landed{{Number: 1, Head: lower, HeadBranch: "lower"}},
+		Candidates: []Candidate{{Number: 2, Head: upper, BaseBranch: "lower"}},
+	}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := statusOf(t, got, 2); s.Class != ClassRound1 {
+		t.Fatalf("status %+v, want round 1 over the synthetic base the upper already merged", s)
+	}
+	if content := r.git(nil, "", "cat-file", "-p", got.Chain.Tree+":f"); content != "approved upper resolution" {
+		t.Fatalf("tree has %q, want the approved upper resolution", content)
+	}
+}
+
+func TestAStackLayerDoesNotLoseItsResolutionWhenTheStackBaseConflicts(t *testing.T) {
+	t.Parallel()
+	r := newRepo(t)
+	root := r.commit(map[string]*string{"f": new("root\n")})
+	main := r.commit(map[string]*string{"f": new("main\n")}, root)
+	lower := r.commit(map[string]*string{"f": new("lower\n")}, root)
+	squash := r.commit(map[string]*string{"f": new("lower\n")}, main)
+	upper := r.commit(map[string]*string{"f": new("main\n"), "g": new("own change\n")}, lower, main)
+	got, err := Plan(t.Context(), openRepo(t, r), Input{Base: squash, Main: main, DefaultBranch: "main", Candidates: []Candidate{
+		{Number: 1, Head: lower, HeadBranch: "lower"}, {Number: 2, Head: upper, BaseBranch: "lower"},
+	}}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := statusOf(t, got, 2); s.Class != ClassBaseConflict || s.Do != DoMergeBaseBranch || !slices.Equal(s.Files, []string{"f"}) {
+		t.Fatalf("status %+v; want refusal rather than replacing the upper's approved change in f", s)
 	}
 }

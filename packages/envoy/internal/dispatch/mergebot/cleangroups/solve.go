@@ -30,17 +30,20 @@ type limits struct {
 type Part struct {
 	Candidates int    `json:"candidates"`
 	Chosen     int    `json:"chosen"`
-	Method     string `json:"method"`
+	Method     Method `json:"method"`
 }
+
+// Method is how the solver chose a part's set (Part.Method).
+type Method string
 
 const (
 	// MethodExact is a proven best set.
-	MethodExact = "exact"
+	MethodExact Method = "exact"
 	// MethodGreedy is a part too large to search exactly: a greedy set, improved by swaps.
-	MethodGreedy = "greedy"
+	MethodGreedy Method = "greedy"
 	// MethodExactCutShort is an exact search that ran out of nodes: the better of the best set it
 	// had found and the greedy set.
-	MethodExactCutShort = "exact-cut-short"
+	MethodExactCutShort Method = "exact-cut-short"
 )
 
 // solve answers the best set of the problem's candidates with no conflict between them and with
@@ -141,19 +144,10 @@ func newLocal(p problem, desc []bitset, vertices, classes []int) *local {
 	for c := range l.classes {
 		l.classes[c] = newBitset(m)
 	}
-	relabel := func(set bitset) bitset {
-		out := newBitset(m)
-		for li, v := range vertices {
-			if set.has(v) {
-				out.set(li)
-			}
-		}
-		return out
-	}
 	for li, v := range vertices {
-		l.adj[li] = relabel(p.adj[v])
-		l.anc[li] = relabel(p.anc[v])
-		l.desc[li] = relabel(desc[v])
+		l.adj[li] = p.adj[v].restrict(vertices)
+		l.anc[li] = p.anc[v].restrict(vertices)
+		l.desc[li] = desc[v].restrict(vertices)
 		l.closure[li] = l.anc[li].clone()
 		l.closure[li].set(li)
 		l.class[li], _ = slices.BinarySearch(classes, p.class[v])
@@ -351,7 +345,7 @@ func (l *local) greedySwaps(steps int) bitset {
 // strictly better, so the search ends; steps bounds the candidate checks it makes before it stops
 // with the set it has.
 func (l *local) improve(chosen bitset, steps int) bitset {
-	l.fill(chosen, -1, &steps)
+	l.fill(chosen, -1, nil)
 	for steps > 0 {
 		swapped := false
 		members := chosen.members()
@@ -362,8 +356,8 @@ func (l *local) improve(chosen bitset, steps int) bitset {
 			}
 			trial := chosen.clone()
 			trial.clear(v)
-			if l.fill(trial, v, &steps).empty() {
-				continue
+			if !l.fill(trial, v, &steps) {
+				return chosen
 			}
 			if !slices.Equal(l.better(trial, chosen), chosen) {
 				chosen, swapped = trial, true
@@ -377,22 +371,24 @@ func (l *local) improve(chosen bitset, steps int) bitset {
 	return chosen
 }
 
-// fill adds to chosen every candidate but skip that fits, the lowest first, until none does, and
-// answers what it added. A candidate fits when it conflicts with no chosen one and everything it
-// must land after is chosen.
-func (l *local) fill(chosen bitset, skip int, steps *int) bitset {
-	added := newBitset(l.m)
+// A swap can replace the current set only after the trial fill finishes, so stopping at the
+// budget never returns a set that still has room.
+func (l *local) fill(chosen bitset, skip int, steps *int) bool {
 	for grew := true; grew; {
 		grew = false
 		for u := range l.m {
-			*steps--
+			if steps != nil {
+				if *steps == 0 {
+					return false
+				}
+				*steps--
+			}
 			if u == skip || chosen.has(u) || l.adj[u].intersects(chosen) || !l.anc[u].subsetOf(chosen) {
 				continue
 			}
 			chosen.set(u)
-			added.set(u)
 			grew = true
 		}
 	}
-	return added
+	return true
 }

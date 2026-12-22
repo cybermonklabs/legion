@@ -9,32 +9,35 @@ import (
 	"slices"
 )
 
-// What baseOf holds for a candidate that is not a layer on another candidate's branch.
 const (
-	onDefault = -1 // based on the default branch
-	otherBase = -2 // based on another branch
+	onDefault = -1
+	otherBase = -2
+	onLanded  = -3
 )
 
-// readBranches fills baseOf and depth from the candidates' base and head branches, and adds to
-// each layer's After the candidate whose branch it is based on. It refuses a head branch two
-// candidates name or that is the candidate's own base branch, a base branch without the default
-// branch's name to tell it by, and a cycle of base branches.
+// Read explicit branch links separately from held heads so a branch cycle can name the error.
 func (p *planner) readBranches() error {
 	heads := map[string]int{}
 	for i, c := range p.cands {
 		if c.BaseBranch != "" && p.in.DefaultBranch == "" {
-			return fmt.Errorf("cleangroups: #%d names the base branch %s, and the input names no default branch", c.Number, c.BaseBranch)
+			return refuse("cleangroups: #%d names the base branch %s, and the input names no default branch", c.Number, c.BaseBranch)
 		}
 		if c.HeadBranch == "" {
 			continue
 		}
 		if c.HeadBranch == c.BaseBranch {
-			return fmt.Errorf("cleangroups: #%d's head branch %s is its own base branch", c.Number, c.HeadBranch)
+			return refuse("cleangroups: #%d's head branch %s is its own base branch", c.Number, c.HeadBranch)
 		}
 		if j, ok := heads[c.HeadBranch]; ok {
-			return fmt.Errorf("cleangroups: #%d and #%d both name the head branch %s", p.cands[j].Number, c.Number, c.HeadBranch)
+			return refuse("cleangroups: #%d and #%d both name the head branch %s", p.cands[j].Number, c.Number, c.HeadBranch)
 		}
 		heads[c.HeadBranch] = i
+	}
+	landed := make(map[string]Landed, len(p.in.Landed))
+	for _, l := range p.in.Landed {
+		if l.HeadBranch != "" {
+			landed[l.HeadBranch] = l
+		}
 	}
 	for i, c := range p.cands {
 		j, ok := heads[c.BaseBranch]
@@ -44,48 +47,68 @@ func (p *planner) readBranches() error {
 		case ok:
 			p.baseOf[i] = j
 			p.after[i] = append(p.after[i], j)
+		case landed[c.BaseBranch].Number != 0:
+			p.baseOf[i], p.landedBelow[i] = onLanded, landed[c.BaseBranch]
 		default:
 			p.baseOf[i] = otherBase
 		}
 	}
+	below := make([][]int, p.n)
+	for i, j := range p.baseOf {
+		if j >= 0 {
+			below[i] = []int{j}
+		}
+	}
+	_, err := p.belowFirst(below, func(i int) error {
+		return refuse("cleangroups: #%d is based on its own head branch through the base branches below it", p.cands[i].Number)
+	})
+	return err
+}
+
+// belowFirst lists every candidate after those below[i] names for it, and refuses a cycle with
+// the error cycle makes for a candidate on it.
+func (p *planner) belowFirst(below [][]int, cycle func(i int) error) ([]int, error) {
 	const (
 		unvisited = iota
 		visiting
 		done
 	)
 	state := make([]int, p.n)
+	order := make([]int, 0, p.n)
 	var visit func(i int) error
 	visit = func(i int) error {
 		switch state[i] {
 		case visiting:
-			return fmt.Errorf("cleangroups: #%d is based on its own head branch through the base branches below it", p.cands[i].Number)
+			return cycle(i)
 		case done:
 			return nil
 		}
 		state[i] = visiting
-		if j := p.baseOf[i]; j >= 0 {
+		for _, j := range below[i] {
 			if err := visit(j); err != nil {
 				return err
 			}
-			p.depth[i] = p.depth[j] + 1
 		}
 		state[i] = done
+		order = append(order, i)
 		return nil
 	}
 	for i := range p.n {
 		if err := visit(i); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	return nil
+	return order, nil
 }
 
-// findStacks records, for each candidate of riding, the open pull requests whose heads its head
-// holds that the base lacks: the candidates among them in stacked, the others in unlanded. A pull
-// request whose head is the candidate's own is no layer below it.
+// A different open number at a candidate's own head still blocks it when not ready, but two
+// candidates at the same head cannot be treated as stack layers: each would depend on the other.
 func (p *planner) findStacks(riding []int, unique [][]string) {
 	owners := map[string][]int{}
 	for number, head := range p.in.Open {
+		if _, landed := p.landed[number]; landed {
+			continue
+		}
 		owners[head] = append(owners[head], number)
 	}
 	for _, c := range p.cands {
@@ -93,20 +116,33 @@ func (p *planner) findStacks(riding []int, unique [][]string) {
 			owners[c.Head] = append(owners[c.Head], c.Number)
 		}
 	}
+	landedHeads := make(map[string]int, len(p.in.Landed))
+	for k, l := range p.in.Landed {
+		landedHeads[l.Head] = k
+	}
 	for _, i := range riding {
 		own := p.cands[i]
 		stacked, unlanded := map[int]bool{}, map[int]bool{}
+		landed := -1
 		for _, commit := range unique[i] {
-			if commit == own.Head {
-				continue
+			if k, ok := landedHeads[commit]; ok {
+				landed = max(landed, k)
 			}
 			for _, number := range owners[commit] {
+				if number == own.Number {
+					continue
+				}
 				if j, ok := p.index[number]; ok {
-					stacked[j] = true
+					if commit != own.Head {
+						stacked[j] = true
+					}
 				} else {
 					unlanded[number] = true
 				}
 			}
+		}
+		if p.baseOf[i] == onDefault && landed >= 0 {
+			p.landedBelow[i] = p.in.Landed[landed]
 		}
 		p.stacked[i] = slices.Sorted(maps.Keys(stacked))
 		p.unlanded[i] = slices.Sorted(maps.Keys(unlanded))
@@ -116,35 +152,42 @@ func (p *planner) findStacks(riding []int, unique [][]string) {
 // closeAfter fills anc and desc from each candidate's After and the candidates its head holds,
 // and refuses a cycle.
 func (p *planner) closeAfter() error {
-	const (
-		unvisited = iota
-		visiting
-		done
-	)
-	state := make([]int, p.n)
-	var visit func(i int) error
-	visit = func(i int) error {
-		switch state[i] {
-		case visiting:
-			return fmt.Errorf("cleangroups: #%d must land after itself, through its After and the heads it holds", p.cands[i].Number)
-		case done:
-			return nil
-		}
-		state[i] = visiting
+	lands := make([][]int, p.n) // what each candidate lands right after
+	for i := range lands {
+		lands[i] = slices.Concat(p.after[i], p.stacked[i])
+	}
+	order, err := p.belowFirst(lands, func(i int) error {
+		return refuse("cleangroups: #%d must land after itself, through its After and the heads it holds", p.cands[i].Number)
+	})
+	if err != nil {
+		return err
+	}
+	for _, i := range order {
 		p.anc[i] = newBitset(p.n)
-		for _, j := range slices.Concat(p.after[i], p.stacked[i]) {
-			if err := visit(j); err != nil {
-				return err
-			}
+		for _, j := range lands[i] {
 			p.anc[i].set(j)
 			p.anc[i].or(p.anc[j])
 		}
-		state[i] = done
-		return nil
-	}
-	for i := range p.n {
-		if err := visit(i); err != nil {
-			return err
+		stack := newBitset(p.n)
+		for _, j := range p.stacked[i] {
+			stack.set(j)
+			stack.or(p.stackAnc[j])
+		}
+		switch b := p.baseOf[i]; {
+		case b >= 0:
+			p.below[i] = b
+			stack.set(b)
+			stack.or(p.stackAnc[b])
+		case b == onDefault:
+			for _, j := range p.stacked[i] {
+				if below := p.below[i]; below < 0 || p.depth[j] > p.depth[below] {
+					p.below[i] = j
+				}
+			}
+		}
+		p.stackAnc[i] = stack
+		if b := p.below[i]; b >= 0 {
+			p.depth[i] = p.depth[b] + 1
 		}
 	}
 	for i := range p.n {
@@ -158,60 +201,26 @@ func (p *planner) closeAfter() error {
 	return nil
 }
 
-// findBelow records, for each candidate of pool that is a layer of a stack, the layer right below
-// it and its merge base over that layer (stackBase, stackMergeBase): for a candidate based on
-// another's branch, that candidate, with the merge base its probe found; otherwise, of the
-// candidates whose heads its head holds, the one that must land after the most others (the first
-// in tie order on a tie), from whose head it is measured, as the merge bot's staging merges a
-// stacked member over its lower head.
-func (p *planner) findBelow(ctx context.Context, pool bitset) error {
-	var held []int
-	for _, i := range pool.members() {
-		if j := p.baseOf[i]; j >= 0 {
-			p.below[i] = j
-			continue
-		}
-		for _, j := range p.stacked[i] {
-			if b := p.below[i]; b < 0 || p.anc[j].count() > p.anc[b].count() {
-				p.below[i] = j
-			}
-		}
-		if p.below[i] >= 0 {
-			held = append(held, i)
-		}
-	}
-	return p.each(ctx, len(held), func(ctx context.Context, k int) error {
-		i := held[k]
-		var err error
-		p.stackBase[i], err = p.stackMergeBase(ctx, i, p.cands[p.below[i]].Head)
-		return err
-	})
-}
-
 // mergeBase is the merge base of i's merge onto a chain that holds in: i's stack merge base where
 // in holds the layer below it, else i's fork point.
 func (p *planner) mergeBase(i int, in bitset) string {
 	if b := p.below[i]; b >= 0 && in.has(b) {
 		return p.stackBase[i]
 	}
+	if p.landedBelow[i].Number != 0 && p.below[i] < 0 {
+		return p.stackBase[i]
+	}
 	return p.forks[i][0]
 }
 
-// readMigrations records the migration stamps each candidate of pool adds itself, by directory,
-// and the newest stamp the base holds in each such directory. A layer's merged tree holds what
-// the layers below it add, which are theirs.
+// Compare each migration to the tree of the layer immediately below it. An older ancestor
+// could have added the same path before an intermediate layer removed it.
 func (p *planner) readMigrations(ctx context.Context, pool bitset) error {
 	dirs := map[string]bool{}
 	for _, i := range pool.members() {
-		below := map[string]bool{}
-		for _, a := range p.anc[i].members() {
-			for _, file := range p.adds[a] {
-				below[file] = true
-			}
-		}
 		byDir := map[string][]string{}
 		for _, file := range p.adds[i] {
-			if m := p.opts.Migrations.FindStringSubmatch(file); m != nil && !below[file] {
+			if m := p.opts.Migrations.FindStringSubmatch(file); m != nil {
 				byDir[m[1]] = append(byDir[m[1]], m[2])
 				dirs[m[1]] = true
 			}
@@ -276,10 +285,8 @@ func (p *planner) probePairs(ctx context.Context, pool bitset) (int, error) {
 	for _, pair := range slices.SortedFunc(maps.Keys(pairSet), func(x, y [2]int) int {
 		return cmp.Or(cmp.Compare(x[0], y[0]), cmp.Compare(x[1], y[1]))
 	}) {
-		if earlier, later, ok := p.ordered(pair); ok {
-			if _, ok := p.mergeBaseOver(later, earlier); !ok {
-				continue
-			}
+		if earlier, later, ok := p.ordered(pair); ok && p.stackAnc[later].has(earlier) && p.below[later] != earlier {
+			continue
 		}
 		pairs = append(pairs, pair)
 	}
@@ -287,7 +294,7 @@ func (p *planner) probePairs(ctx context.Context, pool bitset) (int, error) {
 	// The merged commit on the base of each candidate that another of a probed pair lands after.
 	onBase := map[int]string{}
 	for _, pair := range pairs {
-		if earlier, _, ok := p.ordered(pair); ok {
+		if earlier, later, ok := p.ordered(pair); ok && p.below[later] == earlier {
 			onBase[earlier] = ""
 		}
 	}
@@ -309,9 +316,8 @@ func (p *planner) probePairs(ctx context.Context, pool bitset) (int, error) {
 		pair := pairs[k]
 		var m Merge
 		var err error
-		if earlier, later, ok := p.ordered(pair); ok {
-			mergeBase, _ := p.mergeBaseOver(later, earlier)
-			m, err = p.git.Merge(ctx, onBase[earlier], p.cands[later].Head, mergeBase)
+		if earlier, later, ok := p.ordered(pair); ok && p.below[later] == earlier {
+			m, err = p.git.Merge(ctx, onBase[earlier], p.cands[later].Head, p.stackBase[later])
 		} else {
 			m, err = p.git.MergeTrees(ctx, p.in.Base, p.merged[pair[0]].Tree, p.merged[pair[1]].Tree)
 		}
@@ -335,23 +341,6 @@ func (p *planner) probePairs(ctx context.Context, pool bitset) (int, error) {
 		}
 	}
 	return len(pairs), nil
-}
-
-// mergeBaseOver is the merge base of later's merge onto earlier's merged commit: later's stack
-// merge base where earlier is the layer below it, earlier's head where later's head holds it,
-// and later's fork point where later is based on the default branch. A layer based on another
-// candidate's branch has no merge base over a candidate further below (ok false): its fork point
-// is from the branch it is based on.
-func (p *planner) mergeBaseOver(later, earlier int) (string, bool) {
-	switch {
-	case p.below[later] == earlier:
-		return p.stackBase[later], true
-	case slices.Contains(p.stacked[later], earlier):
-		return p.cands[earlier].Head, true
-	case p.baseOf[later] == onDefault:
-		return p.forks[later][0], true
-	}
-	return "", false
 }
 
 // ordered answers which of the pair must land after the other, if either must.

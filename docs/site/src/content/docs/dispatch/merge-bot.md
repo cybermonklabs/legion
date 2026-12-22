@@ -745,12 +745,11 @@ it with, for the issues the caller may see, oldest first. These routes write not
 
 ## Clean groups for a train run by hand
 
-`merge-groups` (`packages/envoy/cmd/merge-groups`) splits approved pull requests into rounds whose
-members merge cleanly together, for a train that tests a group together and resolves no merge
-conflict. It runs
-[cleangroups.Plan](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/cleangroups/plan.go),
-which holds no database, GitHub or clock, against a local clone. It writes round 1's chain of
-commits into the clone and pushes nothing. From `packages/envoy`:
+`merge-groups` (`packages/envoy/cmd/merge-groups`) checks which approved pull requests can land
+together without resolving merge conflicts. It calls
+[cleangroups.Plan](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/cleangroups/plan.go)
+against a local clone, writes round 1's chain of squash commits into the clone and pushes nothing.
+From `packages/envoy`:
 
 ```sh
 gh pr list -R cybermonklabs/legion --json number,headRefOid --limit 3000 > open.json
@@ -760,31 +759,43 @@ go run ./cmd/merge-groups --repo <clone> --base <commit> [--main <commit>] \
 
 `candidates.json` lists the ready pull requests as
 `{"number", "head", "rank", "priority", "after", "hold", "base_branch", "head_branch"}`; all but
-`number` and `head` may be left out. `--base` is the commit the rounds land on: the default
-branch's tip, or that tip with groups still in CI merged onto it; `--main` is the default branch's
-tip. `open.json` lists the open pull requests not yet in the base. Each candidate's head must be in
-the clone. The plan goes to standard output as JSON, and a summary to standard error.
+`number` and `head` may be left out. `--base` is the commit the rounds land on. `--main`
+defaults to `--base`; give the default branch's tip explicitly when `--base` is a synthetic
+chain. Each candidate's head must be in the clone. The plan goes to standard output as JSON,
+and a summary to standard error.
+If a candidate's head differs between the candidate and open lists, refresh both lists and
+check approvals again at the new head before you retry.
 
-- Round 1 holds the most candidates of the highest priority class, then of each lower class, ties
-  broken by rank, with no two that conflict. It is merged onto the base as a chain in landing
-  order, as the bot stages a group; a member that conflicts there moves to a later round, and every
-  candidate left out that then merges cleanly onto the chain joins it. Later rounds are estimates.
-- Every merge names its merge base: a head's fork point from the default branch, or for a stacked
-  layer the head of the layer below it, with the default branch the layer merged since. A layer
-  is a candidate whose base branch is another candidate's head branch, or whose head holds another
-  open pull request's head.
-- Only pairs whose changed paths meet are merged with each other.
-- Within a round, members that add migrations to one directory land in ascending order of their
-  stamps (`--migrations` sets the path pattern); a member whose stamp is not above the newest
-  before it is listed for a new stamp, a fix and no conflict.
-- Each candidate's entry says where it stands and what its owner must do: `round-1`; `held`;
-  `other-base` (based on a branch that is neither the default branch nor a candidate's);
-  `fork-points` (merge its base branch); `base-conflict` (merge the base); `holds-unlanded` (its
-  head holds an open pull request that is no candidate); `waits` (for a candidate it lands after);
-  or `round-1-conflict` (merge round 1's chain head, naming the members and files).
+- The pairwise conflict graph guides the search: prefer more candidates of the highest priority
+  class, then of lower classes, breaking ties by rank. Large searches can use a greedy result.
+  The path filter skips pairs without a shared file or file/directory overlap. Those pairs can
+  still conflict if Git infers a directory rename.
+- Round 1 is checked as a chain of real merges. Dependencies land first, then migration stamps,
+  priority, rank and pull-request number. The planner removes members that conflict in the chain
+  and retries eligible leftovers in rank order. Two members with a pair edge can still ride
+  together if they merge cleanly in the chain. Only the first round is verified; later rounds
+  estimate what will be able to land.
+- `--migrations` sets the file pattern used for migration ordering. When dependencies force an
+  older stamp to land after a newer one in the same directory, or the base already has a newer
+  stamp, the plan lists the stamp to renumber.
+- An owner may need to merge the base, update from a lower layer's branch, or merge round 1's
+  chain head. For conflicts with the chain, `members` lists confirmed pair conflicts when
+  available. Otherwise, it lists members that changed the conflicting files or their directory.
 
-While round 1 runs in CI, round 2's owners merge round 1's chain head; a run with that head as
-`--base` then gives round 2's group.
+While round 1 runs in continuous integration, round 2's owners merge its chain head and obtain
+approval at the new heads. Use the default branch's tip for `--main`, the first chain's head for
+`--base`, and list the pull requests squashed into that base with `--landed`. Their original
+heads are not ancestors of the squash commits, so the planner needs this list to recognize
+stacked layers and ignore open entries for those pull requests.
+
+```sh
+jq '[.chain.links[] | {number, head, head_branch}]' plan.json > landed.json
+go run ./cmd/merge-groups --repo <clone> --main <default-branch-tip> \
+  --base "$(jq -r .chain.head plan.json)" --landed landed.json \
+  --candidates round-2-candidates.json --open open.json > round-2-plan.json
+```
+
+If the base contains several planned chains, include their links in landing order.
 
 ## Operator checks
 

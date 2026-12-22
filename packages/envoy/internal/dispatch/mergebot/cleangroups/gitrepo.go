@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -17,14 +18,13 @@ import (
 // Repository is Git over one local clone, run with the git binary. Its merges and commits write
 // trees and commits into the clone's object store; it moves no ref and pushes nothing.
 type Repository struct {
-	dir string
+	dir      string
+	probeDir string
+	probeEnv []string
 }
 
 var _ Git = (*Repository)(nil)
 
-// gitConfig holds every setting that changes what a merge answers to git's own default, so a
-// setting of the clone's cannot make two runs on one input differ, and turns off what git would
-// otherwise run on its own.
 var gitConfig = []string{
 	"-c", "core.hooksPath=/dev/null",
 	"-c", "core.fsmonitor=false",
@@ -41,7 +41,7 @@ var gitConfig = []string{
 // it writes have one author, committer and date, so the chain of one input is the same commits
 // every time. git finds its own helpers through its exec path.
 var gitEnvironment = []string{
-	"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0", "LC_ALL=C",
+	"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_ATTR_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0", "LC_ALL=C",
 	"GIT_AUTHOR_NAME=merge groups", "GIT_AUTHOR_EMAIL=merge-groups@example.com",
 	"GIT_COMMITTER_NAME=merge groups", "GIT_COMMITTER_EMAIL=merge-groups@example.com",
 	"GIT_AUTHOR_DATE=2000-01-01T00:00:00Z", "GIT_COMMITTER_DATE=2000-01-01T00:00:00Z",
@@ -52,22 +52,39 @@ var gitEnvironment = []string{
 // holds its output open.
 const gitWaitDelay = 10 * time.Second
 
-// OpenRepository answers the clone at dir, refusing a directory git reads as no repository.
+// OpenRepository shares the clone's objects with a private bare repository, so a local
+// merge driver or attributes file cannot resolve a conflict on the planner's behalf.
 func OpenRepository(ctx context.Context, dir string) (*Repository, error) {
 	abs, err := filepath.Abs(dir)
 	if err != nil {
 		return nil, err
 	}
-	r := &Repository{dir: abs}
-	if _, err := r.run(ctx, nil, "rev-parse", "--git-dir"); err != nil {
-		return nil, fmt.Errorf("%s is no git repository: %w", abs, err)
+	out, err := runGit(ctx, abs, gitEnvironment, nil, "rev-parse", "--show-object-format", "--path-format=absolute", "--git-path", "objects")
+	if err != nil {
+		return nil, fmt.Errorf("read the git object store of %s: %w", abs, err)
+	}
+	format, objects, ok := strings.Cut(strings.TrimSuffix(string(out), "\n"), "\n")
+	if !ok || !filepath.IsAbs(objects) {
+		return nil, fmt.Errorf("git rev-parse did not name an absolute object directory in %s: %q", abs, out)
+	}
+	probeDir, err := os.MkdirTemp("", "merge-groups-")
+	if err != nil {
+		return nil, err
+	}
+	r := &Repository{dir: abs, probeDir: probeDir, probeEnv: append(slices.Clone(gitEnvironment), "GIT_OBJECT_DIRECTORY="+objects)}
+	if _, err := runGit(ctx, probeDir, gitEnvironment, nil, "init", "--quiet", "--bare", "--template=", "--object-format="+format, "."); err != nil {
+		return nil, errors.Join(err, r.Close())
 	}
 	return r, nil
 }
 
+func (r *Repository) Close() error {
+	return os.RemoveAll(r.probeDir)
+}
+
 // Resolve answers the whole id of the commit rev names.
 func (r *Repository) Resolve(ctx context.Context, rev string) (string, error) {
-	out, err := r.run(ctx, nil, "rev-parse", "--verify", "--quiet", "--end-of-options", rev+"^{commit}")
+	out, err := runGit(ctx, r.dir, gitEnvironment, nil, "rev-parse", "--verify", "--quiet", "--end-of-options", rev+"^{commit}")
 	if err != nil {
 		return "", fmt.Errorf("%s names no commit of %s: %w", rev, r.dir, err)
 	}
@@ -79,7 +96,7 @@ func (r *Repository) Missing(ctx context.Context, ids []string) ([]string, error
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	out, err := r.run(ctx, []byte(strings.Join(ids, "\n")+"\n"), "cat-file", "--batch-check=%(objectname) %(objecttype)")
+	out, err := runGit(ctx, r.dir, gitEnvironment, []byte(strings.Join(ids, "\n")+"\n"), "cat-file", "--batch-check=%(objectname) %(objecttype)")
 	if err != nil {
 		return nil, err
 	}
@@ -98,17 +115,17 @@ func (r *Repository) Missing(ctx context.Context, ids []string) ([]string, error
 
 // Merge merges head onto onto over mergeBase with git merge-tree.
 func (r *Repository) Merge(ctx context.Context, onto, head, mergeBase string) (Merge, error) {
-	return r.mergeTree(ctx, "--merge-base="+mergeBase, "--", onto, head)
+	return r.mergeTree(ctx, mergeBase, onto, head)
 }
 
 // MergeTrees merges the trees ours and theirs over base with git merge-tree, which takes trees
 // where it is given the merge base.
 func (r *Repository) MergeTrees(ctx context.Context, base, ours, theirs string) (Merge, error) {
-	return r.mergeTree(ctx, "--merge-base="+base, "--", ours, theirs)
+	return r.mergeTree(ctx, base, ours, theirs)
 }
 
-func (r *Repository) mergeTree(ctx context.Context, args ...string) (Merge, error) {
-	out, err := r.run(ctx, nil, append([]string{"merge-tree", "--write-tree", "-z", "--name-only"}, args...)...)
+func (r *Repository) mergeTree(ctx context.Context, base, ours, theirs string) (Merge, error) {
+	out, err := r.run(ctx, nil, "merge-tree", "--write-tree", "-z", "--name-only", "--merge-base="+base, "--", ours, theirs)
 	conflicted := exitOne(err)
 	if err != nil && !conflicted {
 		return Merge{}, err
@@ -137,7 +154,7 @@ func parseMergeTree(out []byte, conflicted bool) (Merge, error) {
 	}
 	for i++; i < len(fields) && fields[i] != ""; {
 		count, err := strconv.Atoi(fields[i])
-		if err != nil || count < 0 || i+count+2 >= len(fields) {
+		if err != nil || count < 0 || count > len(fields)-i-3 {
 			return Merge{}, fmt.Errorf("git merge-tree printed a message it could not be read from: %q", out)
 		}
 		if strings.HasPrefix(fields[i+count+1], "CONFLICT") {
@@ -239,9 +256,13 @@ func (r *Repository) Commit(ctx context.Context, parent, tree string, number int
 }
 
 func (r *Repository) run(ctx context.Context, stdin []byte, args ...string) ([]byte, error) {
+	return runGit(ctx, r.probeDir, r.probeEnv, stdin, args...)
+}
+
+func runGit(ctx context.Context, dir string, env []string, stdin []byte, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, "git", append(slices.Clone(gitConfig), args...)...)
-	cmd.Dir = r.dir
-	cmd.Env = gitEnvironment
+	cmd.Dir = dir
+	cmd.Env = env
 	cmd.WaitDelay = gitWaitDelay
 	if stdin != nil {
 		cmd.Stdin = bytes.NewReader(stdin)

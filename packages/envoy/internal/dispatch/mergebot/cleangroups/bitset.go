@@ -89,3 +89,14 @@ func (b bitset) members() []int {
 	}
 	return out
 }
+
+// restrict is b over vertices alone: member k for each vertices[k] in b.
+func (b bitset) restrict(vertices []int) bitset {
+	out := newBitset(len(vertices))
+	for k, v := range vertices {
+		if b.has(v) {
+			out.set(k)
+		}
+	}
+	return out
+}

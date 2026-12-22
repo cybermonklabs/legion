@@ -6,4 +6,4 @@ body: |-
   `internal/dispatch/mergebot/cleangroups`.
 time: 2026-12-22T06:16:22Z
 custom:
-  Issue: INFRA-9486
+  Issue: pr11903

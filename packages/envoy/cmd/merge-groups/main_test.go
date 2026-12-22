@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/cleangroups"
 )
 
-// gitIn runs git in dir under an environment of the test's own and answers its trimmed output.
 func gitIn(t *testing.T, dir, stdin string, env []string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command("git", args...)
@@ -77,22 +76,22 @@ func TestTheCommandPrintsAPlan(t *testing.T) {
 	if err := json.Unmarshal(stdout.Bytes(), &got); err != nil {
 		t.Fatalf("standard output is no plan: %v\n%s", err, stdout.String())
 	}
-	if got.Base != base || len(got.Rounds) != 2 || fmt.Sprint(got.Rounds[0].Members) != "[1 3]" || fmt.Sprint(got.Rounds[1].Members) != "[2]" {
-		t.Fatalf("plan %+v, want round 1 [1 3] and round 2 [2] on %s", got, base)
+	if got.Base != base || len(got.Rounds) != 2 || fmt.Sprint(got.Rounds[0].Members) != "[1]" || fmt.Sprint(got.Rounds[1].Members) != "[2]" {
+		t.Fatalf("plan %+v, want round 1 [1] and round 2 [2] on %s", got, base)
+	}
+	if s := got.Candidates[2]; s.Number != 3 || s.Class != cleangroups.ClassHoldsUnlanded || fmt.Sprint(s.Members) != "[9]" {
+		t.Fatalf("candidate #3 stands %+v, want it blocked by #9 at the same head", s)
 	}
 	if tree := gitIn(t, dir, "", nil, "rev-parse", got.Chain.Head+"^{tree}"); tree != got.Chain.Tree {
 		t.Errorf("the chain head %s has the tree %s, not the plan's %s", got.Chain.Head, tree, got.Chain.Tree)
 	}
-	for _, words := range []string{"round 1: #1 #3 (chain head " + got.Chain.Head, "round 2: #2", "#2 round-1-conflict (merge-chain-head)"} {
+	for _, words := range []string{"round 1: #1 (chain head " + got.Chain.Head, "round 2: #2", "#2 round-1-conflict (merge-chain-head)", "#3 holds-unlanded (wait)"} {
 		if !strings.Contains(stderr.String(), words) {
 			t.Errorf("the summary does not say %q:\n%s", words, stderr.String())
 		}
 	}
 }
 
-// The command refuses wrong arguments and input with status 2, saying what is wrong: a missing
-// flag, a field the candidates file does not know, a head that is no commit id, and a head the
-// clone lacks, with the fetch that brings it.
 func TestTheCommandRefusesWrongInput(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -108,10 +107,18 @@ func TestTheCommandRefusesWrongInput(t *testing.T) {
 		{"no base", []string{"--candidates", open, "--open", open}, "--base is required"},
 		{"no open", []string{"--base", base, "--candidates", open}, "--candidates and --open are both required"},
 		{"both on standard input", []string{"--base", base, "--candidates", "-", "--open", "-"}, "cannot both read standard input"},
+		{"no worker", []string{"--base", base, "--candidates", open, "--open", open, "--workers", "0"}, "--workers is 0, not at least 1"},
 		{"an unknown field", []string{"--repo", dir, "--base", base, "--open", open, "--candidates", writeFile(t, `[{"number": 1, "head": "`+absent+`", "ranks": 2}]`)}, `unknown field "ranks"`},
+		{"text after the array", []string{"--repo", dir, "--base", base, "--open", open, "--candidates", writeFile(t, `[{"number": 1, "head": "`+base+`"}] [{"number": 2, "head": "`+base+`"}]`)}, "text follows the JSON array"},
+		{"trailing non-JSON", []string{"--repo", dir, "--base", base, "--open", open, "--candidates", writeFile(t, `[{"number": 1, "head": "`+base+`"}] not JSON`)}, "text follows the JSON array"},
+		{"different candidate and open heads", []string{"--repo", dir, "--base", base,
+			"--open", writeFile(t, `[{"number": 1, "headRefOid": "`+absent+`"}]`),
+			"--candidates", writeFile(t, `[{"number": 1, "head": "`+base+`"}]`)}, "as a candidate and"},
 		{"a short head", []string{"--repo", dir, "--base", base, "--open", open, "--candidates", writeFile(t, `[{"number": 1, "head": "abc"}]`)}, `#1's head "abc" is not`},
+		{"an open pull request twice", []string{"--repo", dir, "--base", base, "--candidates", open, "--open", writeFile(t, `[{"number": 4, "headRefOid": "`+base+`"}, {"number": 4, "headRefOid": "`+absent+`"}]`)}, "--open: #4 is listed twice"},
 		{"a head the clone lacks", []string{"--repo", dir, "--base", base, "--open", open, "--candidates", writeFile(t, `[{"number": 7, "head": "`+absent+`"}]`)}, "#7's head " + absent + " (git fetch origin pull/7/head)"},
 		{"a base the clone lacks", []string{"--repo", dir, "--base", absent, "--open", open, "--candidates", open}, "names no commit"},
+		{"a number the plan refuses", []string{"--repo", dir, "--base", base, "--open", open, "--candidates", writeFile(t, `[{"number": 1, "head": "`+base+`"}, {"number": 1, "head": "`+base+`"}]`)}, "#1 is listed twice"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -123,7 +130,6 @@ func TestTheCommandRefusesWrongInput(t *testing.T) {
 	}
 }
 
-// A candidate without a rank takes its place in the file, and every other field reads as given.
 func TestACandidateWithoutARankTakesItsPlaceInTheFile(t *testing.T) {
 	t.Parallel()
 	head := strings.Repeat("a", 40)
@@ -140,4 +146,116 @@ func TestACandidateWithoutARankTakesItsPlaceInTheFile(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("parsed %+v, want %+v", got, want)
 	}
+}
+
+func TestTheCommandRerunsWithLandedBranchesAndHeads(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	gitIn(t, dir, "", nil, "init", "--quiet", "--bare", "--initial-branch=main", ".")
+	main := commit(t, dir, "", "main.txt", "main\n")
+	gitIn(t, dir, "", nil, "update-ref", "refs/heads/main", main)
+	lower1 := commit(t, dir, main, "a.txt", "lower #1\n")
+	lower2 := commit(t, dir, main, "b.txt", "lower #2\n")
+	open := writeFile(t, fmt.Sprintf(`[{"number": 1, "headRefOid": %q},{"number": 2, "headRefOid": %q}]`, lower1, lower2))
+	first := runPlan(t, dir, "main", open, fmt.Sprintf(`[
+		{"number": 1, "head": %q, "head_branch": "lower-one"},
+		{"number": 2, "head": %q, "head_branch": "lower-two"}]`, lower1, lower2))
+	var rows []map[string]any
+	out, err := json.Marshal(first.Chain.Links)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(out, &rows); err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 2 || rows[0]["head"] != lower1 || rows[0]["head_branch"] != "lower-one" || rows[1]["head"] != lower2 {
+		t.Fatalf("chain links %+v, want the approved heads and branches of both landed pull requests", rows)
+	}
+	for _, row := range rows {
+		delete(row, "commit")
+	}
+	landed, err := json.Marshal(rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	upper1 := commit(t, dir, lower1, "a.txt", "upper #3\n")
+	upper2 := commit(t, dir, lower2, "b.txt", "upper #4\n")
+	got := runPlan(t, dir, first.Chain.Head, open, fmt.Sprintf(`[
+		{"number": 3, "head": %q, "base_branch": "lower-one", "after": [1]},
+		{"number": 4, "head": %q}]`, upper1, upper2), "--main", "main", "--landed", writeFile(t, string(landed)))
+	if got.Main != main || got.Base != first.Chain.Head || len(got.Rounds) != 1 || fmt.Sprint(got.Rounds[0].Members) != "[3 4]" {
+		t.Fatalf("plan %+v, want [3 4] on the synthetic base", got)
+	}
+	for path, want := range map[string]string{"a.txt": "upper #3", "b.txt": "upper #4"} {
+		if content := gitIn(t, dir, "", nil, "cat-file", "-p", got.Chain.Tree+":"+path); content != want {
+			t.Errorf("%s: got %q, want %q", path, content, want)
+		}
+	}
+}
+
+func TestTheCommandPassesAnOpenAncestorsHeadToThePlanner(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	gitIn(t, dir, "", nil, "init", "--quiet", "--bare", ".")
+	base := commit(t, dir, "", "base.txt", "base\n")
+	lower := commit(t, dir, base, "lower.txt", "unapproved\n")
+	upper := commit(t, dir, lower, "upper.txt", "upper\n")
+	rider := commit(t, dir, base, "rider.txt", "rider\n")
+	open := writeFile(t, fmt.Sprintf(`[{"number": 9, "headRefOid": %q}]`, lower))
+	got := runPlan(t, dir, base, open, fmt.Sprintf(`[{"number": 3, "head": %q}, {"number": 4, "head": %q}]`, upper, rider))
+	if len(got.Rounds) != 1 || fmt.Sprint(got.Rounds[0].Members) != "[4]" {
+		t.Fatalf("rounds %+v, want only #4 to ride", got.Rounds)
+	}
+	if s := got.Candidates[0]; s.Number != 3 || s.Class != cleangroups.ClassHoldsUnlanded || fmt.Sprint(s.Members) != "[9]" {
+		t.Fatalf("candidate #3 stands %+v, want it blocked by #9", s)
+	}
+}
+
+func TestTheCommandOrdersMigrationsInACustomDirectory(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	gitIn(t, dir, "", nil, "init", "--quiet", "--bare", ".")
+	base := commit(t, dir, "", "base.txt", "base\n")
+	newer := commit(t, dir, base, "schema/steps/20260101000002_b.sql", "newer\n")
+	older := commit(t, dir, base, "schema/steps/20260101000001_a.sql", "older\n")
+	open := writeFile(t, `[]`)
+	candidates := fmt.Sprintf(`[{"number": 1, "head": %q}, {"number": 2, "head": %q}]`, newer, older)
+	control := runPlan(t, dir, base, open, candidates)
+	got := runPlan(t, dir, base, open, candidates, "--migrations", `^(schema/steps)/([0-9]{14})[^/]*$`)
+	if fmt.Sprint(control.Rounds[0].Members) != "[1 2]" || fmt.Sprint(got.Rounds[0].Members) != "[2 1]" || len(got.Rounds[0].Renumbers) != 0 {
+		t.Fatalf("order with default pattern %v, with custom pattern %+v; want [1 2], then [2 1] with no renumber", control.Rounds, got.Rounds)
+	}
+}
+
+func TestTheCommandReportsGitFailureWithoutJSON(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	gitIn(t, dir, "", nil, "init", "--quiet", "--bare", ".")
+	main := commit(t, dir, "", "f", "common\n")
+	base := commit(t, dir, main, "f", "base\n")
+	head := commit(t, dir, main, "f", "candidate\n")
+	blob := gitIn(t, dir, "", nil, "rev-parse", head+":f")
+	if err := os.Remove(filepath.Join(dir, "objects", blob[:2], blob[2:])); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	args := []string{"--repo", dir, "--base", base, "--main", main, "--candidates", "-", "--open", writeFile(t, `[]`)}
+	code := run(t.Context(), args, strings.NewReader(fmt.Sprintf(`[{"number": 13, "head": %q}]`, head)), &stdout, &stderr)
+	if code != 1 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "merge #13") || !strings.Contains(stderr.String(), "git merge-tree") {
+		t.Fatalf("exit %d, standard output %q, standard error %q; want exit 1, no JSON and a git error naming #13", code, stdout.String(), stderr.String())
+	}
+}
+
+func runPlan(t *testing.T, dir, base, open, candidates string, extra ...string) cleangroups.Grouping {
+	t.Helper()
+	var stdout, stderr bytes.Buffer
+	args := append([]string{"--repo", dir, "--base", base, "--candidates", "-", "--open", open}, extra...)
+	if code := run(t.Context(), args, strings.NewReader(candidates), &stdout, &stderr); code != 0 {
+		t.Fatalf("exit %d, standard error:\n%s", code, stderr.String())
+	}
+	var got cleangroups.Grouping
+	if err := json.Unmarshal(stdout.Bytes(), &got); err != nil {
+		t.Fatalf("standard output is no plan: %v\n%s", err, stdout.String())
+	}
+	return got
 }

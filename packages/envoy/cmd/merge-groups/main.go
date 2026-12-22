@@ -5,23 +5,22 @@
 // Usage:
 //
 //	merge-groups --repo <clone> --base <commit> [--main <commit>] [--default-branch <name>]
-//	             --candidates <file> --open <file> [--migrations <pattern>] [--workers <n>]
+//	             --candidates <file> --open <file> [--landed <file>] [--migrations <pattern>] [--workers <n>]
 //
-// --base is the commit the rounds land on: the default branch's tip, or that tip with groups still
-// in CI merged onto it; --main is the default branch's tip, --base where not given. Each names a
-// commit of the clone by any name git reads. --default-branch is the default branch's name, main
-// where not given. --candidates is a JSON array of the ready pull requests, - for standard input:
+// --base is the commit the rounds land on. --main defaults to --base; give the default branch's
+// tip explicitly when --base is a synthetic chain. --default-branch defaults to main.
+// --candidates is a JSON array of the ready pull requests, - for standard input:
 //
 //	[{"number": 11806, "head": "<40 hex>", "rank": 1, "priority": 0, "after": [11349],
 //	  "hold": "<reason>", "base_branch": "main", "head_branch": "<branch>"}]
 //
 // where all but number and head may be left out: rank is then the candidate's place in the file,
 // priority 0 (P0, the highest), and the base branch the default branch. A candidate whose base
-// branch is another candidate's head branch is a layer of a stack on it. --open is the JSON array
-// gh prints for `gh pr list --json number,headRefOid`, of every open pull request not yet in the
-// base; a candidate whose head holds another's head lands after it. Each candidate's head must be
-// in the clone. --migrations is the pattern of a migration file's path, its first group the
-// directory and its second the stamp.
+// branch is another candidate's head branch is a layer of a stack on it. --open takes the JSON
+// array from `gh pr list --json number,headRefOid`. --landed takes a JSON file with the number,
+// head and head_branch of each pull request already squashed into a synthetic base, in landing
+// order. The head of each candidate and of each landed pull request must be in the clone.
+// --migrations sets the pattern for a migration path; capture the directory and then the stamp.
 //
 // It prints the plan as JSON on standard output, a summary on standard error, and writes round 1's
 // chain of commits into the clone, whose head the plan names. Exit statuses: 0 a plan printed, 1
@@ -29,6 +28,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -39,6 +39,7 @@ import (
 	"os/signal"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/commitid"
@@ -57,10 +58,7 @@ type usageError struct{ error }
 
 func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	err := plan(ctx, args, stdin, stdout, stderr)
-	if err == nil {
-		return 0
-	}
-	if errors.Is(err, flag.ErrHelp) {
+	if err == nil || errors.Is(err, flag.ErrHelp) {
 		return 0
 	}
 	fmt.Fprintln(stderr, "merge-groups:", err)
@@ -80,6 +78,7 @@ func plan(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io
 	defaultBranch := flags.String("default-branch", "main", "the default branch's name")
 	candidatesPath := flags.String("candidates", "", "the JSON file of the candidates, - for standard input")
 	openPath := flags.String("open", "", "the JSON file of the open pull requests' heads, as gh pr list --json number,headRefOid prints it")
+	landedPath := flags.String("landed", "", "the JSON file of pull requests already squashed into the base (number, head, head_branch)")
 	migrations := flags.String("migrations", cleangroups.DefaultMigrations.String(), "the pattern of a migration file's path: directory, then stamp")
 	workers := flags.Int("workers", runtime.NumCPU(), "how many probes run at once")
 	if err := flags.Parse(args); err != nil {
@@ -97,6 +96,10 @@ func plan(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io
 		return usageError{errors.New("--candidates and --open are both required")}
 	case *candidatesPath == "-" && *openPath == "-":
 		return usageError{errors.New("--candidates and --open cannot both read standard input")}
+	case *landedPath == "-":
+		return usageError{errors.New("--landed needs a file, not standard input")}
+	case *workers < 1:
+		return usageError{fmt.Errorf("--workers is %d, not at least 1", *workers)}
 	}
 	if *mainRev == "" {
 		mainRev = base
@@ -121,21 +124,40 @@ func plan(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io
 	if err != nil {
 		return usageError{fmt.Errorf("--open: %w", err)}
 	}
+	var landed []cleangroups.Landed
+	if *landedPath != "" {
+		data, err := os.ReadFile(*landedPath)
+		if err != nil {
+			return usageError{fmt.Errorf("--landed: %w", err)}
+		}
+		rows, err := parseCandidates(data)
+		if err != nil {
+			return usageError{fmt.Errorf("--landed: %w", err)}
+		}
+		landed = make([]cleangroups.Landed, len(rows))
+		for i, row := range rows {
+			landed[i] = cleangroups.Landed{Number: row.Number, Head: row.Head, HeadBranch: row.HeadBranch}
+		}
+	}
 
 	repo, err := cleangroups.OpenRepository(ctx, *repoDir)
 	if err != nil {
 		return usageError{err}
 	}
-	in := cleangroups.Input{DefaultBranch: *defaultBranch, Candidates: candidates, Open: open}
+	defer repo.Close()
+	in := cleangroups.Input{DefaultBranch: *defaultBranch, Candidates: candidates, Open: open, Landed: landed}
 	if in.Base, err = repo.Resolve(ctx, *base); err != nil {
 		return usageError{err}
 	}
 	if in.Main, err = repo.Resolve(ctx, *mainRev); err != nil {
 		return usageError{err}
 	}
-	heads := make([]string, len(candidates))
-	for k, c := range candidates {
-		heads[k] = c.Head
+	heads := make([]string, 0, len(candidates)+len(landed))
+	for _, c := range candidates {
+		heads = append(heads, c.Head)
+	}
+	for _, l := range landed {
+		heads = append(heads, l.Head)
 	}
 	missing, err := repo.Missing(ctx, heads)
 	if err != nil {
@@ -143,18 +165,26 @@ func plan(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io
 	}
 	if len(missing) > 0 {
 		var lines []string
-		for _, c := range candidates {
-			for _, head := range missing {
-				if c.Head == head {
-					lines = append(lines, fmt.Sprintf("#%d's head %s (git fetch origin pull/%d/head)", c.Number, head, c.Number))
-				}
+		describe := func(number int, head string) {
+			if slices.Contains(missing, head) {
+				lines = append(lines, fmt.Sprintf("#%d's head %s (git fetch origin pull/%d/head)", number, head, number))
 			}
+		}
+		for _, c := range candidates {
+			describe(c.Number, c.Head)
+		}
+		for _, l := range landed {
+			describe(l.Number, l.Head)
 		}
 		return usageError{fmt.Errorf("the clone holds no commit of %s", strings.Join(lines, ", "))}
 	}
 
 	grouping, err := cleangroups.Plan(ctx, repo, in, cleangroups.Options{Workers: *workers, Migrations: pattern})
 	if err != nil {
+		var refused *cleangroups.InputError
+		if errors.As(err, &refused) {
+			return usageError{err}
+		}
 		return err
 	}
 	encoder := json.NewEncoder(stdout)
@@ -173,8 +203,9 @@ func readInput(path string, stdin io.Reader) ([]byte, error) {
 	return os.ReadFile(path)
 }
 
-// parseCandidates reads the candidates file, refusing a field it does not know and a head that is
-// no whole commit id. A candidate without a rank takes its place in the file.
+// parseCandidates reads the candidates file, refusing a field it does not know, a head that is no
+// whole commit id and text after the array, which would drop the candidates it lists unread. A
+// candidate without a rank takes its place in the file.
 func parseCandidates(data []byte) ([]cleangroups.Candidate, error) {
 	var rows []struct {
 		Number     int    `json:"number"`
@@ -186,10 +217,13 @@ func parseCandidates(data []byte) ([]cleangroups.Candidate, error) {
 		BaseBranch string `json:"base_branch"`
 		HeadBranch string `json:"head_branch"`
 	}
-	decoder := json.NewDecoder(strings.NewReader(string(data)))
+	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&rows); err != nil {
 		return nil, err
+	}
+	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
+		return nil, errors.New("text follows the JSON array")
 	}
 	candidates := make([]cleangroups.Candidate, len(rows))
 	for k, row := range rows {
@@ -206,7 +240,7 @@ func parseCandidates(data []byte) ([]cleangroups.Candidate, error) {
 	return candidates, nil
 }
 
-// parseOpen reads gh pr list's JSON of numbers and heads.
+// parseOpen reads gh pr list's JSON of numbers and heads, refusing a number listed twice.
 func parseOpen(data []byte) (map[int]string, error) {
 	var rows []struct {
 		Number     int    `json:"number"`
@@ -219,6 +253,9 @@ func parseOpen(data []byte) (map[int]string, error) {
 	for _, row := range rows {
 		if !commitid.Valid(row.HeadRefOid) {
 			return nil, fmt.Errorf("#%d's headRefOid %q is not %s", row.Number, row.HeadRefOid, commitid.Words)
+		}
+		if _, ok := open[row.Number]; ok {
+			return nil, fmt.Errorf("#%d is listed twice", row.Number)
 		}
 		open[row.Number] = row.HeadRefOid
 	}

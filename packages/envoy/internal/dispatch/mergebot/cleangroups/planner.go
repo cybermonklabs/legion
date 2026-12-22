@@ -12,18 +12,17 @@ import (
 )
 
 type planner struct {
-	git   Git
-	in    Input
-	opts  Options
-	cands []Candidate // in tie order: priority, then rank, then number
-	n     int
-	index map[int]int // by number
-	after [][]int     // after[i]: the candidates i's After names, and the one whose branch it is based on
-	// baseOf[i] is the candidate whose head branch i is based on, onDefault for the default
-	// branch and otherBase for any other branch; depth[i] is how many candidates lie below i
-	// that way.
-	baseOf []int
-	depth  []int
+	git         Git
+	in          Input
+	opts        Options
+	cands       []Candidate // in tie order: priority, then rank, then number
+	n           int
+	index       map[int]int // by number
+	after       [][]int     // after[i]: the candidates i's After names, and the one whose branch it is based on
+	baseOf      []int
+	depth       []int
+	landed      map[int]Landed
+	landedBelow []Landed
 
 	forks     [][]string // forks[i]: i's merge bases with what it is based on: Main, or baseOf's head
 	merged    []Merge    // each candidate merged onto the base, or onto baseOf's merge, over its fork point
@@ -33,9 +32,10 @@ type planner struct {
 	unlanded  [][]int    // unlanded[i]: the open pull requests, no candidates, whose heads i's head holds
 	stackBase []string   // stackBase[i]: i's merge base over the layer below it, where it has one
 
-	anc   []bitset // anc[i]: every candidate i must land after, transitively
-	desc  []bitset
-	below []int // the stack layer right below each candidate, -1 for none
+	anc      []bitset
+	desc     []bitset
+	stackAnc []bitset
+	below    []int // the active stack layer immediately below, -1 for none
 
 	migrations []map[string][]string // migrations[i]: the stamps i adds, sorted, by directory
 	newest     map[string]string     // the newest stamp of each migrations directory in the base
@@ -45,7 +45,12 @@ type planner struct {
 
 	mu      sync.Mutex
 	merges  map[[3]string]Merge // chain merges by onto, head and merge base
-	commits map[[3]string]string
+	commits map[chainCommit]string
+}
+
+type chainCommit struct {
+	parent, tree string
+	number       int
 }
 
 func newPlanner(git Git, in Input, opts Options) (*planner, error) {
@@ -57,28 +62,41 @@ func newPlanner(git Git, in Input, opts Options) (*planner, error) {
 	p := &planner{
 		git: git, in: in, opts: opts, cands: cands, n: n, index: make(map[int]int, n), after: make([][]int, n),
 		baseOf: make([]int, n), depth: make([]int, n),
+		landed: make(map[int]Landed, len(in.Landed)), landedBelow: make([]Landed, n),
 		forks: make([][]string, n), merged: make([]Merge, n), paths: make([][]string, n), adds: make([][]string, n),
 		stacked: make([][]int, n), unlanded: make([][]int, n), stackBase: make([]string, n),
-		anc: make([]bitset, n), desc: make([]bitset, n), below: make([]int, n),
+		anc: make([]bitset, n), desc: make([]bitset, n), stackAnc: make([]bitset, n), below: make([]int, n),
 		migrations: make([]map[string][]string, n), newest: map[string]string{},
 		adj: make([]bitset, n), edges: map[[2]int][]string{},
-		merges: map[[3]string]Merge{}, commits: map[[3]string]string{},
+		merges: map[[3]string]Merge{}, commits: map[chainCommit]string{},
 	}
 	for i, c := range cands {
 		switch {
 		case c.Number <= 0:
-			return nil, fmt.Errorf("cleangroups: candidate number %d is not positive", c.Number)
+			return nil, refuse("cleangroups: candidate number %d is not positive", c.Number)
 		case c.Head == "":
-			return nil, fmt.Errorf("cleangroups: #%d has no head", c.Number)
+			return nil, refuse("cleangroups: #%d has no head", c.Number)
 		case c.Priority < 0:
-			return nil, fmt.Errorf("cleangroups: #%d has the negative priority %d", c.Number, c.Priority)
+			return nil, refuse("cleangroups: #%d has the negative priority %d", c.Number, c.Priority)
 		}
 		if _, ok := p.index[c.Number]; ok {
-			return nil, fmt.Errorf("cleangroups: #%d is listed twice", c.Number)
+			return nil, refuse("cleangroups: #%d is listed twice", c.Number)
 		}
 		p.index[c.Number] = i
 		p.below[i] = -1
 		p.adj[i] = newBitset(n)
+	}
+	for _, landed := range in.Landed {
+		if landed.Number <= 0 || landed.Head == "" {
+			return nil, refuse("cleangroups: landed pull request #%d needs a positive number and a head", landed.Number)
+		}
+		if _, ok := p.landed[landed.Number]; ok {
+			return nil, refuse("cleangroups: landed pull request #%d is listed twice", landed.Number)
+		}
+		if _, ok := p.index[landed.Number]; ok {
+			return nil, refuse("cleangroups: #%d is both landed and a candidate", landed.Number)
+		}
+		p.landed[landed.Number] = landed
 	}
 	if err := p.readBranches(); err != nil {
 		return nil, err
@@ -88,19 +106,24 @@ func newPlanner(git Git, in Input, opts Options) (*planner, error) {
 			j, ok := p.index[a]
 			switch {
 			case a == c.Number:
-				return nil, fmt.Errorf("cleangroups: #%d must land after itself", c.Number)
+				return nil, refuse("cleangroups: #%d must land after itself", c.Number)
+			case p.landed[a].Number != 0:
+				continue
 			case !ok:
-				return nil, fmt.Errorf("cleangroups: #%d must land after #%d, which is no candidate", c.Number, a)
+				return nil, refuse("cleangroups: #%d must land after #%d, which is no candidate", c.Number, a)
 			}
 			p.after[i] = append(p.after[i], j)
 		}
 	}
 	for number, head := range in.Open {
+		if _, landed := p.landed[number]; landed {
+			continue
+		}
 		if head == "" {
-			return nil, fmt.Errorf("cleangroups: open pull request #%d has no head", number)
+			return nil, refuse("cleangroups: open pull request #%d has no head", number)
 		}
 		if i, ok := p.index[number]; ok && cands[i].Head != head {
-			return nil, fmt.Errorf("cleangroups: #%d's head is %s as a candidate and %s as an open pull request", number, cands[i].Head, head)
+			return nil, refuse("cleangroups: #%d's head is %s as a candidate and %s as an open pull request", number, cands[i].Head, head)
 		}
 	}
 	return p, nil
@@ -125,17 +148,31 @@ func (p *planner) plan(ctx context.Context) (Grouping, error) {
 			statuses[i] = Status{Number: c.Number, Class: ClassHeld, Do: DoWait, Members: []int{}, Files: []string{}, Reason: "held: " + c.Hold}
 		case p.baseOf[i] == otherBase:
 			statuses[i] = Status{Number: c.Number, Class: ClassOtherBase, Do: DoWait, Members: []int{}, Files: []string{},
-				Reason: "its base branch " + c.BaseBranch + " is neither the default branch nor a candidate's head branch"}
+				Reason: "its base branch " + c.BaseBranch + " is neither the default branch nor the head branch of a candidate or landed pull request"}
 		default:
 			riding.set(i)
 		}
 	}
-	unique, tried, err := p.probeHeads(ctx, riding)
-	if err != nil {
+	members := riding.members()
+	unique := make([][]string, p.n)
+	if err := p.each(ctx, len(members), func(ctx context.Context, k int) error {
+		i := members[k]
+		c := p.cands[i]
+		var err error
+		unique[i], err = p.git.Unique(ctx, c.Head, p.in.Base)
+		if err != nil {
+			return fmt.Errorf("list the commits #%d's head adds to the base: %w", c.Number, err)
+		}
+		return nil
+	}); err != nil {
 		return Grouping{}, err
 	}
-	p.findStacks(tried.members(), unique)
+	p.findStacks(members, unique)
 	if err := p.closeAfter(); err != nil {
+		return Grouping{}, err
+	}
+	tried, err := p.probeHeads(ctx, members)
+	if err != nil {
 		return Grouping{}, err
 	}
 
@@ -143,21 +180,24 @@ func (p *planner) plan(ctx context.Context) (Grouping, error) {
 	// waits below take it.
 	for _, i := range tried.members() {
 		c := p.cands[i]
-		below, belowWords := "the default branch", "the default branch"
-		if j := p.baseOf[i]; j >= 0 {
-			below, belowWords = fmt.Sprintf("#%d's head", p.cands[j].Number), fmt.Sprintf("#%d merged onto the base", p.cands[j].Number)
+		lower := p.lower(i)
+		forkBranch := "the default branch"
+		if lower.Number != 0 {
+			forkBranch = fmt.Sprintf("#%d's head", lower.Number)
 		}
 		switch {
 		case len(p.forks[i]) != 1:
 			statuses[i] = Status{Number: c.Number, Class: ClassForkPoints, Do: DoMergeBaseBranch, Members: []int{}, Files: []string{},
-				Reason: fmt.Sprintf("has %d merge bases with %s, so no merge base names what it changes: merge its base branch", len(p.forks[i]), below)}
+				Reason: fmt.Sprintf("has %d merge bases with %s, so no merge base names what it changes: merge its base branch", len(p.forks[i]), forkBranch)}
 		case !p.merged[i].Clean():
-			words := "conflicts with the base in "
-			if p.baseOf[i] >= 0 {
-				words = "conflicts with " + belowWords + " in "
+			status := Status{Number: c.Number, Class: ClassBaseConflict, Do: DoMergeBase, Members: []int{}, Files: p.merged[i].Conflicts,
+				Reason: "conflicts with the base in " + fileList(p.merged[i].Conflicts)}
+			if c.BaseBranch != "" && c.BaseBranch != p.in.DefaultBranch {
+				status.Do, status.Members = DoMergeBaseBranch, []int{lower.Number}
+				status.Reason = fmt.Sprintf("conflicts with #%d merged onto the base in %s: merge %s",
+					lower.Number, fileList(status.Files), c.BaseBranch)
 			}
-			statuses[i] = Status{Number: c.Number, Class: ClassBaseConflict, Do: DoMergeBase, Members: []int{}, Files: p.merged[i].Conflicts,
-				Reason: words + fileList(p.merged[i].Conflicts)}
+			statuses[i] = status
 		case len(p.unlanded[i]) > 0:
 			words := "holds the head of " + numberList(p.unlanded[i]) + ", an open pull request that is no candidate: it lands after it"
 			if len(p.unlanded[i]) > 1 {
@@ -188,9 +228,6 @@ func (p *planner) plan(ctx context.Context) (Grouping, error) {
 	}
 	pool := riding
 
-	if err := p.findBelow(ctx, pool); err != nil {
-		return Grouping{}, err
-	}
 	if err := p.readMigrations(ctx, pool); err != nil {
 		return Grouping{}, err
 	}
@@ -201,7 +238,7 @@ func (p *planner) plan(ctx context.Context) (Grouping, error) {
 	size := pool.count()
 	grouping := Grouping{
 		Main: p.in.Main, Base: p.in.Base, Pairs: Pairs{Total: size * (size - 1) / 2, Probed: probed},
-		Edges: []Edge{}, Rounds: []Round{}, Repaired: []int{},
+		Edges: []Edge{}, Rounds: []Round{},
 	}
 	for pair, files := range p.edges {
 		grouping.Edges = append(grouping.Edges, Edge{A: p.cands[pair[0]].Number, B: p.cands[pair[1]].Number, Files: files})
@@ -246,45 +283,37 @@ func (p *planner) plan(ctx context.Context) (Grouping, error) {
 			probe = append(probe, i)
 		}
 	}
-	onHead, err := p.mergeOntoChain(ctx, grouping.Chain.Head, probe, first.set)
+	merges, err := p.mergeOntoChain(ctx, grouping.Chain.Head, probe, first.set)
 	if err != nil {
 		return Grouping{}, err
 	}
+	onHead := make(map[int]*Merge, len(probe))
+	for k, i := range probe {
+		onHead[i] = &merges[k]
+	}
 	for _, i := range later {
-		var m *Merge
-		if k := slices.Index(probe, i); k >= 0 {
-			m = &onHead[k]
-		}
-		statuses[i] = p.laterStatus(i, round[i], first.set, m)
+		statuses[i] = p.laterStatus(i, round[i], first.set, onHead[i])
 	}
 	grouping.Candidates = statuses
 	slices.SortFunc(grouping.Candidates, func(x, y Status) int { return cmp.Compare(x.Number, y.Number) })
 	return grouping, nil
 }
 
-// probeHeads reads, for each candidate of riding, the commits its head reaches that the base does
-// not, its fork points, its merge over its one fork point onto the base (or onto the merge of the
-// candidate whose branch it is based on), and the paths that merge changes from the base. It goes
-// up the stacks of base branches one layer at a time, and tries no layer on a candidate whose own
-// merge failed or that it did not try. It answers the commits and the candidates it tried.
-func (p *planner) probeHeads(ctx context.Context, riding bitset) ([][]string, bitset, error) {
-	unique := make([][]string, p.n)
-	tried, clean := newBitset(p.n), newBitset(p.n)
-	deepest := 0
-	for _, depth := range p.depth {
-		deepest = max(deepest, depth)
-	}
-	for depth := 0; depth <= deepest; depth++ {
-		var layer []int
-		for _, i := range riding.members() {
-			if j := p.baseOf[i]; p.depth[i] == depth && (j < 0 || clean.has(j)) {
-				layer = append(layer, i)
-			}
+func (p *planner) probeHeads(ctx context.Context, riding []int) (bitset, error) {
+	layers := make([][]int, 1)
+	for _, i := range riding {
+		for len(layers) <= p.depth[i] {
+			layers = append(layers, nil)
 		}
+		layers[p.depth[i]] = append(layers[p.depth[i]], i)
+	}
+	tried, clean := newBitset(p.n), newBitset(p.n)
+	for _, layer := range layers {
+		layer = slices.DeleteFunc(layer, func(i int) bool { return p.below[i] >= 0 && !clean.has(p.below[i]) })
 		if err := p.each(ctx, len(layer), func(ctx context.Context, k int) error {
-			return p.probeHead(ctx, layer[k], unique)
+			return p.probeHead(ctx, layer[k])
 		}); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		for _, i := range layer {
 			tried.set(i)
@@ -293,34 +322,56 @@ func (p *planner) probeHeads(ctx context.Context, riding bitset) ([][]string, bi
 			}
 		}
 	}
-	return unique, tried, nil
+	return tried, nil
 }
 
-func (p *planner) probeHead(ctx context.Context, i int, unique [][]string) error {
-	c := p.cands[i]
-	var err error
-	if unique[i], err = p.git.Unique(ctx, c.Head, p.in.Base); err != nil {
-		return fmt.Errorf("list the commits #%d's head adds to the base: %w", c.Number, err)
+func (p *planner) lower(i int) Landed {
+	if j := p.below[i]; j >= 0 {
+		c := p.cands[j]
+		return Landed{Number: c.Number, Head: c.Head, HeadBranch: c.HeadBranch}
 	}
+	return p.landedBelow[i]
+}
+
+func (p *planner) probeHead(ctx context.Context, i int) error {
+	c, lower := p.cands[i], p.lower(i)
 	onto, from := p.in.Base, p.in.Main
-	if j := p.baseOf[i]; j >= 0 {
-		from = p.cands[j].Head
-		if onto, err = p.onBase(ctx, j); err != nil {
-			return err
-		}
+	if lower.Number != 0 {
+		from = lower.Head
 	}
-	if p.forks[i], err = p.git.ForkPoints(ctx, from, c.Head); err != nil {
+	forks, err := p.git.ForkPoints(ctx, from, c.Head)
+	if err != nil {
 		return fmt.Errorf("find #%d's fork point: %w", c.Number, err)
 	}
-	if len(p.forks[i]) != 1 {
+	p.forks[i] = forks
+	if len(forks) != 1 {
 		return nil
 	}
-	mergeBase := p.forks[i][0]
-	if p.baseOf[i] >= 0 {
-		if mergeBase, err = p.stackMergeBase(ctx, i, mergeBase); err != nil {
+	mergeBase := forks[0]
+	if lower.Number == 0 {
+		if p.forks[i][0], err = p.syntheticFork(ctx, c, mergeBase); err != nil {
 			return err
 		}
-		p.stackBase[i] = mergeBase
+		mergeBase = p.forks[i][0]
+	} else {
+		if b := p.below[i]; b >= 0 {
+			if onto, err = p.onBase(ctx, b); err != nil {
+				return err
+			}
+		}
+		m, err := p.stackMergeBase(ctx, i, mergeBase)
+		if err != nil {
+			return err
+		}
+		if !m.Clean() {
+			p.merged[i] = m
+			return nil
+		}
+		if m.Tree == "" {
+			p.forks[i] = nil
+			return nil
+		}
+		mergeBase, p.stackBase[i] = m.Tree, m.Tree
 	}
 	if p.merged[i], err = p.git.Merge(ctx, onto, c.Head, mergeBase); err != nil {
 		return fmt.Errorf("merge #%d onto the base: %w", c.Number, err)
@@ -334,6 +385,14 @@ func (p *planner) probeHead(ctx context.Context, i int, unique [][]string) error
 	}
 	for _, change := range changes {
 		p.paths[i] = append(p.paths[i], change.Path)
+	}
+	if b := p.below[i]; b >= 0 {
+		changes, err = p.git.Changes(ctx, p.merged[b].Tree, p.merged[i].Tree)
+		if err != nil {
+			return fmt.Errorf("list the paths #%d changes over #%d: %w", c.Number, p.cands[b].Number, err)
+		}
+	}
+	for _, change := range changes {
 		if change.Added {
 			p.adds[i] = append(p.adds[i], change.Path)
 		}
@@ -351,39 +410,64 @@ func (p *planner) onBase(ctx context.Context, i int) (string, error) {
 	return chain.Head, nil
 }
 
-// stackMergeBase is the merge base of i's merge over the layer below it, given fork, i's fork
-// point from that layer's head. Where fork holds i's fork point from the default branch, it is
-// fork. Where i has merged commits of the default branch that fork lacks, fork alone as the merge
-// base would make those commits i's own change, which conflicts wherever another member changed
-// what they changed; so it is fork merged onto i's fork point from the default branch, over
-// fork's own fork point from it: the lower layer with the default branch i merged, from which
-// i's own change is measured. Where a fork point is not one commit or that merge conflicts, it is
-// i's fork point from the default branch.
-func (p *planner) stackMergeBase(ctx context.Context, i int, fork string) (string, error) {
+func (p *planner) syntheticFork(ctx context.Context, c Candidate, mainFork string) (string, error) {
+	if p.in.Base == p.in.Main {
+		return mainFork, nil
+	}
+	forks, err := p.git.ForkPoints(ctx, p.in.Base, c.Head)
+	if err != nil {
+		return "", fmt.Errorf("find #%d's fork point from the synthetic base: %w", c.Number, err)
+	}
+	if len(forks) == 1 && forks[0] != mainFork {
+		holds, err := p.git.Contains(ctx, forks[0], mainFork)
+		if err != nil {
+			return "", fmt.Errorf("check #%d's synthetic fork point against its main fork point: %w", c.Number, err)
+		}
+		if holds {
+			return forks[0], nil
+		}
+	}
+	return mainFork, nil
+}
+
+// If the upper layer merged newer upstream commits, include those in its merge base so the
+// upper layer does not appear to change those files again. If Git cannot compute that base
+// cleanly, a different base could silently discard an approved change.
+func (p *planner) stackMergeBase(ctx context.Context, i int, fork string) (Merge, error) {
 	c := p.cands[i]
 	mainForks, err := p.git.ForkPoints(ctx, p.in.Main, c.Head)
 	if err != nil {
-		return "", fmt.Errorf("find #%d's fork point from the default branch: %w", c.Number, err)
+		return Merge{}, fmt.Errorf("find #%d's fork point from the default branch: %w", c.Number, err)
 	}
 	if len(mainForks) != 1 {
-		return fork, nil
+		return Merge{}, nil
 	}
-	if holds, err := p.git.Contains(ctx, fork, mainForks[0]); err != nil || holds {
-		return fork, err
-	}
-	forkForks, err := p.git.ForkPoints(ctx, p.in.Main, fork)
+	upstream, err := p.syntheticFork(ctx, c, mainForks[0])
 	if err != nil {
-		return "", fmt.Errorf("find the fork point from the default branch of #%d's fork point: %w", c.Number, err)
+		return Merge{}, err
+	}
+	// The entire synthetic base already represents a landed lower layer. Recreating that
+	// layer on top of this base would reintroduce changes the upper may have resolved.
+	if p.below[i] < 0 && upstream == p.in.Base && p.in.Base != p.in.Main {
+		return Merge{Tree: upstream}, nil
+	}
+	holds, err := p.git.Contains(ctx, fork, upstream)
+	if err != nil {
+		return Merge{}, fmt.Errorf("check #%d's lower fork point: %w", c.Number, err)
+	}
+	if holds {
+		return Merge{Tree: fork}, nil
+	}
+	forkForks, err := p.git.ForkPoints(ctx, upstream, fork)
+	if err != nil {
+		return Merge{}, fmt.Errorf("find the upstream fork point of #%d's lower fork point: %w", c.Number, err)
 	}
 	if len(forkForks) != 1 {
-		return mainForks[0], nil
+		return Merge{}, nil
 	}
-	m, err := p.git.Merge(ctx, mainForks[0], fork, forkForks[0])
+	m, err := p.git.Merge(ctx, upstream, fork, forkForks[0])
 	if err != nil {
-		return "", fmt.Errorf("merge #%d's fork point onto the default branch it merged: %w", c.Number, err)
+		return Merge{}, fmt.Errorf("merge #%d's lower fork point onto the upstream commits it merged: %w", c.Number, err)
 	}
-	if !m.Clean() {
-		return mainForks[0], nil
-	}
-	return m.Tree, nil
+	return m, nil
 }

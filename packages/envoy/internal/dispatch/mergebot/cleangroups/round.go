@@ -12,23 +12,10 @@ import (
 // solveRound chooses a round among set (Plan, step 3).
 func (p *planner) solveRound(set bitset) (bitset, []Part) {
 	members := set.members()
-	local := make([]int, p.n)
-	for li, i := range members {
-		local[i] = li
-	}
-	restrict := func(s bitset) bitset {
-		out := newBitset(len(members))
-		for _, i := range members {
-			if s.has(i) {
-				out.set(local[i])
-			}
-		}
-		return out
-	}
 	prob := problem{adj: make([]bitset, len(members)), anc: make([]bitset, len(members)), class: make([]int, len(members))}
 	for li, i := range members {
-		prob.adj[li] = restrict(p.adj[i])
-		prob.anc[li] = restrict(p.anc[i])
+		prob.adj[li] = p.adj[i].restrict(members)
+		prob.anc[li] = p.anc[i].restrict(members)
 		prob.class[li] = p.cands[i].Priority
 	}
 	got, parts := solve(prob, limits{exactSize: p.opts.ExactSize, exactNodes: p.opts.ExactNodes, swapSteps: p.opts.SwapSteps})
@@ -72,22 +59,11 @@ func (p *planner) firstRound(ctx context.Context, pool bitset) (roundOne, error)
 			out.or(p.desc[i])
 		}
 	}
-	repaired, err := p.repair(ctx, pool, &r)
-	if err != nil {
+	if err := p.repair(ctx, pool, &r); err != nil {
 		return roundOne{}, err
 	}
-	r.repaired = repaired
-	for _, i := range repaired {
+	for _, i := range r.repaired {
 		delete(moves, p.cands[i].Number)
-	}
-	if order := p.landingOrder(r.set); !slices.Equal(order, r.members) {
-		chain, clean, err := p.build(ctx, order)
-		if err != nil {
-			return roundOne{}, err
-		}
-		if clean {
-			r.chain, r.members = chain, order
-		}
 	}
 	r.moved = slices.SortedFunc(maps.Values(moves), func(x, y Move) int { return cmp.Compare(x.Number, y.Number) })
 	if r.moved == nil {
@@ -115,9 +91,9 @@ func (p *planner) check(ctx context.Context, order []int, moves map[int]Move) (C
 				Reason: "must land after " + numberList(w) + ", which the chain check moved out of round 1"}
 			continue
 		}
-		m, err := p.chainMerge(ctx, chain.Head, c.Head, p.mergeBase(i, in))
+		m, err := p.link(ctx, &chain, in, i)
 		if err != nil {
-			return Chain{}, nil, nil, fmt.Errorf("merge #%d onto round 1's chain: %w", c.Number, err)
+			return Chain{}, nil, nil, err
 		}
 		if !m.Clean() {
 			met := p.touching(m.Conflicts, members)
@@ -131,10 +107,6 @@ func (p *planner) check(ctx context.Context, order []int, moves map[int]Move) (C
 				Reason: "conflicts in " + fileList(m.Conflicts) + " when merged onto round 1's chain after " + numberList(numbers)}
 			continue
 		}
-		if err := p.extend(ctx, &chain, i, m.Tree); err != nil {
-			return Chain{}, nil, nil, err
-		}
-		in.set(i)
 		members = append(members, i)
 	}
 	return chain, members, moved, nil
@@ -146,49 +118,83 @@ func (p *planner) build(ctx context.Context, order []int) (Chain, bool, error) {
 	chain := Chain{Head: p.in.Base, Links: []Link{}}
 	in := newBitset(p.n)
 	for _, i := range order {
-		m, err := p.chainMerge(ctx, chain.Head, p.cands[i].Head, p.mergeBase(i, in))
+		m, err := p.link(ctx, &chain, in, i)
 		if err != nil {
-			return Chain{}, false, fmt.Errorf("merge #%d onto round 1's chain: %w", p.cands[i].Number, err)
+			return Chain{}, false, err
 		}
 		if !m.Clean() {
 			return Chain{}, false, nil
 		}
-		if err := p.extend(ctx, &chain, i, m.Tree); err != nil {
-			return Chain{}, false, err
-		}
-		in.set(i)
 	}
 	return chain, true, nil
 }
 
-// repair adds to round 1, one at a time, the first candidate of pool in tie order that round 1
-// left out, whose After are all in round 1, and that merges cleanly onto the chain head, until
-// none does, and answers those it added. The chain check's moves and a choice made on pairs leave
-// out candidates that merge cleanly onto the chain as it ends.
-func (p *planner) repair(ctx context.Context, pool bitset, r *roundOne) ([]int, error) {
-	var added []int
+// link merges i onto the chain, which holds in, and where that is clean commits the merge as the
+// chain's next commit and adds i to in.
+func (p *planner) link(ctx context.Context, chain *Chain, in bitset, i int) (Merge, error) {
+	m, err := p.chainMerge(ctx, chain.Head, p.cands[i].Head, p.mergeBase(i, in))
+	if err != nil {
+		return Merge{}, fmt.Errorf("merge #%d onto round 1's chain: %w", p.cands[i].Number, err)
+	}
+	if !m.Clean() {
+		return m, nil
+	}
+	if err := p.extend(ctx, chain, i, m.Tree); err != nil {
+		return Merge{}, err
+	}
+	in.set(i)
+	return m, nil
+}
+
+// Keep the chain in landing order while repairing it: an insertion can change how the next
+// leftover merges, and a merge that only works in append order cannot land.
+func (p *planner) repair(ctx context.Context, pool bitset, r *roundOne) error {
+	left := pool.members()
+	slices.SortFunc(left, func(i, j int) int {
+		a, b := p.cands[i], p.cands[j]
+		return cmp.Or(cmp.Compare(a.Rank, b.Rank), cmp.Compare(a.Number, b.Number))
+	})
 	for {
 		var tries []int
-		for _, i := range pool.members() {
+		for _, i := range left {
 			if !r.set.has(i) && p.anc[i].subsetOf(r.set) {
 				tries = append(tries, i)
 			}
 		}
 		merges, err := p.mergeOntoChain(ctx, r.chain.Head, tries, r.set)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		k := slices.IndexFunc(merges, Merge.Clean)
-		if k < 0 {
-			return added, nil
+		added := false
+		for k, i := range tries {
+			if !merges[k].Clean() {
+				continue
+			}
+			r.set.set(i)
+			order := p.landingOrder(r.set)
+			if order[len(order)-1] == i && slices.Equal(order[:len(order)-1], r.members) {
+				if err := p.extend(ctx, &r.chain, i, merges[k].Tree); err != nil {
+					return err
+				}
+			} else {
+				chain, clean, err := p.build(ctx, order)
+				if err != nil {
+					return err
+				}
+				if !clean {
+					r.set.clear(i)
+					continue
+				}
+				r.chain = chain
+			}
+			r.members = order
+			r.repaired = append(r.repaired, i)
+			added = true
+			break
 		}
-		i := tries[k]
-		if err := p.extend(ctx, &r.chain, i, merges[k].Tree); err != nil {
-			return nil, err
+		if !added {
+			return nil
 		}
-		r.set.set(i)
-		r.members = append(r.members, i)
-		added = append(added, i)
 	}
 }
 
@@ -210,7 +216,7 @@ func (p *planner) mergeOntoChain(ctx context.Context, head string, list []int, i
 // extend commits tree, i merged onto the chain's head, as the chain's next commit.
 func (p *planner) extend(ctx context.Context, chain *Chain, i int, tree string) error {
 	c := p.cands[i]
-	key := [3]string{chain.Head, tree, c.Head}
+	key := chainCommit{parent: chain.Head, tree: tree, number: c.Number}
 	p.mu.Lock()
 	commit, ok := p.commits[key]
 	p.mu.Unlock()
@@ -224,7 +230,7 @@ func (p *planner) extend(ctx context.Context, chain *Chain, i int, tree string) 
 		p.mu.Unlock()
 	}
 	chain.Head, chain.Tree = commit, tree
-	chain.Links = append(chain.Links, Link{Number: c.Number, Commit: commit})
+	chain.Links = append(chain.Links, Link{Number: c.Number, Head: c.Head, HeadBranch: c.HeadBranch, Commit: commit})
 	return nil
 }
 
@@ -255,19 +261,24 @@ func (p *planner) laterStatus(i, round int, inFirst bitset, onHead *Merge) Statu
 	if onHead != nil && !onHead.Clean() {
 		met := p.adj[i].clone()
 		met.and(inFirst)
-		for _, j := range p.touching(onHead.Conflicts, inFirst.members()) {
-			met.set(j)
-		}
-		if met.empty() {
-			met = inFirst.clone()
-		}
 		members := p.sortedNumbers(met.members())
+		reason := "conflicts with round 1 in " + fileList(onHead.Conflicts)
+		if len(members) > 0 {
+			reason = "conflicts with round 1 (" + numberList(members) + ") in " + fileList(onHead.Conflicts)
+		} else if touching := p.touching(onHead.Conflicts, inFirst.members()); len(touching) > 0 {
+			members = p.sortedNumbers(touching)
+			reason += "; " + numberList(members) + " made changes to those files or their directories"
+		}
 		return Status{Number: c.Number, Round: round, Class: ClassRound1Conflict, Do: DoMergeChainHead, Members: members, Files: onHead.Conflicts,
-			Reason: "conflicts with round 1 (" + numberList(members) + ") in " + fileList(onHead.Conflicts) + ": merge round 1's chain head"}
+			Reason: reason + ": merge round 1's chain head"}
 	}
 	waits := p.anc[i].clone()
 	waits.andNot(inFirst)
 	w := p.sortedNumbers(waits.members())
+	if onHead != nil && len(w) == 0 {
+		return Status{Number: c.Number, Round: round, Class: ClassWaits, Do: DoNothing, Members: w, Files: []string{},
+			Reason: "merges cleanly onto round 1's chain head"}
+	}
 	reason := "must land after " + numberList(w) + ", which rides a later round"
 	if onHead != nil {
 		reason = "merges cleanly onto round 1's chain head and must land after " + numberList(w)

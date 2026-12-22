@@ -11,7 +11,6 @@ package cleangroups
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -35,11 +34,16 @@ type Candidate struct {
 	HeadBranch string `json:"head_branch,omitempty"`
 }
 
+// Landed identifies a pull request already represented by a squash commit in Base.
+type Landed struct {
+	Number     int    `json:"number"`
+	Head       string `json:"head"`
+	HeadBranch string `json:"head_branch"`
+}
+
 // Input is what Plan groups.
 type Input struct {
-	// Main is the default branch's tip. The fork point of a candidate based on the default branch
-	// is its merge base with Main, and each merge of its head onto the base or a chain names it as
-	// the merge base.
+	// Main is the default branch's tip, even when Base is a synthetic chain.
 	Main string
 	// DefaultBranch is the default branch's name. A candidate whose base branch is empty or this
 	// one is based on the default branch.
@@ -48,10 +52,11 @@ type Input struct {
 	Base string
 	// Candidates are the ready pull requests.
 	Candidates []Candidate
-	// Open is the head of every open pull request not yet in Base, by number, the candidates'
-	// own among them or not. A candidate whose head holds another open pull request's head (the
-	// other head is in git rev-list <head> ^<base>) is stacked on it and lands after it; where
-	// that pull request is no candidate, the candidate cannot ride.
+	// Landed lists the pull requests squashed into Base, in landing order.
+	Landed []Landed
+	// Open is the head of each open pull request by number. A candidate whose head holds a
+	// non-candidate's open head not represented in Base cannot ride. Entries in Landed are
+	// not treated as open.
 	Open map[int]string
 }
 
@@ -73,7 +78,8 @@ type Change struct {
 
 // Git holds the probes Plan runs. It may be called from several goroutines at once.
 type Git interface {
-	// Merge merges the commit head onto the commit onto over the commit mergeBase. Plan always
+	// Merge merges the commit head onto the commit onto over mergeBase, a commit or a tree: a
+	// stacked layer's merge base can be the layer below merged with the default branch. Plan always
 	// names the merge base: a chain of merges and a head that merged the default branch earlier
 	// can have several, from which git builds a virtual base that conflicts in files the head
 	// never touched.
@@ -117,7 +123,8 @@ type Options struct {
 	// Migrations matches the path of a migration file: its first group is the migrations
 	// directory, its second the stamp. The members of a round that add migrations to one
 	// directory land in ascending order of their stamps, since the landing refuses an older stamp
-	// after a newer one. DefaultMigrations where nil.
+	// after a newer one. Stamps compare as text, so a pattern's stamps must all be of one width.
+	// DefaultMigrations where nil.
 	Migrations *regexp.Regexp
 }
 
@@ -138,7 +145,7 @@ func (o Options) withDefaults() (Options, error) {
 		o.Migrations = DefaultMigrations
 	}
 	if o.Migrations.NumSubexp() < 2 {
-		return o, fmt.Errorf("cleangroups: the migrations pattern %q has %d groups, not the two of a directory and a stamp", o.Migrations, o.Migrations.NumSubexp())
+		return o, refuse("cleangroups: the migrations pattern %q has %d groups, not the two of a directory and a stamp", o.Migrations, o.Migrations.NumSubexp())
 	}
 	return o, nil
 }
@@ -222,49 +229,39 @@ type Chain struct {
 
 // Link is a member of round 1 and the chain's commit that adds it.
 type Link struct {
-	Number int    `json:"number"`
-	Commit string `json:"commit"`
+	Number     int    `json:"number"`
+	Head       string `json:"head"`
+	HeadBranch string `json:"head_branch"`
+	Commit     string `json:"commit"`
 }
 
-// Where a candidate stands (Status.Class).
+// Class is where a candidate stands (Status.Class).
+type Class string
+
 const (
-	// ClassRound1 rides round 1.
-	ClassRound1 = "round-1"
-	// ClassHeld is held by its Hold.
-	ClassHeld = "held"
-	// ClassOtherBase is based on a branch that is neither the default branch nor a candidate's
-	// head branch: it merges into that branch, not through a round.
-	ClassOtherBase = "other-base"
-	// ClassForkPoints has more than one merge base with what it is based on (the default branch,
-	// or the head of the candidate below it): no merge base names what it changes, so it needs a
-	// merge of its base branch.
-	ClassForkPoints = "fork-points"
-	// ClassBaseConflict conflicts with the base, or with the candidate below it merged onto the
-	// base.
-	ClassBaseConflict = "base-conflict"
-	// ClassHoldsUnlanded holds the head of an open pull request that is no candidate.
-	ClassHoldsUnlanded = "holds-unlanded"
-	// ClassWaits waits for a candidate it must land after.
-	ClassWaits = "waits"
-	// ClassRound1Conflict conflicts with round 1's chain head.
-	ClassRound1Conflict = "round-1-conflict"
+	ClassRound1 Class = "round-1"
+	ClassHeld   Class = "held"
+	// ClassOtherBase targets a branch not represented in this train.
+	ClassOtherBase Class = "other-base"
+	// ClassForkPoints has no unique merge base with its base branch.
+	ClassForkPoints     Class = "fork-points"
+	ClassBaseConflict   Class = "base-conflict"
+	ClassHoldsUnlanded  Class = "holds-unlanded"
+	ClassWaits          Class = "waits"
+	ClassRound1Conflict Class = "round-1-conflict"
 )
 
-// What a candidate's owner must do (Status.Do).
+// Action is what a candidate's owner must do (Status.Do).
+type Action string
+
 const (
-	// DoNothing is a member of round 1.
-	DoNothing = "nothing"
-	// DoMergeBaseBranch is a candidate with several fork points: its owner merges its base branch
-	// in.
-	DoMergeBaseBranch = "merge-base-branch"
-	// DoMergeBase is a candidate that conflicts with the base: its owner merges the base in.
-	DoMergeBase = "merge-base"
-	// DoMergeChainHead is a candidate that conflicts with round 1's chain head: its owner merges
-	// the chain head in, so it merges cleanly onto what round 1 leaves.
-	DoMergeChainHead = "merge-chain-head"
-	// DoWait is a candidate with nothing to merge now: it waits for its hold, or for the pull
-	// requests named.
-	DoWait = "wait"
+	DoNothing Action = "nothing"
+	// DoMergeBaseBranch asks the owner of a layer to update it from the branch it targets.
+	DoMergeBaseBranch Action = "merge-base-branch"
+	DoMergeBase       Action = "merge-base"
+	// DoMergeChainHead prepares a candidate to join a later run on the synthetic base.
+	DoMergeChainHead Action = "merge-chain-head"
+	DoWait           Action = "wait"
 )
 
 // Status is where a candidate stands: its round (0 for none on this base), its class, what its
@@ -273,8 +270,8 @@ const (
 type Status struct {
 	Number  int      `json:"number"`
 	Round   int      `json:"round"`
-	Class   string   `json:"class"`
-	Do      string   `json:"do"`
+	Class   Class    `json:"class"`
+	Do      Action   `json:"do"`
 	Members []int    `json:"members"`
 	Files   []string `json:"files"`
 	Reason  string   `json:"reason"`
@@ -282,41 +279,27 @@ type Status struct {
 
 // Plan groups the candidates:
 //
-//  1. A held candidate rides no round, nor does one based on a branch that is neither the default
-//     branch nor a candidate's head branch. A candidate based on the default branch has its one
-//     merge base with Main as its fork point, and is merged onto the base over it; one based on
-//     another candidate's head branch has its one merge base with that candidate's head as its
-//     fork point, and is merged over it onto that candidate's merge onto the base. One with
-//     several fork points needs a merge of its base branch, and one whose merge conflicts rides no
-//     round on this base. One whose head holds an open pull request's head lands after it, and
-//     rides no round where that pull request is no candidate; nor does one that must land after a
-//     candidate that rides none.
-//  2. A candidate's changed paths are those that differ between the base and its merged tree.
-//     Every pair whose paths share a path, or in which a path of one is a directory of the other,
-//     is merged for real; the rest cannot conflict and are not merged. A pair where one must land
-//     after the other is merged as the later onto the earlier's merged commit: over the later's
-//     stack merge base where the earlier is the layer below it (its fork point from the earlier's
-//     head when based on the earlier's branch, else the earlier's head, which its head holds),
-//     over the earlier's head where the later's head holds it, and over the later's fork point
-//     where the later is based on the default branch; two layers of a stack conflict as trees over
-//     the base wherever the upper layer edits the lower's lines. A layer based on another
-//     candidate's branch is not merged with a candidate further below; the chain merges them in
-//     order. Any other pair is a merge of the two merged trees over the base. Each conflict is an
-//     edge of the conflict graph.
-//  3. Round 1 is the best set without an edge whose members' After are in it too: the most
-//     candidates of the highest priority class, then of each lower class, ties broken by rank.
-//     Each later round is the same choice among the candidates left.
-//  4. Round 1 is merged onto the base as a chain in landing order: what a member must land after
-//     first, then migration stamps, then rank, then number; each member over its stack merge base
-//     where the layer below it is in the chain, else over its fork point, as the merge bot stages a
-//     group. A member that conflicts there, as three candidates can that merge cleanly in pairs,
-//     moves out of round 1 with what must land after it, and round 1 is chosen again without them
-//     until its chain merges cleanly. Then every candidate left out whose After are in round 1 is
-//     merged onto the chain, in tie order, and joins it where that is clean, until none does;
-//     where that leaves the chain out of landing order, it is merged again in landing order and
-//     kept so where that is clean.
-//  5. Each candidate of a later round is merged onto the chain head, to say whether its owner
-//     must merge the chain head in.
+//  1. Held candidates and candidates based on branches outside the train do not ride.
+//     For a candidate on the default branch, start with its unique fork point from Main.
+//     On a synthetic base, use a newer shared fork point that contains it, when there is one.
+//     For a stack layer, measure its change from the layer below, including any newer upstream
+//     commits it merged. A lower layer already squashed into Base is not a dependency.
+//     Candidates with a base conflict or an unresolved dependency ride no round.
+//  2. Use changed paths to filter pairs. Probe pairs sharing a file or a file/directory
+//     prefix; use the stack merge base for immediate layers and omit more distant pairs in
+//     the same stack. Other pairs are merged as trees over Base. An edge records a confirmed
+//     pair conflict, but Git can infer directory renames that the path filter misses.
+//     Round 1's chain check catches those; later rounds are estimates.
+//  3. Choose the best set with no edges or unmet dependencies: maximize the highest priority
+//     class, then each lower class, with rank breaking ties. Apply the same search to the
+//     candidates left for later rounds. Large or cut-short searches can use a greedy result.
+//  4. Verify round 1 by merging its members onto the base in landing order: dependencies
+//     first, then migration stamps, priority, rank and number. Move conflicts out and choose
+//     again without them. Retry every eligible leftover in rank and number order. If a
+//     candidate can join, rebuild in landing order when needed and retry on the changed chain.
+//     Round 1 can include candidates with a pair edge if they merge cleanly in that chain.
+//  5. Check later candidates against the final chain head when their lower layer is available
+//     and report what their owners need to merge.
 //
 // The answer is the same for the same input and the same git answers, whatever the order of the
 // candidates. Plan refuses a repeated or non-positive number, an empty head, a negative priority,
@@ -325,7 +308,7 @@ type Status struct {
 // whose head is empty or differs from the candidate's of its number.
 func Plan(ctx context.Context, git Git, in Input, opts Options) (Grouping, error) {
 	if in.Main == "" || in.Base == "" {
-		return Grouping{}, errors.New("cleangroups: the main commit and the base are both needed")
+		return Grouping{}, refuse("cleangroups: the main commit and the base are both needed")
 	}
 	opts, err := opts.withDefaults()
 	if err != nil {
@@ -336,6 +319,16 @@ func Plan(ctx context.Context, git Git, in Input, opts Options) (Grouping, error
 		return Grouping{}, err
 	}
 	return p.plan(ctx)
+}
+
+// An InputError is Plan's refusal of an Input or Options it cannot plan; any other error of
+// Plan's is a failure of git or the end of its context.
+type InputError struct{ message string }
+
+func (e *InputError) Error() string { return e.message }
+
+func refuse(format string, args ...any) error {
+	return &InputError{message: fmt.Sprintf(format, args...)}
 }
 
 func numberList(numbers []int) string {

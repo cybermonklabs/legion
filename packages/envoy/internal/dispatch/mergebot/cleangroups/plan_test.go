@@ -3,9 +3,11 @@ package cleangroups
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -111,7 +113,11 @@ func (f *fakeGit) MergeTrees(_ context.Context, base, ours, theirs string) (Merg
 
 func (f *fakeGit) Changes(_ context.Context, from, to string) ([]Change, error) {
 	var out []Change
+	before := numbersOf(from)
 	for _, n := range numbersOf(to) {
+		if slices.Contains(before, n) {
+			continue
+		}
 		for _, path := range f.paths[n] {
 			out = append(out, Change{Path: path})
 		}
@@ -132,7 +138,10 @@ func (f *fakeGit) ForkPoints(_ context.Context, main, head string) ([]string, er
 	if forks, ok := f.forks[headNumber(head)]; ok {
 		return forks, nil
 	}
-	if main != "main" {
+	if slices.Contains(f.holds[headNumber(head)], headNumber(main)) {
+		return []string{main}, nil
+	}
+	if main != "main" && main != "base" {
 		return []string{fmt.Sprintf("fp%d", headNumber(head))}, nil
 	}
 	return []string{"fork"}, nil
@@ -236,7 +245,7 @@ func TestPlanSortsAQueueAndSaysWhereEachCandidateStands(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	round1 := []int{3, 6, 7, 8, 15, 14, 16, 17, 18, 19, 22, 21, 20, 23}
+	round1 := []int{16, 3, 6, 7, 8, 15, 14, 17, 18, 19, 22, 21, 20, 23}
 	if len(got.Rounds) != 2 || !slices.Equal(got.Rounds[0].Members, round1) || !slices.Equal(got.Rounds[1].Members, []int{4, 5, 9, 10, 24}) {
 		t.Fatalf("rounds %+v, want round 1 %v and round 2 [4 5 9 10 24]", got.Rounds, round1)
 	}
@@ -275,7 +284,7 @@ func TestPlanSortsAQueueAndSaysWhereEachCandidateStands(t *testing.T) {
 			t.Errorf("link %d is %+v, want #%d at %s", k, link, round1[k], setID("c", round1[:k+1]))
 		}
 	}
-	if mb := git.mergeBases[setID("c", []int{3, 6, 7, 8, 15})+" h14"]; mb != "h15" {
+	if mb := git.mergeBases[setID("c", []int{16, 3, 6, 7, 8, 15})+" h14"]; mb != "h15" {
 		t.Errorf("#14 merged onto the chain over %q, want #15's head", mb)
 	}
 	if mb := git.mergeBases["c:15 h14"]; mb != "h15" {
@@ -290,8 +299,10 @@ func TestPlanSortsAQueueAndSaysWhereEachCandidateStands(t *testing.T) {
 	if mb := git.mergeBases[setID("c", round1[:len(round1)-1])+" h23"]; mb != "fp23" {
 		t.Errorf("#23 merged onto the chain over %q, want its fork point from #7's head", mb)
 	}
-	if _, ok := git.mergeBases["base h26"]; ok {
-		t.Error("#26 was merged, though it is based on #1, which conflicts with the base")
+	for probe := range git.mergeBases {
+		if strings.HasSuffix(probe, " h26") {
+			t.Errorf("#26 was merged in %q, though it is based on #1, which conflicts with the base", probe)
+		}
 	}
 
 	want := map[int]Status{
@@ -299,13 +310,13 @@ func TestPlanSortsAQueueAndSaysWhereEachCandidateStands(t *testing.T) {
 		2:  {Number: 2, Class: ClassWaits, Do: DoWait, Members: []int{1}, Files: []string{}, Reason: "must land after #1, which rides no round on this base"},
 		4:  {Number: 4, Round: 2, Class: ClassRound1Conflict, Do: DoMergeChainHead, Members: []int{3}, Files: []string{"y"}, Reason: "conflicts with round 1 (#3) in y: merge round 1's chain head"},
 		5:  {Number: 5, Round: 2, Class: ClassRound1Conflict, Do: DoMergeChainHead, Members: []int{16}, Files: []string{"z/five"}, Reason: "conflicts with round 1 (#16) in z/five: merge round 1's chain head"},
-		9:  {Number: 9, Round: 2, Class: ClassRound1Conflict, Do: DoMergeChainHead, Members: []int{7, 8, 19, 23}, Files: []string{"pkg/w.go"}, Reason: "conflicts with round 1 (#7, #8, #19, #23) in pkg/w.go: merge round 1's chain head"},
+		9:  {Number: 9, Round: 2, Class: ClassRound1Conflict, Do: DoMergeChainHead, Members: []int{19}, Files: []string{"pkg/w.go"}, Reason: "conflicts with round 1 (#19) in pkg/w.go: merge round 1's chain head"},
 		10: {Number: 10, Round: 2, Class: ClassWaits, Do: DoWait, Members: []int{9}, Files: []string{}, Reason: "merges cleanly onto round 1's chain head and must land after #9"},
 		11: {Number: 11, Class: ClassHeld, Do: DoWait, Members: []int{}, Files: []string{}, Reason: "held: owner hold"},
 		12: {Number: 12, Class: ClassHoldsUnlanded, Do: DoWait, Members: []int{500}, Files: []string{}, Reason: "holds the head of #500, an open pull request that is no candidate: it lands after it"},
 		13: {Number: 13, Class: ClassForkPoints, Do: DoMergeBaseBranch, Members: []int{}, Files: []string{}, Reason: "has 2 merge bases with the default branch, so no merge base names what it changes: merge its base branch"},
 		24: {Number: 24, Round: 2, Class: ClassWaits, Do: DoWait, Members: []int{9}, Files: []string{}, Reason: "must land after #9, which rides a later round"},
-		25: {Number: 25, Class: ClassOtherBase, Do: DoWait, Members: []int{}, Files: []string{}, Reason: "its base branch release/x is neither the default branch nor a candidate's head branch"},
+		25: {Number: 25, Class: ClassOtherBase, Do: DoWait, Members: []int{}, Files: []string{}, Reason: "its base branch release/x is neither the default branch nor the head branch of a candidate or landed pull request"},
 		26: {Number: 26, Class: ClassWaits, Do: DoWait, Members: []int{1}, Files: []string{}, Reason: "must land after #1, which rides no round on this base"},
 	}
 	for _, n := range round1 {
@@ -314,9 +325,9 @@ func TestPlanSortsAQueueAndSaysWhereEachCandidateStands(t *testing.T) {
 	if len(got.Candidates) != 26 {
 		t.Fatalf("%d statuses, want one for each of the 26 candidates", len(got.Candidates))
 	}
-	for _, status := range got.Candidates {
-		if !reflect.DeepEqual(status, want[status.Number]) {
-			t.Errorf("#%d stands %+v, want %+v", status.Number, status, want[status.Number])
+	for i, status := range got.Candidates {
+		if status.Number != i+1 || !reflect.DeepEqual(status, want[i+1]) {
+			t.Errorf("status %d is %+v, want %+v", i+1, status, want[i+1])
 		}
 	}
 }
@@ -347,10 +358,26 @@ func TestThePlanIsTheSameWhateverTheOrderOfTheCandidates(t *testing.T) {
 	}
 }
 
-// Plan refuses an input it cannot plan, naming what is wrong.
+// failingGit is fakeGit whose Unique fails, as git does on a clone it cannot read.
+type failingGit struct{ *fakeGit }
+
+func (failingGit) Unique(context.Context, string, string) ([]string, error) {
+	return nil, errors.New("git rev-list failed")
+}
+
+// Plan refuses an input it cannot plan with an InputError naming what is wrong, and answers a
+// failure of git as no InputError.
 func TestPlanRefusesAnInputItCannotPlan(t *testing.T) {
 	t.Parallel()
 	head := func(n int) string { return fmt.Sprintf("h%d", n) }
+	refused := func(t *testing.T, in Input, opts Options, words string) {
+		t.Helper()
+		_, err := Plan(t.Context(), &fakeGit{mergeBases: map[string]string{}}, in, opts)
+		var refusal *InputError
+		if !errors.As(err, &refusal) || !strings.Contains(err.Error(), words) {
+			t.Fatalf("Plan answered %v, want an InputError saying %q", err, words)
+		}
+	}
 	for _, row := range []struct {
 		name  string
 		in    Input
@@ -374,10 +401,190 @@ func TestPlanRefusesAnInputItCannotPlan(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			_, err := Plan(t.Context(), &fakeGit{mergeBases: map[string]string{}}, row.in, Options{})
-			if err == nil || !strings.Contains(err.Error(), row.words) {
-				t.Fatalf("Plan answered %v, want an error saying %q", err, row.words)
-			}
+			refused(t, row.in, Options{}, row.words)
 		})
+	}
+	t.Run("a migrations pattern without two groups", func(t *testing.T) {
+		t.Parallel()
+		refused(t, Input{Main: "main", Base: "base"}, Options{Migrations: regexp.MustCompile(`migrations/[0-9]+`)}, "has 0 groups")
+	})
+	t.Run("a failure of git", func(t *testing.T) {
+		t.Parallel()
+		in := Input{Main: "main", Base: "base", Candidates: []Candidate{{Number: 1, Head: head(1)}}}
+		_, err := Plan(t.Context(), failingGit{&fakeGit{mergeBases: map[string]string{}}}, in, Options{})
+		var refusal *InputError
+		if err == nil || errors.As(err, &refusal) {
+			t.Fatalf("Plan answered %v, want a failure that is no InputError", err)
+		}
+	})
+}
+
+func TestUnrelatedAfterPredecessorOfABranchLayerGetsAnEdge(t *testing.T) {
+	t.Parallel()
+	in := Input{Base: "main", Main: "main", DefaultBranch: "main", Candidates: []Candidate{
+		{Number: 10, Head: "h10"},
+		{Number: 20, Head: "h20", HeadBranch: "lower"},
+		{Number: 30, Head: "h30", BaseBranch: "lower", After: []int{10}},
+	}}
+	git := &fakeGit{
+		paths:      map[int][]string{10: {"shared"}, 30: {"shared"}},
+		rules:      []fakeRule{{members: []int{10, 30}, files: []string{"shared"}}},
+		mergeBases: map[string]string{},
+	}
+	got, err := Plan(t.Context(), git, in, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []Edge{{10, 30, []string{"shared"}}}; !reflect.DeepEqual(got.Edges, want) {
+		t.Fatalf("edges %+v, want %+v", got.Edges, want)
+	}
+}
+
+func TestRepairRetriesInRankOrderNotPriorityOrder(t *testing.T) {
+	t.Parallel()
+	in := Input{Base: "main", Main: "main", Candidates: []Candidate{
+		{Number: 1, Head: "h1", Rank: 0, Priority: 0},
+		{Number: 2, Head: "h2", Rank: 1, Priority: 1},
+		{Number: 3, Head: "h3", Rank: 2, Priority: 0},
+	}}
+	git := &fakeGit{
+		paths: map[int][]string{1: {"shared"}, 2: {"shared"}, 3: {"shared"}},
+		rules: []fakeRule{
+			{members: []int{1, 2}, files: []string{"shared"}, treesOnly: true},
+			{members: []int{1, 3}, files: []string{"shared"}, treesOnly: true},
+			{members: []int{2, 3}, files: []string{"shared"}},
+		},
+		mergeBases: map[string]string{},
+	}
+	got, err := Plan(t.Context(), git, in, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got.Repaired, []int{2}) {
+		t.Fatalf("repaired %v, want only the lower-rank #2", got.Repaired)
+	}
+}
+
+type orderSensitiveGit struct{ *fakeGit }
+
+func (g orderSensitiveGit) Commit(_ context.Context, parent, _ string, number int, _ string) (string, error) {
+	if strings.HasPrefix(parent, "c:") {
+		return parent + "," + strconv.Itoa(number), nil
+	}
+	return "c:" + strconv.Itoa(number), nil
+}
+
+func (g orderSensitiveGit) Merge(ctx context.Context, onto, head, mergeBase string) (Merge, error) {
+	if (onto == "c:2" || onto == "c:2,1") && head == "h3" {
+		return Merge{Conflicts: []string{"shared"}}, nil
+	}
+	return g.fakeGit.Merge(ctx, onto, head, mergeBase)
+}
+
+func TestRepairRetriesAfterRebuildingInLandingOrder(t *testing.T) {
+	t.Parallel()
+	in := Input{Base: "main", Main: "main", Candidates: []Candidate{
+		{Number: 1, Head: "h1", Rank: 1},
+		{Number: 2, Head: "h2", Rank: 2},
+		{Number: 3, Head: "h3", Rank: 3},
+	}}
+	git := orderSensitiveGit{&fakeGit{
+		paths: map[int][]string{1: {"shared"}, 2: {"shared"}, 3: {"shared"}},
+		rules: []fakeRule{
+			{members: []int{1, 2}, files: []string{"shared"}, treesOnly: true},
+			{members: []int{2, 3}, files: []string{"shared"}, treesOnly: true},
+			{members: []int{1, 3}, files: []string{"shared"}, treesOnly: true},
+		},
+		mergeBases: map[string]string{},
+	}}
+	// The exact solver initially picks #2 over #1 and #3, which both go through repair.
+	in.Candidates[0].Rank = 2
+	in.Candidates[1].Rank = 1
+	git.adds = map[int][]string{
+		1: {"migrations/20260101000000_a.sql"},
+		2: {"migrations/20260101000001_b.sql"},
+	}
+	got, err := Plan(t.Context(), git, in, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got.Repaired, []int{1, 3}) || got.Chain.Head != "c:1,2,3" {
+		t.Fatalf("repaired %v, chain %s; want [1 3] and c:1,2,3", got.Repaired, got.Chain.Head)
+	}
+}
+
+func TestCleanLaterCandidateDoesNotWaitForAnUnnamedPullRequest(t *testing.T) {
+	t.Parallel()
+	p, err := newPlanner(nil, Input{Candidates: []Candidate{{Number: 1, Head: "h1"}}}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.anc[0] = newBitset(1)
+	got := p.laterStatus(0, 2, newBitset(1), &Merge{Tree: "tree"})
+	if len(got.Members) != 0 || strings.Contains(got.Reason, "must land after") || !strings.Contains(got.Reason, "merges cleanly") {
+		t.Fatalf("status %+v implies a dependency where there is none", got)
+	}
+}
+
+type failingPairGit struct {
+	*fakeGit
+	err error
+}
+
+func (g failingPairGit) MergeTrees(context.Context, string, string, string) (Merge, error) {
+	return Merge{}, g.err
+}
+
+func TestPlanReportsAnOperationalPairFailureWithBothNumbers(t *testing.T) {
+	t.Parallel()
+	in := Input{Base: "main", Main: "main", Candidates: []Candidate{{Number: 13, Head: "h13"}, {Number: 27, Head: "h27"}}}
+	cause := errors.New("git cannot read an object")
+	git := failingPairGit{&fakeGit{paths: map[int][]string{13: {"shared"}, 27: {"shared"}}, mergeBases: map[string]string{}}, cause}
+	got, err := Plan(t.Context(), git, in, Options{})
+	if !errors.Is(err, cause) || !strings.Contains(err.Error(), "#13") || !strings.Contains(err.Error(), "#27") || !reflect.DeepEqual(got, Grouping{}) {
+		t.Fatalf("Plan returned %+v, %v; want no plan and an error naming #13 and #27 that wraps %v", got, err, cause)
+	}
+}
+
+func TestLandedHeadsAndBranchesAreNotWaitingOnOpenPullRequests(t *testing.T) {
+	t.Parallel()
+	in := Input{Base: "base", Main: "main", DefaultBranch: "main", Open: map[int]string{1: "h9", 2: "h2"},
+		Landed: []Landed{{Number: 1, Head: "h1", HeadBranch: "lower"}, {Number: 2, Head: "h2"}},
+		Candidates: []Candidate{
+			{Number: 3, Head: "h3", BaseBranch: "lower", After: []int{1}},
+			{Number: 4, Head: "h4"},
+		},
+	}
+	git := &fakeGit{holds: map[int][]int{4: {2, 9}}, mergeBases: map[string]string{}}
+	got, err := Plan(t.Context(), git, in, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Rounds) != 1 || !slices.Equal(got.Rounds[0].Members, []int{3, 4}) {
+		t.Fatalf("rounds %+v, want both layers in round 1", got.Rounds)
+	}
+	for probe, want := range map[string]string{"base h3": "fp3", "base h4": "h2", "c:3 h4": "h2"} {
+		if got := git.mergeBases[probe]; got != want {
+			t.Errorf("merge %q used base %q, want %q", probe, got, want)
+		}
+	}
+}
+
+func TestRound1ConflictReportsOnlyConfirmedPairMembersWhenKnown(t *testing.T) {
+	t.Parallel()
+	in := Input{Base: "main", Main: "main", Candidates: []Candidate{
+		{Number: 1, Head: "h1"}, {Number: 2, Head: "h2"}, {Number: 3, Head: "h3"},
+	}}
+	git := &fakeGit{
+		paths:      map[int][]string{1: {"shared"}, 2: {"shared"}, 3: {"shared"}},
+		rules:      []fakeRule{{members: []int{1, 3}, files: []string{"shared"}}},
+		mergeBases: map[string]string{},
+	}
+	got, err := Plan(t.Context(), git, in, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := statusOf(t, got, 3); s.Class != ClassRound1Conflict || !slices.Equal(s.Members, []int{1}) {
+		t.Fatalf("status %+v, want only the confirmed conflict with #1, not #2 which also edited shared", s)
 	}
 }

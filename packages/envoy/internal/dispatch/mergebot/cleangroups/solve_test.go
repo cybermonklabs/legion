@@ -195,7 +195,7 @@ func TestTheGreedyAndCutShortSetsAreValidMaximalAndRepeatable(t *testing.T) {
 		p := randomProblem(rng, n, 1+trial%3, []float64{0.02, 0.1, 0.4}[trial%3], []float64{0, 0.05}[trial%2])
 		for _, lim := range []struct {
 			limits
-			method string
+			method Method
 		}{
 			{limits{exactSize: 0, exactNodes: 1 << 20, swapSteps: 1 << 20}, MethodGreedy},
 			{limits{exactSize: 128, exactNodes: 3, swapSteps: 1 << 20}, MethodExactCutShort},
@@ -255,5 +255,19 @@ func TestTheSwapsReachTheBestCountsOnMostSmallParts(t *testing.T) {
 	}
 	if best < trials*95/100 || best <= withoutSwaps {
 		t.Fatalf("the greedy set with swaps reached the best counts in %d of %d draws, and without swaps in %d", best, trials, withoutSwaps)
+	}
+}
+
+func TestAFillInTheSwapSearchStopsAtItsStepBudget(t *testing.T) {
+	t.Parallel()
+	l := &local{m: 4, adj: make([]bitset, 4), anc: make([]bitset, 4)}
+	for i := range l.m {
+		l.adj[i], l.anc[i] = newBitset(l.m), newBitset(l.m)
+	}
+	chosen := newBitset(4)
+	steps := 1
+	l.fill(chosen, -1, &steps)
+	if checks := 1 - steps; checks != 1 || !slices.Equal(chosen.members(), []int{0}) {
+		t.Fatalf("made %d checks and chose %v, want exactly one check and candidate 0", checks, chosen.members())
 	}
 }
