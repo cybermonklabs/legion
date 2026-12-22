@@ -3,6 +3,7 @@ import { textDigest } from "./envoy-native-digest";
 import { isStreamId, JSON_SEQUENCE_MAX, STREAM_ID_MAX_BYTES } from "./envoy-native-frames";
 import {
   ENVOY_CATCHUP_PREFIX,
+  ENVOY_SESSION_LIVE_PREFIX,
   isContextId,
   isNativeSessionId,
   isSubjectToken,
@@ -16,7 +17,7 @@ import {
 import { SUBJECT_MAX_BYTES } from "./subject";
 
 /**
- * The words, closed lists, bounds, subjects and export list of Envoy's catch-up service: the one
+ * The words, closed lists, bounds, subjects and export lists of Envoy's catch-up service: the one
  * source every party of the catch-up wire reads. `src/envoy-catchup-shapes.ts` declares each body
  * and record as a field table, `src/envoy-catchup-codec.ts` decodes and encodes them, and
  * `scripts/gen-go-envoy-catchup.ts` writes all of it into Go as
@@ -25,11 +26,12 @@ import { SUBJECT_MAX_BYTES } from "./subject";
  *
  * A session reaches the service on `envoy.catchup.v1.<verb>.session.<sid>.<ctx>`
  * (`sessionServiceSubject`), through the one service export the session account imports
- * (`CATCHUP_SESSION_EXPORTS`). A Legion daemon reads on `envoy.catchup.v1.read.daemon.<token>`
- * (`daemonReadSubject`), the operator replays on `envoy.catchup.v1.replay.operator.<identity>`
- * (`catchupReplaySubject`) and Dispatch removes a session's follow on
- * `envoy.catchup.v1.unfollow.dispatch.<identity>` (`catchupDispatchUnfollowSubject`); the export
- * covers none of them.
+ * (`CATCHUP_SESSION_EXPORTS`), and takes its frames on the live subjects through the one stream
+ * export it imports (`CATCHUP_SESSION_STREAM_EXPORTS`). A Legion daemon reads on
+ * `envoy.catchup.v1.read.daemon.<token>` (`daemonReadSubject`), the operator replays on
+ * `envoy.catchup.v1.replay.operator.<identity>` (`catchupReplaySubject`) and Dispatch removes a
+ * session's follow on `envoy.catchup.v1.unfollow.dispatch.<identity>`
+ * (`catchupDispatchUnfollowSubject`); the service export covers none of them.
  */
 
 /** The verbs of `envoy.catchup.v1.<verb>.session.<sid>.<ctx>`, each a session operation. */
@@ -467,6 +469,13 @@ export const CATCHUP_SESSION_EXPORTS: readonly CatchupExport[] = [
     response_threshold_setting: CATCHUP_RESPONSE_THRESHOLD_SETTING,
   },
 ];
+
+/**
+ * The stream exports the session account imports from the store account, each as a same-name
+ * stream import: the live subjects, which carry catch-up's frames. The test rig and the export
+ * rendering read this one list.
+ */
+export const CATCHUP_SESSION_STREAM_EXPORTS: readonly string[] = [`${ENVOY_SESSION_LIVE_PREFIX}>`];
 
 /** The header each replay frame carries beside the frame headers: its value is the operator
  *  identity the replay subject names. */

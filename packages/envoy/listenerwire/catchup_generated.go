@@ -368,6 +368,11 @@ var CatchupSessionExports = []CatchupExport{
 	{Subject: "envoy.catchup.v1.*.session.>", ResponseThresholdSetting: "ENVOY_CATCHUP_RESPONSE_THRESHOLD"},
 }
 
+// CatchupSessionStreamExports is every stream export the session account imports from the store
+// account, each as a same-name stream import: the live subjects, which carry catch-up's frames.
+// Generated from CATCHUP_SESSION_STREAM_EXPORTS.
+var CatchupSessionStreamExports = []string{"envoy.live.session.>"}
+
 // CatchupVerbTypes omits the context-change answers, whose codec is listenerwire/native's.
 var CatchupVerbTypes = map[CatchupVerb][]string{
 	CatchupVerbTail:       {"CatchupTailRequest", "CatchupTailAnswer"},

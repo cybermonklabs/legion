@@ -57,6 +57,7 @@ import {
   CATCHUP_RETRY_REFUSALS,
   CATCHUP_SENDER_BURST_MAX,
   CATCHUP_SESSION_EXPORTS,
+  CATCHUP_SESSION_STREAM_EXPORTS,
   CATCHUP_SETTLE_OUTCOMES,
   CATCHUP_STORED_READ_KINDS,
   CATCHUP_TAIL_REGISTRATION_MAX_BYTES,
@@ -699,6 +700,11 @@ type CatchupExport struct {
 var CatchupSessionExports = []CatchupExport{
 ${exports}
 }
+
+// CatchupSessionStreamExports is every stream export the session account imports from the store
+// account, each as a same-name stream import: the live subjects, which carry catch-up's frames.
+// Generated from CATCHUP_SESSION_STREAM_EXPORTS.
+var CatchupSessionStreamExports = ${goStrings(CATCHUP_SESSION_STREAM_EXPORTS)}
 
 // CatchupVerbTypes omits the context-change answers, whose codec is listenerwire/native's.
 var CatchupVerbTypes = map[CatchupVerb][]string{

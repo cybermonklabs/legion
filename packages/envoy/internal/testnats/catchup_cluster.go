@@ -147,14 +147,14 @@ type CatchupCluster struct {
 //     the operator may publish no session request (catchupSessionRequests). It exports each
 //     subject of listenerwire.CatchupSessionExports as a service whose response threshold is
 //     config.ResponseThreshold, the sessions' direct subjects (catchupSendSubjects) as a service,
-//     and the live subjects (native.SessionLivePrefix) as a stream.
+//     and each subject of listenerwire.CatchupSessionStreamExports, the live subjects, as a stream.
 //   - CatchupSessionAccount, with JetStream disabled, holds one session user for each of
 //     config.SessionIDs, which publishes only its own requests (envoy.catchup.v1.*.session.<sid>.>)
 //     and its own direct subjects (notifications.agent.*.<sid>), and subscribes only to its own
 //     live subjects and its own reply prefixes (native.SessionLivePrefix and
 //     native.SessionInboxPrefix, then <sid>.>), and the UnboundSession user. It imports each
 //     service export as a same-name wildcard service import, its local subject (to) the export's
-//     own, and the live subjects as a stream.
+//     own, and each stream export as a same-name stream import.
 //
 // Each user authenticates with an nkey of its own. A test opens a connection as any of them with
 // Connect, or with the user's Options.
@@ -380,7 +380,6 @@ func (c *CatchupCluster) Connect(t testing.TB, member int, user CatchupUser, opt
 // (StartCatchupCluster).
 func (c *CatchupCluster) authorization(t testing.TB, config CatchupClusterConfig) string {
 	t.Helper()
-	live := native.SessionLivePrefix + ">"
 	var exports, imports []string
 	for _, export := range listenerwire.CatchupSessionExports {
 		if export.ResponseThresholdSetting != listenerwire.CatchupResponseThresholdSetting {
@@ -389,8 +388,10 @@ func (c *CatchupCluster) authorization(t testing.TB, config CatchupClusterConfig
 		exports = append(exports, fmt.Sprintf("{ service: %q, response_threshold: %q }", export.Subject, config.ResponseThreshold.String()))
 		imports = append(imports, fmt.Sprintf("{ service: { account: %q, subject: %q }, to: %q }", CatchupStoreAccount, export.Subject, export.Subject))
 	}
-	exports = append(exports, fmt.Sprintf("{ stream: %q }", live))
-	imports = append(imports, fmt.Sprintf("{ stream: { account: %q, subject: %q } }", CatchupStoreAccount, live))
+	for _, subject := range listenerwire.CatchupSessionStreamExports {
+		exports = append(exports, fmt.Sprintf("{ stream: %q }", subject))
+		imports = append(imports, fmt.Sprintf("{ stream: { account: %q, subject: %q } }", CatchupStoreAccount, subject))
+	}
 	// Sends: a session stores on its own direct subjects through this service import, and the
 	// stream's answer comes back across it, as the parent design's two-account layout has it.
 	exports = append(exports, fmt.Sprintf("{ service: %q }", catchupSendSubjects))

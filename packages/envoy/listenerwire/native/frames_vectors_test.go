@@ -41,6 +41,7 @@ type frameVectors struct {
 			RequestID        string `json:"request_id"`
 			LastSequence     uint64 `json:"last_sequence,string"`
 			RetentionGap     bool   `json:"retention_gap"`
+			Withheld         bool   `json:"withheld"`
 			Holder           string `json:"holder"`
 			HolderGeneration uint64 `json:"holder_generation,string"`
 			HolderEpoch      uint64 `json:"holder_epoch,string"`
@@ -169,18 +170,21 @@ func contextIDsOf(headers native.Headers) int {
 // in turn, a live role frame without Envoy-Role-Predecessor, a service frame stamped with the read
 // stream's identity rather than the stored copy's, a catch-up frame carrying its session copy's
 // Envoy-Session-Contexts, role frames carrying the expired, lost and retention gaps (scalar and
-// range), Nats-TTL on a republished and on a service frame, the catch-up answer's gap kinds, and a
+// range), Nats-TTL on a republished and on a service frame, the catch-up answer's gap kinds, a
 // session catch-up frame carrying the read's retention gap, which it gives before its copy, with
-// a refusal of each header alone and of a first sequence other than its own. Each output is
-// byte-equal to the TypeScript twin's, in its field order, and each built frame keeps the bound of
-// the cap its copy's contexts were written under; the largest session frame but its
-// Envoy-Session-Contexts line, which carries the retention gap, is exactly
-// SessionServiceFrameHeaderBaseBytes.
+// a refusal of each header alone and of a first sequence other than its own, and a withheld item,
+// a session catch-up frame that stands as a gap of kind withheld at its copy's sequence and
+// carries none of the copy's headers, with a refusal of it on every other frame, beside the
+// retention gap, in the place of a marker, with each copy header and with another first sequence,
+// and of withheld as a stored marker's kind. Each output is byte-equal to the TypeScript twin's,
+// in its field order, and each built frame keeps the bound of the cap its copy's contexts were
+// written under; the largest session frame but its Envoy-Session-Contexts line, which carries the
+// retention gap, is exactly SessionServiceFrameHeaderBaseBytes.
 func TestFrameVectors(t *testing.T) {
 	var vectors frameVectors
 	readVectors(t, "frames", &vectors)
-	atLeast(t, "builds", len(vectors.Builds), 24)
-	atLeast(t, "decodes", len(vectors.Decodes), 105)
+	atLeast(t, "builds", len(vectors.Builds), 31)
+	atLeast(t, "decodes", len(vectors.Decodes), 124)
 	atLeast(t, "catch-up gaps", len(vectors.CatchupGaps), 17)
 	atLeast(t, "service frame header bounds", len(vectors.ServiceFrameHeaderBounds), 4)
 	largestRole, largestSession, largestSessionBase := 0, 0, 0
@@ -199,6 +203,7 @@ func TestFrameVectors(t *testing.T) {
 				RequestID:        in.RequestID,
 				LastSequence:     in.LastSequence,
 				RetentionGap:     in.RetentionGap,
+				Withheld:         in.Withheld,
 				Holder:           in.Holder,
 				HolderGeneration: in.HolderGeneration,
 				HolderEpoch:      in.HolderEpoch,
@@ -241,6 +246,17 @@ func TestFrameVectors(t *testing.T) {
 				}
 				if got := pairsOf(headers[len(headers)-2:]); !slices.Equal(got, [][2]string{{native.HeaderGapKind, native.GapKindRetention}, {native.HeaderGapFirstSeq, strconv.FormatUint(in.Stored.Sequence, 10)}}) {
 					t.Fatalf("the frame ends with %q, want the retention gap's two headers", got)
+				}
+			}
+			if in.Withheld {
+				gap := frame.Item.Gap
+				if frame.Item.Type != native.ItemTypeGap || gap == nil || gap.Kind != native.GapKindWithheld || gap.FirstSeq == nil || *gap.FirstSeq != in.Stored.Sequence || frame.GapBefore != nil {
+					t.Fatalf("the withheld item decodes as the %s item %+v with the gap %+v before it, want a gap of kind withheld at its copy's sequence %d", frame.Item.Type, gap, frame.GapBefore, in.Stored.Sequence)
+				}
+				for _, name := range []string{native.HeaderPublicationDigest, native.HeaderOriginSubject, native.HeaderOriginProject, native.HeaderSourceStreamID, native.HeaderSourceSeq, native.HeaderSessionContexts} {
+					if _, ok := headers.Map()[name]; ok {
+						t.Fatalf("the withheld item carries the copy's %s", name)
+					}
 				}
 			}
 			if in.Kind == native.FrameKindRole {
