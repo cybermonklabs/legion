@@ -31,14 +31,14 @@ type commandWitness struct {
 
 func newCommandWitness(t *testing.T) commandWitness {
 	t.Helper()
-	return newCookieCommandWitness(t, storetest.Open(t))
+	return newCookieCommandWitness(t, storetest.Open(t), false)
 }
 
-func newCookieCommandWitness(t *testing.T, db *store.Store) commandWitness {
+func newCookieCommandWitness(t *testing.T, db *store.Store, testHooks bool) commandWitness {
 	t.Helper()
 	people := peoplestore.NewPgPeopleStore(db.Pool, testSigningKey, nil)
 	sessions := peoplestore.NewPgSessionStore(db.Pool)
-	mux, _, _, served := newRegisteredTestServer(t, testServerOptions{store: db, identity: identity.CookieIdentity{
+	mux, _, _, served := newRegisteredTestServer(t, testServerOptions{store: db, testHooks: testHooks, identity: identity.CookieIdentity{
 		SigningKey: testSigningKey, Sessions: sessions,
 		Membership: &identity.Membership{People: people, Sessions: sessions},
 	}})

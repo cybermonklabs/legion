@@ -160,7 +160,11 @@ func (s *server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 				return err
 			}
 			if err := goingEffectVisible(ctx, current, l.Effect); err != nil {
-				return errorf(apicode.GoingPlanChanged, "the reversal target is no longer available")
+				var hidden goingplan.Refusal
+				if errors.As(err, &hidden) {
+					return errorf(apicode.GoingPlanChanged, "the reversal target is no longer available")
+				}
+				return err
 			}
 			if len(targets) != 0 {
 				visible, err := current.visibleIssues(ctx, targets)
