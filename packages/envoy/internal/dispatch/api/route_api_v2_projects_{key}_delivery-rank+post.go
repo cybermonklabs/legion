@@ -48,14 +48,16 @@ type deliveryRankRequest struct {
 const deliveryRankRule = "An issue's own rank is its board rank in byte order, then its creation time, then its key; no priority and no project orders it. Its rank is the highest of its own and the rank of each issue that it blocks through unfinished blocked_by links of any project, and two issues of one rank order by their own ranks."
 
 // deliveryRankReadable is the set of projects that both delivery rank routes read their inputs
-// from: the projects that actor may see, by Dispatch's one rule of who may see a project, read as
-// the request's one read of what its caller sees (viewerAt), the read the sight gate made, so a
-// delivery rank resolves its caller no second time. An issue of a different project lends no rank
-// and is not in an answer, as if it did not exist. named adds projects the caller's credential
-// list covers beyond what its person sees (access.CredentialCovers): the project-scoped route's
-// own project.
-func (s *server) deliveryRankReadable(ctx context.Context, actor model.Actor, named ...string) (deliveryrank.Readable, error) {
-	viewer, err := s.viewerAt(ctx, actor)
+// from: the projects that actor may see, by Dispatch's one rule of who may see a project
+// (access.Resolve, which reads access.VisibleProjectsSQL). It reads them in tx, the snapshot of
+// the rank, on that snapshot's own connection: the grants an issue is held to are the grants of
+// the snapshot the issue is read in, so a project the caller lost after the sight gate's read
+// lends no rank and is in no answer, whatever was written in it since. An issue of a project the
+// caller does not see lends no rank and is not in an answer, as if it did not exist. named adds
+// projects the caller's credential list covers beyond what its person sees
+// (access.CredentialCovers): the project-scoped route's own project.
+func deliveryRankReadable(ctx context.Context, tx pgx.Tx, actor model.Actor, named ...string) (deliveryrank.Readable, error) {
+	viewer, err := access.Resolve(ctx, tx, actor)
 	if err != nil {
 		return deliveryrank.Readable{}, err
 	}
@@ -125,16 +127,10 @@ func (s *server) postDeliveryRank(w http.ResponseWriter, r *http.Request) {
 	// A project-scoped credential asks for its own project's line (checked above), which its list
 	// covers whatever its person sees (access.CredentialCovers, asked as of a private project, its
 	// strictest case), as the route's project check holds it: that line is read, as the project's
-	// writes are taken (R-33's open gap). The projects are read before the rank's snapshot opens,
-	// so a read of them never takes a second connection inside it.
+	// writes are taken (R-33's open gap).
 	var named []string
 	if scoped && access.CredentialCovers(listedCredential(ctx, caller), key, true) {
 		named = []string{key}
-	}
-	readable, err := s.deliveryRankReadable(ctx, actor, named...)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
 	}
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
@@ -142,6 +138,13 @@ func (s *server) postDeliveryRank(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(ctx)
+	// The projects are read first in the rank's snapshot, so the line and its lenders are held to
+	// that snapshot's grants (deliveryRankReadable).
+	readable, err := deliveryRankReadable(ctx, tx, actor, named...)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	var readAt time.Time
 	err = tx.QueryRow(ctx, `select now() from projects where key = $1`, key).Scan(&readAt)
 	// A project that the caller may not see answers as a project that does not exist.
