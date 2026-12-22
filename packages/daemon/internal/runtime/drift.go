@@ -102,10 +102,9 @@ var driftDeclarations = []DriftDeclaration{
 	{Kind: DriftEnrollment, Reason: "The secrets broker's enrollment is the token a role's agent-secrets " +
 		"calls carry, and the shim refuses to start a role without its token file."},
 	{Kind: DriftExchangeIdentity, Reason: "The pod carries no identity the exchange trades while a role " +
-		"launched into it would hold no credential without one: for Dispatch where the deployment " +
-		"sets dispatch_token_broker and names no dispatch_token_transition_file, or for the Envoy " +
-		"listener where the daemon holds no Envoy bearer (no envoy_token_file), whatever transition " +
-		"file Dispatch has. So a launch of a role into it is refused until a round replaces it " +
+		"launched into it would hold no required credential without one. That identity is required " +
+		"for Dispatch without a transition token and for the Envoy listener without a bearer. " +
+		"The affected launch is refused until a round replaces the pod " +
 		"(ErrAwaitingPodRound), and a pod kept for work would leave a claim that waits on it with no " +
 		"way to run again."},
 	{Kind: DriftExchangeIdentityServed, Drains: true, Reason: "Every other drift of the exchange identity leaves each role " +

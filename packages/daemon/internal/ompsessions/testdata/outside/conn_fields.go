@@ -19,7 +19,7 @@ type Conn struct {
 	*conn           // want "Conn.conn (an exported or embedded field of Conn, which code outside the package reaches)"
 }
 
-func ConnectURL(ctx context.Context, dsn string) (*Conn, error) {
+func connectSessionURL(ctx context.Context, dsn string) (*Conn, error) {
 	raw, err := pgx.Connect(ctx, dsn)
 	if err != nil {
 		return nil, err

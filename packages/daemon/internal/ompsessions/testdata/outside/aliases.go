@@ -22,7 +22,7 @@ func (c *connection) Close(ctx context.Context) error { return c.c.Close(ctx) }
 
 func (c *connection) IsClosed() bool { return c.c.IsClosed() }
 
-func ConnectURL(ctx context.Context, dsn string) (*Conn, error) {
+func connectSessionURL(ctx context.Context, dsn string) (*Conn, error) {
 	conn, err := pgx.Connect(ctx, dsn)
 	if err != nil {
 		return nil, err
@@ -81,15 +81,15 @@ func convertedThroughAlias(ctx context.Context, loose looseTransaction) error {
 type looseConnection struct{ c *pgx.Conn }
 
 func built(raw *pgx.Conn) *Conn {
-	return &connection{c: raw} // want "connection{…} (a Conn built outside ConnectURL)"
+	return &connection{c: raw} // want "connection{…} (a Conn built outside connectSessionURL)"
 }
 
 func convertedConn(loose looseConnection) Conn {
-	return Conn(loose) // want "Conn(loose) (a Conn built outside ConnectURL)"
+	return Conn(loose) // want "Conn(loose) (a Conn built outside connectSessionURL)"
 }
 
 func convertedConnThroughAlias(loose looseConnection) Conn {
-	return connection(loose) // want "connection(loose) (a Conn built outside ConnectURL)"
+	return connection(loose) // want "connection(loose) (a Conn built outside connectSessionURL)"
 }
 
 type driverTx = pgx.Tx
