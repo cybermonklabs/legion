@@ -647,8 +647,14 @@ const EffectRound EffectKind = "round"
 
 const EffectReadMergeState EffectKind = "read_merge_state"
 
-// EffectTakeMerge has the runner take, at the move into merging, a merge GitHub already made of the
-// task's pull request as the issue's own: no merger starts, and the issue enters verifying.
+// EffectTakeMerge has the runner take, as the task's own, a merge GitHub already made of the pull
+// request the task's run selected (takeMerge), wherever the core reaches the task at its merge step:
+// the move into merging, the start of the merger of a task already there, GitHub's merge event, the
+// engine's handed entry (merge_entry) and the recheck of a task at its merge (merge_recheck: a link
+// change, a version or the boot). Step names the run of that merge step and Merge the pull request
+// taken. No merger starts and the task stands done at its merge; only the take that leaves no other
+// task unfinished (lastToFinish) enters the issue into verifying, and an earlier take ends its task
+// alone.
 const EffectTakeMerge EffectKind = "take_merge"
 
 // EffectEnterVerifying has the runner enter the issue into verifying with no take, where no task

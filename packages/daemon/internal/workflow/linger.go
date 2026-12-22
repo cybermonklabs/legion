@@ -389,9 +389,9 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	// ancestor held before its retro waited for, a parent whose last step is not the owner's
 	// acceptance (record.HoldForChildren): the fact's settle starts its retro (settleBeside's
 	// StartHeldRetro, or the workflow core's releaseHeldRetro where the fact wrote the ancestor),
-	// as it does for every other change of what stands beneath it. An ancestor whose merge a pull
-	// request of its set holds in merging waits for that pull request, which no departure moves
-	// (closeMerged).
+	// as it does for every other change of what stands beneath it. An ancestor whose last take a pull
+	// request of its set holds in merging waits for that pull request, which no departure moves: the
+	// workflow core takes the merge once that pull request stops holding it (recheckMerges).
 	for _, ancestor := range above {
 		current, err := e.store.Issue(ctx, tx, ancestor.Key)
 		if err != nil {
@@ -1191,10 +1191,11 @@ func handedEntryOf(ctx context.Context, issue, task string) bool {
 // the upgrade's data move left an issue that was held in production_check. The merge is what ends
 // merging, so a merged pull request there is a merge still to be taken rather than a merger still
 // at work. It stays a question of its own rather than folding into record.Accepted: a root in
-// retro has been accepted and does not await its merge, and this is what takes an issue's merge
-// (merged, closeMerged), what takes a merge in hand whose wait on its set is judged again
-// (judgeMergeWait) and what takes a merge already recorded at the boot (sweepMerged). A reader of
-// one task reads that task's own standing in its place (TaskScope.awaitsMerge).
+// retro has been accepted and does not await its merge. The set-back of an architect's done on a
+// child held with its task stopped reads it (architectsDoneSetBack). The readers of a task's merge
+// wait at GitHub's merge (merged), at the judge again of a merge in hand on its set (judgeMergeWait,
+// recheckMerges) and at the boot (sweepMerged) read that task's own standing in its place instead
+// (TaskScope.awaitsMerge).
 func awaitsMerge(issue record.Issue) bool {
 	return record.StandsIn(issue, phase.Merging)
 }
