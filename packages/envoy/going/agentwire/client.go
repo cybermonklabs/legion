@@ -23,7 +23,7 @@ var ErrPrivateTransport = errors.New("interrupted private worker call")
 type Client struct {
 	Path string
 	// Secret is what the server wrote to the agent's standard input, SecretSize bytes.
-	Secret []byte
+	Secret  []byte
 	private *privateEndpoint
 }
 
