@@ -23,11 +23,11 @@ import type {
   MyReplyRow,
   OpenAskOwner,
 } from "../../api/types";
+import { askUrgency } from "../../components/list/urgency-words";
 import { issueProject } from "../../lib/issue-key";
 import { issuePriority, type PriorityView } from "../issue/issue-priority";
 import type { DispatchReferenceRoute } from "../refs/routes";
 import { isDecisionAsk } from "./ask-decision";
-import { askUrgency } from "./ask-urgency";
 
 /**
  * An ask the reader answered or replied to, as a row of Done (`done.ts`): one row per ask, so an

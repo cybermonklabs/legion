@@ -342,6 +342,11 @@ references the app and the scripts). To check one program by hand, run
 `bun run typecheck:declarations`, then `bun x --bun tsc -p e2e/tsconfig.json --noEmit` (or the
 program you changed).
 
+Shared list marks import no issue-page vocabulary.
+Page-only forms receive the existing `PAGE_WORDS` object from `features/issue-page/NoTooltips.tsx` through typed props.
+The same object supplies the shared controls' context, so the vocabulary loads with the lazy issue page alone.
+`bun web/scripts/today-chunks.ts dist` checks that boundary on a build made with `bun run build:web -- --manifest`.
+
 The browser suite's guides are `e2e/README.md` (the end-to-end suite, its projects and its Playwright configuration), `e2e/acceptance/README.md` (the acceptance drivers), `e2e/stub/README.md` (the stubbed layer), `e2e/preview/README.md` (a preview with copied production issues, on the tailnet), and the repository's `docs/testing/a-dispatch-browser-row.md` and `docs/testing/what-a-spec-costs-the-browser-lane.md`.
 
 A person runs these tools by hand:

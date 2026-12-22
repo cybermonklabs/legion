@@ -240,6 +240,9 @@ type askV2Read struct {
 	order      string
 	// markOf is the login whose snooze each row carries (include=mark), "" for none.
 	markOf string
+	// scopeFor is the reader each row names the document of its texts for
+	// (askReaderScopeColumn), nil on the read of a write's answer, which names none.
+	scopeFor *model.Actor
 }
 
 // argument binds value and answers its placeholder.
@@ -267,7 +270,8 @@ var askV2Columns = `, i.key, i.title, i.assignee, i.priority, ar.project_key, ar
 
 // askV2Rows reads the rows read lists, in its order, one page of them where page is given and
 // every one where it is nil. A row is the ask as askReadColumns reads it with what askV2Columns
-// adds, and the caller's snooze where read carries a mark; completeAsksV2 fills in the rest.
+// adds, the caller's snooze where read carries a mark, and the ask's scope for read.scopeFor where
+// it names a reader (askReaderScopeColumn); completeAsksV2 fills in the rest.
 func (s *server) askV2Rows(ctx context.Context, q queryer, read askV2Read, page *pageQuery) ([]askV2, error) {
 	read.arguments = slices.Clone(read.arguments)
 	snooze, snoozeJoin := `null::timestamptz`, ``
@@ -276,35 +280,55 @@ func (s *server) askV2Rows(ctx context.Context, q queryer, read askV2Read, page 
 		snoozeJoin = `
 		left join user_ask_snooze sn on sn.ask_id = a.id and sn.login = ` + read.argument(read.markOf)
 	}
-	statement := `select ` + askReadColumns + askV2Columns + `, ` + snooze + `
-		` + askReadFrom + askScopeJoin + snoozeJoin + `
-		where ` + read.clause() + `
-		order by ` + read.order
-	if page != nil {
-		statement += ` limit ` + read.argument(page.Limit) + ` offset ` + read.argument(page.Offset)
+	scope := ``
+	if read.scopeFor != nil {
+		read.arguments = append(read.arguments, refs.VisibilityArg(*read.scopeFor))
+		scope = `, ` + askReaderScopeColumn(len(read.arguments))
 	}
-	rows, err := q.Query(ctx, statement, read.arguments...)
+	conditions, paging := read.clause(), ``
+	if page != nil {
+		paging = ` limit ` + read.argument(page.Limit) + ` offset ` + read.argument(page.Offset)
+	}
+	// Every part the statement varies by is rendered above the call that sends it: each appends
+	// its argument to read.arguments, and Go does not order the read of them among the arguments
+	// of one call against a call inside another of them. The statement is written at the call, so
+	// the static guards read it there.
+	rows, err := q.Query(ctx, `select `+askReadColumns+askV2Columns+`, `+snooze+scope+`
+		`+askReadFrom+askScopeJoin+snoozeJoin+`
+		where `+conditions+`
+		order by `+read.order+paging, read.arguments...)
 	if err != nil {
 		return nil, fmt.Errorf("read the asks: %w", err)
 	}
-	return scanAskV2Rows(rows, read.markOf != "")
+	return scanAskV2Rows(rows, read.markOf != "", read.scopeFor != nil)
 }
 
-// scanAskV2Rows reads the rows of a statement of askV2Rows' columns, which askV2ByID's named
-// statements select too; marked is whether it selects the caller's snooze.
-func scanAskV2Rows(rows pgx.Rows, marked bool) ([]askV2, error) {
+// scanAskV2Rows reads the rows of a statement of askV2Rows' columns; marked is whether it selects
+// the caller's snooze, and scoped whether it selects the ask's scope for a reader
+// (askReaderScopeColumn).
+func scanAskV2Rows(rows pgx.Rows, marked, scoped bool) ([]askV2, error) {
 	defer rows.Close()
 	listed := []askV2{}
+	// Every target is set at each scan, a pointer to nil for a null, so one list serves every
+	// row; the row itself starts from zero, since a field below is set only where it applies.
+	var row askV2
+	var issueKey, issueTitle, issueAssignee, documentProject, documentSlug, documentName, scopeArtifact, askScope *string
+	var snoozedUntil *time.Time
+	extra := []any{&issueKey, &issueTitle, &issueAssignee, &row.Priority,
+		&documentProject, &documentSlug, &documentName, &scopeArtifact, &snoozedUntil}
+	if scoped {
+		extra = append(extra, &askScope)
+	}
 	for rows.Next() {
-		var row askV2
-		var issueKey, issueTitle, issueAssignee, documentProject, documentSlug, documentName, scope *string
-		var snoozedUntil *time.Time
-		ask, reply, err := scanAskRead(rows, &issueKey, &issueTitle, &issueAssignee, &row.Priority,
-			&documentProject, &documentSlug, &documentName, &scope, &snoozedUntil)
+		row = askV2{}
+		ask, reply, err := scanAskRead(rows, extra...)
 		if err != nil {
 			return nil, err
 		}
-		row.Ask, row.LastReply, row.ScopeArtifactID = ask, reply, deref(scope)
+		if scoped {
+			ask.Scope = model.ScopeNamed(askScope)
+		}
+		row.Ask, row.LastReply, row.ScopeArtifactID = ask, reply, deref(scopeArtifact)
 		if issueKey != nil {
 			row.Issue = &inboxIssue{Key: *issueKey, Title: *issueTitle, Assignee: issueAssignee}
 		}
@@ -332,7 +356,8 @@ func scanAskV2Rows(rows pgx.Rows, marked bool) ([]askV2, error) {
 // read of one ask (single) alone, and the thread where include asks for it, read with the rows'
 // texts through one reader, so the texts are one query and one store. It reads them as who, the
 // caller's credential as a read of the graph takes it (actingReader, requestReader), which its
-// caller resolves rather than this.
+// caller resolves rather than this, the reader the rows' scopes name where their read named one
+// (askV2Read.scopeFor).
 func (s *server) completeAsksV2(ctx context.Context, r *http.Request, who model.Actor, rows []askV2, thread, single bool) error {
 	q := s.deps.Store.Pool
 	if err := loadAskReadDetails(ctx, q, who, askV2Pointers(rows)); err != nil {
@@ -463,35 +488,12 @@ func askV2Ref(row askV2) string {
 	return refs.AskRef(ref)
 }
 
-// askV2ByIDRead and askV2MarkedByIDRead are the statement askV2Rows builds for the one ask $1
-// names, in id order: with no mark, and with the snooze of the login $2 (include=mark). Each is
-// named so the static guards read its text where askV2ByID sends it.
-var (
-	askV2ByIDRead = `select ` + askReadColumns + askV2Columns + `, null::timestamptz
-		` + askReadFrom + askScopeJoin + `
-		where a.id = $1
-		order by a.id`
-	askV2MarkedByIDRead = `select ` + askReadColumns + askV2Columns + `, sn.snoozed_until
-		` + askReadFrom + askScopeJoin + `
-		left join user_ask_snooze sn on sn.ask_id = a.id and sn.login = $2
-		where a.id = $1
-		order by a.id`
-)
-
 // askV2ByID is the ask id names as askV2Rows reads it on q, with the mark of markOf where it names
-// one, or 404 ASK_NOT_FOUND.
-func (s *server) askV2ByID(ctx context.Context, q queryer, id, markOf string) ([]askV2, error) {
-	var held pgx.Rows
-	var err error
-	if markOf == "" {
-		held, err = q.Query(ctx, askV2ByIDRead, id)
-	} else {
-		held, err = q.Query(ctx, askV2MarkedByIDRead, id, markOf)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("read the asks: %w", err)
-	}
-	rows, err := scanAskV2Rows(held, markOf != "")
+// one and its scope for scopeFor where that names a reader, or 404 ASK_NOT_FOUND.
+func (s *server) askV2ByID(ctx context.Context, q queryer, id, markOf string, scopeFor *model.Actor) ([]askV2, error) {
+	read := askV2Read{order: "a.id", markOf: markOf, scopeFor: scopeFor}
+	read.where("a.id = " + read.argument(id))
+	rows, err := s.askV2Rows(ctx, q, read, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -507,9 +509,9 @@ func askNotFoundV2(id string) *apiError {
 }
 
 // readAskV2 reads the ask id names as GET /api/v2/asks/{id} answers it, with include's members,
-// as who (completeAsksV2).
+// as who (completeAsksV2), naming the document its texts resolve against for who.
 func (s *server) readAskV2(ctx context.Context, r *http.Request, who model.Actor, id string, include askV2Include) (askV2, error) {
-	rows, err := s.askV2ByID(ctx, s.deps.Store.Pool, id, include.markOf)
+	rows, err := s.askV2ByID(ctx, s.deps.Store.Pool, id, include.markOf, &who)
 	if err != nil {
 		return askV2{}, err
 	}
@@ -525,7 +527,7 @@ func (s *server) readAskV2(ctx context.Context, r *http.Request, who model.Actor
 // the ask reads them on its own transaction before it commits (writtenAskV2), so a read that
 // fails rolls the write back.
 func (s *server) writtenAskRowsV2(ctx context.Context, q queryer, who model.Actor, id string) ([]askV2, error) {
-	rows, err := s.askV2ByID(ctx, q, id, "")
+	rows, err := s.askV2ByID(ctx, q, id, "", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -638,7 +640,7 @@ func askListOrder(sort querySort) string {
 // there is one whose row and node are both open (askOpenOf), so the index picks the candidates by
 // the row's state, and whose issue is open too, as the Inbox and GET /api/v1/asks/open read it;
 // acrossProjects says which list it is. Every other list filters on the node's state alone, which
-// no index of asks holds, as the same lists of /api/v1 do (asks.go, listIssueAsksQuery*).
+// no index of asks holds, as the same lists of /api/v1 do.
 func askStateCondition(state string, acrossProjects bool) string {
 	switch state {
 	case "open":
@@ -744,6 +746,7 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 		read.where("a.created_at < " + read.argument(*query.To))
 	}
 
+	read.scopeFor = &who
 	answer := askListV2{}
 	var rows []askV2
 	var asOf time.Time
@@ -1094,7 +1097,7 @@ func (s *server) listIssueAsksV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	read := askV2Read{order: "a.created_at, a.id", markOf: include.markOf}
+	read := askV2Read{order: "a.created_at, a.id", markOf: include.markOf, scopeFor: &who}
 	read.where("a.issue_key = " + read.argument(key))
 	if condition := askStateCondition(query.State, false); condition != "" {
 		read.where(condition)

@@ -150,6 +150,7 @@ test("a pinned card's agent byline links to its live conversation", () => {
               id: "ask:ask-1",
               issue: "CORE-1",
               kind: "ask",
+              questionDocument: null,
               recordId: "ask-1",
             },
           ]}
@@ -192,6 +193,7 @@ test("a pinned conversation whose post was deleted says so in place of its body"
               id: "comment:comment-1",
               issue: "CORE-1",
               kind: "comment",
+              questionDocument: null,
               recordId: "comment-1",
             },
           ]}

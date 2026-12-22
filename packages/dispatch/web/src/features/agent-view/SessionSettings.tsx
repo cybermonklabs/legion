@@ -218,7 +218,12 @@ export function SessionSwitchLines({
             <MarkdownBody
               taskComments={WHOLE_TEXT}
               markdown={status.reply.body}
-              source={textSourceOf("message", status.reply.id, undefined)}
+              source={textSourceOf(
+                "message",
+                status.reply.id,
+                undefined,
+                status.reply.questionDocument
+              )}
               surface="session-switch-answer"
               tree={status.reply.tree}
               variant="inline"

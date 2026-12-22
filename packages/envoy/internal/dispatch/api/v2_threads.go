@@ -628,17 +628,18 @@ func (s *server) putCommentStateV2(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// issueCommentsV2ETag is commentListETag for one page of an issue's /api/v2 comment list: the
-// issue, its created_at (so an issue key recycled across resets never shares a validator with the
-// issue that held it before, as commentListETag hashes it), the artifact= scope, the list's
+// issueCommentsV2ETag is commentListETag for one page of an issue's /api/v2 comment list for who:
+// the issue, its created_at (so an issue key recycled across resets never shares a validator with
+// the issue that held it before, as commentListETag hashes it), the artifact= scope, the list's
 // watermark with the transaction that raised it, the start of the database server and the storage
 // (so a database taken back under the server never shares one either, commentListStamp), the
-// issue's event sequence, and the page, under a line naming the version, so no validator one
-// version gave matches the other's answer.
-func (s *server) issueCommentsV2ETag(key, artifactFilter string, basis commentListBasis, query pageQuery, trees bool) string {
+// issue's event sequence, who's credential (readCommentListBasis, writeReader), and the page,
+// under a line naming the version, so no validator one version gave matches the other's answer.
+func (s *server) issueCommentsV2ETag(who model.Actor, key, artifactFilter string, basis commentListBasis, query pageQuery, trees bool) string {
 	hash := sha256.New()
 	_, _ = fmt.Fprintf(hash, "version=v2\nissue=%s\ncreated=%d\nfilter=%s\nwatermark=%d\nraised_by=%d@%d\nstorage=%s\nlast_seq=%d\nlimit=%d\noffset=%d\n",
 		key, basis.createdAt.UnixMicro(), artifactFilter, basis.watermark, basis.raisedBy, basis.epoch, basis.storage, basis.lastSeq, query.Limit, query.Offset)
+	writeReader(hash, who)
 	return s.listETag(hash, trees)
 }
 
@@ -647,9 +648,12 @@ func (s *server) issueCommentsV2ETag(key, artifactFilter string, basis commentLi
 // validator of its own and kept under the /api/v2 route's own key (commentListV2Route), so a v1
 // read and a v2 read of one issue's comments each answer their own version's body. The validator's
 // own statement says whether the issue is there (readCommentListBasis), as an issue's event log
-// reads it (listIssueEventsV2), and only the page it answers is hydrated.
+// reads it (listIssueEventsV2); only the page it answers is hydrated. Each comment names its
+// document for the caller, so the validator and the kept answer are the caller's own
+// (answerCommentList).
 func (s *server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	who, ok := s.actingReader(w, r)
+	if !ok {
 		return
 	}
 	key := r.PathValue("key")
@@ -666,7 +670,7 @@ func (s *server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees := wantsDisplayTrees(r)
-	etag := s.issueCommentsV2ETag(key, artifact, basis, query.pageQuery, trees)
+	etag := s.issueCommentsV2ETag(who, key, artifact, basis, query.pageQuery, trees)
 	if answerNotModified(w, r, etag) {
 		return
 	}
@@ -674,9 +678,10 @@ func (s *server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
 	if s.listAnswers.answer(w, kept) {
 		return
 	}
-	// The answer is kept and handed to every reader whose request names this owner and ETag
-	// (listAnswers), so it is read as everyReader, as /api/v1's comment list is (answerCommentList).
-	listed, err := s.commentPageV2(r.Context(), everyReader, owner, artifact, query.pageQuery)
+	// The answer is kept and handed to every request of the caller's whose request names this
+	// owner and ETag (listAnswers), so beside the caller's scopes it is read as everyReader, as
+	// /api/v1's comment list is (answerCommentList).
+	listed, err := s.commentPageV2(r.Context(), everyReader, who, owner, artifact, query.pageQuery)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -694,14 +699,15 @@ func (s *server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
 
 // commentPageV2 is the page query asks for of owner's comments, oldest first, artifactFilter
 // keeping one document's where it names one: every comment's row read, and the side tables of
-// the page's alone (hydrateCommentSideTables), which reads each comment by itself.
-func (s *server) commentPageV2(ctx context.Context, who model.Actor, owner owner, artifactFilter string, query pageQuery) (page[model.Comment], error) {
+// the page's alone (hydrateCommentReads), which reads each comment by itself, each reply's block
+// for who and each comment's document for scopeFor.
+func (s *server) commentPageV2(ctx context.Context, who, scopeFor model.Actor, owner owner, artifactFilter string, query pageQuery) (page[model.Comment], error) {
 	comments, err := readOwnerComments(ctx, s.deps.Store.Pool, owner, artifactFilter)
 	if err != nil {
 		return page[model.Comment]{}, err
 	}
 	listed := pageOf(comments, query)
-	if listed.Items, err = s.hydrateCommentSideTables(ctx, s.deps.Store.Pool, who, listed.Items); err != nil {
+	if listed.Items, err = s.hydrateCommentReads(ctx, s.deps.Store.Pool, who, scopeFor, listed.Items); err != nil {
 		return page[model.Comment]{}, err
 	}
 	return listed, nil

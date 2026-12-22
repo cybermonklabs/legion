@@ -302,13 +302,29 @@ func catalogueProjectionWrites(t *testing.T, ctx context.Context, run *projectio
 // deferredCountersOfAProjection is the deferred work a projected table may carry: work that
 // checks nothing about the projection, so running it at COMMIT takes no check away from the
 // writer. comments_watermark raises the comment list's ETag counter for every write of a
-// comment row (migration 20261106020619). It is deferred because an immediate trigger takes
-// the counter row where the write happens and holds it to commit, which serialises every
-// comment write of one issue behind the longest transaction touching it. A constraint trigger
-// stands in pg_constraint as well as pg_trigger, so both of its spellings are named.
+// comment row (migration 20261106020619), and the *_scope_marks triggers raise the counter of
+// each list whose comments' documents a write of a comment, an ask, a message, a document or a
+// node's visibility decides (migration 20261221224053). They are deferred because an immediate
+// trigger takes the counter row where the write happens and holds it to commit, which serialises
+// every comment write of one issue behind the longest transaction touching it. A constraint
+// trigger stands in pg_constraint as well as pg_trigger, so both of its spellings are named.
 var deferredCountersOfAProjection = []string{
 	"comments constraint comments_watermark",
 	"comments trigger comments_watermark",
+	"comments constraint comments_scope_marks",
+	"comments trigger comments_scope_marks",
+	"asks constraint asks_scope_marks",
+	"asks trigger asks_scope_marks",
+	"messages constraint messages_scope_marks",
+	"messages trigger messages_scope_marks",
+	"artifacts constraint artifacts_scope_marks",
+	"artifacts trigger artifacts_scope_marks",
+	"graph_nodes constraint graph_nodes_scope_marks_insert",
+	"graph_nodes trigger graph_nodes_scope_marks_insert",
+	"graph_nodes constraint graph_nodes_scope_marks_delete",
+	"graph_nodes trigger graph_nodes_scope_marks_delete",
+	"graph_nodes constraint graph_nodes_scope_marks_update",
+	"graph_nodes trigger graph_nodes_scope_marks_update",
 }
 
 // requireNoDeferredCheckOnAProjection proves the foreign key is checked where the row is

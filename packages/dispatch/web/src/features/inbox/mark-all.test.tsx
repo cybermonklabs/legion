@@ -18,7 +18,7 @@ import {
 } from "../../api/queries";
 import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
 import type { DispatchEvent, MyRepliesResponse, MyReplyRow } from "../../api/types";
-import { ControlRow } from "../../components/ControlRow";
+import { ControlRow } from "../../components/list/ControlRow";
 import { dangerText } from "../../theme/shell-classes";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { plannerAgentRow, replyRow } from "../threads/replies-fixture";

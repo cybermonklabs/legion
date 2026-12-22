@@ -1,6 +1,6 @@
 import type { IssuePriority } from "../../api/types";
+import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
 import { outsideAskCard } from "../inbox/ask-card";
-import { PRIORITY_TRIGGER_SELECTOR } from "../issue/PriorityControl";
 import type { IssuePriorityWrite } from "../issue/useIssuePriority";
 import { useKeymap } from "../shell/keymap";
 import { ACTION_WORDS, CHIP_ACTIONS, chipBox } from "./approval-chip-box";

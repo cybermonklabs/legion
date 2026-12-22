@@ -507,20 +507,20 @@ bun_script_test(
 # The guidance group finds citations in every tracked file; the names group
 # (web/scripts/census/groups/names.ts) reads the imports of every tracked file and greps them all
 # for the package's old name, since a file anywhere in the repository can break two of its rules;
-# the scripts group reads workflows, guides and both packages. Keep the whole tree and its index,
-# as the native census does, with the install, whose typescript the names group parses imports
-# with, in this test's private copy. It reads the index (ls-files, a work-tree grep) and commits
-# nothing, so the index holds object ids alone (git_index = "ids"): git add's compressed object of
-# each of the tree's 36,836 files took 232 s of a CPU-starved run where the ids took 21 s. A copy of
-# the tree and three groups that read all of it are the check's own work, and they grow with a leg's
-# load (a loaded arm64 leg ran out of 300 s in the scripts group, INFRA-7852), so it has the 900 s
-# deadline of the other tests that walk the whole tree: textcheck's walks, the api repository walk,
-# the daemon's api census and the models runner.
+# the scripts group reads workflows, guides and both packages; list-parts reads the tracked
+# production sources of web/src and the list table, refusing a second drawing of a list part.
+# Keep the whole tree, its index and the install in the test's private copy; the names and
+# list-parts groups use its TypeScript. The census reads the index but commits nothing, so the
+# index holds object ids alone (git_index = "ids"). The groups that read the whole tree can
+# exceed 300 s on a loaded Arm runner, so the test has the 900 s deadline of the other
+# whole-tree checks.
 bun_script_test(
     name = "census_structure",
     bun_args = [
         "--group",
         "guidance",
+        "--group",
+        "list-parts",
         "--group",
         "names",
         "--group",

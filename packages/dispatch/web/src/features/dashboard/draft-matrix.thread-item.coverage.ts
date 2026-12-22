@@ -29,7 +29,7 @@ export const coverage: readonly CoverageEntry[] = [
   ),
   ...answers(`${REPLY} | address prop | owner={{ issueKey, kind: "issue" }}`, issueAddress),
   ...answers(
-    `${REPLY} | address prop | replyTo={{ actor: root.author, excerpt: "", id: root.id, parentKind, ...(thread === undefined ? {} : { thread }), }}`,
+    `${REPLY} | address prop | replyTo={{ actor: root.author, excerpt: "", id: root.id, parentKind, questionDocument: root.question_document, ...(thread === undefined ? {} : { thread }), }}`,
     returns("comment"),
     returns("message")
   ),

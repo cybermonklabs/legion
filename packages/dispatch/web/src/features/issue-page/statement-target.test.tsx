@@ -470,7 +470,7 @@ test("a requirement block of the plan draws no Reply, and r on it aims the write
   const planned = node({
     id: "plan-md#b-r9",
     reference: `dispatch://${KEY}/artifact/plan-md#b-r9`,
-    source: { id: "artifact-plan", issue: KEY, kind: "artifact" },
+    source: { document: "artifact-plan", id: "artifact-plan", issue: KEY, kind: "artifact" },
     text: "The plan restates a requirement.",
     type: "requirement",
   });
