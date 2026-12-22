@@ -2936,7 +2936,9 @@ func (f *githubFake) URL() string { return f.server.URL }
 // The delivery reconcile reads GitHub from whichever process takes its lease. Its first pass is
 // jittered over its first five minutes, so without a knob it lands inside this row's window
 // only now and then; DISPATCH_TEST_RECONCILE_AT_START runs it as each process starts, so every
-// run of this row meets it, and neither process may log a delivery error for it.
+// run of this row meets it, and neither process may log a delivery error for it. Each intake's
+// try to take its durable ends at the test's own give-up (takeTriesEndAtTheGiveUp), since this row
+// reads how the intakes bind and stand by, not that try's own bounds.
 //
 // Every failure prints both processes' whole output (pair.buffers), so the state that failed is
 // in the job that failed.
@@ -2949,6 +2951,7 @@ func TestOneProcessBindsEachDeliveryDurableAndTheOtherStandsBy(t *testing.T) {
 	fake.Release()
 	env := githubAppEnv(t, fake.URL())
 	env["DISPATCH_TEST_RECONCILE_AT_START"] = "1"
+	takeTriesEndAtTheGiveUp(t, env)
 	pair.start(t, env)
 
 	conn := testnats.Connect(t, pair.nats)
@@ -3606,7 +3609,8 @@ func waitForTakeOver(t *testing.T, pair *dispatchPair, js natsgo.JetStreamContex
 // one WARN ("process event", naming the envelope's subject) and acknowledges the message
 // (delivery.Intake.deliver): the 404 is redelivered to nobody, neither process logs a delivery
 // error for the durable, which this row requires, as the one-binder row does, and the row counts
-// those WARN lines across the two processes (intakeHandlings).
+// those WARN lines across the two processes (intakeHandlings). Each intake's try to take its
+// durable ends at the test's own give-up (takeTriesEndAtTheGiveUp), as in the one-binder row.
 //
 // It counts no GET of the fake. The delivery reconcile runs its pass as each process starts
 // (DISPATCH_TEST_RECONCILE_AT_START), long before this row's envelope is published. That pass
@@ -3639,6 +3643,7 @@ func TestAProcessBackFromANATSCutKeepsDeliveryEventsAndDeliversThemOnce(t *testi
 	fake.Release()
 	env := githubAppEnv(t, fake.URL())
 	env["DISPATCH_TEST_RECONCILE_AT_START"] = "1"
+	takeTriesEndAtTheGiveUp(t, env)
 	pair.start(t, env)
 
 	conn := testnats.Connect(t, pair.nats)
@@ -3747,6 +3752,17 @@ func TestAProcessBackFromANATSCutKeepsDeliveryEventsAndDeliversThemOnce(t *testi
 		}
 	}
 	pair.requireRunning(t)
+}
+
+// takeTriesEndAtTheGiveUp has the processes started with env end each try of their intakes to take
+// their durables, the read and take of the hold and the step before a take-over, at the test's own
+// give-up (DISPATCH_TEST_INTAKE_TAKE_DEADLINE) rather than 5 s and 3 s after the try's start. A row
+// that requires no delivery error of either process reads how the intakes bind and stand by, not
+// those bounds: a machine or a database that stalls a process's statements for longer ends such a
+// try there, and the product rightly logs the try it ended at ERROR and tries again later.
+func takeTriesEndAtTheGiveUp(t *testing.T, env map[string]string) {
+	t.Helper()
+	env["DISPATCH_TEST_INTAKE_TAKE_DEADLINE"] = clock.DeadlineAt(testwait.GiveUpAt(t)).String()
 }
 
 // deliveryHoldSurvivesACutFor is how long a holder cut off from NATS is watched still holding its
